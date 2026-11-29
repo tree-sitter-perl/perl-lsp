@@ -249,3 +249,35 @@ fn a_name_one_package_of_a_file_returns_from_keeps_its_gate_open() {
     );
     assert_eq!(fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point::new(6, 0)), Some(&idx)), optional);
 }
+
+/// A `die` whose message comes from a call that may or may not come back
+/// still never completes: either the call leaves or `die` does.
+#[test]
+fn a_die_of_an_unknown_call_does_not_come_back() {
+    let fa = build_fa("sub fail2 { die shortm(@_) }\nsub fail3 { die Nope::thing(@_) }\nsub fail4 { my $m = shortm(@_); die $m }\nsub back { shortm(@_); 1 }\n");
+    for name in ["fail2", "fail3", "fail4"] {
+        assert_eq!(ends_of(&fa, name), Ends::UNWINDS, "{name}");
+        let local = fa.local_ends(sub_id(&fa, name));
+        assert!(local.is_some_and(|e| !e.completes()), "{name}: this file alone decides it never comes back: {local:?}");
+    }
+    assert_eq!(fa.local_ends(sub_id(&fa, "back")), None, "a sub that may come back waits for its callee's file");
+}
+
+/// A glob that installs a named sub installs that sub: each name the loop
+/// installs reads through to the sub of its own iteration.
+#[test]
+fn a_glob_installed_sub_ends_as_the_sub_it_names() {
+    let fa = build_fa(
+        "package Carp;\nour @EXPORT = qw(croak carp);\nsub croak { die @_ }\nsub carp { warn @_ }\n*{\"warnings::$_\"} = \\&$_ foreach @EXPORT;\n*shout = \\&croak;\nsub later { die 'x' }\n*{\"Other::$_\"} = \\&$_ for qw(later);\n1;\n",
+    );
+    let in_pkg = |pkg: &str, name: &str| {
+        let s = fa.symbols().iter().find(|s| s.name == name && s.package.as_deref() == Some(pkg)).unwrap_or_else(|| panic!("{pkg}::{name}"));
+        fa.symbol_ends(s.id)
+    };
+    assert_eq!(in_pkg("warnings", "croak"), Ends::UNWINDS, "warnings::croak is Carp::croak");
+    assert!(in_pkg("warnings", "carp").completes(), "warnings::carp is Carp::carp");
+    assert_eq!(in_pkg("Carp", "shout"), Ends::UNWINDS, "a single install pairs directly");
+    assert_eq!(in_pkg("Other", "later"), Ends::UNWINDS, "the sub it names may be declared after the install");
+    let alias = fa.symbols().iter().find(|s| s.name == "croak" && s.package.as_deref() == Some("warnings")).unwrap().id;
+    assert!(fa.local_ends(alias).is_some_and(|e| !e.completes()), "this file alone decides it");
+}

@@ -354,6 +354,7 @@ fn build_once(
         dispatch_dedup: std::collections::HashSet::new(),
         framework_modes: std::collections::HashMap::new(),
         consts: Default::default(),
+        glob_aliases: Vec::new(),
         var_decls: std::collections::HashMap::new(),
         declared_constants: std::collections::HashMap::new(),
         export_member_sites: Vec::new(),
@@ -972,11 +973,44 @@ impl<'a> Builder<'a> {
     /// Method-call return edges (`Expression(refidx) → Edge(Member{package, method})`)
     /// are emitted later — by `emit_method_call_return_edges` from
     /// inside the worklist, once `invocant_class` is filled.
+    /// A sub a glob installs from a named sub is that sub: calling it
+    /// returns what the sub returns and ends as it ends. Only a sub this
+    /// file declares is followed; any other source leaves the installed
+    /// name stating nothing.
+    fn seed_glob_aliases(&mut self) {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let aliases = std::mem::take(&mut self.glob_aliases);
+        let installed: std::collections::HashSet<SymbolId> = aliases.iter().map(|(a, _, _)| *a).collect();
+        for (alias, pkg, name) in &aliases {
+            let Some(source) = self.symbols.iter().find(|s| {
+                matches!(s.kind, SymKind::Sub | SymKind::Method)
+                    && !installed.contains(&s.id)
+                    && s.name == *name
+                    && s.package.as_deref() == Some(pkg.as_str())
+            }) else {
+                continue;
+            };
+            let (source, span) = (source.id, self.symbols[alias.0 as usize].span);
+            for (from, to) in [
+                (WitnessAttachment::Symbol(*alias), WitnessAttachment::Symbol(source)),
+                (WitnessAttachment::SymbolEffects(*alias), WitnessAttachment::SymbolEffects(source)),
+            ] {
+                self.push_witness(Witness {
+                    attachment: from,
+                    source: WitnessSource::Builder("glob_alias".into()),
+                    payload: WitnessPayload::Edge(to),
+                    span,
+                });
+            }
+        }
+    }
+
     pub(super) fn populate_witness_bag(&mut self) {
         use crate::model::witnesses::{
             Witness, WitnessAttachment, WitnessPayload, WitnessSource,
         };
         self.seed_arg_windows();
+        self.seed_glob_aliases();
 
         // Invocant mutations on hash keys.
         //

@@ -276,7 +276,7 @@ impl LanguageServer for Backend {
             if !refused.is_empty() {
                 client
                     .show_message(
-                        MessageType::WARNING,
+                        MessageType::ERROR,
                         format!("perl-lsp: {} plugin(s) not loaded:\n{}", refused.len(), refused.join("\n")),
                     )
                     .await;

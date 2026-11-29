@@ -1311,9 +1311,23 @@ impl<'a> Builder<'a> {
             return;
         }
         let names = self.glob_install_names(glob_node, assign_node);
+        // `\&name` installs `name`'s sub: pair each installed name with the
+        // name it reads, one loop iteration at a time.
+        let pairs: Vec<(String, String)> = self
+            .per_iteration(assign_node, |b| {
+                match (b.glob_install_names(glob_node, assign_node).as_slice(), b.extract_names_from_refgen(right).as_slice()) {
+                    ([installed], [source]) => Some((installed.clone(), source.clone())),
+                    _ => None,
+                }
+            })
+            .into_iter()
+            .flatten()
+            .collect();
+        let at_package = self.import_scope_at(assign_node.start_position()).package().to_string();
         let sel_span = node_to_span(glob_node);
         let def_span = node_to_span(assign_node);
         for name in names {
+            let source = pairs.iter().find(|(installed, _)| *installed == name).map(|(_, source)| source.clone());
             // Glob into another package (`*Other::foo = ...`) installs `foo`;
             // local call sites and goto use the unqualified tail. The glob
             // string's package prefix is authoritative for attribution:
@@ -1330,7 +1344,7 @@ impl<'a> Builder<'a> {
             if local.is_empty() {
                 continue;
             }
-            self.add_symbol_in_package(
+            let alias = self.add_symbol_in_package(
                 local,
                 SymKind::Sub,
                 def_span,
@@ -1346,6 +1360,14 @@ impl<'a> Builder<'a> {
                 Namespace::Language,
                 target_pkg,
             );
+            if let Some(source) = source {
+                let spellings = &crate::model::conventions::PERL_SPELLINGS;
+                let (pkg, sub) = match crate::model::file_analysis::split_qualified(&source, spellings) {
+                    (Some(prefix), tail) if !prefix.is_empty() => (prefix.to_string(), tail.to_string()),
+                    _ => (at_package.clone(), source),
+                };
+                self.glob_aliases.push((alias, pkg, sub));
+            }
         }
     }
 

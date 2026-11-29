@@ -1604,3 +1604,67 @@ package Zoo::Bird; sub new { bless {}, shift }\n\
     let n = hover_at("$n");
     assert!(n.contains("*type: Numeric*"), "{n}");
 }
+
+/// A call naming its package (`Gap::fail()`, `Gap->fail`) that another
+/// file says never comes back ends the path, as an imported `fail()` does,
+/// including a sub that dies with a message another call builds.
+#[test]
+fn a_qualified_call_that_never_comes_back_ends_the_path() {
+    let provider_src = "package Gap;\nsub fail { die 'x' }\nsub wrapped { die shortm(@_) }\nsub later { my $m = shortm(@_); die $m }\n1;\n";
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.register_workspace_module(
+        std::path::PathBuf::from("/tmp/perl_lsp_qualified_ends_Gap.pm"),
+        std::sync::Arc::new(parse_analysis(provider_src)),
+    );
+    let consumer_src = "use Gap;\n\
+package Item; sub new { bless {}, shift } sub go {}\n\
+package main;\n\
+sub maybe { return undef unless 1; return Item->new }\n\
+sub a { my $i = maybe(); Gap::fail() unless defined $i; $i->go }\n\
+sub b { my $i = maybe(); Gap->fail unless defined $i; $i->go }\n\
+sub c { my $i = maybe(); Gap::wrapped() unless defined $i; $i->go }\n\
+sub d { my $i = maybe(); Gap::later() unless defined $i; $i->go }\n";
+    let consumer = parse_analysis(consumer_src);
+    for (row, sub) in [(4, "a"), (5, "b"), (6, "c"), (7, "d")] {
+        let line = consumer_src.lines().nth(row).unwrap();
+        let point = tree_sitter::Point { row, column: line.rfind("$i->go").unwrap() + 1 };
+        let h = consumer.hover_info(point, consumer_src, Some(&idx)).unwrap_or_default();
+        assert!(h.contains("*type: Item*"), "{sub}: {h}");
+    }
+}
+
+/// An imported name is the exporting package's own: Carp's alias loop
+/// installs a `croak` into `warnings` too, which says nothing of what
+/// `croak` imported from Carp does, so the import still ends the path.
+#[test]
+fn an_imported_dying_call_reads_its_exporters_package() {
+    let provider_src = "package Carp;\n\
+require Exporter;\nour @ISA = ('Exporter');\nour @EXPORT = qw(croak carp);\n\
+sub shortmess { my $m = join '', @_; return $m }\n\
+sub croak { die shortmess @_ }\n\
+sub carp { warn shortmess @_ }\n\
+*{\"warnings::$_\"} = \\&$_ foreach @EXPORT;\n\
+package DB;\nsub args { 1 }\n\
+1;\n";
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.register_workspace_module(
+        std::path::PathBuf::from("/tmp/perl_lsp_imported_ends_Carp.pm"),
+        std::sync::Arc::new(parse_analysis(provider_src)),
+    );
+    let consumer_src = "use Carp qw(croak carp);\n\
+package Item; sub new { bless {}, shift } sub go {}\n\
+package main;\n\
+sub maybe { return undef unless 1; return Item->new }\n\
+sub a { my $i = maybe(); croak('no') unless defined $i; $i->go }\n\
+sub b { my $i = maybe(); carp('no') unless defined $i; $i->go }\n";
+    let consumer = parse_analysis(consumer_src);
+    let hover_on = |row: usize| {
+        let line = consumer_src.lines().nth(row).unwrap();
+        let point = tree_sitter::Point { row, column: line.rfind("$i->go").unwrap() + 1 };
+        consumer.hover_info(point, consumer_src, Some(&idx)).unwrap_or_default()
+    };
+    let a = hover_on(4);
+    assert!(a.contains("*type: Item*"), "croak never comes back: {a}");
+    let b = hover_on(5);
+    assert!(b.contains("Maybe"), "carp comes back: {b}");
+}

@@ -200,11 +200,48 @@ pub struct ModuleEdgeIndexes {
     /// Koha and only bites on a CPAN-shaped tree.
     fed_modules: DashMap<String, FedKeys>,
     /// callable name → the modules declaring one of that name that never
-    /// comes back as far as its own file can tell, with how it ends
-    /// (`docs/adr/cfg-tier.md` §Effects): the one-hop answer for a gate on a
-    /// callable defined elsewhere, and the pre-filter that lets every other
-    /// gate pass unresolved. Derived from the same feed as `names`.
-    pub(super) ends: DashMap<String, Vec<(String, crate::model::witnesses::Ends)>>,
+    /// comes back as far as its own file can tell, with how each package's
+    /// callable of the name ends (`docs/adr/cfg-tier.md` §Effects): the
+    /// one-hop answer for a gate on a callable defined elsewhere, and the
+    /// pre-filter that lets every other gate pass unresolved. Derived from
+    /// the same feed as `names`.
+    pub(super) ends: DashMap<String, Vec<EndsRow>>,
+}
+
+/// One module's callables of one name, where at least one of them never
+/// comes back: how each package's ends, so a call that names its package
+/// (`Carp::croak`, or `croak` imported from Carp) reads that package's
+/// alone, and a sibling of the name in another package (Carp's
+/// `*{"warnings::$_"} = \&$_` installs) cannot widen it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct EndsRow {
+    module: String,
+    /// `None`: a callable no package holds (a pack's free function).
+    by_package: Vec<(Option<String>, crate::model::witnesses::Ends)>,
+    /// Another file of the module declares the name and comes back, in a
+    /// package the name list does not say: every package may.
+    widened: bool,
+}
+
+impl EndsRow {
+    /// Every package's callable of the name, joined.
+    fn joined(&self) -> crate::model::witnesses::Ends {
+        use crate::model::witnesses::Ends;
+        let e = self.by_package.iter().fold(Ends::empty(), |acc, (_, e)| acc | *e);
+        if self.widened { e | Ends::COMPLETES } else { e }
+    }
+
+    /// `package`'s callable of the name; `None` when the module declares
+    /// none there.
+    fn of_package(&self, package: &str) -> Option<crate::model::witnesses::Ends> {
+        use crate::model::witnesses::Ends;
+        match self.by_package.iter().find(|(p, _)| p.as_deref() == Some(package)) {
+            Some((_, e)) if self.widened => Some(*e | Ends::COMPLETES),
+            Some((_, e)) => Some(*e),
+            None if self.widened => Some(Ends::all()),
+            None => None,
+        }
+    }
 }
 
 /// The bucket keys one module was fed under, per map — the reverse record
@@ -234,9 +271,10 @@ struct FedNames {
     names: Vec<String>,
     providers: Vec<String>,
     bridges: Vec<String>,
-    /// The file's callables that never come back, by name: local answers
-    /// that need the bag, so recorded from the whole copy too.
-    ends: Vec<(String, crate::model::witnesses::Ends)>,
+    /// The file's callables by name and package, for each name one of
+    /// them never comes back under: local answers that need the bag, so
+    /// recorded from the whole copy too.
+    ends: Vec<(String, Vec<(Option<String>, crate::model::witnesses::Ends)>)>,
 }
 
 impl FedKeys {
@@ -308,28 +346,35 @@ impl ModuleEdgeIndexes {
         // of them: a second never-returning declaration joins the row, and
         // a declaration that comes back (no row of its own) widens it — in
         // either feed order, so ends go in before this file's names do.
-        use crate::model::witnesses::Ends;
         let fed_before = |name: &str| {
             self.names
                 .get(name)
                 .is_some_and(|b| b.as_slice().iter().any(|m| m == module_name))
         };
-        for (name, e) in &ends {
+        for (name, packages) in &ends {
             let came_back = fed_before(name);
             let mut rows = self.ends.entry(name.clone()).or_default();
-            match rows.iter_mut().find(|(m, _)| m == module_name) {
-                Some((_, row)) => *row |= *e,
-                None => rows.push((
-                    module_name.to_string(),
-                    if came_back { *e | Ends::COMPLETES } else { *e },
-                )),
+            match rows.iter_mut().find(|r| r.module == module_name) {
+                Some(row) => {
+                    for (p, e) in packages {
+                        match row.by_package.iter_mut().find(|(q, _)| q == p) {
+                            Some((_, have)) => *have |= *e,
+                            None => row.by_package.push((p.clone(), *e)),
+                        }
+                    }
+                }
+                None => rows.push(EndsRow {
+                    module: module_name.to_string(),
+                    by_package: packages.clone(),
+                    widened: came_back,
+                }),
             }
             fed.ends.insert(name);
         }
         for name in names.iter().filter(|n| !ends.iter().any(|(e, _)| e == *n)) {
             if let Some(mut rows) = self.ends.get_mut(name.as_str()) {
-                if let Some((_, row)) = rows.iter_mut().find(|(m, _)| m == module_name) {
-                    *row |= Ends::COMPLETES;
+                if let Some(row) = rows.iter_mut().find(|r| r.module == module_name) {
+                    row.widened = true;
                 }
             }
         }
@@ -407,7 +452,7 @@ impl ModuleEdgeIndexes {
             });
         }
         self.ends.retain(|_, rows| {
-            rows.retain(|(m, _)| m != module_name);
+            rows.retain(|r| r.module != module_name);
             !rows.is_empty()
         });
     }
@@ -498,7 +543,7 @@ impl ModuleEdgeIndexes {
         }
         for key in fed.ends.as_slice() {
             if let Some(mut rows) = self.ends.get_mut(key) {
-                rows.retain(|(m, _)| m != module_name);
+                rows.retain(|r| r.module != module_name);
             }
             self.ends.remove_if(key, |_, rows| rows.is_empty());
         }
@@ -515,11 +560,11 @@ impl ModuleEdgeIndexes {
     pub fn callable_ends(&self, name: &str) -> Option<crate::model::witnesses::Ends> {
         use crate::model::witnesses::Ends;
         let rows = self.ends.get(name)?;
-        let mut out = rows.iter().fold(Ends::empty(), |acc, (_, e)| acc | *e);
+        let mut out = rows.iter().fold(Ends::empty(), |acc, r| acc | r.joined());
         let unknown = self
             .names
             .get(name)
-            .is_some_and(|definers| definers.as_slice().iter().any(|m| !rows.iter().any(|(r, _)| r == m)));
+            .is_some_and(|definers| definers.as_slice().iter().any(|m| !rows.iter().any(|r| r.module == *m)));
         if unknown {
             out |= Ends::all();
         }
@@ -537,15 +582,18 @@ impl ModuleEdgeIndexes {
         let rows = self.ends.get(name);
         let mut out: Option<Ends> = None;
         for m in providers.as_slice() {
-            // A module declaring the name in any of its packages may declare
-            // it in this one.
             if !declarers.as_ref().is_some_and(|d| d.contains(m)) {
                 continue;
             }
-            let e = rows
-                .as_ref()
-                .and_then(|r| r.iter().find(|(r, _)| r == m).map(|(_, e)| *e))
-                .unwrap_or(Ends::all());
+            // A module with no row declares only callables of the name that
+            // may come back; one with a row says which package's is which.
+            let e = match rows.as_ref().and_then(|r| r.iter().find(|r| r.module == *m).cloned()) {
+                Some(row) => match row.of_package(class) {
+                    Some(e) => e,
+                    None => continue,
+                },
+                None => Ends::all(),
+            };
             out = Some(out.map_or(e, |o| o | e));
         }
         out.map_or(MemberEnds::Absent, MemberEnds::Declared)
@@ -567,16 +615,21 @@ impl ModuleEdgeIndexes {
             // One row per name: every callable of it the file defines, in
             // any package, joined, so a returning one anywhere in the file
             // keeps the row from closing a gate it may answer.
+            // Every package's callable of a name, kept for each name one of
+            // them never comes back under, so a returning one anywhere in
+            // the file keeps an unqualified ask from closing a gate it may
+            // answer, and a qualified ask reads its own package.
             ends: {
-                let mut by_name: std::collections::BTreeMap<&str, Ends> = std::collections::BTreeMap::new();
+                type ByPackage<'s> = std::collections::BTreeMap<Option<&'s str>, Ends>;
+                let mut by_name: std::collections::BTreeMap<&str, ByPackage> = std::collections::BTreeMap::new();
                 for s in analysis.symbols().iter().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
                     let e = analysis.local_ends(s.id).unwrap_or(Ends::all());
-                    *by_name.entry(s.name.as_str()).or_insert(Ends::empty()) |= e;
+                    *by_name.entry(s.name.as_str()).or_default().entry(s.package.as_deref()).or_insert(Ends::empty()) |= e;
                 }
                 by_name
                     .into_iter()
-                    .filter(|(_, e)| !e.contains(Ends::COMPLETES))
-                    .map(|(n, e)| (n.to_string(), e))
+                    .filter(|(_, packages)| packages.values().any(|e| !e.contains(Ends::COMPLETES)))
+                    .map(|(n, packages)| (n.to_string(), packages.into_iter().map(|(p, e)| (p.map(str::to_string), e)).collect()))
                     .collect()
             },
         }

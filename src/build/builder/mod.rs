@@ -401,6 +401,10 @@ struct Builder<'a> {
     /// Known compile-time string values, accumulated during the walk and
     /// keyed by what each name resolves to (`consts.rs`).
     consts: consts::ConstTable,
+    /// Subs a glob installs from a named sub (`*a = \&b`): the installed
+    /// symbol and the `(package, name)` it reads, joined post-walk because
+    /// the sub it names may be declared later in the file.
+    glob_aliases: Vec<(SymbolId, String, String)>,
     /// Variable/field declarations by sigiled name, then scope, in walk
     /// order — the walk-time half of variable visibility, for
     /// `binding_key_in`. Name first so a lookup borrows the name it is

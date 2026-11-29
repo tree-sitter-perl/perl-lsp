@@ -4596,14 +4596,28 @@ impl ReducerRegistry {
                     // unresolved. One whose answer runs through its own
                     // callees elsewhere is the top until the whole-program
                     // engine carries it (`TODO(effect-wrappers)`).
-                    None => q.context?.module_index?.callable_ends(name),
+                    // An exported name is the exporting package's own: a
+                    // sibling of the name another package of that file holds
+                    // is not what the import runs. An exporter whose package
+                    // declares no callable of the name re-exports one, which
+                    // the exporters that declare it answer for.
+                    None => {
+                        let idx = q.context?.module_index?;
+                        let declared = idx
+                            .find_exporters(name)
+                            .iter()
+                            .filter_map(|m| match idx.member_ends(m, name) {
+                                crate::model::file_analysis::MemberEnds::Declared(e) => Some(e),
+                                _ => None,
+                            })
+                            .reduce(|a, e| a | e);
+                        declared.or_else(|| idx.callable_ends(name))
+                    }
                 }
             }
             // A class the call names runs that class's resolution of the
             // name, whatever subclasses exist.
-            Callee::Method { name, lookup: Lookup::Named(class), .. } => {
-                ask(state, WitnessAttachment::effects_of(class.clone(), name.clone()))
-            }
+            Callee::Method { name, lookup: Lookup::Named(class), .. } => self.resolved_member_ends(bag, q, state, class, name),
             Callee::Method { name, lookup: Lookup::Super { writer }, .. } => {
                 let ctx = q.context?;
                 let parents = crate::model::file_analysis::parents_of(
@@ -4632,7 +4646,18 @@ impl ReducerRegistry {
             }
             // A constructor's effect and a code reference's target are not
             // pinned by the call.
-            Callee::Package { package, name } => ask(state, WitnessAttachment::effects_of(package.clone(), name.clone())),
+            // A qualified call runs the package's own sub: no MRO.
+            Callee::Package { package, name } => {
+                let att = WitnessAttachment::effects_of(package.clone(), name.clone());
+                let WitnessAttachment::Member { space, .. } = &att else { unreachable!("effects_of is a member") };
+                if bag.iter_attachment(&att).next().is_some() || defines_member_here(bag, package, *space, name) {
+                    return ask(state, att);
+                }
+                match q.context?.module_index?.member_ends(package, name) {
+                    crate::model::file_analysis::MemberEnds::Declared(e) => Some(e),
+                    _ => None,
+                }
+            }
             Callee::Construct { .. } | Callee::Value(_) => None,
         }
     }

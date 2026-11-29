@@ -174,7 +174,11 @@ monaco.editor.registerEditorOpener({
 // The server's own diagnostics are kept beside the markers: a code action
 // request must send them back as the server wrote them.
 const diagnostics = new Map();
+// The pull verbs the server asks the page to re-ask once dependencies land
+// under the open files: their answers were made without them.
+const refreshed = { 'workspace/inlayHint/refresh': new monaco.Emitter(), 'workspace/semanticTokens/refresh': new monaco.Emitter() };
 function onNotification(method, params) {
+  refreshed[method]?.fire();
   if (method !== 'textDocument/publishDiagnostics') return;
   const model = monaco.editor.getModel(monaco.Uri.parse(params.uri));
   if (!model) return;
@@ -222,6 +226,7 @@ async function connect() {
         rename: { prepareSupport: true },
         codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ['quickfix'] } } },
       },
+      workspace: { inlayHint: { refreshSupport: true }, semanticTokens: { refreshSupport: true } },
     },
   });
   server.notify('initialized', {});
@@ -371,6 +376,7 @@ if (capabilities.renameProvider) L.registerRenameProvider(LANGUAGE, {
 });
 
 if (capabilities.inlayHintProvider) L.registerInlayHintsProvider(LANGUAGE, {
+  onDidChangeInlayHints: refreshed['workspace/inlayHint/refresh'].event,
   async provideInlayHints(model, range) {
     const r = await ask('textDocument/inlayHint', {
       textDocument: { uri: model.uri.toString() },
@@ -448,6 +454,7 @@ if (capabilities.selectionRangeProvider) L.registerSelectionRangeProvider(LANGUA
 const semantic = capabilities.semanticTokensProvider;
 if (semantic?.full) L.registerDocumentSemanticTokensProvider(LANGUAGE, {
   getLegend: () => semantic.legend,
+  onDidChange: refreshed['workspace/semanticTokens/refresh'].event,
   async provideDocumentSemanticTokens(model) {
     const r = await ask('textDocument/semanticTokens/full', { textDocument: { uri: model.uri.toString() } });
     return r && { data: new Uint32Array(r.data), resultId: r.resultId };
