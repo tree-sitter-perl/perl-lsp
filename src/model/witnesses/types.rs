@@ -548,6 +548,7 @@ impl ReturnExpr {
                 branches.iter_mut().for_each(|(_, r)| r.for_each_attachment_mut(f))
             }
             ReturnExpr::Of(a) => f(a),
+            ReturnExpr::New(inner) => inner.for_each_attachment_mut(f),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) => {}
         }
     }
@@ -1064,6 +1065,13 @@ pub enum ReturnExpr {
     /// computed without them. The registry resolves it before a reducer
     /// sees the expression.
     Of(WitnessAttachment),
+    /// A new value of the class the inner expression evaluates to (`bless
+    /// {}, $class` is `New(ReceiverOr(enclosing))`): the class and its class
+    /// marks carry over, the inner value's own marks don't, so "returns the
+    /// receiver" and "builds on the receiver's class" stay apart.
+    ///
+    /// Kept at the END for bincode variant-index stability.
+    New(Box<ReturnExpr>),
 }
 
 impl ReturnExpr {
@@ -1078,6 +1086,7 @@ impl ReturnExpr {
             ReturnExpr::UnionOnArgs { branches } => ReturnExpr::UnionOnArgs {
                 branches: branches.iter().map(|(g, e)| (g.clone(), e.map_of(f))).collect(),
             },
+            ReturnExpr::New(inner) => ReturnExpr::New(Box::new(inner.map_of(f))),
             other => other.clone(),
         }
     }
@@ -1088,6 +1097,7 @@ impl ReturnExpr {
         match self {
             ReturnExpr::Of(_) => true,
             ReturnExpr::UnionOnArgs { branches } => branches.iter().any(|(_, e)| e.reads_attachments()),
+            ReturnExpr::New(inner) => inner.reads_attachments(),
             _ => false,
         }
     }

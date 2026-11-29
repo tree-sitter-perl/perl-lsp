@@ -96,6 +96,20 @@ pub struct Mark {
     pub ns: String,
     pub key: String,
     pub value: String,
+    #[serde(default)]
+    pub scope: MarkScope,
+}
+
+/// What a [`Mark`] describes, which decides whether it survives a
+/// construction (`ReturnExpr::New`, `Callee::Construct`): a new value of a
+/// branded class keeps the class's marks and none of the old value's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum MarkScope {
+    /// This value (a route's controller default, an app instance).
+    #[default]
+    Value,
+    /// The class the value is an instance of.
+    Class,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1064,6 +1078,24 @@ impl InferredType {
     /// Brand `base` with `marks`: a branded base contributes its own marks
     /// underneath (the new ones win per `(ns, key)`), and no marks at all is
     /// the plain base. The one constructor, so `Branded` stays canonical.
+    /// The marks on this value that describe its class.
+    pub fn class_marks(&self) -> Vec<Mark> {
+        match self {
+            InferredType::Branded { marks, .. } => marks.iter().filter(|m| m.scope == MarkScope::Class).cloned().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// A new value of this value's class: the class and its class marks,
+    /// none of this value's own.
+    pub fn constructed(self) -> InferredType {
+        let class = self.class_marks();
+        match self {
+            InferredType::Branded { base, .. } => InferredType::branded(*base, class),
+            other => other,
+        }
+    }
+
     pub fn branded(base: InferredType, marks: Vec<Mark>) -> InferredType {
         let (base, mut all) = match base {
             InferredType::Branded { base, marks } => (*base, marks),
@@ -1114,7 +1146,7 @@ impl InferredType {
         marks.retain(|m| m.ns != ns || !drop.contains(&m.key));
         let set = set
             .iter()
-            .map(|(k, v)| Mark { ns: ns.to_string(), key: k.clone(), value: v.clone() })
+            .map(|(k, v)| Mark { ns: ns.to_string(), key: k.clone(), value: v.clone(), scope: MarkScope::Value })
             .collect();
         InferredType::branded(InferredType::branded(base, marks), set)
     }

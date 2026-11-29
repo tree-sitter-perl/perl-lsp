@@ -412,7 +412,7 @@ impl<'a> Builder<'a> {
                             ),
                             None => crate::model::witnesses::ReturnExpr::Receiver,
                         };
-                        Some(WitnessPayload::ReturnExpr(re))
+                        Some(WitnessPayload::ReturnExpr(crate::model::witnesses::ReturnExpr::New(Box::new(re))))
                     }
                     // Fixed class: string / bareword / __PACKAGE__ / `ref` of a
                     // non-invocant.

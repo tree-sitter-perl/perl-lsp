@@ -403,7 +403,7 @@ fn test_variable_symbol() {
         .filter(|s| s.kind == SymKind::Variable && s.name == "$x")
         .collect();
     assert_eq!(vars.len(), 1);
-    if let SymbolDetail::Variable { sigil, decl_kind } = &vars[0].detail {
+    if let SymbolDetail::Variable { sigil, decl_kind, .. } = &vars[0].detail {
         assert_eq!(*sigil, '$');
         assert_eq!(*decl_kind, DeclKind::My);
     } else {

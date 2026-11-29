@@ -4169,8 +4169,15 @@ impl ReducerRegistry {
             // whatever its constructor declares: no constructor here answers
             // anything else, so the constructor is navigation's to find
             // (`resolve_constructor_in_ancestors`), never the value's.
+            // A construction on the receiver's class (`new static`, `cls()`)
+            // keeps that class's marks and none of the receiver value's.
             Callee::Construct { lookup } => {
-                return lookup_classes(lookup, &recv).into_iter().next().map(InferredType::ClassName);
+                let class = lookup_classes(lookup, &recv).into_iter().next()?;
+                let marks = match lookup {
+                    Lookup::Receiver => recv.as_ref().map(InferredType::class_marks).unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                return Some(InferredType::branded(InferredType::ClassName(class), marks));
             }
             Callee::Method { name, lookup, .. } => {
                 let classes = lookup_classes(lookup, &recv);

@@ -187,6 +187,11 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         Capture::Mark(m) => f | m.flag(),
         _ => f,
     });
+    // A written return type: a hint would echo it.
+    let flags = match mine(Capture::RetType) {
+        Some(_) => flags | crate::model::file_analysis::SymbolFlags::DECLARED_RETURN,
+        None => flags,
+    };
     let symbol = SkelSymbol {
         name: shaped,
         kind,

@@ -163,7 +163,7 @@ impl<'a> Builder<'a> {
             SymKind::Variable,
             span,
             span,
-            SymbolDetail::Variable { sigil, decl_kind: DeclKind::Our },
+            SymbolDetail::Variable { sigil, decl_kind: DeclKind::Our, initializer: crate::model::file_analysis::Initializer::Opaque },
         );
         self.add_ref(RefKind::Variable, span, name, AccessKind::Declaration);
     }
@@ -1331,8 +1331,20 @@ impl<'a> Builder<'a> {
         // Check for type inference from RHS
         if let Some(left) = node.field(Field::Left) {
             if left.is(Kind::VariableDeclaration) {
-                // Visit the declaration
+                let first = self.symbols.len();
                 self.visit_variable_decl(left);
+                // A one-variable declaration owns the whole value; a list
+                // declaration's targets each take a part of it.
+                if self.symbols.len() == first + 1
+                    && crate::cst::assign_op(node) == Some(crate::cst::AssignOp::Plain)
+                {
+                    if let Some(right) = self.assignment_rhs(node) {
+                        let init = self.initializer_of(right);
+                        if let SymbolDetail::Variable { initializer, .. } = &mut self.symbols[first].detail {
+                            *initializer = init;
+                        }
+                    }
+                }
             }
             for (var, fold) in std::mem::take(&mut const_writes) {
                 let at = node;
@@ -1364,6 +1376,23 @@ impl<'a> Builder<'a> {
         } else {
             // No left field — just visit children
             self.queue_children(node);
+        }
+    }
+
+    /// How much of its value's type a declaration's right-hand side spells
+    /// (`crate::model::file_analysis::Initializer`).
+    fn initializer_of(&self, right: Node<'a>) -> crate::model::file_analysis::Initializer {
+        use crate::model::file_analysis::Initializer;
+        let right = crate::cst::peel_groups(right);
+        if crate::cst::is_literal_value(right) {
+            return Initializer::Literal;
+        }
+        match crate::cst::class_invocant(right, self.source) {
+            Some(inv) => match self.token_class(inv).or_else(|| inv.utf8_text(self.source).ok().map(str::to_string)) {
+                Some(class) => Initializer::NamedClassCall(class),
+                None => Initializer::Opaque,
+            },
+            None => Initializer::Opaque,
         }
     }
 

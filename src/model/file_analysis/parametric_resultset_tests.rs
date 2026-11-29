@@ -1434,7 +1434,7 @@ fn a_parameterised_type_is_markdown_prose_in_hover() {
     assert_eq!(markdown_prose("Row<Product>"), "Row&lt;Product>");
     assert_eq!(markdown_prose("Box<int&>"), "Box&lt;int&amp;>");
     assert_eq!(
-        callable_hover_tail(Some(("class", "Box<int>")), Some("Row<Product>"), None),
+        callable_hover_tail(Some(("class", "Box<int>")), Some("Row<Product>"), None, None),
         "\n\n*class Box&lt;int>*\n\n*returns: Row&lt;Product>*"
     );
 }

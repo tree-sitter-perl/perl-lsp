@@ -1276,6 +1276,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         // The registry resolves `Of` before reducing; one left here had no answer.
         ReturnExpr::Of(_) => None,
         ReturnExpr::ReceiverOr(fallback) => Some(q.receiver.clone().unwrap_or_else(|| fallback.clone())),
+        ReturnExpr::New(inner) => eval_return_expr(inner, q).map(InferredType::constructed),
         ReturnExpr::Operator(op) => match op {
             ParametricOp::RowOf(inner) => {
                 // Project eagerly: `RowOf` only has meaning over a

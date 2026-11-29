@@ -895,9 +895,12 @@ impl SkeletonAnalysis {
             }
             out
         };
-        // A receiver parameter holds an object of its method's class (the
-        // method-class table's answer for the scope it binds in: a header
-        // parameter binds in the body), flagged and typed from its binding on.
+        // A receiver parameter holds the object the call is made on, an
+        // object of its method's class where no call says (the method-class
+        // table's answer for the scope it binds in: a header parameter binds
+        // in the body), flagged and typed from its binding on. Late-bound as
+        // php's `$this` and Perl's `$self` are, so an inherited method sees
+        // the subclass and a fluent one hands its receiver back.
         let mut receiver_witnesses: Vec<crate::model::witnesses::Witness> = Vec::new();
         {
             use crate::model::witnesses::{Witness, WitnessAttachment as WA, WitnessPayload as WP, WitnessSource};
@@ -908,7 +911,7 @@ impl SkeletonAnalysis {
                 receiver_witnesses.push(Witness {
                     attachment: WA::Variable { name: sym.name.clone(), scope: sym.scope },
                     source: WitnessSource::Builder("receiver".into()),
-                    payload: WP::InferredType(InferredType::ClassName(class)),
+                    payload: WP::ReturnExpr(crate::model::witnesses::ReturnExpr::ReceiverOr(InferredType::ClassName(class))),
                     span: Span { start: span.start, end: span.start },
                 });
             }

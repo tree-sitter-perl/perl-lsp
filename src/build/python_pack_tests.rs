@@ -2091,7 +2091,7 @@ fn a_write_hovers_the_value_it_writes() {
     assert!(hover(Point::new(8, 0)).contains("\nf: m.Bar\n"), "{}", hover(Point::new(8, 0)));
     assert!(hover(Point::new(9, 4)).contains("\nf: m.Bar\n"), "{}", hover(Point::new(9, 4)));
     let me = hover(Point::new(1, 8));
-    assert!(me.ends_with("*method*\n\n*class m.Foo*\n\n*returns: m.Foo*"), "{me}");
+    assert!(me.ends_with("*method*\n\n*class m.Foo*\n\n*returns: m.Foo, its receiver `self`*"), "{me}");
 }
 
 /// Past an `if`, a variable a branch rebinds holds what every path leaves

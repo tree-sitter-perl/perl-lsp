@@ -3732,3 +3732,96 @@ fn row_types_keep_their_size() {
     assert!(size_of::<SymbolDetail>() <= 80, "SymbolDetail: {}", size_of::<SymbolDetail>());
     assert!(size_of::<Symbol>() <= 416, "Symbol: {}", size_of::<Symbol>());
 }
+
+/// Every hint in `src`, as `line: label` (1-based lines).
+fn render_type_hints(src: &str) -> Vec<String> {
+    let fa = build_fa_from_source(src);
+    fa.type_hints(Point { row: 0, column: 0 }..=Point { row: usize::MAX, column: usize::MAX }, None).into_iter().map(|h| format!("{}: {}", h.at.row + 1, h.label)).collect()
+}
+
+/// A hint shows only what the declaration doesn't already spell
+/// (docs/adr/inlay-hints.md).
+#[test]
+fn type_hints_skip_what_the_declaration_spells() {
+    let src = "\
+package Cart;
+sub new { my ($class, %a) = @_; return bless {%a}, $class }
+sub add { my ($self, $x) = @_; push @{$self->{l}}, $x; return $self }
+sub with_tax { my ($self) = @_; return ref($self)->new(%$self) }
+sub reset { my ($self) = @_; return Cart->new }
+sub nothing_known { return $_[0]{x} }
+package main;
+my $cart = Cart->new;
+my $cfg = { port => 8080 };
+my $cb = sub { 1 };
+my $n = -1;
+my $label = $ENV{X} ? 'a' : 'b';
+my $other = $cart->reset;
+my %flags;
+sub f { die \"bad: @_\" }
+for my $x (1) { $_ for 1 }
+";
+    assert_eq!(
+        render_type_hints(src),
+        vec![
+            "2: → Self",
+            "3: → $self",
+            // TODO(self-through-receiver-var): `ref($self)->new` builds on
+            // the receiver's class, but `$self` holds its declared class,
+            // not the receiver the call is made on, so this reads `Cart`.
+            "4: → Cart",
+            "5: → Cart",
+            "13: : Cart",
+        ],
+    );
+}
+
+/// `→ $self` only when the callable hands back its own receiver, unwritten.
+#[test]
+fn type_hints_fluent_needs_the_untouched_own_receiver() {
+    let src = "\
+package Node;
+sub up { my $self = shift; $self = $self->{parent} while $self->{parent}; return $self }
+sub cb { my ($self) = @_; return sub { return $self } }
+sub me { my ($self) = @_; return ($self) }
+package main;
+my $x = (Node->new);
+my $b = 1 == 2;
+";
+    let hints = render_type_hints(src);
+    assert!(!hints.iter().any(|h| h.ends_with("→ $self") && !h.starts_with("4:")), "{hints:?}");
+    assert!(!hints.iter().any(|h| h.starts_with("6:") || h.starts_with("7:")), "{hints:?}");
+}
+
+/// Fluent and `Self` follow the receiver through calls: handing back what
+/// a fluent call returns is fluent, a construction on the receiver's class
+/// (inline or through a variable) is `Self`.
+#[test]
+fn type_hints_receiver_relation_composes_through_calls() {
+    let src = "\
+package Foo;
+sub new { my $class = shift; bless {}, $class }
+sub f { my $s = shift; return $s }
+sub a { my $self = shift; return $self->f }
+sub c { my $self = shift; return $self->new }
+sub e { my $self = shift; my $o = bless {}, ref $self; return $o }
+sub reset { return Foo->new }
+";
+    let hints = render_type_hints(src);
+    for want in ["2: → Self", "3: → $s", "4: → $self", "5: → Self", "6: → Self", "7: → Foo"] {
+        assert!(hints.iter().any(|h| h == want), "{want} missing from {hints:?}");
+    }
+}
+
+/// A Corinna `method`'s implicit `$self` is the receiver, so it gets no
+/// hint of its own.
+#[test]
+fn type_hints_skip_corinna_implicit_self() {
+    let src = "\
+use v5.38;
+use experimental 'class';
+class Order;
+method total { return 1 }
+";
+    assert_eq!(render_type_hints(src), vec!["4: → Numeric"]);
+}

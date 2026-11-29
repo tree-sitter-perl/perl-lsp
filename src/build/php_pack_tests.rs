@@ -1599,7 +1599,7 @@ fn a_chained_member_resolves_across_files_and_hovers_its_return() {
     let hover = fa.hover_info(at(RETURNS, "clock()->tick", 0), RETURNS, None).unwrap_or_default();
     assert!(hover.contains("*returns: Lib\\Clock*"), "{hover}");
     let hover = fa.hover_info(at(RETURNS, "with()->again", 0), RETURNS, None).unwrap_or_default();
-    assert!(hover.contains("*returns: App\\Builder*"), "{hover}");
+    assert!(hover.contains("*returns: App\\Builder, the receiver's class (`Self`)*"), "{hover}");
 }
 
 /// Hover on a typed call into another file shows the method's declaration
@@ -1701,7 +1701,7 @@ fn an_inherited_declared_return_types_the_chain_across_files() {
     let mut open = (*child).clone();
     open.enrich_imported_types_with_keys(Some(&ws.idx));
     let hover = |needle: &str| open.hover_info(at(FLUENT_CHILD, needle, 0), FLUENT_CHILD, Some(&ws.idx)).unwrap_or_default();
-    assert!(hover("where()->first();").contains("*returns: App\\Users*"), "{}", hover("where()->first();"));
+    assert!(hover("where()->first();").contains("*returns: App\\Users, the receiver's class (`Self`)*"), "{}", hover("where()->first();"));
     assert!(hover("first()->id").contains("*returns: Lib\\Row*"), "{}", hover("first()->id"));
 }
 
@@ -5063,7 +5063,9 @@ fn a_callable_hovers_its_owner_return_and_docblock() {
     assert!(twice.contains("*class App\\Foo*\n\n*returns: int|float*\n\nTwice the count."), "{twice}");
     assert_eq!(hover("twice();", 0), twice, "a call shows what the declaration does");
     let me = hover("me()", 0);
-    assert!(me.contains("*class App\\Foo*\n\n*returns: App\\Foo*"), "an inferred return: {me}");
+    // TODO(pack-receiver-symbol): `return $this` hands back the receiver,
+    // but php never declares `$this`, so there is no spelling to name it by.
+    assert!(me.contains("*class App\\Foo*\n\n*returns: App\\Foo, the receiver's class (`Self`)*"), "an inferred return: {me}");
     assert!(!me.contains("Not a docblock"), "{me}");
     let make = hover("make(int", 0);
     assert!(make.contains("*function*\n\n*namespace App*\n\n*returns: App\\Foo*\n\nBuild one."), "{make}");

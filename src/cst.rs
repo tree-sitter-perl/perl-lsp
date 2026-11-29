@@ -326,6 +326,41 @@ pub(crate) fn literal_shape(node: Node) -> Option<LiteralShape> {
     })
 }
 
+/// A value whose spelling is its type: a ref constructor or quote-like
+/// whatever it holds, a scalar literal, or a list, operator or ternary
+/// whose every operand is one.
+pub(crate) fn is_literal_value(node: Node) -> bool {
+    match node.kind_of() {
+        Kind::AnonymousArrayExpression
+        | Kind::AnonymousHashExpression
+        | Kind::AnonymousSubroutineExpression
+        | Kind::QuotedRegexp
+        | Kind::QuotedWordList
+        | Kind::RefgenExpression
+        | Kind::StringLiteral
+        | Kind::InterpolatedStringLiteral
+        | Kind::Number
+        | Kind::UndefExpression
+        | Kind::StubExpression => true,
+        // Which branch runs is the condition's business; either way the
+        // value is one of two literals.
+        Kind::ConditionalExpression => [Field::Consequent, Field::Alternative]
+            .into_iter()
+            .all(|f| node.field(f).is_some_and(is_literal_value)),
+        Kind::ListExpression
+        | Kind::ParenthesizedExpression
+        | Kind::UnaryExpression
+        | Kind::BinaryExpression
+        | Kind::EqualityExpression
+        | Kind::RelationalExpression
+        | Kind::LogicalNotExpression => {
+            let mut operands = node.elements().peekable();
+            operands.peek().is_some() && operands.all(is_literal_value)
+        }
+        _ => false,
+    }
+}
+
 /// A list literal ([`LiteralShape::List`]).
 pub(crate) fn is_list_literal(node: Node) -> bool {
     literal_shape(node) == Some(LiteralShape::List)
@@ -1682,7 +1717,6 @@ pub(crate) fn is_element_access_base<'t>(syn: &SyntaxForest<'t>, node: Node<'t>)
 /// comes from inference. The caller resolves `__PACKAGE__` — the enclosing
 /// package is builder state this layer doesn't hold.
 pub(crate) fn constructor_invocant<'a>(node: Node<'a>, src: &'a [u8]) -> Option<Node<'a>> {
-    use crate::model::conventions::InvocantText;
     let call = MethodCall::cast(node)?;
     if !call
         .method()?
@@ -1691,6 +1725,15 @@ pub(crate) fn constructor_invocant<'a>(node: Node<'a>, src: &'a [u8]) -> Option<
     {
         return None;
     }
+    class_invocant(node, src)
+}
+
+/// `Class->m(...)` — a method call whose invocant names a class (`Foo::Bar`
+/// or `__PACKAGE__`), whatever the method. `None` for a variable or
+/// positional invocant. The caller resolves `__PACKAGE__`.
+pub(crate) fn class_invocant<'a>(node: Node<'a>, src: &'a [u8]) -> Option<Node<'a>> {
+    use crate::model::conventions::InvocantText;
+    let call = MethodCall::cast(node)?;
     let inv_node = call.invocant()?;
     let inv = inv_node.text(src)?;
     match InvocantText::parse(inv) {

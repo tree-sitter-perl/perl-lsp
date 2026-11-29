@@ -215,32 +215,41 @@ end)
 
 -- ── 5a: inlay hints ─────────────────────────────────────────────────
 
-t.test("inlay hint: $calc shows Calculator type", function()
-  local N = "inlay hint: $calc shows Calculator type"
+local function hint_labels(line)
+  local out = {}
+  for _, h in ipairs(lsp.inlay_hints(buf, line, line)) do
+    table.insert(out, type(h.label) == "string" and h.label or (h.label[1] and h.label[1].value or ""))
+  end
+  return out
+end
+
+-- A hint shows only what the declaration doesn't already spell
+-- (docs/adr/inlay-hints.md): the call names the class here.
+t.test("inlay hint: $calc = Calculator->new shows none", function()
+  local N = "inlay hint: $calc = Calculator->new shows none"
   local line, _ = b.find_pos(buf, "my $calc = Calculator->new")
   if not t.ok(N, line, "couldn't find '$calc' declaration") then return end
-  local hints = lsp.inlay_hints(buf, line, line)
-  if not t.ok(N, #hints > 0, "no inlay hints returned") then return end
-  local found = false
-  for _, h in ipairs(hints) do
-    local label = type(h.label) == "string" and h.label or (h.label[1] and h.label[1].value or "")
-    if label:find("Calculator") then found = true; break end
-  end
-  if t.ok(N, found, "no hint mentioning Calculator") then t.pass(N) end
+  local labels = hint_labels(line)
+  if t.eq(N, 0, #labels, "hints: [" .. table.concat(labels, ", ") .. "]") then t.pass(N) end
 end)
 
-t.test("inlay hint: $p shows Point type", function()
-  local N = "inlay hint: $p shows Point type"
-  local line, _ = b.find_pos(buf, "my $p = Point->new")
-  if not t.ok(N, line, "couldn't find '$p' declaration") then return end
-  local hints = lsp.inlay_hints(buf, line, line)
-  if not t.ok(N, #hints > 0, "no inlay hints returned") then return end
-  local found = false
-  for _, h in ipairs(hints) do
-    local label = type(h.label) == "string" and h.label or (h.label[1] and h.label[1].value or "")
-    if label:find("Point") then found = true; break end
+t.test("inlay hint: sub get_self shows → $self", function()
+  local N = "inlay hint: sub get_self shows → $self"
+  local line = b.find_line(buf, "^sub get_self")
+  if not t.ok(N, line, "couldn't find 'sub get_self'") then return end
+  local labels = hint_labels(line)
+  if t.eq(N, "→ $self", labels[1], "hints: [" .. table.concat(labels, ", ") .. "]") then t.pass(N) end
+end)
+
+t.test("hover: ->get_self() call says it returns its receiver", function()
+  local N = "hover: ->get_self() call says it returns its receiver"
+  local line, col = b.find_pos(buf, "$calc->get_self()->add(1, 2)")
+  if not t.ok(N, line, "couldn't find '->get_self()' call") then return end
+  local text = lsp.hover_text(buf, line, col + 8)  -- on get_self
+  if not t.ok(N, text, "no hover result") then return end
+  if t.ok(N, type(text) == "string" and text:find("its receiver `$self`", 1, true), "hover should name the receiver, got: " .. tostring(text)) then
+    t.pass(N)
   end
-  if t.ok(N, found, "no hint mentioning Point") then t.pass(N) end
 end)
 
 t.test("inlay hint: $db_config shows HashRef type", function()

@@ -71,8 +71,8 @@ end)
 
 -- ── 5. Bless patterns ──────────────────────────────────────────────
 
-t.test("hint: sub new in Widget shows → Widget", function()
-  local N = "hint: sub new in Widget shows → Widget"
+t.test("hint: sub new in Widget shows → Self", function()
+  local N = "hint: sub new in Widget shows → Self"
   local pkg_line = b.find_line(buf, "^package Widget;")
   if not t.ok(N, pkg_line, "no Widget package") then return end
   local sub_line = b.find_line(buf, "^sub new ", pkg_line + 2)
@@ -82,9 +82,10 @@ t.test("hint: sub new in Widget shows → Widget", function()
   local found = false
   for _, h in ipairs(hints) do
     local label = type(h.label) == "string" and h.label or (h.label[1] and h.label[1].value or "")
-    if label:find("Widget", 1, true) then found = true; break end
+    -- `bless {}, $class` builds on whatever class `new` is called on.
+    if label == "→ Self" then found = true; break end
   end
-  if t.ok(N, found, "no hint mentioning Widget") then t.pass(N) end
+  if t.ok(N, found, "no → Self hint") then t.pass(N) end
 end)
 
 -- ── 6. Return value tracking ───────────────────────────────────────

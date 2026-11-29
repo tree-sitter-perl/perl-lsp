@@ -769,13 +769,16 @@ impl<'a> Builder<'a> {
         if is_method {
             if let Some(pkg) = package.clone() {
                 let span = node_to_span(name_node);
-                self.add_symbol(
+                let self_id = self.add_symbol(
                     "$self".to_string(),
                     SymKind::Variable,
                     span,
                     span,
-                    SymbolDetail::Variable { sigil: '$', decl_kind: DeclKind::Param },
+                    SymbolDetail::Variable { sigil: '$', decl_kind: DeclKind::Param, initializer: crate::model::file_analysis::Initializer::Opaque },
                 );
+                // The receiver `method` supplies: no binding site names it,
+                // so `flag_receiver_symbols` cannot reach it.
+                self.symbols[self_id.0 as usize].flags |= SymbolFlags::RECEIVER;
                 self.push_type_constraint(TypeConstraint {
                     variable: "$self".to_string(),
                     scope: self.current_scope(),
@@ -1276,7 +1279,7 @@ impl<'a> Builder<'a> {
                                     SymKind::Variable,
                                     node_to_span(var),
                                     node_to_span(var),
-                                    SymbolDetail::Variable { sigil, decl_kind },
+                                    SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque },
                                 );
                                 self.symbols[id.0 as usize].in_force = Some(param_node.end_position());
                                 if let (Some(bare), Some(owner)) = (p.key.clone(), &input) {
@@ -1545,7 +1548,7 @@ impl<'a> Builder<'a> {
                 let attributes = self.collect_attributes(node);
                 SymbolDetail::Field { sigil, attributes }
             } else {
-                SymbolDetail::Variable { sigil, decl_kind }
+                SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque }
             };
             let sym_id = self.add_symbol(
                 name.clone(),
@@ -1731,7 +1734,7 @@ impl<'a> Builder<'a> {
                     SymKind::Variable,
                     node_to_span(var_node),
                     node_to_span(var_node),
-                    SymbolDetail::Variable { sigil, decl_kind: DeclKind::ForVar },
+                    SymbolDetail::Variable { sigil, decl_kind: DeclKind::ForVar, initializer: crate::model::file_analysis::Initializer::Opaque },
                 );
                 self.add_ref(
                     RefKind::Variable,

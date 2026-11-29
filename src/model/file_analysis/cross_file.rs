@@ -220,6 +220,11 @@ impl<'a> SubInfo<'a> {
         self.analysis.symbol_return_type_via_bag_ctx(self.primary.id, None, module_index)
     }
 
+    /// The callable's own symbol in its defining analysis.
+    pub fn symbol(&self) -> &'a Symbol {
+        self.primary
+    }
+
     pub fn doc(&self) -> Option<&'a str> {
         match &self.primary.detail {
             SymbolDetail::Sub { doc, .. } => doc.as_deref(),

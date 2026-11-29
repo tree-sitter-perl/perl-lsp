@@ -16,15 +16,25 @@ pub(crate) fn markdown_prose(text: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// What a callable's hover says under its declaration, in the order every
-/// language shows it: where it lives (`*class Foo*`), what it returns, its
-/// documentation.
-pub(crate) fn callable_hover_tail(owner: Option<(&str, &str)>, returns: Option<&str>, doc: Option<&str>) -> String {
+/// language shows it: where it lives (`*class Foo*`), what it returns and
+/// how that relates to the receiver, its documentation.
+pub(crate) fn callable_hover_tail(
+    owner: Option<(&str, &str)>,
+    returns: Option<&str>,
+    relation: Option<&ReturnRelation>,
+    doc: Option<&str>,
+) -> String {
     let mut out = String::new();
     if let Some((word, name)) = owner {
         out.push_str(&format!("\n\n*{} {}*", word, markdown_prose(name)));
     }
     if let Some(rt) = returns {
-        out.push_str(&format!("\n\n*returns: {}*", markdown_prose(rt)));
+        let relation = match relation {
+            Some(ReturnRelation::Receiver(name)) => format!(", its receiver `{name}`"),
+            Some(ReturnRelation::ReceiversClass) => ", the receiver's class (`Self`)".to_string(),
+            None => String::new(),
+        };
+        out.push_str(&format!("\n\n*returns: {}{}*", markdown_prose(rt), relation));
     }
     if let Some(d) = doc {
         out.push_str(&format!("\n\n{}", d));
@@ -105,10 +115,16 @@ impl FileAnalysis {
                     .filter(InferredType::is_known)
                     .map(|rt| self.render_type(&rt));
                 let doc = matches!(sym.detail, SymbolDetail::Sub { .. }).then(|| sym.doc()).flatten();
+                let relation = returns.as_ref().and_then(|_| self.return_relation(sym, module_index));
                 Some(format!(
                     "```perl\n{}\n```{}",
                     line.trim(),
-                    callable_hover_tail(Some(("class", &class_label(defining_class))), returns.as_deref(), doc)
+                    callable_hover_tail(
+                        Some(("class", &class_label(defining_class))),
+                        returns.as_deref(),
+                        relation.as_ref(),
+                        doc,
+                    )
                 ))
             }
             Some(MethodResolution::CrossFile { ref class, ref def_module, .. }) => {
@@ -131,10 +147,23 @@ impl FileAnalysis {
                     .or_else(|| sub_info.return_type(Some(idx)))
                     .filter(InferredType::is_known)
                     .map(|rt| self.render_type(&rt));
+                // The receiver check reads the defining file's refs as well
+                // as its bag, so it asks for the whole copy, and only when
+                // there is a return to qualify.
+                let relation = returns.as_ref().and_then(|_| {
+                    let full = idx.whole_present(&cached);
+                    let sym = full.sub_info_view(mname)?.symbol();
+                    full.return_relation(sym, module_index)
+                });
                 Some(format!(
                     "```perl\n{}\n```{}",
                     sig,
-                    callable_hover_tail(Some(("class", &class_label(class))), returns.as_deref(), sub_info.doc())
+                    callable_hover_tail(
+                        Some(("class", &class_label(class))),
+                        returns.as_deref(),
+                        relation.as_ref(),
+                        sub_info.doc(),
+                    )
                 ))
             }
             None => None,
@@ -530,9 +559,11 @@ impl FileAnalysis {
                 .flatten()
                 .filter(InferredType::is_known)
                 .map(|rt| self.render_type(&rt));
+            let relation = returns.as_ref().and_then(|_| self.return_relation(sym, module_index));
             text.push_str(&callable_hover_tail(
                 sym.package.as_deref().map(|p| ("package", p)),
                 returns.as_deref(),
+                relation.as_ref(),
                 is_sub.then(|| sym.doc()).flatten(),
             ));
         }

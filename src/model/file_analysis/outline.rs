@@ -406,7 +406,7 @@ impl FileAnalysis {
                         // Anchored on a use, not a declaration: the use's
                         // own ref carries the token.
                         SymbolDetail::Variable { decl_kind: DeclKind::Implicit | DeclKind::Mention, .. } => continue,
-                        SymbolDetail::Variable { sigil, decl_kind } => {
+                        SymbolDetail::Variable { sigil, decl_kind, .. } => {
                             let readonly = matches!(decl_kind, DeclKind::Field);
                             let is_param = matches!(decl_kind, DeclKind::Param | DeclKind::ForVar);
                             (*sigil, readonly, is_param)

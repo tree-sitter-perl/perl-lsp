@@ -51,6 +51,8 @@ mod class_queries;
 mod cursor_queries;
 mod invocants;
 mod hover;
+mod type_hints;
+pub use type_hints::ReturnRelation;
 pub(crate) use hover::{callable_hover_tail, markdown_prose};
 mod sym_index;
 mod completion;

@@ -1540,3 +1540,40 @@ sub startup {
     assert_eq!(loc.range.start.line, list_line,
         "goto-def on '#list' lands on `sub list` in the alerts controller");
 }
+
+/// Hover on a call says how the return relates to the receiver, read off
+/// the callable in whichever file declares it: the inlay's `→ $self` /
+/// `→ Self` at the call site.
+#[test]
+fn hover_names_the_return_relation_across_files() {
+    let provider_src = "package Foo;\n\
+sub new { my $class = shift; bless {}, $class }\n\
+sub f { my $s = shift; return $s }\n\
+sub n { 3 }\n\
+1;\n";
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.register_workspace_module(
+        std::path::PathBuf::from("/tmp/perl_lsp_return_relation_Foo.pm"),
+        std::sync::Arc::new(parse_analysis(provider_src)),
+    );
+    let consumer_src = "package main;\n\
+my $o = Foo->new;\n\
+my $r = $o->f;\n\
+$o->n;\n";
+    let consumer = parse_analysis(consumer_src);
+    let hover_at = |needle: &str| {
+        let byte = consumer_src.find(needle).expect("call site present") + 2;
+        let prefix = &consumer_src[..byte];
+        let point = tree_sitter::Point {
+            row: prefix.matches('\n').count(),
+            column: byte - prefix.rfind('\n').map(|i| i + 1).unwrap_or(0),
+        };
+        consumer.hover_info(point, consumer_src, Some(&idx)).unwrap_or_default()
+    };
+    let f = hover_at("->f;");
+    assert!(f.contains("*returns: Foo, its receiver `$s`*"), "{f}");
+    let new = hover_at("->new;");
+    assert!(new.contains("*returns: Foo, the receiver's class (`Self`)*"), "{new}");
+    let n = hover_at("->n;");
+    assert!(n.contains("*returns: Numeric*"), "{n}");
+}

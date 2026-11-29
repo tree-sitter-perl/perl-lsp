@@ -1406,11 +1406,14 @@ impl LanguageServer for Backend {
     async fn inlay_hint(&self, params: InlayHintParams) -> Result<Option<Vec<InlayHint>>> {
         let uri = &params.text_document.uri;
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
-        let doc = match self.open_docs.get_open(uri) {
-            Some(doc) => doc,
+        // Snapshot + drop the store guard before the blocking hop, as hover
+        // does: a hint can chase a return into another file.
+        let analysis = match self.open_docs.get_open(uri) {
+            Some(doc) => Arc::clone(&doc.analysis),
             None => return self.not_ready_or_null(uri),
         };
-        let hints = symbols::inlay_hints(&doc.analysis, params.range);
+        let range = params.range;
+        let hints = self.run_query(move |cx| symbols::inlay_hints(&analysis, range, Some(cx.lookup()))).await?;
         if hints.is_empty() {
             Ok(None)
         } else {
