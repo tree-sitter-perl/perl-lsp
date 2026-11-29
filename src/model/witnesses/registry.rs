@@ -4596,7 +4596,23 @@ impl ReducerRegistry {
                     // unresolved. One whose answer runs through its own
                     // callees elsewhere is the top until the whole-program
                     // engine carries it (`TODO(effect-wrappers)`).
-                    None => q.context?.module_index?.callable_ends(name),
+                    // An exported name is the exporting package's own: a
+                    // sibling of the name another package of that file holds
+                    // is not what the import runs. An exporter whose package
+                    // declares no callable of the name re-exports one, which
+                    // the exporters that declare it answer for.
+                    None => {
+                        let idx = q.context?.module_index?;
+                        let declared = idx
+                            .find_exporters(name)
+                            .iter()
+                            .filter_map(|m| match idx.member_ends(m, name) {
+                                crate::model::file_analysis::MemberEnds::Declared(e) => Some(e),
+                                _ => None,
+                            })
+                            .reduce(|a, e| a | e);
+                        declared.or_else(|| idx.callable_ends(name))
+                    }
                 }
             }
             // A class the call names runs that class's resolution of the
