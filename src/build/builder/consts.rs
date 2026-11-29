@@ -21,6 +21,9 @@ struct Write {
     /// (`my $m = 'process'`): the literal's content span, stamped as
     /// `Ref.folded_from` on calls folded through it (rule #9).
     source: Option<Span>,
+    /// A loop's binding: each value is one iteration, not one of the
+    /// values the name may hold at once.
+    iterates: bool,
 }
 
 #[derive(Default)]
@@ -30,6 +33,9 @@ pub(super) struct ConstTable {
     /// answers `None` without resolving its key, which keeps the scope
     /// lookup off the common miss (`$self`, `$class`, …).
     written: std::collections::HashSet<String>,
+    /// One iteration of a loop binding, for a read that has to see the
+    /// iterations one at a time (`Builder::per_iteration`).
+    pinned: Option<(Binding, String)>,
 }
 
 impl ConstTable {
@@ -131,7 +137,40 @@ impl<'a> Builder<'a> {
 
     /// The constant string values `name` holds where `read` is.
     pub(super) fn resolve_constant_strings(&self, name: &str, read: Node<'a>) -> Option<Vec<String>> {
+        if let Some((key, value)) = &self.consts.pinned {
+            if self.consts.written.contains(&name_match_key(name, &PERL_SPELLINGS))
+                && self.const_key(name, read.start_position()) == *key
+            {
+                return Some(vec![value.clone()]);
+            }
+        }
         self.visible_constant(name, read)?.values.clone()
+    }
+
+    /// `read` evaluated once per iteration of the innermost loop binding in
+    /// force at `at`: `*{"P::$_"} = \&$_ for qw(a b)` pairs `P::a` with `a`,
+    /// where folding each side over the whole list loses which goes with
+    /// which. Without a loop binding, `read` runs once.
+    pub(super) fn per_iteration<T>(&mut self, at: Node<'a>, mut read: impl FnMut(&Self) -> T) -> Vec<T> {
+        let point = self.read_point_of(at);
+        let innermost = self
+            .consts
+            .writes
+            .iter()
+            .filter_map(|(key, _)| Some((key, self.consts.visible(key, point)?)))
+            .filter(|(_, w)| w.iterates && w.values.is_some())
+            .max_by_key(|(_, w)| w.at)
+            .map(|(key, w)| (key.clone(), w.values.clone().unwrap_or_default()));
+        let Some((key, values)) = innermost else { return vec![read(self)] };
+        let out = values
+            .into_iter()
+            .map(|v| {
+                self.consts.pinned = Some((key.clone(), v));
+                read(self)
+            })
+            .collect();
+        self.consts.pinned = None;
+        out
     }
 
     /// The source literal of a single-literal fold of `name` where `read` is.
@@ -143,24 +182,30 @@ impl<'a> Builder<'a> {
     /// folds to `values`. `None` (or an empty list) is a write the fold
     /// can't name, which clears it.
     pub(super) fn write_constant(&mut self, name: &str, write: Node<'_>, values: Option<Vec<String>>) {
-        self.push_constant(name, write.end_position(), values, None);
+        self.push_constant(name, write.end_position(), values, None, false);
+    }
+
+    /// A loop's binding of `name`, one value per iteration, from the end of
+    /// `write` (its list).
+    pub(super) fn write_iteration(&mut self, name: &str, write: Node<'_>, values: Vec<String>) {
+        self.push_constant(name, write.end_position(), Some(values), None, true);
     }
 
     /// `write_constant` for a scalar bound to exactly one string literal,
     /// keeping the literal's span for rename.
     pub(super) fn write_constant_literal(&mut self, name: &str, write: Node<'_>, value: String, source: Span) {
-        self.push_constant(name, write.end_position(), Some(vec![value]), Some(source));
+        self.push_constant(name, write.end_position(), Some(vec![value]), Some(source), false);
     }
 
     /// Bind the topic `$_` to `values` for the extent of `node`; the outer
     /// topic resumes at its end.
     pub(super) fn with_topic(&mut self, node: Node<'a>, values: Vec<String>) {
         let outer = self.resolve_constant_strings("$_", node);
-        self.push_constant("$_", node.start_position(), Some(values), None);
-        self.push_constant("$_", node.end_position(), outer, None);
+        self.push_constant("$_", node.start_position(), Some(values), None, true);
+        self.push_constant("$_", node.end_position(), outer, None, false);
     }
 
-    fn push_constant(&mut self, name: &str, at: Point, values: Option<Vec<String>>, source: Option<Span>) {
+    fn push_constant(&mut self, name: &str, at: Point, values: Option<Vec<String>>, source: Option<Span>, iterates: bool) {
         let values = values.filter(|v| !v.is_empty());
         let spelling = name_match_key(name, &PERL_SPELLINGS);
         if values.is_some() {
@@ -170,6 +215,6 @@ impl<'a> Builder<'a> {
             return;
         }
         let key = self.const_key(name, at);
-        self.consts.writes.entry(key).or_default().push(Write { at, values, source });
+        self.consts.writes.entry(key).or_default().push(Write { at, values, source, iterates });
     }
 }

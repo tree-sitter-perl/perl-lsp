@@ -1775,7 +1775,7 @@ impl<'a> Builder<'a> {
                             }
                         }
                     }
-                    self.write_constant(&var_name, list_node, Some(values));
+                    self.write_iteration(&var_name, list_node, values);
                 }
 
                 self.queue_children_then(node, |b| { b.pop_scope(); });

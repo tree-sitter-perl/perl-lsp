@@ -700,7 +700,7 @@ pub fn load_bundled_plugin(id: &str, engine: Arc<Engine>) -> Option<Box<dyn Fram
     match RhaiPlugin::from_source(src, engine) {
         Ok(p) => Some(Box::new(p)),
         Err(e) => {
-            log::warn!("bundled plugin `{}` failed to load: {}", id, e);
+            log::error!("bundled plugin `{}` failed to load: {}", id, e);
             None
         }
     }
@@ -715,7 +715,7 @@ pub fn load_bundled(engine: Arc<Engine>) -> Vec<Box<dyn FrameworkPlugin>> {
                 out.push(Box::new(p));
             }
             Err(e) => {
-                log::warn!("bundled plugin `{}` failed to load: {}", id, e);
+                log::error!("bundled plugin `{}` failed to load: {}", id, e);
             }
         }
     }
@@ -879,7 +879,7 @@ pub fn load_plugin_dir(
         let source = match std::fs::read_to_string(&path) {
             Ok(s) => s,
             Err(e) => {
-                log::warn!("plugin {}: read: {}", path.display(), e);
+                log::error!("plugin {}: read: {}", path.display(), e);
                 refused.push(format!("{}: read: {}", path.display(), e));
                 continue;
             }
@@ -890,7 +890,7 @@ pub fn load_plugin_dir(
                 out.push(Box::new(p));
             }
             Err(e) => {
-                log::warn!("plugin {}: {}", path.display(), e);
+                log::error!("plugin {}: {}", path.display(), e);
                 refused.push(format!("{}: {}", path.display(), e));
             }
         }
