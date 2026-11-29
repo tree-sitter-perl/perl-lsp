@@ -164,7 +164,11 @@ fn overrides() {
 // trigger matches). receiver_class is the honest app type; the load
 // fact is a lint-suppression signal, recorded liberally.
 fn load_verbs() {
-    [ #{ verb: "plugin", receiver_class: "Mojolicious", name_arg_index: 0 } ]
+    [
+        #{ verb: "plugin", receiver_class: "Mojolicious", name_arg_index: 0, namespace: "Mojolicious::Plugin" },
+        // A full app's generated script: `Mojolicious::Commands->start_app('MyApp')`.
+        #{ verb: "start_app", receiver_class: "Mojolicious::Commands", name_arg_index: 0 },
+    ]
 }
 
 fn param_types() {
@@ -518,21 +522,11 @@ fn on_match(pattern, m) {
                 bridged: "tail",
             }
         };
-        // "You loaded it" — same as the lite arm: record the
-        // load so the resolver pulls the plugin AND the
-        // entrypoint-scan lint sees the load fact. Default
-        // namespace guess for short names; the lint
-        // tail-matches, so app-custom namespaces
-        // (GenericCo::App::Plugin::*) count as loaded too.
-        if !name.contains("::") {
-            out += #{ "SyntheticUse": #{ "module": "Mojolicious::Plugin::" + name, "args": [], "imports": [], "span": span }};
-        } else {
-            out += #{ "SyntheticUse": #{ "module": name, "args": [], "imports": [], "span": span }};
-        }
-        // The load FACT (PluginLoad) is recorded core-side,
-        // trigger-independently: the nested-plugin cascade runs
-        // in Mojolicious::Plugin files no Mojo trigger sees. See
-        // `load_verbs()` + `Builder::record_plugin_loads`.
+        // The load itself — what the resolver fetches and the
+        // entrypoint lint reads — is recorded core-side, trigger-
+        // independently, from `load_verbs()` (`Builder::record_plugin_loads`):
+        // the nested-plugin cascade and Mojolicious.pm's own default
+        // plugins run in files no Mojo trigger sees.
         return out;
     }
 

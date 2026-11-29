@@ -1322,6 +1322,30 @@ fn plugin_loads_recorded_trigger_independent_and_multivalue() {
     let _ = SymKind::Sub;
 }
 
+/// A load names its module (the verb's namespace over a bare name), and
+/// that module is the loading file's demand: Mojolicious.pm's own
+/// `$self->plugin($_) for qw(...)` is what fetches DefaultHelpers.
+#[test]
+fn a_plugin_load_is_the_loading_files_demand() {
+    let src = "package Mojolicious;\n\
+        use Mojo::Base -base;\n\
+        sub new {\n\
+          my $self = shift->SUPER::new(@_);\n\
+          $self->plugin($_) for qw(HeaderCondition DefaultHelpers);\n\
+          $self->plugin('My::Own::Plugin');\n\
+        }\n\
+        package main;\n\
+        Mojolicious::Commands->start_app('Shop::Web');\n\
+        1;\n";
+    let mut parser = create_parser();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = build(&tree, src.as_bytes());
+    let used = fa.used_identities();
+    for module in ["Mojolicious::Plugin::HeaderCondition", "Mojolicious::Plugin::DefaultHelpers", "My::Own::Plugin", "Shop::Web"] {
+        assert!(used.iter().any(|u| u == module), "{module} missing from {used:?}");
+    }
+}
+
 #[test]
 fn list_assign_literal_types_each_slot() {
     // `my ($a, $b) = (10, "str")` types BOTH slots (was first-var-only/None).

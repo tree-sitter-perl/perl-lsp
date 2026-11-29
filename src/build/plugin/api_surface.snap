@@ -376,6 +376,8 @@ pub verb: String,
 pub receiver_class: String,
 #[serde(default)]
 pub name_arg_index: usize,
+#[serde(default)]
+pub namespace: Option<String>,
 }
 
 pub struct ConstraintParam {

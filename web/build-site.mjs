@@ -17,14 +17,16 @@ if (!wasm || !out || !perl5) {
 
 // The project the page opens ships as one JSON tree, which is also what
 // the runtime takes to fill the server's file system.
-function sources(dir, keep) {
+// `keep` tests each file's path relative to `dir`.
+function sources(dir, keep, rel = '') {
   const tree = {};
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
+    const at = rel + entry.name;
     if (entry.isDirectory()) {
-      const sub = sources(full, keep);
+      const sub = sources(full, keep, at + '/');
       if (Object.keys(sub).length) tree[entry.name] = sub;
-    } else if (keep.test(entry.name)) {
+    } else if (keep.test(at)) {
       tree[entry.name] = fs.readFileSync(full, 'utf8');
     }
   }
@@ -37,7 +39,7 @@ fs.cpSync(path.join(web, 'runtime'), path.join(out, 'runtime'), { recursive: tru
 fs.cpSync(path.join(web, 'node_modules/@bjorn3/browser_wasi_shim/dist'), path.join(out, 'shim'), { recursive: true });
 fs.cpSync(path.join(web, 'node_modules/monaco-editor/min/vs'), path.join(out, 'vs'), { recursive: true });
 fs.copyFileSync(wasm, path.join(out, 'perl-lsp.wasm'));
-fs.writeFileSync(path.join(out, 'project.json'), JSON.stringify(sources(path.join(web, 'demo/project'), /\.(pm|pl|t|rhai)$|^cpanfile$/)));
+fs.writeFileSync(path.join(out, 'project.json'), JSON.stringify(sources(path.join(web, 'demo/project'), /\.(pm|pl|t|rhai)$|^cpanfile$|^script\/[^/]+$/)));
 // Dependencies are a second file: the page gives them to the server whole
 // but opens one in the editor only when a jump lands in it.
 const deps = sources(perl5, /\.pm$/);

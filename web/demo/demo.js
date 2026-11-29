@@ -79,7 +79,7 @@ function* flatten(tree, prefix = '') {
 const isPlugin = path => path.endsWith('.rhai');
 const models = new Map();
 for (const [path, text] of flatten(project)) {
-  const language = isPlugin(path) ? 'rust' : /\.(pm|pl|t)$/.test(path) ? LANGUAGE : null;
+  const language = isPlugin(path) ? 'rust' : /\.(pm|pl|t)$|^script\//.test(path) ? LANGUAGE : null;
   if (language) models.set(path, monaco.editor.createModel(text, language, monaco.Uri.parse(`${ROOT}/${path}`)));
 }
 // The project as it stands in the editor, with its dependencies: what a

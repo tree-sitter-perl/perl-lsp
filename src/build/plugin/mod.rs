@@ -1239,6 +1239,11 @@ pub struct LoadVerb {
     pub receiver_class: String,
     #[serde(default)]
     pub name_arg_index: usize,
+    /// The namespace a bare plugin name loads from (`plugin 'Minion'`
+    /// loads `Mojolicious::Plugin::Minion`); a qualified name loads
+    /// itself.
+    #[serde(default)]
+    pub namespace: Option<String>,
 }
 
 /// One extracted parameter of a parametric type-constraint constructor

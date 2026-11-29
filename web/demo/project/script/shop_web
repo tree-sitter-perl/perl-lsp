@@ -1,0 +1,9 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+
+use lib "lib";
+use Mojolicious::Commands;
+
+# Start the shop app: what loads Shop::Web and its helpers.
+Mojolicious::Commands->start_app("Shop::Web");
