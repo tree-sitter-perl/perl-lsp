@@ -1296,7 +1296,11 @@ impl FileAnalysis {
 
     /// How a call to `sym_id` ends as far as this file alone can tell:
     /// `None` where a path to one of its ends runs through a call to a
-    /// callable defined elsewhere, which that callable's own file decides.
+    /// callable defined elsewhere and may come back, which that callable's
+    /// own file decides. A call elsewhere can only end the path early, so
+    /// where no path comes back with every such call coming back
+    /// (`die shortmess(@_)`, `my $m = f(); die $m`), none comes back at all:
+    /// the answer is known, widened by whatever way out those calls may take.
     pub fn local_ends(&self, sym_id: SymbolId) -> Option<crate::model::witnesses::Ends> {
         crate::util::ghost_stats::timed("effect.local_ends", || self.local_ends_inner(sym_id))
     }
@@ -1304,6 +1308,7 @@ impl FileAnalysis {
         use crate::model::witnesses::{Callee, WitnessAttachment, WitnessPayload};
         let mut seen: std::collections::HashSet<SymbolId> = std::collections::HashSet::new();
         let mut work = vec![sym_id];
+        let mut elsewhere = false;
         while let Some(sid) = work.pop() {
             if !seen.insert(sid) {
                 continue;
@@ -1316,14 +1321,20 @@ impl FileAnalysis {
                             WitnessPayload::Invoke { callee: Callee::Function { local: Some(s), member_of: None, .. }, .. } => {
                                 work.push(*s)
                             }
-                            WitnessPayload::Invoke { .. } => return None,
+                            WitnessPayload::Invoke { .. } => elsewhere = true,
                             _ => {}
                         }
                     }
                 }
             }
         }
-        Some(self.symbol_ends(sym_id))
+        use crate::model::witnesses::Ends;
+        let ends = self.symbol_ends(sym_id);
+        match elsewhere {
+            false => Some(ends),
+            true if !ends.completes() => Some(ends | Ends::UNWINDS | Ends::EXITS),
+            true => None,
+        }
     }
 
     /// Provenance of a symbol's return type — `Inferred` by default,

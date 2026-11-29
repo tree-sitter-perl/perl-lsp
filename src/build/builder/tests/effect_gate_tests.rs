@@ -249,3 +249,16 @@ fn a_name_one_package_of_a_file_returns_from_keeps_its_gate_open() {
     );
     assert_eq!(fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point::new(6, 0)), Some(&idx)), optional);
 }
+
+/// A `die` whose message comes from a call that may or may not come back
+/// still never completes: either the call leaves or `die` does.
+#[test]
+fn a_die_of_an_unknown_call_does_not_come_back() {
+    let fa = build_fa("sub fail2 { die shortm(@_) }\nsub fail3 { die Nope::thing(@_) }\nsub fail4 { my $m = shortm(@_); die $m }\nsub back { shortm(@_); 1 }\n");
+    for name in ["fail2", "fail3", "fail4"] {
+        assert_eq!(ends_of(&fa, name), Ends::UNWINDS, "{name}");
+        let local = fa.local_ends(sub_id(&fa, name));
+        assert!(local.is_some_and(|e| !e.completes()), "{name}: this file alone decides it never comes back: {local:?}");
+    }
+    assert_eq!(fa.local_ends(sub_id(&fa, "back")), None, "a sub that may come back waits for its callee's file");
+}
