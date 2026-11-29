@@ -1384,7 +1384,7 @@ impl<'a> Builder<'a> {
     fn initializer_of(&self, right: Node<'a>) -> crate::model::file_analysis::Initializer {
         use crate::model::file_analysis::Initializer;
         let right = crate::cst::peel_groups(right);
-        if self.is_literal_value(right) {
+        if crate::cst::is_literal_value(right) {
             return Initializer::Literal;
         }
         match crate::cst::class_invocant(right, self.source) {
@@ -1393,41 +1393,6 @@ impl<'a> Builder<'a> {
                 None => Initializer::Opaque,
             },
             None => Initializer::Opaque,
-        }
-    }
-
-    /// A value whose spelling is its type: a ref constructor or quote-like
-    /// whatever it holds, a scalar literal, or a list or operator whose
-    /// every operand is one.
-    fn is_literal_value(&self, node: Node<'a>) -> bool {
-        match node.kind_of() {
-            Kind::AnonymousArrayExpression
-            | Kind::AnonymousHashExpression
-            | Kind::AnonymousSubroutineExpression
-            | Kind::QuotedRegexp
-            | Kind::QuotedWordList
-            | Kind::RefgenExpression
-            | Kind::StringLiteral
-            | Kind::InterpolatedStringLiteral
-            | Kind::Number
-            | Kind::UndefExpression
-            | Kind::StubExpression => true,
-            // Which branch runs is the condition's business; either way
-            // the value is one of two literals.
-            Kind::ConditionalExpression => [Field::Consequent, Field::Alternative]
-                .into_iter()
-                .all(|f| node.field(f).is_some_and(|b| self.is_literal_value(b))),
-            Kind::ListExpression
-            | Kind::ParenthesizedExpression
-            | Kind::UnaryExpression
-            | Kind::BinaryExpression
-            | Kind::EqualityExpression
-            | Kind::RelationalExpression
-            | Kind::LogicalNotExpression => {
-                let mut operands = node.elements().peekable();
-                operands.peek().is_some() && operands.all(|c| self.is_literal_value(c))
-            }
-            _ => false,
         }
     }
 

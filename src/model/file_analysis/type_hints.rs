@@ -143,7 +143,7 @@ impl FileAnalysis {
     }
 
     /// Whether the callable returns an instance of whatever class it is
-    /// called on (`bless {}, $class`, `ref($self)->new`): asked by calling
+    /// called on (`bless {}, $class`): asked by calling
     /// it on a receiver carrying a mark no source can mint, and seeing the
     /// mark come back.
     fn returns_receivers_class(&self, sym: &Symbol) -> bool {
