@@ -1148,7 +1148,7 @@ impl<'a> Builder<'a> {
                 }
                 EmitAction::Method {
                     name, span, selection_span, params, is_method, return_type, doc,
-                    on_class, display, hide_in_outline, opaque_return, outline_label, ..
+                    on_class, display, hide_in_outline, opaque_return, outline_label, verb, ..
                 } => {
                     symbols.push(GatedSymbol {
                         name,
@@ -1168,7 +1168,7 @@ impl<'a> Builder<'a> {
                             doc: None,
                             deprecation: None,
                             display,
-                            label: outline_label,
+                            listing: crate::model::file_analysis::Presentation::listing(outline_label, verb),
                         },
                         on_class,
                         return_type,
@@ -1188,7 +1188,7 @@ impl<'a> Builder<'a> {
                 }
                 EmitAction::Handler {
                     name, owner, dispatchers, params, span, selection_span,
-                    display, hide_in_outline, outline_label, callable: _,
+                    display, hide_in_outline, outline_label, verb, callable: _,
                 } => {
                     symbols.push(GatedSymbol {
                         name,
@@ -1206,7 +1206,7 @@ impl<'a> Builder<'a> {
                             doc: None,
                             deprecation: None,
                             display: Some(display),
-                            label: outline_label,
+                            listing: crate::model::file_analysis::Presentation::listing(outline_label, verb),
                         },
                         on_class: None,
                         return_type: None,
@@ -1214,7 +1214,7 @@ impl<'a> Builder<'a> {
                 }
                 EmitAction::Symbol {
                     name, kind, span, selection_span, detail, return_type,
-                    display, hide_in_outline,
+                    display, hide_in_outline, verb,
                 } => {
                     symbols.push(GatedSymbol {
                         name,
@@ -1227,7 +1227,7 @@ impl<'a> Builder<'a> {
                             doc: None,
                             deprecation: None,
                             display,
-                            label: None,
+                            listing: crate::model::file_analysis::Presentation::listing(None, verb),
                         },
                         on_class: None,
                         return_type,

@@ -212,6 +212,7 @@ impl<'a> Builder<'a> {
                 hide_in_outline,
                 opaque_return,
                 outline_label,
+                verb,
                 attr,
                 return_via_edge,
                 callable,
@@ -278,7 +279,7 @@ impl<'a> Builder<'a> {
                     doc: None,
                     deprecation: None,
                     display,
-                    label: outline_label,
+                    listing: crate::model::file_analysis::Presentation::listing(outline_label, verb),
                 };
                 // Mirror the return type into the bag so walk-time and
                 // post-walk consumers see the plugin-synthesized sub
@@ -362,7 +363,7 @@ impl<'a> Builder<'a> {
             }
             plugin::EmitAction::Handler {
                 name, owner, dispatchers, params, span, selection_span, display,
-                hide_in_outline, outline_label, callable,
+                hide_in_outline, outline_label, verb, callable,
             } => {
                 // Dedup: the partial-route re-dispatch re-runs `->to`
                 // plugins post-fold, so the same Handler (same name +
@@ -390,7 +391,7 @@ impl<'a> Builder<'a> {
                     doc: None,
                     deprecation: None,
                     display: Some(display),
-                    label: outline_label,
+                    listing: crate::model::file_analysis::Presentation::listing(outline_label, verb),
                 };
             }
             plugin::EmitAction::PluginLoad { name, config_span } => {
@@ -492,7 +493,7 @@ impl<'a> Builder<'a> {
             }
             plugin::EmitAction::Symbol {
                 name, kind, span, selection_span, detail, return_type,
-                display, hide_in_outline,
+                display, hide_in_outline, verb,
             } => {
                 // The per-symbol return type rides at the action
                 // level, not on `SymbolDetail`. The Symbol(sid) push
@@ -507,7 +508,7 @@ impl<'a> Builder<'a> {
                     doc: None,
                     deprecation: None,
                     display,
-                    label: None,
+                    listing: crate::model::file_analysis::Presentation::listing(None, verb),
                 };
                 if let Some(rt) = return_type {
                     use crate::model::witnesses::{

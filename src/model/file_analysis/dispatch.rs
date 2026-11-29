@@ -24,45 +24,24 @@ pub enum HandlerDisplay {
     Property,
     Constant,
     /// Plugin-synthesized callable on the framework's app instance.
-    /// Renders with LSP kind FUNCTION; outline detail prints "helper".
+    /// Renders with LSP kind FUNCTION.
     Helper,
-    /// Framework-declared URL pattern. Same LSP kind as Helper/Task;
-    /// outline detail prints "route" so the client can disambiguate.
+    /// Framework-declared URL pattern. Same LSP kind as Helper/Task.
     Route,
     /// A controller action referenced from a routing declaration —
     /// e.g. the `Users#list` target of Mojolicious' `->to('Users#list')`
     /// (Mojo's own docs call this an "action") or Catalyst's
     /// `->forward('/users/list')`. Distinct from `Route` because no
     /// request-handling body lives at this source site: it's a
-    /// cross-reference to a method that lives elsewhere. Outline word
-    /// "action" so `<route> GET /users` and `<action> Users#list` read
-    /// as two different kinds of line items.
+    /// cross-reference to a method that lives elsewhere.
     Action,
     /// Job-queue / worker task (Minion etc.). Helper-kin for the LSP
-    /// kind, distinct "task" word in outline detail.
+    /// kind.
     Task,
 }
 
 impl Default for HandlerDisplay {
     fn default() -> Self { Self::Event }
-}
-
-impl HandlerDisplay {
-    /// Short human-readable word the outline puts in `detail` so LSP
-    /// clients can show `[Function] name — helper` even though the
-    /// LSP kind enum doesn't have a Helper variant. Returns `None`
-    /// for display kinds that don't carry a distinguishing word
-    /// beyond the LSP kind itself.
-    pub fn outline_word(&self) -> Option<&'static str> {
-        match self {
-            HandlerDisplay::Event => Some("event"),
-            HandlerDisplay::Helper => Some("helper"),
-            HandlerDisplay::Route => Some("route"),
-            HandlerDisplay::Action => Some("action"),
-            HandlerDisplay::Task => Some("task"),
-            _ => None,
-        }
-    }
 }
 
 /// Owner of a `Handler` symbol. Distinct from `HashKeyOwner` because

@@ -243,6 +243,7 @@ fn on_match(pattern, m) {
                 // subscribe to them, you enqueue calls. Matches how
                 // mojo-routes chose Function over Event.
                 display: "Task",
+                verb: verb,
                 // Arrayref-shape sig help (`enqueue(task, [@args])`) is
                 // owned by this plugin's `on_signature_help` hook below
                 // — the IoC path inspects `cursor_inside.kind == Array`

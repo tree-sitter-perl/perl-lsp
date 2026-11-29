@@ -1195,12 +1195,12 @@ fn test_phase5_find_references_on_hash_key_def_without_tree() {
 /// Covers every plugin path in a single real file: mojo-helpers
 /// (simple + dotted chains), mojo-routes (`->to`), mojo-lite (verb
 /// DSL), minion tasks, mojo-events (`->on`). This is what a user
-/// actually sees in `<leader>o` — each plugin-emitted entry carries
-/// a leading kind word ("helper"/"route"/"task"/"event") and
-/// non-invocant params so stacked registrations (GET vs POST on
-/// the same path, three events on one emitter) are distinguishable
-/// in clients that render only `name` (nvim's builtin
-/// document_symbol handler does).
+/// actually sees in `<leader>o` — each plugin-emitted entry leads its
+/// name with the call that registered it (`helper`, `get`, `add_task`,
+/// `on`), so stacked registrations (GET vs POST on the same path) and
+/// the kind of entry stay distinguishable in clients that render only
+/// `name` (stock nvim, Telescope, aerial, Helix, Zed); params ride in
+/// `detail` (`| …` here).
 ///
 /// Internal plumbing — mojo-helpers' synthetic proxy classes and
 /// their `[proxy]` namespaces, the intermediate segment Methods
@@ -1215,28 +1215,28 @@ fn plugin_mojo_demo_outline_pinned() {
     let fa = build_fa_from_source(&src);
     let rendered = render_outline(&fa.document_symbols());
     let expected = "\
-[NAMESPACE] MyApp @L34
-  [VARIABLE] $app @L44
-  [FUNCTION] <helper> current_user ($fallback) @L45
-  [FUNCTION] <helper> users.create ($name, $email) @L52
-  [FUNCTION] <helper> users.delete ($id) @L56
-  [FUNCTION] <helper> admin.users.purge ($force) @L62
-  [VARIABLE] $r @L70
-  [FUNCTION] <action> Users#list @L71
-  [FUNCTION] <action> Users#create @L72
-  [FUNCTION] <action> Admin::Dashboard#index @L73
-  [FUNCTION] <route> GET /users/profile @L79
-  [FUNCTION] <route> POST /users/profile ($form_data) @L84
-  [FUNCTION] <route> ANY /fallback @L90
-  [VARIABLE] $minion @L105
-  [FUNCTION] <task> send_email ($to, $subject, $body) @L107
-  [FUNCTION] <task> resize_image ($path, $width, $height) @L113
-[NAMESPACE] MyApp::Progress @L131
-  [FUNCTION] new @L134
-    [EVENT] <event> ready ($ctx) @L137
-    [EVENT] <event> step ($n, $total) @L138
-    [EVENT] <event> done ($result) @L139
-  [FUNCTION] tick @L143
+[NAMESPACE] MyApp | package @L34
+  [VARIABLE] $app | my @L44
+  [FUNCTION] helper current_user | ($fallback) @L45
+  [FUNCTION] helper users.create | ($name, $email) @L52
+  [FUNCTION] helper users.delete | ($id) @L56
+  [FUNCTION] helper admin.users.purge | ($force) @L62
+  [VARIABLE] $r | my @L70
+  [FUNCTION] to Users#list @L71
+  [FUNCTION] to Users#create @L72
+  [FUNCTION] to Admin::Dashboard#index @L73
+  [FUNCTION] get /users/profile @L79
+  [FUNCTION] post /users/profile | ($form_data) @L84
+  [FUNCTION] any /fallback @L90
+  [VARIABLE] $minion | my @L105
+  [FUNCTION] add_task send_email | ($to, $subject, $body) @L107
+  [FUNCTION] add_task resize_image | ($path, $width, $height) @L113
+[NAMESPACE] MyApp::Progress | package @L131
+  [FUNCTION] new | sub @L134
+    [FUNCTION] on ready | ($ctx) @L137
+    [FUNCTION] on step | ($n, $total) @L138
+    [FUNCTION] on done | ($result) @L139
+  [FUNCTION] tick | sub ($n) @L143
 ";
     // Subs/vars nest under their owning `package` (#62): everything declared
     // under `package MyApp;` lands beneath it, the `MyApp::Progress` methods
@@ -1263,11 +1263,13 @@ fn render_outline(items: &[OutlineSymbol]) -> String {
         // map the handful of kinds we actually emit by hand.
         let name = lsp_kind_name(kind);
         let pad = "  ".repeat(depth);
+        let detail = o.detail.as_deref().map(|d| format!(" | {}", d)).unwrap_or_default();
         buf.push_str(&format!(
-            "{}[{}] {} @L{}\n",
+            "{}[{}] {}{} @L{}\n",
             pad,
             name,
             o.name,
+            detail,
             o.span.start.row + 1,
         ));
         for c in &o.children {
@@ -1318,12 +1320,12 @@ sub three {}
     let fa = build_fa_from_source(src);
     let rendered = render_outline(&fa.document_symbols());
     let expected = "\
-[FUNCTION] top_level @L1
-[NAMESPACE] Alpha @L3
-  [FUNCTION] one @L4
-  [FUNCTION] two @L5
-[NAMESPACE] Beta @L7
-  [FUNCTION] three @L8
+[FUNCTION] top_level | sub @L1
+[NAMESPACE] Alpha | package @L3
+  [FUNCTION] one | sub @L4
+  [FUNCTION] two | sub @L5
+[NAMESPACE] Beta | package @L7
+  [FUNCTION] three | sub @L8
 ";
     assert_eq!(
         rendered, expected,

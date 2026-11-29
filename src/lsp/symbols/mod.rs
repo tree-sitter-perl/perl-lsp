@@ -52,9 +52,8 @@ fn fa_sym_kind_to_lsp(kind: &FaSymKind) -> SymbolKind {
         FaSymKind::HashKeyDef => SymbolKind::KEY,
         // Handler's actual LSP kind depends on the plugin's
         // `display` choice — this fallback only fires for paths
-        // that don't carry detail, which is rare. Event is the
-        // conservative default.
-        FaSymKind::Handler => SymbolKind::EVENT,
+        // that don't carry detail, which is rare.
+        FaSymKind::Handler => SymbolKind::FUNCTION,
         FaSymKind::Namespace => SymbolKind::NAMESPACE,
     }
 }
@@ -64,16 +63,18 @@ fn fa_sym_kind_to_lsp(kind: &FaSymKind) -> SymbolKind {
 fn handler_display_to_symbol_kind(d: &crate::model::file_analysis::HandlerDisplay) -> SymbolKind {
     use crate::model::file_analysis::HandlerDisplay as H;
     match d {
-        H::Event => SymbolKind::EVENT,
+        // Not EVENT: aerial's default kind filter hides Event symbols,
+        // and Kate drops one nested in a function. The verb in the name
+        // says it is an event (docs/adr/plugin-system.md §Presentation).
+        H::Event => SymbolKind::FUNCTION,
         H::Method => SymbolKind::METHOD,
         H::Function => SymbolKind::FUNCTION,
         H::Field => SymbolKind::FIELD,
         H::Property => SymbolKind::PROPERTY,
         H::Constant => SymbolKind::CONSTANT,
-        // Helper / Route / Task / Dispatch → FUNCTION. LSP's
-        // `SymbolKind` enum is frozen; the distinguishing word lives
-        // in `detail` / baked into `name` so client configs can
-        // surface it without protocol extension.
+        // Helper / Route / Task / Action → FUNCTION. LSP's
+        // `SymbolKind` enum is frozen; the registering verb in the
+        // name is what tells them apart.
         H::Helper | H::Route | H::Task | H::Action => SymbolKind::FUNCTION,
     }
 }

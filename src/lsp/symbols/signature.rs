@@ -312,7 +312,7 @@ pub(super) fn dispatch_target_items_for(
         let SymbolDetail::Handler { .. } = &sym.detail else { return };
         if !seen.insert(sym.name.clone()) { return; }
         let display = sym.presentation.display.unwrap_or_default();
-        let detail = display.outline_word().map(|s| s.to_string());
+        let detail = sym.presentation.verb().map(str::to_string);
         out.push(CompletionItem {
             label: sym.name.clone(),
             kind: Some(handler_display_to_completion_kind(&display)),

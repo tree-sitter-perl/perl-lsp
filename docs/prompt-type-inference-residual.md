@@ -193,7 +193,7 @@ Today plugins ship type assertions via `overrides()` — the "I know
 better" case. Full reducer registration unlocks the route-aggregation
 use case (App A in the original spec): one chain reducer that collapses
 `$r->get('/users')->to('Users#list')->name('users_list')` into a
-single `<route>` outline entry.
+single `get /users` outline entry.
 
 ```rhai
 fn reducers() {
