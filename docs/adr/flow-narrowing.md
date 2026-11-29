@@ -274,12 +274,17 @@ already says the write may not have run.
 ## Polarity and the negative lattice
 
 `GuardFact { subject, op, asserts_when_true, read }`; `op` is
-`NarrowOp::To(T)` (`isa`/`ref-eq`) or `Defined { read }` (`defined`/`blessed`). The region a
+`NarrowOp::To(T)` (`isa`/`ref-eq`), `Defined { read }` (`defined`/`blessed`) or
+`Truthy { read }` (the subject as its own condition: `if ($x)`, `die unless
+$x`). The region a
 guard dominates either asserts the guard TRUE or FALSE;
 `op_for_region(holds)` returns the fact's op when polarity matches, else
 `op.negated()`. `To(_).negated()` is `None` ("not Foo" has no positive
 lookup target → emit nothing, stay wide); `Defined.negated()` is
-`To(Undef)`. So the `defined`-family negatives (`else` of `if (defined
+`To(Undef)`; `Truthy.negated()` is `None`. `undef` is false whatever an
+overload says, so a true subject is defined (the same strip as `defined`),
+but a false one may be `0` or `''`, so a failed truth test proves nothing,
+and D3/D4 never judge one. So the `defined`-family negatives (`else` of `if (defined
 $x)`, `return if defined $x`, `unless (defined $x)`) narrow to the bottom
 `Undef`, lighting up the early-exit rows **for free** through the
 existing polarity plumbing. `narrow_block_guard` walks the whole
@@ -342,7 +347,9 @@ polarity rule above ported over captures. An **atom** is a match naming
 its subject (`@narrow.var`) and what it proves on the atom's node:
 `@narrow.is` (the class `@narrow.type` names where it holds, nothing where
 it fails), `@narrow.set` (a value where it holds, the null value where it
-fails) or `@narrow.unset` (the swap). A **connective** is a node marked
+fails), `@narrow.unset` (the swap) or `@narrow.truthy` (the subject's own
+truth: a value where it holds, nothing where it fails, since the null value
+is false in Python and PHP alike). A **connective** is a node marked
 `@narrow.not`, `@narrow.and`, `@narrow.or` or `@narrow.group` (a
 parenthesis). A **position** match marks a condition `@ctl.cond` and
 what it decides: `@ctl.then` runs where it holds, `@ctl.else` where

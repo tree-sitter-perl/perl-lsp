@@ -416,6 +416,17 @@
 (comparison_operator . (none) operators: "is not" . [(identifier) (attribute)] @narrow.var .) @narrow.set
 (comparison_operator . [(identifier) (attribute)] @narrow.var operators: "is" . (none) .) @narrow.unset
 (comparison_operator . (none) operators: "is" . [(identifier) (attribute)] @narrow.var .) @narrow.unset
+; A subject tested for its own truth holds a value where it is true: None
+; is false whatever `__bool__` a class defines. A false one may be any
+; value, so the test proves nothing where it fails.
+(if_statement condition: [(identifier) (attribute)] @narrow.var @narrow.truthy)
+(elif_clause condition: [(identifier) (attribute)] @narrow.var @narrow.truthy)
+(while_statement condition: [(identifier) (attribute)] @narrow.var @narrow.truthy)
+(conditional_expression . (_) . [(identifier) (attribute)] @narrow.var @narrow.truthy . (_) .)
+(not_operator argument: [(identifier) (attribute)] @narrow.var @narrow.truthy)
+(boolean_operator left: [(identifier) (attribute)] @narrow.var @narrow.truthy)
+(boolean_operator right: [(identifier) (attribute)] @narrow.var @narrow.truthy)
+(parenthesized_expression [(identifier) (attribute)] @narrow.var @narrow.truthy)
 ; A condition built of atoms decides them through its connectives.
 (not_operator) @narrow.not
 (boolean_operator operator: "and") @narrow.and

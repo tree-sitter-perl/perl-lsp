@@ -531,6 +531,19 @@
    arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.unset
  (#eq? @_fn "is_null")
  (#not-eq? @narrow.var "this"))
+; A subject tested for its own truth holds a value where it is true: null
+; is false. A false one may be any value (`0`, `''`, `[]`), so the test
+; proves nothing where it fails.
+((parenthesized_expression [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var] @narrow.truthy)
+ (#not-eq? @narrow.var "this"))
+((unary_op_expression operator: "!" argument: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var] @narrow.truthy)
+ (#not-eq? @narrow.var "this"))
+((binary_expression left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var] @narrow.truthy operator: ["&&" "and" "||" "or"])
+ (#not-eq? @narrow.var "this"))
+((binary_expression operator: ["&&" "and" "||" "or"] right: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var] @narrow.truthy)
+ (#not-eq? @narrow.var "this"))
+((conditional_expression condition: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var] @narrow.truthy)
+ (#not-eq? @narrow.var "this"))
 ; A condition built of atoms decides them through its connectives.
 (unary_op_expression operator: "!") @narrow.not
 (binary_expression operator: ["&&" "and"]) @narrow.and
