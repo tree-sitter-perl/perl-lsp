@@ -83,6 +83,12 @@ impl FileAnalysis {
         if sym.namespace.is_framework() {
             return None;
         }
+        // An anonymous sub's value is read wherever it lands (the variable
+        // or slot it is stored in shows its type); at the `sub` itself the
+        // reader is looking at the body.
+        if sym.flags.contains(SymbolFlags::ANONYMOUS) {
+            return None;
+        }
         if !matches!(sym.detail, SymbolDetail::Sub { .. }) || sym.flags.contains(SymbolFlags::DECLARED_RETURN) {
             return None;
         }

@@ -28,6 +28,8 @@ A variable gets no hint when any of these holds:
 
 ## Callables
 
+- **Anonymous subs** get none at the `sub`: the reader is looking at the
+  body, and wherever the value lands (a variable, a slot) shows its type.
 - **Plugin-made** callables (framework namespace) return their own
   plumbing; hover carries what is useful.
 - **A declared return** (`SymbolFlags::DECLARED_RETURN`: a pack's written
@@ -43,7 +45,10 @@ A variable gets no hint when any of these holds:
   back, so it holds exactly where the receiver flows to the result.
   `Shop::Cart->new` spelled out keeps the class name: it doesn't follow a
   subclass.
-- Otherwise the return type, unless nothing is known.
+- Otherwise the return type, unless nothing is known. A sub that ends on a
+  statement (`startup` ending on a route) shows that value too: it IS the
+  return, and seeing it is how a reader notices a fall-through they didn't
+  mean.
 
 ## Not yet
 
@@ -54,3 +59,5 @@ A variable gets no hint when any of these holds:
   receiver the call is made on, so it reads as the class, not `Self`.
 - Argument types from callers (`@_` windows) wait for whole-program
   analysis; then they belong on the unpacked parameters.
+- Whole-program analysis can tell a sub only called for its effects; its
+  return hint can go then, never by guessing from the body.

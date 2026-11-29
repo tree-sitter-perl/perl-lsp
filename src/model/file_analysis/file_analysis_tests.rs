@@ -3771,8 +3771,6 @@ for my $x (1) { $_ for 1 }
             // not the receiver the call is made on, so this reads `Cart`.
             "4: → Cart",
             "5: → Cart",
-            // The anonymous sub's own return.
-            "10: → Numeric",
             "13: : Cart",
         ],
     );
