@@ -450,11 +450,15 @@ impl FileAnalysis {
         if declares {
             return Some(owner);
         }
+        // A sub that declares no keys of its own but returns a call's value
+        // hands back that callee's keys; otherwise its callers' reads are
+        // keys of its result all the same (`return $cooked`).
         self.call_bindings
             .iter()
             .filter(|b| b.holder == CallHolder::Return(sid))
             .filter_map(|b| self.refs.get(b.call.0 as usize))
             .find_map(|call| self.returned_keys_owner_at(call, index, depth))
+            .or(Some(owner))
     }
 
     /// The owner a key read off a variable takes from the call the
