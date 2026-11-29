@@ -1383,6 +1383,7 @@ impl<'a> Builder<'a> {
     /// (`crate::model::file_analysis::Initializer`).
     fn initializer_of(&self, right: Node<'a>) -> crate::model::file_analysis::Initializer {
         use crate::model::file_analysis::Initializer;
+        let right = crate::cst::peel_groups(right);
         if self.is_literal_value(right) {
             return Initializer::Literal;
         }
@@ -1419,7 +1420,10 @@ impl<'a> Builder<'a> {
             Kind::ListExpression
             | Kind::ParenthesizedExpression
             | Kind::UnaryExpression
-            | Kind::BinaryExpression => {
+            | Kind::BinaryExpression
+            | Kind::EqualityExpression
+            | Kind::RelationalExpression
+            | Kind::LogicalNotExpression => {
                 let mut operands = node.elements().peekable();
                 operands.peek().is_some() && operands.all(|c| self.is_literal_value(c))
             }

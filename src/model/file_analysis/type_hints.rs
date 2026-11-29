@@ -17,7 +17,7 @@ impl FileAnalysis {
         // One type query per declaration in range: a pass, so answers the
         // declarations share (an inherited slot's writes) are derived once.
         let _pass = self.query_pass(None);
-        let mut receiver_reads: Option<HashSet<Span>> = None;
+        let mut receiver_reads: Option<HashMap<Span, SymbolId>> = None;
         let mut hints = Vec::new();
         for sym in self.symbols() {
             let at = sym.selection_span.end;
@@ -64,7 +64,7 @@ impl FileAnalysis {
         }
         let spelled = match initializer {
             Some(Initializer::Literal) => true,
-            Some(Initializer::NamedClassCall(class)) => ty.class_name() == Some(class.as_str()),
+            Some(Initializer::NamedClassCall(class)) => matches!(&ty, InferredType::ClassName(c) if c == class),
             Some(Initializer::Opaque) => false,
             // TODO(pack-initializer-kind): a pack mints no initializer
             // fact, so its scalars keep the blanket rule until its query
@@ -77,7 +77,7 @@ impl FileAnalysis {
         Some(format!(": {}", self.display_type_of(sym, &ty)))
     }
 
-    fn return_hint(&self, sym: &Symbol, receiver_reads: &HashSet<Span>) -> Option<String> {
+    fn return_hint(&self, sym: &Symbol, receiver_reads: &HashMap<Span, SymbolId>) -> Option<String> {
         // Plugin-made callables return their own plumbing (Mojo helper
         // proxies, DBIC wrappers); hover carries what is useful.
         if sym.namespace.is_framework() {
@@ -90,24 +90,28 @@ impl FileAnalysis {
         if let Some(receiver) = self.returned_receiver(sym, receiver_reads) {
             return Some(format!("→ {receiver}"));
         }
-        if self.returns_receivers_class(sym) {
+        if rt.class_name().is_some() && self.returns_receivers_class(sym) {
             return Some("→ Self".to_string());
         }
         Some(format!("→ {}", self.render_type(&rt)))
     }
 
-    /// Every span a receiver variable is read at.
-    fn receiver_read_spans(&self) -> HashSet<Span> {
+    /// Every span a receiver variable is read at, and the receiver read
+    /// there. A receiver written after its binding (`$self = $self->up`)
+    /// may hold anything by the time it is read, so it has none.
+    fn receiver_read_spans(&self) -> HashMap<Span, SymbolId> {
         self.symbols()
             .iter()
-            .filter(|s| s.flags.contains(SymbolFlags::RECEIVER))
-            .flat_map(|s| self.refs_to_symbol(s.id).iter().filter_map(|&i| self.refs().get(i)).map(|r| r.span))
+            .filter(|s| s.flags.contains(SymbolFlags::RECEIVER) && !self.reassigned_vars.contains(&s.id))
+            .flat_map(|s| {
+                self.refs_to_symbol(s.id).iter().filter_map(|&i| self.refs().get(i)).map(move |r| (r.span, s.id))
+            })
             .collect()
     }
 
     /// The receiver's own spelling (`$self`, `$this`, `self`) when every
     /// way out of the callable hands back the receiver it was called on.
-    fn returned_receiver(&self, sym: &Symbol, receiver_reads: &HashSet<Span>) -> Option<String> {
+    fn returned_receiver(&self, sym: &Symbol, receiver_reads: &HashMap<Span, SymbolId>) -> Option<String> {
         use crate::model::witnesses::{tags, WitnessAttachment, WitnessPayload};
         let arms = WitnessAttachment::SymbolReturnArm(sym.id);
         let mut values = Vec::new();
@@ -118,11 +122,18 @@ impl FileAnalysis {
                 _ => {}
             }
         }
-        if values.is_empty() || !values.iter().all(|s| receiver_reads.contains(s)) {
-            return None;
+        // The callable's own receiver: one declared inside it, so a closure
+        // handing back its outer sub's `$self` doesn't count.
+        let mut receiver = None;
+        for span in &values {
+            let id = *receiver_reads.get(span)?;
+            let declared = self.symbols().get(id.0 as usize)?;
+            if !(sym.span.start <= declared.span.start && declared.span.end <= sym.span.end) {
+                return None;
+            }
+            receiver = Some(declared);
         }
-        let read = self.refs().iter().find(|r| r.span == values[0])?;
-        Some(self.symbols().get(read.resolved_symbol()?.0 as usize)?.name.clone())
+        Some(receiver?.name.clone())
     }
 
     /// Whether the callable returns an instance of whatever class it is

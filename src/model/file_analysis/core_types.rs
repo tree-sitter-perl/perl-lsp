@@ -792,9 +792,9 @@ bitflags::bitflags! {
         /// constructor left behind says nothing about the state it starts
         /// in. Minted from a capture (`@mark.unconstructed`).
         const UNCONSTRUCTED = 1 << 27;
-        /// A callable whose return type its declaration writes (a Moo
-        /// `has x => (isa => Str)` accessor): showing it again says
-        /// nothing new.
+        /// A callable whose return type its declaration writes (`-> int`,
+        /// `: Foo`, a Moo `has x => (isa => Str)` accessor): showing it
+        /// again says nothing new.
         const DECLARED_RETURN = 1 << 28;
     }
 }

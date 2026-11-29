@@ -3778,6 +3778,23 @@ for my $x (1) { $_ for 1 }
     );
 }
 
+/// `→ $self` only when the callable hands back its own receiver, unwritten.
+#[test]
+fn type_hints_fluent_needs_the_untouched_own_receiver() {
+    let src = "\
+package Node;
+sub up { my $self = shift; $self = $self->{parent} while $self->{parent}; return $self }
+sub cb { my ($self) = @_; return sub { return $self } }
+sub me { my ($self) = @_; return ($self) }
+package main;
+my $x = (Node->new);
+my $b = 1 == 2;
+";
+    let hints = render_type_hints(src);
+    assert!(!hints.iter().any(|h| h.ends_with("→ $self") && !h.starts_with("4:")), "{hints:?}");
+    assert!(!hints.iter().any(|h| h.starts_with("6:") || h.starts_with("7:")), "{hints:?}");
+}
+
 /// A Corinna `method`'s implicit `$self` is the receiver, so it gets no
 /// hint of its own.
 #[test]

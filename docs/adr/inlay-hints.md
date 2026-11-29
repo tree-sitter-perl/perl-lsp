@@ -30,10 +30,13 @@ A variable gets no hint when any of these holds:
 
 - **Plugin-made** callables (framework namespace) return their own
   plumbing; hover carries what is useful.
-- **A declared return** (`SymbolFlags::DECLARED_RETURN`, a Moo accessor
-  typed by `isa`) is already on the `has` line.
-- **Fluent:** when every way out hands back the receiver itself, the hint
-  is the receiver's own spelling, `→ $self` (`$this`, `self` elsewhere).
+- **A declared return** (`SymbolFlags::DECLARED_RETURN`: a pack's written
+  return type, `-> int` / `: Foo`, or a Moo accessor typed by `isa`) is
+  already on the declaration's line.
+- **Fluent:** when every way out hands back the callable's own receiver,
+  never written after its binding, the hint is that receiver's spelling,
+  `→ $self` (`$this`, `self` elsewhere). A closure returning its outer
+  sub's `$self` doesn't count.
 - **`→ Self`:** when the result is built on whatever class the call is
   made on (`bless {}, $class`). The question is asked by calling the sub
   on a receiver carrying a mark no source mints and seeing the mark come
