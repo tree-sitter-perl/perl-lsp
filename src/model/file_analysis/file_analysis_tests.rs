@@ -3793,6 +3793,26 @@ my $b = 1 == 2;
     assert!(!hints.iter().any(|h| h.starts_with("6:") || h.starts_with("7:")), "{hints:?}");
 }
 
+/// Fluent and `Self` follow the receiver through calls: handing back what
+/// a fluent call returns is fluent, a construction on the receiver's class
+/// (inline or through a variable) is `Self`.
+#[test]
+fn type_hints_receiver_relation_composes_through_calls() {
+    let src = "\
+package Foo;
+sub new { my $class = shift; bless {}, $class }
+sub f { my $s = shift; return $s }
+sub a { my $self = shift; return $self->f }
+sub c { my $self = shift; return $self->new }
+sub e { my $self = shift; my $o = bless {}, ref $self; return $o }
+sub reset { return Foo->new }
+";
+    let hints = render_type_hints(src);
+    for want in ["2: → Self", "3: → $s", "4: → $self", "5: → Self", "6: → Self", "7: → Foo"] {
+        assert!(hints.iter().any(|h| h == want), "{want} missing from {hints:?}");
+    }
+}
+
 /// A Corinna `method`'s implicit `$self` is the receiver, so it gets no
 /// hint of its own.
 #[test]

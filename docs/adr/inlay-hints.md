@@ -37,16 +37,24 @@ A variable gets no hint when any of these holds:
 - **A declared return** (`SymbolFlags::DECLARED_RETURN`: a pack's written
   return type, `-> int` / `: Foo`, or a Moo accessor typed by `isa`) is
   already on the declaration's line.
-- **Fluent:** when every way out hands back the callable's own receiver,
-  never written after its binding, the hint is that receiver's spelling,
-  `→ $self` (`$this`, `self` elsewhere). A closure returning its outer
-  sub's `$self` doesn't count.
-- **`→ Self`:** when the result is built on whatever class the call is
-  made on (`bless {}, $class`). The question is asked by calling the sub
-  on a receiver carrying a mark no source mints and seeing the mark come
-  back, so it holds exactly where the receiver flows to the result.
-  `Shop::Cart->new` spelled out keeps the class name: it doesn't follow a
-  subclass.
+- **Fluent and `Self`** are one question, asked by calling the sub on a
+  receiver of its own class that carries two marks no source mints: one
+  on the value (`MarkScope::Value`), one on its class (`MarkScope::Class`).
+  A construction (`ReturnExpr::New` for a receiver `bless`,
+  `Callee::Construct` for `new static` / `cls()`) is a new value: it keeps
+  the class's marks and drops the value's. So the answer follows the
+  receiver through any calls in between:
+  - the value mark comes back: the sub hands back its receiver, and the
+    hint is the receiver's own spelling, `→ $self` (`$s`, `self`). `sub a
+    { my $self = shift; return $self->f }` is fluent when `f` is. A
+    closure over `$self` returns a code ref, and `$self = $self->up`
+    returns whatever `up` does, so neither counts.
+  - only the class mark comes back: `→ Self`, built on whatever class the
+    call is made on (`bless {}, $class`, `$self->new`). `Shop::Cart->new`
+    spelled out keeps the class name: it doesn't follow a subclass.
+- Hover reads the same answer (`FileAnalysis::return_relation`) on every
+  path, so a call says `returns: Foo, its receiver `$self`` or `returns:
+  Foo, the receiver's class (`Self`)`.
 - Otherwise the return type, unless nothing is known. A sub that ends on a
   statement (`startup` ending on a route) shows that value too: it IS the
   return, and seeing it is how a reader notices a fall-through they didn't
@@ -56,6 +64,10 @@ A variable gets no hint when any of these holds:
 
 - `TODO(pack-initializer-kind)`: packs mint no `Initializer`, so their
   scalars keep the blanket rule (no hint for a bare number or string).
+- `TODO(pack-receiver-symbol)`: php never declares `$this`, so a method
+  returning it has no receiver symbol to spell the hint by, and reads
+  `→ Self`. The pack should mint the implicit receiver as a `RECEIVER`
+  symbol, as Corinna's `$self` is.
 - `TODO(self-through-receiver-var)`: `ref($self)->new(...)` builds on the
   receiver's class, but `$self` holds its declared class rather than the
   receiver the call is made on, so it reads as the class, not `Self`.

@@ -98,7 +98,7 @@ impl<'a> Builder<'a> {
                 scope: self.current_scope(),
             },
             source: crate::model::witnesses::WitnessSource::Builder("bless_receiver".into()),
-            payload: crate::model::witnesses::WitnessPayload::ReturnExpr(re),
+            payload: crate::model::witnesses::WitnessPayload::ReturnExpr(crate::model::witnesses::ReturnExpr::New(Box::new(re))),
             // A write: zero-width at its site, so it holds from there on
             // rather than only inside the call.
             span: Span { start: bless_node.start_position(), end: bless_node.start_position() },

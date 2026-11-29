@@ -34,7 +34,6 @@ impl FileAnalysis {
         // One type query per declaration in range: a pass, so answers the
         // declarations share (an inherited slot's writes) are derived once.
         let _pass = self.query_pass(module_index);
-        let mut receiver_reads: Option<HashMap<Span, SymbolId>> = None;
         let mut hints = Vec::new();
         for sym in self.symbols() {
             let at = sym.selection_span.end;
@@ -43,10 +42,7 @@ impl FileAnalysis {
             }
             let label = match sym.kind {
                 SymKind::Variable => self.variable_hint(sym, module_index),
-                SymKind::Sub | SymKind::Method => {
-                    let reads = receiver_reads.get_or_insert_with(|| self.receiver_read_spans());
-                    self.return_hint(sym, reads, module_index)
-                }
+                SymKind::Sub | SymKind::Method => self.return_hint(sym, module_index),
                 _ => None,
             };
             if let Some(label) = label {
@@ -97,7 +93,6 @@ impl FileAnalysis {
     fn return_hint(
         &self,
         sym: &Symbol,
-        receiver_reads: &HashMap<Span, SymbolId>,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<String> {
         // Plugin-made callables return their own plumbing (Mojo helper
@@ -115,7 +110,7 @@ impl FileAnalysis {
             return None;
         }
         let rt = self.symbol_return_type_via_bag_ctx(sym.id, None, module_index).filter(InferredType::is_known)?;
-        Some(match self.return_relation_with(sym, &rt, receiver_reads, module_index) {
+        Some(match self.return_relation_with(sym, &rt, module_index) {
             Some(ReturnRelation::Receiver(receiver)) => format!("→ {receiver}"),
             Some(ReturnRelation::ReceiversClass) => "→ Self".to_string(),
             None => format!("→ {}", self.render_type(&rt)),
@@ -132,79 +127,59 @@ impl FileAnalysis {
             return None;
         }
         let rt = self.symbol_return_type_via_bag_ctx(sym.id, None, module_index).filter(InferredType::is_known)?;
-        self.return_relation_with(sym, &rt, &self.receiver_read_spans(), module_index)
+        self.return_relation_with(sym, &rt, module_index)
     }
 
     fn return_relation_with(
         &self,
         sym: &Symbol,
         rt: &InferredType,
-        receiver_reads: &HashMap<Span, SymbolId>,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<ReturnRelation> {
-        if let Some(receiver) = self.returned_receiver(sym, receiver_reads) {
-            return Some(ReturnRelation::Receiver(receiver));
-        }
-        (rt.class_name().is_some() && self.returns_receivers_class(sym, module_index))
-            .then_some(ReturnRelation::ReceiversClass)
+        // Only a class can carry the receiver's marks back.
+        rt.class_name()?;
+        self.probe_receiver(sym, module_index)
     }
 
-    /// Every span a receiver variable is read at, and the receiver read
-    /// there. A receiver written after its binding (`$self = $self->up`)
-    /// may hold anything by the time it is read, so it has none.
-    fn receiver_read_spans(&self) -> HashMap<Span, SymbolId> {
+    /// Ask by calling `sym` on a receiver of its own class carrying two
+    /// marks no source mints: one on the value, one on its class. The
+    /// value mark comes back only when the receiver itself does (through
+    /// any calls in between); a construction on the receiver's class keeps
+    /// the class mark alone (`ReturnExpr::New`).
+    fn probe_receiver(&self, sym: &Symbol, module_index: Option<&dyn CrossFileLookup>) -> Option<ReturnRelation> {
+        let package = sym.package.clone()?;
+        let mark = |key: &str, scope| Mark { ns: PROBE.into(), key: key.into(), value: String::new(), scope };
+        let (value, class) = (mark("value", MarkScope::Value), mark("class", MarkScope::Class));
+        let receiver = InferredType::branded(InferredType::ClassName(package), vec![value.clone(), class.clone()]);
+        let Some(InferredType::Branded { marks, .. }) =
+            self.symbol_return_type_with_receiver(sym.id, None, module_index, Some(receiver))
+        else {
+            return None;
+        };
+        if marks.contains(&value) {
+            // Spelled as the callable writes its receiver. One it never
+            // declares (php's `$this`) has no symbol to spell it by yet
+            // (`TODO(pack-receiver-symbol)`), and reads as the class it is.
+            return Some(match self.declared_receiver(sym) {
+                Some(name) => ReturnRelation::Receiver(name),
+                None => ReturnRelation::ReceiversClass,
+            });
+        }
+        marks.contains(&class).then_some(ReturnRelation::ReceiversClass)
+    }
+
+    /// The receiver the callable declares (`my $self = shift`, Corinna's
+    /// implicit `$self`, python's `self`): the first one inside its body.
+    fn declared_receiver(&self, sym: &Symbol) -> Option<String> {
         self.symbols()
             .iter()
-            .filter(|s| s.flags.contains(SymbolFlags::RECEIVER) && !self.reassigned_vars.contains(&s.id))
-            .flat_map(|s| {
-                self.refs_to_symbol(s.id).iter().filter_map(|&i| self.refs().get(i)).map(move |r| (r.span, s.id))
-            })
-            .collect()
-    }
-
-    /// The receiver's own spelling (`$self`, `$this`, `self`) when every
-    /// way out of the callable hands back the receiver it was called on.
-    fn returned_receiver(&self, sym: &Symbol, receiver_reads: &HashMap<Span, SymbolId>) -> Option<String> {
-        use crate::model::witnesses::{tags, WitnessAttachment, WitnessPayload};
-        let arms = WitnessAttachment::SymbolReturnArm(sym.id);
-        let mut values = Vec::new();
-        for w in self.witnesses.iter_attachment(&arms) {
-            match &w.payload {
-                WitnessPayload::Edge(WitnessAttachment::Expr(span)) => values.push(*span),
-                WitnessPayload::Fact { family, .. } if family == tags::FACT_UNDEF_ARM => return None,
-                _ => {}
-            }
-        }
-        // The callable's own receiver: one declared inside it, so a closure
-        // handing back its outer sub's `$self` doesn't count.
-        let mut receiver = None;
-        for span in &values {
-            let id = *receiver_reads.get(span)?;
-            let declared = self.symbols().get(id.0 as usize)?;
-            if !(sym.span.start <= declared.span.start && declared.span.end <= sym.span.end) {
-                return None;
-            }
-            receiver = Some(declared);
-        }
-        Some(receiver?.name.clone())
-    }
-
-    /// Whether the callable returns an instance of whatever class it is
-    /// called on (`bless {}, $class`): asked by calling
-    /// it on a receiver carrying a mark no source can mint, and seeing the
-    /// mark come back.
-    fn returns_receivers_class(&self, sym: &Symbol, module_index: Option<&dyn CrossFileLookup>) -> bool {
-        let Some(package) = sym.package.clone() else { return false };
-        let probe = Mark { ns: SELF_PROBE.into(), key: SELF_PROBE.into(), value: String::new() };
-        let receiver = InferredType::branded(InferredType::ClassName(package), vec![probe.clone()]);
-        matches!(
-            self.symbol_return_type_with_receiver(sym.id, None, module_index, Some(receiver)),
-            Some(InferredType::Branded { marks, .. }) if marks.contains(&probe)
-        )
+            .filter(|s| s.flags.contains(SymbolFlags::RECEIVER))
+            .filter(|s| sym.span.start <= s.span.start && s.span.end <= sym.span.end)
+            .min_by_key(|s| s.span.start)
+            .map(|s| s.name.clone())
     }
 }
 
-/// The namespace of the receiver mark `returns_receivers_class` probes
-/// with. Plugin marks are namespaced by plugin id, which never starts with
-/// a space.
-const SELF_PROBE: &str = " self-probe";
+/// The namespace of the marks `probe_receiver` asks with. Plugin marks are
+/// namespaced by plugin id, which never starts with a space.
+const PROBE: &str = " receiver-probe";
