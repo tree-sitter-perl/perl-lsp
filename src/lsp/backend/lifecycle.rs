@@ -30,6 +30,7 @@ impl PackHealCtx {
             }
         }
         self.clear_degraded(&uri).await;
+        self.pull_refresh.nudge(&self.client).await;
     }
 
     /// Announce the degraded window: begin a work-done progress that says the
@@ -144,6 +145,7 @@ impl Backend {
             degraded_progress: Arc::clone(&self.degraded_progress),
             gather_reg: Arc::clone(&self.gather_reg),
             work_done: Arc::clone(&self.work_done_progress),
+            pull_refresh: Arc::clone(&self.pull_refresh),
         }
     }
 
@@ -158,11 +160,13 @@ impl Backend {
         let module_index_holder: Arc<std::sync::OnceLock<Arc<ModuleIndex>>> =
             Arc::new(std::sync::OnceLock::new());
 
+        let pull_refresh: Arc<PullRefresh> = Arc::default();
         let on_refresh = make_on_refresh(
             client.clone(),
             Arc::clone(&open_docs),
             Arc::clone(&module_index_holder),
             Arc::clone(&diag_options),
+            Arc::clone(&pull_refresh),
         );
 
         let module_index = Arc::new(ModuleIndex::new(client.clone(), on_refresh));
@@ -176,6 +180,7 @@ impl Backend {
             diag_debounce: Arc::new(dashmap::DashMap::new()),
             indexed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             work_done_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            pull_refresh,
             type_hierarchy_dynamic: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pack_invalidator: Arc::new(crate::index::pack_invalidator::PackInvalidator::default()),
             diag_options,
@@ -528,6 +533,7 @@ fn make_on_refresh(
     open_docs: Arc<OpenDocs>,
     holder: Arc<std::sync::OnceLock<Arc<ModuleIndex>>>,
     diag_options: Arc<std::sync::Mutex<symbols::DiagnosticOptions>>,
+    pull_refresh: Arc<PullRefresh>,
 ) -> impl Fn() + Send + Sync + 'static {
     let debounce = Arc::new(DebouncedLatest::default());
     let run = Arc::new(tokio::sync::Mutex::new(()));
@@ -537,6 +543,7 @@ fn make_on_refresh(
         let open_docs = Arc::clone(&open_docs);
         let holder = Arc::clone(&holder);
         let diag_options = Arc::clone(&diag_options);
+        let pull_refresh = Arc::clone(&pull_refresh);
         let run = Arc::clone(&run);
         crate::util::ghost_stats::count("on_refresh.fired");
         log::debug!("diag-refresh fired");
@@ -571,6 +578,9 @@ fn make_on_refresh(
             for (uri, diags) in pending {
                 client.publish_diagnostics(uri, diags, None).await;
             }
+            // Dependencies landed under the open documents: the hints and
+            // highlighting the client holds were answered without them.
+            pull_refresh.nudge(&client).await;
         });
     }
 }
