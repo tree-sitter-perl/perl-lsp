@@ -1696,8 +1696,11 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
         if opaque_return {
             entry["opaque_return"] = serde_json::json!(true);
         }
-        if let Some(ref outline) = sym.presentation.label {
+        if let Some(outline) = sym.presentation.label() {
             entry["outline_label"] = serde_json::json!(outline);
+        }
+        if let Some(verb) = sym.presentation.verb() {
+            entry["verb"] = serde_json::json!(verb);
         }
         if let Some(d) = doc.as_ref() {
             let first_line = d.lines().find(|l| !l.trim().is_empty()).unwrap_or("");

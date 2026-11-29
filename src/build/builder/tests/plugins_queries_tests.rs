@@ -319,14 +319,14 @@ $app->helper('admin.users.purge' => sub { my ($c, $force) = @_; });
 // can't lie about internal function results passing while the LSP
 // experience breaks.
 
-/// Outline detail names the semantic kind, LSP kind stays FUNCTION
-/// (user config can render an icon for the domain word). Terminal
-/// URL handlers (mojo-lite `get '/x' => sub {}`) are `<route>`;
-/// routing hops (`->to('Users#list')`) are `<dispatch>` — those
-/// two are semantically different and must not collapse. Tasks
-/// stay `<task>`, helpers stay `<helper>`, events stay EVENT.
+/// A plugin-made entry's NAME says what made it: the registering call as
+/// written leads it (`helper current_user`, `get /home`, `to Users#list`,
+/// `add_task send_email`, `on ready`), because name is the one field every
+/// client shows. Its LSP kind is FUNCTION, events included: aerial's default
+/// filter hides EVENT and Kate drops one nested in a function. A terminal
+/// route and a routing hop (`->to`) read as two different verbs.
 #[test]
-fn outline_detail_names_the_semantic_kind() {
+fn outline_name_leads_with_the_registering_verb() {
     use tower_lsp::lsp_types::SymbolKind;
     let src = r#"package MyApp;
 use Mojolicious::Lite;
@@ -369,66 +369,17 @@ sub new {
         crate::lsp::symbols::outline_lsp_kind(os)
     };
 
-    let helper = all
-        .iter()
-        .find(|s| s.name.contains("current_user"))
-        .expect("helper must be in outline of its declaring file");
-    assert_eq!(lsp_kind(helper), SymbolKind::FUNCTION);
-    assert!(
-        helper.detail.as_deref().unwrap_or("").contains("helper"),
-        "helper outline detail must contain 'helper'; got: {:?}",
-        helper.detail
-    );
-
-    // Terminal route: body lives here, `<route>` word.
-    let term_route = all
-        .iter()
-        .find(|s| s.name.contains("/home"))
-        .expect("mojo-lite terminal route must be in outline");
-    assert_eq!(lsp_kind(term_route), SymbolKind::FUNCTION);
-    assert_eq!(
-        term_route.detail.as_deref(),
-        Some("route"),
-        "terminal mojo-lite route word is 'route'; got: {:?}",
-        term_route.detail
-    );
-
-    // Controller action (`->to('Users#list')`): no body at this
-    // site, just a cross-reference into Users::list. Word must be
-    // `action`, not `route` — `<route> GET /x` and `<action>
-    // Users#list` are semantically different line items.
-    let action = all
-        .iter()
-        .find(|s| s.name.contains("Users#list"))
-        .expect("->to('Users#list') action must be in outline");
-    assert_eq!(lsp_kind(action), SymbolKind::FUNCTION);
-    assert_eq!(
-        action.detail.as_deref(),
-        Some("action"),
-        "->to(...) word is 'action' (distinct from a terminal route); got: {:?}",
-        action.detail
-    );
-
-    let task = all
-        .iter()
-        .find(|s| s.name.contains("send_email"))
-        .expect("task must be in outline of its declaring file");
-    assert_eq!(lsp_kind(task), SymbolKind::FUNCTION);
-    assert!(
-        task.detail.as_deref().unwrap_or("").contains("task"),
-        "task outline detail must contain 'task'; got: {:?}",
-        task.detail
-    );
-
-    let event = all
-        .iter()
-        .find(|s| s.name.contains("ready"))
-        .expect("event must be in outline of its declaring file");
-    assert_eq!(
-        lsp_kind(event),
-        SymbolKind::EVENT,
-        "events stay EVENT — the one LSP kind that fits"
-    );
+    let entry = |name: &str| {
+        *all.iter().find(|s| s.name == name).unwrap_or_else(|| {
+            panic!("outline must hold {:?}; got {:?}", name, all.iter().map(|s| &s.name).collect::<Vec<_>>())
+        })
+    };
+    for name in ["helper current_user", "get /home", "to Users#list", "add_task send_email", "on ready"] {
+        assert_eq!(lsp_kind(entry(name)), SymbolKind::FUNCTION, "{} renders as FUNCTION", name);
+    }
+    // Params ride in detail, never the name: the invocant is dropped.
+    assert_eq!(entry("add_task send_email").detail, None, "`$job` is the invocant; no other params");
+    assert_eq!(entry("on ready").detail, None, "the emitter is the invocant; no other params");
 }
 
 /// `sub get { shift->_generate_route(GET => @_) }` — the Mojo

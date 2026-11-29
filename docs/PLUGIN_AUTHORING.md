@@ -96,6 +96,7 @@ fn on_match(pattern, m) {
                 hide_in_outline: false,
                 opaque_return: false,
                 outline_label: (),
+                verb: (),
             }
         }
     ]
@@ -243,6 +244,12 @@ The most common emissions:
   names, task names). `dispatchers` lists the method names that
   route to it (`["emit", "subscribe"]` for events). `params`
   carries the handler's signature for sig help.
+
+  Both take `verb`: the call that registered the symbol, as the user
+  wrote it (`m.captures.verb.text`). The outline shows `verb name`
+  (`helper current_user`, `on ready`, `get /login`) with the params in
+  `detail`; leave it `()` and the outline shows the bare name.
+  `outline_label` replaces the name part only.
 - **`HashKeyDef`** — synthesizes a hash-key definition. Use for
   named option keys (`enqueue` options, `connect` config keys).
 - **`MethodCallRef`** — emit a method-call ref at an arbitrary span,

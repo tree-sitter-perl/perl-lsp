@@ -303,8 +303,8 @@ $app->helper(current_user => sub {
         helper.presentation.display,
         Some(crate::model::file_analysis::HandlerDisplay::Helper),
         "helpers render as HandlerDisplay::Helper — the LSP kind is \
-             FUNCTION (the enum doesn't have Helper), the outline word \
-             is 'helper'. See HandlerDisplay::outline_word.",
+             FUNCTION (the enum doesn't have Helper); the outline name \
+             leads with the plugin's `verb`, 'helper'.",
     );
 
     // The PluginNamespace owns the bridge visibility: a SINGLE bridge

@@ -164,6 +164,7 @@ fn on_match(pattern, m) {
                 // breadcrumb pin the event while the cursor is inside it.
                 span: m.span,
                 selection_span: ev.name_span,
+                verb: verb,
             }
         };
 

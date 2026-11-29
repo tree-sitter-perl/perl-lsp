@@ -98,6 +98,26 @@ on cached files with no publish-path special-casing.
 per-round match-stream comparison from the CLI over a real corpus, and a
 whole-`FileAnalysis` comparison under `cargo test`.
 
+### Presentation: the outline name leads with the registering verb
+
+A plugin-made symbol is listed as `verb name` — `helper current_user`,
+`on ready`, `feature_flag new_checkout` — with the visible params in
+`detail` and kind `Function`. The verb is the plugin's `verb` field, the
+call as written; core never derives it.
+
+- **Name is the only field every client shows.** Helix, Zed, Eglot,
+  aerial, stock nvim and Telescope drop `detail`; most clients show kind
+  as an icon only. A cue anywhere but the name is lost on half of them.
+- **Not `Event`.** aerial's default kind filter hides Event symbols and
+  their children, and Kate drops an Event nested in a function. Function
+  is shown everywhere.
+- **The user's own word, not ours.** Other servers put the DSL keyword in
+  the name the same way (ruby-lsp-rails `has_many :posts`, PerlNavigator
+  `get /login`); none uses an invented `<word>` prefix, and `<x>` reads
+  as "anonymous" elsewhere.
+
+Completion item kinds are a different surface and keep `Event`.
+
 ### Type overrides are priority witnesses, not field writes
 
 A plugin's `overrides()` manifest asserts return types inference can't reach

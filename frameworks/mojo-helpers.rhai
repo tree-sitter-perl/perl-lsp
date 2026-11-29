@@ -222,6 +222,7 @@ fn helper_emissions(m, name, params, name_span, ret_edge) {
                 doc: (),
                 on_class: app_surface,
                 display: "Helper",
+                verb: m.captures.verb.text,
                 hide_in_outline: false,
             }
         };
@@ -330,6 +331,7 @@ fn helper_emissions(m, name, params, name_span, ret_edge) {
             doc: (),
             on_class: owner_class,
             display: "Helper",
+            verb: m.captures.verb.text,
             hide_in_outline: false,
             outline_label: name,
             callable: ret_edge,

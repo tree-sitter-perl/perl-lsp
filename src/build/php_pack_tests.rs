@@ -577,8 +577,8 @@ fn properties_are_members_of_their_class() {
     assert_eq!(field("id").flags, F::PRIVATE | F::READONLY);
     assert_eq!(field("id").attributes, ["readonly"]);
     assert_eq!(field("qty").attributes, ["readonly"]);
-    assert_eq!(field("count").presentation.label.as_deref(), Some("$count"));
-    assert_eq!(field("qty").presentation.label.as_deref(), Some("$qty"));
+    assert_eq!(field("count").presentation.label(), Some("$count"));
+    assert_eq!(field("qty").presentation.label(), Some("$qty"));
     let at = |s: &crate::model::file_analysis::Span| (s.start.row, s.start.column, s.end.column);
     assert_eq!(at(&field("count").selection_span), (6, 28, 33));
     assert_eq!(at(&field("qty").selection_span), (13, 75, 78));
@@ -4635,7 +4635,7 @@ fn a_spelled_namespace_lists_its_methods_as_declared() {
         let mut fa = driver.analyze_with_path(src, Some(std::path::Path::new(path)));
         for sym in fa.symbols_mut() {
             if matches!(sym.kind, SymKind::Method) {
-                sym.presentation.label = Some(format!("{}()", sym.name));
+                sym.presentation.set_label(Some(format!("{}()", sym.name)));
             }
         }
         fa

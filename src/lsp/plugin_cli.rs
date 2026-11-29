@@ -328,8 +328,11 @@ fn symbol_to_snapshot(s: &Symbol) -> Value {
         "span": span_to_json(&s.span),
         "selection": span_to_json(&s.selection_span),
     });
-    if let Some(label) = &s.presentation.label {
+    if let Some(label) = s.presentation.label() {
         entry["outline_label"] = json!(label);
+    }
+    if let Some(verb) = s.presentation.verb() {
+        entry["verb"] = json!(verb);
     }
     use crate::model::file_analysis::SymbolDetail;
     match &s.detail {

@@ -2515,7 +2515,7 @@ fn skel_symbol(i: usize, s: &SkelSymbol) -> crate::model::file_analysis::Symbol 
             deprecation: None,
             doc: s.doc.clone(),
             display: None,
-            label: s.spelled.clone(),
+            listing: crate::model::file_analysis::Presentation::listing(s.spelled.clone(), None),
         },
         attributes: {
             let mut a = s.attributes.clone();

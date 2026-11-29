@@ -418,10 +418,13 @@ pub enum EmitAction {
         /// `name: "create"` so `$c->users->create` resolves via the
         /// proxy — but in the outline the user wants to see the full
         /// dotted path `"users.create"`. Plugin sets this to the
-        /// identifier part only; the core prepends the kind word
-        /// ("helper") and appends the non-invocant params.
+        /// identifier part only; the core leads it with `verb`.
         #[serde(default)]
         outline_label: Option<String>,
+        /// The call that registered the symbol, as written (`helper`).
+        /// Listing views show `verb identifier`; see `Presentation::verb`.
+        #[serde(default)]
+        verb: Option<String>,
         /// Lazy return type via `Edge` to a witness-bag attachment
         /// — the synthesized Method's return type IS that
         /// attachment's type, resolved at query time. The target
@@ -526,10 +529,13 @@ pub enum EmitAction {
         /// richer identifier — e.g. a mojo-lite route uses this to
         /// prepend the HTTP verb ("GET /users/profile") so two
         /// handlers on the same path (GET + POST) don't look
-        /// identical. Core prepends the kind word ("route") and
-        /// appends non-invocant params.
+        /// identical. Core leads it with `verb`.
         #[serde(default)]
         outline_label: Option<String>,
+        /// The call that registered the handler, as written (`on`,
+        /// `add_task`). See `Presentation::verb`.
+        #[serde(default)]
+        verb: Option<String>,
         /// The callable the handler runs (the callback's `callable_edge`):
         /// an anonymous callback's keys are the handler's named inputs.
         #[serde(default)]
@@ -637,6 +643,9 @@ pub enum EmitAction {
         /// Hide from listing views (see Method variant).
         #[serde(default)]
         hide_in_outline: bool,
+        /// The call that registered the symbol (see Method variant).
+        #[serde(default)]
+        verb: Option<String>,
     },
     /// Declare a plugin namespace — a scope the plugin owns, with
     /// bridges describing how Perl-space expressions reach it. The
@@ -2193,6 +2202,7 @@ mod tests {
             hide_in_outline: false,
             opaque_return: false,
             outline_label: None,
+            verb: None,
             return_via_edge: None,
             attr: None,
             callable: None,

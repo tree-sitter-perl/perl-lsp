@@ -97,6 +97,8 @@ opaque_return: bool,
 #[serde(default)]
 outline_label: Option<String>,
 #[serde(default)]
+verb: Option<String>,
+#[serde(default)]
 return_via_edge: Option<crate::model::witnesses::WitnessAttachment>,
 #[serde(default)]
 attr: Option<String>,
@@ -136,6 +138,8 @@ display: HandlerDisplay,
 hide_in_outline: bool,
 #[serde(default)]
 outline_label: Option<String>,
+#[serde(default)]
+verb: Option<String>,
 #[serde(default)]
 callable: Option<crate::model::witnesses::WitnessAttachment>,
 },
@@ -181,6 +185,8 @@ return_type: Option<InferredType>,
 display: Option<HandlerDisplay>,
 #[serde(default)]
 hide_in_outline: bool,
+#[serde(default)]
+verb: Option<String>,
 },
 PluginNamespace {
 id: String,

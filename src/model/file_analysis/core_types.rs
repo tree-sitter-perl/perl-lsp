@@ -946,14 +946,50 @@ pub struct Presentation {
     /// the default `SymKind` → LSP mapping.
     #[serde(default)]
     pub display: Option<HandlerDisplay>,
+    /// How listing views name the symbol, when not by `name` alone. Boxed:
+    /// only plugin-made and spelled symbols carry one, and every symbol
+    /// pays for the field inline.
+    #[serde(default)]
+    pub listing: Option<Box<Listing>>,
+}
+
+/// The listed name's parts beyond `name`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Listing {
     /// The name the symbol is listed by, when it is not `name`: read
     /// through `Symbol::listed_name` by every listing view. A chained
     /// Mojo helper leaf has `name: "create"` (so method resolution works
-    /// on `$c->users->create`) but lists as `"users.create"`; a mojo-lite
-    /// route prepends the HTTP verb; a php property lists as written
-    /// (`$x`). Doesn't affect resolution, rename, or workspace-symbol.
+    /// on `$c->users->create`) but lists as `"users.create"`; a php
+    /// property lists as written (`$x`). Doesn't affect resolution,
+    /// rename, or workspace-symbol.
     #[serde(default)]
     pub label: Option<String>,
+    /// The call that registered a framework-made symbol, as written
+    /// (`on`, `helper`, `add_task`, `get`). The outline leads the name
+    /// with it (`on shipped`): `name` is the one field every client
+    /// shows, so the verb is how such an entry says what made it.
+    #[serde(default)]
+    pub verb: Option<String>,
+}
+
+impl Presentation {
+    /// The listing for a label and a verb; none when both are absent.
+    pub fn listing(label: Option<String>, verb: Option<String>) -> Option<Box<Listing>> {
+        (label.is_some() || verb.is_some()).then(|| Box::new(Listing { label, verb }))
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        self.listing.as_ref()?.label.as_deref()
+    }
+
+    pub fn verb(&self) -> Option<&str> {
+        self.listing.as_ref()?.verb.as_deref()
+    }
+
+    pub fn set_label(&mut self, label: Option<String>) {
+        let verb = self.listing.take().and_then(|l| l.verb);
+        self.listing = Self::listing(label, verb);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1399,7 +1435,16 @@ impl Symbol {
 
     /// The name listing views (outline, hover) show the symbol by.
     pub fn listed_name(&self) -> &str {
-        self.presentation.label.as_deref().unwrap_or(&self.name)
+        self.presentation.label().unwrap_or(&self.name)
+    }
+
+    /// The outline's title: `listed_name`, led by the registering verb
+    /// when a framework made the symbol (`on shipped`, `helper users.create`).
+    pub fn titled_name(&self) -> String {
+        match self.presentation.verb() {
+            Some(verb) => format!("{} {}", verb, self.listed_name()),
+            None => self.listed_name().to_string(),
+        }
     }
 
     /// The label a member completion offers: as declared (`listed_name`)
