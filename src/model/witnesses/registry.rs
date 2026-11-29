@@ -4204,6 +4204,7 @@ impl ReducerRegistry {
                 return self.free_name(q, state, name, fallback.as_deref(), &ask, arity, recv, &arg_types);
             }
             Callee::Function { local: Some(sid), .. } => vec![WitnessAttachment::Symbol(*sid)],
+            Callee::Package { package, name } => vec![WitnessAttachment::returns_of(package.clone(), name.clone())],
             Callee::Value(att) => {
                 let target = self.operand_type(bag, q, state, site, att)?.callable_return_edge()?.clone();
                 // Invoking a method through a coderef passes its invocant as
@@ -4631,6 +4632,7 @@ impl ReducerRegistry {
             }
             // A constructor's effect and a code reference's target are not
             // pinned by the call.
+            Callee::Package { package, name } => ask(state, WitnessAttachment::effects_of(package.clone(), name.clone())),
             Callee::Construct { .. } | Callee::Value(_) => None,
         }
     }
