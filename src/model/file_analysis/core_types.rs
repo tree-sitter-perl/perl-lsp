@@ -1972,8 +1972,8 @@ pub enum Initializer {
     #[default]
     Opaque,
     /// A literal (`{…}`, `[…]`, `sub {…}`, `qr//`, `\@x`, a string, a
-    /// number, a list, or an operator over literals): its type is what it
-    /// looks like.
+    /// number, `undef`, a list, or an operator or ternary over literals): its
+    /// type is what it looks like.
     Literal,
     /// A call whose invocant names a class (`Foo->new(…)`, `__PACKAGE__->m`):
     /// a value of exactly that class is what the spelling says.
