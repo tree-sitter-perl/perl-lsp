@@ -351,13 +351,11 @@ struct Builder<'a> {
     ///
     /// TODO(ref-site-links): the reader holds the write's ref, not its
     /// node, so the join is by span. It becomes a fact on the ref's own
-    /// site when the builder's ref-index tables (`method_call_refs`,
+    /// site when the builder's ref-index tables (`call_refs`,
     /// `method_call_invocant`, `method_call_args`) move onto `CallSite`.
     slot_write_rhs_span: std::collections::HashMap<Span, SlotWriteSite>,
-    /// Assignments where RHS is a function call — resolved in return-type post-pass.
+    /// Values that are what a call returns (assignments, `return other()`).
     call_bindings: Vec<CallBinding>,
-    /// Assignments where RHS is a method call — resolved in FileAnalysis post-pass.
-    method_call_bindings: Vec<MethodCallBinding>,
     /// Raw POD text blocks collected during the walk (for tail-POD post-pass).
     pod_texts: Vec<String>,
     /// Parent classes for each package (from use parent/base, @ISA, class :isa).
@@ -398,11 +396,6 @@ struct Builder<'a> {
     /// the same verb for a Minion subclass); identical refs at one span are
     /// pure noise that would double-count in `refs_to`. First write wins.
     dispatch_dedup: std::collections::HashSet<(Point, Point, String, String)>,
-    /// sub_name → delegated sub name, for bodies that are `return other()` or
-    /// a bare trailing call. Used to propagate hash-key ownership through
-    /// intermediate subs so `sub chain { return get_config() }` doesn't
-    /// orphan `$cfg = chain(); $cfg->{host}`.
-    sub_return_delegations: std::collections::HashMap<String, String>,
     /// Framework mode per package (Moo, Moose, MojoBase) for accessor synthesis.
     framework_modes: std::collections::HashMap<String, FrameworkMode>,
     /// Known compile-time string values, accumulated during the walk and
@@ -678,10 +671,10 @@ struct Builder<'a> {
     /// `method_call_invocant`.
     method_call_args: std::collections::HashMap<usize, Vec<crate::model::witnesses::CallArg>>,
 
-    /// Call node id → the `MethodCall` refs it minted (one per folded name
-    /// of a dynamic `$o->$m`), so an assignment binds to its call's refs.
-    /// **Build-only**.
-    method_call_refs: std::collections::HashMap<usize, Vec<usize>>,
+    /// Call node id → the call refs it minted (one per folded name of a
+    /// dynamic `$o->$m`), so an assignment or a `return` binds to its
+    /// call's refs. **Build-only**.
+    call_refs: std::collections::HashMap<usize, Vec<usize>>,
 
     /// Each `MethodCall` ref's call site on the main tree, in mint order;
     /// they become `NodeFacts` when the walk ends. **Build-only**.

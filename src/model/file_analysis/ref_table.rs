@@ -192,6 +192,16 @@ impl RefTable {
         }
     }
 
+    /// Link key ref `i` to the def it names, indexing it under that def
+    /// as a rebuild would.
+    pub fn link_owned_symbol(&mut self, i: usize, sym_id: SymbolId) {
+        self.refs[i].link_owned_symbol(sym_id);
+        let bucket = self.by_target.entry(sym_id).or_default();
+        if let Err(at) = bucket.binary_search(&i) {
+            bucket.insert(at, i);
+        }
+    }
+
     /// Ref indexes whose `match_key` is `key`, in ref order.
     pub fn by_key(&self, key: &str) -> &[usize] {
         self.by_key.get(key).map_or(&[], |v| v.as_slice())

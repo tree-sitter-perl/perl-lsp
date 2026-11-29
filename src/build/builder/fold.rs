@@ -835,7 +835,6 @@ impl<'a> Builder<'a> {
             timed("fold::seed", || self.seed_return_types_from_bag(reg, method_sym_by_name));
         timed("fold::writeback", || self.write_back_sub_return_types(&return_provenance));
         timed("fold::call_binding", || self.propagate_call_bindings_to_constraints(&return_types));
-        timed("fold::fixup_hko", || self.fixup_call_bound_hash_key_owners(&return_types));
     }
 
     /// Re-emittable: every `MethodCall` ref's value is published as
@@ -1666,14 +1665,21 @@ impl<'a> Builder<'a> {
         let mut to_remove: Vec<(WitnessAttachment, tree_sitter::Point)> = Vec::new();
         let mut to_push: Vec<Witness> = Vec::new();
         for binding in &self.call_bindings {
+            let crate::model::file_analysis::CallHolder::Variable(variable) = &binding.holder else { continue };
+            let call = &self.refs[binding.call.0 as usize];
+            // A method's value is its `Invoke` edge, typed on the receiver.
+            if !matches!(call.kind, RefKind::FunctionCall) {
+                continue;
+            }
+            let func_name = &call.target_name;
             let rt = return_types
-                .get(&binding.func_name)
+                .get(func_name)
                 .cloned()
-                .or_else(|| crate::model::builtins::builtin_return_type(&binding.func_name));
+                .or_else(|| crate::model::builtins::builtin_return_type(func_name));
             if let Some(rt) = rt {
                 let w = self.bound_witness(Witness {
                     attachment: WitnessAttachment::Variable {
-                        name: binding.variable.clone(),
+                        name: variable.clone(),
                         scope: binding.scope,
                     },
                     source: WitnessSource::Builder("call_binding".into()),
@@ -1690,128 +1696,6 @@ impl<'a> Builder<'a> {
         self.bag.remove_attachment_sources_at(&to_remove, "call_binding");
         for w in to_push {
             self.bag.push(w);
-        }
-    }
-
-    /// Step 9: hash-key-owner fixup for variables bound to sub calls
-    /// that return HashRef. Two normalizations beyond the naive name
-    /// match:
-    ///   1. Call names may be qualified (`Pkg::foo`) — strip the
-    ///      package prefix since `return_types` and the symbol table
-    ///      key on the bare name.
-    ///   2. The bound func may itself just `return other()` — walk
-    ///      the delegation chain to the sub that actually declares
-    ///      the hash literal. Otherwise `sub chain { return
-    ///      get_config() }` leaves `$cfg = chain(); $cfg->{host}`
-    ///      with an owner that has no matching HashKeyDefs.
-    pub(super) fn fixup_call_bound_hash_key_owners(
-        &mut self,
-        return_types: &std::collections::HashMap<String, InferredType>,
-    ) {
-        let binding_map: std::collections::HashMap<&str, String> = self
-            .call_bindings
-            .iter()
-            .filter(|b| {
-                return_types
-                    .get(bare_name(&b.func_name))
-                    .map_or(false, |t| t.is_hash_shaped())
-            })
-            .map(|b| (b.variable.as_str(), bare_name(&b.func_name).to_string()))
-            .collect();
-
-        let sub_package: std::collections::HashMap<&str, Option<String>> = self
-            .symbols
-            .iter()
-            .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
-            .map(|s| (s.name.as_str(), s.package.clone()))
-            .collect();
-
-        let subs_with_own_keys: std::collections::HashSet<String> = self
-            .symbols
-            .iter()
-            .filter_map(|s| {
-                if let SymbolDetail::HashKeyDef {
-                    owner: HashKeyOwner::Sub { name, .. },
-                    ..
-                } = &s.detail
-                {
-                    Some(name.clone())
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        // Method-call bindings: `my $c = $obj->method()` (including
-        // dynamic `$obj->$m()` where $m was constant-folded during
-        // method_call_binding emission). Same ownership logic as
-        // function calls — point $c's hash-key accesses at the
-        // HashKeyDefs inside `method` — but the package keys on
-        // {invocant class, method}: the invocant's bag-resolved class
-        // (resolved here, outside the `&mut self.refs` loop below) names
-        // the owner when it defines the sub, so a same-named method on
-        // an unrelated package can't claim ownership. The MRO walker is
-        // FileAnalysis machinery; the residuals (inherited definer,
-        // untyped invocant) keep the name-only fallback, and the
-        // query-time owner path (`resolve_hash_key_owner`) applies the
-        // full ladder.
-        let method_binding_map: std::collections::HashMap<&str, (String, Option<String>)> = self
-            .method_call_bindings
-            .iter()
-            .map(|mcb| {
-                let call = &self.refs[mcb.call.0 as usize];
-                let class = match call.kind {
-                    RefKind::MethodCall { invocant_span: Some(sp), .. } => self
-                        .bag_query_expr_span(sp)
-                        .and_then(|t| t.class_name().map(str::to_string)),
-                    _ => None,
-                };
-                (mcb.variable.as_str(), (call.target_name.clone(), class))
-            })
-            .collect();
-
-        for r in &mut self.refs {
-            if let RefKind::HashKeyAccess { ref var_text, .. } = r.kind {
-                let new_owner = if let Some(func_name) = binding_map.get(var_text.as_str()) {
-                    let resolved = walk_return_delegation_chain(
-                        func_name,
-                        &self.sub_return_delegations,
-                        &subs_with_own_keys,
-                    );
-                    Some(HashKeyOwner::Sub {
-                        package: sub_package.get(resolved.as_str()).cloned().unwrap_or(None),
-                        name: resolved,
-                    })
-                } else if let Some((method_name, invocant_class)) =
-                    method_binding_map.get(var_text.as_str())
-                {
-                    let resolved = walk_return_delegation_chain(
-                        method_name,
-                        &self.sub_return_delegations,
-                        &subs_with_own_keys,
-                    );
-                    subs_with_own_keys.contains(&resolved).then(|| {
-                        let class_defines = invocant_class.as_deref().is_some_and(|cn| {
-                            self.symbols.iter().any(|s| {
-                                matches!(s.kind, SymKind::Sub | SymKind::Method)
-                                    && s.name == resolved
-                                    && s.package.as_deref() == Some(cn)
-                            })
-                        });
-                        let package = if class_defines {
-                            invocant_class.clone()
-                        } else {
-                            sub_package.get(resolved.as_str()).cloned().unwrap_or(None)
-                        };
-                        HashKeyOwner::Sub { package, name: resolved }
-                    })
-                } else {
-                    None
-                };
-                if let Some(o) = new_owner {
-                    r.bind_hash_key_owner(o);
-                }
-            }
         }
     }
 

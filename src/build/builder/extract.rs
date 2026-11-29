@@ -385,42 +385,6 @@ impl<'a> Builder<'a> {
             .unwrap_or_else(|| text.to_string())
     }
 
-    /// Extract the function name from a call expression (function_call or ambiguous_function_call).
-    pub(super) fn extract_call_name(&self, node: Node<'a>) -> Option<String> {
-        // Only match actual function calls, not method calls
-        // (method calls are handled by MethodCallBinding).
-        //
-        // Qualified names (`Pkg::Sub::foo()`) pass through whole — the
-        // downstream fixup strips the package prefix before the
-        // `return_types` lookup, so rejecting them here only loses bindings.
-        //
-        // Dynamic calls like `my $fn = 'get_config'; $fn->()` — the parser
-        // yields a function_call_expression with function="$fn". Mirror the
-        // method-call path: try constant folding to recover the concrete
-        // sub name; fall through to None when the variable isn't a known
-        // compile-time constant.
-        match node.kind_of() {
-            Kind::AmbiguousFunctionCallExpression if self.indirect_method_call(node).is_some() => None,
-            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
-                let name = crate::cst::extract_call_name(node, self.source)?;
-                if let Some(stripped) = name.strip_prefix('&') {
-                    // `&$fn()` syntax — same deal.
-                    if stripped.starts_with('$') {
-                        return self.resolve_constant_strings(stripped, node)
-                            .and_then(|names| names.into_iter().next());
-                    }
-                    return Some(stripped.to_string());
-                }
-                if name.starts_with('$') {
-                    return self.resolve_constant_strings(&name, node)
-                        .and_then(|names| names.into_iter().next());
-                }
-                Some(name)
-            }
-            _ => None,
-        }
-    }
-
     pub(super) fn extract_constructor_class(&self, node: Node<'a>) -> Option<String> {
         let inv = crate::cst::constructor_invocant(node, self.source)?;
         self.token_class(inv).or_else(|| inv.utf8_text(self.source).ok().map(str::to_string))

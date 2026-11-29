@@ -852,21 +852,17 @@ sub run {
         );
     }
 
-    // Verify method call binding exists (not a function call binding)
-    let cfg_binding = fa
-        .method_call_bindings
-        .iter()
-        .find(|b| b.variable == "$cfg");
-    assert!(
-        cfg_binding.is_some(),
-        "should have method call binding for $cfg"
-    );
-    assert!(
+    // `$cfg` holds a method call's value, not a function call's.
+    let bound_kind = |var: &str| {
         fa.call_bindings
             .iter()
-            .find(|b| b.variable == "$cfg")
-            .is_none(),
-        "$cfg should NOT be a function call binding"
+            .find(|b| b.holder == CallHolder::Variable(var.into()))
+            .map(|b| fa.refs()[b.call.0 as usize].kind.clone())
+    };
+    assert!(
+        matches!(bound_kind("$cfg"), Some(RefKind::MethodCall { .. })),
+        "$cfg should be bound to a method call, got {:?}",
+        bound_kind("$cfg")
     );
 
     // Verify $cfg gets Moo::Config type (not Moo::Service)
@@ -878,13 +874,9 @@ sub run {
     );
 
     // Verify chained resolution: $dsn = $cfg->dsn → String
-    let dsn_binding = fa
-        .method_call_bindings
-        .iter()
-        .find(|b| b.variable == "$dsn");
     assert!(
-        dsn_binding.is_some(),
-        "should have method call binding for $dsn"
+        matches!(bound_kind("$dsn"), Some(RefKind::MethodCall { .. })),
+        "$dsn should be bound to a method call"
     );
 }
 

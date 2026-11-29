@@ -235,15 +235,10 @@ fn test_demo_file_chain_to_resolves_on_line_71() {
     // Diagnostics — what does the analysis actually see?
     let r_ty_bag = analysis.inferred_type_via_bag("$r", pt(r_col));
     let r_ty_legacy = analysis.inferred_type("$r", pt(r_col)).cloned();
-    let mcb_for_r: Vec<_> = analysis
-        .method_call_bindings
-        .iter()
-        .filter(|b| b.variable == "$r")
-        .collect();
     let cb_for_r: Vec<_> = analysis
         .call_bindings
         .iter()
-        .filter(|b| b.variable == "$r")
+        .filter(|b| b.holder == crate::model::file_analysis::CallHolder::Variable("$r".into()))
         .collect();
     // Is `app` even known as a symbol/import?
     let app_known = analysis.symbols().iter().any(|s| s.name == "app");
@@ -252,15 +247,14 @@ fn test_demo_file_chain_to_resolves_on_line_71() {
     let routes_cached = idx.get_cached("Mojolicious::Routes").is_some();
     let route_cached = idx.get_cached("Mojolicious::Routes::Route").is_some();
     eprintln!(
-        "DIAG: $r bag={:?}  legacy={:?}  mcbs={:?}  cbs={:?}  app_sym={}  \
+        "DIAG: $r bag={:?}  legacy={:?}  calls={:?}  app_sym={}  \
              mojo_cached={}  routes_cached={}  route_cached={}",
         r_ty_bag,
         r_ty_legacy,
-        mcb_for_r
+        cb_for_r
             .iter()
             .map(|b| analysis.refs()[b.call.0 as usize].target_name.clone())
             .collect::<Vec<_>>(),
-        cb_for_r.iter().map(|b| &b.func_name).collect::<Vec<_>>(),
         app_known,
         mojo_cached,
         routes_cached,

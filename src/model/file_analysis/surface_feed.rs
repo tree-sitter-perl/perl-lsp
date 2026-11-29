@@ -112,7 +112,6 @@ impl FileAnalysis {
             fold_ranges: _fold_ranges,
             namespace_ranges: _namespace_ranges, // where this file's own code and spellings sit; its classes' identities already carry the namespace
             call_bindings: _call_bindings,       // this file's call sites — the CONSUMER half of the edge; the provider names ride `imports`
-            method_call_bindings: _method_call_bindings, // same consumer half, method form
             guard_sites: _guard_sites,           // own-file narrowing diagnostics
             arrow_deref_sites: _arrow_deref_sites, // own-file deref diagnostics
             key_writes: _key_writes,             // own-file mutation-extension input; resulting shapes surface via `ret`

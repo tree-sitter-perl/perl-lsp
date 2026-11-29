@@ -363,6 +363,7 @@ impl<'a> Builder<'a> {
                         .clone()
                         .map(|package| RefBinding::Function { package }),
                 );
+                self.call_refs.entry(node.id()).or_default().push(self.refs.len() - 1);
                 // Even-position stringy args → HashKeyAccess refs
                 // owned by the callee's named input. Same
                 // mechanism as method-call args; covers

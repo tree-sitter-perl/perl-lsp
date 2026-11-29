@@ -708,10 +708,7 @@ impl<'a> CandidateSet<'a> {
                         return vec![RefLocation::at(FileKey::Path(home.path.clone()), def.selection_span, AccessKind::Declaration)];
                     }
                 }
-                let owner = match r.hash_key_owner() {
-                    Some(o) => Some(o.clone()),
-                    None => analysis.deferred_hash_key_owner(r, Some(idx)),
-                };
+                let owner = analysis.key_owner(r, Some(idx));
                 let class = match &owner {
                     Some(HashKeyOwner::Sub { package: Some(c), .. }) => Some(c.clone()),
                     Some(HashKeyOwner::Input { package: Some(c), .. }) => Some(c.to_string()),

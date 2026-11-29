@@ -214,14 +214,6 @@ impl<'a> Builder<'a> {
                         arity_branch,
                         body_span,
                     });
-                    // If the return body is `return other()` (a direct call),
-                    // record the delegation so hash-key ownership can walk
-                    // through the intermediate.
-                    if let Some(sub_name) = self.enclosing_sub_name() {
-                        if let Some(delegated) = extract_delegated_call_name(node, self.source) {
-                            self.sub_return_delegations.insert(sub_name, delegated);
-                        }
-                    }
                 }
                 self.queue_children_then(node, move |b| {
                     if let Some(scope) = scope {

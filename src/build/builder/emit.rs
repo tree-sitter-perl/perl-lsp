@@ -340,7 +340,7 @@ impl<'a> Builder<'a> {
                 }
                 // A named method, or a `$obj->$m` whose `$m` folded to one
                 // name: the call's ref carries its `Invoke`.
-                if let Some(&[idx]) = self.method_call_refs.get(&node.id()).map(Vec::as_slice) {
+                if let Some(&[idx]) = self.call_refs.get(&node.id()).map(Vec::as_slice) {
                     return Some(WitnessPayload::Edge(WitnessAttachment::Expression(RefIdx(
                         idx as u32,
                     ))));
@@ -391,7 +391,7 @@ impl<'a> Builder<'a> {
                     let class = io.class.utf8_text(self.source).ok()?;
                     return Some(WitnessPayload::InferredType(InferredType::ClassName(class.to_string())));
                 }
-                let &[idx] = self.method_call_refs.get(&node.id())?.as_slice() else { return None };
+                let &[idx] = self.call_refs.get(&node.id())?.as_slice() else { return None };
                 Some(WitnessPayload::Edge(WitnessAttachment::Expression(RefIdx(idx as u32))))
             }
 
@@ -1124,6 +1124,18 @@ impl<'a> Builder<'a> {
         } else if let Some(body) = body {
             self.emit_expr_witness(body);
             self.push_return_value_arm(sym_id, arm_span);
+            // `return other()`: the sub returns what the call returns, keys
+            // included.
+            if let Some(calls) = self.call_refs.get(&body.id()).cloned() {
+                for call in calls {
+                    self.call_bindings.push(CallBinding {
+                        holder: crate::model::file_analysis::CallHolder::Return(sym_id),
+                        call: RefIdx(call as u32),
+                        scope,
+                        span: node_to_span(return_node),
+                    });
+                }
+            }
         }
     }
 

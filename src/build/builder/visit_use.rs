@@ -1558,37 +1558,17 @@ impl<'a> Builder<'a> {
         // didn't type at walk time) is now minted + lowered by the
         // declarative `@flow` query pass (`mint_flow_edges_via_query`),
         // as a fallback that doesn't override the eager TC above.
-        // Always record call/method-call bindings (independent
-        // of whether the bag resolved a type) — they're the
-        // source-sub linkage that hash-key ownership fixup
-        // walks. Pre-Step-4, the bag's call resolution wasn't
-        // available at walk time so `inferred` was None for
-        // function calls and the binding fell out of the
-        // `else if` branch; with the implicit-return edge
-        // routing through SymbolReturnArm chains, the type
-        // surfaces but the binding still has to fire.
+        // Always record the call a value comes from (whether or not the
+        // bag typed it): a key read off the variable is owned by what the
+        // call's callee returns (`FileAnalysis::returned_keys_owner`).
         let carries_rhs = op.is_some_and(crate::cst::AssignOp::carries_rhs);
-        if !carries_rhs {
-            // `.=`/`+=`/…: the target holds the operator's result, so the
-            // RHS's call or ternary says nothing about it.
-        } else if let Some(func_name) = self.extract_call_name(right) {
-            if let Some(vt) = self.get_var_text_from_lhs(left) {
-                self.call_bindings.push(CallBinding {
-                    variable: vt,
-                    func_name,
-                    scope: self.current_scope(),
-                    span: Span { start: at, end: node.end_position() },
-                });
-            }
-        } else if let Some(calls) = self.method_call_refs.get(&right.id()).cloned() {
-            if let Some(vt) = self.get_var_text_from_lhs(left) {
+        // `.=`/`+=`/…: the target holds the operator's result, so the RHS's
+        // call or ternary says nothing about it.
+        if carries_rhs {
+            if let (Some(calls), Some(vt)) = (self.call_refs.get(&right.id()).cloned(), self.get_var_text_from_lhs(left)) {
                 for call in calls {
-                    // Constructors key their own hash shape.
-                    if crate::model::conventions::is_constructor_name(&self.refs[call].target_name) {
-                        continue;
-                    }
-                    self.method_call_bindings.push(MethodCallBinding {
-                        variable: vt.clone(),
+                    self.call_bindings.push(CallBinding {
+                        holder: crate::model::file_analysis::CallHolder::Variable(vt.clone()),
                         call: crate::model::witnesses::RefIdx(call as u32),
                         scope: self.current_scope(),
                         span: Span { start: at, end: node.end_position() },

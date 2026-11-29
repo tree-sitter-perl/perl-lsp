@@ -170,7 +170,7 @@ impl FileAnalysis {
                     }) {
                         return Some(def.1.selection_span);
                     }
-                    let owner = r.hash_key_owner().cloned().or_else(|| self.deferred_hash_key_owner(r, module_index));
+                    let owner = self.key_owner(r, module_index);
                     if let Some(owner) = owner {
                         let declared = self.declaring_input(&owner, module_index);
                         for owner in std::iter::once(&owner).chain(declared.as_ref()) {
@@ -415,10 +415,7 @@ impl FileAnalysis {
                     }
                     // A call's key is its callee's, whichever callable
                     // the call reaches.
-                    let matches = match r.hash_key_owner() {
-                        Some(ro) => owner.found_by(ro),
-                        None => self.deferred_hash_key_owner(r, module_index).is_some_and(|ro| owner.found_by(&ro)),
-                    };
+                    let matches = self.key_owner(r, module_index).is_some_and(|ro| owner.found_by(&ro));
                     if matches {
                         results.push((r.span, r.access));
                     }
@@ -568,7 +565,7 @@ impl FileAnalysis {
         // synthesized def) owned by `Sub { class, new }`.
         let (key, owner) = match self
             .ref_at(point)
-            .map(|r| (r, r.hash_key_owner().cloned().or_else(|| self.deferred_hash_key_owner(r, None))))
+            .map(|r| (r, self.key_owner(r, None)))
         {
             // A call's key binds to its call; its owner is the callee's.
             Some((r, Some(o))) if matches!(r.kind, RefKind::HashKeyAccess { .. }) => {
@@ -1018,11 +1015,21 @@ impl FileAnalysis {
         spans
     }
 
+    /// A key ref's owner: the one the build or enrichment stamped, else the
+    /// one only the index can say (a call's key, a key read off a variable
+    /// holding a call's value), else the variable's own grouping.
+    pub fn key_owner(&self, r: &Ref, module_index: Option<&dyn CrossFileLookup>) -> Option<HashKeyOwner> {
+        match r.hash_key_owner() {
+            Some(o) if !matches!(o, HashKeyOwner::Variable { .. }) => Some(o.clone()),
+            lexical => self.deferred_hash_key_owner(r, module_index).or_else(|| lexical.cloned()),
+        }
+    }
+
     /// Query-time owner for a hash-key access the build couldn't own: a key
     /// bound to its call (`RefBinding::CallArgKey`) derives `Sub { invocant
     /// class, method }` (or the column owner) from that call with the index
-    /// in hand; an unowned `$v->{k}` whose variable is bound to an imported
-    /// call takes the producer's owner.
+    /// in hand; an unowned `$v->{k}` whose variable holds a call's value
+    /// takes the owner of the keys that call returns.
     pub fn deferred_hash_key_owner(
         &self,
         key_ref: &Ref,
@@ -1073,29 +1080,9 @@ impl FileAnalysis {
         if let Some(enclosing) = enclosing_call {
             return self.callee_of(enclosing, module_index).map(|c| c.input_at(self, module_index, key_ref.arg_key_place()));
         }
-        // Variable bound to an imported function call: `$c = get_config();
-        // $c->{key}`. The build-time walk only pins the owner when the sub's
-        // return keys were known locally; for an imported sub the producer's
-        // package lives across the index. Enrichment stamps this eagerly on
-        // OPEN docs — recover it here for the unenriched workspace file (the
-        // producer-origin rename's consumer), so the owner edge is symmetric
-        // regardless of which side is open. Same lazy seam as above.
-        if let (RefKind::HashKeyAccess { var_text, .. }, Some(idx)) =
-            (&key_ref.kind, module_index)
-        {
-            if let Some(binding) = self.call_bindings.iter().find(|b| &b.variable == var_text) {
-                let func = split_qualified(&binding.func_name, self.names()).1;
-                if let Some((pkg, keys)) = self.imported_sub_keys(func, idx) {
-                    if keys.iter().any(|k| k == &key_ref.target_name) {
-                        return Some(HashKeyOwner::Sub {
-                            package: pkg,
-                            name: func.to_string(),
-                        });
-                    }
-                }
-            }
-        }
-        None
+        // A variable holding a call's value: the keys that call returns,
+        // found with the index for a file enrichment never stamped.
+        self.call_bound_key_owner(key_ref, module_index)
     }
 
     /// Resolve the package a walk-time-unresolved bare call

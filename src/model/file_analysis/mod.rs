@@ -81,7 +81,6 @@ pub struct FileAnalysis {
     pub fold_ranges: Vec<FoldRange>,
     pub imports: ImportTable,
     pub call_bindings: Vec<CallBinding>,
-    pub method_call_bindings: Vec<MethodCallBinding>,
 
     /// The namespace lane: which namespace is in force over each range of
     /// the file (`namespace_at`) — Perl's packages, PHP's namespace
@@ -689,7 +688,6 @@ pub struct FileAnalysisParts {
     pub packages: HashMap<String, PackageFacts>,
     pub pack: PackFacts,
     pub plugin: PluginFacts,
-    pub method_call_bindings: Vec<MethodCallBinding>,
     pub export: Vec<String>,
     pub export_ok: Vec<String>,
     pub export_tags: HashMap<String, Vec<String>>,
