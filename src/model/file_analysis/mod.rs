@@ -472,6 +472,11 @@ impl FileAnalysis {
     /// it imports, the parents it declares, and the classes and packages its
     /// references name (`referenced_identities`). What a file asks the
     /// dependency tier for; every lane it reads survives a strip.
+    /// The modules this file's plugin loads name.
+    pub fn plugin_load_modules(&self) -> impl Iterator<Item = &str> {
+        self.plugin.loads.iter().map(|l| l.module.as_str()).filter(|m| !m.is_empty())
+    }
+
     pub fn used_identities(&self) -> Vec<String> {
         let mut seen: HashSet<&str> = HashSet::new();
         let imports = self.imports.iter().map(|i| i.module_name.as_str());
@@ -479,6 +484,7 @@ impl FileAnalysis {
         let referenced = self.referenced_identities.iter().map(String::as_str);
         imports
             .chain(parents)
+            .chain(self.plugin_load_modules())
             .chain(referenced)
             .filter(|n| !n.is_empty() && seen.insert(n))
             .map(str::to_string)
@@ -738,6 +744,25 @@ pub struct NominalDomain {
 pub struct PluginLoadFact {
     pub name: String,
     pub config_span: Option<Span>,
+    /// The module the load names (`PluginLoadFact::new`). A file's
+    /// demand: the plugin's `register` runs at load.
+    #[serde(default)]
+    pub module: String,
+}
+
+impl PluginLoadFact {
+    /// A load of `name`: a bare name loads from `namespace` where the
+    /// loader has one (`plugin 'Minion'`), any other loads itself
+    /// (`start_app('MyApp')`).
+    pub fn new(name: String, config_span: Option<Span>, namespace: Option<&str>) -> Self {
+        let spellings = &crate::model::conventions::PERL_SPELLINGS;
+        let module = match (crate::model::conventions::split_qualified(&name, spellings), namespace) {
+            ((Some(_), _), _) => name.clone(),
+            (_, Some(ns)) => crate::model::conventions::join_qualified(ns, &name, crate::model::conventions::PERL_SEP),
+            (_, None) => name.clone(),
+        };
+        PluginLoadFact { name, config_span, module }
+    }
 }
 
 /// "This param's type arrives from whoever loads me" — the callee

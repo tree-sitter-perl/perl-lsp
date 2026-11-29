@@ -350,6 +350,10 @@ fn descent(providers: &[Arc<CachedModule>], prefetch: bool) -> Vec<Ask> {
         // producers' surfaces transitively, so those producers must land
         // even when no file `use`s them directly.
         asks.extend(fa.reexport_modules.iter().cloned());
+        // A loaded plugin's `register` runs when its loader does, so what
+        // it registers (Mojolicious.pm's own DefaultHelpers) is part of
+        // the loader's surface.
+        asks.extend(fa.plugin_load_modules().map(str::to_string));
         if !prefetch {
             continue;
         }

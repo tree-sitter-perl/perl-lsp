@@ -130,10 +130,7 @@ impl<'a> Builder<'a> {
             if n.is_empty() {
                 continue;
             }
-            self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact {
-                name: n,
-                config_span,
-            });
+            self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(n, config_span, spec.namespace.as_deref()));
         }
     }
 
@@ -394,11 +391,8 @@ impl<'a> Builder<'a> {
                     listing: crate::model::file_analysis::Presentation::listing(outline_label, verb),
                 };
             }
-            plugin::EmitAction::PluginLoad { name, config_span } => {
-                self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact {
-                    name,
-                    config_span,
-                });
+            plugin::EmitAction::PluginLoad { name, config_span, namespace } => {
+                self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(name, config_span, namespace.as_deref()));
             }
             plugin::EmitAction::MethodCallRef { method_name, invocant, span, invocant_span, bridged } => {
                 // Standard MethodCall ref — gd/gr/hover/rename route to
