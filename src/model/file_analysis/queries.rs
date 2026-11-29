@@ -1314,6 +1314,9 @@ impl FileAnalysis {
                 continue;
             }
             for w in self.witnesses.for_attachment(&WitnessAttachment::SymbolEffects(sid)) {
+                if let WitnessPayload::Edge(WitnessAttachment::SymbolEffects(s)) = &w.payload {
+                    work.push(*s);
+                }
                 let WitnessPayload::Gated { gates, .. } = &w.payload else { continue };
                 for g in gates {
                     for call in self.witnesses.for_attachment(g) {

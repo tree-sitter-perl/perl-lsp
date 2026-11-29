@@ -262,3 +262,22 @@ fn a_die_of_an_unknown_call_does_not_come_back() {
     }
     assert_eq!(fa.local_ends(sub_id(&fa, "back")), None, "a sub that may come back waits for its callee's file");
 }
+
+/// A glob that installs a named sub installs that sub: each name the loop
+/// installs reads through to the sub of its own iteration.
+#[test]
+fn a_glob_installed_sub_ends_as_the_sub_it_names() {
+    let fa = build_fa(
+        "package Carp;\nour @EXPORT = qw(croak carp);\nsub croak { die @_ }\nsub carp { warn @_ }\n*{\"warnings::$_\"} = \\&$_ foreach @EXPORT;\n*shout = \\&croak;\nsub later { die 'x' }\n*{\"Other::$_\"} = \\&$_ for qw(later);\n1;\n",
+    );
+    let in_pkg = |pkg: &str, name: &str| {
+        let s = fa.symbols().iter().find(|s| s.name == name && s.package.as_deref() == Some(pkg)).unwrap_or_else(|| panic!("{pkg}::{name}"));
+        fa.symbol_ends(s.id)
+    };
+    assert_eq!(in_pkg("warnings", "croak"), Ends::UNWINDS, "warnings::croak is Carp::croak");
+    assert!(in_pkg("warnings", "carp").completes(), "warnings::carp is Carp::carp");
+    assert_eq!(in_pkg("Carp", "shout"), Ends::UNWINDS, "a single install pairs directly");
+    assert_eq!(in_pkg("Other", "later"), Ends::UNWINDS, "the sub it names may be declared after the install");
+    let alias = fa.symbols().iter().find(|s| s.name == "croak" && s.package.as_deref() == Some("warnings")).unwrap().id;
+    assert!(fa.local_ends(alias).is_some_and(|e| !e.completes()), "this file alone decides it");
+}
