@@ -50,7 +50,7 @@ A variable gets no hint when any of these holds:
     closure over `$self` returns a code ref, and `$self = $self->up`
     returns whatever `up` does, so neither counts.
   - only the class mark comes back: `→ Self`, built on whatever class the
-    call is made on (`bless {}, $class`, `$self->new`). `Shop::Cart->new`
+    call is made on (`bless {}, $class`, `$self->new`, `ref($self)->new`: the operand of `ref` reads under the same call). `Shop::Cart->new`
     spelled out keeps the class name: it doesn't follow a subclass.
 - Hover reads the same answer (`FileAnalysis::return_relation`) on every
   path, so a call says `returns: Foo, its receiver `$self`` or `returns:
@@ -68,9 +68,6 @@ A variable gets no hint when any of these holds:
   returning it has no receiver symbol to spell the hint by, and reads
   `→ Self`. The pack should mint the implicit receiver as a `RECEIVER`
   symbol, as Corinna's `$self` is.
-- `TODO(self-through-receiver-var)`: `ref($self)->new(...)` builds on the
-  receiver's class, but `$self` holds its declared class rather than the
-  receiver the call is made on, so it reads as the class, not `Self`.
 - Argument types from callers (`@_` windows) wait for whole-program
   analysis; then they belong on the unpacked parameters.
 - Whole-program analysis can tell a sub only called for its effects; its

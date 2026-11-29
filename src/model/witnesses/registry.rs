@@ -3896,8 +3896,11 @@ impl ReducerRegistry {
                         point: Some(super::ReadPoint::position(w.span.start)),
                         framework: q.framework,
                         arity_hint: None,
-                        receiver: None,
-                        args: Vec::new(),
+                        // The operand reads in the same body, under the same
+                        // call: `ref $self` names the class the call was
+                        // made on, not the one `$self` is declared in.
+                        receiver: q.receiver.clone(),
+                        args: q.args.clone(),
                         context: q.context,
                     };
                     let names = state
@@ -3906,7 +3909,9 @@ impl ReducerRegistry {
                             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                         })
                         .and_then(|t| match t.receiver_arms() {
-                            [one] => one.class_name().map(str::to_string),
+                            [one] => one.class_name().map(|c| {
+                                Box::new(InferredType::branded(InferredType::ClassName(c.to_string()), one.class_marks()))
+                            }),
                             _ => None,
                         });
                     out.push(Witness {

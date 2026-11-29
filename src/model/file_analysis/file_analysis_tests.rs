@@ -3766,10 +3766,7 @@ for my $x (1) { $_ for 1 }
         vec![
             "2: → Self",
             "3: → $self",
-            // TODO(self-through-receiver-var): `ref($self)->new` builds on
-            // the receiver's class, but `$self` holds its declared class,
-            // not the receiver the call is made on, so this reads `Cart`.
-            "4: → Cart",
+            "4: → Self",
             "5: → Cart",
             "13: : Cart",
         ],
@@ -3806,9 +3803,14 @@ sub a { my $self = shift; return $self->f }
 sub c { my $self = shift; return $self->new }
 sub e { my $self = shift; my $o = bless {}, ref $self; return $o }
 sub reset { return Foo->new }
+sub d { my $self = shift; my $c = ref $self; return $c->new }
+package Foo::Bar;
+our @ISA = ('Foo');
+package main;
+my $x = Foo::Bar->new->d;
 ";
     let hints = render_type_hints(src);
-    for want in ["2: → Self", "3: → $s", "4: → $self", "5: → Self", "6: → Self", "7: → Foo"] {
+    for want in ["2: → Self", "3: → $s", "4: → $self", "5: → Self", "6: → Self", "7: → Foo", "8: → Self", "12: : Foo::Bar"] {
         assert!(hints.iter().any(|h| h == want), "{want} missing from {hints:?}");
     }
 }
