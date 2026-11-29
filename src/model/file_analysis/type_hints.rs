@@ -11,6 +11,18 @@ pub struct TypeHint {
     pub label: String,
 }
 
+/// What a callable hands back relative to the receiver it is called on.
+/// The inlay hint and hover both read it, so the two never disagree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReturnRelation {
+    /// The receiver itself, by the callable's own spelling of it (`$self`,
+    /// `$s`, `$this`, `self`): the method chains.
+    Receiver(String),
+    /// A value of whatever class the call is made on (`bless {}, $class`):
+    /// `Self`. Not a claim that the value is new.
+    ReceiversClass,
+}
+
 impl FileAnalysis {
     /// The type hints whose position lies in `range`, answered across files
     /// through `module_index` like every other query verb.
@@ -103,13 +115,38 @@ impl FileAnalysis {
             return None;
         }
         let rt = self.symbol_return_type_via_bag_ctx(sym.id, None, module_index).filter(InferredType::is_known)?;
+        Some(match self.return_relation_with(sym, &rt, receiver_reads, module_index) {
+            Some(ReturnRelation::Receiver(receiver)) => format!("→ {receiver}"),
+            Some(ReturnRelation::ReceiversClass) => "→ Self".to_string(),
+            None => format!("→ {}", self.render_type(&rt)),
+        })
+    }
+
+    /// How `sym`'s return relates to its receiver, if it does.
+    pub fn return_relation(
+        &self,
+        sym: &Symbol,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Option<ReturnRelation> {
+        if !matches!(sym.detail, SymbolDetail::Sub { .. }) {
+            return None;
+        }
+        let rt = self.symbol_return_type_via_bag_ctx(sym.id, None, module_index).filter(InferredType::is_known)?;
+        self.return_relation_with(sym, &rt, &self.receiver_read_spans(), module_index)
+    }
+
+    fn return_relation_with(
+        &self,
+        sym: &Symbol,
+        rt: &InferredType,
+        receiver_reads: &HashMap<Span, SymbolId>,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Option<ReturnRelation> {
         if let Some(receiver) = self.returned_receiver(sym, receiver_reads) {
-            return Some(format!("→ {receiver}"));
+            return Some(ReturnRelation::Receiver(receiver));
         }
-        if rt.class_name().is_some() && self.returns_receivers_class(sym, module_index) {
-            return Some("→ Self".to_string());
-        }
-        Some(format!("→ {}", self.render_type(&rt)))
+        (rt.class_name().is_some() && self.returns_receivers_class(sym, module_index))
+            .then_some(ReturnRelation::ReceiversClass)
     }
 
     /// Every span a receiver variable is read at, and the receiver read

@@ -241,6 +241,17 @@ t.test("inlay hint: sub get_self shows → $self", function()
   if t.eq(N, "→ $self", labels[1], "hints: [" .. table.concat(labels, ", ") .. "]") then t.pass(N) end
 end)
 
+t.test("hover: ->get_self() call says it returns its receiver", function()
+  local N = "hover: ->get_self() call says it returns its receiver"
+  local line, col = b.find_pos(buf, "$calc->get_self()->add(1, 2)")
+  if not t.ok(N, line, "couldn't find '->get_self()' call") then return end
+  local text = lsp.hover_text(buf, line, col + 8)  -- on get_self
+  if not t.ok(N, text, "no hover result") then return end
+  if t.ok(N, type(text) == "string" and text:find("its receiver `$self`", 1, true), "hover should name the receiver, got: " .. tostring(text)) then
+    t.pass(N)
+  end
+end)
+
 t.test("inlay hint: $db_config shows HashRef type", function()
   local N = "inlay hint: $db_config shows HashRef type"
   local line, _ = b.find_pos(buf, "my $db_config = get_config")
