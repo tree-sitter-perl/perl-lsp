@@ -430,7 +430,7 @@ impl FileAnalysis {
         match self.callee_of(call, index)?.at? {
             CalleeAt::Here(sid) => self.sub_returned_keys_owner(sid, index, depth),
             CalleeAt::There { module, span } => {
-                let fa = index?.whole_present(&module);
+                let fa = index?.refs_present(&module);
                 let sid = fa.symbols().iter().find(|s| s.selection_span == span && matches!(s.detail, SymbolDetail::Sub { .. }))?.id;
                 fa.sub_returned_keys_owner(sid, index, depth)
             }
