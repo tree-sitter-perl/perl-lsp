@@ -3732,3 +3732,61 @@ fn row_types_keep_their_size() {
     assert!(size_of::<SymbolDetail>() <= 80, "SymbolDetail: {}", size_of::<SymbolDetail>());
     assert!(size_of::<Symbol>() <= 416, "Symbol: {}", size_of::<Symbol>());
 }
+
+/// Every hint in `src`, as `line: label` (1-based lines).
+fn render_type_hints(src: &str) -> Vec<String> {
+    let fa = build_fa_from_source(src);
+    fa.type_hints(Point { row: 0, column: 0 }..=Point { row: usize::MAX, column: usize::MAX }).into_iter().map(|h| format!("{}: {}", h.at.row + 1, h.label)).collect()
+}
+
+/// A hint shows only what the declaration doesn't already spell
+/// (docs/adr/inlay-hints.md).
+#[test]
+fn type_hints_skip_what_the_declaration_spells() {
+    let src = "\
+package Cart;
+sub new { my ($class, %a) = @_; return bless {%a}, $class }
+sub add { my ($self, $x) = @_; push @{$self->{l}}, $x; return $self }
+sub with_tax { my ($self) = @_; return ref($self)->new(%$self) }
+sub reset { my ($self) = @_; return Cart->new }
+sub nothing_known { return $_[0]{x} }
+package main;
+my $cart = Cart->new;
+my $cfg = { port => 8080 };
+my $cb = sub { 1 };
+my $n = -1;
+my $label = $ENV{X} ? 'a' : 'b';
+my $other = $cart->reset;
+my %flags;
+sub f { die \"bad: @_\" }
+for my $x (1) { $_ for 1 }
+";
+    assert_eq!(
+        render_type_hints(src),
+        vec![
+            "2: → Self",
+            "3: → $self",
+            // TODO(self-through-receiver-var): `ref($self)->new` builds on
+            // the receiver's class, but `$self` holds its declared class,
+            // not the receiver the call is made on, so this reads `Cart`.
+            "4: → Cart",
+            "5: → Cart",
+            // The anonymous sub's own return.
+            "10: → Numeric",
+            "13: : Cart",
+        ],
+    );
+}
+
+/// A Corinna `method`'s implicit `$self` is the receiver, so it gets no
+/// hint of its own.
+#[test]
+fn type_hints_skip_corinna_implicit_self() {
+    let src = "\
+use v5.38;
+use experimental 'class';
+class Order;
+method total { return 1 }
+";
+    assert_eq!(render_type_hints(src), vec!["4: → Numeric"]);
+}

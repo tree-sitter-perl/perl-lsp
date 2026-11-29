@@ -116,7 +116,7 @@ impl<'a> Builder<'a> {
                         SymKind::Variable,
                         span,
                         span,
-                        SymbolDetail::Variable { sigil, decl_kind },
+                        SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque },
                         Namespace::Language,
                         Some(key.0.clone()),
                     );

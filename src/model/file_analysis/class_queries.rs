@@ -58,6 +58,25 @@ impl FileAnalysis {
         arg_count: Option<usize>,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<InferredType> {
+        // Default receiver = `ClassName(class)` so the writer's
+        // `Receiver` placeholder evaluates to the natural fluent
+        // answer at sym-introspection time.
+        let receiver = self
+            .symbols
+            .get(sym_id.0 as usize)
+            .and_then(|s| s.package.clone())
+            .map(InferredType::ClassName);
+        self.symbol_return_type_with_receiver(sym_id, arg_count, module_index, receiver)
+    }
+
+    /// `symbol_return_type_via_bag_ctx` called on `receiver`.
+    pub(crate) fn symbol_return_type_with_receiver(
+        &self,
+        sym_id: SymbolId,
+        arg_count: Option<usize>,
+        module_index: Option<&dyn CrossFileLookup>,
+        receiver: Option<InferredType>,
+    ) -> Option<InferredType> {
         use crate::model::witnesses::{
             FrameworkFact, ReducedValue, ReducerQuery, ReducerRegistry,
             WitnessAttachment,
@@ -72,10 +91,6 @@ impl FileAnalysis {
         // `(Empty, Concrete(_))` arm. Without this a writer's
         // UnionOnArgs would be unmatched at a None hint (AtLeast(1)
         // doesn't match None) and the query would silently return None.
-        //
-        // Default receiver = `ClassName(class)` so the writer's
-        // `Receiver` placeholder evaluates to the natural fluent
-        // answer at sym-introspection time.
         let resolved_arity = arg_count.map(|n| n as u32).or_else(|| {
             self.symbols
                 .get(sym_id.0 as usize)
@@ -84,11 +99,6 @@ impl FileAnalysis {
                     _ => None,
                 })
         });
-        let receiver = self
-            .symbols
-            .get(sym_id.0 as usize)
-            .and_then(|s| s.package.clone())
-            .map(InferredType::ClassName);
         let q = ReducerQuery {
             attachment: &att,
             point: None,

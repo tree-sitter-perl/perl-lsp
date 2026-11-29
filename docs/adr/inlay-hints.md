@@ -1,0 +1,53 @@
+# ADR: Inlay type hints show only what the declaration doesn't spell
+
+A type hint is worth a reader's attention only when it says something the
+line doesn't. `FileAnalysis::type_hints` is the one selection; the LSP
+adapter maps its answers to `InlayHint`s and decides nothing.
+
+## Variables
+
+A variable gets no hint when any of these holds:
+
+- **No declaration in the source.** `DeclKind::Mention` (`@_`, `$_`, `%ENV`)
+  and `DeclKind::Implicit` (a first write without `strict`) are minted at
+  a use, so a hint there lands mid-expression, once, wherever the first use
+  happens to be. They are left out the way the outline leaves them out.
+- **It is a receiver.** `SymbolFlags::RECEIVER` (`$self`, `$class`, a
+  Corinna `method`'s implicit `$self`): its class is the enclosing one.
+- **A type is written** (`int c`, `Box b`): a declared bound, echoed.
+- **The initializer spells it.** The walk of the declaring `=` mints
+  `Initializer` on the symbol: `Literal` (`{…}`, `[…]`, `sub {…}`, `qr//`,
+  `\@x`, a string, a number, `undef`, a list, an operator or a ternary over
+  literals) hides the hint; `NamedClassCall(class)` (`Foo->new`,
+  `__PACKAGE__->m`) hides it when the value is exactly that class, so
+  `Foo->connect` returning `Foo` hides and `Foo->new` returning `Foo::Bar`
+  shows. Nothing is decided by type alone: `my $n = $o->count` shows
+  `: Numeric`, `my $n = 3` doesn't.
+- **The sigil says it.** `%h` holding a hash or `@a` holding an array the
+  hint can say nothing more about (`conventions::sigil_states`).
+
+## Callables
+
+- **Plugin-made** callables (framework namespace) return their own
+  plumbing; hover carries what is useful.
+- **A declared return** (`SymbolFlags::DECLARED_RETURN`, a Moo accessor
+  typed by `isa`) is already on the `has` line.
+- **Fluent:** when every way out hands back the receiver itself, the hint
+  is the receiver's own spelling, `→ $self` (`$this`, `self` elsewhere).
+- **`→ Self`:** when the result is built on whatever class the call is
+  made on (`bless {}, $class`). The question is asked by calling the sub
+  on a receiver carrying a mark no source mints and seeing the mark come
+  back, so it holds exactly where the receiver flows to the result.
+  `Shop::Cart->new` spelled out keeps the class name: it doesn't follow a
+  subclass.
+- Otherwise the return type, unless nothing is known.
+
+## Not yet
+
+- `TODO(pack-initializer-kind)`: packs mint no `Initializer`, so their
+  scalars keep the blanket rule (no hint for a bare number or string).
+- `TODO(self-through-receiver-var)`: `ref($self)->new(...)` builds on the
+  receiver's class, but `$self` holds its declared class rather than the
+  receiver the call is made on, so it reads as the class, not `Self`.
+- Argument types from callers (`@_` windows) wait for whole-program
+  analysis; then they belong on the unpacked parameters.

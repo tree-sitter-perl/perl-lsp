@@ -1,0 +1,146 @@
+//! Inlay type hints: the type a declaration holds or a callable returns,
+//! shown only where the declaration doesn't already spell it
+//! (`docs/adr/inlay-hints.md`).
+
+use super::*;
+
+/// One hint at the end of a declaration's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeHint {
+    pub at: Point,
+    pub label: String,
+}
+
+impl FileAnalysis {
+    /// The type hints whose position lies in `range`.
+    pub fn type_hints(&self, range: std::ops::RangeInclusive<Point>) -> Vec<TypeHint> {
+        // One type query per declaration in range: a pass, so answers the
+        // declarations share (an inherited slot's writes) are derived once.
+        let _pass = self.query_pass(None);
+        let mut receiver_reads: Option<HashSet<Span>> = None;
+        let mut hints = Vec::new();
+        for sym in self.symbols() {
+            let at = sym.selection_span.end;
+            if !range.contains(&at) {
+                continue;
+            }
+            let label = match sym.kind {
+                SymKind::Variable => self.variable_hint(sym),
+                SymKind::Sub | SymKind::Method => {
+                    let reads = receiver_reads.get_or_insert_with(|| self.receiver_read_spans());
+                    self.return_hint(sym, reads)
+                }
+                _ => None,
+            };
+            if let Some(label) = label {
+                hints.push(TypeHint { at, label });
+            }
+        }
+        hints
+    }
+
+    fn variable_hint(&self, sym: &Symbol) -> Option<String> {
+        // The receiver's class is the enclosing one: it says nothing.
+        if sym.flags.contains(SymbolFlags::RECEIVER) {
+            return None;
+        }
+        let initializer = match &sym.detail {
+            // No declaration in the source to hang a hint on: a use the
+            // runtime (`@_`, `$_`) or a first write (`$x = 1`, no strict)
+            // brings into being.
+            SymbolDetail::Variable { decl_kind: DeclKind::Implicit | DeclKind::Mention, .. } => return None,
+            SymbolDetail::Variable { initializer, .. } => Some(initializer),
+            _ => None,
+        };
+        // A type written in the source (`int c`, `Box b`): the hint would
+        // echo it.
+        let place = crate::model::witnesses::WitnessAttachment::Place(Box::new(self.declared_place(sym.id)));
+        if self.witnesses.has_declared_bound(&place) {
+            return None;
+        }
+        let ty = self.inferred_type_via_bag(&sym.name, sym.span.start)?;
+        if !ty.is_known() {
+            return None;
+        }
+        let spelled = match initializer {
+            Some(Initializer::Literal) => true,
+            Some(Initializer::NamedClassCall(class)) => ty.class_name() == Some(class.as_str()),
+            Some(Initializer::Opaque) => false,
+            // TODO(pack-initializer-kind): a pack mints no initializer
+            // fact, so its scalars keep the blanket rule until its query
+            // document captures the literal forms.
+            None => matches!(ty, InferredType::Numeric) || ty.is_string(),
+        };
+        if spelled || sym.sigil_states(&ty) {
+            return None;
+        }
+        Some(format!(": {}", self.display_type_of(sym, &ty)))
+    }
+
+    fn return_hint(&self, sym: &Symbol, receiver_reads: &HashSet<Span>) -> Option<String> {
+        // Plugin-made callables return their own plumbing (Mojo helper
+        // proxies, DBIC wrappers); hover carries what is useful.
+        if sym.namespace.is_framework() {
+            return None;
+        }
+        if !matches!(sym.detail, SymbolDetail::Sub { .. }) || sym.flags.contains(SymbolFlags::DECLARED_RETURN) {
+            return None;
+        }
+        let rt = self.symbol_return_type_via_bag(sym.id, None).filter(InferredType::is_known)?;
+        if let Some(receiver) = self.returned_receiver(sym, receiver_reads) {
+            return Some(format!("→ {receiver}"));
+        }
+        if self.returns_receivers_class(sym) {
+            return Some("→ Self".to_string());
+        }
+        Some(format!("→ {}", self.render_type(&rt)))
+    }
+
+    /// Every span a receiver variable is read at.
+    fn receiver_read_spans(&self) -> HashSet<Span> {
+        self.symbols()
+            .iter()
+            .filter(|s| s.flags.contains(SymbolFlags::RECEIVER))
+            .flat_map(|s| self.refs_to_symbol(s.id).iter().filter_map(|&i| self.refs().get(i)).map(|r| r.span))
+            .collect()
+    }
+
+    /// The receiver's own spelling (`$self`, `$this`, `self`) when every
+    /// way out of the callable hands back the receiver it was called on.
+    fn returned_receiver(&self, sym: &Symbol, receiver_reads: &HashSet<Span>) -> Option<String> {
+        use crate::model::witnesses::{tags, WitnessAttachment, WitnessPayload};
+        let arms = WitnessAttachment::SymbolReturnArm(sym.id);
+        let mut values = Vec::new();
+        for w in self.witnesses.iter_attachment(&arms) {
+            match &w.payload {
+                WitnessPayload::Edge(WitnessAttachment::Expr(span)) => values.push(*span),
+                WitnessPayload::Fact { family, .. } if family == tags::FACT_UNDEF_ARM => return None,
+                _ => {}
+            }
+        }
+        if values.is_empty() || !values.iter().all(|s| receiver_reads.contains(s)) {
+            return None;
+        }
+        let read = self.refs().iter().find(|r| r.span == values[0])?;
+        Some(self.symbols().get(read.resolved_symbol()?.0 as usize)?.name.clone())
+    }
+
+    /// Whether the callable returns an instance of whatever class it is
+    /// called on (`bless {}, $class`, `ref($self)->new`): asked by calling
+    /// it on a receiver carrying a mark no source can mint, and seeing the
+    /// mark come back.
+    fn returns_receivers_class(&self, sym: &Symbol) -> bool {
+        let Some(package) = sym.package.clone() else { return false };
+        let probe = Mark { ns: SELF_PROBE.into(), key: SELF_PROBE.into(), value: String::new() };
+        let receiver = InferredType::branded(InferredType::ClassName(package), vec![probe.clone()]);
+        matches!(
+            self.symbol_return_type_with_receiver(sym.id, None, None, Some(receiver)),
+            Some(InferredType::Branded { marks, .. }) if marks.contains(&probe)
+        )
+    }
+}
+
+/// The namespace of the receiver mark `returns_receivers_class` probes
+/// with. Plugin marks are namespaced by plugin id, which never starts with
+/// a space.
+const SELF_PROBE: &str = " self-probe";

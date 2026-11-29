@@ -1682,7 +1682,6 @@ pub(crate) fn is_element_access_base<'t>(syn: &SyntaxForest<'t>, node: Node<'t>)
 /// comes from inference. The caller resolves `__PACKAGE__` — the enclosing
 /// package is builder state this layer doesn't hold.
 pub(crate) fn constructor_invocant<'a>(node: Node<'a>, src: &'a [u8]) -> Option<Node<'a>> {
-    use crate::model::conventions::InvocantText;
     let call = MethodCall::cast(node)?;
     if !call
         .method()?
@@ -1691,6 +1690,15 @@ pub(crate) fn constructor_invocant<'a>(node: Node<'a>, src: &'a [u8]) -> Option<
     {
         return None;
     }
+    class_invocant(node, src)
+}
+
+/// `Class->m(...)` — a method call whose invocant names a class (`Foo::Bar`
+/// or `__PACKAGE__`), whatever the method. `None` for a variable or
+/// positional invocant. The caller resolves `__PACKAGE__`.
+pub(crate) fn class_invocant<'a>(node: Node<'a>, src: &'a [u8]) -> Option<Node<'a>> {
+    use crate::model::conventions::InvocantText;
+    let call = MethodCall::cast(node)?;
     let inv_node = call.invocant()?;
     let inv = inv_node.text(src)?;
     match InvocantText::parse(inv) {

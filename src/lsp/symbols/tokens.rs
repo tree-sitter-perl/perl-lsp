@@ -36,96 +36,22 @@ pub fn semantic_token_modifiers() -> Vec<SemanticTokenModifier> {
     ]
 }
 
-/// Returns inlay hints for the given range.
-///
-/// Shows type annotations for variable declarations with non-obvious inferred types,
-/// and return type annotations for sub/method declarations.
+/// The inlay hints for `range` (`FileAnalysis::type_hints`).
 pub fn inlay_hints(analysis: &FileAnalysis, range: Range) -> Vec<InlayHint> {
-    let start = position_to_point(range.start);
-    let end = position_to_point(range.end);
-    let mut hints = Vec::new();
-    // One type query per declaration in range: a pass, so answers the
-    // declarations share (an inherited slot's writes) are derived once.
-    let _pass = analysis.query_pass(None);
-
-    for sym in analysis.symbols() {
-        let decl_point = sym.selection_span.end;
-        // Skip symbols outside the requested range
-        if decl_point.row < start.row || decl_point.row > end.row {
-            continue;
-        }
-
-        match sym.kind {
-            FaSymKind::Variable => {
-                // Skip conventional invocants — always the enclosing class.
-                if sym.flags.contains(crate::model::file_analysis::SymbolFlags::RECEIVER) {
-                    continue;
-                }
-                // Skip variables whose type is written EXPLICITLY (`int c`,
-                // `Box b`) — the hint just echoes the source. Languages with
-                // explicit types bound the declaration
-                // (`WitnessPayload::Bound`); inferred ones (`auto`, Perl)
-                // have none, so they still get the hint.
-                if analysis.witnesses.has_declared_bound(&crate::model::witnesses::WitnessAttachment::Place(Box::new(
-                    analysis.declared_place(sym.id),
-                ))) {
-                    continue;
-                }
-                if let Some(ty) = analysis.inferred_type_via_bag(&sym.name, sym.span.start) {
-                    // Only show Object/HashRef/ArrayRef/CodeRef/Regexp — not Numeric/String
-                    if !ty.is_known() || matches!(ty, InferredType::Numeric) || ty.is_string() {
-                        continue;
-                    }
-                    hints.push(InlayHint {
-                        position: point_to_position(decl_point),
-                        label: InlayHintLabel::String(format!(": {}", analysis.display_type_of(sym, &ty))),
-                        kind: Some(InlayHintKind::TYPE),
-                        text_edits: None,
-                        tooltip: None,
-                        padding_left: Some(true),
-                        padding_right: None,
-                        data: None,
-                    });
-                }
-            }
-            FaSymKind::Sub | FaSymKind::Method => {
-                // Plugin-synthesized subs/methods often have
-                // return_type set to internal proxy classes (Mojo
-                // helpers' `_Helper::users` chain, DBIC ResultSet
-                // wrappers, etc.). The kind icon + hover already
-                // carry the useful info; the inlay hint just
-                // repeats a long dotted class name at every
-                // declaration. Suppress it for framework symbols.
-                if sym.namespace.is_framework() {
-                    continue;
-                }
-                if matches!(sym.detail, SymbolDetail::Sub { .. }) {
-                    if let Some(rt) = analysis.symbol_return_type_via_bag(sym.id, None) {
-                        // Only show non-trivial return types
-                        if matches!(rt, InferredType::Numeric) || rt.is_string() {
-                            continue;
-                        }
-                        hints.push(InlayHint {
-                            position: point_to_position(decl_point),
-                            label: InlayHintLabel::String(format!(
-                                "→ {}",
-                                analysis.render_type(&rt)
-                            )),
-                            kind: Some(InlayHintKind::TYPE),
-                            text_edits: None,
-                            tooltip: None,
-                            padding_left: Some(true),
-                            padding_right: None,
-                            data: None,
-                        });
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    hints
+    analysis
+        .type_hints(position_to_point(range.start)..=position_to_point(range.end))
+        .into_iter()
+        .map(|h| InlayHint {
+            position: point_to_position(h.at),
+            label: InlayHintLabel::String(h.label),
+            kind: Some(InlayHintKind::TYPE),
+            text_edits: None,
+            tooltip: None,
+            padding_left: Some(true),
+            padding_right: None,
+            data: None,
+        })
+        .collect()
 }
 
 pub fn semantic_tokens(analysis: &FileAnalysis) -> Vec<SemanticToken> {

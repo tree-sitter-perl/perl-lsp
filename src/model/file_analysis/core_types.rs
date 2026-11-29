@@ -792,6 +792,10 @@ bitflags::bitflags! {
         /// constructor left behind says nothing about the state it starts
         /// in. Minted from a capture (`@mark.unconstructed`).
         const UNCONSTRUCTED = 1 << 27;
+        /// A callable whose return type its declaration writes (a Moo
+        /// `has x => (isa => Str)` accessor): showing it again says
+        /// nothing new.
+        const DECLARED_RETURN = 1 << 28;
     }
 }
 
@@ -1491,6 +1495,16 @@ impl Symbol {
         }
     }
 
+    /// Whether this variable's sigil already says it holds `ty`.
+    pub fn sigil_states(&self, ty: &InferredType) -> bool {
+        match &self.detail {
+            SymbolDetail::Variable { sigil, .. } | SymbolDetail::Field { sigil, .. } => {
+                crate::model::conventions::sigil_states(*sigil, ty)
+            }
+            _ => false,
+        }
+    }
+
     /// The displayed TYPE of this symbol: the inferred type's exact class (or
     /// the generic primitive name) plus this symbol's pointer/reference stack
     /// (`Box**`, `const Box*`). THE single "name: type" projection — hover,
@@ -1879,6 +1893,9 @@ pub enum SymbolDetail {
     Variable {
         sigil: char,
         decl_kind: DeclKind,
+        /// What the declaration's `=` writes, as the builder saw it.
+        #[serde(default)]
+        initializer: Initializer,
     },
     Sub {
         params: Vec<ParamInfo>,
@@ -1944,6 +1961,23 @@ pub enum SymbolDetail {
     },
     /// Package, Module, or other kinds needing no extra data.
     None,
+}
+
+/// The value a declaration writes, as far as its spelling already states
+/// the value's type (`docs/adr/inlay-hints.md`). Minted by the walk of the
+/// declaring `=`; a reader never re-derives it from the source.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Initializer {
+    /// No initializer, or one whose type the spelling does not state.
+    #[default]
+    Opaque,
+    /// A literal (`{…}`, `[…]`, `sub {…}`, `qr//`, `\@x`, a string, a
+    /// number, a list, or an operator over literals): its type is what it
+    /// looks like.
+    Literal,
+    /// A call whose invocant names a class (`Foo->new(…)`, `__PACKAGE__->m`):
+    /// a value of exactly that class is what the spelling says.
+    NamedClassCall(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
