@@ -360,11 +360,11 @@ fn route_decl_emissions(m) {
     }
 
     // Lite routes are framework-synthesized URL callables. The
-    // HTTP verb gets promoted into `outline_label` ("GET /path",
-    // "POST /path") so two handlers on the same URL (the common
-    // form+submit pair) don't collapse into two visually-identical
-    // outline entries. Dispatch still keys on `name: path` — url_for
-    // matches on path, not verb.
+    // HTTP verb is the registering `verb` ("get /path", "post /path"),
+    // so two handlers on the same URL (the common form+submit pair)
+    // don't collapse into two visually-identical outline entries.
+    // Dispatch still keys on `name: path` — url_for matches on path,
+    // not verb.
     //
     // Owner is `Mojolicious::Controller` (not `main` / the Lite
     // script's package): url_for/redirect_to are Controller methods,
@@ -383,8 +383,8 @@ fn route_decl_emissions(m) {
             span: m.span,
             selection_span: path_cap.span,
             display: "Route",
+            verb: fname,
             hide_in_outline: false,
-            outline_label: fname.to_upper() + " " + path,
         }
     };
 

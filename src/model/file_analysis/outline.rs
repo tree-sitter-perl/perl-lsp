@@ -249,42 +249,20 @@ impl FileAnalysis {
                     let children = body_scope
                         .map(|s| self.outline_children_of(s))
                         .unwrap_or_default();
-                    // LSP `DocumentSymbol.name` should be the bare
-                    // identifier; `kind` (Function/Method) is what
-                    // tells the client to render the right icon.
-                    //
-                    // Plugin-tagged subs are the exception: when a
-                    // plugin overrides the display word (helper,
-                    // action, route, task, event …), SymbolKind has
-                    // no enum value that conveys it, so we keep the
-                    // `<word>` prefix in `name` for those — it's the
-                    // only surviving kind cue once SymbolKind collapses
-                    // Helper/Action/Route → FUNCTION. Native subs and
-                    // methods get the spec-compliant bare name and
-                    // route their kind word through `detail`.
-                    let disp = sym.presentation.display;
+                    // A framework-made sub leads its name with the verb
+                    // that made it (`helper users.create`): `name` is the
+                    // only field every client shows, and no SymbolKind
+                    // says "helper". Its detail is then the parameters.
                     let default_word = if matches!(sym.kind, SymKind::Method) { "method" } else { "sub" };
-                    let identifier = sym.listed_name().to_string();
-                    let params_suffix = match &sym.detail {
-                        SymbolDetail::Sub { params, .. } => {
-                            let visible: Vec<&str> = params.iter()
-                                .filter(|p| !p.is_invocant)
-                                .map(|p| p.name.as_str())
-                                .collect();
-                            if visible.is_empty() { String::new() }
-                            else { format!(" ({})", visible.join(", ")) }
-                        }
-                        _ => String::new(),
+                    let params = match &sym.detail {
+                        SymbolDetail::Sub { params, .. } => outline_params(params),
+                        _ => None,
                     };
-                    let (label, outline_detail) = match disp.and_then(|d| d.outline_word()) {
-                        Some(plugin_word) => (
-                            format!("<{}> {}{}", plugin_word, identifier, params_suffix),
-                            Some(plugin_word.to_string()),
-                        ),
-                        None => (
-                            identifier,
-                            Some(format!("{}{}", default_word, params_suffix)),
-                        ),
+                    let (label, outline_detail) = if sym.presentation.verb().is_some() {
+                        (sym.titled_name(), params)
+                    } else {
+                        let suffix = params.map(|p| format!(" {}", p)).unwrap_or_default();
+                        (sym.titled_name(), Some(format!("{}{}", default_word, suffix)))
                     };
                     (label, outline_detail, children)
                 }
@@ -341,37 +319,16 @@ impl FileAnalysis {
                 }
                 SymKind::HashKeyDef => continue, // Skip hash key defs from outline
                 SymKind::Handler => {
-                    // Show registered handlers in the outline. The
-                    // semantic word (`event`/`route`/`task`/…) and
-                    // params ride along in the NAME — most outline
-                    // clients render only `name`, so baking it there
-                    // gives stacked registrations (two handlers on
-                    // the same name with different sigs, GET + POST
-                    // on the same path) visually distinct entries.
-                    // `presentation.label` lets the plugin inject a
-                    // disambiguator (e.g. HTTP verb) into the
-                    // identifier slot without affecting dispatch
-                    // lookups, which still key on `sym.name`.
-                    let word = sym
-                        .presentation
-                        .display
-                        .and_then(|d| d.outline_word())
-                        .unwrap_or("handler");
-                    let params_suffix = match &sym.detail {
-                        SymbolDetail::Handler { params, .. } => {
-                            let visible: Vec<&str> = params
-                                .iter()
-                                .filter(|p| !p.is_invocant)
-                                .map(|p| p.name.as_str())
-                                .collect();
-                            if visible.is_empty() { String::new() }
-                            else { format!(" ({})", visible.join(", ")) }
-                        }
-                        _ => String::new(),
+                    // Params ride in `detail`; the registering verb leads
+                    // the name (see the Sub arm). Two registrations on one
+                    // name differ by their span, and `presentation.label`
+                    // lets the plugin put a disambiguator (an HTTP verb)
+                    // in the identifier without touching dispatch lookups.
+                    let params = match &sym.detail {
+                        SymbolDetail::Handler { params, .. } => outline_params(params),
+                        _ => None,
                     };
-                    let identifier = sym.listed_name().to_string();
-                    let label = format!("<{}> {}{}", word, identifier, params_suffix);
-                    (label, Some(word.to_string()), Vec::new())
+                    (sym.titled_name(), params, Vec::new())
                 }
                 SymKind::Namespace => {
                     // Real Namespace entries are appended by
@@ -449,7 +406,7 @@ impl FileAnalysis {
                         // Anchored on a use, not a declaration: the use's
                         // own ref carries the token.
                         SymbolDetail::Variable { decl_kind: DeclKind::Implicit | DeclKind::Mention, .. } => continue,
-                        SymbolDetail::Variable { sigil, decl_kind } => {
+                        SymbolDetail::Variable { sigil, decl_kind, .. } => {
                             let readonly = matches!(decl_kind, DeclKind::Field);
                             let is_param = matches!(decl_kind, DeclKind::Param | DeclKind::ForVar);
                             (*sigil, readonly, is_param)
@@ -598,4 +555,10 @@ impl FileAnalysis {
         tokens.dedup_by(|b, a| a.span.start.row == b.span.start.row && a.span.start.column == b.span.start.column);
         tokens
     }
+}
+
+/// The non-invocant parameters as the outline's detail: `($o, %opts)`.
+fn outline_params(params: &[ParamInfo]) -> Option<String> {
+    let visible: Vec<&str> = params.iter().filter(|p| !p.is_invocant).map(|p| p.name.as_str()).collect();
+    (!visible.is_empty()).then(|| format!("({})", visible.join(", ")))
 }

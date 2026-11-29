@@ -3896,8 +3896,11 @@ impl ReducerRegistry {
                         point: Some(super::ReadPoint::position(w.span.start)),
                         framework: q.framework,
                         arity_hint: None,
-                        receiver: None,
-                        args: Vec::new(),
+                        // The operand reads in the same body, under the same
+                        // call: `ref $self` names the class the call was
+                        // made on, not the one `$self` is declared in.
+                        receiver: q.receiver.clone(),
+                        args: q.args.clone(),
                         context: q.context,
                     };
                     let names = state
@@ -3906,7 +3909,9 @@ impl ReducerRegistry {
                             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                         })
                         .and_then(|t| match t.receiver_arms() {
-                            [one] => one.class_name().map(str::to_string),
+                            [one] => one.class_name().map(|c| {
+                                Box::new(InferredType::branded(InferredType::ClassName(c.to_string()), one.class_marks()))
+                            }),
                             _ => None,
                         });
                     out.push(Witness {
@@ -4077,7 +4082,10 @@ impl ReducerRegistry {
         }
         let recv = receiver.and_then(|r| self.operand_type(bag, q, state, site, r)).map(InferredType::into_invocant);
         // Positional argument types up to the first spread; an operand that
-        // types nothing holds its position as `Unknown`.
+        // types nothing holds its position as `Unknown`. A named argument
+        // fills no place: the places after it count without it.
+        // TODO(named-arg-binding): bind each named argument to the callee's
+        // parameter whose `ParamInfo::key` it names, so `Arg(n)` reads it.
         // TODO(prototypes): a callee prototype like `(\@)` takes an aggregate
         // as ONE value, so whether an argument spreads is the callee's call;
         // the operand only says it can flatten. Needs prototype parsing.
@@ -4092,6 +4100,7 @@ impl ReducerRegistry {
                     spread = true;
                     break;
                 }
+                CallArg::Named { .. } => {}
             }
         }
         let exact = args.is_some() && !spread;
@@ -4165,8 +4174,15 @@ impl ReducerRegistry {
             // whatever its constructor declares: no constructor here answers
             // anything else, so the constructor is navigation's to find
             // (`resolve_constructor_in_ancestors`), never the value's.
+            // A construction on the receiver's class (`new static`, `cls()`)
+            // keeps that class's marks and none of the receiver value's.
             Callee::Construct { lookup } => {
-                return lookup_classes(lookup, &recv).into_iter().next().map(InferredType::ClassName);
+                let class = lookup_classes(lookup, &recv).into_iter().next()?;
+                let marks = match lookup {
+                    Lookup::Receiver => recv.as_ref().map(InferredType::class_marks).unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                return Some(InferredType::branded(InferredType::ClassName(class), marks));
             }
             Callee::Method { name, lookup, .. } => {
                 let classes = lookup_classes(lookup, &recv);
@@ -4188,6 +4204,7 @@ impl ReducerRegistry {
                 return self.free_name(q, state, name, fallback.as_deref(), &ask, arity, recv, &arg_types);
             }
             Callee::Function { local: Some(sid), .. } => vec![WitnessAttachment::Symbol(*sid)],
+            Callee::Package { package, name } => vec![WitnessAttachment::returns_of(package.clone(), name.clone())],
             Callee::Value(att) => {
                 let target = self.operand_type(bag, q, state, site, att)?.callable_return_edge()?.clone();
                 // Invoking a method through a coderef passes its invocant as
@@ -4615,6 +4632,7 @@ impl ReducerRegistry {
             }
             // A constructor's effect and a code reference's target are not
             // pinned by the call.
+            Callee::Package { package, name } => ask(state, WitnessAttachment::effects_of(package.clone(), name.clone())),
             Callee::Construct { .. } | Callee::Value(_) => None,
         }
     }

@@ -204,7 +204,7 @@ fn param_types() {
 // Build and return the two-emission array for a route: the target
 // MethodCallRef + the route-as-thing Handler. Called when both the
 // controller and action have been resolved from either call shape.
-fn route_emissions(controller, action, span, current_package) {
+fn route_emissions(controller, action, span, current_package, verb) {
     let items = [];
     if controller == "" || action == "" { return items; }
 
@@ -237,10 +237,10 @@ fn route_emissions(controller, action, span, current_package) {
     // Display is `Action`, not `Route` — this emission represents the
     // controller action bound by `->to('Users#list')`, not the route
     // itself. No request body lives at this source site; it's a
-    // cross-reference into Users::list. Surfacing as `<action>
+    // cross-reference into Users::list. Surfacing as `to
     // Users#list` in the outline keeps it visually distinct from
-    // `<route> GET /path` entries (mojo-lite terminal handlers),
-    // which DO carry a body.
+    // `get /path` entries (mojo-lite terminal handlers), which DO
+    // carry a body.
     let owner_class = "Mojolicious::Controller";
     let handler_name = controller + "#" + action;
     items += #{
@@ -252,6 +252,7 @@ fn route_emissions(controller, action, span, current_package) {
             span: span,
             selection_span: span,
             display: "Action",
+            verb: verb,
             hide_in_outline: false,
         }
     };
@@ -303,6 +304,7 @@ fn emit_route_name(m, name, span) {
             span: span,
             selection_span: span,
             display: "Route",
+            verb: m.captures.verb.text,
             hide_in_outline: false,
         }
     };
@@ -607,7 +609,7 @@ fn to_route_emissions(m) {
                     }
                     if kv.controller != () { controller = kv.controller; }
                 }
-                let ems = route_emissions(controller, action, action_span, m["package"]);
+                let ems = route_emissions(controller, action, action_span, m["package"], m.captures.verb.text);
                 // Lite `under(...)->to('ctrl#…')` also WRITES the topic
                 // base following sibling routes inherit. The receiver's
                 // call name is a generic core fact; "under" is ours.
@@ -631,7 +633,7 @@ fn to_route_emissions(m) {
             let inh = inherited_controller(m);
             if inh != () { controller = inh; }
         }
-        return route_emissions(controller, kv.action, kv.action_span, m["package"]);
+        return route_emissions(controller, kv.action, kv.action_span, m["package"], m.captures.verb.text);
     }
 
     out

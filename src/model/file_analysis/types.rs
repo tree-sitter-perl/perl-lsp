@@ -96,6 +96,20 @@ pub struct Mark {
     pub ns: String,
     pub key: String,
     pub value: String,
+    #[serde(default)]
+    pub scope: MarkScope,
+}
+
+/// What a [`Mark`] describes, which decides whether it survives a
+/// construction (`ReturnExpr::New`, `Callee::Construct`): a new value of a
+/// branded class keeps the class's marks and none of the old value's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum MarkScope {
+    /// This value (a route's controller default, an app instance).
+    #[default]
+    Value,
+    /// The class the value is an instance of.
+    Class,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -258,7 +272,10 @@ pub enum InferredType {
         site: Span,
         via: RefTagFn,
         of: Option<crate::model::witnesses::WitnessAttachment>,
-        names: Option<String>,
+        /// The class the string spells, as a class value: its class marks
+        /// ride along, so `(ref $self)->new` builds on the class the call
+        /// was made on, `Self` included.
+        names: Option<Box<InferredType>>,
     },
     /// `A|B`: a value that is one of several types the join could not
     /// put a single type above. Built only by [`join`], so the arms are
@@ -828,6 +845,28 @@ fn match_pattern_arg(
     }
 }
 
+/// The callable a code value holds: a declaration in this file, or a
+/// named callable by its package and name (`\\&f`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldCallable<'t> {
+    Symbol(SymbolId),
+    Named { package: &'t str, name: &'t str },
+}
+
+impl InferredType {
+    /// The callable a code value holds, where its value names one.
+    pub fn held_callable(&self) -> Option<HeldCallable<'_>> {
+        use crate::model::witnesses::{MemberAspect, WitnessAttachment};
+        match self {
+            InferredType::CodeRef { return_edge: Some(WitnessAttachment::Symbol(sid)) } => Some(HeldCallable::Symbol(*sid)),
+            InferredType::CodeRef {
+                return_edge: Some(WitnessAttachment::Member { owner, name, aspect: MemberAspect::Returns, .. }),
+            } => Some(HeldCallable::Named { package: owner, name }),
+            _ => None,
+        }
+    }
+}
+
 impl InferredType {
     /// Rewrite every class name the type carries through `f`, recursing
     /// into the shapes that nest one (sequence elements, optionals, keyed
@@ -1042,6 +1081,24 @@ impl InferredType {
     /// Brand `base` with `marks`: a branded base contributes its own marks
     /// underneath (the new ones win per `(ns, key)`), and no marks at all is
     /// the plain base. The one constructor, so `Branded` stays canonical.
+    /// The marks on this value that describe its class.
+    pub fn class_marks(&self) -> Vec<Mark> {
+        match self {
+            InferredType::Branded { marks, .. } => marks.iter().filter(|m| m.scope == MarkScope::Class).cloned().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// A new value of this value's class: the class and its class marks,
+    /// none of this value's own.
+    pub fn constructed(self) -> InferredType {
+        let class = self.class_marks();
+        match self {
+            InferredType::Branded { base, .. } => InferredType::branded(*base, class),
+            other => other,
+        }
+    }
+
     pub fn branded(base: InferredType, marks: Vec<Mark>) -> InferredType {
         let (base, mut all) = match base {
             InferredType::Branded { base, marks } => (*base, marks),
@@ -1092,7 +1149,7 @@ impl InferredType {
         marks.retain(|m| m.ns != ns || !drop.contains(&m.key));
         let set = set
             .iter()
-            .map(|(k, v)| Mark { ns: ns.to_string(), key: k.clone(), value: v.clone() })
+            .map(|(k, v)| Mark { ns: ns.to_string(), key: k.clone(), value: v.clone(), scope: MarkScope::Value })
             .collect();
         InferredType::branded(InferredType::branded(base, marks), set)
     }
@@ -1216,7 +1273,7 @@ impl InferredType {
     /// class's name).
     pub fn dispatch_name(&self) -> Option<&str> {
         match self {
-            InferredType::RefTagOf { names, .. } => names.as_deref(),
+            InferredType::RefTagOf { names, .. } => names.as_deref().and_then(InferredType::class_name),
             t => t.class_name(),
         }
     }
@@ -1226,7 +1283,7 @@ impl InferredType {
     /// whose `$class` is that class.
     pub fn into_invocant(self) -> InferredType {
         match self {
-            InferredType::RefTagOf { names: Some(c), .. } => InferredType::ClassName(c),
+            InferredType::RefTagOf { names: Some(c), .. } => *c,
             t => t,
         }
     }
@@ -1710,7 +1767,7 @@ fn join_precise(
     if order.holds(Subsumption::ClassNameIsClass) {
         match (a, b) {
             (T::RefTagOf { names: Some(c), .. }, other) | (other, T::RefTagOf { names: Some(c), .. })
-                if other.class_name() == Some(c.as_str()) =>
+                if other.class_name().is_some() && other.class_name() == c.class_name() =>
             {
                 return Some(other.clone());
             }

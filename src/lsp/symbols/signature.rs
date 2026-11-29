@@ -312,7 +312,7 @@ pub(super) fn dispatch_target_items_for(
         let SymbolDetail::Handler { .. } = &sym.detail else { return };
         if !seen.insert(sym.name.clone()) { return; }
         let display = sym.presentation.display.unwrap_or_default();
-        let detail = display.outline_word().map(|s| s.to_string());
+        let detail = sym.presentation.verb().map(str::to_string);
         out.push(CompletionItem {
             label: sym.name.clone(),
             kind: Some(handler_display_to_completion_kind(&display)),
@@ -413,7 +413,7 @@ fn dispatch_info_for_enclosing_call(
 
     // First DispatchCall ref whose span is contained by this call.
     for r in analysis.refs() {
-        let RefKind::DispatchCall { dispatcher } = &r.kind else { continue };
+        let RefKind::DispatchCall { dispatcher, .. } = &r.kind else { continue };
         if !span_contains_span(&call_start, &r.span) { continue; }
         let Some(HandlerOwner::Class(class)) = r.handler_owner() else { continue };
         return Some((r.target_name.clone(), class.clone(), dispatcher.clone()));

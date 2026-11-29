@@ -412,7 +412,7 @@ impl<'a> Builder<'a> {
                             ),
                             None => crate::model::witnesses::ReturnExpr::Receiver,
                         };
-                        Some(WitnessPayload::ReturnExpr(re))
+                        Some(WitnessPayload::ReturnExpr(crate::model::witnesses::ReturnExpr::New(Box::new(re))))
                     }
                     // Fixed class: string / bareword / __PACKAGE__ / `ref` of a
                     // non-invocant.
@@ -1008,9 +1008,9 @@ impl<'a> Builder<'a> {
     }
 
     /// A call this file never defines the callee of, once the symbol table is
-    /// final: an `Invoke` the registry resolves through the callee's
-    /// exporters at query time. A qualified call (`Foo::bar()`) names its
-    /// package, which no exporter lookup asks, and a builtin is not a sub.
+    /// final: an `Invoke` the registry resolves at query time, through the
+    /// callee's exporters, or for a qualified call (`Foo::bar()`) as the
+    /// package's member it names. A builtin is not a sub.
     fn imported_call_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         if !matches!(node.kind_of(), Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression)
             || self.is_bless_call(node)
@@ -1019,12 +1019,20 @@ impl<'a> Builder<'a> {
             return None;
         }
         let called = self.forward_callee_name(node)?;
-        let (qualifier, _) =
+        let (qualifier, leaf) =
             crate::model::file_analysis::split_qualified(&called, &crate::model::conventions::PERL_SPELLINGS);
-        if qualifier.is_some() || crate::model::builtins::is_builtin(&called) {
-            return None;
+        match qualifier {
+            Some(package) => {
+                let args = self.extract_call_args(node);
+                Some(crate::model::witnesses::WitnessPayload::Invoke {
+                    callee: crate::model::witnesses::Callee::Package { package: package.to_string(), name: leaf.to_string() },
+                    receiver: None,
+                    args: Some(self.call_operands(&args)),
+                })
+            }
+            None if crate::model::builtins::is_builtin(&called) => None,
+            None => Some(self.call_invoke(node, called, None)),
         }
-        Some(self.call_invoke(node, called, None))
     }
 
     /// Callee name for an expression node whose `expr_payload` arm mints a

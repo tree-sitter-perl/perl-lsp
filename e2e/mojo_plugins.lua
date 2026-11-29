@@ -22,9 +22,26 @@ local b   = require("test.buf")
 
 local buf = lsp.open_and_attach("test_files/plugin_mojo_demo.pl")
 
--- Outline names from plugin-synthesized symbols carry a `<word>` prefix
--- so SymbolKind's lossy mapping (Helper/Action/Route → FUNCTION) doesn't
--- erase the kind cue. We assert by substring, not equality.
+-- A plugin-synthesized outline name leads with the call that registered
+-- it (`helper current_user`, `get /users/profile`): SymbolKind can't say
+-- helper or route, and the name is the one field every client shows.
+-- Its params ride in `detail`. We assert by substring on "name detail".
+local function outline_entries(b)
+  local result = lsp.request(b, "textDocument/documentSymbol", {
+    textDocument = { uri = vim.uri_from_bufnr(b) },
+  })
+  local out = {}
+  local function walk(syms)
+    for _, sym in ipairs(syms or {}) do
+      local d = sym.detail
+      table.insert(out, (d and d ~= "") and (sym.name .. " " .. d) or sym.name)
+      walk(sym.children)
+    end
+  end
+  walk(result)
+  return out
+end
+
 local function names_contain(names, needle)
   for _, n in ipairs(names) do
     if n:find(needle, 1, true) then return true end
@@ -33,7 +50,7 @@ local function names_contain(names, needle)
 end
 
 local function assert_outline_has(test_name, needle)
-  local names = lsp.symbol_names(buf)
+  local names = outline_entries(buf)
   if not t.ok(test_name, names_contain(names, needle),
     "outline missing '" .. needle .. "', got: [" .. table.concat(names, ", ") .. "]")
   then return false end
@@ -44,18 +61,18 @@ end
 
 t.test("mojo-helpers: outline includes synthesized helpers", function()
   local N = "mojo-helpers: outline includes synthesized helpers"
-  local ok = assert_outline_has(N, "<helper> current_user")
-  ok = assert_outline_has(N, "<helper> users.create") and ok
-  ok = assert_outline_has(N, "<helper> users.delete") and ok
+  local ok = assert_outline_has(N, "helper current_user")
+  ok = assert_outline_has(N, "helper users.create") and ok
+  ok = assert_outline_has(N, "helper users.delete") and ok
   -- Three-level dotted chain.
-  ok = assert_outline_has(N, "<helper> admin.users.purge") and ok
+  ok = assert_outline_has(N, "helper admin.users.purge") and ok
   if ok then t.pass(N) end
 end)
 
-t.test("mojo-helpers: helper sig shows params in outline name", function()
-  local N = "mojo-helpers: helper sig shows params in outline name"
+t.test("mojo-helpers: helper sig shows params in outline detail", function()
+  local N = "mojo-helpers: helper sig shows params in outline detail"
   -- `users.create` registers `sub ($c, $name, $email)` — the helper
-  -- params (minus the $c invocant) should land in the outline name
+  -- params (minus the $c invocant) should land in the outline detail
   -- so users see the helper's signature at a glance.
   if assert_outline_has(N, "users.create ($name, $email)") then
     t.pass(N)
@@ -64,14 +81,14 @@ end)
 
 -- ── mojo-routes (controller action dispatch) ─────────────────────────
 
-t.test("mojo-routes: ->to('Ctrl#action') becomes a <action> outline entry", function()
-  local N = "mojo-routes: ->to('Ctrl#action') becomes a <action> outline entry"
-  local ok = assert_outline_has(N, "<action> Users#list")
-  ok = assert_outline_has(N, "<action> Users#create") and ok
+t.test("mojo-routes: ->to('Ctrl#action') becomes a `to Ctrl#action` outline entry", function()
+  local N = "mojo-routes: ->to('Ctrl#action') becomes a `to Ctrl#action` outline entry"
+  local ok = assert_outline_has(N, "to Users#list")
+  ok = assert_outline_has(N, "to Users#create") and ok
   -- Multi-segment controller — the `Admin::Dashboard#index` form is
   -- the load-bearing assertion that the action parser handles
   -- nested package names.
-  ok = assert_outline_has(N, "<action> Admin::Dashboard#index") and ok
+  ok = assert_outline_has(N, "to Admin::Dashboard#index") and ok
   if ok then t.pass(N) end
 end)
 
@@ -81,9 +98,9 @@ t.test("mojo-lite: top-level verbs register routes keyed by path", function()
   local N = "mojo-lite: top-level verbs register routes keyed by path"
   -- get / post / any are exported from Mojolicious::Lite; plugin
   -- emits a Handler-kind symbol with the path as name.
-  local ok = assert_outline_has(N, "<route> GET /users/profile")
-  ok = assert_outline_has(N, "<route> POST /users/profile") and ok
-  ok = assert_outline_has(N, "<route> ANY /fallback") and ok
+  local ok = assert_outline_has(N, "get /users/profile")
+  ok = assert_outline_has(N, "post /users/profile") and ok
+  ok = assert_outline_has(N, "any /fallback") and ok
   if ok then t.pass(N) end
 end)
 
@@ -94,8 +111,8 @@ t.test("minion: add_task registers tasks with the callback's signature", functio
   -- `add_task(send_email => sub ($job, $to, $subject, $body) {})` —
   -- $job is the invocant (stripped); the visible params surface in
   -- the outline so the user can read the task's contract at a glance.
-  local ok = assert_outline_has(N, "<task> send_email ($to, $subject, $body)")
-  ok = assert_outline_has(N, "<task> resize_image ($path, $width, $height)") and ok
+  local ok = assert_outline_has(N, "add_task send_email ($to, $subject, $body)")
+  ok = assert_outline_has(N, "add_task resize_image ($path, $width, $height)") and ok
   if ok then t.pass(N) end
 end)
 

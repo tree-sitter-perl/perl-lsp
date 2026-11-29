@@ -4,16 +4,37 @@
 
 use super::*;
 
+/// A type or name as Markdown prose. Outside a code span a client reads
+/// `Row<Product>` as text and an HTML tag, and drops the tag. Entities, not
+/// backslashes: a client that shows Markdown source with concealment
+/// (nvim) folds `&lt;` back to `<` but leaves a backslash on screen.
+pub(crate) fn markdown_prose(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains(['<', '&']) {
+        return text.into();
+    }
+    text.replace('&', "&amp;").replace('<', "&lt;").into()
+}
+
 /// What a callable's hover says under its declaration, in the order every
-/// language shows it: where it lives (`*class Foo*`), what it returns, its
-/// documentation.
-pub(crate) fn callable_hover_tail(owner: Option<(&str, &str)>, returns: Option<&str>, doc: Option<&str>) -> String {
+/// language shows it: where it lives (`*class Foo*`), what it returns and
+/// how that relates to the receiver, its documentation.
+pub(crate) fn callable_hover_tail(
+    owner: Option<(&str, &str)>,
+    returns: Option<&str>,
+    relation: Option<&ReturnRelation>,
+    doc: Option<&str>,
+) -> String {
     let mut out = String::new();
     if let Some((word, name)) = owner {
-        out.push_str(&format!("\n\n*{} {}*", word, name));
+        out.push_str(&format!("\n\n*{} {}*", word, markdown_prose(name)));
     }
     if let Some(rt) = returns {
-        out.push_str(&format!("\n\n*returns: {}*", rt));
+        let relation = match relation {
+            Some(ReturnRelation::Receiver(name)) => format!(", its receiver `{name}`"),
+            Some(ReturnRelation::ReceiversClass) => ", the receiver's class (`Self`)".to_string(),
+            None => String::new(),
+        };
+        out.push_str(&format!("\n\n*returns: {}{}*", markdown_prose(rt), relation));
     }
     if let Some(d) = doc {
         out.push_str(&format!("\n\n{}", d));
@@ -94,10 +115,16 @@ impl FileAnalysis {
                     .filter(InferredType::is_known)
                     .map(|rt| self.render_type(&rt));
                 let doc = matches!(sym.detail, SymbolDetail::Sub { .. }).then(|| sym.doc()).flatten();
+                let relation = returns.as_ref().and_then(|_| self.return_relation(sym, module_index));
                 Some(format!(
                     "```perl\n{}\n```{}",
                     line.trim(),
-                    callable_hover_tail(Some(("class", &class_label(defining_class))), returns.as_deref(), doc)
+                    callable_hover_tail(
+                        Some(("class", &class_label(defining_class))),
+                        returns.as_deref(),
+                        relation.as_ref(),
+                        doc,
+                    )
                 ))
             }
             Some(MethodResolution::CrossFile { ref class, ref def_module, .. }) => {
@@ -120,10 +147,23 @@ impl FileAnalysis {
                     .or_else(|| sub_info.return_type(Some(idx)))
                     .filter(InferredType::is_known)
                     .map(|rt| self.render_type(&rt));
+                // The receiver check reads the defining file's refs as well
+                // as its bag, so it asks for the whole copy, and only when
+                // there is a return to qualify.
+                let relation = returns.as_ref().and_then(|_| {
+                    let full = idx.whole_present(&cached);
+                    let sym = full.sub_info_view(mname)?.symbol();
+                    full.return_relation(sym, module_index)
+                });
                 Some(format!(
                     "```perl\n{}\n```{}",
                     sig,
-                    callable_hover_tail(Some(("class", &class_label(class))), returns.as_deref(), sub_info.doc())
+                    callable_hover_tail(
+                        Some(("class", &class_label(class))),
+                        returns.as_deref(),
+                        relation.as_ref(),
+                        sub_info.doc(),
+                    )
                 ))
             }
             None => None,
@@ -252,7 +292,7 @@ impl FileAnalysis {
                         }
                     }
                 }
-                RefKind::DispatchCall { dispatcher } => {
+                RefKind::DispatchCall { dispatcher, .. } => {
                     if let Some(owner) = r.handler_owner() {
                         return Some(self.format_handler_hover(
                             &r.target_name,
@@ -503,7 +543,7 @@ impl FileAnalysis {
                 .inferred_type_via_bag_ctx(&sym.name, at, module_index)
                 .filter(InferredType::is_known)
             {
-                text.push_str(&format!("\n\n*type: {}*", self.render_type(&it)));
+                text.push_str(&format!("\n\n*type: {}*", markdown_prose(&self.render_type(&it))));
             }
         }
 
@@ -519,9 +559,11 @@ impl FileAnalysis {
                 .flatten()
                 .filter(InferredType::is_known)
                 .map(|rt| self.render_type(&rt));
+            let relation = returns.as_ref().and_then(|_| self.return_relation(sym, module_index));
             text.push_str(&callable_hover_tail(
                 sym.package.as_deref().map(|p| ("package", p)),
                 returns.as_deref(),
+                relation.as_ref(),
                 is_sub.then(|| sym.doc()).flatten(),
             ));
         }

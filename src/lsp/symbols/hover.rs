@@ -313,7 +313,7 @@ fn render_symbol_hover(
     let mut out = format!("```{}\n{}\n```\n\n*{}*", language, sig, hover_kind_label(sym));
     if matches!(sym.kind, FaSymKind::Class) {
         for attr in &sym.attributes {
-            out.push_str(&format!("\n\n*{}*", attr));
+            out.push_str(&format!("\n\n*{}*", crate::model::file_analysis::markdown_prose(attr)));
         }
     }
     if !matches!(sym.kind, FaSymKind::Sub | FaSymKind::Method) {
@@ -336,9 +336,11 @@ fn render_symbol_hover(
     }
     .filter(InferredType::is_known)
     .map(|rt| analysis.render_type(&rt));
+    let relation = returns.as_ref().and_then(|_| analysis.return_relation(sym, module_index));
     out.push_str(&crate::model::file_analysis::callable_hover_tail(
         owner.as_deref().map(|o| (word, o)),
         returns.as_deref(),
+        relation.as_ref(),
         sym.doc(),
     ));
     out

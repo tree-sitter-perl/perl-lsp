@@ -1039,6 +1039,7 @@ fn sksym(src: &str, kind: DefCap, name: &str, occ: usize, package: Option<&str>)
         deref_stack: Vec::new(),
         attributes: Vec::new(),
         arity: None,
+        params: None,
         owner_stated: false,
         member_space: None,
         flags: Default::default(),
@@ -4176,6 +4177,42 @@ void f(robj *o, iter_t *op) {
 }
 
 #[test]
+fn python_a_true_subject_holds_a_value() {
+    // None is false whatever `__bool__` a class defines; a false value may
+    // be any value, so the test proves nothing where it fails.
+    let src = "\
+class Foo:
+    def run(self): pass
+class Holder:
+    p: Optional[Foo]
+    def m(self):
+        if self.p:
+            self.p.run()
+def f(x: Optional[Foo], y: Optional[Foo]):
+    if x:
+        x.run()
+    else:
+        x.run()
+    if not y:
+        return
+    y.run()
+    x.run() if x and y else None
+";
+    let (fa, _) = python_fa(src);
+    use crate::model::file_analysis::InferredType;
+    let mut rows: Vec<(usize, Option<InferredType>)> = fa
+        .refs()
+        .iter()
+        .filter(|r| r.target_name == "run" && matches!(r.kind, crate::model::file_analysis::RefKind::MethodCall { .. }))
+        .map(|r| (r.span.start.row, fa.method_call_invocant_type(r, None)))
+        .collect();
+    rows.sort_by_key(|(row, _)| *row);
+    let foo = || Some(InferredType::ClassName("Foo".into()));
+    let nullable = || Some(InferredType::Optional(Box::new(InferredType::ClassName("Foo".into()))));
+    assert_eq!(rows, [(6, foo()), (9, foo()), (11, nullable()), (14, foo()), (15, foo())]);
+}
+
+#[test]
 fn python_a_none_test_decides_whether_the_subject_holds_a_value() {
     // `is not None` holding, and `is None` failing, leave the subject what
     // it held coming in without its None; `is None` holding is None.
@@ -4578,4 +4615,19 @@ fn a_gate_reaches_its_statement_through_any_depth_of_stores() {
     assert_eq!(ends("/x/s.cpp", &format!("{cpp}void f() {{ int b; int a = (b = (fatal())); }}\n"), "f"), Ends::UNWINDS);
     assert_eq!(ends("/x/s.cpp", &format!("{cpp}void f() {{ int a = 1, b = fatal(); }}\n"), "f"), Ends::UNWINDS);
     assert!(ends("/x/s.cpp", &format!("{cpp}void f() {{ int c = 0; int a = c && fatal(); }}\n"), "f").completes());
+}
+
+/// A recovery pair is two tokens of the grammar, and an open takes one
+/// closer: anything else fails the compile instead of closing the wrong
+/// bracket at a cursor.
+#[test]
+fn a_recovery_pair_names_tokens_of_the_grammar_once() {
+    let lang: tree_sitter::Language = tree_sitter_python::LANGUAGE.into();
+    let read = |src: &str| Recovery::read(&tree_sitter::Query::new(&lang, src).unwrap(), &lang);
+    let ok = read(r#"((ERROR) (#recover-pair! "(" ")") (#recover-pair! "[" "]"))"#).unwrap();
+    let paren = lang.id_for_node_kind("(", false);
+    assert_eq!(ok.closer_of(paren).map(|(_, t)| t), Some(")"));
+    assert!(read(r#"((ERROR) (#recover-pair! "(" "<<<"))"#).unwrap_err().contains("not a token"));
+    assert!(read(r#"((ERROR) (#recover-pair! "(" ")") (#recover-pair! "(" "]"))"#).unwrap_err().contains("two closers"));
+    assert!(read(r#"((ERROR) (#recover-pair! "("))"#).is_err());
 }

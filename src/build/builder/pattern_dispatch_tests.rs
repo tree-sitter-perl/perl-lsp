@@ -141,8 +141,10 @@ impl FrameworkPlugin for WidgetPlugin {
             hide_in_outline: false,
             opaque_return: false,
             outline_label: None,
+            verb: None,
             return_via_edge: None,
             attr: None,
+            callable: None,
         }]
     }
 }
@@ -360,6 +362,7 @@ impl FrameworkPlugin for QueuePlugin {
             owner: crate::model::file_analysis::HandlerOwner::Class("Widget::Queue".into()),
             span: task.span,
             var_text: String::new(),
+            args: None,
         }]
     }
 }

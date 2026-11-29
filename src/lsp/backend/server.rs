@@ -58,6 +58,7 @@ impl LanguageServer for Backend {
             .unwrap_or(false);
         self.work_done_progress
             .store(wdp, std::sync::atomic::Ordering::Relaxed);
+        self.pull_refresh.record(&params.capabilities);
 
         // lsp-types 0.94 can't spell a static `typeHierarchyProvider`, so the
         // verb is advertised by dynamic registration — only to clients that
@@ -375,10 +376,8 @@ impl LanguageServer for Backend {
         let cap = self.cold_wait_ms.load(std::sync::atomic::Ordering::Relaxed);
         if opened && cap > 0 && build_started.elapsed().as_millis() as u64 > cap {
             let client = self.client.clone();
-            tokio::spawn(async move {
-                let _ = client.semantic_tokens_refresh().await;
-                let _ = client.inlay_hint_refresh().await;
-            });
+            let pull_refresh = Arc::clone(&self.pull_refresh);
+            tokio::spawn(async move { pull_refresh.nudge(&client).await });
         }
         let mut needs_gather_refresh = false;
         if opened {
@@ -1115,7 +1114,7 @@ impl LanguageServer for Backend {
         // pack and Perl paths gather cross-file candidates through `resolve()`,
         // which re-locks the open shards via `for_each_open`); see
         // `Document::analysis`. `tree` clones O(1) (tree-sitter refcount).
-        let (analysis, text, tree, language, path, package_lines) =
+        let (analysis, text, tree, language, path, package_lines, held_callee) =
             match self.open_docs.get_open(uri) {
                 Some(doc) => (
                     Arc::clone(&doc.analysis),
@@ -1124,6 +1123,7 @@ impl LanguageServer for Backend {
                     doc.language,
                     doc.path.as_ref().map(|_| doc.canonical_path.clone()),
                     doc.stable_outline.package_lines().to_vec(),
+                    Arc::clone(&doc.held_callee),
                 ),
                 None => return self.not_ready_or_null(uri),
             };
@@ -1144,6 +1144,7 @@ impl LanguageServer for Backend {
                         language,
                         path.as_ref(),
                         cx.index(),
+                        Some(&held_callee),
                     )
                 })
                 .await?;
@@ -1404,11 +1405,14 @@ impl LanguageServer for Backend {
     async fn inlay_hint(&self, params: InlayHintParams) -> Result<Option<Vec<InlayHint>>> {
         let uri = &params.text_document.uri;
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
-        let doc = match self.open_docs.get_open(uri) {
-            Some(doc) => doc,
+        // Snapshot + drop the store guard before the blocking hop, as hover
+        // does: a hint can chase a return into another file.
+        let analysis = match self.open_docs.get_open(uri) {
+            Some(doc) => Arc::clone(&doc.analysis),
             None => return self.not_ready_or_null(uri),
         };
-        let hints = symbols::inlay_hints(&doc.analysis, params.range);
+        let range = params.range;
+        let hints = self.run_query(move |cx| symbols::inlay_hints(&analysis, range, Some(cx.lookup()))).await?;
         if hints.is_empty() {
             Ok(None)
         } else {
@@ -1593,6 +1597,7 @@ impl LanguageServer for Backend {
 /// instead of leaving a `<defunct>` zombie (#80). The stdin write runs in its
 /// own task concurrently with `wait_with_output`'s stdout drain so we never
 /// block writing stdin while perltidy is blocked writing stdout.
+#[cfg(not(target_os = "wasi"))]
 async fn run_perltidy(input: String) -> std::io::Result<std::process::Output> {
     use tokio::io::AsyncWriteExt;
 
@@ -1616,6 +1621,13 @@ async fn run_perltidy(input: String) -> std::io::Result<std::process::Output> {
     let output = child.wait_with_output().await;
     let _ = writer.await;
     output
+}
+
+/// WASI has no subprocesses: formatting answers as it does on a box with no
+/// perltidy installed.
+#[cfg(target_os = "wasi")]
+async fn run_perltidy(_input: String) -> std::io::Result<std::process::Output> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(test)]

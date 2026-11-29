@@ -1195,12 +1195,12 @@ fn test_phase5_find_references_on_hash_key_def_without_tree() {
 /// Covers every plugin path in a single real file: mojo-helpers
 /// (simple + dotted chains), mojo-routes (`->to`), mojo-lite (verb
 /// DSL), minion tasks, mojo-events (`->on`). This is what a user
-/// actually sees in `<leader>o` — each plugin-emitted entry carries
-/// a leading kind word ("helper"/"route"/"task"/"event") and
-/// non-invocant params so stacked registrations (GET vs POST on
-/// the same path, three events on one emitter) are distinguishable
-/// in clients that render only `name` (nvim's builtin
-/// document_symbol handler does).
+/// actually sees in `<leader>o` — each plugin-emitted entry leads its
+/// name with the call that registered it (`helper`, `get`, `add_task`,
+/// `on`), so stacked registrations (GET vs POST on the same path) and
+/// the kind of entry stay distinguishable in clients that render only
+/// `name` (stock nvim, Telescope, aerial, Helix, Zed); params ride in
+/// `detail` (`| …` here).
 ///
 /// Internal plumbing — mojo-helpers' synthetic proxy classes and
 /// their `[proxy]` namespaces, the intermediate segment Methods
@@ -1215,28 +1215,28 @@ fn plugin_mojo_demo_outline_pinned() {
     let fa = build_fa_from_source(&src);
     let rendered = render_outline(&fa.document_symbols());
     let expected = "\
-[NAMESPACE] MyApp @L34
-  [VARIABLE] $app @L44
-  [FUNCTION] <helper> current_user ($fallback) @L45
-  [FUNCTION] <helper> users.create ($name, $email) @L52
-  [FUNCTION] <helper> users.delete ($id) @L56
-  [FUNCTION] <helper> admin.users.purge ($force) @L62
-  [VARIABLE] $r @L70
-  [FUNCTION] <action> Users#list @L71
-  [FUNCTION] <action> Users#create @L72
-  [FUNCTION] <action> Admin::Dashboard#index @L73
-  [FUNCTION] <route> GET /users/profile @L79
-  [FUNCTION] <route> POST /users/profile ($form_data) @L84
-  [FUNCTION] <route> ANY /fallback @L90
-  [VARIABLE] $minion @L105
-  [FUNCTION] <task> send_email ($to, $subject, $body) @L107
-  [FUNCTION] <task> resize_image ($path, $width, $height) @L113
-[NAMESPACE] MyApp::Progress @L131
-  [FUNCTION] new @L134
-    [EVENT] <event> ready ($ctx) @L137
-    [EVENT] <event> step ($n, $total) @L138
-    [EVENT] <event> done ($result) @L139
-  [FUNCTION] tick @L143
+[NAMESPACE] MyApp | package @L34
+  [VARIABLE] $app | my @L44
+  [FUNCTION] helper current_user | ($fallback) @L45
+  [FUNCTION] helper users.create | ($name, $email) @L52
+  [FUNCTION] helper users.delete | ($id) @L56
+  [FUNCTION] helper admin.users.purge | ($force) @L62
+  [VARIABLE] $r | my @L70
+  [FUNCTION] to Users#list @L71
+  [FUNCTION] to Users#create @L72
+  [FUNCTION] to Admin::Dashboard#index @L73
+  [FUNCTION] get /users/profile @L79
+  [FUNCTION] post /users/profile | ($form_data) @L84
+  [FUNCTION] any /fallback @L90
+  [VARIABLE] $minion | my @L105
+  [FUNCTION] add_task send_email | ($to, $subject, $body) @L107
+  [FUNCTION] add_task resize_image | ($path, $width, $height) @L113
+[NAMESPACE] MyApp::Progress | package @L131
+  [FUNCTION] new | sub @L134
+    [FUNCTION] on ready | ($ctx) @L137
+    [FUNCTION] on step | ($n, $total) @L138
+    [FUNCTION] on done | ($result) @L139
+  [FUNCTION] tick | sub ($n) @L143
 ";
     // Subs/vars nest under their owning `package` (#62): everything declared
     // under `package MyApp;` lands beneath it, the `MyApp::Progress` methods
@@ -1263,11 +1263,13 @@ fn render_outline(items: &[OutlineSymbol]) -> String {
         // map the handful of kinds we actually emit by hand.
         let name = lsp_kind_name(kind);
         let pad = "  ".repeat(depth);
+        let detail = o.detail.as_deref().map(|d| format!(" | {}", d)).unwrap_or_default();
         buf.push_str(&format!(
-            "{}[{}] {} @L{}\n",
+            "{}[{}] {}{} @L{}\n",
             pad,
             name,
             o.name,
+            detail,
             o.span.start.row + 1,
         ));
         for c in &o.children {
@@ -1318,12 +1320,12 @@ sub three {}
     let fa = build_fa_from_source(src);
     let rendered = render_outline(&fa.document_symbols());
     let expected = "\
-[FUNCTION] top_level @L1
-[NAMESPACE] Alpha @L3
-  [FUNCTION] one @L4
-  [FUNCTION] two @L5
-[NAMESPACE] Beta @L7
-  [FUNCTION] three @L8
+[FUNCTION] top_level | sub @L1
+[NAMESPACE] Alpha | package @L3
+  [FUNCTION] one | sub @L4
+  [FUNCTION] two | sub @L5
+[NAMESPACE] Beta | package @L7
+  [FUNCTION] three | sub @L8
 ";
     assert_eq!(
         rendered, expected,
@@ -3571,4 +3573,257 @@ fn used_identities_are_what_a_file_names_across_files() {
     stripped.evict_symbols();
     stripped.evict_witness_bag();
     assert_eq!(stripped.used_identities(), used);
+}
+
+// ---- Call-bound hash-key owners ----
+
+#[test]
+fn call_arg_key_owner_comes_from_its_call_and_a_nested_deref_stays_out() {
+    let fa = build_fa_from_source("use Foo;\nmy $h = { name => 1 };\nmy $f = Foo->new(name => $h->{name});\n");
+    let keys: Vec<&Ref> = fa
+        .refs()
+        .iter()
+        .filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }) && r.target_name == "name" && r.span.start.row == 2)
+        .collect();
+    let (arg, deref): (Vec<&Ref>, Vec<&Ref>) = keys.into_iter().partition(|r| r.arg_key_call().is_some());
+    assert_eq!((arg.len(), deref.len()), (1, 1), "one call-bound arg key, one deref");
+    assert_eq!(
+        fa.deferred_hash_key_owner(arg[0], None),
+        Some(HashKeyOwner::named_input(Some("Foo".into()), "new")),
+    );
+    // The deref only sits inside the call's arguments; it is `$h`'s key.
+    assert_eq!(fa.deferred_hash_key_owner(deref[0], None), None);
+}
+
+// ---- Named arguments: a call's keys are what the callee takes ----
+
+/// `Foo->new(name => …)` reaches where `new` takes `name`, the read of its
+/// collecting `%args`, not the slot `new` returns; a key `new` never reads
+/// reaches nothing (`docs/adr/named-arguments.md`).
+#[test]
+fn call_keys_reach_the_collecting_read_not_the_returned_slot() {
+    let src = "package Foo;\nsub new { my ($class, %args) = @_; return bless { name => $args{name}, age => 0 }, $class; }\npackage main;\nFoo->new(name => 'x', age => 3);\n";
+    let fa = build_fa_from_source(src);
+    let line1 = src.lines().nth(1).unwrap();
+    let read_col = line1.find("$args{name}").unwrap() + "$args{".len();
+    let call = src.lines().nth(3).unwrap();
+    let def = fa.find_definition(Point::new(3, call.find("name").unwrap()), None).expect("name at the call has a def");
+    assert_eq!((def.start.row, def.start.column), (1, read_col), "name goes to the $args{{name}} read");
+
+    let slot_col = line1.find("age").unwrap();
+    let age = fa.find_definition(Point::new(3, call.find("age").unwrap()), None);
+    assert!(
+        age.is_none_or(|d| (d.start.row, d.start.column) != (1, slot_col)),
+        "age never reaches the slot `new` returns: {age:?}"
+    );
+}
+
+/// A plain call above its `sub` links like one below it, and reaches the
+/// key the sub takes, never the identically named key it returns.
+#[test]
+fn a_plain_call_reaches_what_its_sub_takes_not_what_it_returns() {
+    let src = "connect(timeout => 30);\nsub connect { my %o = @_; return { timeout => $o{timeout} } }\n";
+    let fa = build_fa_from_source(src);
+    let line1 = src.lines().nth(1).unwrap();
+    let read_col = line1.find("$o{timeout}").unwrap() + "$o{".len();
+    let def = fa.find_definition(Point::new(0, 8), None).expect("timeout at the call has a def");
+    assert_eq!((def.start.row, def.start.column), (1, read_col));
+}
+
+/// What a callable takes and what it returns are two key sets, and the
+/// cross-file view keeps them apart.
+#[test]
+fn a_callable_takes_one_key_set_and_returns_another() {
+    let fa = build_fa_from_source("sub cfg { my %o = @_; my $v = $o{verbose}; return { host => 1 } }\n");
+    let info = fa.sub_info_view("cfg").unwrap();
+    assert_eq!(info.input_keys(), ["verbose".to_string()]);
+    assert_eq!(info.hash_keys(), ["host".to_string()]);
+}
+
+/// A package-qualified call names the callee by its own name in its own
+/// package, so `Foo::new(name => …)` reaches what `Foo::new` takes.
+#[test]
+fn a_qualified_call_reaches_what_its_sub_takes() {
+    let src = "package Foo;\nsub new { my ($class, %a) = @_; $a{name} }\npackage main;\nFoo::new(name => 1);\n";
+    let fa = build_fa_from_source(src);
+    let call = src.lines().nth(3).unwrap();
+    let def = fa.find_definition(Point::new(3, call.find("name").unwrap()), None).expect("def");
+    assert_eq!(def.start.row, 1);
+}
+
+/// `sub f(:$name)` declares `name` twice over, the variable the body reads
+/// and the key a call passes: a call key goes to the parameter, and a
+/// rename from either side rewrites both, never a same-named attr of the
+/// package.
+#[test]
+fn a_named_parameter_is_its_call_keys() {
+    let src = "package Foo;\nuse v5.40;\nuse Moo;\nhas name => (is => 'ro');\nsub greet($self, :$name) { return $name }\nFoo->new(name => 1)->greet(name => 2);\n";
+    let fa = build_fa_from_source(src);
+    let sig = src.lines().nth(4).unwrap();
+    let call = src.lines().nth(5).unwrap();
+    let key_col = call.rfind("name").unwrap();
+    let def = fa.find_definition(Point::new(5, key_col), None).expect("call key has a def");
+    assert_eq!((def.start.row, def.start.column), (4, sig.find(":$name").unwrap() + 2));
+
+    let edits = fa.rename_at(Point::new(4, sig.rfind("$name").unwrap() + 1), "who").expect("renames");
+    let mut at: Vec<(usize, usize)> = edits.iter().map(|(s, _)| (s.start.row, s.start.column)).collect();
+    at.sort();
+    assert_eq!(
+        at,
+        [(4, sig.find(":$name").unwrap() + 2), (4, sig.rfind("$name").unwrap() + 1), (5, key_col)],
+        "the parameter, its read and the greet key; not the attr or the constructor key"
+    );
+    assert!(edits.iter().all(|(_, t)| t == "who"));
+    let from_key = fa.rename_at(Point::new(5, key_col), "who").expect("renames from the key");
+    let mut at2: Vec<(usize, usize)> = from_key.iter().map(|(s, _)| (s.start.row, s.start.column)).collect();
+    at2.sort();
+    assert_eq!(at, at2);
+}
+
+/// A blessed hash's keys are slots of the class it is blessed INTO: a
+/// method of `Foo` that makes a `Meta` gives `Meta` its `name` slot, and
+/// `Foo` none, so `Foo`'s subclasses never inherit a `name` attr from it.
+#[test]
+fn a_bless_into_another_class_slots_that_class() {
+    use crate::model::file_analysis::AttrProjectionKind;
+    let src = "package Foo;\nsub meta { my $c = shift; bless({ name => $c }, 'Meta') }\nsub new { my $c = shift; bless({ size => 1 }, $c) }\n1;\n";
+    let fa = build_fa_from_source(src);
+    let slots: Vec<(&str, &str)> = fa
+        .attr_projections
+        .iter()
+        .filter(|a| matches!(a.kind, AttrProjectionKind::InternalKey))
+        .map(|a| (a.class.as_str(), a.attr.as_str()))
+        .collect();
+    assert_eq!(slots, [("Meta", "name"), ("Foo", "size")]);
+    assert!(fa.field_projections_named("name", "Foo").is_none());
+}
+
+/// A call a framework's pattern reads (DBIC's `__PACKAGE__->has_many`) is
+/// no callable taking names: its keys never bind to the call, so the
+/// framework's own facts at those tokens keep the cursor.
+#[test]
+fn a_framework_read_call_binds_no_keys() {
+    let src = "package My::Row;\nuse base 'DBIx::Class::Core';\n__PACKAGE__->has_many( widgets => 'Widget', 'row_id' );\nMy::Other->frob( speed => 1 );\n1;\n";
+    let fa = build_fa_from_source(src);
+    let keys: Vec<&str> = fa
+        .refs()
+        .iter()
+        .filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }))
+        .map(|r| r.target_name.as_str())
+        .collect();
+    assert_eq!(keys, ["speed"], "an unread call elsewhere still binds its keys");
+}
+
+/// Every ref, symbol and witness holds these inline, and an analysis is
+/// mostly refs and witnesses: a wider variant in one of them is paid by
+/// every row of every file (16 bytes on `HashKeyOwner` is 9% of a whole
+/// analysis). A variant that needs more room boxes its payload; raising a
+/// bound here is a measured decision, not a fix for a red test.
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn row_types_keep_their_size() {
+    use crate::model::witnesses::{Witness, WitnessAttachment};
+    use std::mem::size_of;
+    assert!(size_of::<HashKeyOwner>() <= 48, "HashKeyOwner: {}", size_of::<HashKeyOwner>());
+    assert!(size_of::<WitnessAttachment>() <= 72, "WitnessAttachment: {}", size_of::<WitnessAttachment>());
+    assert!(size_of::<InferredType>() <= 160, "InferredType: {}", size_of::<InferredType>());
+    assert!(size_of::<Witness>() <= 336, "Witness: {}", size_of::<Witness>());
+    assert!(size_of::<Ref>() <= 376, "Ref: {}", size_of::<Ref>());
+    assert!(size_of::<SymbolDetail>() <= 80, "SymbolDetail: {}", size_of::<SymbolDetail>());
+    assert!(size_of::<Symbol>() <= 416, "Symbol: {}", size_of::<Symbol>());
+}
+
+/// Every hint in `src`, as `line: label` (1-based lines).
+fn render_type_hints(src: &str) -> Vec<String> {
+    let fa = build_fa_from_source(src);
+    fa.type_hints(Point { row: 0, column: 0 }..=Point { row: usize::MAX, column: usize::MAX }, None).into_iter().map(|h| format!("{}: {}", h.at.row + 1, h.label)).collect()
+}
+
+/// A hint shows only what the declaration doesn't already spell
+/// (docs/adr/inlay-hints.md).
+#[test]
+fn type_hints_skip_what_the_declaration_spells() {
+    let src = "\
+package Cart;
+sub new { my ($class, %a) = @_; return bless {%a}, $class }
+sub add { my ($self, $x) = @_; push @{$self->{l}}, $x; return $self }
+sub with_tax { my ($self) = @_; return ref($self)->new(%$self) }
+sub reset { my ($self) = @_; return Cart->new }
+sub nothing_known { return $_[0]{x} }
+package main;
+my $cart = Cart->new;
+my $cfg = { port => 8080 };
+my $cb = sub { 1 };
+my $n = -1;
+my $label = $ENV{X} ? 'a' : 'b';
+my $other = $cart->reset;
+my %flags;
+sub f { die \"bad: @_\" }
+for my $x (1) { $_ for 1 }
+";
+    assert_eq!(
+        render_type_hints(src),
+        vec![
+            "2: → Self",
+            "3: → $self",
+            "4: → Self",
+            "5: → Cart",
+            "13: : Cart",
+        ],
+    );
+}
+
+/// `→ $self` only when the callable hands back its own receiver, unwritten.
+#[test]
+fn type_hints_fluent_needs_the_untouched_own_receiver() {
+    let src = "\
+package Node;
+sub up { my $self = shift; $self = $self->{parent} while $self->{parent}; return $self }
+sub cb { my ($self) = @_; return sub { return $self } }
+sub me { my ($self) = @_; return ($self) }
+package main;
+my $x = (Node->new);
+my $b = 1 == 2;
+";
+    let hints = render_type_hints(src);
+    assert!(!hints.iter().any(|h| h.ends_with("→ $self") && !h.starts_with("4:")), "{hints:?}");
+    assert!(!hints.iter().any(|h| h.starts_with("6:") || h.starts_with("7:")), "{hints:?}");
+}
+
+/// Fluent and `Self` follow the receiver through calls: handing back what
+/// a fluent call returns is fluent, a construction on the receiver's class
+/// (inline or through a variable) is `Self`.
+#[test]
+fn type_hints_receiver_relation_composes_through_calls() {
+    let src = "\
+package Foo;
+sub new { my $class = shift; bless {}, $class }
+sub f { my $s = shift; return $s }
+sub a { my $self = shift; return $self->f }
+sub c { my $self = shift; return $self->new }
+sub e { my $self = shift; my $o = bless {}, ref $self; return $o }
+sub reset { return Foo->new }
+sub d { my $self = shift; my $c = ref $self; return $c->new }
+package Foo::Bar;
+our @ISA = ('Foo');
+package main;
+my $x = Foo::Bar->new->d;
+";
+    let hints = render_type_hints(src);
+    for want in ["2: → Self", "3: → $s", "4: → $self", "5: → Self", "6: → Self", "7: → Foo", "8: → Self", "12: : Foo::Bar"] {
+        assert!(hints.iter().any(|h| h == want), "{want} missing from {hints:?}");
+    }
+}
+
+/// A Corinna `method`'s implicit `$self` is the receiver, so it gets no
+/// hint of its own.
+#[test]
+fn type_hints_skip_corinna_implicit_self() {
+    let src = "\
+use v5.38;
+use experimental 'class';
+class Order;
+method total { return 1 }
+";
+    assert_eq!(render_type_hints(src), vec!["4: → Numeric"]);
 }

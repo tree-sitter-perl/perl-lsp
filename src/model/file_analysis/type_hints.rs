@@ -1,0 +1,185 @@
+//! Inlay type hints: the type a declaration holds or a callable returns,
+//! shown only where the declaration doesn't already spell it
+//! (`docs/adr/inlay-hints.md`).
+
+use super::*;
+
+/// One hint at the end of a declaration's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeHint {
+    pub at: Point,
+    pub label: String,
+}
+
+/// What a callable hands back relative to the receiver it is called on.
+/// The inlay hint and hover both read it, so the two never disagree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReturnRelation {
+    /// The receiver itself, by the callable's own spelling of it (`$self`,
+    /// `$s`, `$this`, `self`): the method chains.
+    Receiver(String),
+    /// A value of whatever class the call is made on (`bless {}, $class`):
+    /// `Self`. Not a claim that the value is new.
+    ReceiversClass,
+}
+
+impl FileAnalysis {
+    /// The type hints whose position lies in `range`, answered across files
+    /// through `module_index` like every other query verb.
+    pub fn type_hints(
+        &self,
+        range: std::ops::RangeInclusive<Point>,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Vec<TypeHint> {
+        // One type query per declaration in range: a pass, so answers the
+        // declarations share (an inherited slot's writes) are derived once.
+        let _pass = self.query_pass(module_index);
+        let mut hints = Vec::new();
+        for sym in self.symbols() {
+            let at = sym.selection_span.end;
+            if !range.contains(&at) {
+                continue;
+            }
+            let label = match sym.kind {
+                SymKind::Variable => self.variable_hint(sym, module_index),
+                SymKind::Sub | SymKind::Method => self.return_hint(sym, module_index),
+                _ => None,
+            };
+            if let Some(label) = label {
+                hints.push(TypeHint { at, label });
+            }
+        }
+        hints
+    }
+
+    fn variable_hint(&self, sym: &Symbol, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
+        // The receiver's class is the enclosing one: it says nothing.
+        if sym.flags.contains(SymbolFlags::RECEIVER) {
+            return None;
+        }
+        let initializer = match &sym.detail {
+            // No declaration in the source to hang a hint on: a use the
+            // runtime (`@_`, `$_`) or a first write (`$x = 1`, no strict)
+            // brings into being.
+            SymbolDetail::Variable { decl_kind: DeclKind::Implicit | DeclKind::Mention, .. } => return None,
+            SymbolDetail::Variable { initializer, .. } => Some(initializer),
+            _ => None,
+        };
+        // A type written in the source (`int c`, `Box b`): the hint would
+        // echo it.
+        let place = crate::model::witnesses::WitnessAttachment::Place(Box::new(self.declared_place(sym.id)));
+        if self.witnesses.has_declared_bound(&place) {
+            return None;
+        }
+        let ty = self.inferred_type_via_bag_ctx(&sym.name, crate::model::witnesses::ReadPoint::position(sym.span.start), module_index)?;
+        if !ty.is_known() {
+            return None;
+        }
+        let spelled = match initializer {
+            Some(Initializer::Literal) => true,
+            Some(Initializer::NamedClassCall(class)) => matches!(&ty, InferredType::ClassName(c) if c == class),
+            Some(Initializer::Opaque) => false,
+            // TODO(pack-initializer-kind): a pack mints no initializer
+            // fact, so its scalars keep the blanket rule until its query
+            // document captures the literal forms.
+            None => matches!(ty, InferredType::Numeric) || ty.is_string(),
+        };
+        if spelled || sym.sigil_states(&ty) {
+            return None;
+        }
+        Some(format!(": {}", self.display_type_of(sym, &ty)))
+    }
+
+    fn return_hint(
+        &self,
+        sym: &Symbol,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Option<String> {
+        // Plugin-made callables return their own plumbing (Mojo helper
+        // proxies, DBIC wrappers); hover carries what is useful.
+        if sym.namespace.is_framework() {
+            return None;
+        }
+        // An anonymous sub's value is read wherever it lands (the variable
+        // or slot it is stored in shows its type); at the `sub` itself the
+        // reader is looking at the body.
+        if sym.flags.contains(SymbolFlags::ANONYMOUS) {
+            return None;
+        }
+        if !matches!(sym.detail, SymbolDetail::Sub { .. }) || sym.flags.contains(SymbolFlags::DECLARED_RETURN) {
+            return None;
+        }
+        let rt = self.symbol_return_type_via_bag_ctx(sym.id, None, module_index).filter(InferredType::is_known)?;
+        Some(match self.return_relation_with(sym, &rt, module_index) {
+            Some(ReturnRelation::Receiver(receiver)) => format!("→ {receiver}"),
+            Some(ReturnRelation::ReceiversClass) => "→ Self".to_string(),
+            None => format!("→ {}", self.render_type(&rt)),
+        })
+    }
+
+    /// How `sym`'s return relates to its receiver, if it does.
+    pub fn return_relation(
+        &self,
+        sym: &Symbol,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Option<ReturnRelation> {
+        if !matches!(sym.detail, SymbolDetail::Sub { .. }) {
+            return None;
+        }
+        let rt = self.symbol_return_type_via_bag_ctx(sym.id, None, module_index).filter(InferredType::is_known)?;
+        self.return_relation_with(sym, &rt, module_index)
+    }
+
+    fn return_relation_with(
+        &self,
+        sym: &Symbol,
+        rt: &InferredType,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Option<ReturnRelation> {
+        // Only a class can carry the receiver's marks back.
+        rt.class_name()?;
+        self.probe_receiver(sym, module_index)
+    }
+
+    /// Ask by calling `sym` on a receiver of its own class carrying two
+    /// marks no source mints: one on the value, one on its class. The
+    /// value mark comes back only when the receiver itself does (through
+    /// any calls in between); a construction on the receiver's class keeps
+    /// the class mark alone (`ReturnExpr::New`).
+    fn probe_receiver(&self, sym: &Symbol, module_index: Option<&dyn CrossFileLookup>) -> Option<ReturnRelation> {
+        let package = sym.package.clone()?;
+        let mark = |key: &str, scope| Mark { ns: PROBE.into(), key: key.into(), value: String::new(), scope };
+        let (value, class) = (mark("value", MarkScope::Value), mark("class", MarkScope::Class));
+        let receiver = InferredType::branded(InferredType::ClassName(package), vec![value.clone(), class.clone()]);
+        let Some(InferredType::Branded { marks, .. }) =
+            self.symbol_return_type_with_receiver(sym.id, None, module_index, Some(receiver))
+        else {
+            return None;
+        };
+        if marks.contains(&value) {
+            // Spelled as the callable writes its receiver. One it never
+            // declares (php's `$this`) has no symbol to spell it by yet
+            // (`TODO(pack-receiver-symbol)`), and reads as the class it is.
+            return Some(match self.declared_receiver(sym) {
+                Some(name) => ReturnRelation::Receiver(name),
+                None => ReturnRelation::ReceiversClass,
+            });
+        }
+        marks.contains(&class).then_some(ReturnRelation::ReceiversClass)
+    }
+
+    /// The receiver the callable declares (`my $self = shift`, Corinna's
+    /// implicit `$self`, python's `self`): the first one inside its body.
+    fn declared_receiver(&self, sym: &Symbol) -> Option<String> {
+        self.symbols()
+            .iter()
+            .filter(|s| s.flags.contains(SymbolFlags::RECEIVER))
+            .filter(|s| sym.span.start <= s.span.start && s.span.end <= sym.span.end)
+            .min_by_key(|s| s.span.start)
+            .map(|s| s.name.clone())
+    }
+}
+
+/// The namespace of the marks `probe_receiver` asks with. Plugin marks are
+/// namespaced by plugin id, which never starts with a space.
+const PROBE: &str = " receiver-probe";
