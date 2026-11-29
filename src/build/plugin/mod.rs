@@ -579,6 +579,9 @@ pub enum EmitAction {
         name: String,
         #[serde(default)]
         config_span: Option<Span>,
+        /// The namespace a bare `name` loads from, as `LoadVerb::namespace`.
+        #[serde(default)]
+        namespace: Option<String>,
     },
     MethodCallRef {
         /// The method name (e.g. `"list"` from `"Users#list"`).

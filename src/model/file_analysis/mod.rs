@@ -744,11 +744,25 @@ pub struct NominalDomain {
 pub struct PluginLoadFact {
     pub name: String,
     pub config_span: Option<Span>,
-    /// The module the load names (its verb's namespace over a bare
-    /// name); empty where the loader states none. A file's demand: the
-    /// plugin's `register` runs at load.
+    /// The module the load names (`PluginLoadFact::new`). A file's
+    /// demand: the plugin's `register` runs at load.
     #[serde(default)]
     pub module: String,
+}
+
+impl PluginLoadFact {
+    /// A load of `name`: a bare name loads from `namespace` where the
+    /// loader has one (`plugin 'Minion'`), any other loads itself
+    /// (`start_app('MyApp')`).
+    pub fn new(name: String, config_span: Option<Span>, namespace: Option<&str>) -> Self {
+        let spellings = &crate::model::conventions::PERL_SPELLINGS;
+        let module = match (crate::model::conventions::split_qualified(&name, spellings), namespace) {
+            ((Some(_), _), _) => name.clone(),
+            (_, Some(ns)) => crate::model::conventions::join_qualified(ns, &name, crate::model::conventions::PERL_SEP),
+            (_, None) => name.clone(),
+        };
+        PluginLoadFact { name, config_span, module }
+    }
 }
 
 /// "This param's type arrives from whoever loads me" — the callee

@@ -304,21 +304,15 @@ fn plugin_load_emissions(m) {
             bridged: "tail",
         }
     };
-    // "You loaded it" — make the resolver pull the plugin in
-    // so its helpers register. Default namespace guess only;
-    // app-custom namespaces (GenericCo::App::Plugin::*) are
-    // workspace modules and already indexed.
-    if !name.contains("::") {
-        out += #{ "SyntheticUse": #{ "module": "Mojolicious::Plugin::" + name, "args": [], "imports": [], "span": span }};
-    }
-    // Multi-value: a lite `plugin($_) for qw/A B/` and a
-    // folded constant both surface in `strs`
-    // (the const-folding machinery), so record every name.
+    // Each load is what the resolver fetches and the entrypoint lint
+    // reads: a bare name loads from Mojolicious::Plugin. Multi-value:
+    // a lite `plugin($_) for qw/A B/` and a folded constant both
+    // surface in `strs`, so record every name.
     let cfg = ();
     let config_cap = m.captures.config;
     if config_cap != () { cfg = config_cap.span; }
     for nm in name_cap.strs {
-        out += #{ "PluginLoad": #{ "name": nm, "config_span": cfg }};
+        out += #{ "PluginLoad": #{ "name": nm, "config_span": cfg, "namespace": "Mojolicious::Plugin" }};
     }
     out
 }

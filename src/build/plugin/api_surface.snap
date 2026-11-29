@@ -156,6 +156,8 @@ PluginLoad {
 name: String,
 #[serde(default)]
 config_span: Option<Span>,
+#[serde(default)]
+namespace: Option<String>,
 },
 MethodCallRef {
 method_name: String,

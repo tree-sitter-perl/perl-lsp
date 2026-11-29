@@ -1344,6 +1344,14 @@ fn a_plugin_load_is_the_loading_files_demand() {
     for module in ["Mojolicious::Plugin::HeaderCondition", "Mojolicious::Plugin::DefaultHelpers", "My::Own::Plugin", "Shop::Web"] {
         assert!(used.iter().any(|u| u == module), "{module} missing from {used:?}");
     }
+
+    // The lite DSL's function form states its loads the same way.
+    let lite = "use Mojolicious::Lite;\nplugin 'Minion';\nplugin $_ for qw(Config My::Lite::Plugin);\napp->start;\n";
+    let tree = parser.parse(lite, None).unwrap();
+    let used = build(&tree, lite.as_bytes()).used_identities();
+    for module in ["Mojolicious::Plugin::Minion", "Mojolicious::Plugin::Config", "My::Lite::Plugin"] {
+        assert!(used.iter().any(|u| u == module), "lite: {module} missing from {used:?}");
+    }
 }
 
 #[test]
