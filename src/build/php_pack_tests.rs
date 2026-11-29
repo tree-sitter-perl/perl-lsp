@@ -6008,3 +6008,28 @@ fn an_unclosed_call_before_its_callees_declaration_completes_its_labels() {
     let labels: Vec<String> = completion_items(src).into_iter().map(|i| i.label).filter(|l| l.ends_with(':')).collect();
     assert_eq!(labels, ["direction:"]);
 }
+
+/// A subject tested for its own truth holds a value where it is true; a
+/// false one may be `0` or `''`, so the test proves nothing where it fails.
+#[cfg(feature = "php")]
+#[test]
+fn a_true_subject_holds_a_value() {
+    let src = "<?php
+class Foo {}
+function f(?Foo $x, ?Foo $y) {
+    if ($x) { $one = 1; } else { $two = 2; }
+    if (!$y || $x) { return; }
+    $three = 3;
+    $z = $x ? 4 : 5;
+}
+";
+    let fa = php(src);
+    let var = |name, needle| fa.inferred_type_via_bag(name, at(src, needle, 0));
+    let foo = Some(InferredType::ClassName("Foo".into()));
+    let maybe_foo = Some(InferredType::Optional(Box::new(InferredType::ClassName("Foo".into()))));
+    assert_eq!(var("x", "$one"), foo);
+    assert_eq!(var("x", "$two"), maybe_foo, "a false value may be set");
+    assert_eq!(var("y", "$three"), foo, "past `!$y || …` leaving, $y is true");
+    assert_eq!(var("x", "4 :"), foo);
+    assert_eq!(var("x", "5;"), maybe_foo);
+}

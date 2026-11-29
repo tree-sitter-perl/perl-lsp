@@ -82,6 +82,7 @@ enum Atom {
     Is(InferredType),
     Set,
     Unset,
+    Truthy,
 }
 
 /// What the subject is over a region an atom decides.
@@ -100,8 +101,8 @@ impl Atom {
         match (self, holds) {
             (Atom::Is(t), true) => Some(Proof::Is(t.clone())),
             (Atom::Set, false) | (Atom::Unset, true) => Some(Proof::Is(InferredType::Undef)),
-            (Atom::Set, true) | (Atom::Unset, false) => Some(Proof::Defined),
-            (Atom::Is(_), false) => None,
+            (Atom::Set, true) | (Atom::Unset, false) | (Atom::Truthy, true) => Some(Proof::Defined),
+            (Atom::Is(_) | Atom::Truthy, false) => None,
         }
     }
 }
@@ -338,7 +339,7 @@ pub(super) fn finish(st: &mut ExtractState) {
     let mut guards = Vec::new();
     let mut narrowings = Vec::new();
     for Subject { mid, name: subject, scope, annot, relative } in subjects {
-        let Some((kind, at_atom)) = [NarrowCap::Is, NarrowCap::Set, NarrowCap::Unset]
+        let Some((kind, at_atom)) = [NarrowCap::Is, NarrowCap::Set, NarrowCap::Unset, NarrowCap::Truthy]
             .into_iter()
             .find_map(|k| ad.in_match(mid, Capture::Narrow(k)).map(|e| (k, e)))
         else {
@@ -356,6 +357,7 @@ pub(super) fn finish(st: &mut ExtractState) {
             }
             .map(Atom::Is),
             NarrowCap::Unset => Some(Atom::Unset),
+            NarrowCap::Truthy => Some(Atom::Truthy),
             _ => Some(Atom::Set),
         };
         let Some(atom) = atom else { continue };

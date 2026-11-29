@@ -128,12 +128,14 @@ for test in "${suites[@]}"; do
   echo
 done
 
-# Raw-LSP suite: the not-ready-vs-no-result net (message ORDERING relative to
-# the in-flight build is the assertion, which nvim's own client would mask by
-# gating on readiness — so this one speaks stdio directly, via python).
-echo "── not_ready.py (raw LSP) ──"
+# Raw-LSP suites: what they assert is which messages arrive and when
+# (not_ready: answers relative to the in-flight build; pull_refresh: the
+# server->client refresh requests), which nvim's own client masks — so they
+# speak stdio directly, via python.
+for raw in not_ready.py pull_refresh.py; do
+echo "── $raw (raw LSP) ──"
 if command -v python3 >/dev/null 2>&1; then
-  if output=$(python3 e2e/not_ready.py "$bin" 2>&1); then rc=0; else rc=$?; fi
+  if output=$(python3 "e2e/$raw" "$bin" 2>&1); then rc=0; else rc=$?; fi
   echo "$output"
   summary=$(echo "$output" | grep -E '^[0-9]+ passed, [0-9]+ failed' | tail -1 || true)
   p=0; f=0
@@ -143,12 +145,13 @@ if command -v python3 >/dev/null 2>&1; then
   fi
   total_passed=$((total_passed + p))
   total_failed=$((total_failed + f))
-  [[ $rc -ne 0 || $f -ne 0 ]] && failed_suites+=("not_ready.py")
+  [[ $rc -ne 0 || $f -ne 0 ]] && failed_suites+=("$raw")
 else
   # Loud skip, not silence — a silently missing suite reads as coverage.
   echo "  ⚠ SKIPPED: python3 not found (CI has it; install locally to run)"
 fi
 echo
+done
 
 echo "════════════════════════════════════════════"
 if [[ ${#failed_suites[@]} -eq 0 ]] && [[ $total_failed -eq 0 ]]; then

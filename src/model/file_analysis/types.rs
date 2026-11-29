@@ -272,7 +272,10 @@ pub enum InferredType {
         site: Span,
         via: RefTagFn,
         of: Option<crate::model::witnesses::WitnessAttachment>,
-        names: Option<String>,
+        /// The class the string spells, as a class value: its class marks
+        /// ride along, so `(ref $self)->new` builds on the class the call
+        /// was made on, `Self` included.
+        names: Option<Box<InferredType>>,
     },
     /// `A|B`: a value that is one of several types the join could not
     /// put a single type above. Built only by [`join`], so the arms are
@@ -1270,7 +1273,7 @@ impl InferredType {
     /// class's name).
     pub fn dispatch_name(&self) -> Option<&str> {
         match self {
-            InferredType::RefTagOf { names, .. } => names.as_deref(),
+            InferredType::RefTagOf { names, .. } => names.as_deref().and_then(InferredType::class_name),
             t => t.class_name(),
         }
     }
@@ -1280,7 +1283,7 @@ impl InferredType {
     /// whose `$class` is that class.
     pub fn into_invocant(self) -> InferredType {
         match self {
-            InferredType::RefTagOf { names: Some(c), .. } => InferredType::ClassName(c),
+            InferredType::RefTagOf { names: Some(c), .. } => *c,
             t => t,
         }
     }
@@ -1764,7 +1767,7 @@ fn join_precise(
     if order.holds(Subsumption::ClassNameIsClass) {
         match (a, b) {
             (T::RefTagOf { names: Some(c), .. }, other) | (other, T::RefTagOf { names: Some(c), .. })
-                if other.class_name() == Some(c.as_str()) =>
+                if other.class_name().is_some() && other.class_name() == c.class_name() =>
             {
                 return Some(other.clone());
             }

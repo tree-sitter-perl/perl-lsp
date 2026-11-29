@@ -3896,8 +3896,11 @@ impl ReducerRegistry {
                         point: Some(super::ReadPoint::position(w.span.start)),
                         framework: q.framework,
                         arity_hint: None,
-                        receiver: None,
-                        args: Vec::new(),
+                        // The operand reads in the same body, under the same
+                        // call: `ref $self` names the class the call was
+                        // made on, not the one `$self` is declared in.
+                        receiver: q.receiver.clone(),
+                        args: q.args.clone(),
                         context: q.context,
                     };
                     let names = state
@@ -3906,7 +3909,9 @@ impl ReducerRegistry {
                             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                         })
                         .and_then(|t| match t.receiver_arms() {
-                            [one] => one.class_name().map(str::to_string),
+                            [one] => one.class_name().map(|c| {
+                                Box::new(InferredType::branded(InferredType::ClassName(c.to_string()), one.class_marks()))
+                            }),
                             _ => None,
                         });
                     out.push(Witness {
@@ -4199,6 +4204,7 @@ impl ReducerRegistry {
                 return self.free_name(q, state, name, fallback.as_deref(), &ask, arity, recv, &arg_types);
             }
             Callee::Function { local: Some(sid), .. } => vec![WitnessAttachment::Symbol(*sid)],
+            Callee::Package { package, name } => vec![WitnessAttachment::returns_of(package.clone(), name.clone())],
             Callee::Value(att) => {
                 let target = self.operand_type(bag, q, state, site, att)?.callable_return_edge()?.clone();
                 // Invoking a method through a coderef passes its invocant as
@@ -4626,6 +4632,7 @@ impl ReducerRegistry {
             }
             // A constructor's effect and a code reference's target are not
             // pinned by the call.
+            Callee::Package { package, name } => ask(state, WitnessAttachment::effects_of(package.clone(), name.clone())),
             Callee::Construct { .. } | Callee::Value(_) => None,
         }
     }

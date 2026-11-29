@@ -90,6 +90,8 @@ pub struct Backend {
     /// useful — when it did; sending it anyway wedges indexing behind a
     /// request minimal clients never answer.
     work_done_progress: Arc<std::sync::atomic::AtomicBool>,
+    /// Which pull-verb refreshes the client re-asks on.
+    pull_refresh: Arc<PullRefresh>,
     /// Did the client advertise `textDocument.typeHierarchy.dynamicRegistration`?
     /// lsp-types 0.94 (pinned by tower-lsp 0.20) has no
     /// `type_hierarchy_provider` field on `ServerCapabilities`, so the verb —
@@ -229,6 +231,40 @@ impl GatherRegistry {
     }
 }
 
+/// The pull verbs whose answers live in the client until it asks again
+/// (semantic tokens, inlay hints), and which of them the client said it
+/// re-asks for on `workspace/*/refresh`. Read once at `initialize`.
+#[derive(Default)]
+pub(super) struct PullRefresh {
+    semantic_tokens: std::sync::atomic::AtomicBool,
+    inlay_hints: std::sync::atomic::AtomicBool,
+}
+
+impl PullRefresh {
+    pub(super) fn record(&self, caps: &ClientCapabilities) {
+        use std::sync::atomic::Ordering;
+        let workspace = caps.workspace.as_ref();
+        let tokens = workspace.and_then(|w| w.semantic_tokens.as_ref()).and_then(|t| t.refresh_support);
+        let hints = workspace.and_then(|w| w.inlay_hint.as_ref()).and_then(|h| h.refresh_support);
+        self.semantic_tokens.store(tokens.unwrap_or(false), Ordering::Relaxed);
+        self.inlay_hints.store(hints.unwrap_or(false), Ordering::Relaxed);
+    }
+
+    /// The store moved under the open documents (a slow open landed,
+    /// dependencies landed, the workspace index finished): ask the client
+    /// to pull again every verb it holds an answer to. Diagnostics are
+    /// pushed, so they need none.
+    pub(super) async fn nudge(&self, client: &Client) {
+        use std::sync::atomic::Ordering;
+        if self.semantic_tokens.load(Ordering::Relaxed) {
+            let _ = client.semantic_tokens_refresh().await;
+        }
+        if self.inlay_hints.load(Ordering::Relaxed) {
+            let _ = client.inlay_hint_refresh().await;
+        }
+    }
+}
+
 /// Shared clones a background pack-gather heal needs. Built from `&self` on the
 /// message loop, then moved into the spawned heal task — so the heal owns its
 /// own handles and never touches `Backend`. Holds Arcs/counters only.
@@ -242,6 +278,7 @@ struct PackHealCtx {
     degraded_progress: Arc<dashmap::DashMap<Url, NumberOrString>>,
     gather_reg: Arc<GatherRegistry>,
     work_done: Arc<std::sync::atomic::AtomicBool>,
+    pull_refresh: Arc<PullRefresh>,
 }
 
 /// How long a verb is willing to wait for in-flight state

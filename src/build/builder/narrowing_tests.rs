@@ -1768,3 +1768,19 @@ fn a_join_with_an_untyped_path_keeps_the_typed_one_open() {
     let src = "package P;\nsub f {\n    my ($s) = @_;\n    my $x = 'a';\n    if ($s) {\n        $x = $s->read;\n    }\n    $x;\n}";
     assert_eq!(fa_type_at(src, "$x", Point::new(7, 4)), Some(InferredType::Open(Box::new(InferredType::String))));
 }
+
+#[test]
+fn a_truth_test_strips_undef_where_it_holds() {
+    // `undef` is false whatever an overload says, so a true `$r` is
+    // defined; a false one may be `0` or `''`, so the else proves nothing.
+    let fa = build_fa(
+        "package P;\nsub maybe { return undef unless 1; return Foo->new; }\nsub use_it {\n    my $r = maybe();\n    die 'x' unless $r;\n    $r->go;\n}\nsub other {\n    my $r = maybe();\n    if ($r && 1) {\n        $r->a;\n    } else {\n        my $y = $r;\n    }\n}",
+    );
+    assert_eq!(invocant_class_of(&fa, "go").as_deref(), Some("Foo"));
+    assert_eq!(invocant_class_of(&fa, "a").as_deref(), Some("Foo"));
+    assert_ne!(
+        fa.inferred_type_via_bag("$r", Point::new(12, 17)),
+        Some(InferredType::Undef),
+        "a false value may be defined",
+    );
+}
