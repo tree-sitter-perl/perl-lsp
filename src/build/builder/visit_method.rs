@@ -149,7 +149,7 @@ impl<'a> Builder<'a> {
         );
         self.method_call_invocant.insert(idx, class.clone());
         self.method_call_args.insert(idx, operands);
-        self.method_call_refs.entry(node.id()).or_default().push(idx);
+        self.call_refs.entry(node.id()).or_default().push(idx);
         self.record_call_site(node, idx, Some(io.class), io.arguments);
         self.add_ref(RefKind::PackageRef, class_span, class.clone(), AccessKind::Read);
         if let Some(a) = io.arguments {
@@ -270,7 +270,7 @@ impl<'a> Builder<'a> {
                             self.method_call_invocant.insert(idx, c);
                         }
                         self.method_call_args.insert(idx, operands.clone());
-                        self.method_call_refs.entry(node.id()).or_default().push(idx);
+                        self.call_refs.entry(node.id()).or_default().push(idx);
                         self.record_call_site(node, idx, invocant_node, args_node);
                     }
                 }
@@ -293,7 +293,7 @@ impl<'a> Builder<'a> {
                     self.method_call_invocant.insert(idx, c);
                 }
                 self.method_call_args.insert(idx, operands.clone());
-                self.method_call_refs.entry(node.id()).or_default().push(idx);
+                self.call_refs.entry(node.id()).or_default().push(idx);
                 self.record_call_site(node, idx, invocant_node, args_node);
 
                 // Runtime-exporter setup in method-call form:

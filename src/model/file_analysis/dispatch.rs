@@ -755,14 +755,31 @@ impl HashKeyOwner {
 
 // ---- Call binding ----
 
-/// A variable assigned from a function call: `my $cfg = get_config()`.
-/// Stored in FileAnalysis so query-time resolution can follow the chain.
+/// A value that is what one call returns: `my $cfg = get_config()`,
+/// `my $t = $cart->totals`, or a sub's `return other()`. The holder's
+/// VALUE is its flow edge; this is the key-ownership relation — the
+/// holder's keys are the ones the call's callee returns
+/// (`FileAnalysis::returned_keys_owner`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallBinding {
-    pub variable: String,
-    pub func_name: String,
+    pub holder: CallHolder,
+    /// The call: a `FunctionCall` or `MethodCall` ref. A method call's
+    /// invocant read precedes the write, so `$n = $n->parent` keys on the
+    /// `$n` being replaced.
+    pub call: crate::model::witnesses::RefIdx,
     pub scope: ScopeId,
+    /// Where the write lands to the end of the statement; the binding
+    /// holds from its end on.
     pub span: Span,
+}
+
+/// What takes a call's value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallHolder {
+    /// A variable, by its canonical spelling (`$cfg`, `%h`).
+    Variable(String),
+    /// A sub whose `return` is the call.
+    Return(SymbolId),
 }
 
 /// One `$var->{key} = …` write observed at walk time. The mutation-
@@ -827,22 +844,6 @@ impl WriteKey {
     pub fn is_static(&self) -> bool {
         matches!(self, WriteKey::Hash(_) | WriteKey::Index(_))
     }
-}
-
-/// A method call binding: `$var = $invocant->method()`. The variable's
-/// VALUE is its flow edge; this is the hash-key ownership relation — `$var`'s
-/// keys are the ones `call`'s method returns.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MethodCallBinding {
-    pub variable: String,
-    /// The bound `MethodCall` ref: its method name, and its invocant read
-    /// (which precedes the write, so `$n = $n->parent` keys on the `$n`
-    /// being replaced).
-    pub call: crate::model::witnesses::RefIdx,
-    pub scope: ScopeId,
-    /// Where the write lands (`cst::assignment_write_point`) to the end
-    /// of the assignment; the binding is anchored at its start.
-    pub span: Span,
 }
 
 /// The readable half of a dispatch candidate — everything needed to

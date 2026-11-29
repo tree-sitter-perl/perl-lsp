@@ -359,12 +359,13 @@ impl FileAnalysis {
             });
         }
 
-        // Imported return-hash keys live on the producer's real HashKeyDef, not
-        // a local stub — reach them cross-file (the same scan enrichment does
-        // for the owner fixup, run at query time so completion has one source).
-        if let (HashKeyOwner::Sub { name, .. }, Some(idx)) = (owner, module_index) {
-            if let Some((_pkg, keys)) = self.imported_sub_keys(name, idx) {
-                for key in keys {
+        // A sub declared in another file: the keys live on its real
+        // HashKeyDefs there, never on a local stub.
+        if let (HashKeyOwner::Sub { package: Some(package), name }, Some(idx)) = (owner, module_index) {
+            let there = idx.defining_module_cached(package, name).or_else(|| idx.candidate_defining_sub(package, name));
+            if let Some(module) = there {
+                let fa = idx.whole_present(&module);
+                for key in fa.hash_key_defs_for_owner(owner).into_iter().map(|d| d.name.clone()) {
                     if seen.insert(key.clone()) {
                         candidates.push(CompletionCandidate {
                             label: key.clone(),
@@ -385,37 +386,6 @@ impl FileAnalysis {
         candidates
     }
 
-    /// `(producer package, return-hash keys)` of an imported sub, resolved
-    /// cross-file through the index. The producer's real `HashKeyDef`s are the
-    /// single source: completion reads keys here and the deferred owner reads
-    /// the package, exactly as rename/references/goto-def reach them via the
-    /// owner edge — no consumer-side stub is materialized.
-    pub(super) fn imported_sub_keys(
-        &self,
-        sub_name: &str,
-        module_index: &dyn CrossFileLookup,
-    ) -> Option<(Option<String>, Vec<String>)> {
-        for import in &self.imports {
-            // The exporting package may be split — the sub (and its keys)
-            // live in whichever candidate defines it.
-            let Some(cached) = module_index.candidate_defining_sub(&import.module_name, sub_name)
-            else { continue };
-            let whole = module_index.whole_present(&cached);
-            for sym in &whole.symbols {
-                if !matches!(sym.kind, SymKind::Sub | SymKind::Method) { continue; }
-                if sym.name != sub_name { continue; }
-                if !whole.exports_name(&sym.name) { continue; }
-                if let Some(sub_info) = whole.sub_info_view(&sym.name) {
-                    let hk = sub_info.hash_keys();
-                    if !hk.is_empty() {
-                        return Some((sym.package.clone(), hk.to_vec()));
-                    }
-                }
-            }
-        }
-        None
-    }
-
     /// Complete hash keys for a variable at a point.
     pub fn complete_hash_keys(
         &self,
@@ -423,7 +393,7 @@ impl FileAnalysis {
         point: Point,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<CompletionCandidate> {
-        match self.resolve_hash_key_owner(var_text, point) {
+        match self.resolve_hash_key_owner(var_text, point, module_index) {
             Some(owner) => self.complete_hash_keys_for_owner(&owner, module_index),
             None => Vec::new(),
         }
@@ -981,7 +951,7 @@ impl FileAnalysis {
     }
 
     /// Resolve a variable text to a HashKeyOwner for hash key completion.
-    fn resolve_hash_key_owner(&self, var_text: &str, point: Point) -> Option<HashKeyOwner> {
+    fn resolve_hash_key_owner(&self, var_text: &str, point: Point, module_index: Option<&dyn CrossFileLookup>) -> Option<HashKeyOwner> {
         let bare_name = if var_text.starts_with('$') || var_text.starts_with('@') || var_text.starts_with('%') {
             &var_text[1..]
         } else {
@@ -999,46 +969,13 @@ impl FileAnalysis {
             }
         }
 
-        // Check call bindings → follow to sub's return hash keys
-        for cb in &self.call_bindings {
-            if cb.variable == var_text
-                && cb.span.start <= point
-                && contains_point(&self.scopes[cb.scope.0 as usize].span, point)
-            {
-                let package = self.sub_defining_package(&cb.func_name);
-                return Some(HashKeyOwner::Sub { package, name: cb.func_name.clone() });
-            }
-        }
-
-        // Check method call bindings → follow to method's return hash keys.
-        // Ownership keys on {invocant class, method}: the invocant's class
-        // walks the MRO to the DEFINING symbol, so a same-named method on an
-        // unrelated class can't claim the keys. An invocant that doesn't
-        // type (or a definer outside the local ancestry) keeps the
-        // name-only fallback for recall.
-        for mcb in &self.method_call_bindings {
-            if mcb.variable == var_text
-                && mcb.span.start <= point
-                && contains_point(&self.scopes[mcb.scope.0 as usize].span, point)
-            {
-                let call = &self.refs()[mcb.call.0 as usize];
-                let method_name = &call.target_name;
-                // An owner is ONE producer: a union receiver's call has a
-                // return per arm, so it keeps the name-only fallback.
-                let package = self
-                    .receiver_classes(call, None, ReceiverPolicy::Navigate)
-                    .single()
-                    .and_then(|cn| {
-                        match self.resolve_method_in_ancestors(cn, method_name, None) {
-                            Some(MethodResolution::Local { sym_id, .. }) => {
-                                self.symbol(sym_id).package.clone()
-                            }
-                            _ => None,
-                        }
-                    })
-                    .or_else(|| self.sub_defining_package(method_name));
-                return Some(HashKeyOwner::Sub { package, name: method_name.clone() });
-            }
+        // A variable holding a call's value: the keys that call returns.
+        if let Some(owner) = self
+            .bound_call(var_text, point)
+            .and_then(|c| self.refs().get(c.0 as usize))
+            .and_then(|c| self.returned_keys_owner(c, module_index))
+        {
+            return Some(owner);
         }
 
         // Try resolving the variable declaration → Variable owner
@@ -1082,19 +1019,6 @@ impl FileAnalysis {
             }
         }
 
-        None
-    }
-
-    /// Look up the defining package of a sub/method by name. Returns None when
-    /// the sub is not found locally (imported, or absent). Used to package-
-    /// qualify `HashKeyOwner::Sub` so distinct same-name subs in different
-    /// packages don't collide at query time.
-    fn sub_defining_package(&self, name: &str) -> Option<String> {
-        for sym in &self.symbols {
-            if (sym.kind == SymKind::Sub || sym.kind == SymKind::Method) && sym.name == name {
-                return sym.package.clone();
-            }
-        }
         None
     }
 

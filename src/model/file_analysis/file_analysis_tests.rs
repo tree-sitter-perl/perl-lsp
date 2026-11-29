@@ -3827,3 +3827,71 @@ method total { return 1 }
 ";
     assert_eq!(render_type_hints(src), vec!["4: → Numeric"]);
 }
+
+/// The owner a `$v->{key}` access resolves to, read the way every verb reads it.
+fn key_owner_of(fa: &FileAnalysis, key: &str, row: usize, idx: Option<&dyn CrossFileLookup>) -> Option<HashKeyOwner> {
+    let r = fa
+        .refs()
+        .iter()
+        .find(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }) && r.target_name == key && r.span.start.row == row)
+        .unwrap_or_else(|| panic!("no access to key {key} on row {row}"));
+    fa.key_owner(r, idx)
+}
+
+fn sub_owner(package: &str, name: &str) -> Option<HashKeyOwner> {
+    Some(HashKeyOwner::Sub { package: Some(package.into()), name: name.into() })
+}
+
+/// `my $t = $cart->totals; $t->{total}` — the keys come from the method the
+/// receiver dispatches to in another file, not from anything spelled `$t`.
+#[test]
+fn method_bound_keys_resolve_through_the_callee_cross_file() {
+    use crate::index::module_index::ModuleIndex;
+    use std::sync::Arc;
+    let producer = "package Shop::Cart;\nsub new { return bless {}, shift }\nsub totals {\n    my ($self) = @_;\n    return { total => 1, subtotal => 2 };\n}\n1;\n";
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(std::path::PathBuf::from("/tmp/Shop/Cart.pm"), Arc::new(build_fa_from_source(producer)));
+    let consumer = build_fa_from_source(
+        "use Shop::Cart;\nmy $cart = Shop::Cart->new;\nmy $totals = $cart->totals;\nprint $totals->{total};\nmy $k = $totals->{};\n",
+    );
+    assert_eq!(key_owner_of(&consumer, "total", 3, Some(&idx)), sub_owner("Shop::Cart", "totals"));
+    let keys: std::collections::HashSet<String> = consumer
+        .complete_hash_keys("$totals", Point::new(4, 18), Some(&idx))
+        .into_iter()
+        .map(|c| c.label)
+        .collect();
+    assert!(keys.contains("total") && keys.contains("subtotal"), "got {keys:?}");
+}
+
+/// A package-qualified call binds its callee by the qualified name.
+#[test]
+fn qualified_call_bound_keys_resolve_cross_file() {
+    use crate::index::module_index::ModuleIndex;
+    use std::sync::Arc;
+    let producer = "package Shop::Util;\nsub split_tax { return { net => 1, tax => 2 }; }\n1;\n";
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(std::path::PathBuf::from("/tmp/Shop/Util.pm"), Arc::new(build_fa_from_source(producer)));
+    let consumer = build_fa_from_source("use Shop::Util;\nmy $s = Shop::Util::split_tax(3);\nprint $s->{net};\n");
+    assert_eq!(key_owner_of(&consumer, "net", 2, Some(&idx)), sub_owner("Shop::Util", "split_tax"));
+}
+
+/// Two declarations spelled `$c` hold two different calls' values; each
+/// access reads the call its own declaration was assigned from.
+#[test]
+fn call_bound_keys_follow_the_declaration_not_the_spelling() {
+    let fa = build_fa_from_source(
+        "package main;\nsub a { return { x => 1 }; }\nsub b { return { y => 1 }; }\nmy $c = a();\n{\n    my $c = b();\n    print $c->{y};\n}\nprint $c->{x};\n",
+    );
+    assert_eq!(key_owner_of(&fa, "y", 6, None), sub_owner("main", "b"));
+    assert_eq!(key_owner_of(&fa, "x", 8, None), sub_owner("main", "a"));
+}
+
+/// `sub chain { return get_config() }` hands back get_config's hash, so its
+/// caller's keys are get_config's.
+#[test]
+fn returned_call_delegates_key_ownership_to_its_callee() {
+    let fa = build_fa_from_source(
+        "package main;\nsub get_config { return { host => 'h' }; }\nsub chain { return get_config(); }\nmy $c = chain();\nprint $c->{host};\n",
+    );
+    assert_eq!(key_owner_of(&fa, "host", 4, None), sub_owner("main", "get_config"));
+}

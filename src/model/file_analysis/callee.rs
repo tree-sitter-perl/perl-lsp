@@ -1,7 +1,8 @@
-//! The one call → callee binding: which callable a call runs, and the
-//! owner of the keys it passes by name. Every consumer of a call's named
-//! arguments — a key's owner, goto-def, references, rename, label
-//! completion — reads this answer instead of resolving the callee itself.
+//! The one call → callee binding: which callable a call runs, the owner
+//! of the keys it passes by name, and the owner of the keys of the hash it
+//! returns. Every consumer of a call's named arguments or of its returned
+//! keys — a key's owner, goto-def, references, rename, completion — reads
+//! this answer instead of resolving the callee itself.
 
 use super::*;
 use std::sync::Arc;
@@ -387,6 +388,117 @@ impl FileAnalysis {
                     .map(|(_, remote)| (import.module_name.clone(), remote))
             })
         })
+    }
+}
+
+/// How far `return other()` is followed before the chase gives up.
+const RETURN_CHAIN_DEPTH: u8 = 10;
+
+impl FileAnalysis {
+    /// The bindings of a variable to a function call, with the call's name:
+    /// what the imported-return-type propagation reads.
+    pub(crate) fn variable_function_calls(&self) -> impl Iterator<Item = (&str, &str, &CallBinding)> + '_ {
+        self.call_bindings.iter().filter_map(|b| {
+            let CallHolder::Variable(var) = &b.holder else { return None };
+            let call = self.refs.get(b.call.0 as usize)?;
+            matches!(call.kind, RefKind::FunctionCall).then_some((var.as_str(), call.target_name.as_str(), b))
+        })
+    }
+
+    /// The call whose value `var` holds at `point`: the latest assignment
+    /// from a call to the same declaration the name resolves to there.
+    pub fn bound_call(&self, var: &str, point: Point) -> Option<crate::model::witnesses::RefIdx> {
+        let decl = self.resolve_variable(var, point).map(|s| s.id);
+        self.call_bindings
+            .iter()
+            .filter(|b| matches!(&b.holder, CallHolder::Variable(v) if v == var))
+            .filter(|b| b.span.end <= point)
+            .filter(|b| self.resolve_variable(var, b.span.end).map(|s| s.id) == decl)
+            .max_by_key(|b| b.span.end)
+            .map(|b| b.call)
+    }
+
+    /// The owner of the keys of the hash `call` returns: its callee's, or
+    /// the callee's whose call its `return` is, when that sub declares
+    /// keys. A constructor's value is an instance, keyed by its class.
+    pub fn returned_keys_owner(&self, call: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<HashKeyOwner> {
+        self.returned_keys_owner_at(call, index, RETURN_CHAIN_DEPTH)
+    }
+
+    fn returned_keys_owner_at(&self, call: &Ref, index: Option<&dyn CrossFileLookup>, depth: u8) -> Option<HashKeyOwner> {
+        let depth = depth.checked_sub(1)?;
+        match self.callee_of(call, index)?.at? {
+            CalleeAt::Here(sid) => self.sub_returned_keys_owner(sid, index, depth),
+            CalleeAt::There { module, span } => {
+                let fa = index?.refs_present(&module);
+                let sid = fa.symbols().iter().find(|s| s.selection_span == span && matches!(s.detail, SymbolDetail::Sub { .. }))?.id;
+                fa.sub_returned_keys_owner(sid, index, depth)
+            }
+        }
+    }
+
+    fn sub_returned_keys_owner(&self, sid: SymbolId, index: Option<&dyn CrossFileLookup>, depth: u8) -> Option<HashKeyOwner> {
+        let sub = self.symbol(sid);
+        if crate::model::conventions::is_constructor_name(&sub.name) {
+            return None;
+        }
+        let owner = HashKeyOwner::Sub { package: sub.package.clone(), name: sub.name.clone() };
+        let declares = self
+            .symbols
+            .iter()
+            .any(|s| matches!(&s.detail, SymbolDetail::HashKeyDef { owner: o, .. } if *o == owner));
+        if declares {
+            return Some(owner);
+        }
+        // A sub that declares no keys of its own but returns a call's value
+        // hands back that callee's keys; otherwise its callers' reads are
+        // keys of its result all the same (`return $cooked`).
+        self.call_bindings
+            .iter()
+            .filter(|b| b.holder == CallHolder::Return(sid))
+            .filter_map(|b| self.refs.get(b.call.0 as usize))
+            .find_map(|call| self.returned_keys_owner_at(call, index, depth))
+            .or(Some(owner))
+    }
+
+    /// The owner a key read off a variable takes from the call the
+    /// variable holds the value of.
+    pub fn call_bound_key_owner(&self, key_ref: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<HashKeyOwner> {
+        let RefKind::HashKeyAccess { var_text, .. } = &key_ref.kind else { return None };
+        let call = self.bound_call(var_text, key_ref.span.start)?;
+        self.returned_keys_owner(self.refs.get(call.0 as usize)?, index)
+    }
+
+    /// Stamp each key read off a call-bound variable with the owner of the
+    /// keys that call returns. Run in-file at finalize and again with the
+    /// index at enrichment; a stronger owner (a class, a call's input) is
+    /// kept.
+    pub(super) fn stamp_call_bound_key_owners(&mut self, index: Option<&dyn CrossFileLookup>) {
+        let mut memo: HashMap<u32, Option<HashKeyOwner>> = HashMap::new();
+        let mut stamps: Vec<(usize, HashKeyOwner)> = Vec::new();
+        for (i, r) in self.refs.iter().enumerate() {
+            let RefKind::HashKeyAccess { var_text, .. } = &r.kind else { continue };
+            if !matches!(r.hash_key_owner(), None | Some(HashKeyOwner::Variable { .. })) {
+                continue;
+            }
+            let Some(call) = self.bound_call(var_text, r.span.start) else { continue };
+            let owner = memo
+                .entry(call.0)
+                .or_insert_with(|| self.refs.get(call.0 as usize).and_then(|c| self.returned_keys_owner(c, index)))
+                .clone();
+            if let Some(o) = owner {
+                if r.hash_key_owner() != Some(&o) {
+                    stamps.push((i, o));
+                }
+            }
+        }
+        if stamps.is_empty() {
+            return;
+        }
+        for (i, o) in stamps {
+            self.refs[i].bind_hash_key_owner(o);
+        }
+        self.link_hash_key_defs();
     }
 }
 

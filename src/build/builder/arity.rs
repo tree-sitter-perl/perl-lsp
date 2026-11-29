@@ -311,26 +311,6 @@ pub(super) fn bare_name(s: &str) -> &str {
     crate::model::file_analysis::split_qualified(s, &crate::model::conventions::PERL_SPELLINGS).1
 }
 
-/// If `return_node` is `return CALL`, where CALL is a simple named function
-/// call or method call, return the bare called name. Otherwise None. Used to
-/// collect hash-key ownership delegation chains for post-pass resolution.
-pub(super) fn extract_delegated_call_name<'a>(return_node: Node<'a>, source: &'a [u8]) -> Option<String> {
-    // The `return X` node has the expression as its first named child.
-    let expr = crate::cst::nth_element(return_node, 0)?;
-    let call_name = match expr.kind_of() {
-        Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
-            expr.field(Field::Function)?.utf8_text(source).ok()?
-        }
-        Kind::MethodCallExpression => {
-            expr.field(Field::Method)?.utf8_text(source).ok()?
-        }
-        _ => return None,
-    };
-    // Strip package prefix — delegation is stored by bare sub name to match
-    // the return_types lookup convention.
-    Some(bare_name(call_name).to_string())
-}
-
 /// Find the `varname` child of a variable node (`scalar`/`array`/`hash`/etc.).
 /// The grammar aliases its `_var_indirob` into a `varname` node whose text
 /// is the bare variable name — no sigil, no braces. For `${foo}` the outer
@@ -439,27 +419,3 @@ pub(super) fn extract_data_section_params(sub_node: Node, source: &[u8]) -> Vec<
     params
 }
 
-/// Walk the delegation chain starting at `start` until we find a sub that
-/// actually owns HashKeyDefs, or run out of links. Cycle-safe via a visited
-/// set; caps at a small depth since delegation chains in real code are short.
-pub(super) fn walk_return_delegation_chain(
-    start: &str,
-    delegations: &std::collections::HashMap<String, String>,
-    subs_with_own_keys: &std::collections::HashSet<String>,
-) -> String {
-    let mut current = start.to_string();
-    let mut seen = std::collections::HashSet::new();
-    for _ in 0..10 {
-        if subs_with_own_keys.contains(&current) {
-            return current;
-        }
-        if !seen.insert(current.clone()) {
-            return current; // cycle guard
-        }
-        match delegations.get(&current) {
-            Some(next) => current = next.clone(),
-            None => return current,
-        }
-    }
-    current
-}

@@ -348,18 +348,9 @@ impl FileAnalysis {
         // markers with caller-side `PluginLoad` facts across the index.
         self.apply_loader_config_params(module_index);
 
-        // Build the import → exported-name map inline from
-        // `self.imports` + `module_index`. `imported_hash_keys` is
-        // the only piece still needed by enrichment; imported return
-        // types are reached lazily by `query_sub_return_type` walking
-        // `module_index.find_exporters(name)`.
-        // func name → (producer package, keys). The producer package is the
-        // load-bearing piece: a consumer's `$cfg->{host}` access must carry the
-        // SAME owner the producer's `host` HashKeyDef does
-        // (`Sub{Some("Cfg"), get_config}`), or cross-file rename/references
-        // never link the two. `None` here is a lossy projection of a package
-        // the index already knows.
-        let mut imported_hash_keys: HashMap<String, (Option<String>, Vec<String>)> = HashMap::new();
+        // Imported return types for the variables this file binds to a
+        // function call; other imported return types are reached lazily by
+        // `query_sub_return_type` walking `module_index.find_exporters(name)`.
         let mut imported_returns: HashMap<String, InferredType> = HashMap::new();
         // NEED-driven: both maps are consumed only through `call_bindings`
         // lookups (the return-TC push and the hash-key owner fixup below), so
@@ -371,11 +362,8 @@ impl FileAnalysis {
         // closure (~340 overlay builds, ~146k overlay consults on crm) for
         // answers nothing consumed.
         let needed_names: std::collections::HashSet<&str> = self
-            .call_bindings
-            .iter()
-            .flat_map(|b| {
-                [b.func_name.as_str(), split_qualified(&b.func_name, self.names()).1]
-            })
+            .variable_function_calls()
+            .flat_map(|(_, func, _)| [func, split_qualified(func, self.names()).1])
             .collect();
         // A file with no call bindings needs no provider walk at all.
         // Does an IMPORT ever collide with an ancestor's method of the
@@ -503,13 +491,6 @@ impl FileAnalysis {
                             imported_returns.insert(sym.name.clone(), ty);
                         }
                     }
-                    if let Some(sub_info) = whole.sub_info_view(&sym.name) {
-                        let hk = sub_info.hash_keys();
-                        if !hk.is_empty() {
-                            imported_hash_keys
-                                .insert(sym.name.clone(), (sym.package.clone(), hk.to_vec()));
-                        }
-                    }
                 }
                 }
             }
@@ -519,15 +500,15 @@ impl FileAnalysis {
         // cross-file scan resolved. Same shape the local-sub path
         // produces (`propagate_call_bindings_to_constraints`).
         let mut to_push: Vec<TypeConstraint> = Vec::new();
-        for binding in &self.call_bindings {
-            if self.sub_return_type_local(&binding.func_name).is_some()
-                || crate::model::builtins::builtin_return_type(&binding.func_name).is_some()
+        for (variable, func, binding) in self.variable_function_calls() {
+            if self.sub_return_type_local(func).is_some()
+                || crate::model::builtins::builtin_return_type(func).is_some()
             {
                 continue;
             }
-            if let Some(rt) = imported_returns.get(&binding.func_name) {
+            if let Some(rt) = imported_returns.get(func) {
                 to_push.push(TypeConstraint {
-                    variable: binding.variable.clone(),
+                    variable: variable.to_string(),
                     scope: binding.scope,
                     constraint_span: binding.span,
                     inferred_type: rt.clone(),
@@ -539,72 +520,9 @@ impl FileAnalysis {
         }
 
         // No synthetic HashKeyDef is materialized for imported keys: the
-        // producer's real def is the single source. Completion reaches it
-        // cross-file (`complete_hash_keys_for_owner` walks the index for a
-        // `Sub` owner); rename/references/goto-def reach it via the owner edge
-        // the fixup below stamps. A location-less stub would only re-appear as
-        // a phantom `0:0` decl in those queries.
-
-        // HashKeyAccess owner fixup for imports: the builder's pass
-        // only ran for bindings where the func's return type was
-        // known at build time. Cross-file return types come in here,
-        // so the consumer-side `$cfg = Lib::get_config(); $cfg->{host}`
-        // access gets its owner set to Sub{pkg, "get_config"} — matching
-        // the PRODUCER's own HashKeyDef, which is the single source (see
-        // the note above; no consumer-side stub is injected).
-        let imported_keyed_subs: std::collections::HashSet<String> = imported_hash_keys
-            .keys()
-            .cloned()
-            .collect();
-        let binding_by_var: std::collections::HashMap<String, String> = self.call_bindings.iter()
-            .filter_map(|b| {
-                let bare = split_qualified(&b.func_name, self.names()).1.to_string();
-                if imported_keyed_subs.contains(&bare) {
-                    Some((b.variable.clone(), bare))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        // MEASUREMENT (Q6): how many HashKeyAccess refs owe their BAKED owner
-        // to this cross-file fixup, versus already having one from the build?
-        for r in self.refs.iter() {
-            if matches!(r.kind, RefKind::HashKeyAccess { .. }) {
-                crate::util::ghost_stats::count("hka.total");
-                match r.hash_key_owner() {
-                    Some(o) if !matches!(o, HashKeyOwner::Variable { .. }) => {
-                        crate::util::ghost_stats::count("hka.baked_before_fixup")
-                    }
-                    Some(_) => crate::util::ghost_stats::count("hka.variable_owned"),
-                    None => crate::util::ghost_stats::count("hka.unowned"),
-                }
-            }
-        }
-        if !binding_by_var.is_empty() {
-            for r in &mut self.refs {
-                if let RefKind::HashKeyAccess { ref var_text, .. } = r.kind {
-                    if r.hash_key_owner()
-                        .is_some_and(|o| !matches!(o, HashKeyOwner::Variable { .. }))
-                    {
-                        continue;
-                    }
-                    if let Some(func_name) = binding_by_var.get(var_text.as_str()) {
-                        if let Some((pkg, keys)) = imported_hash_keys.get(func_name) {
-                            if keys.iter().any(|k| k == &r.target_name) {
-                                // Re-stamping the owner drops the stale
-                                // HashKeyDef link; the enrichment re-index
-                                // re-links against the new owner.
-                                crate::util::ghost_stats::count("hka.baked_by_fixup");
-                                r.bind_hash_key_owner(HashKeyOwner::Sub {
-                                    package: pkg.clone(),
-                                    name: func_name.clone(),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // producer's real def is the single source, reached through the
+        // owner edge the stamp below sets now that the index is in hand.
+        self.stamp_call_bound_key_owners(module_index);
 
         // Deferred HashKeyAccess owner fix for chain-receiver
         // method calls — see `fix_chain_receiver_hash_key_owners`.
@@ -1126,31 +1044,7 @@ impl FileAnalysis {
     fn rebuild_enrichment_indices(&mut self) {
         self.symbols.rebuild_indices();
 
-        // Re-link HashKeyAccess refs to (possibly newly-injected) HashKeyDef
-        // symbols, mirroring build_indices's logic.
-        let hashkey_defs: HashMap<(String, HashKeyOwner), SymbolId> = self.symbols.iter()
-            .filter_map(|sym| {
-                if let SymbolDetail::HashKeyDef { owner, .. } = &sym.detail {
-                    Some(((sym.name.clone(), owner.clone()), sym.id))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        let mut hashkey_resolutions: Vec<(usize, SymbolId)> = Vec::new();
-        for (i, r) in self.refs.iter().enumerate() {
-            if r.resolved_symbol().is_some() {
-                continue;
-            }
-            if let Some(owner) = r.hash_key_owner() {
-                if let Some(&sid) = hashkey_defs.get(&(r.target_name.clone(), owner.clone())) {
-                    hashkey_resolutions.push((i, sid));
-                }
-            }
-        }
-        for (idx, sid) in hashkey_resolutions {
-            self.refs[idx].link_owned_symbol(sid);
-        }
+        self.link_hash_key_defs();
 
         self.refs.refresh_name_target_indices(&self.pack.names);
     }

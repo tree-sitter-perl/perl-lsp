@@ -67,7 +67,6 @@ impl FileAnalysis {
             packages,
             pack,
             plugin,
-            method_call_bindings,
             export,
             export_ok,
             export_tags,
@@ -101,7 +100,6 @@ impl FileAnalysis {
             fold_ranges,
             imports,
             call_bindings,
-            method_call_bindings,
             namespace_ranges,
             packages,
             export,
@@ -255,6 +253,7 @@ impl FileAnalysis {
         {
             let _g = crate::util::ghost_stats::ScopedNs::start("finalize::hash_key_owners");
             self.fix_chain_receiver_hash_key_owners(None);
+            self.stamp_call_bound_key_owners(None);
         }
         // Stamp the build-time-resolved dispatch target on MethodCall
         // refs (local-only here; enrichment re-stamps with the index
@@ -834,6 +833,24 @@ impl FileAnalysis {
     }
 
 
+    /// Link each owner-resolved key ref not yet linked to the `HashKeyDef`
+    /// its owner declares under its name.
+    pub(super) fn link_hash_key_defs(&mut self) {
+        let hashkey_defs: HashMap<(&str, &HashKeyOwner), SymbolId> = self.symbols.iter()
+            .filter_map(|sym| match &sym.detail {
+                SymbolDetail::HashKeyDef { owner, .. } => Some(((sym.name.as_str(), owner), sym.id)),
+                _ => None,
+            })
+            .collect();
+        let links: Vec<(usize, SymbolId)> = self.refs.iter().enumerate()
+            .filter(|(_, r)| r.resolved_symbol().is_none())
+            .filter_map(|(i, r)| Some((i, *hashkey_defs.get(&(r.target_name.as_str(), r.hash_key_owner()?))?)))
+            .collect();
+        for (i, sid) in links {
+            self.refs.link_owned_symbol(i, sid);
+        }
+    }
+
     /// Rebuild all derived indices after deserialization.
     /// Idempotent: safe to call on a freshly deserialized `FileAnalysis` whose
     /// index fields were zeroed by `#[serde(skip, default)]`.
@@ -847,33 +864,9 @@ impl FileAnalysis {
         self.symbols.rebuild_indices();
 
         // Link HashKeyAccess refs to their HashKeyDef symbols whenever the
-        // owner is already resolved (the builder's pre-pass handled type
-        // constraints + variable identity + call-binding fixups). With this
-        // link, `refs_to_symbol(def_id)` returns all accesses in O(1), which
-        // is what references, rename, and highlights consume.
-        let hashkey_defs: HashMap<(&str, &HashKeyOwner), SymbolId> = self.symbols.iter()
-            .filter_map(|sym| {
-                if let SymbolDetail::HashKeyDef { owner, .. } = &sym.detail {
-                    Some(((sym.name.as_str(), owner), sym.id))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        let mut hashkey_resolutions: Vec<(usize, SymbolId)> = Vec::new();
-        for (i, r) in self.refs.iter().enumerate() {
-            if r.resolved_symbol().is_some() {
-                continue;
-            }
-            if let Some(owner) = r.hash_key_owner() {
-                if let Some(&sid) = hashkey_defs.get(&(r.target_name.as_str(), owner)) {
-                    hashkey_resolutions.push((i, sid));
-                }
-            }
-        }
-        for (idx, sid) in hashkey_resolutions {
-            self.refs[idx].link_owned_symbol(sid);
-        }
+        // owner is already resolved, so `refs_to_symbol(def_id)` returns all
+        // accesses in O(1) — what references, rename, and highlights consume.
+        self.link_hash_key_defs();
 
         // Link DispatchCall refs → Handler symbols by (owner, name). A
         // DispatchCall whose owner couldn't be resolved at build time (e.g.
@@ -1155,7 +1148,7 @@ pub struct HeapBreakdown {
     /// The serde-skip reverse indices rebuilt on load (the ref table's
     /// name/target/call lookups, the symbol table's name/scope lookups, … ).
     pub rebuilt_indices: usize,
-    /// `imports` + `call_bindings` + `method_call_bindings` + `fold_ranges`.
+    /// `imports` + `call_bindings` + `fold_ranges`.
     pub bindings: usize,
     /// The pack/cpp flat fact vectors (domain sites, flow edges, macro defs,
     /// guard/deref sites, projections, moved-from, regions, …).
@@ -1400,7 +1393,6 @@ impl FileAnalysis {
         // bindings / imports.
         h.bindings = self.imports.heap_bytes()
             + vcap(&self.call_bindings)
-            + vcap(&self.method_call_bindings)
             + vcap(&self.fold_ranges);
 
         // flat fact vectors. The pack and plugin lanes add their own.
