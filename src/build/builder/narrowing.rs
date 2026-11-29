@@ -126,6 +126,11 @@ pub(super) enum NarrowOp {
     /// the registry resolves when asked. The read sits in the guard, outside
     /// every region the guard decides, so it never reads its own narrowing.
     Defined { read: Span },
+    /// A subject tested for its own truth (`if ($x)`, `die unless $x`):
+    /// `undef` is false whatever an overload says, so where the test holds
+    /// the subject is defined, stated as `Defined`'s strip. A false value
+    /// may be defined (`0`, `''`), so it has no complement.
+    Truthy { read: Span },
     /// The tag a [`NarrowSubject::TagOf`] holds equals this literal.
     TagEq(String),
     /// The type-constraint value `constraint` holds admitted the subject:
@@ -144,9 +149,15 @@ impl NarrowOp {
     /// wins). See `docs/adr/flow-narrowing.md` negative-polarity rows.
     fn negated(&self) -> Option<NarrowOp> {
         match self {
-            NarrowOp::To(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } => None,
+            NarrowOp::To(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Truthy { .. } => None,
             NarrowOp::Defined { .. } => Some(NarrowOp::To(InferredType::Undef)),
         }
+    }
+
+    /// The region holds the guard's read without its `undef`, so the read
+    /// carries a witness.
+    fn strips_undef(&self) -> bool {
+        matches!(self, NarrowOp::Defined { .. } | NarrowOp::Truthy { .. })
     }
 
     /// The region's value as a witness payload, for an op that states one
@@ -155,7 +166,7 @@ impl NarrowOp {
         use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
         match self {
             NarrowOp::To(ty) => Some(WitnessPayload::InferredType(ty)),
-            NarrowOp::Defined { read } => Some(WitnessPayload::Projected {
+            NarrowOp::Defined { read } | NarrowOp::Truthy { read } => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Expr(read),
                 step: ProjectionStep::Defined,
             }),
@@ -353,7 +364,7 @@ fn conjoin<'a>(mut facts: Vec<(NarrowSubject, NarrowOp, Node<'a>)>) -> Vec<(Narr
         .filter(|(_, op, _)| matches!(op, NarrowOp::To(t) if !t.may_be_undef()))
         .map(|(s, _, _)| s.subject().clone())
         .collect();
-    facts.retain(|(s, op, _)| !(matches!(op, NarrowOp::Defined { .. }) && typed.contains(s.subject())));
+    facts.retain(|(s, op, _)| !(op.strips_undef() && typed.contains(s.subject())));
     facts
 }
 
@@ -401,6 +412,12 @@ fn recognize_atom<'a>(builder: &Builder<'a>, cond: Node<'a>) -> Option<GuardFact
         Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression => {
             recognize_blessed_guard(builder, cond).or_else(|| recognize_type_check(builder, cond).map(|(f, _)| f))
         }
+        kind if is_subject_node_kind(kind) => Some(GuardFact {
+            subject: builder.narrow_subject_of(cond)?,
+            op: NarrowOp::Truthy { read: node_to_span(cond) },
+            asserts_when_true: true,
+            read: cond,
+        }),
         _ => None,
     }
 }
@@ -663,7 +680,7 @@ impl<'a> Builder<'a> {
     /// What `subject` is on the path through the construct at `of` on which
     /// no arm runs, for that construct's join.
     fn prove_untaken(&mut self, subject: NarrowSubject, op: NarrowOp, read: Node<'a>, of: Span) {
-        if matches!(op, NarrowOp::Defined { .. }) {
+        if op.strips_undef() {
             self.emit_expr_witness(read);
         }
         if let (NarrowSubject::Place { place, .. }, Some(payload)) = (&subject, op.payload()) {
@@ -710,6 +727,9 @@ impl<'a> Builder<'a> {
                 // What it proves is a fold answer; D3/D4 read the prior
                 // type at the guard, which a tag guard has no subject for.
                 NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } => continue,
+                // A truth test is no definedness test: `if ($n)` on a
+                // number that is always defined still decides something.
+                NarrowOp::Truthy { .. } => continue,
             };
             self.guard_sites.push(GuardSite {
                 subject: fact.subject.subject().clone(),
@@ -919,7 +939,7 @@ impl<'a> Builder<'a> {
     /// as for a positive narrowing. A `defined` region's value is the
     /// subject's `read` in the guard, so that read carries its witness.
     fn emit_narrowing_fact(&mut self, subject: &NarrowSubject, op: NarrowOp, read: Node<'a>, region: Span) {
-        if matches!(op, NarrowOp::Defined { .. }) {
+        if op.strips_undef() {
             self.emit_expr_witness(read);
         }
         self.emit_region_fact(subject, RegionFact::Guard(op), region);

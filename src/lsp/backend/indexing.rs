@@ -484,10 +484,12 @@ impl Backend {
                 return;
             }
             let client = ctx.client.clone();
+            let pull_refresh = Arc::clone(&ctx.pull_refresh);
             tokio::spawn(async move {
                 for (uri, diags) in pending {
                     client.publish_diagnostics(uri, diags, None).await;
                 }
+                pull_refresh.nudge(&client).await;
             });
         } else {
             let mut uris: Vec<Url> = Vec::new();

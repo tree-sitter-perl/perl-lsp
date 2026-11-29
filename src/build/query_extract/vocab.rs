@@ -336,6 +336,10 @@ spelled! {
         Set = "set",
         /// `set` with the polarity swapped.
         Unset = "unset",
+        /// The subject's own truth: it holds a value where the atom holds
+        /// (the null value is false in every language that marks it), and
+        /// a false value may be one, so its failure proves nothing.
+        Truthy = "truthy",
         /// A condition that holds where its operand fails.
         Not = "not",
         /// A condition that holds where each operand holds.

@@ -462,7 +462,7 @@ impl WitnessPayload {
             WitnessPayload::Invoke { callee, receiver, args } => {
                 match callee {
                     Callee::Value(t) => f(t),
-                    Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } => {}
+                    Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } => {}
                 }
                 if let Some(t) = receiver {
                     f(t);
@@ -936,6 +936,10 @@ pub enum Callee {
     /// `CONSTRUCTOR` in its MRO, whose name the site never spells. Kept at
     /// the END for bincode variant-index stability (bump `EXTRACT_VERSION`).
     Construct { lookup: Lookup },
+    /// A function named by its package (`Foo::bar(…)`): that package's
+    /// `name`, called with the arguments as written and no receiver. Kept at
+    /// the END for bincode variant-index stability.
+    Package { package: String, name: String },
 }
 
 /// Where a named method's lookup starts.

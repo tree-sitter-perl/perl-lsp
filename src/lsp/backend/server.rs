@@ -58,6 +58,7 @@ impl LanguageServer for Backend {
             .unwrap_or(false);
         self.work_done_progress
             .store(wdp, std::sync::atomic::Ordering::Relaxed);
+        self.pull_refresh.record(&params.capabilities);
 
         // lsp-types 0.94 can't spell a static `typeHierarchyProvider`, so the
         // verb is advertised by dynamic registration — only to clients that
@@ -375,10 +376,8 @@ impl LanguageServer for Backend {
         let cap = self.cold_wait_ms.load(std::sync::atomic::Ordering::Relaxed);
         if opened && cap > 0 && build_started.elapsed().as_millis() as u64 > cap {
             let client = self.client.clone();
-            tokio::spawn(async move {
-                let _ = client.semantic_tokens_refresh().await;
-                let _ = client.inlay_hint_refresh().await;
-            });
+            let pull_refresh = Arc::clone(&self.pull_refresh);
+            tokio::spawn(async move { pull_refresh.nudge(&client).await });
         }
         let mut needs_gather_refresh = false;
         if opened {
