@@ -37,9 +37,13 @@ pub fn semantic_token_modifiers() -> Vec<SemanticTokenModifier> {
 }
 
 /// The inlay hints for `range` (`FileAnalysis::type_hints`).
-pub fn inlay_hints(analysis: &FileAnalysis, range: Range) -> Vec<InlayHint> {
+pub fn inlay_hints(
+    analysis: &FileAnalysis,
+    range: Range,
+    module_index: Option<&dyn crate::model::file_analysis::CrossFileLookup>,
+) -> Vec<InlayHint> {
     analysis
-        .type_hints(position_to_point(range.start)..=position_to_point(range.end))
+        .type_hints(position_to_point(range.start)..=position_to_point(range.end), module_index)
         .into_iter()
         .map(|h| InlayHint {
             position: point_to_position(h.at),

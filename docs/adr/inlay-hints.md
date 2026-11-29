@@ -2,7 +2,9 @@
 
 A type hint is worth a reader's attention only when it says something the
 line doesn't. `FileAnalysis::type_hints` is the one selection; the LSP
-adapter maps its answers to `InlayHint`s and decides nothing.
+adapter maps its answers to `InlayHint`s and decides nothing. It reads across
+files through the index like hover does, so a hint is as good as the
+other verbs' answer at the same moment.
 
 ## Variables
 

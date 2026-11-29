@@ -12,11 +12,16 @@ pub struct TypeHint {
 }
 
 impl FileAnalysis {
-    /// The type hints whose position lies in `range`.
-    pub fn type_hints(&self, range: std::ops::RangeInclusive<Point>) -> Vec<TypeHint> {
+    /// The type hints whose position lies in `range`, answered across files
+    /// through `module_index` like every other query verb.
+    pub fn type_hints(
+        &self,
+        range: std::ops::RangeInclusive<Point>,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Vec<TypeHint> {
         // One type query per declaration in range: a pass, so answers the
         // declarations share (an inherited slot's writes) are derived once.
-        let _pass = self.query_pass(None);
+        let _pass = self.query_pass(module_index);
         let mut receiver_reads: Option<HashMap<Span, SymbolId>> = None;
         let mut hints = Vec::new();
         for sym in self.symbols() {
@@ -25,10 +30,10 @@ impl FileAnalysis {
                 continue;
             }
             let label = match sym.kind {
-                SymKind::Variable => self.variable_hint(sym),
+                SymKind::Variable => self.variable_hint(sym, module_index),
                 SymKind::Sub | SymKind::Method => {
                     let reads = receiver_reads.get_or_insert_with(|| self.receiver_read_spans());
-                    self.return_hint(sym, reads)
+                    self.return_hint(sym, reads, module_index)
                 }
                 _ => None,
             };
@@ -39,7 +44,7 @@ impl FileAnalysis {
         hints
     }
 
-    fn variable_hint(&self, sym: &Symbol) -> Option<String> {
+    fn variable_hint(&self, sym: &Symbol, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
         // The receiver's class is the enclosing one: it says nothing.
         if sym.flags.contains(SymbolFlags::RECEIVER) {
             return None;
@@ -58,7 +63,7 @@ impl FileAnalysis {
         if self.witnesses.has_declared_bound(&place) {
             return None;
         }
-        let ty = self.inferred_type_via_bag(&sym.name, sym.span.start)?;
+        let ty = self.inferred_type_via_bag_ctx(&sym.name, crate::model::witnesses::ReadPoint::position(sym.span.start), module_index)?;
         if !ty.is_known() {
             return None;
         }
@@ -77,7 +82,12 @@ impl FileAnalysis {
         Some(format!(": {}", self.display_type_of(sym, &ty)))
     }
 
-    fn return_hint(&self, sym: &Symbol, receiver_reads: &HashMap<Span, SymbolId>) -> Option<String> {
+    fn return_hint(
+        &self,
+        sym: &Symbol,
+        receiver_reads: &HashMap<Span, SymbolId>,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Option<String> {
         // Plugin-made callables return their own plumbing (Mojo helper
         // proxies, DBIC wrappers); hover carries what is useful.
         if sym.namespace.is_framework() {
@@ -92,11 +102,11 @@ impl FileAnalysis {
         if !matches!(sym.detail, SymbolDetail::Sub { .. }) || sym.flags.contains(SymbolFlags::DECLARED_RETURN) {
             return None;
         }
-        let rt = self.symbol_return_type_via_bag(sym.id, None).filter(InferredType::is_known)?;
+        let rt = self.symbol_return_type_via_bag_ctx(sym.id, None, module_index).filter(InferredType::is_known)?;
         if let Some(receiver) = self.returned_receiver(sym, receiver_reads) {
             return Some(format!("→ {receiver}"));
         }
-        if rt.class_name().is_some() && self.returns_receivers_class(sym) {
+        if rt.class_name().is_some() && self.returns_receivers_class(sym, module_index) {
             return Some("→ Self".to_string());
         }
         Some(format!("→ {}", self.render_type(&rt)))
@@ -146,12 +156,12 @@ impl FileAnalysis {
     /// called on (`bless {}, $class`, `ref($self)->new`): asked by calling
     /// it on a receiver carrying a mark no source can mint, and seeing the
     /// mark come back.
-    fn returns_receivers_class(&self, sym: &Symbol) -> bool {
+    fn returns_receivers_class(&self, sym: &Symbol, module_index: Option<&dyn CrossFileLookup>) -> bool {
         let Some(package) = sym.package.clone() else { return false };
         let probe = Mark { ns: SELF_PROBE.into(), key: SELF_PROBE.into(), value: String::new() };
         let receiver = InferredType::branded(InferredType::ClassName(package), vec![probe.clone()]);
         matches!(
-            self.symbol_return_type_with_receiver(sym.id, None, None, Some(receiver)),
+            self.symbol_return_type_with_receiver(sym.id, None, module_index, Some(receiver)),
             Some(InferredType::Branded { marks, .. }) if marks.contains(&probe)
         )
     }

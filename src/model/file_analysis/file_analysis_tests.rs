@@ -3736,7 +3736,7 @@ fn row_types_keep_their_size() {
 /// Every hint in `src`, as `line: label` (1-based lines).
 fn render_type_hints(src: &str) -> Vec<String> {
     let fa = build_fa_from_source(src);
-    fa.type_hints(Point { row: 0, column: 0 }..=Point { row: usize::MAX, column: usize::MAX }).into_iter().map(|h| format!("{}: {}", h.at.row + 1, h.label)).collect()
+    fa.type_hints(Point { row: 0, column: 0 }..=Point { row: usize::MAX, column: usize::MAX }, None).into_iter().map(|h| format!("{}: {}", h.at.row + 1, h.label)).collect()
 }
 
 /// A hint shows only what the declaration doesn't already spell
