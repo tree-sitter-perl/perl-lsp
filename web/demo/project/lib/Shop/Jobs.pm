@@ -13,11 +13,9 @@ sub register ( $self, $app, $conf ) {
             $job->finish("receipt for $total sent to $to");
         }
     );
-}
 
-# Enqueued by the same name, with the arguments the task reads.
-sub receipt_for ( $self, $app, $order ) {
-    return $app->minion->enqueue( send_receipt => [ to => 'me@example.com', total => 12 ], { priority => 5 } );
+    # Enqueued by the same name, with the arguments the task reads.
+    $app->minion->enqueue( send_receipt => [ to => 'me@example.com', total => 12 ], { priority => 5 } );
 }
 
 1;
