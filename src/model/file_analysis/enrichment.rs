@@ -91,13 +91,14 @@ impl FileAnalysis {
             .gated_emissions
             .iter()
             .map(|em| {
-                let question = em.question();
-                if let Some((_, fires)) = asked.iter().find(|(q, _)| *q == question) {
-                    return *fires;
-                }
-                let fires = question.decide(&facts) == Verdict::Yes;
-                asked.push((question, fires));
-                fires
+                em.questions().any(|question| {
+                    if let Some((_, fires)) = asked.iter().find(|(q, _)| *q == question) {
+                        return *fires;
+                    }
+                    let fires = question.decide(&facts) == Verdict::Yes;
+                    asked.push((question, fires));
+                    fires
+                })
             })
             .collect()
     }

@@ -929,6 +929,46 @@ mod param_types_manifest {
         );
     }
 
+    /// A script holds no class of its own: `$n->on(...)` registers on the
+    /// class of `$n`. The pattern names its receiver capture, so the match
+    /// defers under "the receiver isa an emitter" and lands once the index
+    /// answers it — on the receiver's class, where `emit` looks.
+    #[test]
+    fn a_handler_registers_under_its_receivers_class() {
+        use crate::index::module_index::ModuleIndex;
+        use crate::model::file_analysis::{HandlerOwner, SymbolDetail};
+        use std::path::PathBuf;
+        let idx = ModuleIndex::new_for_test();
+        idx.set_workspace_root(None);
+        for (class, parents) in [("Shop::Notifier", &["Mojo::EventEmitter"][..]), ("Shop::Plain", &[][..])] {
+            idx.insert_cache(
+                class,
+                Some(fake_cached_for_class(class, &PathBuf::from(format!("/fake/{class}.pm")), &[], parents)),
+            );
+        }
+        let src = "my $n = Shop::Notifier->new;\n$n->on('shipped', sub { 1 });\nmy $p = Shop::Plain->new;\n$p->on('ignored', sub { 1 });\n";
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let mut fa = crate::build::builder::build(&tree, src.as_bytes());
+        let handlers = |fa: &crate::model::file_analysis::FileAnalysis| -> Vec<(String, HandlerOwner)> {
+            fa.symbols()
+                .iter()
+                .filter_map(|s| match &s.detail {
+                    SymbolDetail::Handler { owner, .. } => Some((s.name.clone(), owner.clone())),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(handlers(&fa).is_empty(), "nothing registers before the receiver's ancestry is known");
+        fa.enrich_imported_types_with_keys(Some(&idx));
+        assert_eq!(
+            handlers(&fa),
+            vec![("shipped".to_string(), HandlerOwner::Class("Shop::Notifier".into()))],
+            "only the emitter's `on` registers, and under the receiver's class",
+        );
+    }
+
     /// The DBIC flagship shape, TWO cross-file hops: a result class `Leaf`
     /// extends `Mid` (file 2) which extends `Base` + `DBIx::Class::Core`
     /// (file 3 chain) — the `DBICTest::Schema::Artist → DBICTest::BaseResult

@@ -406,28 +406,10 @@ impl FileAnalysis {
             })
             .collect();
 
-        // Cross-file walk — now O(matches) instead of O(workspace)
-        // via the name-based reverse index on ModuleIndex. Only modules
-        // that have a symbol with this name are visited; most of the
-        // workspace is skipped without any per-module inspection.
-        if let Some(idx) = module_index {
-            for module_name in idx.modules_with_symbol(name) {
-                // Every file registered under the name — a registration
-                // gathering must not stop at the name-slot winner.
-                for cached in idx.visible_def_candidates(&module_name) {
-                    let whole = idx.whole_present(&cached);
-                    for sym in &whole.symbols {
-                        if sym.name != name { continue; }
-                        if let SymbolDetail::Handler { owner: o, params, .. } = &sym.detail {
-                            if o == owner {
-                                registrations.push((
-                                    sym.selection_span.start.row + 1,
-                                    display_handler_params(params),
-                                ));
-                            }
-                        }
-                    }
-                }
+        let cross_file = module_index.map(|idx| idx.handler_registrations(owner, name)).unwrap_or_default();
+        for (_, sym) in &cross_file {
+            if let SymbolDetail::Handler { params, .. } = &sym.detail {
+                registrations.push((sym.selection_span.start.row + 1, display_handler_params(params)));
             }
         }
         registrations.sort();
@@ -451,21 +433,11 @@ impl FileAnalysis {
             })
             .flatten()
             .collect();
-        // If we have only cross-file registrations, pull dispatchers from
-        // the module index cache too so the hover still shows the
-        // dispatcher list to the consumer.
+        // Only cross-file registrations: theirs name the dispatchers.
         if dispatchers.is_empty() {
-            if let Some(idx) = module_index {
-                for module_name in idx.modules_with_symbol(name) {
-                    for cached in idx.visible_def_candidates(&module_name) {
-                        let whole = idx.whole_present(&cached);
-                        for sym in &whole.symbols {
-                            if sym.name != name { continue; }
-                            if let SymbolDetail::Handler { owner: o, dispatchers: ds, .. } = &sym.detail {
-                                if o == owner { dispatchers.extend(ds.clone()); }
-                            }
-                        }
-                    }
+            for (_, sym) in &cross_file {
+                if let SymbolDetail::Handler { dispatchers: ds, .. } = &sym.detail {
+                    dispatchers.extend(ds.clone());
                 }
             }
         }

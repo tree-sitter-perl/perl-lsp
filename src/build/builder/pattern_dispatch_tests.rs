@@ -65,6 +65,7 @@ impl BridgePlugin {
                 "#
                 .into(),
                 projections: Default::default(),
+                receiver: None,
                 expect: vec![],
             }],
         }
@@ -111,6 +112,7 @@ impl WidgetPlugin {
                 "#
                 .into(),
                 projections: Default::default(),
+                receiver: None,
                 expect: vec![],
             }],
         }
@@ -333,6 +335,7 @@ impl QueuePlugin {
                     m.insert("task".to_string(), vec!["str".to_string()]);
                     m
                 },
+                receiver: None,
                 expect: vec![],
             }],
         }

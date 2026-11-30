@@ -746,7 +746,14 @@ impl<'a> Builder<'a> {
                     } else {
                         Self::cross_file_gate_prefixes(p.triggers())
                     };
-                    let defer = !fires && !gate_prefixes.is_empty() && !parents.is_empty();
+                    let receiver_class = if fires || gate_prefixes.is_empty() {
+                        None
+                    } else {
+                        self.pattern_receiver_class(spec, query, caps).filter(|c| *c != pkg)
+                    };
+                    let defer = !fires
+                        && !gate_prefixes.is_empty()
+                        && (!parents.is_empty() || receiver_class.is_some());
                     if !fires && !defer {
                         crate::util::ghost_stats::count("pd.match.gated_out");
                         continue;
@@ -790,6 +797,7 @@ impl<'a> Builder<'a> {
                             p.id(),
                             gate_prefixes,
                             pkg_for_gate,
+                            receiver_class,
                             mspan.start,
                             actions,
                         );
@@ -1005,7 +1013,13 @@ impl<'a> Builder<'a> {
             } else {
                 Self::cross_file_gate_prefixes(p.triggers())
             };
-            let defer = !fires && !gate_prefixes.is_empty() && !parents.is_empty();
+            let receiver_class = if fires || gate_prefixes.is_empty() {
+                None
+            } else {
+                self.pattern_receiver_class(spec, query, &caps).filter(|c| *c != pkg)
+            };
+            let defer =
+                !fires && !gate_prefixes.is_empty() && (!parents.is_empty() || receiver_class.is_some());
             if !fires && !defer {
                 continue;
             }
@@ -1035,6 +1049,7 @@ impl<'a> Builder<'a> {
                     p.id(),
                     gate_prefixes,
                     pkg_for_gate,
+                    receiver_class,
                     mspan.start,
                     actions,
                 );
@@ -1130,6 +1145,7 @@ impl<'a> Builder<'a> {
         plugin_id: &str,
         gate_prefixes: Vec<String>,
         package: String,
+        receiver_class: Option<String>,
         scope_point: tree_sitter::Point,
         actions: Vec<plugin::EmitAction>,
     ) {
@@ -1267,11 +1283,28 @@ impl<'a> Builder<'a> {
         self.gated_emissions.push(GatedEmission {
             gate_prefixes,
             package,
+            receiver_class,
             scope_point,
             plugin_id: plugin_id.to_string(),
             symbols,
             refs,
         });
+    }
+
+    /// The class the build types a pattern's declared receiver capture to.
+    fn pattern_receiver_class(
+        &mut self,
+        spec: &plugin::PatternSpec,
+        query: &Query,
+        caps: &[(u32, Node<'a>)],
+    ) -> Option<String> {
+        let name = spec.receiver.as_deref()?;
+        let index = query.capture_index_for_name(name)?;
+        let node = caps.iter().find(|(ix, _)| *ix == index).map(|(_, n)| *n)?;
+        match self.invocant_type_at_node(node)? {
+            InferredType::ClassName(class) => Some(class),
+            _ => None,
+        }
     }
 
     /// The `ClassIsa` trigger prefixes of `triggers` — the only trigger

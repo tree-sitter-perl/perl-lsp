@@ -936,6 +936,11 @@ pub struct GatedEmission {
     pub gate_prefixes: Vec<String>,
     /// The package whose cross-file ancestry is checked against the gate.
     pub package: String,
+    /// The class of the match's receiver, where the pattern names one and
+    /// the build typed it to another class than `package`: the gate is asked
+    /// of it too, and either answer fires the emission.
+    #[serde(default)]
+    pub receiver_class: Option<String>,
     /// Match-site point; the re-fired symbols/refs attach to the scope here.
     #[serde(with = "PointDef")]
     pub scope_point: Point,
@@ -950,9 +955,11 @@ pub struct GatedEmission {
 }
 
 impl GatedEmission {
-    /// What the emission waits on.
-    pub fn question(&self) -> Question {
-        Question::ClassIsaPrefix { package: self.package.clone(), prefixes: self.gate_prefixes.clone() }
+    /// What the emission waits on: any one answered yes fires it.
+    pub fn questions(&self) -> impl Iterator<Item = Question> + '_ {
+        std::iter::once(&self.package)
+            .chain(&self.receiver_class)
+            .map(|class| Question::ClassIsaPrefix { package: class.clone(), prefixes: self.gate_prefixes.clone() })
     }
 }
 

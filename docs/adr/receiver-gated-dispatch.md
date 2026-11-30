@@ -132,6 +132,18 @@ Idempotent (truncate-to-baseline / dedup) and deterministic. See
 `docs/prompt-enrichment-inheritance-residual.md` and the cross-file visibility
 fork in `docs/forks-resolved.md`.
 
+**A registration belongs to its receiver.** `$n->on(shipped => sub {…})` in a
+script, or in any package that is not itself an emitter, registers on the
+class of `$n`. A pattern names the capture holding its receiver
+(`PatternSpec.receiver`); when the plugin's triggers do not fire for the
+package, the match is deferred with the receiver's build-time class beside the
+package (`GatedEmission::receiver_class`), and the emission applies when
+EITHER answers the plugin's `ClassIsa` prefixes (`GatedEmission::questions`).
+A file whose trigger fired is untouched. The receiver must be typed in its own
+file at build (`my $n = Shop::Notifier->new`): a receiver whose class only the
+index knows (`$c->tx->on(...)`) is not asked, because the plugin computed the
+handler's owner from the type it saw at build.
+
 Still deferred:
 
 - the app-surface consumer set (already isa-shaped via `parents_of` +
