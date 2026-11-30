@@ -161,7 +161,7 @@ pub fn pack_diagnostics(
     if options.use_after_move {
         diags.extend(pack_use_after_move_diagnostics(analysis));
     }
-    diags
+    super::diagnostics::in_readable_text(analysis, diags)
 }
 
 pub fn code_actions(

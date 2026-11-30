@@ -211,6 +211,9 @@ pub struct SkeletonAnalysis {
     /// A use-map language's namespace sections. Carried onto
     /// `FileAnalysis.namespace_ranges`.
     pub namespace_ranges: Vec<crate::model::file_analysis::NamespaceRange>,
+    /// The text the parser could not read. Carried onto
+    /// `FileAnalysis.unreadable`.
+    pub unreadable: Vec<crate::model::file_analysis::Span>,
     pub scope_count: usize,
     pub scopes: Vec<crate::model::file_analysis::Scope>,
     pub witnesses: Vec<crate::model::witnesses::Witness>,
@@ -2187,6 +2190,7 @@ impl SkeletonAnalysis {
             pack,
             flow_edges: std::mem::take(&mut self.flow_edges),
             namespace_ranges: std::mem::take(&mut self.namespace_ranges),
+            unreadable: std::mem::take(&mut self.unreadable),
             ..Default::default()
         });
         fa.language = self.language.to_string();

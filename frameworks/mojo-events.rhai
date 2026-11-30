@@ -64,6 +64,7 @@ fn patterns() {
   ]
 ) @call
 `,
+            receiver: "recv",
             projections: #{
                 recv: ["ty"],
                 event: ["str", "content_span"],

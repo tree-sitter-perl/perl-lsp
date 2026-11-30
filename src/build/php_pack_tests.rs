@@ -2326,6 +2326,22 @@ fn a_construction_is_never_an_unresolved_method() {
     assert_eq!(messages, ["'gone' is not defined in Plain"]);
 }
 
+/// Every language states its unreadable text the same way, so nothing is
+/// reported inside a pack file's error region either: `missing` sits in
+/// one, `gone` beside it does not.
+#[cfg(feature = "php")]
+#[test]
+fn nothing_is_reported_inside_a_pack_files_unreadable_text() {
+    let fa = php("<?php\nclass Plain { public function go() {} }\n} Plain::gone(); {\nPlain::missing();\n");
+    assert!(fa.refs().iter().any(|r| r.target_name == "missing" && fa.unreadable_at(r.span.start)));
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let messages: Vec<String> = crate::lsp::symbols::collect_diagnostics(&fa, &idx, Default::default())
+        .into_iter()
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(messages, ["'gone' is not defined in Plain"]);
+}
+
 /// An anonymous class is a class of its own, named by where it is written:
 /// its members, its parents and `$this` are its, and its construction
 /// dispatches on it.

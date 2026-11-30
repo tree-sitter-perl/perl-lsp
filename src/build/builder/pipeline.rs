@@ -369,6 +369,7 @@ fn build_once(
     // it is and what it does — and no longer does.
     let mut evals = Vec::new();
     let mut prototypes = super::prototypes::PrototypeSurvey::default();
+    let unreadable = crate::cst::unreadable_spans(tree.root_node());
     let depth = survey(tree.root_node(), |n| {
         if let Some(r) = crate::cst::eval_replacement(n, source) {
             evals.push(r.range());
@@ -428,6 +429,7 @@ fn build_once(
         arg_head_consumes: Vec::new(),
         plain_called_subs: std::collections::HashSet::new(),
         fold_ranges: Vec::new(),
+        unreadable,
         imports: Default::default(),
         return_infos: Vec::new(),
         pending_array_pushes: Vec::new(),
@@ -858,6 +860,7 @@ fn build_once(
         refs: b.refs,
         ref_delegates: Default::default(),
         fold_ranges: b.fold_ranges,
+        unreadable: b.unreadable,
         imports: b.imports,
         call_bindings: b.call_bindings,
         packages,

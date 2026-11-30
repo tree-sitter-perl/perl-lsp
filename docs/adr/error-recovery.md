@@ -31,12 +31,27 @@ structurally valid but the method call is semantically empty.
 
 ### Two layers, primary + insurance
 
-**Layer 2 — ERROR-node recovery** (`builder.rs::recover_structural_from_error`)
-is the **primary** defense. When the builder hits an ERROR, it recurses into
-its children looking for `package_statement`, `use_statement`,
-`subroutine_declaration_statement`, `method_declaration_statement`,
-`class_statement`, and nested ERROR nodes. The structural elements survive
-into `FileAnalysis` as real symbols — every downstream feature works.
+**Layer 2 — the walk reads ERROR regions** (`build/builder/visit_decl.rs`,
+the `Kind::Error` arm) is the **primary** defense. An ERROR node is walked
+like any other node: the declarations tree-sitter kept as its children
+(`package`, `use`, `sub`, `method`, `class`) become real symbols, and the
+expressions beside them become refs, scopes and anonymous-sub symbols. Every
+downstream feature works on what was salvaged.
+
+Two consequences are load-bearing:
+
+- **No pass meets a node the walk skipped.** The passes that run after the
+  walk scan the whole tree (`assemble_joins`, the fold's scans, plugin
+  pattern dispatch). A region the walk left out would hand them nodes with no
+  scope and no symbol; a gate call's anonymous-sub operand inside one used to
+  be minted with an empty scope stack.
+- **Nothing inside an ERROR region is reported.** `FileAnalysis::unreadable`
+  holds the parser's outermost error spans for every language
+  (`cst::unreadable_spans`, one producer for the Perl builder and the pack
+  extractor), and both diagnostics exits drop what starts in one
+  (`lsp/symbols/diagnostics.rs::in_readable_text`). A name that fails to
+  resolve there says the text is broken, not that the name is wrong. Hover,
+  goto-def, references and completion read the salvage as usual.
 
 **Layer 1 — Stable outline on `Document`** (`document.rs::StableOutline`) is
 **insurance** for misparse-without-ERROR (failure mode 2). Per-Document
@@ -80,8 +95,9 @@ this.
 
 ## Where this lives
 
-- `src/build/builder/` — `recover_structural_from_error`, dispatched on `ERROR`
-  node kind in the main visit loop.
+- `src/build/builder/visit_decl.rs` — the `Kind::Error` arm of the main visit
+  loop; `src/cst.rs::unreadable_spans` and `FileAnalysis::unreadable_at` for
+  the region lane.
 - `src/index/document.rs` — `StableOutline` struct, update logic in
   `Document::update`.
 - Source-text validation reads `Document.text` directly; no separate

@@ -912,6 +912,35 @@ impl InferredType {
         }
     }
 
+    /// Every class name the type carries, in the shapes `map_class_names`
+    /// rewrites.
+    pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
+        use InferredType::*;
+        match self {
+            ClassName(c) => f(c),
+            FirstParam { package } => f(package),
+            Parametric(ParametricType::ResultSet { base, row }) => {
+                f(base);
+                match row {
+                    RowSource::Class(c) => f(c),
+                    RowSource::Moniker { schema, .. } => schema.iter().for_each(|s| f(s)),
+                }
+            }
+            Parametric(ParametricType::Row { schema, .. }) => schema.iter().for_each(|s| f(s)),
+            Parametric(ParametricType::Instance { base, args }) => {
+                f(base);
+                args.iter().for_each(|a| a.for_each_class_name(f));
+            }
+            Sequence(v) => v.iter().for_each(|e| e.for_each_class_name(f)),
+            TypeConstraintOf(t) => t.iter().for_each(|b| b.for_each_class_name(f)),
+            Branded { base, .. } => base.for_each_class_name(f),
+            HashWithKeys { keys, .. } => keys.iter().filter_map(|(_, v)| v.as_ref()).for_each(|b| b.for_each_class_name(f)),
+            Optional(b) | Open(b) => b.for_each_class_name(f),
+            Union(arms) => arms.iter().for_each(|a| a.for_each_class_name(f)),
+            _ => {}
+        }
+    }
+
     /// This value joined with an arm the join can't see. The seen arm keeps
     /// what it says about the value's kind (the author wrote it as the
     /// value they expect), but a literal shape's key set is complete only

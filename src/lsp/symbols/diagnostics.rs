@@ -189,6 +189,24 @@ pub fn collect_diagnostics(
             collect_diagnostics_once(analysis, module_index, options)
         });
     }
+    in_readable_text(analysis, diagnostics)
+}
+
+/// `diagnostics` without those that start in text the parser could not read.
+/// What the build salvages there resolves and navigates, but a name it fails
+/// to resolve says the text is broken, not that the name is wrong
+/// (`docs/adr/error-recovery.md`).
+pub fn in_readable_text(analysis: &FileAnalysis, mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    if analysis.unreadable.is_empty() {
+        return diagnostics;
+    }
+    diagnostics.retain(|d| {
+        let readable = !analysis.unreadable_at(position_to_point(d.range.start));
+        if !readable {
+            crate::util::ghost_stats::count("diag.in_unreadable_text");
+        }
+        readable
+    });
     diagnostics
 }
 

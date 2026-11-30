@@ -220,26 +220,11 @@ pub(super) fn dispatch_handler_locations(
     name: &str,
     module_index: &dyn CrossFileLookup,
 ) -> Vec<RefLocation> {
-    use crate::model::file_analysis::SymbolDetail;
-    let mut locs: Vec<RefLocation> = Vec::new();
-    for module_name in module_index.modules_with_symbol(name) {
-        // Every file registered under the name — stacked registrations
-        // may live in a losing candidate.
-        for cached in module_index.visible_def_candidates(&module_name) {
-            let whole = module_index.whole_present(&cached);
-            for sym in whole.symbols() {
-                if sym.name != name {
-                    continue;
-                }
-                if let SymbolDetail::Handler { owner: o, .. } = &sym.detail {
-                    if o == owner {
-                        locs.push(RefLocation::at(FileKey::Path(cached.path.clone()), sym.selection_span, AccessKind::Declaration));
-                    }
-                }
-            }
-        }
-    }
-    locs
+    module_index
+        .handler_registrations(owner, name)
+        .into_iter()
+        .map(|(cached, sym)| RefLocation::at(FileKey::Path(cached.path.clone()), sym.selection_span, AccessKind::Declaration))
+        .collect()
 }
 
 /// How a function name relates to an importing `use` statement. Both

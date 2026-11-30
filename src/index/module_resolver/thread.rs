@@ -237,8 +237,13 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
             };
             let mut landed = false;
             for module_name in names {
-                if core.project_answers(&module_name) {
+                if let Some(project_file) = core.project_answer(&module_name) {
                     crate::util::ghost_stats::count("resolver.project_answered");
+                    // The answering file names things too: an open script
+                    // reaches a project class's installed parents only
+                    // through it. Its resident copy is stripped, so the
+                    // descent reads the lanes that survive a strip.
+                    core.ask(descent(&[project_file], prefetch));
                     landed = true;
                     continue;
                 }

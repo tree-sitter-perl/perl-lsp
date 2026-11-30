@@ -139,6 +139,24 @@ pub(crate) fn extract_call_name(node: Node, source: &[u8]) -> Option<String> {
 /// the qualifier survives, while the ref's `target_name` keeps the full path.
 /// No `::` → the node's own span. FQ identifiers are single-line tokens, so
 /// the tail column is `start.column + byte_offset_of_tail`.
+/// The spans of the outermost error nodes under `root`, in source order:
+/// the text the parser could not read. Only a subtree that holds an error
+/// is entered, so a clean tree costs one check.
+pub(crate) fn unreadable_spans(root: Node) -> Vec<Span> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        if n.is_error() {
+            out.push(node_to_span(n));
+        } else if n.has_error() {
+            let mut w = n.walk();
+            let kids: Vec<Node> = n.children(&mut w).collect();
+            stack.extend(kids.into_iter().rev());
+        }
+    }
+    out
+}
+
 pub(crate) fn fq_tail_span(node: Node, text: &str) -> Span {
     let sep = crate::model::conventions::PERL_SEP;
     match text.rfind(sep) {
