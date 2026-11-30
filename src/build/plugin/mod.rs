@@ -1066,6 +1066,18 @@ pub struct RefTagFunction {
     pub tag: crate::model::file_analysis::RefTagFn,
 }
 
+/// The prototype a module gives subs it generates at import, where no
+/// declaration in source states it (Type::Library builds `sub ArrayRef (;$)`
+/// for each constraint). `prototype` is the text between the parentheses.
+/// A file that `use`s `module` parses a parenless call of one of `names`
+/// by it, unless the file declares a sub of that name itself.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ModulePrototypes {
+    pub module: String,
+    pub prototype: String,
+    pub names: Vec<String>,
+}
+
 /// A spelling of a type library's check functions: Type::Library gives every
 /// constraint `X` it declares the companions `is_X` (true when its argument
 /// passes) and `assert_X` (dies unless it does), so a call to `<prefix>X`
@@ -1425,6 +1437,12 @@ pub trait FrameworkPlugin: Send + Sync {
     /// Library functions whose result names what a reference is — see
     /// [`RefTagFunction`]. Default empty.
     fn ref_tag_functions(&self) -> &[RefTagFunction] {
+        &[]
+    }
+
+    /// Prototypes of subs a module generates at import — see
+    /// [`ModulePrototypes`]. Default empty.
+    fn prototypes(&self) -> &[ModulePrototypes] {
         &[]
     }
 
@@ -1943,6 +1961,11 @@ impl PluginRegistry {
         self.plugins
             .iter()
             .flat_map(|p| p.framework_mode_makers().iter())
+    }
+
+    /// Every module's generated-sub prototypes across the registry.
+    pub fn prototypes<'a>(&'a self) -> impl Iterator<Item = &'a ModulePrototypes> + 'a {
+        self.plugins.iter().flat_map(|p| p.prototypes().iter())
     }
 
     /// Union of ref-tag functions across the registry.

@@ -290,6 +290,38 @@ pub(super) fn build_with_plugins_inner(
     fa
 }
 
+/// The tree with the parentheses the file's unary prototypes imply, and its
+/// depth. `None` when no call reads differently, or when the corrected text
+/// parses with more errors than the file as written: a half-typed statement
+/// keeps the first tree.
+fn reparse_for_prototypes(
+    tree: &Tree,
+    source: &[u8],
+    survey_of: &super::prototypes::PrototypeSurvey<'_>,
+    plugins: &PluginRegistry,
+) -> Option<(Tree, usize)> {
+    let ins = survey_of.plan(source, plugins);
+    if ins.is_empty() {
+        return None;
+    }
+    crate::util::ghost_stats::count_by("prototype_reparse_sites", ins.len() as u64 / 2);
+    crate::util::ghost_stats::timed("prototype_reparse", || {
+        let corrected =
+            super::with_fragment_parser(|p| super::prototypes::parse_with_insertions(p, source, &ins, tree))?;
+        let broken = |n: Node<'_>| n.is_error() || n.is_missing();
+        let mut errors = 0usize;
+        let depth = survey(corrected.root_node(), |n| errors += broken(n) as usize);
+        if errors > 0 {
+            let mut before = 0usize;
+            survey(tree.root_node(), |n| before += broken(n) as usize);
+            if errors > before {
+                return None;
+            }
+        }
+        Some((corrected, depth))
+    })
+}
+
 fn build_once(
     tree: &Tree,
     source: &[u8],
@@ -300,14 +332,35 @@ fn build_once(
     // the trees it screens. See `MAX_CST_DEPTH` for why the number is what
     // it is and what it does — and no longer does.
     let mut evals = Vec::new();
+    let mut prototypes = super::prototypes::PrototypeSurvey::default();
     let depth = survey(tree.root_node(), |n| {
         if let Some(r) = crate::cst::eval_replacement(n, source) {
             evals.push(r.range());
         }
+        prototypes.visit(n, source);
     });
     if depth > MAX_CST_DEPTH {
         return too_deep_analysis(tree, depth);
     }
+    // The reparse phase: every reader below sees the tree the file's
+    // prototypes imply (`docs/adr/reparse-stratification.md`).
+    let corrected = reparse_for_prototypes(tree, source, &prototypes, &plugins);
+    drop(prototypes);
+    let tree = match &corrected {
+        Some((corrected, depth)) => {
+            evals.clear();
+            survey(corrected.root_node(), |n| {
+                if let Some(r) = crate::cst::eval_replacement(n, source) {
+                    evals.push(r.range());
+                }
+            });
+            if *depth > MAX_CST_DEPTH {
+                return too_deep_analysis(corrected, *depth);
+            }
+            corrected
+        }
+        None => tree,
+    };
     let eval_trees = parse_eval_replacements(evals, source);
     let syntax = crate::cst::SyntaxForest::with_injections(
         tree.root_node(),

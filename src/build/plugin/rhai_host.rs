@@ -284,6 +284,7 @@ pub struct RhaiPlugin {
     type_constraint_names: Vec<String>,
     app_surface_consumers: Vec<String>,
     role_makers: Vec<String>,
+    prototypes: Vec<crate::build::plugin::ModulePrototypes>,
     framework_mode_makers: Vec<FrameworkModeMaker>,
     ref_tag_functions: Vec<RefTagFunction>,
     type_check_functions: Vec<TypeCheckFunction>,
@@ -377,6 +378,8 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "framework_mode_makers");
         let ref_tag_functions: Vec<RefTagFunction> =
             read_manifest_list(&engine, &ast, &signatures, &id, "ref_tag_functions");
+        let prototypes: Vec<crate::build::plugin::ModulePrototypes> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "prototypes");
         let type_check_functions: Vec<TypeCheckFunction> =
             read_manifest_list(&engine, &ast, &signatures, &id, "type_check_functions");
         let type_check_methods: Vec<TypeCheckMethod> =
@@ -421,6 +424,7 @@ impl RhaiPlugin {
             type_constraint_names,
             app_surface_consumers,
             role_makers,
+            prototypes,
             framework_mode_makers,
             ref_tag_functions,
             type_check_functions,
@@ -537,6 +541,10 @@ impl FrameworkPlugin for RhaiPlugin {
 
     fn role_makers(&self) -> &[String] {
         &self.role_makers
+    }
+
+    fn prototypes(&self) -> &[crate::build::plugin::ModulePrototypes] {
+        &self.prototypes
     }
 
     fn framework_mode_makers(&self) -> &[FrameworkModeMaker] {

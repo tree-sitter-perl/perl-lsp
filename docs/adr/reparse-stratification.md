@@ -99,10 +99,34 @@ than corrupting a file. The classification of *what a macro's body means*
 separate, more refined layer than plain expand-if-harmless — see
 `docs/adr/macro-handling.md`, which owns that design.
 
-**The Perl prototype reparenthesizer (`src/build/reparse.rs`) proved the
-seam but is not wired into the build pipeline** — it is kept as a measured,
-standalone module (`reparse_tests.rs`) rather than a live production path,
-because the C++ side absorbed the generalization effort first.
+**Perl prototypes are production, in the builder's pre-walk
+(`src/build/builder/prototypes.rs`).** A parenless call of a named unary
+operator (`sub f($)`, `sub f :prototype($)`, or a sub a module generates at
+import, declared by a plugin's `prototypes()` table: Type::Library's
+`ArrayRef (;$)`) takes one argument, where the grammar reads the whole list
+to its right. The pass that screens the tree before the walk collects the
+prototypes in force and every parenless call, plans `(` after the callee and
+`)` after its one argument, and parses the text with them in, incrementally
+from the first tree. The corrected tree is kept only if it has no more
+ERROR+MISSING nodes than the first.
+
+**It needs no span map.** Each insertion is then edited back out of the tree
+(`Tree::edit`, last first), so every node reports the bytes and points it has
+in the file as written and the inserted parentheses are zero-width tokens.
+The walk, the query patterns and `cst.rs` read the corrected tree as they
+read any other. That holds only for a transform that adds nothing a reader
+reads: a macro expansion adds names the extractor reads as text, which is
+why C++ extracts over the transformed buffer and remaps spans afterwards.
+
+Cost (2026-11-30): a file with no site pays the collecting visit inside a
+pass that already runs. A file with sites pays about 40 µs per site, up to
+one more parse of the file when every statement has one. Over 2,168 CPAN and
+core files, 8 had a site (39 sites, 2.8 ms of reparse in total).
+
+Limits, each a later slice of the same phase: a prototype declared in another
+file (it rides the dependency's Surface, the fact fixpoint above); the open
+document's own tree, which cursor-time readers use, is still the first parse;
+the `signatures` gate is file-wide where the feature is lexical.
 
 **Multimethod dispatch is an unexplored generalization, not started.**
 `ReturnExpr::UnionOnArgs { branches: Vec<(ArgGuard, ReturnExpr)> }` is

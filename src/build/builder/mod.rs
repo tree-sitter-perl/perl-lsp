@@ -98,6 +98,7 @@ mod visit_bless;
 mod extract;
 mod fold;
 mod consts;
+mod prototypes;
 mod docs;
 
 /// A `MethodCall` ref's call site, minted where the walk emits the ref: the

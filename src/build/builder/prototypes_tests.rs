@@ -1,0 +1,182 @@
+use super::*;
+use crate::build::builder::{build, create_parser, default_plugin_registry};
+use crate::model::file_analysis::{FileAnalysis, SymKind};
+
+/// The corrected tree of `src`, or the first tree when nothing is planned.
+fn planned(src: &str) -> (Tree, Insertions) {
+    let mut parser = create_parser();
+    let first = parser.parse(src, None).unwrap();
+    let bytes = src.as_bytes();
+    let mut survey = PrototypeSurvey::default();
+    crate::build::builder::pipeline::survey(first.root_node(), |n| survey.visit(n, bytes));
+    let ins = survey.plan(bytes, &default_plugin_registry());
+    drop(survey);
+    if ins.is_empty() {
+        return (first, ins);
+    }
+    let corrected = parse_with_insertions(&mut parser, bytes, &ins, &first).unwrap();
+    (corrected, ins)
+}
+
+/// The source with the planned parentheses written in.
+fn rewritten(src: &str) -> String {
+    let (_, ins) = planned(src);
+    let mut out = String::new();
+    let mut prev = 0;
+    for (at, text) in ins {
+        out.push_str(&src[prev..at]);
+        out.push_str(text);
+        prev = at;
+    }
+    out.push_str(&src[prev..]);
+    out
+}
+
+fn methods(fa: &FileAnalysis) -> Vec<String> {
+    let mut names: Vec<String> = fa
+        .symbols()
+        .iter()
+        .filter(|s| matches!(s.kind, SymKind::Method | SymKind::Sub))
+        .map(|s| s.name.to_string())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[test]
+fn a_declared_unary_sub_takes_one_argument() {
+    assert_eq!(rewritten("sub one($) { $_[0] }\nmy @a = (one $x, 2);\n"), "sub one($) { $_[0] }\nmy @a = (one( $x), 2);\n");
+    assert_eq!(
+        rewritten("sub one :prototype($) { $_[0] }\nmy @a = (one $x, 2);\n"),
+        "sub one :prototype($) { $_[0] }\nmy @a = (one( $x), 2);\n",
+    );
+    assert_eq!(rewritten("sub opt(;$) { 1 }\nmy @a = (opt $x, 2);\n"), "sub opt(;$) { 1 }\nmy @a = (opt( $x), 2);\n");
+    assert_eq!(rewritten("sub top(_) { 1 }\nmy @a = (top $x, 2);\n"), "sub top(_) { 1 }\nmy @a = (top( $x), 2);\n");
+}
+
+#[test]
+fn the_argument_stops_at_a_looser_operator() {
+    assert_eq!(rewritten("sub one($) { 1 }\nprint one $x < 3;\n"), "sub one($) { 1 }\nprint one( $x) < 3;\n");
+    assert_eq!(rewritten("sub one($) { 1 }\nmy $y = one $x || 2;\n"), "sub one($) { 1 }\nmy $y = one( $x) || 2;\n");
+    assert_eq!(rewritten("sub one($) { 1 }\nmy $y = one $x ? 1 : 2;\n"), "sub one($) { 1 }\nmy $y = one( $x) ? 1 : 2;\n");
+    // Arithmetic binds tighter: the sum is the argument.
+    assert_eq!(rewritten("sub one($) { 1 }\nmy @a = (one $x + 1, 2);\n"), "sub one($) { 1 }\nmy @a = (one( $x + 1), 2);\n");
+}
+
+#[test]
+fn a_call_that_swallowed_nothing_is_left_alone() {
+    assert_eq!(planned("sub one($) { 1 }\nmy $y = one $x;\n").1, Vec::new());
+    assert_eq!(planned("sub one($) { 1 }\nmy $y = one($x), 2;\n").1, Vec::new());
+}
+
+#[test]
+fn a_sub_with_no_unary_prototype_keeps_its_list() {
+    assert_eq!(planned("sub all { @_ }\nmy @a = (all $x, 2);\n").1, Vec::new());
+    assert_eq!(planned("sub two($$) { 1 }\nmy @a = (two $x, 2);\n").1, Vec::new());
+    assert_eq!(planned("sub rest(@) { 1 }\nmy @a = (rest $x, 2);\n").1, Vec::new());
+}
+
+#[test]
+fn under_signatures_the_parentheses_are_a_signature() {
+    assert_eq!(planned("use v5.36;\nsub one($) { 1 }\nmy @a = (one $x, 2);\n").1, Vec::new());
+    assert_eq!(planned("use feature 'signatures';\nsub one($) { 1 }\nmy @a = (one $x, 2);\n").1, Vec::new());
+    // The attribute is a prototype whatever the features.
+    assert_eq!(
+        rewritten("use v5.36;\nsub one :prototype($) ($v) { 1 }\nmy @a = (one $x, 2);\n"),
+        "use v5.36;\nsub one :prototype($) ($v) { 1 }\nmy @a = (one( $x), 2);\n",
+    );
+}
+
+#[test]
+fn a_type_library_constraint_takes_its_parameter_only() {
+    let src = "use Types::Standard qw(ArrayRef Str Maybe Undef);\nmy %o = (isa => ArrayRef[Str], lazy => 1);\n";
+    assert_eq!(rewritten(src), "use Types::Standard qw(ArrayRef Str Maybe Undef);\nmy %o = (isa => ArrayRef([Str]), lazy => 1);\n");
+    let nested = "use Types::Standard -types;\nmy %o = (isa => Maybe[ArrayRef[Str]], lazy => 1);\n";
+    assert_eq!(rewritten(nested), "use Types::Standard -types;\nmy %o = (isa => Maybe([ArrayRef[Str]]), lazy => 1);\n");
+    let union = "use Types::Standard -types;\nmy %o = (isa => ArrayRef[Str] | Undef, lazy => 1);\n";
+    assert_eq!(rewritten(union), "use Types::Standard -types;\nmy %o = (isa => ArrayRef([Str]) | Undef, lazy => 1);\n");
+    // Without the library the name is anyone's.
+    assert_eq!(planned("my %o = (isa => ArrayRef[Str], lazy => 1);\n").1, Vec::new());
+    // The file's own sub of that name is the callee.
+    let own = "use Types::Standard -types;\nsub ArrayRef { @_ }\nmy %o = (isa => ArrayRef[Str], lazy => 1);\n";
+    assert_eq!(planned(own).1, Vec::new());
+}
+
+/// Every node of the corrected tree sits where a parse of the rewritten
+/// text puts it once the inserted bytes are taken out, bytes and points.
+#[test]
+fn the_corrected_tree_reads_in_the_files_coordinates() {
+    let src = "use Moo;\nuse Types::Standard -types;\nsub first_of($) { 1 }\nhas tags => (\n    isa => ArrayRef[Str],\n    default => sub { [] },\n);\nmy @a = (first_of $x, 1);\nmy $after = 1;\n";
+    let (back, ins) = planned(src);
+    assert_eq!(ins.len(), 4);
+    let text = rewritten(src);
+    let plain = create_parser().parse(&text, None).unwrap();
+    let to_orig = |t: usize| {
+        let mut shift = 0;
+        for (at, s) in &ins {
+            let start = at + shift;
+            if t >= start + s.len() {
+                shift += s.len();
+            } else if t >= start {
+                return *at;
+            }
+        }
+        t - shift
+    };
+    let point_at = |byte: usize| {
+        let before = &src.as_bytes()[..byte];
+        let row = before.iter().filter(|b| **b == b'\n').count();
+        let column = byte - before.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        Point { row, column }
+    };
+    let preorder = |tree: &Tree| {
+        let mut out = Vec::new();
+        crate::build::builder::pipeline::survey(tree.root_node(), |n| {
+            out.push((n.kind(), n.start_byte(), n.end_byte(), n.start_position(), n.end_position()))
+        });
+        out
+    };
+    let (want, got) = (preorder(&plain), preorder(&back));
+    assert_eq!(want.len(), got.len());
+    for (w, g) in want.iter().zip(&got) {
+        assert_eq!(w.0, g.0);
+        assert_eq!((to_orig(w.1), to_orig(w.2)), (g.1, g.2), "{}", g.0);
+        assert_eq!((point_at(g.1), point_at(g.2)), (g.3, g.4), "{} points", g.0);
+    }
+    assert!(!back.root_node().has_error());
+}
+
+#[test]
+fn has_options_after_a_constraint_reach_the_attribute() {
+    let fa = build(
+        &create_parser()
+            .parse(
+                "package Shop::Customer;\nuse Moo;\nuse Types::Standard qw(ArrayRef Str InstanceOf Maybe Undef);\n\
+                 has tags => (is => 'rw', isa => ArrayRef[Str], predicate => 'has_tags');\n\
+                 has cart => (is => 'ro', isa => InstanceOf['Shop::Cart'], handles => [qw(totals)]);\n\
+                 has note => (is => 'rw', isa => Maybe[ArrayRef[Str]], clearer => 'clear_note');\n\
+                 has more => (is => 'rw', isa => ArrayRef[Str] | Undef, predicate => 'has_more');\n",
+                None,
+            )
+            .unwrap(),
+        b"package Shop::Customer;\nuse Moo;\nuse Types::Standard qw(ArrayRef Str InstanceOf Maybe Undef);\n\
+          has tags => (is => 'rw', isa => ArrayRef[Str], predicate => 'has_tags');\n\
+          has cart => (is => 'ro', isa => InstanceOf['Shop::Cart'], handles => [qw(totals)]);\n\
+          has note => (is => 'rw', isa => Maybe[ArrayRef[Str]], clearer => 'clear_note');\n\
+          has more => (is => 'rw', isa => ArrayRef[Str] | Undef, predicate => 'has_more');\n",
+    );
+    let names = methods(&fa);
+    for want in ["tags", "has_tags", "cart", "totals", "note", "clear_note", "more", "has_more"] {
+        assert!(names.iter().any(|n| n == want), "{want} missing from {names:?}");
+    }
+}
+
+/// A half-typed constraint leaves an ERROR in either tree; the build takes
+/// whichever has no more of them and carries on.
+#[test]
+fn a_half_typed_constraint_still_builds() {
+    let src = "package P;\nuse Moo;\nuse Types::Standard -types;\nhas tags => (isa => ArrayRef[Str], predicate => 'has_tags');\nsub after_it { 1 }\nhas x => (isa => ArrayRef[\n";
+    let fa = build(&create_parser().parse(src, None).unwrap(), src.as_bytes());
+    assert!(methods(&fa).iter().any(|n| n == "after_it"), "{:?}", methods(&fa));
+}
