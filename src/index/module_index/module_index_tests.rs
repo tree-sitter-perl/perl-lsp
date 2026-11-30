@@ -3158,6 +3158,42 @@ fn a_landed_dependency_records_the_surface_its_row_describes() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A project file that answers an ask names things too: an open script
+/// that uses a project class reaches that class's installed parent through
+/// it, with the class's own file never opened.
+#[test]
+fn a_project_file_that_answers_is_descended_from() {
+    use crate::build::dependency_map::Ask;
+    use crate::model::file_analysis::{CrossFileLookup, FileRole};
+    use crate::util::canonical_path::CanonicalPath;
+    let base = std::env::temp_dir().join(format!(
+        "project-descent-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    for d in ["inc/Installed", "proj/lib/Shop"] {
+        std::fs::create_dir_all(base.join(d)).unwrap();
+    }
+    let base = CanonicalPath::resolve(base).into_path_buf();
+    std::fs::write(base.join("inc/Installed/Base.pm"), "package Installed::Base;\nsub connect { 1 }\n1;\n").unwrap();
+    let src = "package Shop::Schema;\nuse parent 'Installed::Base';\n1;\n";
+    let mine = base.join("proj/lib/Shop/Schema.pm");
+    std::fs::write(&mine, src).unwrap();
+
+    let idx = ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[base.join("inc")]);
+    idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
+    let mut parser = crate::index::module_resolver::create_parser();
+    let tree = parser.parse(src, None).unwrap();
+    idx.register_workspace_module(mine, Arc::new(crate::build::builder::build(&tree, src.as_bytes())));
+
+    idx.request(Ask::Name("Shop::Schema".into()));
+    idx.wait_idle();
+    let parent = CanonicalPath::resolve(base.join("inc/Installed/Base.pm"));
+    assert_eq!(idx.file_role(&parent), Some(FileRole::Dependency), "the project class's parent lands");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A name a project file holds is the project's answer: the tier neither
 /// locates nor parses the installed twin the slot would never pick. When the
 /// project file goes, the ask reopens and the installed copy lands.
