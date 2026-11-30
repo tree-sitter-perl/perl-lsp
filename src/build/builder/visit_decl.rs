@@ -954,7 +954,13 @@ impl<'a> Builder<'a> {
         if let Some(id) = key.and_then(|key| self.anon_sub_symbols.get(&key)) {
             return *id;
         }
-        let sym_id = self.add_symbol(
+        // Placed by where the expression sits, never by the walk's scope
+        // stack: a pass after the walk reaches an anonymous sub the walk
+        // declined to enter (one inside a region the parser could not read).
+        let scope = self.scope_at_point(span.start);
+        let package = Some(self.package_at_pos(span.start).unwrap_or(crate::model::conventions::PERL_ROOT_PACKAGE).to_string());
+        let sym_id = self.add_symbol_in_scope(
+            scope,
             "(anon)".into(),
             SymKind::Sub,
             span,
@@ -967,6 +973,8 @@ impl<'a> Builder<'a> {
                 is_constant: false,
                 lexical: false,
             },
+            Namespace::Language,
+            package,
         );
         // Not a nameable entity — resolvable, never listed.
         self.presentation_mut(sym_id).hide_in_outline = true;

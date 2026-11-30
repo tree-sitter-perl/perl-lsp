@@ -1089,3 +1089,22 @@ fn flow_document_captures_are_the_minters_vocabulary() {
         assert!(flow_capture_table(&q).is_err(), "{bad} must be refused");
     }
 }
+
+/// A pass after the walk reads the whole tree, so it reaches an anonymous
+/// sub inside a region the parser could not read, which the walk never
+/// entered. The sub is placed by where it sits.
+#[test]
+fn an_anonymous_sub_the_walk_never_entered_is_placed_by_position() {
+    let fa = build_fa(r#"	*{ $comparison . 'i' } = sub {
+		handler
+			xs_install => sub {
+	if ( $mutationf eq 'fc' ) {
+		$mutationf = $fol'd;
+	}
+	*$mutation = sub {
+	};
+}
+"#);
+    let anon = fa.symbols().iter().find(|s| s.name == "(anon)").expect("the callback is a symbol");
+    assert_eq!(anon.package.as_deref(), Some("main"));
+}
