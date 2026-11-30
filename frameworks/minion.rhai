@@ -18,39 +18,17 @@
 //     it inside the callback body so `$job->finish`/`->fail`/`->note`
 //     complete against Minion::Job methods.
 //
-// Two warts for a later pass (core-side work — deferred here):
+// A wart for a later pass (core-side work — deferred here):
 //   * Sig help on the ARRAY argument in position 2 of `enqueue`
 //     (`enqueue(task, [|])`). Minion passes the array's elements to
 //     the task callback as positionals, so the ideal UX would surface
 //     the task's param types when the cursor is inside the `[...]`.
 //     Needs core support for "dispatcher's positional N is the
 //     argument list in an arrayref".
-//   * Hash-key completion on the OPTIONS hashref in position 3 of
-//     `enqueue` (`enqueue(task, [args], {|})`). The plugin emits
-//     HashKeyDefs for the common Minion options below so the data is
-//     present; what's missing is cursor-context logic to recognize
-//     "hash literal is a positional argument to method X" and route
-//     the completion to HashKeyOwner::Sub{package,name:'enqueue'}.
 
 fn id() { "minion" }
 
 fn api() { 1 }
-
-// Options accepted in the enqueue hashref (position 3). Emitted once
-// per file as HashKeyDefs owned by `Sub { package: Minion, name: enqueue }`
-// so cross-file completion + cross-file rename can pair them up.
-fn enqueue_options() {
-    [
-        ["attempts", "Integer. Max retry attempts (default 1)."],
-        ["delay",    "Integer. Seconds to wait before the job becomes runnable."],
-        ["expire",   "Integer. Seconds after which an unclaimed job expires."],
-        ["lax",      "Boolean. Skip dependency failure checks (default 0)."],
-        ["notes",    "Hashref. Arbitrary notes attached at enqueue time."],
-        ["parents",  "Arrayref of job IDs. Run only after parents finish."],
-        ["priority", "Integer. Higher runs first (default 0)."],
-        ["queue",    "String. Named queue (default 'default')."],
-    ]
-}
 
 // Dispatch-verb manifest (resolved at enrichment, against the receiver's
 // cross-file class — NOT trigger-gated). This is how `$minion->enqueue('T')`
@@ -153,33 +131,6 @@ fn resolve_task(m) {
     }
 }
 
-// One-shot HashKeyDef emission for the enqueue options. The plugin
-// has no per-file setup hook, so we emit them alongside the first
-// eligible call we see and de-dup at the builder's Method-dedup
-// layer (HashKeyDef dedup by (name, owner) happens naturally in the
-// symbol table).
-fn enqueue_option_defs(anchor_span) {
-    let out = [];
-    // `package` collides with Rhai's reserved keyword in object-map
-    // literals, so build the owner as Dynamic and insert under the
-    // string key directly.
-    let sub_owner = #{};
-    sub_owner["package"] = "Minion";
-    sub_owner["name"] = "enqueue";
-    let owner = #{ Sub: sub_owner };
-    for opt in enqueue_options() {
-        out += #{
-            HashKeyDef: #{
-                name: opt[0],
-                owner: owner,
-                span: anchor_span,
-                selection_span: anchor_span,
-            }
-        };
-    }
-    out
-}
-
 fn on_match(pattern, m) {
     let out = [];
     let verb = m.captures.verb.text;
@@ -201,13 +152,6 @@ fn on_match(pattern, m) {
             args: task_args(verb, m),
         }
     };
-
-    // Surface the options-hash keys whenever we see an enqueue call.
-    // The builder de-dupes HashKeyDefs by (name, owner) at add_symbol
-    // time, so multiple enqueue sites don't stack duplicates.
-    if !is_register {
-        out += enqueue_option_defs(task.name_span);
-    }
 
     // `->add_task(NAME, sub { ... })` stamps the Handler def.
     if is_register {

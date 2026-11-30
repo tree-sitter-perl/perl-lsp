@@ -1160,6 +1160,107 @@ $minion->enqueue(send_email => ['alice', 'hi', 'body']);
     );
 }
 
+/// A stand-in for Minion as installed: `enqueue`'s options are the
+/// `=item`s its POD lists under `=head2 enqueue`, and the section's
+/// example passes them third, so they are enqueue's input there.
+const MINION_PM: &str = r#"package Minion;
+sub new { my $class = shift; return bless {@_}, $class; }
+sub add_task { my ($self, $name, $cb) = @_; return $self; }
+sub enqueue { my ($self, $task, $args, $options) = @_; return 1; }
+1;
+__END__
+
+=head2 enqueue
+
+  my $id = $minion->enqueue('foo');
+  my $id = $minion->enqueue(foo => [@args]);
+  my $id = $minion->enqueue(foo => [@args] => {priority => 1});
+
+Enqueue a new job with C<inactive> state.
+
+=over 2
+
+=item attempts
+
+  attempts => 25
+
+Number of times performing this job will be attempted.
+
+=item delay
+
+  delay => 10
+
+Delay job for this many seconds.
+
+=item expire
+
+  expire => 300
+
+Job is valid for this many seconds.
+
+=item lax
+
+  lax => 1
+
+Existing jobs this job depends on may also have failed.
+
+=item notes
+
+  notes => {foo => 'bar'}
+
+Hash reference with arbitrary metadata for this job.
+
+=item parents
+
+  parents => [$id1, $id2, $id3]
+
+One or more existing jobs this job depends on.
+
+=item priority
+
+  priority => 5
+
+Job priority.
+
+=item queue
+
+  queue => 'important'
+
+Queue to put job in.
+
+=back
+
+=cut
+"#;
+
+/// An index holding [`MINION_PM`], as a project that installed Minion
+/// sees it.
+fn minion_index() -> crate::index::module_index::ModuleIndex {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.register_workspace_module(
+        std::path::PathBuf::from("/tmp/Minion.pm"),
+        std::sync::Arc::new(build_fa(MINION_PM)),
+    );
+    idx
+}
+
+/// Minion's POD declares enqueue's options as its input at the third
+/// argument, the slot its example passes them in.
+#[test]
+fn minions_pod_declares_enqueue_options_as_input() {
+    use crate::model::file_analysis::{HashKeyOwner, InputSlot};
+    let fa = build_fa(MINION_PM);
+    let input = HashKeyOwner::named_input(Some("Minion".into()), "enqueue").with_slot(InputSlot::At(3));
+    for key in ["attempts", "delay", "expire", "lax", "notes", "parents", "priority", "queue"] {
+        assert!(
+            fa.symbols().iter().any(|s| s.kind == SymKind::HashKeyDef
+                && s.name == key
+                && matches!(&s.detail, SymbolDetail::HashKeyDef { owner, .. } if *owner == input)),
+            "`{key}` must be enqueue's input at its third argument"
+        );
+    }
+}
+
 /// Test 3a — hash-key completion on an empty enqueue options hash
 /// in a file that ALSO has a matching add_task. The earlier
 /// version of this test used an enqueue for an unknown task name,
@@ -1198,9 +1299,9 @@ $minion->enqueue(task_x => ['a'], {  });
         character: col as u32,
     };
 
-    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let idx = minion_index();
     let items = crate::lsp::symbols::completion_items_for_test(&fa, &tree, src, pos, &idx, None);
-    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    let labels: Vec<&str> = items.iter().map(|i| i.label.trim_end_matches(" =>")).collect();
 
     for expected in &["priority", "queue", "delay", "attempts"] {
         assert!(
@@ -1247,9 +1348,9 @@ $minion->enqueue(task_x => ['a'], { priority => 10,  });
         character: col as u32,
     };
 
-    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let idx = minion_index();
     let items = crate::lsp::symbols::completion_items_for_test(&fa, &tree, src, pos, &idx, None);
-    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    let labels: Vec<&str> = items.iter().map(|i| i.label.trim_end_matches(" =>")).collect();
 
     assert!(
         labels.contains(&"queue"),
@@ -1896,7 +1997,7 @@ $minion->enqueue(send_email => [ ]);
 /// Hash-key completion on the enqueue options hash
 /// (`$minion->enqueue('task', [args], { | })`) — the cursor_context
 /// layer now recognizes a nested hash literal as a positional
-/// argument and routes it to `HashKeyOwner::Sub { name: enqueue }`.
+/// argument and routes it to the callee.
 #[test]
 fn plugin_minion_hashkey_help_on_enqueue_options() {
     use tree_sitter::{Parser, Point};
@@ -1939,9 +2040,11 @@ $minion->enqueue(task_x => ['arg'] => { });
         other => panic!("expected HashKey context, got {:?}", other),
     }
 
-    // Completion path surfaces the plugin's HashKeyDefs.
-    let candidates = fa.complete_hash_keys_for_sub("enqueue", cursor, None);
-    let labels: Vec<&str> = candidates.iter().map(|c| c.label.as_str()).collect();
+    // The options are the ones Minion's POD places as enqueue's input.
+    let idx = minion_index();
+    let pos = tower_lsp::lsp_types::Position { line: cursor.row as u32, character: cursor.column as u32 };
+    let items = crate::lsp::symbols::completion_items_for_test(&fa, &tree, src, pos, &idx, None);
+    let labels: Vec<&str> = items.iter().map(|i| i.label.trim_end_matches(" =>")).collect();
     for expected in &["priority", "queue", "delay", "attempts"] {
         assert!(
             labels.contains(expected),
