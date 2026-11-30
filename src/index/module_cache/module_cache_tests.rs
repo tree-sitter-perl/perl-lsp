@@ -2658,3 +2658,41 @@ fn a_half_saved_generation_leaves_the_previous_one_intact() {
     assert!(ref_candidate_files(&conn, &["beta".to_string()]).is_empty());
     let _ = std::fs::remove_file(&pm);
 }
+
+#[cfg(test)]
+fn stored_return(src: &str, owner: &str, name: &str) -> crate::model::witnesses::Conclusion {
+    use crate::model::witnesses::{ConclusionKey, MemberAspect};
+    let mut parser = crate::build::builder::create_parser();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    let map = bake_conclusion_map(&fa, &fa.witnesses);
+    map.0
+        .iter()
+        .find(|(k, _)| matches!(k, ConclusionKey::Member { owner: o, name: n, aspect: MemberAspect::Returns, .. } if o == owner && n == name))
+        .map(|(_, c)| c.clone())
+        .unwrap_or_else(|| panic!("{owner}::{name} has a conclusion"))
+}
+
+/// `return $self` is stored as the invocant, never as the declaring class:
+/// a subclass caller reads its own class out of it.
+#[test]
+fn a_returned_invocant_is_stored_as_the_invocant() {
+    use crate::model::file_analysis::InferredType;
+    use crate::model::witnesses::Conclusion;
+    let conn = stored_return("package Base;\nsub conn { my $self = shift; return $self }\n1;\n", "Base", "conn");
+    assert_eq!(conn, Conclusion::Value(InferredType::FirstParam { package: "Base".to_string() }));
+}
+
+/// A method that answers through a call on its invocant picks that call's
+/// method by the caller's class, so a subclass that overrides it gets
+/// another answer: no constant is stored. The method it calls has no such
+/// call and keeps its constant.
+#[test]
+fn an_answer_through_a_call_on_the_invocant_is_not_stored_as_a_constant() {
+    use crate::model::witnesses::Conclusion;
+    let src = "package VA;\nsub new { bless {}, shift }\npackage VBase;\nsub thing { return VA->new }\nsub make { my $self = shift; return $self->thing }\n1;\n";
+    let make = stored_return(src, "VBase", "make");
+    assert!(!matches!(make, Conclusion::Value(_)), "stored as a constant: {make:?}");
+    let thing = stored_return(src, "VBase", "thing");
+    assert!(matches!(thing, Conclusion::Value(_)), "{thing:?}");
+}
