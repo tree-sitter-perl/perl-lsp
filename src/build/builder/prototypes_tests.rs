@@ -184,3 +184,29 @@ fn a_half_typed_constraint_still_builds() {
     let fa = build(&create_parser().parse(src, None).unwrap(), src.as_bytes());
     assert!(methods(&fa).iter().any(|n| n == "after_it"), "{:?}", methods(&fa));
 }
+
+/// An XS module's prototypes are in no Perl source; its plugin states them.
+#[test]
+fn an_xs_modules_unary_subs_come_from_its_table() {
+    assert_eq!(
+        rewritten("use Scalar::Util qw(blessed refaddr);\nmy $ok = blessed $x && $x->isa('Foo');\nmy $same = refaddr $l == refaddr $r;\n"),
+        "use Scalar::Util qw(blessed refaddr);\nmy $ok = blessed( $x) && $x->isa('Foo');\nmy $same = refaddr( $l) == refaddr $r;\n",
+    );
+    // Without the module the name is anyone's.
+    assert_eq!(planned("my $ok = blessed $x && $x->isa('Foo');\n").1, Vec::new());
+}
+
+/// With the call read as Perl reads it, the guard is `blessed($x)` and the
+/// right-hand side sees `$x` as an object.
+#[test]
+fn a_blessed_guard_narrows_past_the_conjunction() {
+    let src = "package A;\nuse Scalar::Util qw(blessed);\nsub f { my ($x) = @_; if (blessed $x && $x->isa('Foo')) { return $x } return; }\n1;\n";
+    let mut parser = create_parser();
+    let tree = parser.parse(src, None).unwrap();
+    let with = build(&tree, src.as_bytes());
+    let bare = src.replace("blessed $x &&", "blessed($x) &&");
+    let tree = parser.parse(&bare, None).unwrap();
+    let written = build(&tree, bare.as_bytes());
+    assert_eq!(with.guard_sites.len(), written.guard_sites.len());
+    assert!(!with.guard_sites.is_empty());
+}
