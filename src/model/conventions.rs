@@ -387,12 +387,6 @@ pub fn version_enables_strict(version: &str) -> bool {
     use_version(version).is_some_and(|v| v >= (5, 11))
 }
 
-/// Whether `use VERSION` turns the `signatures` feature on: the bundles
-/// from 5.36 carry it.
-pub fn version_enables_signatures(version: &str) -> bool {
-    use_version(version).is_some_and(|v| v >= (5, 36))
-}
-
 /// The `(major, minor)` a `use VERSION` names.
 fn use_version(version: &str) -> Option<(u32, u32)> {
     let text = version.replace('_', "");

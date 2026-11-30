@@ -77,11 +77,15 @@ fn a_sub_with_no_unary_prototype_keeps_its_list() {
     assert_eq!(planned("sub rest(@) { 1 }\nmy @a = (rest $x, 2);\n").1, Vec::new());
 }
 
+/// `sub f($)` is a prototype wherever the grammar read it as one, and a
+/// named parameter is a signature: no `use` line is consulted.
 #[test]
-fn under_signatures_the_parentheses_are_a_signature() {
-    assert_eq!(planned("use v5.36;\nsub one($) { 1 }\nmy @a = (one $x, 2);\n").1, Vec::new());
-    assert_eq!(planned("use feature 'signatures';\nsub one($) { 1 }\nmy @a = (one $x, 2);\n").1, Vec::new());
-    // The attribute is a prototype whatever the features.
+fn the_grammar_decides_prototype_or_signature() {
+    assert_eq!(
+        rewritten("use v5.36;\nsub one($) { 1 }\nmy @a = (one $x, 2);\n"),
+        "use v5.36;\nsub one($) { 1 }\nmy @a = (one( $x), 2);\n",
+    );
+    assert_eq!(planned("sub one($v) { 1 }\nmy @a = (one $x, 2);\n").1, Vec::new());
     assert_eq!(
         rewritten("use v5.36;\nsub one :prototype($) ($v) { 1 }\nmy @a = (one $x, 2);\n"),
         "use v5.36;\nsub one :prototype($) ($v) { 1 }\nmy @a = (one( $x), 2);\n",

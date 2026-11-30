@@ -15,21 +15,20 @@ use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 use crate::build::plugin::PluginRegistry;
 use crate::cst::perl::{Field, Kind};
 use crate::cst::NodeExt;
-use crate::model::conventions::{prototype_is_unary, version_enables_signatures};
+use crate::model::conventions::prototype_is_unary;
 
 /// What the pre-walk pass collects for the plan: the prototypes the file
 /// declares, the modules it uses, and its parenless calls.
 #[derive(Default)]
 pub(super) struct PrototypeSurvey<'t> {
     /// Each declared sub: whether its prototype is unary, by the attribute
-    /// (`:prototype($)`) and by the parentheses after the name (`sub f($)`).
+    /// (`:prototype($)`) and by the parentheses after the name (`sub f($)`)
+    /// where the grammar read them as a prototype. Whether `signatures` is
+    /// on there is the grammar's call: the feature mostly arrives through a
+    /// module that re-imports it, which no `use` line in the file names.
     declared: HashMap<&'t str, Declared>,
     modules: HashSet<&'t str>,
     calls: Vec<Node<'t>>,
-    /// The file turns `signatures` on somewhere: `sub f($)` is then a
-    /// signature. File-wide where the feature is lexical, which errs to
-    /// leaving the call as parsed.
-    signatures: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -62,10 +61,6 @@ impl<'t> PrototypeSurvey<'t> {
                 if let Some(module) = n.field_text(Field::Module, src) {
                     self.modules.insert(module);
                 }
-                self.signatures |= n.text(src).is_some_and(|t| t.contains("signatures"));
-            }
-            Kind::UseVersionStatement => {
-                self.signatures |= n.field_text(Field::Version, src).is_some_and(version_enables_signatures);
             }
             _ => {}
         }
@@ -85,8 +80,7 @@ impl<'t> PrototypeSurvey<'t> {
             .filter(|name| !self.declared.contains_key(name))
             .collect();
         for (name, d) in &self.declared {
-            let parens = if self.signatures { None } else { d.parens };
-            if d.attribute.or(parens) == Some(true) {
+            if d.attribute.or(d.parens) == Some(true) {
                 unary.insert(name);
             }
         }

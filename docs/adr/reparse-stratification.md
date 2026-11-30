@@ -125,8 +125,10 @@ core files, 8 had a site (39 sites, 2.8 ms of reparse in total).
 
 Limits, each a later slice of the same phase: a prototype declared in another
 file (it rides the dependency's Surface, the fact fixpoint above); the open
-document's own tree, which cursor-time readers use, is still the first parse;
-the `signatures` gate is file-wide where the feature is lexical.
+document's own tree, which cursor-time readers use, is still the first parse.
+Whether `sub f($)` is a prototype or a one-placeholder signature is the
+grammar's reading: `signatures` mostly arrives through a re-importing module,
+so no in-file check can answer it.
 
 **Multimethod dispatch is an unexplored generalization, not started.**
 `ReturnExpr::UnionOnArgs { branches: Vec<(ArgGuard, ReturnExpr)> }` is
