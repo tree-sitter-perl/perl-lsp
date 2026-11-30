@@ -404,6 +404,22 @@ fn test_receiver_polymorphic_ctor_types_to_subclass() {
 }
 
 #[test]
+fn a_parenthesized_bless_class_reads_like_a_bare_one() {
+    // `bless $c, (ref $self || $self)` is DBIx::Class::Schema::clone's
+    // spelling; parens around the class change nothing in Perl.
+    let fa = build_fa(
+        "package Base;\nsub new { my $class = shift; bless {}, (ref $class || $class) }\nsub clone { my $self = shift; my $c = {}; bless $c, (ref $self || $self); return $c }\nsub fixed { my $h = {}; bless $h, ('Base'); return $h }\npackage Child;\nuse parent -norequire, 'Base';\n",
+    );
+    for (class, method, want) in [("Child", "new", "Child"), ("Child", "clone", "Child"), ("Base", "clone", "Base"), ("Base", "fixed", "Base")] {
+        assert_eq!(
+            fa.find_method_return_type(class, method, None, Some(0)),
+            Some(InferredType::ClassName(want.into())),
+            "{class}->{method}",
+        );
+    }
+}
+
+#[test]
 fn test_non_bless_hashref_stays_hashref() {
     // Regression: a hashref that's never blessed keeps its HashRef type.
     let src = "sub mk {\n  my $h = {};\n  return $h;\n}\n";
