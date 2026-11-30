@@ -262,11 +262,14 @@ type MemoEntry = (std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>, u32)
 pub(super) struct ChaseTrace {
     rungs: Vec<super::ConclusionKey>,
     poison: bool,
+    /// A call chose its method by the class of an invocant no caller had
+    /// supplied: the answer is one caller's, not every caller's.
+    through_invocant: bool,
 }
 
 impl ChaseTrace {
     fn is_empty(&self) -> bool {
-        self.rungs.is_empty() && !self.poison
+        self.rungs.is_empty() && !self.poison && !self.through_invocant
     }
 }
 
@@ -306,6 +309,7 @@ impl EffectFrame {
     /// or a memo hit's replay). Below a combining frame a rung is poison, as a
     /// rung recorded there directly is.
     fn absorb(&mut self, at: u32, e: &ChaseTrace) {
+        self.effect.through_invocant |= e.through_invocant;
         if at > self.depth {
             if !e.is_empty() {
                 crate::util::ghost_stats::count("residual.under_opaque");
@@ -1101,6 +1105,11 @@ impl QueryState {
         self.open_effect().effect.poison = true;
     }
 
+    /// A call dispatched on an invocant no caller supplied.
+    fn went_through_invocant(&mut self) {
+        self.open_effect().effect.through_invocant = true;
+    }
+
     fn open_effect(&mut self) -> &mut EffectFrame {
         self.effects.last_mut().expect("the query's own effect frame is never popped")
     }
@@ -1249,6 +1258,17 @@ fn receiver_key(r: &Option<InferredType>) -> Option<String> {
 /// `Operator(RowOf(Receiver))` (DBIC `find`) needs to project the row
 /// class. Same class, strictly more information; the value answers the
 /// projection (rule #10), the chase never inspects the shape.
+/// `t` with each invocant it holds settled to the object `receiver` names
+/// for a method of that invocant's package.
+pub(super) fn settle_invocant(t: InferredType, receiver: &Option<InferredType>, ctx: Option<&BagContext>) -> InferredType {
+    if !t.names_invocant() {
+        return t;
+    }
+    t.settle_invocant(&mut |package| {
+        fresh_dispatch_receiver(receiver, package, ctx).unwrap_or_else(|| InferredType::ClassName(package.to_string()))
+    })
+}
+
 pub(super) fn fresh_dispatch_receiver(
     incoming: &Option<InferredType>,
     class: &str,
@@ -1500,16 +1520,28 @@ impl ReducerRegistry {
         bag: &WitnessBag,
         q: &ReducerQuery,
     ) -> (ReducedValue, Option<Vec<super::ConclusionKey>>) {
+        let (out, residuals, _) = self.query_traced(bag, q);
+        (out, residuals)
+    }
+
+    /// `query_with_residuals`, and whether the chase chose a method by the
+    /// class of an invocant nobody supplied.
+    pub fn query_traced(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+    ) -> (ReducedValue, Option<Vec<super::ConclusionKey>>, bool) {
         let (out, effect) = self.query_effect(bag, q);
+        let through = effect.through_invocant;
         if effect.poison || effect.rungs.is_empty() {
-            return (out, None);
+            return (out, None, through);
         }
         // Order preserved, duplicates dropped: the same parent can be reached
         // by two candidate files, and a repeated rung would make the walk redo
         // work rather than change its answer.
         let mut seen = std::collections::HashSet::new();
         let rungs = effect.rungs.into_iter().filter(|k| seen.insert(k.clone())).collect();
-        (out, Some(rungs))
+        (out, Some(rungs), through)
     }
 
     /// Query the registry for the first reducer returning a non-`None`
@@ -1523,7 +1555,12 @@ impl ReducerRegistry {
     /// bag) and the inheritance fallback (which crosses bags), closing
     /// mutual-inheritance loops that span files.
     pub fn query(&self, bag: &WitnessBag, q: &ReducerQuery) -> ReducedValue {
-        self.query_effect(bag, q).0
+        // An invocant is a value of the chase and of the stored conclusions.
+        // A reader outside gets the object its query named, or the class.
+        match self.query_effect(bag, q).0 {
+            ReducedValue::Type(t) => ReducedValue::Type(settle_invocant(t, &q.receiver, q.context)),
+            v => v,
+        }
     }
 
     fn query_effect(&self, bag: &WitnessBag, q: &ReducerQuery) -> (ReducedValue, ChaseTrace) {
@@ -2422,6 +2459,9 @@ impl ReducerRegistry {
                     ) {
                         super::Outcome::Answer(t) => {
                             crate::util::ghost_stats::count("consult.baked_answer");
+                            // A stored invocant is settled as the live fold
+                            // settles it: only with a receiver in hand.
+                            let t = if q.receiver.is_some() { settle_invocant(t, &q.receiver, q.context) } else { t };
                             let v = ReducedValue::Type(t);
                             // The memo still gets the answer. A
                             // baked hit is cheap but not free, and
@@ -4080,7 +4120,15 @@ impl ReducerRegistry {
         if self.invoke_ends(bag, q, state, site, callee, receiver).is_some_and(|e| !e.completes()) {
             return Some(InferredType::Never);
         }
-        let recv = receiver.and_then(|r| self.operand_type(bag, q, state, site, r)).map(InferredType::into_invocant);
+        let recv = receiver.and_then(|r| self.operand_type(bag, q, state, site, r));
+        // The class of an invocant nobody supplied picks the method here:
+        // a subclass caller may reach another one.
+        if recv.as_ref().is_some_and(InferredType::names_invocant)
+            && matches!(callee, Callee::Method { lookup: Lookup::Receiver, .. } | Callee::Construct { lookup: Lookup::Receiver })
+        {
+            state.went_through_invocant();
+        }
+        let recv = recv.map(InferredType::into_invocant);
         // Positional argument types up to the first spread; an operand that
         // types nothing holds its position as `Unknown`. A named argument
         // fills no place: the places after it count without it.
@@ -4236,6 +4284,8 @@ impl ReducerRegistry {
             })
         });
         let constructs = matches!(callee, Callee::Method { constructs: true, .. });
+        // An invocant leaves its method as the object this call passed.
+        let found = found.map(|t| settle_invocant(t, &recv, q.context));
         found.or_else(|| {
             constructs
                 .then(|| recv?.class_name().map(|c| InferredType::ClassName(c.to_string())))
@@ -5158,6 +5208,9 @@ fn follow_one(
             }
             let map = map?;
             match map.evaluate(&key, recv.as_ref(), ar, args) {
+                // An invocant under a receiver needs the class order to
+                // settle, which a walk over stored maps does not hold.
+                super::Outcome::Answer(t) if t.names_invocant() && recv.is_some() => return None,
                 super::Outcome::Answer(t) => return Some(t),
                 // This candidate proves nothing; the ladder moves on, exactly
                 // as the live chase's candidate loop does.

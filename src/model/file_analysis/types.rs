@@ -1278,6 +1278,51 @@ impl InferredType {
         }
     }
 
+    /// Whether the value is, or holds, a method's own invocant: a value
+    /// that stands for whatever object the method is called on.
+    pub fn names_invocant(&self) -> bool {
+        use InferredType::*;
+        match self {
+            FirstParam { .. } => true,
+            Optional(t) | Open(t) | TypeConstraintOf(Some(t)) => t.names_invocant(),
+            Branded { base, .. } => base.names_invocant(),
+            Union(arms) => arms.iter().any(InferredType::names_invocant),
+            Sequence(v) | Parametric(ParametricType::Instance { args: v, .. }) => {
+                v.iter().any(InferredType::names_invocant)
+            }
+            HashWithKeys { keys, .. } => keys.iter().any(|(_, v)| v.as_ref().is_some_and(|t| t.names_invocant())),
+            _ => false,
+        }
+    }
+
+    /// The value with each invocant it holds replaced by what `f` says a
+    /// method of that package was called on.
+    pub fn settle_invocant(self, f: &mut dyn FnMut(&str) -> InferredType) -> InferredType {
+        use InferredType::*;
+        match self {
+            FirstParam { package } => f(&package),
+            Optional(t) => Optional(Box::new(t.settle_invocant(f))),
+            Open(t) => Open(Box::new(t.settle_invocant(f))),
+            TypeConstraintOf(Some(t)) => TypeConstraintOf(Some(Box::new(t.settle_invocant(f)))),
+            Branded { base, marks } => Branded { base: Box::new(base.settle_invocant(f)), marks },
+            Union(arms) => arms.map(|a| a.clone().settle_invocant(f)),
+            Sequence(v) => Sequence(v.into_iter().map(|e| e.settle_invocant(f)).collect()),
+            Parametric(ParametricType::Instance { base, args }) => Parametric(ParametricType::Instance {
+                base,
+                args: args.into_iter().map(|a| a.settle_invocant(f)).collect(),
+            }),
+            HashWithKeys { mut keys, open } => {
+                for (_, v) in keys.to_mut().iter_mut() {
+                    if let Some(b) = v.take() {
+                        *v = Some(Box::new(b.settle_invocant(f)));
+                    }
+                }
+                HashWithKeys { keys, open }
+            }
+            t => t,
+        }
+    }
+
     /// This value as the receiver a method called on it runs with: a
     /// string naming a class calls the class's method (`(ref $self)->new`),
     /// whose `$class` is that class.

@@ -921,7 +921,7 @@ fn bake_one(
     // before a `Value` is licensed: an answer that moves with the receiver is
     // exactly what `Value` may not represent.
     let probe = |receiver: Option<InferredType>, arity: Option<u32>| {
-        registry.query_with_residuals(
+        registry.query_traced(
             bag,
             &ReducerQuery {
                 attachment: att,
@@ -938,7 +938,7 @@ fn bake_one(
         )
     };
 
-    let (bare, bare_residuals) = probe(None, None);
+    let (bare, bare_residuals, through_invocant) = probe(None, None);
     crate::util::ghost_stats::count("bake.attempted");
     let ReducedValue::Type(t) = bare else {
         crate::util::ghost_stats::count("bake.no_bare_answer");
@@ -1023,20 +1023,27 @@ fn bake_one(
         return Conclusion::OpenNone(open_reason);
     };
 
+    // A call inside chose its method by the invocant's class: a subclass
+    // caller may reach an override, so the answer is this class's alone.
+    if through_invocant {
+        crate::util::ghost_stats::count("bake.through_invocant");
+        return Conclusion::OpenNone(OpenReason::BinderDependent);
+    }
     // A receiver the file cannot have produced. If the answer moves, the
     // conclusion is binder-dependent and must not be a constant.
-    let (probed, _) = probe(
-        Some(InferredType::ClassName(
-            "Perl::LSP::ConclusionProbe".to_string(),
-        )),
-        Some(1),
-    );
+    let probe_receiver = Some(InferredType::ClassName(
+        "Perl::LSP::ConclusionProbe".to_string(),
+    ));
+    let (probed, _, _) = probe(probe_receiver.clone(), Some(1));
+    // An invocant in the answer says how it moves with the receiver, so it
+    // is compared as that receiver settles it.
+    let t_settled = super::registry::settle_invocant(t.clone(), &probe_receiver, ctx);
     let demote = |why: &'static str, reason: OpenReason| {
         crate::util::ghost_stats::count(why);
         Conclusion::OpenNone(reason)
     };
     match probed {
-        ReducedValue::Type(t2) if t2 == t => {
+        ReducedValue::Type(t2) if t2 == t_settled => {
             crate::util::ghost_stats::count("bake.value");
             Conclusion::Value(t)
         }
