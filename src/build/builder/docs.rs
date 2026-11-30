@@ -98,16 +98,21 @@ impl<'a> Builder<'a> {
     }
 
     /// A key a sub's own POD section lists (`=item priority` under
-    /// `=head2 enqueue`) is documented at the item, owned by that sub. The
-    /// list alone does not say which side the key is on, what the sub
-    /// takes or what it gives back, so it is `HashKeyOwner::Documented`:
-    /// read at a key either side writes, never offered. A section counts
-    /// only under the name of a sub the file declares.
+    /// `=head2 enqueue`) is declared at the item, owned by that sub. A
+    /// section counts only under the name of a sub the file declares.
+    ///
+    /// A list alone does not say which side its keys are on, what the sub
+    /// takes or what it gives back, so its keys are `Documented`: read at a
+    /// key either side writes, never offered. A list is the sub's input
+    /// when one of its keys is: the section's own code passes it to the
+    /// sub, or the sub's code already declares it among its input. The
+    /// whole list then takes that key's slot. A key two lists of the
+    /// section both name says nothing about either.
     pub(super) fn mint_documented_keys(&mut self) {
         if self.pod_texts.is_empty() {
             return;
         }
-        let mut minted: std::collections::HashSet<(Option<String>, String, String)> = Default::default();
+        let mut minted: std::collections::HashSet<(String, HashKeyOwner)> = Default::default();
         let pods = std::mem::take(&mut self.pod_texts);
         for (start_row, pod_text) in &pods {
             for section in crate::build::pod::extract_key_sections(pod_text) {
@@ -115,32 +120,106 @@ impl<'a> Builder<'a> {
                     .filter(|s| matches!(s.detail, SymbolDetail::Sub { .. }) && s.name == section.sub_name)
                     .map(|s| s.package.clone())
                     .collect();
+                let mut named = std::collections::HashMap::<&str, usize>::new();
+                for list in &section.lists {
+                    for k in list.iter().map(|k| k.key.as_str()).collect::<std::collections::HashSet<_>>() {
+                        *named.entry(k).or_default() += 1;
+                    }
+                }
+                let telling = |k: &crate::build::pod::KeyDoc| named.get(k.key.as_str()) == Some(&1);
                 for package in owners {
-                    for key in section.lists.iter().flatten() {
-                        if !minted.insert((package.clone(), section.sub_name.clone(), key.key.clone())) {
-                            continue;
+                    let input = HashKeyOwner::named_input(package.clone(), section.sub_name.clone());
+                    let params = self.local_params_of(&input);
+                    let shown = example_key_slots(&section.examples, &section.sub_name, params.as_deref());
+                    let declared = self.declared_input_slots(&input);
+                    for list in &section.lists {
+                        let slot = list.iter().filter(|k| telling(k)).find_map(|k| shown.get(&k.key))
+                            .or_else(|| list.iter().filter(|k| telling(k)).find_map(|k| declared.get(&k.key)));
+                        let owner = match slot {
+                            Some(slot) => input.clone().with_slot(*slot),
+                            None => HashKeyOwner::Documented {
+                                package: package.clone().map(String::into_boxed_str),
+                                name: section.sub_name.as_str().into(),
+                            },
+                        };
+                        for key in list {
+                            if !minted.insert((key.key.clone(), owner.clone())) {
+                                continue;
+                            }
+                            let row = start_row + key.row;
+                            let span = Span {
+                                start: Point { row, column: key.cols.0 },
+                                end: Point { row, column: key.cols.1 },
+                            };
+                            let detail = SymbolDetail::HashKeyDef { owner: owner.clone(), is_dynamic: false };
+                            let id = self.add_symbol_in_scope(
+                                ScopeId(0), key.key.clone(), SymKind::HashKeyDef, span, span, detail,
+                                Namespace::Language, package.clone(),
+                            );
+                            let p = self.presentation_mut(id);
+                            p.hide_in_outline = true;
+                            p.doc = Some(key.markdown.clone());
                         }
-                        let row = start_row + key.row;
-                        let span = Span {
-                            start: Point { row, column: key.cols.0 },
-                            end: Point { row, column: key.cols.1 },
-                        };
-                        let owner = HashKeyOwner::Documented {
-                            package: package.clone().map(String::into_boxed_str),
-                            name: section.sub_name.as_str().into(),
-                        };
-                        let detail = SymbolDetail::HashKeyDef { owner, is_dynamic: false };
-                        let id = self.add_symbol_in_scope(
-                            ScopeId(0), key.key.clone(), SymKind::HashKeyDef, span, span, detail,
-                            Namespace::Language, package.clone(),
-                        );
-                        let p = self.presentation_mut(id);
-                        p.hide_in_outline = true;
-                        p.doc = Some(key.markdown.clone());
                     }
                 }
             }
         }
         self.pod_texts = pods;
+    }
+
+    /// The keys the file's code declares among `input`'s callable's
+    /// input, each at its slot.
+    fn declared_input_slots(&self, input: &HashKeyOwner) -> std::collections::HashMap<String, crate::model::file_analysis::InputSlot> {
+        self.symbols
+            .iter()
+            .filter_map(|s| match &s.detail {
+                SymbolDetail::HashKeyDef { owner, .. } if owner.clone().with_slot(Default::default()) == *input => {
+                    Some((s.name.clone(), owner.input_slot()?))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// The keys `examples` passes to calls of `sub_name`, each at the slot of
+/// the callee's input a real call there would bind it to.
+fn example_key_slots(
+    examples: &str,
+    sub_name: &str,
+    params: Option<&[crate::model::file_analysis::ParamInfo]>,
+) -> std::collections::HashMap<String, crate::model::file_analysis::InputSlot> {
+    let mut out = std::collections::HashMap::new();
+    if !examples.contains(sub_name) {
+        return out;
+    }
+    let Some(tree) = super::with_fragment_parser(|p| p.parse(examples, None)) else { return out };
+    let src = examples.as_bytes();
+    let mut calls = Vec::new();
+    calls_named(tree.root_node(), src, sub_name, &mut calls);
+    for call in calls {
+        let Some(args) = call.field(Field::Arguments) else { continue };
+        let elements = if crate::cst::is_list_literal(args) { crate::cst::list_elements(args) } else { vec![args] };
+        // A method call's receiver fills the first parameter (`$_[0]`).
+        let receiver = call.is(Kind::MethodCallExpression).then_some(crate::model::conventions::PERL_SPELLINGS.receiver);
+        for group in super::extract::arg_key_groups(&elements, params, receiver) {
+            let slot = group.slot.unwrap_or_default();
+            for (key, _) in group.pairs {
+                if let Some((text, false)) = super::extract::key_text(key, src) {
+                    out.entry(text).or_insert(slot);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Every call of `name` at or under `node`.
+fn calls_named<'t>(node: Node<'t>, src: &[u8], name: &str, out: &mut Vec<Node<'t>>) {
+    if crate::cst::extract_call_name(node, src).as_deref() == Some(name) {
+        out.push(node);
+    }
+    for child in node.elements() {
+        calls_named(child, src, name, out);
     }
 }

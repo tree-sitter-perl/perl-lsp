@@ -1,6 +1,7 @@
 //! Keys a sub's POD lists (`=item KEY` under `=head2 SUB`).
 
 use super::*;
+use crate::model::file_analysis::InputSlot;
 
 const STATS: &str = "package P;
 sub stats { my $self = shift; return $self->{s} }
@@ -105,4 +106,170 @@ Number of active jobs.
 ";
     let fa = build_fa(src);
     assert_eq!(fa.find_definition(Point::new(2, 33), None).map(|s| s.start.row), Some(1));
+}
+
+fn owners_of<'f>(fa: &'f FileAnalysis, key: &str) -> Vec<&'f HashKeyOwner> {
+    fa.symbols()
+        .iter()
+        .filter(|s| s.name == key)
+        .filter_map(|s| match &s.detail {
+            SymbolDetail::HashKeyDef { owner, .. } => Some(owner),
+            _ => None,
+        })
+        .collect()
+}
+
+fn input(sub: &str, slot: InputSlot) -> HashKeyOwner {
+    HashKeyOwner::Input { package: Some("Q".into()), name: sub.into(), slot }
+}
+
+/// The section's own code passes one of a list's keys to the sub: the
+/// list is what the sub takes, every key of it, at the slot that call
+/// binds the key to.
+#[test]
+fn a_list_the_example_passes_from_is_the_subs_input() {
+    let src = "package Q;
+sub enqueue { my ($self, $task, $args, $o) = @_; $self->backend->enqueue($task, $args, $o) }
+
+=head2 enqueue
+
+  my $id = $q->enqueue(foo => [@args] => {priority => 1});
+
+These options are available:
+
+=over
+
+=item attempts
+
+How often to try.
+
+=item priority
+
+Higher runs first.
+
+=back
+
+=cut
+";
+    let fa = build_fa(src);
+    let at3 = input("enqueue", InputSlot::At(3));
+    assert_eq!(owners_of(&fa, "priority"), vec![&at3]);
+    assert_eq!(owners_of(&fa, "attempts"), vec![&at3], "the list takes its placed key's slot");
+}
+
+/// The sub's code already declares one of a list's keys among its input:
+/// the list is what the sub takes.
+#[test]
+fn a_list_the_code_reads_from_is_the_subs_input() {
+    let src = "package Q;
+sub new { my ($class, %o) = @_; my $case = $o{case}; bless {}, $class }
+
+=head2 new
+
+=over
+
+=item case
+
+Upper or lower.
+
+=item logic
+
+C<AND> or C<OR>.
+
+=back
+
+=cut
+";
+    let fa = build_fa(src);
+    let named = input("new", InputSlot::Named);
+    assert!(owners_of(&fa, "logic") == vec![&named], "{:?}", owners_of(&fa, "logic"));
+    assert!(owners_of(&fa, "case").iter().all(|o| **o == named));
+}
+
+/// One section lists what the sub takes and what it gives back. The
+/// example places the first list; the second stays documented, and a key
+/// both lists name places neither.
+#[test]
+fn a_key_two_lists_name_places_neither() {
+    let src = "package Q;
+sub jobs { my ($self, $o) = @_; $self->backend->list_jobs($o) }
+
+=head2 jobs
+
+  my $jobs = $q->jobs({states => ['failed'], notes => ['x']});
+
+These options are currently available:
+
+=over
+
+=item notes
+
+Only jobs with these notes.
+
+=item states
+
+Only jobs in these states.
+
+=back
+
+These fields are currently available:
+
+=over
+
+=item notes
+
+The job's notes.
+
+=item state
+
+The job's state.
+
+=back
+
+=cut
+";
+    let fa = build_fa(src);
+    let options = input("jobs", InputSlot::At(1));
+    let fields = HashKeyOwner::Documented { package: Some("Q".into()), name: "jobs".into() };
+    assert_eq!(owners_of(&fa, "states"), vec![&options]);
+    assert_eq!(owners_of(&fa, "state"), vec![&fields]);
+    assert_eq!(owners_of(&fa, "notes"), vec![&options, &fields]);
+}
+
+/// Nothing places a list: its keys stay documented.
+#[test]
+fn an_unplaced_list_stays_documented() {
+    let fa = build_fa(STATS);
+    assert!(owners_of(&fa, "active").iter().all(|o| matches!(o, HashKeyOwner::Documented { .. })));
+}
+
+/// A key a placed list declares links an in-file call the way the sub's
+/// own reads do: the call's key binds to the sub's input and reaches the
+/// item.
+#[test]
+fn an_in_file_call_reaches_a_placed_key() {
+    let src = "package Q;
+sub connect { my ($self, %o) = @_; $self->open(%o) }
+sub run { Q->connect(address => 'x', port => 1) }
+
+=head2 connect
+
+  Q->connect(address => 'localhost');
+
+=over
+
+=item address
+
+The host.
+
+=item port
+
+The port.
+
+=back
+
+=cut
+";
+    let fa = build_fa(src);
+    assert_eq!(fa.find_definition(Point::new(2, 39), None).map(|s| s.start), Some(Point::new(14, 6)));
 }

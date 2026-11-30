@@ -251,6 +251,9 @@ pub struct KeySection {
     pub sub_name: String,
     /// Each outermost `=over` list that names at least one key.
     pub lists: Vec<Vec<KeyDoc>>,
+    /// The section's verbatim paragraphs outside its lists, joined: the
+    /// code it shows, as Perl source.
+    pub examples: String,
 }
 
 /// Every `=head2 SUB` section that lists keys: an `=item` of an
@@ -298,7 +301,7 @@ pub fn extract_key_sections(pod_text: &str) -> Vec<KeySection> {
                         .then(|| get_content_text(&child, bytes))
                         .and_then(|c| c.split(|ch: char| ch == '(' || ch.is_whitespace()).next().map(str::to_string))
                         .filter(|n| !n.is_empty())
-                        .map(|sub_name| KeySection { sub_name, lists: Vec::new() });
+                        .map(|sub_name| KeySection { sub_name, lists: Vec::new(), examples: String::new() });
                     continue;
                 }
                 "=over" => {
@@ -332,7 +335,14 @@ pub fn extract_key_sections(pod_text: &str) -> Vec<KeySection> {
                 _ => {}
             }
         }
-        if let Some(k) = current.as_mut() {
+        if depth == 0 {
+            if let (Some(s), true) = (section.as_mut(), child.is(Kind::VerbatimParagraph)) {
+                if let Ok(text) = child.utf8_text(bytes) {
+                    s.examples.push_str(text);
+                    s.examples.push('\n');
+                }
+            }
+        } else if let Some(k) = current.as_mut() {
             render_node(child, bytes, &mut k.markdown);
         }
     }

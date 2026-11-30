@@ -544,21 +544,7 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn extract_key_text(&self, key_node: Node<'a>) -> Option<(String, bool)> {
-        match key_node.kind_of() {
-            Kind::AutoquotedBareword => {
-                key_node.utf8_text(self.source).ok().map(|s| (s.to_string(), false))
-            }
-            Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
-                let inner = crate::cst::string_content_text(key_node, self.source).unwrap_or_default();
-                let is_dynamic = key_node.is(Kind::InterpolatedStringLiteral)
-                    && (inner.contains('$') || inner.contains('@'));
-                Some((inner, is_dynamic))
-            }
-            _ => {
-                // Dynamic key (variable, expression)
-                key_node.utf8_text(self.source).ok().map(|s| (s.to_string(), true))
-            }
-        }
+        key_text(key_node, self.source)
     }
 
     pub(super) fn detect_anon_hash_owner(&self, anon_hash: Node<'a>) -> Option<HashKeyOwner> {
@@ -716,34 +702,23 @@ impl<'a> Builder<'a> {
         self.emit_arg_elements(&elements, &gate, receiver);
     }
 
-    /// The keys a call's written arguments pass: each hash literal's,
-    /// at its place, and the names its flat pairs pass, from where the
-    /// callee's named arguments begin.
+    /// The keys a call's written arguments pass, each bound as `gate`
+    /// says at the slot `arg_key_groups` places it in.
     pub(super) fn emit_arg_elements(&mut self, elements: &[Node<'a>], gate: &Gate, receiver: Option<crate::model::file_analysis::ReceiverParam>) {
-        use crate::model::file_analysis::slot_at_place;
         let owner = match gate {
             Gate::Strict(o) | Gate::StrictOrDefer(o, _) | Gate::Open(o) | Gate::ColumnKeyed(o, _) => Some(o),
             Gate::Deferred(_) => None,
         };
         let params = owner.and_then(|o| self.local_params_of(o));
-        for (i, el) in elements.iter().enumerate() {
-            if el.is(Kind::AnonymousHashExpression) {
-                let place = i as u32;
-                let gate = match (gate, &params) {
-                    (Gate::Strict(o), Some(ps)) => Gate::Strict(o.clone().with_slot(slot_at_place(ps, receiver, place))),
-                    (Gate::StrictOrDefer(o, c), Some(ps)) => Gate::StrictOrDefer(o.clone().with_slot(slot_at_place(ps, receiver, place)), *c),
-                    (Gate::Open(o), Some(ps)) => Gate::Open(o.clone().with_slot(slot_at_place(ps, receiver, place))),
-                    _ => gate.clone(),
-                };
-                self.emit_arg_key_pairs(crate::cst::pair_nodes(*el), &gate, Some(place));
-            }
+        for group in arg_key_groups(elements, params.as_deref(), receiver) {
+            let gate = match (gate, group.slot) {
+                (Gate::Strict(o), Some(slot)) => Gate::Strict(o.clone().with_slot(slot)),
+                (Gate::StrictOrDefer(o, c), Some(slot)) => Gate::StrictOrDefer(o.clone().with_slot(slot), *c),
+                (Gate::Open(o), Some(slot)) => Gate::Open(o.clone().with_slot(slot)),
+                _ => gate.clone(),
+            };
+            self.emit_arg_key_pairs(group.pairs, &gate, group.place);
         }
-        // A callee that takes places before its names (`my ($x, %o) = @_`)
-        // reads its pairs after them.
-        // TODO(named-arg-binding): a callee another file declares pairs from
-        // the first argument; its places are the index's to count.
-        let first = params.as_deref().map_or(0, |ps| crate::model::file_analysis::named_offset(ps, receiver)).min(elements.len());
-        self.emit_arg_key_pairs(crate::cst::pair_nodes_in(&elements[first..]), gate, None);
     }
 
     /// The parameters of the callable `owner` is the input of, where this
@@ -1018,3 +993,55 @@ impl ElementWrite {
     }
 }
 
+/// A key node's text, and whether it is dynamic (a variable, an
+/// expression, an interpolating string that interpolates).
+pub(super) fn key_text(key_node: Node, source: &[u8]) -> Option<(String, bool)> {
+    match key_node.kind_of() {
+        Kind::AutoquotedBareword => key_node.utf8_text(source).ok().map(|s| (s.to_string(), false)),
+        Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
+            let inner = crate::cst::string_content_text(key_node, source).unwrap_or_default();
+            let is_dynamic = key_node.is(Kind::InterpolatedStringLiteral) && (inner.contains('$') || inner.contains('@'));
+            Some((inner, is_dynamic))
+        }
+        _ => key_node.utf8_text(source).ok().map(|s| (s.to_string(), true)),
+    }
+}
+
+/// The key pairs one call's written arguments pass, together.
+pub(super) struct ArgKeyGroup<'t> {
+    /// The written argument whose hash literal holds them; `None` for the
+    /// call's flat pairs.
+    pub place: Option<u32>,
+    /// Where in the callee's input they sit, where the callee's
+    /// parameters say; else the call's owner keeps its own.
+    pub slot: Option<crate::model::file_analysis::InputSlot>,
+    pub pairs: Vec<(Node<'t>, Node<'t>)>,
+}
+
+/// The keys a call's written arguments pass: each hash literal's, at its
+/// place, and the names its flat pairs pass, from where the callee's named
+/// arguments begin. `params` are the callee's, where the file declares it.
+pub(super) fn arg_key_groups<'t>(
+    elements: &[Node<'t>],
+    params: Option<&[crate::model::file_analysis::ParamInfo]>,
+    receiver: Option<crate::model::file_analysis::ReceiverParam>,
+) -> Vec<ArgKeyGroup<'t>> {
+    use crate::model::file_analysis::{named_offset, slot_at_place};
+    let mut out: Vec<ArgKeyGroup<'t>> = elements
+        .iter()
+        .enumerate()
+        .filter(|(_, el)| el.is(Kind::AnonymousHashExpression))
+        .map(|(i, el)| ArgKeyGroup {
+            place: Some(i as u32),
+            slot: params.map(|ps| slot_at_place(ps, receiver, i as u32)),
+            pairs: crate::cst::pair_nodes(*el),
+        })
+        .collect();
+    // A callee that takes places before its names (`my ($x, %o) = @_`)
+    // reads its pairs after them.
+    // TODO(named-arg-binding): a callee another file declares pairs from
+    // the first argument; its places are the index's to count.
+    let first = params.map_or(0, |ps| named_offset(ps, receiver)).min(elements.len());
+    out.push(ArgKeyGroup { place: None, slot: None, pairs: crate::cst::pair_nodes_in(&elements[first..]) });
+    out
+}

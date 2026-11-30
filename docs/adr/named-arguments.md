@@ -170,7 +170,22 @@ same form:
     These options are currently available:   =item states ...
     These fields are currently available:    =item state ...
 
-So a list's keys are `HashKeyOwner::Documented { package, name }`: both
+A list is the sub's input when its own evidence says so, and its keys
+are then `Input{pkg, name, slot}` like any key the sub takes:
+
+- the section's code passes one of its keys to the sub
+  (`$minion->enqueue(foo => [] => {priority => 1})`). The example is
+  parsed with the Perl grammar and read by the same `arg_key_groups` a
+  real call goes through, so the key lands at the slot a call there binds;
+- or the sub's code already declares one of its keys among its input (a
+  collecting parameter's read, a named parameter).
+
+One key places the whole list, at its slot, because the documentation
+spells out what the code only shows by example: Minion's example passes
+one of `enqueue`'s eight options. A key two lists of the section both
+name places neither (`notes` above). Everything else stays documented:
+
+So an unplaced list's keys are `HashKeyOwner::Documented { package, name }`: both
 sides of the callable reach them (`found_by` from `Input{pkg, name, _}`
 and from `Sub{pkg, name}`), so hover and goto-def on `jobs({states => …})`
 and on a key read off its result land on the item. They are a fallback:
@@ -179,6 +194,9 @@ a def of either side with the same name answers first
 (`HashKeyOwner::offers_completion`). Measured on 2,498 installed modules
 (2026-11-30), 849 of the 1,123 listed keys were returned fields, value
 lists or notes: offering every one would be wrong three times in four.
+Placed as above, 54 of the 55 lists that complete are the sub's input
+(the miss is Catalyst's `cookies`, whose example writes the keys into the
+hash it returns), covering 225 of the 274 input keys.
 
 The keys are minted after the collecting reads declare theirs and before
 any call's keys are gated (`mint_documented_keys`), so an in-file call to
