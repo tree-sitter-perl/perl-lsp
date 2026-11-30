@@ -118,17 +118,19 @@ impl FileAnalysis {
             .collect()
     }
 
-    /// Find all hash key definition symbols for a given owner.
+    /// Find all hash key definition symbols for a given owner. A
+    /// documented key answers only for a name no other def here
+    /// declares (`HashKeyOwner::Documented`).
     pub fn hash_key_defs_for_owner(&self, owner: &HashKeyOwner) -> Vec<&Symbol> {
-        self.symbols.iter()
-            .filter(|s| {
-                if let SymbolDetail::HashKeyDef { owner: ref o, .. } = s.detail {
-                    o.found_by(owner)
-                } else {
-                    false
-                }
-            })
-            .collect()
+        let found: Vec<&Symbol> = self.symbols.iter()
+            .filter(|s| matches!(&s.detail, SymbolDetail::HashKeyDef { owner: o, .. } if o.found_by(owner)))
+            .collect();
+        let declared = |name: &str| found.iter().any(|s| s.name == name && !is_documented(s));
+        found.iter().copied().filter(|s| !is_documented(s) || !declared(&s.name)).collect()
     }
 
+}
+
+fn is_documented(s: &Symbol) -> bool {
+    matches!(&s.detail, SymbolDetail::HashKeyDef { owner: HashKeyOwner::Documented { .. }, .. })
 }

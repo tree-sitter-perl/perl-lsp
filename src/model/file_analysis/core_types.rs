@@ -1403,6 +1403,21 @@ pub fn declared_together<'s>(symbols: &'s [Symbol], sym: &'s Symbol) -> impl Ite
 }
 
 impl Symbol {
+    /// The hover of a key def that carries documentation (a POD `=item`):
+    /// the entry itself, not the line that declares it.
+    pub fn documented_key_hover(&self) -> Option<String> {
+        match (&self.detail, self.doc()) {
+            (SymbolDetail::HashKeyDef { .. }, Some(doc)) => Some(format!("**Hash key `{}`**\n\n{}", self.name, doc)),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a hash key a written key may be completed to: a
+    /// key def whose owner offers its keys (`HashKeyOwner::offers_completion`).
+    pub fn offers_key_completion(&self) -> bool {
+        matches!(&self.detail, SymbolDetail::HashKeyDef { owner, .. } if owner.offers_completion())
+    }
+
     /// What the symbol declares for a variable use of its name to bind
     /// (`variable_use`): a variable, or a field declared as one (Corinna's
     /// `field $x`, in lexical view of its methods). A global minted from

@@ -1894,6 +1894,11 @@ impl<'a> Builder<'a> {
             let detail = SymbolDetail::HashKeyDef { owner, is_dynamic: false };
             self.add_symbol_in_scope(scope, key, SymKind::HashKeyDef, span, span, detail, Namespace::Language, package);
         }
+    }
+
+    /// The keys each call passes, gated by what the file declares its
+    /// callable takes: runs once every key the file declares is minted.
+    pub(super) fn emit_call_arg_keys(&mut self) {
         // A value call's keys are its callable's, where the operand's value
         // names one in this file; else the call decides at query time.
         for (args, operand) in std::mem::take(&mut self.pending_value_call_keys) {

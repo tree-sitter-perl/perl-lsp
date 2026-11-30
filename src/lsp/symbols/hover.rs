@@ -308,6 +308,9 @@ fn render_symbol_hover(
             return out;
         }
     }
+    if let Some(entry) = sym.documented_key_hover() {
+        return entry;
+    }
     let line = source.lines().nth(line_at.row).unwrap_or("").trim();
     let sig = line.trim_end_matches([' ', '{', ';']).trim();
     let mut out = format!("```{}\n{}\n```\n\n*{}*", language, sig, hover_kind_label(sym));

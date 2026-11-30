@@ -85,7 +85,7 @@ impl Callee {
         }
         let mut out: Vec<String> = Vec::new();
         for (_, def) in self.key_defs(origin, index, place) {
-            if !out.contains(&def.name) {
+            if def.offers_key_completion() && !out.contains(&def.name) {
                 out.push(def.name);
             }
         }
@@ -166,7 +166,7 @@ impl Callee {
         // A parameter taken only by place is spelled as the key it mints.
         let refused = |k: &str| params.iter().any(|p| p.label().is_none() && !p.pass.is_rest() && p.name == k);
         for (_, def) in self.key_defs(origin, index, None) {
-            if !refused(&def.name) && !out.contains(&def.name) {
+            if def.offers_key_completion() && !refused(&def.name) && !out.contains(&def.name) {
                 out.push(def.name);
             }
         }

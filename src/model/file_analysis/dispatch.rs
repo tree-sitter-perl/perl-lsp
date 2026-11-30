@@ -658,6 +658,11 @@ pub enum HashKeyOwner {
         #[serde(default)]
         slot: InputSlot,
     },
+    /// Keys a callable's documentation names (`=item active_jobs` under
+    /// `=head2 stats`) where nothing says which side they are on: what
+    /// it takes or what it gives back. Both sides' lookups reach them,
+    /// as a fallback: a key either side declares answers first.
+    Documented { package: Option<Box<str>>, name: Box<str> },
 }
 
 /// Where in a callable's input a key sits.
@@ -741,14 +746,38 @@ impl HashKeyOwner {
     /// callers carry `Class(C)` — that's the "any key for objects of
     /// C" lookup. The asymmetry keeps strict `Sub{C, M}` lookups
     /// from accidentally finding keys registered to a *different*
-    /// method on the same class.
+    /// method on the same class. A `Documented` def is reached by either
+    /// side of its callable (see the variant).
     pub fn found_by(&self, lookup: &HashKeyOwner) -> bool {
         if self == lookup { return true; }
         match (self, lookup) {
             (HashKeyOwner::Sub { package: Some(c1), .. }, HashKeyOwner::Class(c2)) => c1 == c2,
             (HashKeyOwner::Input { package: Some(c1), .. }, HashKeyOwner::Class(c2)) => **c1 == **c2,
+            (HashKeyOwner::Documented { .. }, _) => lookup.documented().as_ref() == Some(self),
             _ => false,
         }
+    }
+
+    /// The owner of the keys a callable's documentation names, for the
+    /// owner of keys it takes or gives back.
+    pub fn documented(&self) -> Option<HashKeyOwner> {
+        match self {
+            HashKeyOwner::Input { package, name, .. } => {
+                Some(HashKeyOwner::Documented { package: package.clone(), name: name.clone() })
+            }
+            HashKeyOwner::Sub { package, name } => Some(HashKeyOwner::Documented {
+                package: package.as_deref().map(Into::into),
+                name: name.as_str().into(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Whether this owner's keys are offered where its keys are written.
+    /// A key whose side nobody knows is documentation to read at a key
+    /// someone wrote, never a key to suggest.
+    pub fn offers_completion(&self) -> bool {
+        !matches!(self, HashKeyOwner::Documented { .. })
     }
 }
 

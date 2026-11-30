@@ -282,13 +282,15 @@ impl FileAnalysis {
                             .filter(|d| d.name == r.target_name)
                             .collect();
                         if !matching.is_empty() {
+                            // A def that carries documentation reads as it;
+                            // any other as its declaring line.
                             let lines: Vec<String> = matching.iter()
-                                .map(|d| {
-                                    let line = source_line_at(source, d.span.start.row);
-                                    format!("- `{}`", line.trim())
+                                .map(|d| match d.doc() {
+                                    Some(doc) => format!("\n{doc}\n"),
+                                    None => format!("- `{}`", source_line_at(source, d.span.start.row).trim()),
                                 })
                                 .collect();
-                            return Some(format!("**Hash key `{}`**\n\n{}", r.target_name, lines.join("\n")));
+                            return Some(format!("**Hash key `{}`**\n\n{}", r.target_name, lines.join("\n").trim()));
                         }
                     }
                 }
@@ -566,6 +568,10 @@ impl FileAnalysis {
                 relation.as_ref(),
                 is_sub.then(|| sym.doc()).flatten(),
             ));
+        }
+
+        if let Some(entry) = sym.documented_key_hover() {
+            return entry;
         }
 
         text

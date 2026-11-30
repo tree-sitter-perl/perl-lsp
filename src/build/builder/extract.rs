@@ -906,7 +906,8 @@ impl<'a> Builder<'a> {
             has,
             self.symbols.iter().any(|s| {
                 s.name == name
-                    && matches!(&s.detail, SymbolDetail::HashKeyDef { owner: o, .. } if self.as_registered(o) == *owner)
+                    && matches!(&s.detail, SymbolDetail::HashKeyDef { owner: o, .. }
+                        if self.as_registered(o) == *owner || owner.documented().as_ref() == Some(o))
             }),
             "input index disagrees with the symbol table on {name} of {owner:?}",
         );

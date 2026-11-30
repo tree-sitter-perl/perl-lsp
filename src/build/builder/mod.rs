@@ -361,7 +361,8 @@ struct Builder<'a> {
     /// Values that are what a call returns (assignments, `return other()`).
     call_bindings: Vec<CallBinding>,
     /// Raw POD text blocks collected during the walk (for tail-POD post-pass).
-    pod_texts: Vec<String>,
+    /// Each POD block with the row it starts on.
+    pod_texts: Vec<(usize, String)>,
     /// Parent classes for each package (from use parent/base, @ISA, class :isa).
     package_parents: crate::model::file_analysis::PackageParents,
     /// `invocant_type_at_node` answers by CST node; see `InvocantMemo`.
@@ -881,7 +882,10 @@ impl InputIndex {
     pub(crate) fn declares_keys_of(&self, owner: &HashKeyOwner) -> bool {
         self.keys.contains_key(owner)
     }
+    /// Whether the file declares `name` among `owner`'s keys: as that
+    /// owner's, or as a key its callable's documentation names.
     pub(crate) fn declares_key(&self, owner: &HashKeyOwner, name: &str) -> bool {
-        self.keys.get(owner).is_some_and(|names| names.contains(name))
+        let has = |o: &HashKeyOwner| self.keys.get(o).is_some_and(|names| names.contains(name));
+        has(owner) || owner.documented().is_some_and(|d| has(&d))
     }
 }

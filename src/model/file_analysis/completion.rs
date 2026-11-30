@@ -306,12 +306,13 @@ impl FileAnalysis {
             HashKeyOwner::Input { name, .. } => format!("{}({} => …)", name, key),
             HashKeyOwner::AnonInput { callable, .. } => format!("{}({} => …)", self.symbol(*callable).name, key),
             HashKeyOwner::Handler { name, .. } => format!("{}({} => …)", name, key),
+            HashKeyOwner::Documented { name, .. } => format!("{} {}", name, key),
         };
         let mut seen = HashSet::new();
         let mut candidates = Vec::new();
 
         for def in defs {
-            if !seen.insert(def.name.clone()) {
+            if !def.offers_key_completion() || !seen.insert(def.name.clone()) {
                 continue;
             }
 
@@ -365,7 +366,7 @@ impl FileAnalysis {
             let there = idx.defining_module_cached(package, name).or_else(|| idx.candidate_defining_sub(package, name));
             if let Some(module) = there {
                 let fa = idx.whole_present(&module);
-                for key in fa.hash_key_defs_for_owner(owner).into_iter().map(|d| d.name.clone()) {
+                for key in fa.hash_key_defs_for_owner(owner).into_iter().filter(|d| d.offers_key_completion()).map(|d| d.name.clone()) {
                     if seen.insert(key.clone()) {
                         candidates.push(CompletionCandidate {
                             label: key.clone(),
@@ -1014,7 +1015,8 @@ impl FileAnalysis {
                     | HashKeyOwner::Sub { .. }
                     | HashKeyOwner::Input { .. }
                     | HashKeyOwner::AnonInput { .. }
-                    | HashKeyOwner::Handler { .. } => {}
+                    | HashKeyOwner::Handler { .. }
+                    | HashKeyOwner::Documented { .. } => {}
                 }
             }
         }

@@ -153,3 +153,33 @@ places. TODO(named-arg-binding): bind each named argument to the callee's
 parameter whose `ParamInfo::key` it names, which needs the callee's
 parameters at query time (cross-file: from the index) and has its first
 consumer in typing a parameter from its call sites (whole-program).
+
+## A key the documentation lists
+
+A sub's POD lists keys as the `=item NAME`s of an outermost list under
+its `=head2 NAME` (Minion, Mojo, SQL::Abstract all write options this
+way). Each item declares a key at the item, carrying the item's text as
+its documentation. The heading must name a sub the file declares, so a
+list under `=head2 Attributes` or `=head2 OPTIONS` declares nothing.
+
+A list alone does not say which side its keys are on. Minion's `jobs`
+lists the options it takes and then the fields each job carries, in the
+same form:
+
+    =head2 jobs
+    These options are currently available:   =item states ...
+    These fields are currently available:    =item state ...
+
+So a list's keys are `HashKeyOwner::Documented { package, name }`: both
+sides of the callable reach them (`found_by` from `Input{pkg, name, _}`
+and from `Sub{pkg, name}`), so hover and goto-def on `jobs({states => …})`
+and on a key read off its result land on the item. They are a fallback:
+a def of either side with the same name answers first
+(`hash_key_defs_for_owner`), and none is ever offered as a completion
+(`HashKeyOwner::offers_completion`). Measured on 2,498 installed modules
+(2026-11-30), 849 of the 1,123 listed keys were returned fields, value
+lists or notes: offering every one would be wrong three times in four.
+
+The keys are minted after the collecting reads declare theirs and before
+any call's keys are gated (`mint_documented_keys`), so an in-file call to
+a documented sub links its keys like a cross-file one.

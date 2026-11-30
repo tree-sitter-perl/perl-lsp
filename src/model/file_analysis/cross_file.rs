@@ -63,11 +63,13 @@ impl FileAnalysis {
                 name: name.to_string(),
             })
             .iter()
+            .filter(|s| s.offers_key_completion())
             .map(|s| s.name.clone())
             .collect();
         let input_keys: Vec<String> = self
             .hash_key_defs_for_owner(&HashKeyOwner::input_of(primary, &self.namespace_ranges))
             .iter()
+            .filter(|s| s.offers_key_completion())
             .map(|s| s.name.clone())
             .collect();
 
