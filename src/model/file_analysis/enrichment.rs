@@ -84,23 +84,35 @@ impl FileAnalysis {
     /// late converges to one built with its ancestry known. Emissions
     /// asking the same question (one DBIC class's `add_columns` +
     /// relationships) ask it once.
-    pub fn gate_verdicts(&self, module_index: Option<&dyn CrossFileLookup>) -> Vec<bool> {
+    pub fn gate_verdicts(&self, module_index: Option<&dyn CrossFileLookup>) -> Vec<GateVerdict> {
         let facts = InFile { fa: self, index: module_index };
         let mut asked: Vec<(Question, bool)> = Vec::new();
+        let mut ask = |question: Question| {
+            if let Some((_, fires)) = asked.iter().find(|(q, _)| *q == question) {
+                return *fires;
+            }
+            let fires = question.decide(&facts) == Verdict::Yes;
+            asked.push((question, fires));
+            fires
+        };
         self.plugin
             .gated_emissions
             .iter()
             .map(|em| {
-                em.questions().any(|question| {
-                    if let Some((_, fires)) = asked.iter().find(|(q, _)| *q == question) {
-                        return *fires;
-                    }
-                    let fires = question.decide(&facts) == Verdict::Yes;
-                    asked.push((question, fires));
-                    fires
-                })
+                let receiver = em
+                    .receiver
+                    .and_then(|span| self.expr_type_at_span(span, module_index))
+                    .and_then(|t| t.class_name_lenient().map(str::to_string));
+                let fires = ask(em.question_of(&em.package)) || receiver.as_deref().is_some_and(|c| ask(em.question_of(c)));
+                if fires { GateVerdict::Fires { receiver } } else { GateVerdict::Held }
             })
             .collect()
+    }
+
+    /// Whether deciding this file's gates reads the witness bag: an emission
+    /// that names its receiver types that expression.
+    pub fn gates_read_the_bag(&self) -> bool {
+        self.plugin.gated_emissions.iter().any(|em| em.receiver.is_some())
     }
 
     /// Every gated emission's content as if each gate fired. The producer
@@ -109,14 +121,14 @@ impl FileAnalysis {
     /// reader, so a candidate the gate refuses costs a wasted decode, never
     /// a wrong answer.
     pub fn gated_candidates(&self) -> GatedMint {
-        self.mint_gated(|_| true)
+        self.mint_gated(|_| GateVerdict::Fires { receiver: None })
     }
 
     /// The symbols a listing adds to this file under `verdicts`, with no
     /// view built. A symbol-evicted copy cannot dedup them against its own
     /// symbols; a listing dedups its results.
-    pub fn shown_gated_symbols(&self, verdicts: &[bool]) -> Vec<Symbol> {
-        self.mint_gated(|i| verdicts.get(i).copied().unwrap_or(false)).symbols
+    pub fn shown_gated_symbols(&self, verdicts: &[GateVerdict]) -> Vec<Symbol> {
+        self.mint_gated(|i| verdicts.get(i).cloned().unwrap_or(GateVerdict::Held)).symbols
     }
 
     /// Every name a gated emission could add to this file, as the rows key
@@ -146,15 +158,15 @@ impl FileAnalysis {
     /// A copy with the emissions `verdicts` fires applied: the view of a
     /// gated file. The applied content sits above the enrichment baselines,
     /// so a later enrichment of the copy truncates and re-applies it.
-    pub fn with_gated_emissions(&self, verdicts: &[bool]) -> FileAnalysis {
+    pub fn with_gated_emissions(&self, verdicts: &[GateVerdict]) -> FileAnalysis {
         let mut copy = self.clone();
         copy.apply_gated_emissions(verdicts);
         copy.rebuild_enrichment_indices();
         copy
     }
 
-    fn apply_gated_emissions(&mut self, verdicts: &[bool]) {
-        let mint = self.mint_gated(|i| verdicts.get(i).copied().unwrap_or(false));
+    fn apply_gated_emissions(&mut self, verdicts: &[GateVerdict]) {
+        let mint = self.mint_gated(|i| verdicts.get(i).cloned().unwrap_or(GateVerdict::Held));
         for sym in mint.symbols {
             self.symbols.push(sym);
         }
@@ -170,16 +182,18 @@ impl FileAnalysis {
     /// this file, minted as the builder would have: positional `SymbolId`s
     /// after the current symbols, and never a second copy of a symbol
     /// already present (the builder's `apply_emit_action` dedup).
-    fn mint_gated(&self, fires: impl Fn(usize) -> bool) -> GatedMint {
+    fn mint_gated(&self, verdict: impl Fn(usize) -> GateVerdict) -> GatedMint {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let mut mint = GatedMint::default();
         for (i, em) in self.plugin.gated_emissions.iter().enumerate() {
-            if !fires(i) {
+            let verdict = verdict(i);
+            if !verdict.fires() {
                 continue;
             }
+            let (symbols, refs) = em.content(&verdict);
             let scope = self.scope_at(em.scope_point).unwrap_or(ScopeId(0));
             let ns = Namespace::framework(em.plugin_id.clone());
-            for gs in &em.symbols {
+            for gs in &symbols {
                 let pkg = gs.on_class.clone().or_else(|| Some(em.package.clone()));
                 let same = |s: &Symbol| {
                     s.name == gs.name && s.kind == gs.kind && s.package == pkg && s.namespace == ns
@@ -231,7 +245,7 @@ impl FileAnalysis {
                     }
                 }
             }
-            for gr in &em.refs {
+            for gr in &refs {
                 mint.refs.push(Ref {
                     kind: gr.kind.clone(),
                     span: gr.span,

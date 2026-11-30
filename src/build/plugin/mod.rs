@@ -877,11 +877,12 @@ pub struct PatternSpec {
     /// capture name → projection names (see `CaptureData` fields).
     #[serde(default)]
     pub projections: std::collections::HashMap<String, Vec<String>>,
-    /// The capture holding the receiver of the call the pattern matches.
-    /// A plugin's `ClassIsa` triggers say which classes its patterns are
-    /// about; where the match site's package is not one, they are asked of
-    /// this capture's class, so `$emitter->on(...)` registers from a script
-    /// or a test (`docs/adr/receiver-gated-dispatch.md`).
+    /// The capture holding the receiver of the call the pattern matches. A
+    /// pattern that names one says what its match emits belongs to the
+    /// receiver's class: where the plugin's triggers do not fire for the
+    /// package, the match waits, and it applies once the index types the
+    /// receiver to a class that answers the plugin's `ClassIsa` triggers —
+    /// with the handlers it registers owned by that class.
     #[serde(default)]
     pub receiver: Option<String>,
     #[serde(default)]

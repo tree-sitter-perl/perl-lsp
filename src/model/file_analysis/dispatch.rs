@@ -68,6 +68,15 @@ pub enum HandlerOwner {
     Rail(String),
 }
 
+impl HandlerOwner {
+    /// A class's handler becomes `class`'s; a rail has no class to move.
+    fn retarget(&mut self, class: &str) {
+        if let HandlerOwner::Class(c) = self {
+            *c = class.to_string();
+        }
+    }
+}
+
 /// What a rail's names denote — the rail document's `names_are`
 /// declaration, carried as `PackFacts::class_named_rails` and read through
 /// `HandlerOwner::names_are`.
@@ -936,11 +945,12 @@ pub struct GatedEmission {
     pub gate_prefixes: Vec<String>,
     /// The package whose cross-file ancestry is checked against the gate.
     pub package: String,
-    /// The class of the match's receiver, where the pattern names one and
-    /// the build typed it to another class than `package`: the gate is asked
-    /// of it too, and either answer fires the emission.
+    /// The match's receiver expression, where the pattern names one
+    /// (`PatternSpec::receiver`). Its class is read when the gate is decided,
+    /// with the index in hand: the gate is asked of that class too, and the
+    /// handlers the emission registers are that class's.
     #[serde(default)]
-    pub receiver_class: Option<String>,
+    pub receiver: Option<Span>,
     /// Match-site point; the re-fired symbols/refs attach to the scope here.
     #[serde(with = "PointDef")]
     pub scope_point: Point,
@@ -955,11 +965,64 @@ pub struct GatedEmission {
 }
 
 impl GatedEmission {
-    /// What the emission waits on: any one answered yes fires it.
-    pub fn questions(&self) -> impl Iterator<Item = Question> + '_ {
-        std::iter::once(&self.package)
-            .chain(&self.receiver_class)
-            .map(|class| Question::ClassIsaPrefix { package: class.clone(), prefixes: self.gate_prefixes.clone() })
+    /// What the emission waits on, asked of `class`.
+    pub fn question_of(&self, class: &str) -> Question {
+        Question::ClassIsaPrefix { package: class.to_string(), prefixes: self.gate_prefixes.clone() }
+    }
+}
+
+/// How one [`GatedEmission`] was decided against an index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GateVerdict {
+    Held,
+    /// The emission applies. `receiver` is the class its receiver
+    /// expression has under that index, when it names one and it is typed.
+    Fires { receiver: Option<String> },
+}
+
+impl GateVerdict {
+    pub fn fires(&self) -> bool {
+        matches!(self, GateVerdict::Fires { .. })
+    }
+}
+
+impl GatedSymbol {
+    /// The symbol as registered on `class`, the emission's receiver.
+    fn owned_by(&self, class: &str) -> GatedSymbol {
+        let mut s = self.clone();
+        match &mut s.detail {
+            SymbolDetail::Handler { owner, .. } => owner.retarget(class),
+            SymbolDetail::HashKeyDef { owner: HashKeyOwner::Handler { owner, .. }, .. } => owner.retarget(class),
+            _ => {}
+        }
+        s
+    }
+}
+
+impl GatedRef {
+    /// The ref as naming a handler of `class`, the emission's receiver.
+    fn owned_by(&self, class: &str) -> GatedRef {
+        let mut r = self.clone();
+        match &mut r.binding {
+            Some(RefBinding::Handler { owner, .. }) => owner.retarget(class),
+            Some(RefBinding::HashKey { owner: HashKeyOwner::Handler { owner, .. }, .. }) => owner.retarget(class),
+            _ => {}
+        }
+        r
+    }
+}
+
+impl GatedEmission {
+    /// The emission's content under `verdict`: registered on the receiver's
+    /// class where the verdict names one, as the build recorded it otherwise.
+    pub fn content(&self, verdict: &GateVerdict) -> (Vec<GatedSymbol>, Vec<GatedRef>) {
+        match verdict {
+            GateVerdict::Fires { receiver: Some(class) } if self.receiver.is_some() => (
+                self.symbols.iter().map(|s| s.owned_by(class)).collect(),
+                self.refs.iter().map(|r| r.owned_by(class)).collect(),
+            ),
+            _ => (self.symbols.clone(), self.refs.clone()),
+        }
     }
 }
 

@@ -946,7 +946,16 @@ mod param_types_manifest {
                 Some(fake_cached_for_class(class, &PathBuf::from(format!("/fake/{class}.pm")), &[], parents)),
             );
         }
-        let src = "my $n = Shop::Notifier->new;\n$n->on('shipped', sub { 1 });\nmy $p = Shop::Plain->new;\n$p->on('ignored', sub { 1 });\n";
+        // `Shop::App::notifier` returns a notifier: only the index knows it.
+        let app = "package Shop::App;\nsub notifier { return Shop::Notifier->new }\n1;\n";
+        let mut app_parser = tree_sitter::Parser::new();
+        app_parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let app_tree = app_parser.parse(app, None).unwrap();
+        idx.register_workspace_module(
+            PathBuf::from("/fake/Shop/App.pm"),
+            std::sync::Arc::new(crate::build::builder::build(&app_tree, app.as_bytes())),
+        );
+        let src = "my $n = Shop::Notifier->new;\n$n->on('shipped', sub { 1 });\nmy $p = Shop::Plain->new;\n$p->on('ignored', sub { 1 });\nShop::App->notifier->on('late', sub { 1 });\n";
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
         let tree = parser.parse(src, None).unwrap();
@@ -964,8 +973,11 @@ mod param_types_manifest {
         fa.enrich_imported_types_with_keys(Some(&idx));
         assert_eq!(
             handlers(&fa),
-            vec![("shipped".to_string(), HandlerOwner::Class("Shop::Notifier".into()))],
-            "only the emitter's `on` registers, and under the receiver's class",
+            vec![
+                ("shipped".to_string(), HandlerOwner::Class("Shop::Notifier".into())),
+                ("late".to_string(), HandlerOwner::Class("Shop::Notifier".into())),
+            ],
+            "only an emitter's `on` registers, under the class the index gives its receiver",
         );
     }
 
