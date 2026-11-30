@@ -80,7 +80,8 @@ impl<'a> NodeExt<'a> for Node<'a> {
         self.field(field).and_then(|n| n.text(src))
     }
     fn field(&self, field: impl GrammarField) -> Option<Node<'a>> {
-        self.child_by_field_id(field.id().get())
+        let raw = self.child_by_field_id(field.id().get())?;
+        Some(value_inside(*self, raw, Some(field.id().get())))
     }
     fn fields(&self, field: impl GrammarField) -> Vec<Node<'a>> {
         self.children_by_field_id(field.id(), &mut self.walk()).collect()
@@ -196,8 +197,31 @@ pub(crate) struct Elements<'a>(NamedChildren<'a>);
 impl<'a> Iterator for Elements<'a> {
     type Item = Node<'a>;
     fn next(&mut self) -> Option<Node<'a>> {
-        self.0.by_ref().find(|c| !is_trivia(*c))
+        let parent = self.0.node;
+        self.0.by_ref().find(|c| !is_trivia(*c)).map(|c| value_inside(parent, c, None))
     }
+}
+
+/// SPIKE: `child` of `parent`, or the one value a redundant paren around it
+/// holds. An assignment's target keeps its paren (`($x) = f()` is a list
+/// assignment), and a paren's own child is what the peel walks.
+fn value_inside<'a>(parent: Node<'a>, child: Node<'a>, field: Option<u16>) -> Node<'a> {
+    if parent.language().name() != Some("perl") || !child.is(Kind::ParenthesizedExpression) {
+        return child;
+    }
+    if parent.is(Kind::AssignmentExpression) && field == Some(GrammarField::id(Field::Left).get()) {
+        return child;
+    }
+    let mut n = child;
+    while n.is(Kind::ParenthesizedExpression) {
+        let mut c = n.walk();
+        let mut kids = n.named_children(&mut c).filter(|k| !is_trivia(*k));
+        match (kids.next(), kids.next()) {
+            (Some(inner), None) if !inner.is(Kind::ListExpression) => n = inner,
+            _ => break,
+        }
+    }
+    n
 }
 
 /// Declare a zero-copy typed wrapper for one grammar node kind. Generated
