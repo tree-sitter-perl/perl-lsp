@@ -72,6 +72,14 @@ impl<'t> PrototypeSurvey<'t> {
         if self.calls.is_empty() {
             return Vec::new();
         }
+        // TODO(cross-file-prototypes), owner: the whole-program epic. A unary
+        // prototype another file's SOURCE declares (`sub isaFilename($)` in a
+        // module this file uses) belongs in this set too: the sub's prototype
+        // is a fact on its symbol, projected on the Surface, and a file that
+        // uses the declaring module reads it here unless it declares the name
+        // itself. That makes a file's parse a function of its dependencies'
+        // facts, so the engine has to rebuild a consumer when the fact lands
+        // or moves and stamp a stored analysis by the facts it was built with.
         // A module's generated subs, unless the file declares the name.
         let mut unary: HashSet<&str> = plugins
             .prototypes()

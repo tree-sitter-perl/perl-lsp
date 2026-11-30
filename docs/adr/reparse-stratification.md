@@ -131,7 +131,9 @@ one more parse of the file when every statement has one. Over 2,168 CPAN and
 core files, 8 had a site (39 sites, 2.8 ms of reparse in total).
 
 Limits, each a later slice of the same phase: a prototype declared in another
-file (it rides the dependency's Surface, the fact fixpoint above).
+file's source (`TODO(cross-file-prototypes)`: it rides the dependency's Surface,
+the fact fixpoint above, and waits for the whole-program engine; 2 sites in 1
+of 2,984 CPAN and core files read differently with it, 2026-11-30).
 Whether `sub f($)` is a prototype or a one-placeholder signature is the
 grammar's reading: `signatures` mostly arrives through a re-importing module,
 so no in-file check can answer it.
