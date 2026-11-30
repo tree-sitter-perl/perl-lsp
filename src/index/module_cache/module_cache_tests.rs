@@ -2658,3 +2658,23 @@ fn a_half_saved_generation_leaves_the_previous_one_intact() {
     assert!(ref_candidate_files(&conn, &["beta".to_string()]).is_empty());
     let _ = std::fs::remove_file(&pm);
 }
+
+/// `return $self` answers the receiver when the receiver is the method's
+/// class or a subclass of it, so a subclass caller must not be handed a
+/// stored constant naming the declaring class.
+#[test]
+fn a_returned_invocant_is_not_stored_as_its_declaring_class() {
+    use crate::model::witnesses::{Conclusion, ConclusionKey, MemberAspect};
+    let src = "package Base;\nsub conn { my $self = shift; return $self }\n1;\n";
+    let mut parser = crate::build::builder::create_parser();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    let map = bake_conclusion_map(&fa, &fa.witnesses);
+    let conn = map
+        .0
+        .iter()
+        .find(|(k, _)| matches!(k, ConclusionKey::Member { owner, name, aspect: MemberAspect::Returns, .. } if owner == "Base" && name == "conn"))
+        .map(|(_, c)| c)
+        .expect("conn has a conclusion");
+    assert!(!matches!(conn, Conclusion::Value(_)), "stored as a constant: {conn:?}");
+}

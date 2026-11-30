@@ -879,6 +879,36 @@ pub fn bake_in_context(
         .collect())
 }
 
+/// The class of the receiver the constant probe calls with.
+const PROBE_CLASS: &str = "Perl::LSP::ConclusionProbe";
+
+/// A file's parent graph with the probe class added under every class the
+/// file declares.
+struct ProbeParents<'a> {
+    inner: &'a dyn crate::model::file_analysis::LocalParents,
+    under: &'a [String],
+}
+
+impl crate::model::file_analysis::LocalParents for ProbeParents<'_> {
+    fn declared_parents(&self, package: &str) -> &[String] {
+        if package == PROBE_CLASS { self.under } else { self.inner.declared_parents(package) }
+    }
+    // Apart from the graph it wraps, so no memo shares an order across the two.
+    fn generation(&self) -> u64 {
+        !self.inner.generation()
+    }
+    fn local_children(&self, parent: &str) -> Vec<String> {
+        let mut children = self.inner.local_children(parent);
+        if self.under.iter().any(|p| p == parent) {
+            children.push(PROBE_CLASS.to_string());
+        }
+        children
+    }
+    fn has_dynamic_parents(&self, package: &str) -> bool {
+        self.inner.has_dynamic_parents(package)
+    }
+}
+
 /// One attachment's conclusion.
 ///
 /// Everything uncertain lands on `OpenNone`. The temptation is to bake the
@@ -1024,12 +1054,42 @@ fn bake_one(
     };
 
     // A receiver the file cannot have produced. If the answer moves, the
-    // conclusion is binder-dependent and must not be a constant.
-    let (probed, _) = probe(
-        Some(InferredType::ClassName(
-            "Perl::LSP::ConclusionProbe".to_string(),
-        )),
-        Some(1),
+    // conclusion is binder-dependent and must not be a constant. The probe
+    // stands for any caller's object, a subclass of this file's classes
+    // among them: an invocant answers its receiver only when the receiver
+    // is its class's (`return $self`), and a probe that is nobody's
+    // subclass never sees that answer move.
+    // Every class the file gives a symbol to: a package nothing was
+    // declared about (no parent, no `use`) is in no package table.
+    let under: Vec<String> = {
+        let mut v: Vec<String> = local_packages.iter().cloned().collect();
+        v.extend(ctx.iter().flat_map(|c| c.symbols.iter()).filter_map(|s| s.package.clone()));
+        v.sort();
+        v.dedup();
+        v
+    };
+    let probe_parents = ctx.map(|c| ProbeParents { inner: c.package_parents, under: &under });
+    let probe_ctx = ctx.zip(probe_parents.as_ref()).map(|(c, parents)| super::reducers::BagContext {
+        scopes: c.scopes,
+        symbols: c.symbols,
+        package_framework: c.package_framework,
+        module_index: c.module_index,
+        package_parents: parents,
+        app_surface_consumers: c.app_surface_consumers,
+        lattice: c.lattice,
+        member_spaces: c.member_spaces,
+    });
+    let (probed, _) = registry.query_with_residuals(
+        bag,
+        &ReducerQuery {
+            attachment: att,
+            point: None,
+            framework: FrameworkFact::Plain,
+            arity_hint: Some(1),
+            receiver: Some(InferredType::ClassName(PROBE_CLASS.to_string())),
+            args: Vec::new(),
+            context: probe_ctx.as_ref(),
+        },
     );
     let demote = |why: &'static str, reason: OpenReason| {
         crate::util::ghost_stats::count(why);
