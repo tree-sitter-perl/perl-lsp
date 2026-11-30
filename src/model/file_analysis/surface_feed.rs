@@ -110,6 +110,7 @@ impl FileAnalysis {
             // Surface edge for them.
             refs: _refs,                         // the whole reference axis — use-sites, their indices, their baseline and eviction flag
             fold_ranges: _fold_ranges,
+            unreadable: _unreadable, // where this file fails to parse; no other file reads it
             namespace_ranges: _namespace_ranges, // where this file's own code and spellings sit; its classes' identities already carry the namespace
             call_bindings: _call_bindings,       // this file's call sites — the CONSUMER half of the edge; the provider names ride `imports`
             guard_sites: _guard_sites,           // own-file narrowing diagnostics

@@ -1405,3 +1405,19 @@ sub g {
     let diags = deref_shape_diags(src);
     assert_eq!(diags.len(), 1, "hash deref on an is_ArrayRef-narrowed receiver fires: {:?}", diags);
 }
+
+/// A name that fails to resolve inside text the parser could not read says
+/// the text is broken, not that the name is wrong: nothing there is
+/// reported, and the same call in readable text still is.
+#[test]
+fn nothing_is_reported_inside_unreadable_text() {
+    let broken = "\t*{ $comparison . 'i' } = sub {\n\t\thandler\n\t\t\txs_install => sub {\n\tif ( $mutationf eq 'fc' ) {\n\t\t$mutationf = $fol'd;\n\t}\n\t*$mutation = sub {\n\t};\n}\n";
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let analysis = parse_analysis(broken);
+    assert!(analysis.refs().iter().any(|r| r.target_name == "handler"));
+    assert!(collect_diagnostics(&analysis, &module_index, Default::default()).is_empty());
+
+    let readable = parse_analysis("handler(xs_install => 1);\n");
+    let diags = collect_diagnostics(&readable, &module_index, Default::default());
+    assert!(diags.iter().any(|d| d.message.contains("handler")));
+}

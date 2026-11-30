@@ -79,6 +79,12 @@ pub struct FileAnalysis {
     /// `refs()` and the delegating query methods.
     refs: RefTable,
     pub fold_ranges: Vec<FoldRange>,
+    /// The regions the parser could not read (its outermost error nodes),
+    /// in source order. What is found inside one is salvage: it resolves
+    /// and navigates, and nothing there is reported as a mistake
+    /// (`unreadable_at`, `docs/adr/error-recovery.md`).
+    #[serde(default)]
+    pub unreadable: Vec<Span>,
     pub imports: ImportTable,
     pub call_bindings: Vec<CallBinding>,
 
@@ -689,6 +695,7 @@ pub struct FileAnalysisParts {
     /// The build's per-site macro delegation column over `refs`.
     pub ref_delegates: RefDelegates,
     pub fold_ranges: Vec<FoldRange>,
+    pub unreadable: Vec<Span>,
     pub imports: ImportTable,
     pub call_bindings: Vec<CallBinding>,
     pub packages: HashMap<String, PackageFacts>,
