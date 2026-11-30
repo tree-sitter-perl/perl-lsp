@@ -2097,7 +2097,7 @@ impl ReducerRegistry {
                 }
             }
         }
-        ladder.cross_file.then(|| Self::class_bridges(ctx, ladder)).flatten().or_else(|| rungs.rest())
+        ladder.cross_file.then(|| self.class_bridges(q, state, ctx, ladder)).flatten().or_else(|| rungs.rest())
     }
 
     /// Hop (1) of `class_fallback` as a fan-out node (`fan_out_node`). Only
@@ -2170,7 +2170,7 @@ impl ReducerRegistry {
 
     /// Hop (3) of `class_fallback`: callable entities other files' plugin
     /// namespaces bridged to the class.
-    fn class_bridges(ctx: &BagContext, ladder: &ClassLadder) -> Option<ReducedValue> {
+    fn class_bridges(&self, q: &ReducerQuery, state: &mut QueryState, ctx: &BagContext, ladder: &ClassLadder) -> Option<ReducedValue> {
         let callable = ladder.callable?;
         let Some(idx) = ctx.module_index else {
             // NOT a poison and NOT a residual. A bridge target is a per-file
@@ -2216,28 +2216,41 @@ impl ReducerRegistry {
             if sym.name != callable {
                 return ControlFlow::Continue(());
             }
-            // Bridged Method's return lives in the bridging file's bag —
-            // rehydrate it if evicted before querying.
+            // The bridged Method's return lives in the bridging file's bag,
+            // asked WITH the index under this query's state: its body may
+            // chain through the bridging file's own imports
+            // (`Minion->new(%$conf)->app($app)`), and the visited set, keyed
+            // on the bag, closes a mutual bridge the way it closes any cycle.
             crate::util::ghost_stats::count("moc.provider_fetched");
             crate::util::ghost_stats::count("mocsite.bridged");
             let full = idx.bag_present(cached);
-            if let Some(t) = full.symbol_return_type_via_bag(sym.id, None) {
+            let att = WitnessAttachment::Symbol(sym.id);
+            let mut ask = |fa: &crate::model::file_analysis::FileAnalysis, state: &mut QueryState| {
+                let cached_ctx = fa.bag_context(Some(idx));
+                let sub_q = ReducerQuery {
+                    attachment: &att,
+                    point: None,
+                    framework: q.framework,
+                    arity_hint: ladder.arity(q),
+                    receiver: q.receiver.clone(),
+                    args: q.args.clone(),
+                    context: Some(&cached_ctx),
+                };
+                match &*self.query_rec(&fa.witnesses, &sub_q, state) {
+                    ReducedValue::Type(t) => Some(t.clone()),
+                    ReducedValue::FactMap(_) | ReducedValue::None | ReducedValue::Effects(_) => None,
+                }
+            };
+            if let Some(t) = ask(&full, state) {
                 found = Some(t);
                 return ControlFlow::Break(());
             }
-            // Fallback-on-miss (R4): the bridged Method's return may chain
-            // through the bridging file's OWN imports — baked only into the
-            // enriched overlay. `symbol_return_type_via_bag` owns its answer
-            // (private registry + QueryState), so no `state.pins` push is
-            // needed. Kept index-less by design: a ctx-ful leaf query would
-            // spawn a fresh cycle guard per bridged hop, so mutual bridges
-            // recurse unbounded; the ENRICHING-guarded bake is the safe route
-            // to the same transitive answer.
             crate::util::ghost_stats::count("consult.bridged");
             if idx.serves_enriched() {
                 let enriched = idx.enriched_present(cached);
                 if !std::sync::Arc::ptr_eq(&enriched, &full) {
-                    if let Some(t) = enriched.symbol_return_type_via_bag(sym.id, None) {
+                    state.pins.push(std::sync::Arc::clone(&enriched));
+                    if let Some(t) = ask(&enriched, state) {
                         found = Some(t);
                         return ControlFlow::Break(());
                     }
