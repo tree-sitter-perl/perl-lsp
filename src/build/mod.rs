@@ -39,6 +39,7 @@ pub mod query_extract;
 // pre-extraction reparse seam (whose production form is cpp_reparse).
 #[allow(dead_code)]
 pub mod reparse;
+pub(crate) mod proto_spike;
 // the one source-file walk and guarded analyze the indexers share
 pub mod source_files;
 // python virtual environments: python's reader of the dependency map

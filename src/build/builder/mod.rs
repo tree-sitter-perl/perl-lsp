@@ -602,6 +602,7 @@ struct Builder<'a> {
     /// Resolved to their symbols into `FileAnalysis.reassigned_vars` once
     /// `resolve_variable_refs` has bound them.
     reassigning_refs: Vec<usize>,
+    proto_inject: bool,
 
     /// `$var->{key} = …` writes in walk order — input to the
     /// mutation-extension pass (shape extension / open-widening).

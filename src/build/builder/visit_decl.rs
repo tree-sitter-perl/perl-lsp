@@ -8,6 +8,13 @@ impl<'a> Builder<'a> {
     // ---- Main visitor ----
 
     pub(super) fn visit_node(&mut self, node: Node<'a>) {
+        // SPIKE (inject): a statement another parse corrects is walked there.
+        if self.proto_inject {
+            if let Some(root) = self.syntax.injected_at(node) {
+                self.queue_children(root);
+                return;
+            }
+        }
         self.observe_deref(node);
         match node.kind_of() {
             Kind::PackageStatement => self.visit_package(node),

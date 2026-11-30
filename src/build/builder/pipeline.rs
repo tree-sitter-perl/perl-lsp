@@ -296,6 +296,43 @@ fn build_once(
     plugins: Arc<PluginRegistry>,
     extra_re_fold: bool,
 ) -> FileAnalysis {
+    // SPIKE: the parens the file's unary prototypes imply. `whole` (the
+    // default) reparses the file and swaps the tree; `inject` parses each
+    // affected statement and hangs it on the forest like `s///e` code.
+    let mode = std::env::var("PERL_LSP_PROTO_MODE").unwrap_or_else(|_| "whole".into());
+    let log = std::env::var_os("PERL_LSP_PROTO_LOG").is_some();
+    let mut corrected = None;
+    let mut statement_trees: Vec<(std::ops::Range<usize>, Tree)> = Vec::new();
+    if mode != "off" {
+        let t0 = std::time::Instant::now();
+        let mut s = crate::build::proto_spike::Survey::default();
+        survey(tree.root_node(), |n| s.visit(n, source));
+        let (ins, hosts) = s.plan(source);
+        let survey_ns = t0.elapsed().as_nanos();
+        if let (false, Ok(text)) = (ins.is_empty(), std::str::from_utf8(source)) {
+            let t1 = std::time::Instant::now();
+            super::with_fragment_parser(|p| match mode.as_str() {
+                "inject" => statement_trees = crate::build::proto_spike::parse_hosts(p, text, &ins, &hosts),
+                "fresh" => corrected = crate::build::proto_spike::parse_with_insertions(p, text, &ins, None),
+                _ => corrected = crate::build::proto_spike::parse_with_insertions(p, text, &ins, Some(tree)),
+            });
+            let reparse_ns = t1.elapsed().as_nanos();
+            if log {
+                let t2 = std::time::Instant::now();
+                let _ = super::with_fragment_parser(|p| p.parse(text, None));
+                let errs = |t: &Tree| t.root_node().has_error();
+                eprintln!(
+                    "PROTO sites={} hosts={} bytes={} survey_ns={} reparse_ns={} plain_parse_ns={} err_before={} err_after={} file={}",
+                    ins.len() / 2, hosts.len(), source.len(), survey_ns, reparse_ns, t2.elapsed().as_nanos(),
+                    errs(tree), corrected.as_ref().map(errs).unwrap_or(false),
+                    crate::util::timings::current_file().unwrap_or_default(),
+                );
+            }
+        } else if log {
+            eprintln!("PROTO sites=0 bytes={} survey_ns={}", source.len(), survey_ns);
+        }
+    }
+    let tree = corrected.as_ref().unwrap_or(tree);
     // Cheap structural bound, measured iteratively so it is safe on exactly
     // the trees it screens. See `MAX_CST_DEPTH` for why the number is what
     // it is and what it does — and no longer does.
@@ -318,6 +355,11 @@ fn build_once(
                 replaces: range.start_byte..range.end_byte,
                 root: t.root_node(),
             })
+            .chain(statement_trees.iter().map(|(range, t)| crate::cst::Injection {
+                host: 0,
+                replaces: range.clone(),
+                root: t.root_node(),
+            }))
             .collect(),
     );
     let topic_dsls: Vec<plugin::TopicRouteDsl> =
@@ -418,6 +460,7 @@ fn build_once(
         plugin_diagnostics: Vec::new(),
         topic_dsls,
         reassigning_refs: Vec::new(),
+        proto_inject: !statement_trees.is_empty(),
         key_writes: Vec::new(),
         method_call_args: std::collections::HashMap::new(),
         call_refs: std::collections::HashMap::new(),
@@ -1245,4 +1288,9 @@ impl<'a> Builder<'a> {
                 .get(pkg)
                 .map_or(false, |ps| ps.iter().any(|p| is_loader(p)))
     }
+}
+
+#[cfg(test)]
+pub(crate) fn survey_for_spike<'t>(root: Node<'t>, visit: impl FnMut(Node<'t>)) -> usize {
+    survey(root, visit)
 }
