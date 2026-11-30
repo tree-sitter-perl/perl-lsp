@@ -115,6 +115,7 @@ impl<'a> Builder<'a> {
     /// true the bless returns `ReturnExpr::ReceiverOr`, so an inherited ctor /
     /// `SUPER::new` chain types to whatever subclass it was called on.
     pub(super) fn bless_class_is_receiver(&self, node: Node<'a>) -> bool {
+        let node = crate::cst::peel_groups(node);
         if self.is_shift_call(node) {
             return true;
         }
@@ -143,6 +144,7 @@ impl<'a> Builder<'a> {
     /// invocant-class resolver used for method receivers (so `$class` from
     /// `shift`, `__PACKAGE__`, etc. resolve identically).
     pub(super) fn bless_class_of(&self, class_node: Node<'a>) -> Option<String> {
+        let class_node = crate::cst::peel_groups(class_node);
         // `__PACKAGE__` parses as a func0op call (not a bareword), which
         // `invocant_type_at_node`'s bareword arm doesn't catch.
         if let Some(class) = self.token_class(class_node) {
