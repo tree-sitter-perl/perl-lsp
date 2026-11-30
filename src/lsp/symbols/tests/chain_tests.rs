@@ -1668,3 +1668,34 @@ sub b { my $i = maybe(); carp('no') unless defined $i; $i->go }\n";
     let b = hover_on(5);
     assert!(b.contains("Maybe"), "carp comes back: {b}");
 }
+
+/// A role-contract param (`register`'s `$app`, typed Mojolicious by
+/// mojo-routes.rhai's `param_types()`) carries its type into the calls made
+/// on it once the gate holds under the index: `$app->routes` is the app's
+/// routes, the same as on any Mojolicious.
+#[test]
+fn a_gated_param_types_the_calls_made_on_it() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    for (path, src) in [
+        ("/tmp/gp/Mojolicious.pm", "package Mojolicious;\nsub new { bless {}, shift }\nsub routes { return Mojolicious::Routes->new }\n1;\n"),
+        ("/tmp/gp/Mojolicious/Routes.pm", "package Mojolicious::Routes;\nsub new { bless {}, shift }\n1;\n"),
+        ("/tmp/gp/Mojolicious/Plugin.pm", "package Mojolicious::Plugin;\nsub new { bless {}, shift }\n1;\n"),
+    ] {
+        idx.register_workspace_module(std::path::PathBuf::from(path), std::sync::Arc::new(parse_analysis(src)));
+    }
+    let src = "package My::Plugin;\n\
+use parent 'Mojolicious::Plugin';\n\
+sub register {\n\
+  my ($self, $app, $conf) = @_;\n\
+  my $h = $app->routes;\n\
+  return $h;\n\
+}\n\
+1;\n";
+    let mut analysis = parse_analysis(src);
+    analysis.enrich_imported_types_with_keys(Some(&idx));
+    let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 5, column: 9 });
+    assert_eq!(
+        analysis.inferred_type_via_bag_ctx("$h", at, Some(&idx)),
+        Some(InferredType::ClassName("Mojolicious::Routes".into())),
+    );
+}

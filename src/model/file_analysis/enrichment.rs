@@ -11,6 +11,39 @@ impl FileAnalysis {
     /// file's `call_bindings` reference, reaching cross-file `Symbol(_)`
     /// witnesses through `BagContext.module_index` directly. Call after
     /// building, when the module index is available.
+    /// A role-contract param type (`register($self, $app)` in a
+    /// Mojolicious::Plugin) whose gate holds under the index joins the bag
+    /// as the parameter's assertion, so a call on the param reads its
+    /// receiver like any typed variable's. Ungated reads of the param go
+    /// through `gated_param_type_for` either way. A param whose loader
+    /// callers gave it a shape (`gathered`) keeps that shape: the rule's
+    /// static type is its no-caller fallback.
+    fn apply_gated_param_types(&mut self, module_index: Option<&dyn CrossFileLookup>, gathered: &[(String, ScopeId)]) {
+        if self.gated_param_types.is_empty() || module_index.is_none() {
+            return;
+        }
+        // The gate reads a package; the param's own scope names it, and
+        // only a gate that holds reveals that scope.
+        let packages: Vec<String> = self.packages.keys().cloned().collect();
+        let mut applies: Vec<TypeConstraint> = Vec::new();
+        for gated in &self.gated_param_types {
+            for pkg in &packages {
+                if let GateResult::Applies(tc) = gated.resolve_for(Some(pkg), &self.packages, module_index) {
+                    let own = self.scopes.get(tc.scope.0 as usize).and_then(|sc| sc.package.as_deref());
+                    if own == Some(pkg.as_str()) {
+                        if !gathered.iter().any(|(v, sc)| *v == tc.variable && *sc == tc.scope) {
+                            applies.push(tc.clone());
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        for tc in applies {
+            self.push_type_constraint(tc);
+        }
+    }
+
     /// The enrichment half of loader-config param typing
     /// (`prompt-long-distance.md`): for each `from_loader_config`
     /// marker, gather the config-arg shapes from every caller's
@@ -20,11 +53,12 @@ impl FileAnalysis {
     /// key union rather than a guess; zero matching callers pushes
     /// nothing (the static `type_class` fallback already rode the
     /// gated path at build).
-    fn apply_loader_config_params(&mut self, module_index: Option<&dyn CrossFileLookup>) {
+    fn apply_loader_config_params(&mut self, module_index: Option<&dyn CrossFileLookup>) -> Vec<(String, ScopeId)> {
+        let mut gathered = Vec::new();
         if self.loader_config_params.is_empty() {
-            return;
+            return gathered;
         }
-        let Some(idx) = module_index else { return };
+        let Some(idx) = module_index else { return gathered };
         // every package name this file declares, for FQ + tail matching
         // (name, leaf): a loader may name a package by either.
         let my_packages: Vec<(String, String)> = self
@@ -76,7 +110,9 @@ impl FileAnalysis {
                 constraint_span: span,
                 inferred_type: agreed,
             });
+            gathered.push((m.variable.clone(), m.scope));
         }
+        gathered
     }
 
     /// Which of this file's [`GatedEmission`]s fire under `module_index`,
@@ -346,7 +382,8 @@ impl FileAnalysis {
 
         // Loader-config param typing: join my `loader_config_params`
         // markers with caller-side `PluginLoad` facts across the index.
-        self.apply_loader_config_params(module_index);
+        let gathered = self.apply_loader_config_params(module_index);
+        self.apply_gated_param_types(module_index, &gathered);
 
         // Imported return types for the variables this file binds to a
         // function call; other imported return types are reached lazily by
