@@ -529,11 +529,7 @@ impl<'a> Builder<'a> {
         }
         // (2) Enclosing package defines the sub locally.
         if let Some(ref pkg) = self.current_package {
-            if self.symbols.iter().any(|s| {
-                s.name == call_name
-                    && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                    && s.package.as_deref() == Some(pkg.as_str())
-            }) {
+            if !self.callables_declared(Some(pkg.as_str()), call_name).is_empty() {
                 return Some(pkg.clone());
             }
         }

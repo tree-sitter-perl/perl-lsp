@@ -261,32 +261,49 @@ fn types_standard_exports() {
     out
 }
 
-fn types_common_string_exports() {
-    let base = [
+fn types_common_string_bases() {
+    [
         "SimpleStr", "NonEmptySimpleStr",
         "NonEmptyStr",
         "LowerCaseStr", "UpperCaseStr",
         "LowerCaseSimpleStr", "UpperCaseSimpleStr",
         "StrLength", "DelimitedStr",
         "NumericCode", "Password", "StrongPassword",
-    ];
+    ]
+}
+
+fn types_common_string_exports() {
     let out = [];
-    for t in base { out += t; out += "is_" + t; out += "assert_" + t; out += "to_" + t; }
+    for t in types_common_string_bases() { out += t; out += "is_" + t; out += "assert_" + t; out += "to_" + t; }
     out
 }
 
-fn types_common_numeric_exports() {
-    let base = [
+fn types_common_numeric_bases() {
+    [
         "PositiveNum", "PositiveOrZeroNum",
         "PositiveInt", "PositiveOrZeroInt",
         "NegativeNum", "NegativeOrZeroNum",
         "NegativeInt", "NegativeOrZeroInt",
         "SingleDigit",
         "NumRange", "IntRange",
-    ];
+    ]
+}
+
+fn types_common_numeric_exports() {
     let out = [];
-    for t in base { out += t; out += "is_" + t; out += "assert_" + t; out += "to_" + t; }
+    for t in types_common_numeric_bases() { out += t; out += "is_" + t; out += "assert_" + t; out += "to_" + t; }
     out
+}
+
+// Type::Library generates each constraint as `sub X (;$)`: a parenless
+// `ArrayRef[Str], default => …` stops at its one argument, and the options
+// after it stay the caller's.
+fn prototypes() {
+    [
+        #{ "module": "Types::Standard", prototype: ";$", names: types_standard_bases() },
+        #{ "module": "Types::Common::String", prototype: ";$", names: types_common_string_bases() },
+        #{ "module": "Types::Common::Numeric", prototype: ";$", names: types_common_numeric_bases() },
+    ]
 }
 
 // Type::Library gives every constraint X it declares the companions

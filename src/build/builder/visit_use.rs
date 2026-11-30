@@ -1785,16 +1785,11 @@ impl<'a> Builder<'a> {
         while let Some(sid) = cursor {
             let s = &self.scopes[sid.0 as usize];
             if let ScopeKind::Sub { name } | ScopeKind::Method { name } = &s.kind {
-                for sym in &self.symbols {
-                    if sym.name == *name
-                        && matches!(sym.kind, SymKind::Sub | SymKind::Method)
-                        && sym.span.start <= s.span.start
-                        && s.span.end <= sym.span.end
-                    {
-                        return Some(sym.id);
-                    }
-                }
-                return None;
+                let ix = self.input_index();
+                return ix.callables_named(name).iter().copied().find(|id| {
+                    let sym = &self.symbols[id.0 as usize];
+                    sym.span.start <= s.span.start && s.span.end <= sym.span.end
+                });
             }
             cursor = s.parent;
         }

@@ -19,3 +19,15 @@ fn ref_tag_functions() {
         #{ "module": "Scalar::Util", name: "blessed", tag: "Blessed" },
     ]
 }
+
+// Scalar::Util's one-argument functions are XS, declared `PROTOTYPE: $`: no
+// Perl source states it, so it is stated here. `blessed $x && $x->isa('Foo')`
+// is `blessed($x) && …`.
+fn prototypes() {
+    [
+        #{ "module": "Scalar::Util", prototype: "$", names: [
+            "blessed", "isdual", "isvstring", "isweak", "looks_like_number", "openhandle",
+            "readonly", "refaddr", "reftype", "tainted", "unweaken", "weaken",
+        ] },
+    ]
+}

@@ -17,6 +17,8 @@ pub struct StableOutline {
 
 pub struct Document {
     pub text: String,
+    /// For Perl, the tree as Perl reads it (`builder::parse_as_read`): the
+    /// cursor tier and the analysis read one tree.
     pub tree: Tree,
     /// `Arc` so a request handler can clone a cheap owned handle and DROP the
     /// `OpenDocs` read guard before running `resolve()` — which re-locks the
@@ -83,7 +85,7 @@ impl Document {
     pub fn new(text: String) -> Option<Self> {
         let mut parser = create_parser();
         let t0 = std::time::Instant::now();
-        let tree = parser.parse(&text, None)?;
+        let tree = builder::parse_as_read(&mut parser, text.as_bytes(), None)?;
         let elapsed = t0.elapsed();
         if elapsed.as_millis() > 100 {
             log::warn!("Slow parse (new): {:?} for {} bytes", elapsed, text.len());
@@ -96,7 +98,7 @@ impl Document {
                 text.len()
             );
         }
-        let analysis = crate::util::timings::phase("build()", || builder::build(&tree, text.as_bytes()));
+        let analysis = crate::util::timings::phase("build()", || builder::build_as_read(&tree, text.as_bytes()));
         let stable_outline =
             crate::util::timings::phase("stable_outline", || StableOutline::from_analysis(&analysis));
         let baseline_surface = Some(crate::model::surface::Surface::project(&analysis));
@@ -209,7 +211,7 @@ impl Document {
 
         let mut parser = create_parser();
         let t0 = std::time::Instant::now();
-        if let Some(tree) = parser.parse(&new_text, Some(&self.tree)) {
+        if let Some(tree) = builder::parse_as_read(&mut parser, new_text.as_bytes(), Some(&self.tree)) {
             self.tree = tree;
         }
         let elapsed = t0.elapsed();
@@ -217,7 +219,7 @@ impl Document {
             log::warn!("Slow parse (update): {:?} for {} bytes", elapsed, new_text.len());
         }
         self.text = new_text;
-        let analysis = builder::build(&self.tree, self.text.as_bytes());
+        let analysis = builder::build_as_read(&self.tree, self.text.as_bytes());
         self.baseline_surface = Some(crate::model::surface::Surface::project(&analysis));
         self.analysis = Arc::new(analysis);
         self.stable_outline.update(&self.analysis, &self.text);

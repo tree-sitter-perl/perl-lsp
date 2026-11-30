@@ -98,6 +98,7 @@ mod visit_bless;
 mod extract;
 mod fold;
 mod consts;
+mod prototypes;
 mod docs;
 
 /// A `MethodCall` ref's call site, minted where the walk emits the ref: the
@@ -334,6 +335,9 @@ struct Builder<'a> {
     /// `(from, to)`: a framework says `from`'s input is `to`'s
     /// (`FrameworkModeMaker::inputs`); adopted with the registrations.
     input_aliases: Vec<(HashKeyOwner, HashKeyOwner)>,
+    /// What the symbols say about inputs, kept as they are added
+    /// (`InputIndex`): the gates ask it per call, per key.
+    input_index: std::cell::RefCell<InputIndex>,
     /// The nodes a plugin pattern captured in a match it emitted for: a
     /// call whose arguments a framework reads is no callable taking names,
     /// so its keys are the framework's (`docs/adr/named-arguments.md`).
@@ -850,4 +854,34 @@ mod invariants_tests;
 pub(crate) struct SlotWriteSite {
     pub(crate) rhs: Span,
     pub(crate) receiver: Option<crate::model::witnesses::WitnessAttachment>,
+}
+
+/// The callables this file declares and the keys it declares per input
+/// owner, read off the symbol table as it grows. A scan of every symbol per
+/// call made a file's build quadratic in its calls.
+#[derive(Default)]
+pub(crate) struct InputIndex {
+    /// How many symbols each half has read. The callables are read as the
+    /// walk asks; the keys under the registration and alias counts their
+    /// owners were read with, and a later count re-reads every owner.
+    callables_seen: usize,
+    keys_seen: usize,
+    adoptions: (usize, usize),
+    /// Each sub and method name's declarations, in symbol order.
+    callables: std::collections::HashMap<String, Vec<SymbolId>>,
+    /// Each owner's declared key names, the owner as `as_registered` reads it.
+    keys: std::collections::HashMap<HashKeyOwner, std::collections::HashSet<String>>,
+}
+
+impl InputIndex {
+    /// The subs and methods named `name`, in symbol order.
+    pub(crate) fn callables_named(&self, name: &str) -> &[SymbolId] {
+        self.callables.get(name).map_or(&[], Vec::as_slice)
+    }
+    pub(crate) fn declares_keys_of(&self, owner: &HashKeyOwner) -> bool {
+        self.keys.contains_key(owner)
+    }
+    pub(crate) fn declares_key(&self, owner: &HashKeyOwner, name: &str) -> bool {
+        self.keys.get(owner).is_some_and(|names| names.contains(name))
+    }
 }

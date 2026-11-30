@@ -1285,3 +1285,20 @@ fn keys_complete_by_place() {
     );
     assert!(at.iter().any(|l| l == "timeout"), "the second argument's keys, got {at:?}");
 }
+
+/// The cursor tier reads the open document's tree, which is the tree Perl
+/// reads: past a unary callee's one argument the cursor is back in the
+/// enclosing call, typed in one keystroke at a time.
+#[test]
+fn sig_help_past_a_unary_argument_is_the_enclosing_calls() {
+    let before = "package A;\nsub one($) { $_[0] }\nsub make { my (%o) = @_; [$o{name}, $o{size}] }\nsub t { make(name => one 1) }\n1;\n";
+    let after = before.replace("one 1)", "one 1, s)");
+    let mut doc = crate::index::document::Document::new(before.to_string()).unwrap();
+    doc.update(after.clone());
+    let idx = ModuleIndex::new_for_test();
+    let col = after.lines().nth(3).unwrap().find(", s)").unwrap() + 3;
+    let pos = Position { line: 3, character: col as u32 };
+    let sig = signature_help(&doc.analysis, &doc.tree, &after, pos, &idx).expect("sig help");
+    assert!(sig.signatures[0].label.starts_with("make("), "{}", sig.signatures[0].label);
+    assert_eq!(sig.active_parameter, Some(2));
+}

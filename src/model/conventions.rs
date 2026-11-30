@@ -384,19 +384,34 @@ pub fn is_special_variable(name: &str) -> bool {
 /// Reads both spellings, the v-string (`v5.36`, `5.36.0`) and the decimal
 /// (`5.012`, `5.010_001`, whose minor is the first three fraction digits).
 pub fn version_enables_strict(version: &str) -> bool {
+    use_version(version).is_some_and(|v| v >= (5, 11))
+}
+
+/// The `(major, minor)` a `use VERSION` names.
+fn use_version(version: &str) -> Option<(u32, u32)> {
     let text = version.replace('_', "");
     let (vstring, text) = match text.strip_prefix('v') {
         Some(rest) => (true, rest.to_string()),
         None => (text.matches('.').count() > 1, text.clone()),
     };
     let mut parts = text.split('.');
-    let Some(Ok(major)) = parts.next().map(str::parse::<u32>) else { return false };
+    let major = parts.next()?.parse::<u32>().ok()?;
     let minor = match parts.next() {
         None => 0,
         Some(m) if vstring => m.parse::<u32>().unwrap_or(0),
         Some(m) => format!("{m:0<3}").get(..3).and_then(|d| d.parse::<u32>().ok()).unwrap_or(0),
     };
-    (major, minor) >= (5, 11)
+    Some((major, minor))
+}
+
+/// Whether a prototype makes its sub a named unary operator: one scalar
+/// slot, optional or not (`$`, `_`, `;$`, `;_`). A parenless call of such a
+/// sub takes one argument and stops at the first operator that binds
+/// looser (`f $x, 2` is `f($x), 2`; `f $x < 3` is `f($x) < 3`). `proto` is
+/// the text between the parentheses.
+pub fn prototype_is_unary(proto: &str) -> bool {
+    let slots: String = proto.chars().filter(|c| !c.is_whitespace()).collect();
+    matches!(slots.strip_prefix(';').unwrap_or(&slots), "$" | "_")
 }
 
 /// `use strict 'vars'` exempts these from declaration on top of the special

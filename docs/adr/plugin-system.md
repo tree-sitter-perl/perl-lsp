@@ -174,6 +174,12 @@ Members today:
   isa path projects the inner onto the accessor. Arity lives in the fold, not
   the core, so a constructor can take 0/1/N params. (`frameworks/type-tiny.rhai`:
   `InstanceOf`/`ConsumerOf`.)
+- **`prototypes()` → `[ModulePrototypes]`** — the prototype of subs a module
+  generates at import, which no source declares (Type::Library's
+  `sub ArrayRef (;$)`). The reparse phase reads it before the walk: in a file
+  that `use`s the module, a parenless call of a listed name parses by the
+  prototype unless the file declares a sub of that name
+  (`docs/adr/reparse-stratification.md`).
 - **`param_types()` → `[ParamType]`** — type a sub's parameter by selector. The
   callback-arg case (`$job` in a Minion task, `$c` in a helper) and the
   role-contract case (`$app` in `sub run_upgrade ($self, $app)` for a doer of
