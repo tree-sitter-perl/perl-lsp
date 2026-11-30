@@ -951,13 +951,12 @@ fn cache_bridged(
     );
 }
 
-/// Seam (a): a plugin-bridged entity whose return type materializes ONLY
-/// after the bridging file is itself enriched. The `Member` bridged
-/// hop queries the bridging file's RAW bag first (dead-ends — `render`'s
-/// value chains through the bridging file's import of C), then falls back to
-/// the enriched overlay copy, which resolves it.
+/// Seam (a): a plugin-bridged entity whose return type chains through the
+/// bridging file's OWN import. The bridging file is a candidate of the
+/// class its helper bridges to, asked with the index like any declarer, so
+/// the import resolves.
 #[test]
-fn bridged_entity_return_resolves_through_enriched_overlay() {
+fn bridged_entity_return_resolves_through_its_files_imports() {
     let idx = ModuleIndex::new_for_test();
     // C exports thing() → Widget.
     let c = parse_source_to_cached(
@@ -965,35 +964,19 @@ fn bridged_entity_return_resolves_through_enriched_overlay() {
         "C",
     );
     idx.register_workspace_module(c.path.to_path_buf(), Arc::clone(&c.analysis));
-    // Br bridges its `render` entity to class `Painter`; render's return type
-    // exists only through Br's OWN import of C.
-    let br_src = "package Br;\nuse C 'thing';\nsub render { my $x = thing(); return $x }\n1;\n";
-    cache_bridged(&idx, "Br", br_src, "render", "Painter");
-
-    // Precondition: Br's RAW bag alone can't type render (thing() imported,
-    // no local edge) — else the enriched fallback proves nothing.
-    let br = idx.get_cached("Br").expect("Br cached");
-    let render_id = br
-        .analysis
-        .symbols()
-        .iter()
-        .find(|s| s.name == "render")
-        .map(|s| s.id)
-        .unwrap();
-    assert_eq!(
-        br.analysis.symbol_return_type_via_bag(render_id, None),
-        None,
-        "fixture must dead-end on the raw bag"
+    // Br's helper `render` reaches the app surface; its return exists only
+    // through Br's OWN import of C.
+    let br = parse_source_to_cached(
+        "package Br;\nuse Mojo::Base 'Mojolicious::Plugin';\nuse C 'thing';\nsub register {\n  my ($self, $app) = @_;\n  $app->helper(render => sub { my $x = thing(); return $x });\n}\n1;\n",
+        "Br",
     );
+    idx.register_workspace_module(br.path.to_path_buf(), Arc::clone(&br.analysis));
 
-    // Member{Painter, render}: hop (1)/(2) find nothing (no Painter
-    // module, no parents); the bridged hop (3) retries through the enriched
-    // overlay and resolves Widget.
-    let t = idx_find_method_return(&idx, "Painter", "render");
+    let t = idx_find_method_return(&idx, crate::model::file_analysis::APP_SURFACE_CLASS, "render");
     assert_eq!(
         t.as_ref().and_then(|t| t.class_name().map(|s| s.to_string())).as_deref(),
         Some("Widget"),
-        "bridged entity resolved through Br's enriched overlay: {t:?}"
+        "bridged entity resolved through Br's import: {t:?}"
     );
 }
 

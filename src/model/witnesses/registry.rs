@@ -2088,6 +2088,12 @@ impl ReducerRegistry {
                 if key.is_some() {
                     state.note_exit(key);
                 }
+                // A bridging file is a candidate the bake cannot enumerate:
+                // counted, not poisoned. The consult side asks the index
+                // (`class_is_bridged_to`) before trusting what this map says.
+                if ladder.callable.is_some() {
+                    super::note_bake_exit("bridge", false);
+                }
             }
         }
         if let Some(rekey) = ladder.rekey {
@@ -2097,7 +2103,7 @@ impl ReducerRegistry {
                 }
             }
         }
-        ladder.cross_file.then(|| Self::class_bridges(ctx, ladder)).flatten().or_else(|| rungs.rest())
+        rungs.rest()
     }
 
     /// Hop (1) of `class_fallback` as a fan-out node (`fan_out_node`). Only
@@ -2168,86 +2174,6 @@ impl ReducerRegistry {
         rungs.rest()
     }
 
-    /// Hop (3) of `class_fallback`: callable entities other files' plugin
-    /// namespaces bridged to the class.
-    fn class_bridges(ctx: &BagContext, ladder: &ClassLadder) -> Option<ReducedValue> {
-        let callable = ladder.callable?;
-        let Some(idx) = ctx.module_index else {
-            // NOT a poison and NOT a residual. A bridge target is a per-file
-            // `SymbolId` that no portable key can name, so it would poison
-            // every chase — 99.96% of them, measured. The consult-side guard
-            // (`class_is_bridged_to`) now covers exactly the forms this arm
-            // could contradict, so the bake no longer has to reason about it.
-            super::note_bake_exit("bridge", false);
-            return None;
-        };
-        let package = ladder.owner;
-        // LIVE-mode denominator for the bake's `residual.site.bridge` count:
-        // how often would that consult have yielded anything at all? A
-        // would-be consult that returns nothing is not a dependence, and
-        // counting it as one makes the poison rate look total when it may be
-        // negligible.
-        let mut bridge_seen = false;
-        idx.for_each_entity_bridged_to(package, &mut |_m, _c, _s| {
-            bridge_seen = true;
-            std::ops::ControlFlow::Break(())
-        });
-        crate::util::ghost_stats::count(if bridge_seen {
-            "bridge.live_yields"
-        } else {
-            "bridge.live_empty"
-        });
-        // Per-CLASS, because the guard is per-class while the 98.3%-vacuous
-        // figure is per-call. `enabled()` first: `format!` allocates before
-        // `count` can decline.
-        if bridge_seen && crate::util::ghost_stats::enabled() {
-            crate::util::ghost_stats::count(&format!("bridgecls.{package}"));
-        }
-        let mut found: Option<InferredType> = None;
-        idx.for_each_entity_bridged_to_named(package, callable, &mut |_mod, cached, sym| {
-            use std::ops::ControlFlow;
-            if !matches!(
-                sym.kind,
-                crate::model::file_analysis::SymKind::Sub
-                    | crate::model::file_analysis::SymKind::Method
-            ) {
-                return ControlFlow::Continue(());
-            }
-            if sym.name != callable {
-                return ControlFlow::Continue(());
-            }
-            // Bridged Method's return lives in the bridging file's bag —
-            // rehydrate it if evicted before querying.
-            crate::util::ghost_stats::count("moc.provider_fetched");
-            crate::util::ghost_stats::count("mocsite.bridged");
-            let full = idx.bag_present(cached);
-            if let Some(t) = full.symbol_return_type_via_bag(sym.id, None) {
-                found = Some(t);
-                return ControlFlow::Break(());
-            }
-            // Fallback-on-miss (R4): the bridged Method's return may chain
-            // through the bridging file's OWN imports — baked only into the
-            // enriched overlay. `symbol_return_type_via_bag` owns its answer
-            // (private registry + QueryState), so no `state.pins` push is
-            // needed. Kept index-less by design: a ctx-ful leaf query would
-            // spawn a fresh cycle guard per bridged hop, so mutual bridges
-            // recurse unbounded; the ENRICHING-guarded bake is the safe route
-            // to the same transitive answer.
-            crate::util::ghost_stats::count("consult.bridged");
-            if idx.serves_enriched() {
-                let enriched = idx.enriched_present(cached);
-                if !std::sync::Arc::ptr_eq(&enriched, &full) {
-                    if let Some(t) = enriched.symbol_return_type_via_bag(sym.id, None) {
-                        found = Some(t);
-                        return ControlFlow::Break(());
-                    }
-                }
-            }
-            ControlFlow::Continue(())
-        });
-        found.map(ReducedValue::Type)
-    }
-
     /// Hop (1) of `class_fallback`: every file declaring the class, asked in
     /// ladder order, first answer wins, with the consult pre-filter
     /// (`sweep_candidate_may_answer`) skipping candidates the rows prove
@@ -2288,7 +2214,27 @@ impl ReducerRegistry {
         // workers where a batch sweep opened the store (SweepAnswerGuard).
         let verdict_key = super::ConsultVerdictKey::of(&memo_q);
         let mut rungs = RungAnswers::default();
-        for cached in super::session::visible_def_candidates(idx, package).iter() {
+        // A file reaches the class two ways: it declares the class, or a
+        // plugin namespace in it bridges a callable entity to the class
+        // (its bag carries `Member{class, name} → Edge(Symbol(entity))`).
+        // Both answer the same attachment through the same consult; a
+        // bridged entity lives under the plugin's home package, so its
+        // file is found by name and its rows probe is container-blind.
+        let declarers = super::session::visible_def_candidates(idx, package);
+        let mut bridging: Vec<std::sync::Arc<crate::model::file_analysis::CachedModule>> = Vec::new();
+        if let Some(callable) = ladder.callable {
+            idx.for_each_entity_bridged_to_named(package, callable, &mut |_m, cached, sym| {
+                if sym.name == callable
+                    && matches!(sym.kind, crate::model::file_analysis::SymKind::Sub | crate::model::file_analysis::SymKind::Method)
+                    && !declarers.iter().chain(bridging.iter()).any(|c| c.path == cached.path)
+                {
+                    bridging.push(std::sync::Arc::clone(cached));
+                }
+                std::ops::ControlFlow::Continue(())
+            });
+        }
+        let candidates = declarers.iter().map(|c| (c, true)).chain(bridging.iter().map(|c| (c, false)));
+        for (cached, declares) in candidates {
             // Rehydrate the target file's bag if its resident copy
             // was Slice-2-evicted; the cross-file chase reads its
             // witnesses (`docs/adr/memory-slice-2-lru.md`).
@@ -2352,7 +2298,7 @@ impl ReducerRegistry {
             // claims, so each (candidate, key) pair is probed once and
             // memo-hits thereafter — the same first-encounter floor as the
             // chase it replaces, at a row probe instead of a decode.
-            let prefilter_denied = ladder.rows_member.is_some_and(|(member, attributed)| {
+            let prefilter_denied = declares && ladder.rows_member.is_some_and(|(member, attributed)| {
                 !sweep_candidate_may_answer(idx, cached, package, member, attributed)
             });
             if prefilter_denied {
@@ -2491,25 +2437,6 @@ impl ReducerRegistry {
                             if has_ancestors {
                                 crate::util::ghost_stats::count(
                                     "consult.absent_but_inherits",
-                                );
-                                baked_said_absent = false;
-                            }
-                            // The bridge guard, and it closes a
-                            // hole that PREDATES the conclusion
-                            // layer: trusting absence asks only
-                            // "no ancestors", while the live
-                            // ladder's bridge arm runs regardless
-                            // of ancestry. A PARENTLESS BRIDGED
-                            // class therefore has its absence
-                            // trusted while the chase answers
-                            // through the bridge. The substrate
-                            // happens to contain no such class —
-                            // corpus luck, not soundness.
-                            if baked_said_absent
-                                && idx.class_is_bridged_to(package)
-                            {
-                                crate::util::ghost_stats::count(
-                                    "consult.absent_but_bridged",
                                 );
                                 baked_said_absent = false;
                             }

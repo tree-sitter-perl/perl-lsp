@@ -1699,3 +1699,27 @@ sub register {\n\
         Some(InferredType::ClassName("Mojolicious::Routes".into())),
     );
 }
+
+/// A helper whose body chains through its own file's imports
+/// (`Widget->new->me`) answers its consumer: the bridged return is asked
+/// with the index, not only from what enrichment baked into the
+/// provider's copy.
+#[test]
+fn a_bridged_helper_returns_through_its_files_imports() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    for (path, src) in [
+        ("/tmp/bh/Widget.pm", "package Widget;\nsub new { bless {}, shift }\nsub me { my $self = shift; return $self }\n1;\n"),
+        ("/tmp/bh/Mojolicious.pm", "package Mojolicious;\nsub new { bless {}, shift }\n1;\n"),
+        ("/tmp/bh/My/Plugin.pm", "package My::Plugin;\nuse Mojo::Base 'Mojolicious::Plugin';\nuse Widget;\nsub register ($self, $app, $conf) {\n  $app->helper(widget => sub ($c) { Widget->new->me });\n}\n1;\n"),
+    ] {
+        idx.register_workspace_module(std::path::PathBuf::from(path), std::sync::Arc::new(parse_analysis(src)));
+    }
+    let src = "use Mojolicious;\nmy $app = Mojolicious->new;\nmy $w = $app->widget;\n$w;\n";
+    let mut analysis = parse_analysis(src);
+    analysis.enrich_imported_types_with_keys(Some(&idx));
+    let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 3, column: 0 });
+    assert_eq!(
+        analysis.inferred_type_via_bag_ctx("$w", at, Some(&idx)),
+        Some(InferredType::ClassName("Widget".into())),
+    );
+}
