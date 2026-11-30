@@ -60,10 +60,11 @@ impl<'a> Builder<'a> {
         if self.pod_texts.is_empty() {
             return;
         }
+        self.mint_documented_keys();
         // Totals rather than a line per file — see `build.fold_iterations`.
         if crate::util::ghost_stats::enabled() {
             let nsubs = self.symbols.iter().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)).count();
-            let podbytes: usize = self.pod_texts.iter().map(|p| p.len()).sum();
+            let podbytes: usize = self.pod_texts.iter().map(|(_, p)| p.len()).sum();
             crate::util::ghost_stats::count_by("build.tail_pod_subs", nsubs as u64);
             crate::util::ghost_stats::count_by("build.tail_pod_texts", self.pod_texts.len() as u64);
             crate::util::ghost_stats::count_by("build.tail_pod_bytes", podbytes as u64);
@@ -74,7 +75,7 @@ impl<'a> Builder<'a> {
         // source order.
         let mut sections: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
-        for pod_text in &self.pod_texts {
+        for (_, pod_text) in &self.pod_texts {
             for (name, md) in crate::build::pod::extract_sub_doc_sections(pod_text) {
                 sections.entry(name).or_insert(md);
             }
@@ -95,5 +96,45 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+    }
+
+    /// A key a sub's own POD section lists (`=item priority` under
+    /// `=head2 enqueue`) is a key that sub takes, declared at the item.
+    /// The POD does not say which argument holds it: `InputSlot::Unplaced`.
+    fn mint_documented_keys(&mut self) {
+        let mut minted: std::collections::HashSet<(Option<String>, String, String)> = Default::default();
+        let pods = std::mem::take(&mut self.pod_texts);
+        for (start_row, pod_text) in &pods {
+            for key in crate::build::pod::extract_key_docs(pod_text) {
+                let owners: Vec<Option<String>> = self.symbols.iter()
+                    .filter(|s| matches!(s.detail, SymbolDetail::Sub { .. }) && s.name == key.sub_name)
+                    .map(|s| s.package.clone())
+                    .collect();
+                for package in owners {
+                    if !minted.insert((package.clone(), key.sub_name.clone(), key.key.clone())) {
+                        continue;
+                    }
+                    let row = start_row + key.row;
+                    let span = Span {
+                        start: Point { row, column: key.cols.0 },
+                        end: Point { row, column: key.cols.1 },
+                    };
+                    let owner = HashKeyOwner::Input {
+                        package: package.clone().map(String::into_boxed_str),
+                        name: key.sub_name.as_str().into(),
+                        slot: InputSlot::Unplaced,
+                    };
+                    let detail = SymbolDetail::HashKeyDef { owner, is_dynamic: false };
+                    let id = self.add_symbol_in_scope(
+                        ScopeId(0), key.key.clone(), SymKind::HashKeyDef, span, span, detail,
+                        Namespace::Language, package,
+                    );
+                    let p = self.presentation_mut(id);
+                    p.hide_in_outline = true;
+                    p.doc = Some(key.markdown.clone());
+                }
+            }
+        }
+        self.pod_texts = pods;
     }
 }

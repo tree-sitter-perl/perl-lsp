@@ -235,6 +235,92 @@ pub fn extract_sub_doc_sections(pod_text: &str) -> std::collections::HashMap<Str
     out
 }
 
+/// One `=item KEY` a `=head2 SUB` section lists: the documentation of a
+/// key that sub takes.
+pub struct KeyDoc {
+    pub sub_name: String,
+    pub key: String,
+    pub markdown: String,
+    /// The key's row within the POD text, and its columns on that row.
+    pub row: usize,
+    pub cols: (usize, usize),
+}
+
+/// Every key a `=head2 SUB` section documents as an `=item` of its
+/// outermost list. An item counts when it is one identifier and nothing
+/// else (`=item priority`, `=item C<priority>`): a bullet, a number or a
+/// sentence names no key.
+pub fn extract_key_docs(pod_text: &str) -> Vec<KeyDoc> {
+    let mut out = Vec::new();
+    let Some(tree) = parse_pod(pod_text) else { return out };
+    let bytes = pod_text.as_bytes();
+    let root = tree.root_node();
+    let mut sub_name: Option<String> = None;
+    let mut depth = 0usize;
+    let mut current: Option<KeyDoc> = None;
+    let flush = |out: &mut Vec<KeyDoc>, cur: Option<KeyDoc>| {
+        if let Some(mut k) = cur {
+            k.markdown = k.markdown.trim().to_string();
+            if !k.markdown.is_empty() {
+                out.push(k);
+            }
+        }
+    };
+    for child in root.elements() {
+        if child.is(Kind::CommandParagraph) {
+            let cmd = get_command_name(&child, bytes);
+            match cmd.as_str() {
+                "=head1" | "=head2" | "=cut" => {
+                    flush(&mut out, current.take());
+                    depth = 0;
+                    sub_name = (cmd == "=head2")
+                        .then(|| get_content_text(&child, bytes))
+                        .and_then(|c| c.split(|ch: char| ch == '(' || ch.is_whitespace()).next().map(str::to_string))
+                        .filter(|n| !n.is_empty());
+                    continue;
+                }
+                "=over" => {
+                    depth += 1;
+                    if depth == 1 { continue; }
+                }
+                "=back" => {
+                    if depth == 1 { flush(&mut out, current.take()); }
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 { continue; }
+                }
+                "=item" if depth == 1 => {
+                    flush(&mut out, current.take());
+                    let content = get_content_text(&child, bytes);
+                    let key = content.trim();
+                    let key = key.strip_prefix("C<").and_then(|k| k.strip_suffix('>')).unwrap_or(key).trim();
+                    let is_name = key.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                        && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                    if let (true, Some(sub)) = (is_name, &sub_name) {
+                        let row = child.start_position().row;
+                        let line = pod_text.lines().nth(row).unwrap_or("");
+                        if let Some(col) = line.find(key) {
+                            current = Some(KeyDoc {
+                                sub_name: sub.clone(),
+                                key: key.to_string(),
+                                markdown: String::new(),
+                                row,
+                                cols: (col, col + key.len()),
+                            });
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if let Some(k) = current.as_mut() {
+            render_node(child, bytes, &mut k.markdown);
+        }
+    }
+    flush(&mut out, current.take());
+    out
+}
+
 /// Identifier name from a `=item` line in `perlfunc.pod`. Each entry
 /// looks like `=item NAME[ SIGNATURE]`; we take the first
 /// whitespace-delimited token and validate it as a plausible builtin

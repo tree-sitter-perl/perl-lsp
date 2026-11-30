@@ -671,6 +671,10 @@ pub enum InputSlot {
     /// `n` counts the callable's whole parameter list, its invocant too,
     /// so the declaration and every way of calling it agree.
     At(u16),
+    /// Somewhere in the callable's input: its documentation names the key
+    /// (`=item priority` under `=head2 enqueue`) and not the argument that
+    /// holds it, so the key answers for every place.
+    Unplaced,
 }
 
 impl HashKeyOwner {
@@ -747,6 +751,10 @@ impl HashKeyOwner {
         match (self, lookup) {
             (HashKeyOwner::Sub { package: Some(c1), .. }, HashKeyOwner::Class(c2)) => c1 == c2,
             (HashKeyOwner::Input { package: Some(c1), .. }, HashKeyOwner::Class(c2)) => **c1 == **c2,
+            (
+                HashKeyOwner::Input { package: p1, name: n1, slot: InputSlot::Unplaced },
+                HashKeyOwner::Input { package: p2, name: n2, .. },
+            ) => p1 == p2 && n1 == n2,
             _ => false,
         }
     }

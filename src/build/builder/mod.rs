@@ -361,7 +361,8 @@ struct Builder<'a> {
     /// Values that are what a call returns (assignments, `return other()`).
     call_bindings: Vec<CallBinding>,
     /// Raw POD text blocks collected during the walk (for tail-POD post-pass).
-    pod_texts: Vec<String>,
+    /// Each POD block with the row it starts on.
+    pod_texts: Vec<(usize, String)>,
     /// Parent classes for each package (from use parent/base, @ISA, class :isa).
     package_parents: crate::model::file_analysis::PackageParents,
     /// `invocant_type_at_node` answers by CST node; see `InvocantMemo`.

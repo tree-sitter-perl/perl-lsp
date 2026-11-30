@@ -238,7 +238,7 @@ impl<'a> Builder<'a> {
             // POD blocks: collect text for tail-POD post-pass
             Kind::Pod => {
                 if let Ok(text) = node.utf8_text(self.source) {
-                    self.pod_texts.push(text.to_string());
+                    self.pod_texts.push((node.start_position().row, text.to_string()));
                 }
             }
 

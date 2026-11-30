@@ -568,6 +568,11 @@ impl FileAnalysis {
             ));
         }
 
+        // A key its callable's documentation declares reads as that entry.
+        if let (SymbolDetail::HashKeyDef { .. }, Some(doc)) = (&sym.detail, sym.doc()) {
+            return format!("**Hash key `{}`**\n\n{}", sym.name, doc);
+        }
+
         text
     }
 
