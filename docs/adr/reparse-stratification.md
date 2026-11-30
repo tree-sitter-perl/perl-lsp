@@ -118,14 +118,20 @@ read any other. That holds only for a transform that adds nothing a reader
 reads: a macro expansion adds names the extractor reads as text, which is
 why C++ extracts over the transformed buffer and remaps spans afterwards.
 
+A holder that keeps its tree across edits parses through
+`builder::parse_as_read` and builds with `build_as_read`: the open document's
+tree is the corrected one, so completion and signature help read what the
+analysis read. An edit is applied to the held tree and the next parse starts
+from it; the zero-width parentheses sit in nodes the edit-back marked
+changed, so the incremental parse lexes those statements again from the text.
+
 Cost (2026-11-30): a file with no site pays the collecting visit inside a
 pass that already runs. A file with sites pays about 40 µs per site, up to
 one more parse of the file when every statement has one. Over 2,168 CPAN and
 core files, 8 had a site (39 sites, 2.8 ms of reparse in total).
 
 Limits, each a later slice of the same phase: a prototype declared in another
-file (it rides the dependency's Surface, the fact fixpoint above); the open
-document's own tree, which cursor-time readers use, is still the first parse.
+file (it rides the dependency's Surface, the fact fixpoint above).
 Whether `sub f($)` is a prototype or a one-placeholder signature is the
 grammar's reading: `signatures` mostly arrives through a re-importing module,
 so no in-file check can answer it.

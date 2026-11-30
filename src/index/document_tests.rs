@@ -49,3 +49,74 @@ fn test_incremental_update_preserves_tree() {
     }
     assert!(found_sub, "sub declaration should survive partial edit");
 }
+
+fn tree_rows(tree: &Tree) -> Vec<(u16, usize, usize, Point, Point)> {
+    let mut rows = Vec::new();
+    let mut cursor = tree.walk();
+    loop {
+        let n = cursor.node();
+        rows.push((n.kind_id(), n.start_byte(), n.end_byte(), n.start_position(), n.end_position()));
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return rows;
+            }
+        }
+    }
+}
+
+const TYPED_ATTRS: &str = "package Shop;\nuse Moo;\nuse Types::Standard qw(ArrayRef Str InstanceOf);\n\nhas items => (is => 'ro', isa => ArrayRef[Str], default => sub { [] });\nhas cart => (is => 'ro', isa => InstanceOf['Shop::Cart'], handles => ['total']);\n\nsub count { my ($self) = @_; scalar @{ $self->items } }\n1;\n";
+
+/// The open document holds the tree the analysis was built from: a
+/// constraint's parameter is its one argument, and the options after it are
+/// the attribute's.
+#[test]
+fn the_document_tree_is_the_tree_perl_reads() {
+    let doc = Document::new(TYPED_ATTRS.to_string()).unwrap();
+    // Parenless calls: the two `has` in the held tree, and the two
+    // constraints as well in the tree as written.
+    let parenless = |t: &Tree| t.root_node().to_sexp().matches("ambiguous_function_call_expression").count();
+    assert_eq!(parenless(&doc.tree), 2);
+    let mut parser = builder::create_parser();
+    let first = parser.parse(TYPED_ATTRS, None).unwrap();
+    assert_eq!(parenless(&first), 4);
+    assert_eq!(
+        doc.analysis.canonical_value(),
+        builder::build(&first, TYPED_ATTRS.as_bytes()).canonical_value(),
+    );
+}
+
+/// An edit applied to the held tree lands where a fresh parse of the new text
+/// does — tree and analysis — whether it types inside a constraint, adds or
+/// removes one, takes the library's `use` away, or leaves a bracket open.
+#[test]
+fn an_edited_document_reads_like_a_fresh_one() {
+    let steps: &[(&str, &str)] = &[
+        ("ArrayRef[Str]", "ArrayRef[Str|InstanceOf['X']]"),
+        ("sub count", "has name => (is => 'rw', isa => Str, required => 1);\n\nsub count"),
+        ("scalar @{ $self->items }", "scalar(@{ $self->items }) + 1"),
+        ("use Types::Standard qw(ArrayRef Str InstanceOf);\n", ""),
+        ("use Moo;\n", "use Moo;\nuse Types::Standard qw(ArrayRef Str InstanceOf);\n"),
+        ("InstanceOf['Shop::Cart']", "InstanceOf['Shop::Cart'"),
+        ("InstanceOf['Shop::Cart'", "InstanceOf['Shop::Cart']"),
+        ("isa => Str, required => 1", "isa => Str"),
+        ("has cart", "sub one($) { $_[0] }\nmy @pair = (one 1, 2);\nhas cart"),
+        ("sub one($)", "sub one($$)"),
+    ];
+    let mut text = TYPED_ATTRS.to_string();
+    let mut doc = Document::new(text.clone()).unwrap();
+    for (from, to) in steps {
+        assert!(text.contains(from), "step `{from}` does not apply");
+        text = text.replacen(from, to, 1);
+        doc.update(text.clone());
+        let fresh = Document::new(text.clone()).unwrap();
+        assert_eq!(tree_rows(&doc.tree), tree_rows(&fresh.tree), "tree after `{from}` -> `{to}`");
+        assert_eq!(
+            doc.analysis.canonical_value(),
+            fresh.analysis.canonical_value(),
+            "analysis after `{from}` -> `{to}`",
+        );
+    }
+}

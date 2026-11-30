@@ -8,6 +8,41 @@ pub fn build(tree: &Tree, source: &[u8]) -> FileAnalysis {
     build_with_plugins(tree, source, default_plugin_registry())
 }
 
+/// Parse `source` as Perl reads it: the first parse, then the reparse phase
+/// (`docs/adr/reparse-stratification.md`). A holder that keeps its tree across
+/// edits — the open document — parses here, so the cursor tier reads the same
+/// tree the analysis was built from, and hands the result to
+/// [`build_as_read`]. `old` is the previous tree with the edit already applied.
+pub fn parse_as_read(
+    parser: &mut tree_sitter::Parser,
+    source: &[u8],
+    old: Option<&Tree>,
+) -> Option<Tree> {
+    let first = parser.parse(source, old)?;
+    let mut prototypes = super::prototypes::PrototypeSurvey::default();
+    let depth = survey(first.root_node(), |n| prototypes.visit(n, source));
+    let corrected = if depth > MAX_CST_DEPTH {
+        None
+    } else {
+        reparse_for_prototypes(&first, source, &prototypes, &default_plugin_registry())
+    };
+    drop(prototypes);
+    Some(corrected.map_or(first, |(tree, _)| tree))
+}
+
+/// [`build`] for a tree [`parse_as_read`] made: the reparse phase has run.
+pub fn build_as_read(tree: &Tree, source: &[u8]) -> FileAnalysis {
+    build_with_plugins_inner(tree, source, default_plugin_registry(), Entry { as_read: true, extra_re_fold: false })
+}
+
+/// How a build was entered.
+#[derive(Clone, Copy)]
+pub(super) struct Entry {
+    /// The tree already carries the reparse phase's parentheses.
+    as_read: bool,
+    extra_re_fold: bool,
+}
+
 /// Sanity ceiling on CST depth, checked before the walk starts.
 ///
 /// This is no longer what keeps the process alive. The walk, the chain-typing
@@ -205,7 +240,7 @@ pub fn build_with_plugins(
     source: &[u8],
     plugins: Arc<PluginRegistry>,
 ) -> FileAnalysis {
-    build_with_plugins_inner(tree, source, plugins, false)
+    build_with_plugins_inner(tree, source, plugins, Entry { as_read: false, extra_re_fold: false })
 }
 
 /// Test-only entry: build the file, then re-run the worklist fold
@@ -226,20 +261,20 @@ pub(crate) fn build_with_plugins_extra_re_fold(
     source: &[u8],
     plugins: Arc<PluginRegistry>,
 ) -> FileAnalysis {
-    build_with_plugins_inner(tree, source, plugins, true)
+    build_with_plugins_inner(tree, source, plugins, Entry { as_read: false, extra_re_fold: true })
 }
 
 pub(super) fn build_with_plugins_inner(
     tree: &Tree,
     source: &[u8],
     plugins: Arc<PluginRegistry>,
-    extra_re_fold: bool,
+    entry: Entry,
 ) -> FileAnalysis {
     let _scope = crate::util::ghost_stats::BuildScope::start(
         crate::util::timings::current_file(),
         source.len(),
     );
-    let fa = build_once(tree, source, plugins.clone(), extra_re_fold);
+    let fa = build_once(tree, source, plugins.clone(), entry);
     // `PERL_LSP_WALK_EQUIV=1 cargo test` re-builds every file the suite
     // touches with the recursive descent and asserts the two agree. Running
     // it over the whole suite — not a fixture list — is the point: it is the
@@ -251,7 +286,7 @@ pub(super) fn build_with_plugins_inner(
     {
         super::walk::assert_walks_agree(&fa, || {
             super::walk::with_walk_mode(true, || {
-                build_once(tree, source, plugins.clone(), extra_re_fold)
+                build_once(tree, source, plugins.clone(), entry)
             })
         });
     }
@@ -266,7 +301,7 @@ pub(super) fn build_with_plugins_inner(
     {
         super::walk::assert_analyses_agree("pattern-combine", &fa, || {
             super::pattern_dispatch::with_combine(false, || {
-                build_once(tree, source, plugins.clone(), extra_re_fold)
+                build_once(tree, source, plugins.clone(), entry)
             })
         });
     }
@@ -274,7 +309,7 @@ pub(super) fn build_with_plugins_inner(
     if crate::model::witnesses::fold_memo_equiv_enabled() {
         super::walk::assert_analyses_agree("fold-memo", &fa, || {
             crate::model::witnesses::without_fold_memo(|| {
-                build_once(tree, source, plugins.clone(), extra_re_fold)
+                build_once(tree, source, plugins.clone(), entry)
             })
         });
     }
@@ -282,7 +317,7 @@ pub(super) fn build_with_plugins_inner(
     if crate::model::witnesses::live_window_equiv_enabled() {
         super::walk::assert_analyses_agree("live-window", &fa, || {
             crate::model::witnesses::without_live_window(|| {
-                build_once(tree, source, plugins.clone(), extra_re_fold)
+                build_once(tree, source, plugins.clone(), entry)
             })
         });
     }
@@ -326,8 +361,9 @@ fn build_once(
     tree: &Tree,
     source: &[u8],
     plugins: Arc<PluginRegistry>,
-    extra_re_fold: bool,
+    entry: Entry,
 ) -> FileAnalysis {
+    let Entry { as_read, extra_re_fold } = entry;
     // Cheap structural bound, measured iteratively so it is safe on exactly
     // the trees it screens. See `MAX_CST_DEPTH` for why the number is what
     // it is and what it does — and no longer does.
@@ -344,7 +380,11 @@ fn build_once(
     }
     // The reparse phase: every reader below sees the tree the file's
     // prototypes imply (`docs/adr/reparse-stratification.md`).
-    let corrected = reparse_for_prototypes(tree, source, &prototypes, &plugins);
+    let corrected = if as_read {
+        None
+    } else {
+        reparse_for_prototypes(tree, source, &prototypes, &plugins)
+    };
     drop(prototypes);
     let tree = match &corrected {
         Some((corrected, depth)) => {
