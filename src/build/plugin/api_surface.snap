@@ -244,6 +244,8 @@ pub query: String,
 #[serde(default)]
 pub projections: std::collections::HashMap<String, Vec<String>>,
 #[serde(default)]
+pub receiver: Option<String>,
+#[serde(default)]
 pub expect: Vec<PatternExpect>,
 }
 
