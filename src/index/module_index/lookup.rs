@@ -305,8 +305,8 @@ impl ModuleIndex {
         if cached.analysis.plugin.gated_emissions.is_empty() {
             return view;
         }
-        let verdicts = cached.analysis.gate_verdicts(Some(self));
-        if !verdicts.contains(&true) {
+        let verdicts = self.gate_verdicts_of(cached);
+        if !verdicts.iter().any(|v| v.fires()) {
             return view;
         }
         let generation = self.registration_gen_of(&cached.path);
@@ -317,6 +317,18 @@ impl ModuleIndex {
                 self.rehydrate_or_resident(cached)
             }
         })
+    }
+
+    /// `cached`'s gate verdicts under this index. A gate that names its
+    /// receiver types that expression, which reads the bag: such a file is
+    /// decided on its whole copy, never on a stripped one that would answer
+    /// "untyped".
+    fn gate_verdicts_of(&self, cached: &Arc<CachedModule>) -> Vec<crate::model::file_analysis::GateVerdict> {
+        if cached.analysis.gates_read_the_bag() && !cached.analysis.is_fully_resident() {
+            crate::util::ghost_stats::count("gated_view.verdict_rehydrate");
+            return self.rehydrate_or_resident(cached).gate_verdicts(Some(self));
+        }
+        cached.analysis.gate_verdicts(Some(self))
     }
 
     /// The gated symbols a listing adds to `cached` now: those whose gate
@@ -333,7 +345,7 @@ impl ModuleIndex {
         if !could_match {
             return Vec::new();
         }
-        fa.shown_gated_symbols(&fa.gate_verdicts(Some(self)))
+        fa.shown_gated_symbols(&self.gate_verdicts_of(cached))
     }
 }
 

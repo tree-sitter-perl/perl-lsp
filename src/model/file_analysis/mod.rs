@@ -497,16 +497,32 @@ impl FileAnalysis {
             .collect()
     }
 
-    /// `referenced_identities` from the refs: each class reference's
-    /// identity as the file spells it, less what the file declares.
+    /// `referenced_identities`: each class reference's identity as the file
+    /// spells it and each class its own types name, less what the file
+    /// declares.
     fn mint_referenced_identities(&self) -> Vec<String> {
         let mut out: Vec<String> = self
             .refs()
             .iter()
             .filter(|r| matches!(r.kind, RefKind::PackageRef))
             .map(|r| self.spelled_identity(r))
-            .filter(|id| !id.is_empty() && !self.packages.contains_key(id) && self.find_type_decl(id).is_none())
             .collect();
+        // A class the type of one of this file's values names is one its
+        // chains walk through, whether or not any token spells it
+        // (`->resultset('X')` is a `DBIx::Class::ResultSet`). A class-keyed
+        // fact (`Member`) states something about a class wherever it is
+        // used, and is no use of it here.
+        use crate::model::witnesses::{WitnessAttachment as At, WitnessPayload};
+        for w in self.witnesses.all() {
+            let a_value_here = matches!(
+                w.attachment,
+                At::Variable { .. } | At::Expression(_) | At::Expr(_) | At::Symbol(_) | At::SymbolReturnArm(_) | At::BranchArm(_)
+            );
+            if let (true, WitnessPayload::InferredType(t)) = (a_value_here, &w.payload) {
+                t.for_each_class_name(&mut |c| out.push(c.to_string()));
+            }
+        }
+        out.retain(|id| !id.is_empty() && !self.packages.contains_key(id) && self.find_type_decl(id).is_none());
         out.sort();
         out.dedup();
         out

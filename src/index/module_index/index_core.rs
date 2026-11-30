@@ -644,10 +644,17 @@ impl IndexCore {
     /// tier: locating and parsing a twin the slot would never pick costs a
     /// parse per vendored module and answers nothing.
     pub(crate) fn project_answers(&self, name: &str) -> bool {
-        matches!(
-            self.cache.get(name).as_deref(),
-            Some(Some(c)) if self.records.role_of(&c.path) == Some(crate::model::file_analysis::FileRole::Workspace)
-        )
+        self.project_answer(name).is_some()
+    }
+
+    /// The project file holding `name`'s slot, when one does.
+    pub(crate) fn project_answer(&self, name: &str) -> Option<Arc<CachedModule>> {
+        match self.cache.get(name).as_deref() {
+            Some(Some(c)) if self.records.role_of(&c.path) == Some(crate::model::file_analysis::FileRole::Workspace) => {
+                Some(Arc::clone(c))
+            }
+            _ => None,
+        }
     }
 
     /// A project file that answered asks went away: those asks are open
