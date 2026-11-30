@@ -748,10 +748,9 @@ impl<'a> Builder<'a> {
         match owner {
             HashKeyOwner::AnonInput { callable, .. } => self.symbols.get(callable.0 as usize).and_then(params),
             HashKeyOwner::Input { package, name, .. } => self
-                .symbols
-                .iter()
-                .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && *s.name == **name && s.package.as_deref() == package.as_deref())
-                .find_map(params),
+                .callables_declared(package.as_deref(), name)
+                .into_iter()
+                .find_map(|id| params(&self.symbols[id.0 as usize])),
             HashKeyOwner::Handler { owner: o, name, .. } => self
                 .symbols
                 .iter()
@@ -893,10 +892,17 @@ impl<'a> Builder<'a> {
     /// registered to `Sub{Foo, new}`, which they don't logically
     /// belong to.
     pub(super) fn has_hash_key_def(&self, name: &str, owner: &HashKeyOwner) -> bool {
-        self.symbols.iter().any(|s| {
-            if s.name != name { return false; }
-            matches!(&s.detail, SymbolDetail::HashKeyDef { owner: o, .. } if self.as_registered(o) == *owner)
-        })
+        let has = self.input_keys().declares_key(owner, name);
+        #[cfg(test)]
+        assert_eq!(
+            has,
+            self.symbols.iter().any(|s| {
+                s.name == name
+                    && matches!(&s.detail, SymbolDetail::HashKeyDef { owner: o, .. } if self.as_registered(o) == *owner)
+            }),
+            "input index disagrees with the symbol table on {name} of {owner:?}",
+        );
+        has
     }
 
     /// Emit a `HashKeyDef` symbol for every key in a hash literal owned by

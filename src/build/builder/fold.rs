@@ -1837,11 +1837,22 @@ impl<'a> Builder<'a> {
     /// a `has`). Then the local table is authoritative for the call's keys.
     fn declares_input(&self, owner: &HashKeyOwner) -> bool {
         let HashKeyOwner::Input { package, name, .. } = owner else { return false };
-        self.symbols.iter().any(|s| match (&s.kind, &s.detail) {
-            (SymKind::Sub | SymKind::Method, _) => *s.name == **name && s.package.as_deref() == package.as_deref(),
-            (SymKind::HashKeyDef, SymbolDetail::HashKeyDef { owner: o, .. }) => self.as_registered(o) == *owner,
-            _ => false,
-        })
+        let ix = self.input_keys();
+        let declares = ix.declares_keys_of(owner)
+            || ix.callables_named(name).iter().any(|id| self.symbols[id.0 as usize].package.as_deref() == package.as_deref());
+        // The index is the symbol table's own answer: the suite checks it
+        // against the scan it stands for.
+        #[cfg(test)]
+        assert_eq!(
+            declares,
+            self.symbols.iter().any(|s| match (&s.kind, &s.detail) {
+                (SymKind::Sub | SymKind::Method, _) => *s.name == **name && s.package.as_deref() == package.as_deref(),
+                (SymKind::HashKeyDef, SymbolDetail::HashKeyDef { owner: o, .. }) => self.as_registered(o) == *owner,
+                _ => false,
+            }),
+            "input index disagrees with the symbol table on {owner:?}",
+        );
+        declares
     }
 
     pub(super) fn bind_collected_keys(&mut self) {

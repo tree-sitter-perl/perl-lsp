@@ -342,6 +342,7 @@ fn build_once(
         pending_value_call_keys: Vec::new(),
         registered_inputs: Vec::new(),
         input_aliases: Vec::new(),
+        input_index: Default::default(),
         framework_read: std::collections::HashSet::new(),
         sub_tail: std::collections::HashMap::new(),
         slot_write_rhs_span: std::collections::HashMap::new(),

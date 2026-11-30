@@ -816,6 +816,53 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The input index with its callables caught up with the symbol table.
+    pub(super) fn input_index(&self) -> std::cell::Ref<'_, InputIndex> {
+        {
+            let mut ix = self.input_index.borrow_mut();
+            let ix = &mut *ix;
+            for s in &self.symbols[ix.callables_seen..] {
+                if matches!(s.kind, SymKind::Sub | SymKind::Method) {
+                    ix.callables.entry(s.name.to_string()).or_default().push(s.id);
+                }
+            }
+            ix.callables_seen = self.symbols.len();
+        }
+        self.input_index.borrow()
+    }
+
+    /// The input index with its keys caught up too.
+    pub(super) fn input_keys(&self) -> std::cell::Ref<'_, InputIndex> {
+        let adoptions = (self.registered_inputs.len(), self.input_aliases.len());
+        {
+            let mut ix = self.input_index.borrow_mut();
+            let ix = &mut *ix;
+            if ix.adoptions != adoptions {
+                ix.adoptions = adoptions;
+                ix.keys.clear();
+                ix.keys_seen = 0;
+            }
+            for s in &self.symbols[ix.keys_seen..] {
+                if let SymbolDetail::HashKeyDef { owner, .. } = &s.detail {
+                    ix.keys.entry(self.as_registered(owner)).or_default().insert(s.name.to_string());
+                }
+            }
+            ix.keys_seen = self.symbols.len();
+        }
+        self.input_index()
+    }
+
+    /// The subs and methods this file declares as `name` in `package`, in
+    /// symbol order.
+    pub(super) fn callables_declared(&self, package: Option<&str>, name: &str) -> Vec<SymbolId> {
+        let ix = self.input_index();
+        ix.callables_named(name)
+            .iter()
+            .copied()
+            .filter(|id| self.symbols[id.0 as usize].package.as_deref() == package)
+            .collect()
+    }
+
     /// The input of a NAMED callable a registration runs (`\&mail`, or a
     /// declared sub's symbol). An anonymous one is adopted instead.
     fn named_callable_input(&self, callable: Option<&crate::model::witnesses::WitnessAttachment>) -> Option<HashKeyOwner> {
@@ -873,6 +920,12 @@ impl<'a> Builder<'a> {
                     ref_moves.push((i, to));
                 }
             }
+        }
+        // The owners move under the index: it re-reads them.
+        {
+            let mut ix = self.input_index.borrow_mut();
+            ix.keys.clear();
+            ix.keys_seen = 0;
         }
         for (sid, to) in sym_moves {
             if let SymbolDetail::HashKeyDef { owner, .. } = &mut self.symbols[sid.0 as usize].detail {
