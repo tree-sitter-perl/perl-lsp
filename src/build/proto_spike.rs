@@ -215,36 +215,40 @@ pub(crate) fn parse_hosts(
 }
 
 fn parse_transformed(parser: &mut Parser, text: &str, ins: &Insertions, old: Option<&Tree>) -> Option<Tree> {
-    // Forward: tell the old tree about each insertion (ascending, so each
-    // offset is shifted by what went in before it).
+    // Each insertion's start in the transformed text, with its point: one
+    // pass over the text for all of them.
+    let mut sites: Vec<(usize, usize, Point)> = Vec::with_capacity(ins.len());
+    let (mut shift, mut cursor, mut row, mut line_start) = (0usize, 0usize, 0usize, 0usize);
+    let bytes = text.as_bytes();
+    for (at, s) in ins {
+        let start = at + shift;
+        for (i, b) in bytes[cursor..start].iter().enumerate() {
+            if *b == b'\n' {
+                row += 1;
+                line_start = cursor + i + 1;
+            }
+        }
+        cursor = start;
+        sites.push((start, s.len(), Point { row, column: start - line_start }));
+        shift += s.len();
+    }
     let old = old.map(|t| {
         let mut t = t.clone();
-        let mut shift = 0;
-        for (at, s) in ins {
-            let start = at + shift;
-            let p = point_at(text, start);
+        for (start, len, p) in &sites {
             t.edit(&InputEdit {
-                start_byte: start,
-                old_end_byte: start,
-                new_end_byte: start + s.len(),
-                start_position: p,
-                old_end_position: p,
-                new_end_position: Point { row: p.row, column: p.column + s.len() },
+                start_byte: *start,
+                old_end_byte: *start,
+                new_end_byte: start + len,
+                start_position: *p,
+                old_end_position: *p,
+                new_end_position: Point { row: p.row, column: p.column + len },
             });
-            shift += s.len();
         }
         t
     });
     let mut tree = parser.parse(text, old.as_ref())?;
     // Back: delete each insertion, last first, so earlier offsets hold.
-    let mut starts = Vec::new();
-    let mut shift = 0;
-    for (at, s) in ins {
-        starts.push((at + shift, s.len()));
-        shift += s.len();
-    }
-    for (start, len) in starts.into_iter().rev() {
-        let p = point_at(text, start);
+    for (start, len, p) in sites.into_iter().rev() {
         tree.edit(&InputEdit {
             start_byte: start,
             old_end_byte: start + len,
