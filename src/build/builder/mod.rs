@@ -780,8 +780,9 @@ struct Builder<'a> {
 
 /// How `emit_call_arg_key_accesses` owns a call's argument keys: a free
 /// call this file pins owns them by its input (`Strict`), or defers a key
-/// its file doesn't declare to the call; a method call always binds them
-/// to the call (`Deferred`), its owner read at query time.
+/// its file doesn't declare to the call; a call whose callee the build
+/// cannot name binds them to the call (`Deferred`), and a plugin-named
+/// argument region binds its names to the dispatch call (`Region`).
 #[derive(Clone)]
 enum Gate {
     Strict(HashKeyOwner),
@@ -790,9 +791,12 @@ enum Gate {
     /// class, cross-file). A miss binds the key to its call (`CallArgKey`),
     /// whose owner is decided at query time with the index in hand.
     StrictOrDefer(HashKeyOwner, RefIdx),
-    /// The call's receiver didn't type at build: every key binds to the
-    /// call (`CallArgKey`).
+    /// The callee is decided at query time, and with it where its names
+    /// begin: every key binds to the call (`CallArgKey`).
     Deferred(RefIdx),
+    /// A region a plugin names holds its handler's names from its first
+    /// element; every key binds to the dispatch call (`CallArgKey`).
+    Region(RefIdx),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
