@@ -238,6 +238,7 @@ def holds(server, scene, pos):
         return found is not None
     if not isinstance(found, str):
         found = flatten([uri for uri, _ in locations(found)])
+    server.last = found
     return expect["text"] in found
 
 
@@ -284,8 +285,13 @@ def main():
                         detail = f"{scene['on']!r} is not in {scene['file']}"
                     else:
                         deadline = time.monotonic() + DEADLINE
+                        server.last = None
                         while not (ok := holds(server, scene, pos)) and time.monotonic() < deadline:
                             time.sleep(0.25)
+                        if not ok and server.last is not None:
+                            # What it said instead tells an engine change
+                            # from a slow one.
+                            detail += f"; last answer {server.last[:400]!r}"
             except Exception as e:  # a malformed answer is a failed scene, not a dead run
                 detail = repr(e)
             if ok:
