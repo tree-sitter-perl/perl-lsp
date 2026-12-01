@@ -170,10 +170,12 @@ edge exactly like named subs.
 
 ## One evaluator across every call shape
 
-`emit_parametric_return_expr_decls` (`builder.rs`) declares per-flavor
-projections once on `Member{base, method}`;
-`ParametricType::return_method_declarations` (`file_analysis.rs`) is the
-per-flavor table; arity dispatch is `ReturnExpr::UnionOnArgs` evaluated by
+A parametric flavor's projections are a property of the type:
+`ParametricType::method_returns` answers a method (a ResultSet's
+`find`/`first`/… → its row) at the call, with the receiver's full type,
+when `Member{base, method}` declares nothing — never a witness a file
+emits, so a file with no `resultset('X')` of its own still types
+`$rs->first`. Arity dispatch is `ReturnExpr::UnionOnArgs` evaluated by
 `ReturnExprReducer` (`witnesses.rs`), which runs before `SubReturnReducer`
 — the latter claims only a plain `Symbol + InferredType` attachment.
 Walk time only classifies `ArityBranch`; types come from arm-fold at fold
@@ -221,10 +223,9 @@ union evaluation. Effects on `Operator` (`Promise<X>`,
 sequence flavors land.
 
 The DBIC-as-plugin port (`prompt-dbic-as-plugin.md`) was gated
-on this ADR. With `Operator(RowOf(Receiver))` declared once per
-flavor and threaded through `Member{base, method}`, the
-plugin's emission becomes one `return_method_declarations()`
-return — no per-call-site walker, no per-method allowlist. The
+on this ADR. With a flavor's projections answered by the
+receiver's type, the plugin's emission becomes one `method_returns()`
+answer — no per-call-site walker, no per-method allowlist. The
 remaining gate is type-system encoding for axis dispatch.
 
 ## Test discipline

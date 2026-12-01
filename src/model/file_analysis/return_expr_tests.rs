@@ -14,12 +14,10 @@
 //!   arm substitutes `Receiver` for fluent return.
 //!
 //! - **B** (`coderef_to_resultset_find_returns_row_class`) — DBIC
-//!   `find` / `single` / etc. declare `Operator(RowOf(Receiver))`
-//!   once on `Member{base, method}` via
-//!   `emit_parametric_return_expr_decls`. The chain typer's
-//!   coderef-call arm chases that with the call's invocant as
-//!   receiver; substitution evaluates `RowOf(ResultSet{base, row})`
-//!   to the row class.
+//!   `find` / `single` / etc. are answered by the receiver's flavor
+//!   (`ParametricType::method_returns`) when `Member{base, method}`
+//!   declares nothing; the coderef call passes its first argument as
+//!   the receiver, so `ResultSet{base, row}` answers the row class.
 //!
 //! - **C** (`anon_closure_arity_dispatch_via_coderef_call`) —
 //!   anon-sub closure with arity-discriminated arms (`return X
@@ -130,15 +128,10 @@ my $sentinel;
 /// `my $cb = \&...::find; $cb->($rs, $id)->{column}` — coderef
 /// invocation of `find`, with a Parametric receiver.
 ///
-/// `emit_parametric_return_expr_decls` declares
-/// `Operator(RowOf(Receiver))` on
-/// `Member{"DBIx::Class::ResultSet", "find"}` once per
-/// resultset call seen. The chain typer's coderef arm chases with
-/// `receiver = $rs`'s `Parametric(ResultSet { row, .. })`.
-/// `ReturnExprReducer` substitutes Receiver, evaluates `RowOf(...)`
-/// → `Parametric(RowOf(ResultSet))`. Downstream `class_name()` /
-/// `hash_key_class()` accessors evaluate the operator to the row
-/// class.
+/// The coderef call passes `$rs` as `find`'s receiver;
+/// `Member{"DBIx::Class::ResultSet", "find"}` declares nothing, so the
+/// receiver's `Parametric(ResultSet { row, .. })` answers its row class
+/// (`ParametricType::method_returns`).
 #[test]
 fn coderef_to_resultset_find_returns_row_class() {
     let src = "\

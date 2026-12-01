@@ -3787,7 +3787,11 @@ impl ReducerRegistry {
                         // the read keeps whatever else it knows. An arm of a
                         // join knows nothing else, so there it is the value.
                         let projected = match step {
-                            ProjectionStep::Defined if !base_ty.may_be_undef() && !matches!(q.attachment, WitnessAttachment::Join { .. }) => None,
+                            ProjectionStep::Defined if !base_ty.may_be_undef()
+                                && !matches!(&base_ty, crate::model::file_analysis::InferredType::Open(known) if known.may_be_undef())
+                                && !matches!(q.attachment, WitnessAttachment::Join { .. }) => None,
+                            // The arm distribution below would drop the `…`.
+                            ProjectionStep::Defined if base_ty.is_open() => base_ty.without_undef(),
                             // What a constraint admits is a proof, and a
                             // value that may be no constraint proves nothing.
                             ProjectionStep::ConstrainedInner => {
@@ -4163,9 +4167,32 @@ impl ReducerRegistry {
         // The classes a lookup starts at, in the order they answer.
         let lookup_classes = |lookup: &Lookup, recv: &Option<InferredType>| -> Vec<String> {
             match lookup {
-                Lookup::Receiver => {
-                    recv.as_ref().and_then(|t| t.dispatch_name()).map(str::to_string).into_iter().collect()
-                }
+                Lookup::Receiver => match recv.as_ref().and_then(InferredType::as_parametric) {
+                    // A row a source moniker names dispatches on the result
+                    // class that registers it, as the dispatch ladder reads it.
+                    Some(crate::model::file_analysis::ParametricType::Row { moniker, schema }) => q
+                        .context
+                        .and_then(|ctx| {
+                            let mi = ctx.module_index?;
+                            let declared_here = |name: &str| {
+                                ctx.symbols.iter().any(|s| {
+                                    matches!(s.kind, crate::model::file_analysis::SymKind::Class | crate::model::file_analysis::SymKind::Package)
+                                        && s.name == name
+                                })
+                            };
+                            let class = crate::model::file_analysis::dbic_source_class(
+                                moniker.clone(),
+                                schema.as_deref(),
+                                &crate::model::conventions::PERL_SPELLINGS,
+                                &declared_here,
+                                Some(mi),
+                            );
+                            (declared_here(&class) || mi.get_cached(&class).is_some()).then_some(class)
+                        })
+                        .into_iter()
+                        .collect(),
+                    _ => recv.as_ref().and_then(|t| t.dispatch_name()).map(str::to_string).into_iter().collect(),
+                },
                 Lookup::Super { writer } => match q.context {
                     Some(ctx) => crate::model::file_analysis::parents_of(
                         writer,
@@ -4227,6 +4254,14 @@ impl ReducerRegistry {
             }
         };
         let arity = exact.then_some(arg_types.len() as u32);
+        // A method the receiver's class declares nothing for may still be
+        // one its value's flavor answers (`$rs->first` is the row).
+        let flavor_method = lookups.iter().find_map(|att| match att {
+            WitnessAttachment::Member { name, aspect: crate::model::witnesses::MemberAspect::Returns, .. } => {
+                Some(name.clone())
+            }
+            _ => None,
+        });
         // SUPER walks the writer's parents in MRO order: the first that
         // answers is the method Perl would run.
         let found = lookups.into_iter().find_map(|att| {
@@ -4244,6 +4279,7 @@ impl ReducerRegistry {
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
             })
         });
+        let found = found.or_else(|| recv.as_ref()?.as_parametric()?.method_returns(&flavor_method?));
         let constructs = matches!(callee, Callee::Method { constructs: true, .. });
         // An invocant leaves its method as the object this call passed.
         let found = found.map(|t| settle_invocant(t, &recv, q.context));

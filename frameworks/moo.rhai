@@ -24,7 +24,7 @@
 
 fn id() { "moo" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 // The base role engines this family ships: `use`-ing one makes the
 // consuming package a ROLE (is_role_package; the composer-mismatch
@@ -61,13 +61,14 @@ fn patterns() {
 ([
   (ambiguous_function_call_expression
     function: (_) @verb
-    arguments: (list_expression . (_) @attrs) @args) @call
+    arguments: (_) @args) @call
   (function_call_expression
     function: (_) @verb
-    arguments: (list_expression . (_) @attrs) @args) @call
+    arguments: (_) @args) @call
 ]
 (#any-of? @verb "has" "option"))
 `,
+            bind_args: #{ of: "args", names: ["attrs"] },
             projections: #{
                 attrs: ["list"],
                 args: ["args", "isa"],
@@ -77,7 +78,8 @@ fn patterns() {
                    captures: #{ verb: "has", attrs: "token" } },
                 #{ src: "has '_secret', is => 'ro', clearer => 1;", matches: 1 },
                 #{ src: "option verbose => (is => 'ro', format => 'i');", matches: 1 },
-                #{ src: "has 'plain';", matches: 0 },
+                // A `has` with no options matches; it has no option to read.
+                #{ src: "has 'plain';", matches: 1 },
                 #{ src: "$obj->has('x', 1);", matches: 0 },
             ],
         },
@@ -132,6 +134,20 @@ fn framework_mode_makers() {
         // Mouse mimics Moose's keyword and `has` surface.
         #{ "module": "Mouse", flavor: "Moose", imports: moose_keywords(), base: "Mouse::Object", inputs: constructor_inputs(), ctor_key_option: "init_arg" },
         #{ "module": "Mouse::Role", flavor: "Moose", imports: moose_keywords() + ["requires"], ctor_key_option: "init_arg" },
+    ]
+}
+
+// `new` returns an object of the class it was called on. Moo::Object's own
+// body says so only on paths it can type: its `->BUILDALL` arm calls a
+// method Moo generates at runtime, so without this every Moo-built value is
+// open (`Shop::Item|…`), and an open value never warns that it may be undef.
+fn overrides() {
+    [
+        #{
+            target: #{ Method: #{ class: "Moo::Object", name: "new" } },
+            return_type: #{ ReceiverOr: #{ ClassName: "Moo::Object" } },
+            reason: "Moo's constructor returns the object it builds; its BUILDALL path calls a method generated at runtime",
+        },
     ]
 }
 

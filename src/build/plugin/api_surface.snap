@@ -1,4 +1,4 @@
-PLUGIN_API 1
+PLUGIN_API 2
 
 pub struct ArgInfo {
 pub text: String,
@@ -148,7 +148,6 @@ name: String,
 dispatcher: String,
 owner: HandlerOwner,
 span: Span,
-var_text: String,
 #[serde(default)]
 args: Option<HandlerArgs>,
 },
@@ -246,7 +245,14 @@ pub projections: std::collections::HashMap<String, Vec<String>>,
 #[serde(default)]
 pub receiver: Option<String>,
 #[serde(default)]
+pub bind_args: Option<ArgBinding>,
+#[serde(default)]
 pub expect: Vec<PatternExpect>,
+}
+
+pub struct ArgBinding {
+pub of: String,
+pub names: Vec<String>,
 }
 
 pub struct CaptureData {
@@ -272,6 +278,10 @@ pub list: Vec<(String, Span)>,
 pub is_package_receiver: Option<bool>,
 #[serde(default)]
 pub args: Vec<ArgInfo>,
+#[serde(default)]
+pub elements: Vec<ArgInfo>,
+#[serde(default)]
+pub call_args: Vec<ArgInfo>,
 #[serde(default)]
 pub ref_sub_name: Option<String>,
 #[serde(default)]

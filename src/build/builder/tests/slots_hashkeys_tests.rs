@@ -1188,6 +1188,7 @@ fn test_plugin_declared_role_maker_marks_consumer_as_role() {
     // the manifest alone carries the fact.
     let plugin_src = r#"
         fn id() { "house-role-kit" }
+        fn api() { 2 }
         fn triggers() { [ #{ UsesModule: "My::CustomRole" } ] }
         fn role_makers() { ["My::CustomRole"] }
     "#;
@@ -1266,6 +1267,7 @@ fn test_plugin_declared_framework_mode_maker_grants_has_semantics() {
     // this plugin proves the manifest alone carries the fact.
     let plugin_src = r#"
         fn id() { "house-oo-kit" }
+        fn api() { 2 }
         fn triggers() { [ #{ UsesModule: "My::OO" } ] }
         fn framework_mode_makers() {
             [ #{ "module": "My::OO", flavor: "Moo", imports: ["has", "with", "extends"] } ]

@@ -28,7 +28,7 @@ mod api_surface_tests;
 /// `plugin_api_surface_tests` fails on every such change until the
 /// snapshot is updated alongside the decision. See
 /// `docs/PLUGIN_AUTHORING.md` § API versions.
-pub const PLUGIN_API: i64 = 1;
+pub const PLUGIN_API: i64 = 2;
 
 /// Process-wide plugin registry, built with the bundled Rhai plugins plus
 /// anything in `plugin_search_dirs()` (`$PERL_LSP_PLUGIN_DIR` and the
@@ -553,9 +553,6 @@ pub enum EmitAction {
         owner: HandlerOwner,
         /// Span of the handler-name token — tight so cursor lookups hit.
         span: Span,
-        /// Receiver expression text, e.g. `"$emitter"` or `"$self"`.
-        /// Informational only; empty is fine.
-        var_text: String,
         /// Where this call holds the arguments it passes the handler:
         /// their keys are the handler's named inputs.
         #[serde(default)]
@@ -885,8 +882,25 @@ pub struct PatternSpec {
     /// with the handlers it registers owned by that class.
     #[serde(default)]
     pub receiver: Option<String>,
+    /// The matched call's arguments, handed over by place. A query finds
+    /// the call and captures its `arguments:` whole; it never matches
+    /// inside them, because how arguments are written (one or a list, `=>`
+    /// or `,`, a redundant paren) is the host's to read.
+    #[serde(default)]
+    pub bind_args: Option<ArgBinding>,
     #[serde(default)]
     pub expect: Vec<PatternExpect>,
+}
+
+/// `names[i]` becomes a capture holding the call's `i`-th argument, with
+/// the projections declared for that name. An argument the call does not
+/// have leaves its capture absent, like an optional capture that did not
+/// match.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArgBinding {
+    /// The capture on the call's `arguments:` field.
+    pub of: String,
+    pub names: Vec<String>,
 }
 
 fn default_pattern_language() -> String {
@@ -951,6 +965,14 @@ pub struct CaptureData {
     /// the narrower projections.
     #[serde(default)]
     pub args: Vec<ArgInfo>,
+    /// Projection `elements` — when this node is a `{…}` / `[…]` literal,
+    /// its elements in written order, flat.
+    #[serde(default)]
+    pub elements: Vec<ArgInfo>,
+    /// Projection `call_args` — when this node is itself a call, its
+    /// arguments by place.
+    #[serde(default)]
+    pub call_args: Vec<ArgInfo>,
     /// Projection `ref_sub_name` — the referenced sub name when this
     /// node is a refgen of a named sub (`\&foo`, `\&Foo::bar`).
     #[serde(default)]

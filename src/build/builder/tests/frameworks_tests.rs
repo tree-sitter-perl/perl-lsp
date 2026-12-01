@@ -748,9 +748,14 @@ __PACKAGE__->has_many(comments => 'Schema::Result::Comment', 'post_id');
     let __r = fa.symbol_return_type_via_bag(methods[0].id, None);
     let return_type = __r.as_ref();
     if matches!(methods[0].detail, SymbolDetail::Sub { .. }) {
+        // The related rows' resultset: `->first` / `->search` on it reach the
+        // row class, as on `resultset('Comment')`.
         assert_eq!(
             return_type,
-            Some(&InferredType::ClassName("DBIx::Class::ResultSet".into()))
+            Some(&InferredType::Parametric(ParametricType::ResultSet {
+                base: "DBIx::Class::ResultSet".into(),
+                row: RowSource::Class("Schema::Result::Comment".into()),
+            }))
         );
     }
 }
@@ -1849,4 +1854,29 @@ fn moo_new_resolves_through_the_base_or_stays_unresolved() {
         other => panic!("Foo->new must resolve in Moo::Object, got {other:?}"),
     }
     assert!(!fa.class_has_unresolved_ancestor("Foo", Some(&idx)));
+}
+
+/// Moo's `new` returns the object of the class it is called on, though its
+/// body reaches a `->BUILDALL` method Moo generates at runtime: the Moo
+/// plugin says so, so a Moo class's construction is closed (`Foo`, not
+/// `Foo|…`).
+#[test]
+fn moo_new_returns_the_class_it_is_called_on() {
+    use std::sync::Arc;
+    let fa = build_fa("package Foo;\nuse Moo;\nsub go {}\npackage main;\nmy $f = Foo->new;\n$f->go;\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let base_src = "package Moo::Object;\n\
+         sub new { my $class = shift; return bless({}, $class) if $class->can('X'); bless({}, $class)->BUILDALL(@_) }\n\
+         sub BUILDALL { my $self = shift; my $m = shift; $self->$m(@_) }\n1;\n";
+    idx.insert_cache(
+        "Moo::Object",
+        Some(Arc::new(crate::model::file_analysis::CachedModule::new(
+            crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from("/fake/Moo/Object.pm")),
+            Arc::new(build_fa(base_src)),
+        ))),
+    );
+    assert_eq!(
+        fa.find_method_return_type("Foo", "new", Some(&idx), None),
+        Some(InferredType::ClassName("Foo".into())),
+    );
 }
