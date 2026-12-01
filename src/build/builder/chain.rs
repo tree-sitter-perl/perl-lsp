@@ -155,12 +155,8 @@ impl<'a> Builder<'a> {
                         return invocant_ty;
                     }
                 }
-                // (b) Receiver-relative projection (`->first`/`->create` →
-                //     RowOf) declared on `Member{recv.class, method}`
-                //     by `emit_parametric_return_expr_decls` (published in
-                //     the live walk, so it IS in the bag now). Query it with
-                //     the receiver threaded so `RowOf(Receiver)` projects to
-                //     the row class.
+                // (b) The receiver's class declares the method; else its
+                //     value's flavor may answer it (`->first` is the row).
                 if let Some(recv) = &invocant_ty {
                     if let Some(cls) = recv.class_name() {
                         if let Some(mtext) = node
@@ -170,7 +166,7 @@ impl<'a> Builder<'a> {
                             let method = crate::model::conventions::MethodToken::parse(mtext)
                                 .name()
                                 .to_string();
-                            let moc = crate::model::witnesses::WitnessAttachment::returns_of(cls.to_string(), method);
+                            let moc = crate::model::witnesses::WitnessAttachment::returns_of(cls.to_string(), method.clone());
                             if let Some(t) = self.bag_query_attachment_with(
                                 &moc,
                                 Some(arity),
@@ -178,6 +174,7 @@ impl<'a> Builder<'a> {
                             ) {
                                 return Some(t);
                             }
+                            return recv.as_parametric().and_then(|p| p.method_returns(&method));
                         }
                     }
                 }
