@@ -22,6 +22,7 @@ use crate::model::file_analysis::{DispatchCandidate, HandlerOwner, InferredType,
 use crate::build::plugin::{self, CaptureData, CaptureValue, MatchContext, PatternSpec};
 
 use super::{node_to_span, Builder};
+use crate::cst::{perl::Kind, NodeExt};
 use crate::build::query_extract::Capture;
 use crate::build::query_predicates::admits;
 
@@ -114,6 +115,7 @@ fn cached_pattern_query(source: &str) -> Result<&'static Query, String> {
                     ));
                 }
             }
+            arguments_are_whole(source)?;
             crate::build::query_predicates::check_source(source)?;
             crate::build::query_predicates::check(&q, &language, &[RECEIVER_ISA])?;
             let leaked: &'static Query = Box::leak(Box::new(q));
@@ -121,6 +123,63 @@ fn cached_pattern_query(source: &str) -> Result<&'static Query, String> {
         });
     cache.lock().unwrap().insert(key, compiled.clone());
     compiled
+}
+
+/// A call's arguments are captured whole (`arguments: (_) @args`) and read
+/// by place through `PatternSpec::bind_args` or the `args` projection. A
+/// pattern that matches inside them re-reads what the host reads (one
+/// argument or a list, a redundant paren), and misses the spellings it did
+/// not think of, so it fails the compile.
+fn arguments_are_whole(source: &str) -> Result<(), String> {
+    const FIELD: &str = "arguments:";
+    let mut line_start = 0;
+    for (n, line) in source.split_inclusive('\n').enumerate() {
+        let code = line.split(';').next().unwrap_or("");
+        let mut from = 0;
+        while let Some(at) = code[from..].find(FIELD) {
+            let after = line_start + from + at + FIELD.len();
+            let rest = source[after..].trim_start();
+            let whole = rest
+                .strip_prefix("(_)")
+                .is_some_and(|r| !r.trim_start().starts_with(|c: char| c == '.' || c == '('));
+            if !whole {
+                return Err(format!(
+                    "line {}: a pattern matches inside `arguments:`. Capture them whole \
+                     (`arguments: (_) @args`) and read them by place with `bind_args`",
+                    n + 1
+                ));
+            }
+            from += at + FIELD.len();
+        }
+        line_start += line.len();
+    }
+    Ok(())
+}
+
+/// `caps` with the arguments `spec` binds by place appended, each under the
+/// index after the query's own captures that its name holds, so a bound
+/// argument is a capture to everything that reads the match.
+fn with_bound_args<'t>(spec: &PatternSpec, query: &Query, caps: &[(u32, Node<'t>)]) -> Vec<(u32, Node<'t>)> {
+    let mut out = caps.to_vec();
+    let Some(bind) = &spec.bind_args else { return out };
+    let own = query.capture_names().len() as u32;
+    let Some(of) = query.capture_index_for_name(&bind.of) else { return out };
+    if let Some((_, args)) = caps.iter().rev().find(|(ix, _)| *ix == of) {
+        out.extend(bound_args(*args).into_iter().take(bind.names.len()).enumerate().map(|(i, n)| (own + i as u32, n)));
+    }
+    out
+}
+
+/// The arguments a whole-`arguments:` capture holds, in written order.
+fn bound_args<'t>(args: Node<'t>) -> Vec<Node<'t>> {
+    let args = crate::cst::ungrouped(args);
+    let mut out = Vec::new();
+    if crate::cst::is_list_literal(args) {
+        crate::cst::flatten_list(args, &mut out);
+    } else {
+        out.push(args);
+    }
+    out.into_iter().filter(|n| n.is_named()).map(crate::cst::ungrouped).collect()
 }
 
 /// Compile every Perl pattern query once, up front, at plugin-registry load.
@@ -178,12 +237,15 @@ pub(crate) fn verify_pattern_expects(spec: &PatternSpec) -> Result<(), String> {
                     continue;
                 }
                 count += 1;
+                let text = |n: Node<'_>| n.utf8_text(ex.src.as_bytes()).unwrap_or("").to_string();
                 for c in m.captures {
                     let name = query.capture_names()[c.index as usize];
-                    texts.insert(
-                        name.to_string(),
-                        c.node.utf8_text(ex.src.as_bytes()).unwrap_or("").to_string(),
-                    );
+                    texts.insert(name.to_string(), text(c.node));
+                    if let Some(bind) = spec.bind_args.as_ref().filter(|b| b.of == name) {
+                        for (name, arg) in bind.names.iter().zip(bound_args(c.node)) {
+                            texts.insert(name.clone(), text(arg));
+                        }
+                    }
                 }
             }
         }
@@ -716,6 +778,7 @@ impl<'a> Builder<'a> {
                 }
                 for (pattern_index, caps) in collected {
                     let pattern_index = *pattern_index;
+                    let caps = &with_bound_args(spec, query, caps)[..];
                     let mspan = union_span(caps);
                     crate::util::ghost_stats::count("pd.match.seen");
                     let key = (p.id().to_string(), spec.name.clone(), mspan);
@@ -1126,9 +1189,11 @@ impl<'a> Builder<'a> {
         let mut captures = HashMap::new();
         for idx in order {
             let nodes = &grouped[&idx];
-            let Some(name) = names.get(idx as usize) else {
+            let bound = spec.bind_args.as_ref().and_then(|b| b.names.get((idx as usize).checked_sub(names.len())?));
+            let Some(name) = names.get(idx as usize).copied().or(bound.map(String::as_str)) else {
                 continue;
             };
+            let name = &name;
             let projections: &[String] = spec
                 .projections
                 .get(*name)
@@ -1189,6 +1254,8 @@ impl<'a> Builder<'a> {
             list: Vec::new(),
             is_package_receiver: None,
             args: Vec::new(),
+            elements: Vec::new(),
+            call_args: Vec::new(),
             isa: None,
             ref_sub_name: None,
             call_name: None,
@@ -1233,6 +1300,25 @@ impl<'a> Builder<'a> {
         if wants("args") {
             let flat = self.flat_call_args(vec![node]);
             data.args = flat.iter().map(|n| self.arg_info_for(*n)).collect();
+        }
+        if wants("elements")
+            && matches!(node.kind_of(), Kind::AnonymousHashExpression | Kind::AnonymousArrayExpression)
+        {
+            let mut flat = Vec::new();
+            crate::cst::flatten_list(node, &mut flat);
+            data.elements = flat
+                .into_iter()
+                .filter(|n| n.is_named())
+                .map(|n| self.arg_info_for(crate::cst::ungrouped(n)))
+                .collect();
+        }
+        if wants("call_args")
+            && matches!(node.kind_of(), Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression)
+        {
+            data.call_args = crate::cst::call_args(node)
+                .into_iter()
+                .map(|n| self.arg_info_for(crate::cst::ungrouped(n)))
+                .collect();
         }
         if wants("isa") {
             data.isa = self.isa_type_in_option_tail(node);

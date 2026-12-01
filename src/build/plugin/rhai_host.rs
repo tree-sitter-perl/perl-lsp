@@ -932,6 +932,8 @@ mod tests {
             list: Vec::new(),
             is_package_receiver: None,
             args: Vec::new(),
+            elements: Vec::new(),
+            call_args: Vec::new(),
             isa: None,
             ref_sub_name: None,
             call_name: None,
@@ -1276,6 +1278,39 @@ mod tests {
 
         let emissions = plugin.on_match("event_call", &m);
         assert!(emissions.is_empty(), "dynamic name must not emit");
+    }
+
+    /// A dispatch on a plain function call (`enabled('x')`) has no receiver,
+    /// and its emission names none.
+    #[test]
+    fn a_function_call_dispatch_names_no_receiver() {
+        use crate::build::plugin::MatchContext;
+        let src = r#"
+            fn id() { "demo-flags" }
+            fn api() { 2 }
+            fn triggers() { [] }
+            fn on_match(name, m) {
+                [ #{ DispatchCall: #{ name: "x", dispatcher: "enabled",
+                     owner: #{ Class: "Flags" }, span: m.captures.name.span } } ]
+            }
+        "#;
+        let engine = Arc::new(make_engine());
+        let plugin = RhaiPlugin::from_source(src, engine).expect("compiles");
+        let mut captures = std::collections::HashMap::new();
+        captures.insert("name".to_string(), one(mcap("'x'", sp(0, 8, 0, 11))));
+        let m = MatchContext {
+            pattern: "flag".into(),
+            span: sp(0, 0, 0, 12),
+            package: None,
+            package_parents: vec![],
+            package_uses: vec![],
+            captures,
+        };
+        let emissions = plugin.on_match("flag", &m);
+        assert!(
+            matches!(emissions.as_slice(), [crate::build::plugin::EmitAction::DispatchCall { .. }]),
+            "got {emissions:?}"
+        );
     }
 
     /// A manifest may state how a call ends without stating what it returns.

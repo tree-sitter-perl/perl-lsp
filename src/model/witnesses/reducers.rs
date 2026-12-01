@@ -663,8 +663,8 @@ impl WitnessReducer for BranchArmFold {
             // false part — an `Optional` peels, and a plain `undef` never
             // gets past the exit.
             if !fallback.is_empty() && fallback.iter().all(InferredType::is_never) {
-                return match typed.first().and_then(InferredType::defined_part) {
-                    Some(t) => ReducedValue::Type(t.clone()),
+                return match typed.first().and_then(InferredType::without_undef) {
+                    Some(t) => ReducedValue::Type(t),
                     None => ReducedValue::None,
                 };
             }
@@ -678,7 +678,7 @@ impl WitnessReducer for BranchArmFold {
             // TODO(dead-fallback-lint): an LHS that can't be false (a
             // reference, an object without `bool` overloading) makes the
             // fallback dead; that belongs in a diagnostic, not in the type.
-            let defined = typed.iter().filter_map(InferredType::defined_part).cloned();
+            let defined = typed.iter().filter_map(InferredType::without_undef);
             if fallback.is_empty() {
                 return ReducedValue::None;
             }
