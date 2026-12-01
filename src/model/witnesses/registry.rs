@@ -3450,19 +3450,27 @@ impl ReducerRegistry {
         // effect arm a gate closes ends the way that gate's call does: the
         // callable was looked at, so never no evidence; a path its join
         // speaks for nothing on, reached, silences the join.
-        let gated = raw.iter().any(|w| matches!(w.payload, WitnessPayload::Gated { .. }));
+        // A `WhereIsa` witness holds only where its class isa its ancestor
+        // in the reader's context; one with no context does not hold.
+        let gated = raw.iter().any(|w| matches!(w.payload, WitnessPayload::Gated { .. } | WitnessPayload::WhereIsa { .. }));
         let mut opened: Vec<Option<Witness>> = Vec::with_capacity(if gated { raw.len() } else { 0 });
         let mut dropped = vec![false; if gated { raw.len() } else { 0 }];
         for (i, w) in raw.iter().enumerate().take_while(|_| gated) {
-            let WitnessPayload::Gated { gates, arm } = &w.payload else {
-                opened.push(None);
-                continue;
-            };
-            let payload = match (self.closed_gate(bag, q, state, gates), arm) {
-                (None, Some(a)) => Some((**a).clone()),
-                (None, None) => return Vec::new(),
-                (Some(ends), Some(a)) if matches!(**a, WitnessPayload::Effect(_)) => Some(WitnessPayload::Effect(super::types::Effect::Ends(ends))),
-                (Some(_), _) => None,
+            let payload = match &w.payload {
+                WitnessPayload::Gated { gates, arm } => match (self.closed_gate(bag, q, state, gates), arm) {
+                    (None, Some(a)) => Some((**a).clone()),
+                    (None, None) => return Vec::new(),
+                    (Some(ends), Some(a)) if matches!(**a, WitnessPayload::Effect(_)) => Some(WitnessPayload::Effect(super::types::Effect::Ends(ends))),
+                    (Some(_), _) => None,
+                },
+                WitnessPayload::WhereIsa { class, ancestor, arm } => {
+                    use crate::model::file_analysis::TypeOrder;
+                    q.context.filter(|ctx| ctx.isa(class, ancestor)).map(|_| (**arm).clone())
+                }
+                _ => {
+                    opened.push(None);
+                    continue;
+                }
             };
             dropped[i] = payload.is_none();
             opened.push(payload.map(|payload| Witness { attachment: w.attachment.clone(), source: w.source.clone(), payload, span: w.span }));

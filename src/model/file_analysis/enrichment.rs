@@ -4,22 +4,13 @@
 use super::*;
 
 impl FileAnalysis {
-    /// Resolve call bindings for imported functions: return-type TCs plus
-    /// hash-key owner stamps on their accesses (the producer's real
-    /// HashKeyDef is the single source — no consumer-side stub). Walks
-    /// `self.imports` against `module_index` for exactly the names this
-    /// file's `call_bindings` reference, reaching cross-file `Symbol(_)`
-    /// witnesses through `BagContext.module_index` directly. Call after
-    /// building, when the module index is available.
     /// The enrichment half of loader-config param typing
     /// (`prompt-long-distance.md`): for each `from_loader_config`
     /// marker, gather the config-arg shapes from every caller's
     /// `PluginLoad` facts and push the agreed type as a TC. Honesty
     /// gate: callers here are ENUMERABLE BY CONSTRUCTION (the loader
-    /// facts name this module); shapes that disagree fold to an OPEN
-    /// key union rather than a guess; zero matching callers pushes
-    /// nothing (the static `type_class` fallback already rode the
-    /// gated path at build).
+    /// facts name this module); when they agree on no one shape (or there
+    /// are none) the param takes the rule's static type instead.
     fn apply_loader_config_params(&mut self, module_index: Option<&dyn CrossFileLookup>) {
         if self.loader_config_params.is_empty() {
             return;
@@ -53,13 +44,11 @@ impl FileAnalysis {
                     shapes.push(t.clone());
                 }
             });
-            if shapes.is_empty() {
-                continue;
-            }
             // Every caller's shape, joined: keyed hashes keep every key any
-            // caller passes. Callers that pass no one shape type nothing.
+            // caller passes. Callers that agree on no one shape leave the
+            // rule's static type.
             let agreed = match crate::model::file_analysis::join_all(&shapes, &self.type_order(module_index)) {
-                Some(InferredType::Union(_) | InferredType::Open(_) | InferredType::Unknown) | None => continue,
+                Some(InferredType::Union(_) | InferredType::Open(_) | InferredType::Unknown) | None => m.fallback.clone(),
                 Some(t) => t,
             };
             // Anchored at the parameter's binding token (a write marker at
@@ -297,7 +286,11 @@ impl FileAnalysis {
         }
     }
 
-    /// Enrich without saying which file this is.
+    /// Resolve call bindings for imported functions: return-type TCs plus
+    /// hash-key owner stamps on their accesses (the producer's real
+    /// HashKeyDef is the single source — no consumer-side stub). Call after
+    /// building, when the module index is available. This spelling enriches
+    /// without saying which file this is.
     ///
     /// The re-stamp gate needs a path — a `FileAnalysis` does not know its own
     /// — so this spelling always fails the gate open and re-stamps, which is
