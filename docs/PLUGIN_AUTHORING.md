@@ -55,9 +55,14 @@ fn patterns() {
             query: `
 (function_call_expression
   function: (_) @fname
-  arguments: [(string_literal) (autoquoted_bareword) (bareword)] @name
+  arguments: (_) @args
   (#eq? @fname "register_widget")) @call
 `,
+            // The call's arguments by place: the first is @name. A pattern
+            // never matches inside `arguments:` — whether the call wrote one
+            // argument or a list, `=>` or `,`, or a paren around a value is
+            // core's to read, and a pattern that tries fails to load.
+            bind_args: #{ of: "args", names: ["name"] },
             // Ask core for the constant-folded string value of @name.
             projections: #{ name: ["str"] },
             // Self-verification — `--plugin-check` parses these against
@@ -140,7 +145,7 @@ README; users drop it into their plugin dir.
 refuses a plugin whose version differs from its own, and says so: the
 editor shows a warning listing each plugin that didn't load and why,
 and `--plugin-check` prints the same reason. A plugin with no `api()`
-is read as version 1.
+is read as version 1, which this perl-lsp no longer speaks.
 
 The version moves when a hook context, an emission or a manifest entry
 changes in a way that would make an old plugin quietly wrong rather
@@ -150,7 +155,7 @@ error, so a field that changes shape breaks nothing loudly on its own.
 | Version | What changed |
 |---|---|
 | 1 | The first versioned API. |
-| 2 | Patterns all run with the walk: the `phase` key, the fold phase and its `brand` / `topic_base` projections are gone: marks are read off values at query time. `SetRouteBase` names the base VALUE (`at`, `on_class`); a `MethodCallRef` may name its invocant by `invocant_mark` and a `Handler` its `qualifier`, both read off a value's marks at query time; a `DispatchCall` may carry a `qualifier`. |
+| 2 | Patterns all run with the walk: the `phase` key, the fold phase and its `brand` / `topic_base` projections are gone: marks are read off values at query time. `SetRouteBase` names the base VALUE (`at`, `on_class`); a `MethodCallRef` may name its invocant by `invocant_mark` and a `Handler` its `qualifier`, both read off a value's marks at query time; a `DispatchCall` may carry a `qualifier`. A pattern never matches inside a call's `arguments:`; it captures them whole (`arguments: (_) @args`) and names them by place with `bind_args: #{ of: "args", names: [...] }`. Core reads how the call wrote them (one argument or a list, `=>` or `,`, a redundant paren). New projections `elements` (a `{…}`/`[…]` literal's elements) and `call_args` (a call's arguments). `DispatchCall` takes no `var_text`: a dispatch on a function call has no receiver to name. |
 
 ### Cache invalidation
 

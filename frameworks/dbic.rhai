@@ -184,7 +184,12 @@ fn on_match(pattern, m) {
         let acc = names[0];
         let ret = ();
         if is_resultset_rel(verb) {
-            ret = #{ ClassName: "DBIx::Class::ResultSet" };
+            // The related rows' resultset, the type `resultset('X')` has.
+            ret = if names.len() >= 2 {
+                #{ Parametric: #{ ResultSet: #{ base: "DBIx::Class::ResultSet", row: #{ Class: names[1][0] } } } }
+            } else {
+                #{ ClassName: "DBIx::Class::ResultSet" }
+            };
         } else if names.len() >= 2 {
             ret = #{ ClassName: names[1][0] };
         }

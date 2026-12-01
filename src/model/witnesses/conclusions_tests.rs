@@ -135,6 +135,41 @@ fn a_receiver_dependent_answer_is_never_baked_as_a_constant() {
 
 }
 
+/// An arity-dispatched accessor's setter arm returns `$self`, which the map
+/// cannot read without the bag: its conclusion must send the caller to the
+/// decode, never answer a proven `None` where the live chase answers the class
+/// (`$one->name('y')` from another file).
+#[test]
+fn a_return_that_reads_the_bag_is_not_baked_as_syntax() {
+    let fa = analyze(
+        "package Z;\nsub name { my $self = shift; if (@_) { $self->{name} = shift; return $self } return $self->{name} }\n1;\n",
+    );
+    let registry = ReducerRegistry::with_defaults();
+    let map = bake(&fa.witnesses, &registry, &fa.packages.keys().cloned().collect());
+    let att = WitnessAttachment::returns_of("Z".to_string(), "name".to_string());
+    let key = ConclusionKey::from_attachment(&att).expect("a member key");
+    let receiver = crate::model::file_analysis::InferredType::ClassName("Z".to_string());
+    let live = registry.query(
+        &fa.witnesses,
+        &ReducerQuery {
+            attachment: &att,
+            point: None,
+            framework: FrameworkFact::Plain,
+            arity_hint: Some(1),
+            receiver: Some(receiver.clone()),
+            args: Vec::new(),
+            context: None,
+        },
+    );
+    assert!(matches!(live, ReducedValue::Type(_)), "the live chase types the setter: {live:?}");
+    let baked = map.evaluate(&key, Some(&receiver), Some(1), &[]);
+    assert!(
+        !matches!(baked, Outcome::None),
+        "the map answered a proven None for the setter the live chase types: {:?}",
+        map.get(&key),
+    );
+}
+
 /// The bake must not depend on map iteration order.
 ///
 /// The sibling of `witnesses_tests::the_fold_does_not_depend_on_map_iteration_order`,

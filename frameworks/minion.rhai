@@ -113,15 +113,10 @@ fn patterns() {
   method: (_) @verb
   (#any-of? @verb "add_task" "enqueue" "enqueue_p"
                   "perform_jobs" "perform_jobs_in_foreground" "foreground")
-  arguments: [
-    (list_expression . (_) @task . (_)? @callback)
-    (string_literal) @task
-    (interpolated_string_literal) @task
-    (scalar) @task
-    (bareword) @task
-  ]
+  arguments: (_) @args
 ) @call
 `,
+            bind_args: #{ of: "args", names: ["task", "callback"] },
             projections: #{
                 task: ["str"],
                 callback: ["sub_params", "callable_edge"],
@@ -197,7 +192,6 @@ fn on_match(pattern, m) {
             dispatcher: verb,
             owner: task.owner,
             span: task.name_span,
-            var_text: m.captures.recv.text,
             args: task_args(verb, m),
         }
     };

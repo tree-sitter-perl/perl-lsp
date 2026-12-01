@@ -345,17 +345,6 @@ impl<'a> Builder<'a> {
                         span: r_span,
                     });
 
-                    // Symbol-declarative ReturnExpr declarations on
-                    // `Member{base, method}` are the single
-                    // source of truth for the per-flavor projection
-                    // table (find → RowOf, etc.). The chain typer's
-                    // method-call arm threads the call's invocant as
-                    // `q.receiver`, so direct (`$rs->find(...)`),
-                    // coderef (`\&MyRS::find; $cb->($rs, ...)`), and
-                    // dynamic-method (`$rs->$cb(...)`) routes all
-                    // resolve through the same `Operator(RowOf(
-                    // Receiver))` substitution.
-                    self.emit_parametric_return_expr_decls(&ty);
                 } else if self.is_fluent_verb_call(node) {
                     // A fluent verb (`$rs->search`) returns its invocant's type
                     // UNCHANGED. Edge the call's type to the invocant's rather
@@ -774,43 +763,6 @@ impl<'a> Builder<'a> {
                 .field(Field::Method)
                 .and_then(|m| m.utf8_text(self.source).ok())
                 .is_some_and(|m| self.plugins.fluent_verbs().any(|v| v == m))
-    }
-
-    /// Push `ReturnExpr` declarations on `Member{base, m}`
-    /// for every projection method the flavor declares. Called
-    /// after each `extract_resultset_parametric` hit so the chain
-    /// typer's coderef-edge / dynamic-method / inheritance routes
-    /// all see the same answer through the bag's standard
-    /// `Member` chase. Latest-wins among duplicates: same
-    /// `(base, method)` pair seen twice (two `resultset(...)` calls
-    /// in one file) re-publishes the same ReturnExpr — the
-    /// reducer's content equality on Operator(RowOf(Receiver))
-    /// makes that a no-op.
-    ///
-    /// Idempotent across re-runs: `EXTRACT_VERSION` bumps when
-    /// `WitnessPayload::ReturnExpr` lands, so cached blobs from
-    /// before this phase don't carry stale declarations. Within
-    /// one build, the worklist driver doesn't call this — emission
-    /// happens once during the live walk.
-    pub(super) fn emit_parametric_return_expr_decls(&mut self, ty: &InferredType) {
-        let Some(p) = ty.as_parametric() else { return };
-        // The flavor's own dispatch class pins the slot — no per-variant
-        // match, so a flavor with no declarations (empty vec) is a no-op.
-        let Some(base_class) = p.class_name().map(|s| s.to_string()) else { return };
-        let zero = Span {
-            start: Point { row: 0, column: 0 },
-            end: Point { row: 0, column: 0 },
-        };
-        for (method_name, return_expr) in p.return_method_declarations() {
-            self.push_witness(crate::model::witnesses::Witness {
-                attachment: crate::model::witnesses::WitnessAttachment::returns_of(base_class.clone(), method_name.to_string()),
-                source: crate::model::witnesses::WitnessSource::Builder(
-                    "parametric_return_expr".into(),
-                ),
-                payload: crate::model::witnesses::WitnessPayload::ReturnExpr(return_expr),
-                span: zero,
-            });
-        }
     }
 
     /// Like `first_string_literal_arg` but additionally const-folds
