@@ -1855,6 +1855,42 @@ impl<'a> Builder<'a> {
         declares
     }
 
+    /// The keys a plugin says a method reads from the hash at a place
+    /// (`input_keys()`), minted with their docs in the file that declares
+    /// the method, at its name. The owner is the method's input at that
+    /// place, by the parameter mapping a call's keys take (`slot_at_place`),
+    /// so `$minion->enqueue(t => [], { priority => 5 })` names them through
+    /// its callee.
+    pub(super) fn install_input_keys(&mut self) {
+        use crate::build::plugin::OverrideTarget;
+        let entries: Vec<crate::build::plugin::InputKeys> = self.plugins.input_keys().cloned().collect();
+        for entry in entries {
+            let (package, name, receiver) = match &entry.target {
+                OverrideTarget::Method { class, name } => {
+                    (Some(class.as_str()), name.as_str(), Some(crate::model::conventions::PERL_SPELLINGS.receiver))
+                }
+                OverrideTarget::Sub { package, name } => (package.as_deref(), name.as_str(), None),
+            };
+            let Some(sub) = self.symbols.iter().find(|s| {
+                matches!(s.kind, SymKind::Sub | SymKind::Method) && s.name == name && s.package.as_deref() == package
+            }) else {
+                continue;
+            };
+            let SymbolDetail::Sub { params, .. } = &sub.detail else { continue };
+            let slot = crate::model::file_analysis::slot_at_place(params, receiver, entry.place);
+            let owner = HashKeyOwner::input_of(sub, &self.namespace_ranges).with_slot(slot);
+            let (at, scope, pkg) = (sub.selection_span, sub.scope, sub.package.clone());
+            for key in entry.keys {
+                if self.has_hash_key_def(&key.name, &owner) {
+                    continue;
+                }
+                let detail = SymbolDetail::HashKeyDef { owner: owner.clone(), is_dynamic: false };
+                let id = self.add_symbol_in_scope(scope, key.name, SymKind::HashKeyDef, at, at, detail, Namespace::Language, pkg.clone());
+                self.symbols[id.0 as usize].presentation.doc = key.doc;
+            }
+        }
+    }
+
     /// A sub that returns a lexical's value (`return $conf`, or `$conf` as
     /// its last statement) returns that lexical's keys: the variable's key
     /// group becomes `Sub{pkg, sub}`, and each key's first site is its def —

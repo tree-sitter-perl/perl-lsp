@@ -421,6 +421,18 @@ pub implicit_action_names: Vec<String>,
 pub from_loader_config: bool,
 }
 
+pub struct InputKeys {
+pub target: OverrideTarget,
+pub place: u32,
+pub keys: Vec<InputKey>,
+}
+
+pub struct InputKey {
+pub name: String,
+#[serde(default)]
+pub doc: Option<String>,
+}
+
 pub enum OverrideTarget {
 Method { class: String, name: String },
 Sub {

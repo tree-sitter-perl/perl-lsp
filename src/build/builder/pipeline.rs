@@ -691,6 +691,7 @@ fn build_once(
     // Post-pass 2: resolve hash key owners from type constraints
     b.resolve_hash_key_owners();
     b.bind_collected_keys();
+    b.install_input_keys();
 
     // Compute per-package framework facts BEFORE return-type fold so
     // the bag-aware reducer has the right context. Mirrors the data

@@ -291,6 +291,7 @@ pub struct RhaiPlugin {
     type_check_methods: Vec<TypeCheckMethod>,
     constraint_libraries: Vec<String>,
     column_keyed_verbs: Vec<String>,
+    input_keys: Vec<crate::build::plugin::InputKeys>,
     fluent_verbs: Vec<String>,
     meta_methods: Vec<String>,
     topic_route_dsl: Option<crate::build::plugin::TopicRouteDsl>,
@@ -388,6 +389,8 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "constraint_libraries");
         let column_keyed_verbs: Vec<String> =
             read_manifest_list(&engine, &ast, &signatures, &id, "column_keyed_verbs");
+        let input_keys: Vec<crate::build::plugin::InputKeys> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "input_keys");
         let fluent_verbs: Vec<String> =
             read_manifest_list(&engine, &ast, &signatures, &id, "fluent_verbs");
         let meta_methods: Vec<String> =
@@ -431,6 +434,7 @@ impl RhaiPlugin {
             type_check_methods,
             constraint_libraries,
             column_keyed_verbs,
+            input_keys,
             fluent_verbs,
             meta_methods,
             topic_route_dsl,
@@ -569,6 +573,10 @@ impl FrameworkPlugin for RhaiPlugin {
 
     fn column_keyed_verbs(&self) -> &[String] {
         &self.column_keyed_verbs
+    }
+
+    fn input_keys(&self) -> &[crate::build::plugin::InputKeys] {
+        &self.input_keys
     }
 
     fn fluent_verbs(&self) -> &[String] {
