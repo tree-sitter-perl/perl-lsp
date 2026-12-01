@@ -1668,3 +1668,62 @@ sub b { my $i = maybe(); carp('no') unless defined $i; $i->go }\n";
     let b = hover_on(5);
     assert!(b.contains("Maybe"), "carp comes back: {b}");
 }
+
+/// A role-contract param (`register`'s `$app`, typed Mojolicious by
+/// mojo-routes.rhai's `param_types()`) carries its type into the calls made
+/// on it wherever the gate holds: `$app->routes` is the app's routes. The
+/// gate is read per query, so a copy nobody enriched answers too, and a
+/// reader that cannot see the ancestry (here it runs through another file)
+/// gets no type rather than a guess.
+#[test]
+fn a_gated_param_types_the_calls_made_on_it() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    for (path, src) in [
+        ("/tmp/gp/Mojolicious.pm", "package Mojolicious;\nsub new { bless {}, shift }\nsub routes { return Mojolicious::Routes->new }\n1;\n"),
+        ("/tmp/gp/Mojolicious/Routes.pm", "package Mojolicious::Routes;\nsub new { bless {}, shift }\n1;\n"),
+        ("/tmp/gp/Mojolicious/Plugin.pm", "package Mojolicious::Plugin;\nsub new { bless {}, shift }\n1;\n"),
+        ("/tmp/gp/My/Base.pm", "package My::Base;\nuse parent 'Mojolicious::Plugin';\n1;\n"),
+    ] {
+        idx.register_workspace_module(std::path::PathBuf::from(path), std::sync::Arc::new(parse_analysis(src)));
+    }
+    let src = "package My::Plugin;\n\
+use parent 'My::Base';\n\
+sub register {\n\
+  my ($self, $app, $conf) = @_;\n\
+  my $h = $app->routes;\n\
+  return $h;\n\
+}\n\
+1;\n";
+    let routes = Some(InferredType::ClassName("Mojolicious::Routes".into()));
+    let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 5, column: 9 });
+    let raw = parse_analysis(src);
+    assert_eq!(raw.inferred_type_via_bag_ctx("$h", at, Some(&idx)), routes);
+    assert_eq!(raw.inferred_type_via_bag_ctx("$app", at, None), None);
+    let mut enriched = parse_analysis(src);
+    enriched.enrich_imported_types_with_keys(Some(&idx));
+    assert_eq!(enriched.inferred_type_via_bag_ctx("$h", at, Some(&idx)), routes);
+}
+
+/// A helper whose body chains through its own file's imports
+/// (`Widget->new->me`) answers its consumer: the bridged return is asked
+/// with the index, not only from what enrichment baked into the
+/// provider's copy.
+#[test]
+fn a_bridged_helper_returns_through_its_files_imports() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    for (path, src) in [
+        ("/tmp/bh/Widget.pm", "package Widget;\nsub new { bless {}, shift }\nsub me { my $self = shift; return $self }\n1;\n"),
+        ("/tmp/bh/Mojolicious.pm", "package Mojolicious;\nsub new { bless {}, shift }\n1;\n"),
+        ("/tmp/bh/My/Plugin.pm", "package My::Plugin;\nuse Mojo::Base 'Mojolicious::Plugin';\nuse Widget;\nsub register ($self, $app, $conf) {\n  $app->helper(widget => sub ($c) { Widget->new->me });\n}\n1;\n"),
+    ] {
+        idx.register_workspace_module(std::path::PathBuf::from(path), std::sync::Arc::new(parse_analysis(src)));
+    }
+    let src = "use Mojolicious;\nmy $app = Mojolicious->new;\nmy $w = $app->widget;\n$w;\n";
+    let mut analysis = parse_analysis(src);
+    analysis.enrich_imported_types_with_keys(Some(&idx));
+    let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 3, column: 0 });
+    assert_eq!(
+        analysis.inferred_type_via_bag_ctx("$w", at, Some(&idx)),
+        Some(InferredType::ClassName("Widget".into())),
+    );
+}

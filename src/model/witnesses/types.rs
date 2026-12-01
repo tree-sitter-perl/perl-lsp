@@ -438,6 +438,7 @@ impl WitnessPayload {
             | WitnessPayload::SlotWrite { .. }
             | WitnessPayload::MayBe(_) => false,
             WitnessPayload::Gated { arm, .. } => arm.as_ref().is_some_and(|a| a.is_windowed()),
+            WitnessPayload::WhereIsa { arm, .. } => arm.is_windowed(),
         }
     }
 }
@@ -480,6 +481,7 @@ impl WitnessPayload {
                     a.for_each_attachment_mut(f);
                 }
             }
+            WitnessPayload::WhereIsa { arm, .. } => arm.for_each_attachment_mut(f),
             WitnessPayload::Observation(_)
             | WitnessPayload::Fact { .. }
             | WitnessPayload::Derivation
@@ -508,6 +510,7 @@ impl WitnessPayload {
                     arm.for_each_span_mut(f)
                 }
             }
+            WitnessPayload::WhereIsa { arm, .. } => arm.for_each_span_mut(f),
             WitnessPayload::InferredType(_)
             | WitnessPayload::Observation(_)
             | WitnessPayload::Edge(_)
@@ -760,6 +763,14 @@ pub enum WitnessPayload {
     /// (`docs/adr/cfg-tier.md` §Unbinding). Kept at the END for bincode
     /// variant-index stability.
     Unbind,
+    /// `arm`, holding only where `class` isa `ancestor` as the reader's
+    /// context sees it: a plugin's role-contract param type
+    /// (`register($self, $app)` types `$app` only in a Mojolicious::Plugin),
+    /// whose ancestry may run through files the builder cannot see. The
+    /// registry opens it per query, so an index reader and an index-free
+    /// one each get their own verdict. Kept at the END for bincode
+    /// variant-index stability.
+    WhereIsa { class: String, ancestor: String, arm: Box<WitnessPayload> },
 }
 
 /// The type a bound states: a type, or an edge into the alias graph
