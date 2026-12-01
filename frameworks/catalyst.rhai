@@ -264,15 +264,10 @@ fn patterns() {
   invocant: (_) @recv
   method: (_) @verb
   (#any-of? @verb "model" "view" "controller" "forward" "detach" "visit")
-  arguments: [
-    (list_expression . (_) @target)
-    (string_literal) @target
-    (interpolated_string_literal) @target
-    (scalar) @target
-    (bareword) @target
-  ]
+  arguments: (_) @args
 ) @call
 `,
+            bind_args: #{ of: "args", names: ["target"] },
             projections: #{
                 recv: ["ty"],
                 target: ["str", "content_span"],
@@ -335,7 +330,6 @@ fn on_match(pattern, m) {
             dispatcher: verb,
             owner: #{ Class: "Catalyst" },
             span: span,
-            var_text: m.captures.recv.text,
         }
     };
     out

@@ -437,15 +437,10 @@ fn patterns() {
             query: `
 (method_call_expression
   method: (_) @verb (#eq? @verb "plugin")
-  arguments: [
-    (list_expression . (_) @name)
-    (string_literal) @name
-    (interpolated_string_literal) @name
-    (scalar) @name
-    (bareword) @name
-  ]
+  arguments: (_) @args
 ) @call
 `,
+            bind_args: #{ of: "args", names: ["name"] },
             projections: #{
                 name: ["str", "content_span"],
             },
@@ -463,20 +458,17 @@ fn patterns() {
             query: `
 (method_call_expression
   method: (_) @verb (#eq? @verb "name")
-  arguments: [
-    (string_literal) @rname
-    (interpolated_string_literal) @rname
-    (scalar) @rname
-    (bareword) @rname
-  ]
+  arguments: (_) @args
 ) @call
 `,
+            // `->name` with more than one argument is not the route's name.
+            bind_args: #{ of: "args", names: ["rname", "more"] },
             projections: #{
                 rname: ["str", "content_span"],
             },
             expect: [
                 #{ src: "$r->get('/x')->name('users_list');", matches: 1 },
-                #{ src: "$r->name('a', 'b');", matches: 0 },
+                #{ src: "$r->name;", matches: 0 },
             ],
         },
     ]
@@ -526,6 +518,7 @@ fn on_match(pattern, m) {
 
     // route_name
     let name_cap = m.captures.rname;
+    if m.captures.more != () { return out; }
     if name_cap == () { return out; }
     let name = name_cap.str;
     if name == () || name == "" { return out; }

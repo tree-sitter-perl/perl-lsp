@@ -936,16 +936,12 @@ mod tests {
                         #{
                             name: "widget_call",
                             query: `
-([
-  (function_call_expression
+((function_call_expression
     function: (_) @fname
-    arguments: (list_expression . (_) @arg)) @call
-  (function_call_expression
-    function: (_) @fname
-    arguments: [(string_literal) (autoquoted_bareword) (bareword)] @arg) @call
-]
+    arguments: (_) @args) @call
 (#eq? @fname "widget"))
 `,
+                            bind_args: #{ of: "args", names: ["arg"] },
                             projections: #{ arg: ["str"] },
                             expect: [
                                 #{ src: "widget('x');", matches: 1, captures: #{ arg: "x" } },

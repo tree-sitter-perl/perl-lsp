@@ -555,64 +555,7 @@ impl FileAnalysis {
         schema_hint: Option<&str>,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> String {
-        if split_qualified(&cn, self.names()).0.is_some() {
-            return cn;
-        }
-        let Some(mi) = module_index else { return cn };
-        if self.class_exists(&cn, module_index) {
-            return cn;
-        }
-        // Gather candidate result classes by basename / source_name match.
-        let mut candidates: Vec<String> = Vec::new();
-        mi.for_each_cached(&mut |name, cached| {
-            let basename = split_qualified(name, self.names()).1;
-            let hits = basename == cn
-                || cached.analysis.dbic_source_name.as_deref() == Some(cn.as_str());
-            if hits && Self::class_is_dbic_result(name, mi) {
-                candidates.push(name.to_string());
-            }
-        });
-        if candidates.is_empty() {
-            return cn;
-        }
-        // Scope to the receiver's schema when it is a concrete schema whose
-        // namespace actually contains matches.
-        if let Some(sch) = schema_hint {
-            let scoped: Vec<String> = candidates
-                .iter()
-                .filter(|c| c.starts_with(&format!("{sch}::")))
-                .cloned()
-                .collect();
-            if !scoped.is_empty() {
-                candidates = scoped;
-            }
-        }
-        if candidates.len() == 1 {
-            return candidates.into_iter().next().unwrap();
-        }
-        // Ambiguous: prefer the candidate in the largest source family
-        // (the parent namespace shared by the most indexed classes — a
-        // proxy for the workspace's primary schema), lexicographic tie.
-        // Family sizes precomputed in ONE index sweep before the sort —
-        // the comparator otherwise called `for_each_cached` per comparison.
-        let prefixes: Vec<(String, String)> = candidates
-            .iter()
-            .map(|c| {
-                let parent = split_qualified(c, self.names()).0.unwrap_or(c);
-                (c.clone(), format!("{parent}{}", self.names().sep().unwrap_or_default()))
-            })
-            .collect();
-        let mut fam_size: HashMap<String, usize> =
-            candidates.iter().map(|c| (c.clone(), 0usize)).collect();
-        mi.for_each_cached(&mut |name, _| {
-            for (cand, prefix) in &prefixes {
-                if name.starts_with(prefix) {
-                    *fam_size.get_mut(cand).unwrap() += 1;
-                }
-            }
-        });
-        candidates.sort_by(|a, b| fam_size[b].cmp(&fam_size[a]).then_with(|| a.cmp(b)));
-        candidates.into_iter().next().unwrap()
+        dbic_source_class(cn, schema_hint, self.names(), &|name| self.class_exists(name, None), module_index)
     }
 
     /// Is `class` a DBIC result class — transitively `isa DBIx::Class`
@@ -1638,4 +1581,75 @@ impl FileAnalysis {
 
 
 
+}
+
+/// The result class a DBIC source moniker names (`FileAnalysis::
+/// resolve_dbic_source_moniker`), for a reader holding only the file's
+/// spellings and what it declares: the dispatch ladder and the registry's
+/// receiver lookup ask the same question and get the same class.
+pub(crate) fn dbic_source_class(
+    cn: String,
+    schema_hint: Option<&str>,
+    names: &NameSpellings,
+    declared_here: &dyn Fn(&str) -> bool,
+    module_index: Option<&dyn CrossFileLookup>,
+) -> String {
+    if split_qualified(&cn, names).0.is_some() {
+        return cn;
+    }
+    let Some(mi) = module_index else { return cn };
+    if declared_here(&cn) || mi.get_cached(&cn).is_some() {
+        return cn;
+    }
+    // Gather candidate result classes by basename / source_name match.
+    let mut candidates: Vec<String> = Vec::new();
+    mi.for_each_cached(&mut |name, cached| {
+        let basename = split_qualified(name, names).1;
+        let hits = basename == cn
+            || cached.analysis.dbic_source_name.as_deref() == Some(cn.as_str());
+        if hits && FileAnalysis::class_is_dbic_result(name, mi) {
+            candidates.push(name.to_string());
+        }
+    });
+    if candidates.is_empty() {
+        return cn;
+    }
+    // Scope to the receiver's schema when it is a concrete schema whose
+    // namespace actually contains matches.
+    if let Some(sch) = schema_hint {
+        let scoped: Vec<String> = candidates
+            .iter()
+            .filter(|c| c.starts_with(&format!("{sch}::")))
+            .cloned()
+            .collect();
+        if !scoped.is_empty() {
+            candidates = scoped;
+        }
+    }
+    if candidates.len() == 1 {
+        return candidates.into_iter().next().unwrap();
+    }
+    // Ambiguous: prefer the candidate in the largest source family
+    // (the parent namespace shared by the most indexed classes — a
+    // proxy for the workspace's primary schema), lexicographic tie.
+    // Family sizes precomputed in ONE index sweep before the sort —
+    // the comparator otherwise called `for_each_cached` per comparison.
+    let prefixes: Vec<(String, String)> = candidates
+        .iter()
+        .map(|c| {
+            let parent = split_qualified(c, names).0.unwrap_or(c);
+            (c.clone(), format!("{parent}{}", names.sep().unwrap_or_default()))
+        })
+        .collect();
+    let mut fam_size: HashMap<String, usize> =
+        candidates.iter().map(|c| (c.clone(), 0usize)).collect();
+    mi.for_each_cached(&mut |name, _| {
+        for (cand, prefix) in &prefixes {
+            if name.starts_with(prefix) {
+                *fam_size.get_mut(cand).unwrap() += 1;
+            }
+        }
+    });
+    candidates.sort_by(|a, b| fam_size[b].cmp(&fam_size[a]).then_with(|| a.cmp(b)));
+    candidates.into_iter().next().unwrap()
 }
