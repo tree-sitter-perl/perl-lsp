@@ -1862,26 +1862,30 @@ impl<'a> Builder<'a> {
     /// class upgrade, so a variable typed to a class keeps its class owner.
     pub(super) fn bind_returned_keys(&mut self) {
         use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
-        // The variable ref at each span, for the arm that reads it.
-        let var_at: std::collections::HashMap<Span, SymbolId> = self
-            .refs
-            .iter()
-            .filter(|r| matches!(r.kind, RefKind::Variable))
-            .filter_map(|r| Some((r.span, r.resolved_symbol()?)))
-            .collect();
         let mut returned: std::collections::HashMap<HashKeyOwner, HashKeyOwner> = std::collections::HashMap::new();
         for w in self.bag.all() {
-            let (WitnessAttachment::SymbolReturnArm(sub), WitnessPayload::Edge(WitnessAttachment::Expr(arm))) =
+            let (WitnessAttachment::SymbolReturnArm(sub), WitnessPayload::Edge(arm @ WitnessAttachment::Expr(_))) =
                 (&w.attachment, &w.payload)
             else {
                 continue;
             };
-            let Some(var) = var_at.get(arm).map(|v| &self.symbols[v.0 as usize]) else { continue };
+            // The arm is the value of a lexical: its place, whole.
+            let Some(var) = self.bag.iter_attachment(arm).find_map(|v| match &v.payload {
+                WitnessPayload::Edge(WitnessAttachment::Place(p)) if p.path.is_empty() => match p.root {
+                    crate::model::file_analysis::Binding::Lexical(sid) => Some(sid),
+                    _ => None,
+                },
+                _ => None,
+            }) else {
+                continue;
+            };
+            let var = &self.symbols[var.0 as usize];
+            let (name, def_scope) = (var.name.clone(), var.scope);
             let sub = &self.symbols[sub.0 as usize];
             if crate::model::conventions::is_constructor_name(&sub.name) {
                 continue;
             }
-            let group = HashKeyOwner::Variable { name: var.name.clone(), def_scope: var.scope };
+            let group = HashKeyOwner::Variable { name, def_scope };
             let owner = HashKeyOwner::Sub { package: sub.package.clone(), name: sub.name.clone() };
             returned.entry(group).or_insert(owner);
         }
