@@ -790,9 +790,8 @@ fn build_once(
     // a single post-walk pass that reads each ref's call site.
     bphase!("emit_mc_arg_keys", b.emit_method_call_arg_keys(&call_sites));
 
-    // Post-pass: chained hashref-key accesses (`$obj->get_config->{host}`).
-    // Runs post-fold so the method's return type is canonical — the
-    // owner class is the chain receiver's type, unknowable until then.
+    // Post-pass: chained hashref-key accesses (`$obj->get_config->{host}`),
+    // each bound to its call; the owner is read at query time.
     bphase!("emit_chained_hk_refs", b.emit_chained_hash_key_refs());
 
     // Post-pass: upgrade Variable-owned hash-key derefs whose variable's

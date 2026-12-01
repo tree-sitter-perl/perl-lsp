@@ -1022,7 +1022,8 @@ impl FileAnalysis {
     /// Query-time owner for a hash-key access the build couldn't own: a key
     /// bound to its call (`RefBinding::CallArgKey`) derives `Sub { invocant
     /// class, method }` (or the column owner) from that call with the index
-    /// in hand; an unowned `$v->{k}` whose variable holds a call's value
+    /// in hand; a key read off a call's value (`RefBinding::CallValueKey`)
+    /// takes the owner of what that call returns; an unowned `$v->{k}` whose variable holds a call's value
     /// takes the owner of the keys that call returns.
     pub fn deferred_hash_key_owner(
         &self,
@@ -1087,6 +1088,19 @@ impl FileAnalysis {
                     }
                 }
             }
+        }
+
+        // A key read off a call's value: a class instance's keys are its
+        // class's (a row's are its result class's), else the keys the
+        // callee returns.
+        if let Some(call) = key_ref.value_key_call() {
+            let class = self
+                .method_call_return_type_via_bag(call.0 as usize, module_index)
+                .and_then(|t| t.hash_key_class().map(str::to_string));
+            return match class {
+                Some(class) => Some(HashKeyOwner::Class(class)),
+                None => self.refs.get(call.0 as usize).and_then(|c| self.returned_keys_owner(c, module_index)),
+            };
         }
 
         // A key of the call's arguments: the callee's named input.

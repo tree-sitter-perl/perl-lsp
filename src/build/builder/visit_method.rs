@@ -611,12 +611,9 @@ impl<'a> Builder<'a> {
         }
 
         // A method-call container (`$obj->get_config->{host}`) has no
-        // variable identity to anchor the key on — its owner is the
-        // chain receiver's *return type*, knowable only post-fold. The
-        // `emit_chained_hash_key_refs` pass owns that shape: it emits a
-        // ref only when the type resolves (and stays silent otherwise,
-        // so no orphan owner-`None` ref is left behind). Emit here only
-        // for the variable-container shape.
+        // variable identity to anchor the key on: its key is bound to the
+        // call by the `emit_chained_hash_key_refs` pass, once the call's
+        // ref exists. Emit here only for the variable-container shape.
         let container_is_method_call = node
             .named_child(0)
             .map(|c| c.is(Kind::MethodCallExpression))

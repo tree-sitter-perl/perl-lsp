@@ -220,11 +220,10 @@ fn test_hash_key_def_in_return_gets_sub_owner() {
 }
 
 #[test]
-fn test_hash_key_refs_chained_resolved_at_build() {
-    // Chained method calls returning a Sub-keyed hash: the build-time
-    // `emit_chained_hash_key_refs` pass resolves the owner to
-    // `Sub{Calculator, get_config}` (the implicit-return keys), so the
-    // stored ref carries it — no tree fallback needed.
+fn test_hash_key_refs_chained_owned_by_returning_sub() {
+    // Chained method calls returning a Sub-keyed hash: the key, bound to
+    // its call, is owned by `Sub{Calculator, get_config}` (the
+    // implicit-return keys).
     let src = r#"package Calculator;
 sub new { bless {}, shift }
 sub get_self { my ($self) = @_; return $self; }
@@ -244,15 +243,14 @@ $calc->get_self->get_config->{host};
         .collect();
     assert!(!host_defs.is_empty(), "should find HashKeyDef for 'host'");
 
-    // The chained ref now carries its resolved owner at build time.
     let owner = fa
         .refs()
         .iter()
-        .find_map(|r| match r.hash_key_owner() {
-            Some(o) if r.target_name == "host" => Some(o.clone()),
+        .find_map(|r| match fa.key_owner(r, None) {
+            Some(o) if r.target_name == "host" => Some(o),
             _ => None,
         })
-        .expect("chained hash access should carry a resolved owner");
+        .expect("chained hash access should resolve an owner");
     assert_eq!(
         owner,
         HashKeyOwner::Sub {

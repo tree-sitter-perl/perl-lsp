@@ -2319,7 +2319,8 @@ impl Ref {
             RefBinding::Function { .. }
             | RefBinding::Method(_)
             | RefBinding::Receiver(_)
-            | RefBinding::CallArgKey { .. } => None,
+            | RefBinding::CallArgKey { .. }
+            | RefBinding::CallValueKey { .. } => None,
         }
     }
 
@@ -2335,6 +2336,14 @@ impl Ref {
     pub fn arg_key_call(&self) -> Option<crate::model::witnesses::RefIdx> {
         match self.binding.as_ref()? {
             RefBinding::CallArgKey { call, .. } => Some(*call),
+            _ => None,
+        }
+    }
+
+    /// The call whose returned value a deferred-owner `HashKeyAccess` reads.
+    pub fn value_key_call(&self) -> Option<crate::model::witnesses::RefIdx> {
+        match self.binding.as_ref()? {
+            RefBinding::CallValueKey { call } => Some(*call),
             _ => None,
         }
     }
@@ -2936,6 +2945,11 @@ pub enum RefBinding {
         #[serde(default)]
         place: Option<u32>,
     },
+    /// `HashKeyAccess` on the value the `MethodCall` at `call` returns
+    /// (`$obj->conf->{host}`). The owner is the keys that call returns,
+    /// decided at query time (`FileAnalysis::deferred_hash_key_owner`).
+    /// Kept at the END for bincode variant-index stability.
+    CallValueKey { call: crate::model::witnesses::RefIdx },
 }
 
 /// What kind of entity is being renamed — determines single-file vs cross-file scope.
