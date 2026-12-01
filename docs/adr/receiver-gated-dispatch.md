@@ -106,14 +106,17 @@ the other deferred emission-conditionals (see
 
 **`param_types` `in_role`.** A plugin `param_types()` rule types a
 named param when the enclosing package `isa` the rule's `in_role` class. The
-builder now emits one `ReceiverGated<TypeConstraint>` per matching sub
-(`gate = in_role`), UNGATED — no local-ancestry precondition, preserving the
-index-free contract. `FileAnalysis::gated_param_type_for` resolves it at
-query time via `resolve_for(enclosing_package, …)`, so a controller whose
+builder asserts the type in the bag as a `WitnessPayload::WhereIsa { class:
+<enclosing package>, ancestor: in_role, arm }`, with no local-ancestry
+precondition, preserving the index-free contract. The registry opens the gate
+per query through the reader's `BagContext::isa`, so a controller whose
 `Catalyst::Controller` ancestor is reachable only through a cross-file base
-types its `$c`. The gated TC is a *value read through one query seam*
-(`inferred_type_via_bag_ctx`), which is what makes the single-seam gate
-sufficient.
+types its `$c` for an index reader, an index-free reader gets no type, and
+every read of the param (its hover, a call on it, a chain through it) sees the
+same verdict in every copy, enriched or not. A `from_loader_config` param is
+the exception: its callers' shapes decide its type at enrichment, with the
+rule's static type as the fallback, because a bag holding both would let the
+class claim outvote the gathered shape.
 
 **`ClassIsa` triggers** (mojo-events `$self->on('ready')` / DBIC `has_many`
 through a cross-file parent chain). Landed since (H7-5). Unlike `param_types`,

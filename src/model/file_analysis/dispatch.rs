@@ -1339,6 +1339,12 @@ impl FileAnalysis {
         for_each_entity_bridged_to(self.symbols.as_slice(), &self.plugin.namespaces, class, visit)
     }
 
+    /// Does any plugin namespace in this file bridge to `class`? Reads only
+    /// the namespaces, which a stripped copy keeps.
+    pub fn namespaces_bridge_to(&self, class: &str) -> bool {
+        self.plugin.namespaces.iter().any(|ns| ns.bridges.iter().any(|Bridge::Class(c)| c == class))
+    }
+
     /// Does this file bridge a Sub/Method named `name` onto `class`?
     pub fn bridges_callable(&self, class: &str, name: &str) -> bool {
         self.for_each_entity_bridged_to(class, |s| {

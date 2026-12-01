@@ -1302,13 +1302,11 @@ impl<'a> Builder<'a> {
 
     /// Apply plugin `param_types()` rules to a sub declaration: for every rule
     /// whose `method` matches (or is `None` = any method) and whose named param
-    /// is present, emit a `ReceiverGated` typed TC gated on the enclosing
-    /// package's `isa` the rule's `in_role`. The gate is NOT checked here — the
-    /// builder is index-free (rule #1), so a class whose `in_role` ancestor is
-    /// reachable only cross-file can't be confirmed at parse time. Resolution
-    /// is deferred to query time (`FileAnalysis::gated_param_type_for`), where
-    /// the module index walks the ancestry cross-file. Called inside the sub
-    /// scope (like `detect_first_param_type`).
+    /// is present, assert the param's type in the bag, holding only where the
+    /// enclosing package isa the rule's `in_role` (`WitnessPayload::WhereIsa`).
+    /// The builder cannot check that gate (the ancestor may be reachable only
+    /// cross-file), so each query opens it with the ancestry its reader sees.
+    /// Called inside the sub scope (like `detect_first_param_type`).
     pub(super) fn apply_param_type_manifest(&mut self, method: &str, params: &[ParamInfo], node: Node<'a>) {
         // No rules → skip the alloc every sub declaration would otherwise pay.
         if self.param_type_manifest.is_empty() && self.param_type_wildcards.is_empty() {
@@ -1324,8 +1322,7 @@ impl<'a> Builder<'a> {
                 .map_or(false, |a| a.named_child_count() > 0);
 
         // Collect (variable, gate-class, type-class, from_loader) before
-        // mutating self — can't hold the manifest borrow while pushing
-        // into `gated_param_types`.
+        // mutating self — can't hold the manifest borrow while pushing.
         let mut to_gate: Vec<(String, String, String, bool)> = Vec::new();
 
         // Named rules: only those keyed to exactly this method name.
@@ -1350,26 +1347,29 @@ impl<'a> Builder<'a> {
                 .map(|p| Span { start: p, end: p })
                 .unwrap_or_else(|| node_to_span(node));
             if from_loader {
-                // Callee-side marker: the real type arrives at
-                // enrichment from caller PluginLoad facts. The static
-                // `type_class` still rides the gated path below as the
-                // no-caller fallback — structure-dominates-rep picks
-                // the gathered shape when both land.
+                // The real type arrives at enrichment from the callers'
+                // PluginLoad facts, which then also decide whether the
+                // static type is needed at all: a bag holding both would
+                // let the class claim outvote the gathered shape.
                 self.loader_config_params.push(crate::model::file_analysis::LoaderConfigParam {
-                    variable: variable.clone(),
-                    scope,
-                    in_role: in_role.clone(),
-                });
-            }
-            self.gated_param_types.push(crate::model::file_analysis::ReceiverGated::new(
-                in_role,
-                TypeConstraint {
                     variable,
                     scope,
-                    constraint_span: span,
-                    inferred_type: InferredType::ClassName(class),
+                    in_role,
+                    fallback: InferredType::ClassName(class),
+                });
+                continue;
+            }
+            let Some(package) = self.current_package.clone() else { continue };
+            self.push_witness(crate::model::witnesses::Witness {
+                attachment: crate::model::witnesses::WitnessAttachment::Variable { name: variable, scope },
+                source: crate::model::witnesses::WitnessSource::Builder("param_types".into()),
+                payload: crate::model::witnesses::WitnessPayload::WhereIsa {
+                    class: package,
+                    ancestor: in_role,
+                    arm: Box::new(crate::model::witnesses::WitnessPayload::InferredType(InferredType::ClassName(class))),
                 },
-            ));
+                span: Span { start: span.start, end: span.start },
+            });
         }
     }
 
