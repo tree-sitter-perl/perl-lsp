@@ -34,7 +34,7 @@
 
 fn id() { "minion" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 // Options accepted in the enqueue hashref (position 3). Emitted once
 // per file as HashKeyDefs owned by `Sub { package: Minion, name: enqueue }`
@@ -113,15 +113,10 @@ fn patterns() {
   method: (_) @verb
   (#any-of? @verb "add_task" "enqueue" "enqueue_p"
                   "perform_jobs" "perform_jobs_in_foreground" "foreground")
-  arguments: [
-    (list_expression . (_) @task . (_)? @callback)
-    (string_literal) @task
-    (interpolated_string_literal) @task
-    (scalar) @task
-    (bareword) @task
-  ]
+  arguments: (_) @args
 ) @call
 `,
+            bind_args: #{ of: "args", names: ["task", "callback"] },
             projections: #{
                 task: ["str"],
                 callback: ["sub_params", "callable_edge"],

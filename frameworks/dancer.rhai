@@ -37,7 +37,7 @@
 
 fn id() { "dancer" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 fn triggers() {
     [

@@ -24,7 +24,7 @@
 
 fn id() { "moo" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 // The base role engines this family ships: `use`-ing one makes the
 // consuming package a ROLE (is_role_package; the composer-mismatch
@@ -61,13 +61,14 @@ fn patterns() {
 ([
   (ambiguous_function_call_expression
     function: (_) @verb
-    arguments: (list_expression . (_) @attrs) @args) @call
+    arguments: (_) @args) @call
   (function_call_expression
     function: (_) @verb
-    arguments: (list_expression . (_) @attrs) @args) @call
+    arguments: (_) @args) @call
 ]
 (#any-of? @verb "has" "option"))
 `,
+            bind_args: #{ of: "args", names: ["attrs"] },
             projections: #{
                 attrs: ["list"],
                 args: ["args", "isa"],
@@ -77,7 +78,8 @@ fn patterns() {
                    captures: #{ verb: "has", attrs: "token" } },
                 #{ src: "has '_secret', is => 'ro', clearer => 1;", matches: 1 },
                 #{ src: "option verbose => (is => 'ro', format => 'i');", matches: 1 },
-                #{ src: "has 'plain';", matches: 0 },
+                // A `has` with no options matches; it has no option to read.
+                #{ src: "has 'plain';", matches: 1 },
                 #{ src: "$obj->has('x', 1);", matches: 0 },
             ],
         },

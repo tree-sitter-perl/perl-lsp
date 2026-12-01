@@ -12,7 +12,7 @@
 
 fn id() { "log4perl" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 fn triggers() { [ #{ UsesModule: "Log::Log4perl" }, #{ UsesModule: "Log::Log4perl::Level" } ] }
 

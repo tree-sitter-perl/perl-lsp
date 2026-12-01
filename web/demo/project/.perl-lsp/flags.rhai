@@ -13,7 +13,7 @@
 
 fn id() { "flags" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 // The declarations and the lookups sit in different files, so the plugin
 // runs everywhere and lets its patterns do the choosing.

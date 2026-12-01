@@ -62,7 +62,7 @@
 
 fn id() { "catalyst" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 fn triggers() {
     [
@@ -264,15 +264,10 @@ fn patterns() {
   invocant: (_) @recv
   method: (_) @verb
   (#any-of? @verb "model" "view" "controller" "forward" "detach" "visit")
-  arguments: [
-    (list_expression . (_) @target)
-    (string_literal) @target
-    (interpolated_string_literal) @target
-    (scalar) @target
-    (bareword) @target
-  ]
+  arguments: (_) @args
 ) @call
 `,
+            bind_args: #{ of: "args", names: ["target"] },
             projections: #{
                 recv: ["ty"],
                 target: ["str", "content_span"],

@@ -18,7 +18,7 @@
 
 fn id() { "monkey-patch" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 // `monkey_patch` is Mojo::Util's export, so the importing file is the scope.
 fn triggers() {
@@ -36,13 +36,14 @@ fn patterns() {
 ([
   (ambiguous_function_call_expression
     function: (_) @verb
-    arguments: (list_expression . (_) @target) @args) @call
+    arguments: (_) @args) @call
   (function_call_expression
     function: (_) @verb
-    arguments: (list_expression . (_) @target) @args) @call
+    arguments: (_) @args) @call
 ]
 (#eq? @verb "monkey_patch"))
 `,
+            bind_args: #{ of: "args", names: ["target"] },
             projections: #{
                 target: ["str", "text"],
                 args: ["args"],

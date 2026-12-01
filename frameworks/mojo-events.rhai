@@ -20,7 +20,7 @@
 
 fn id() { "mojo-events" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 fn triggers() {
     [
@@ -55,15 +55,10 @@ fn patterns() {
   method: (_) @verb
   (#any-of? @verb "on" "once" "subscribe"
                   "emit" "unsubscribe" "has_subscribers" "catch")
-  arguments: [
-    (list_expression . (_) @event . (_)? @callback)
-    (string_literal) @event
-    (interpolated_string_literal) @event
-    (scalar) @event
-    (bareword) @event
-  ]
+  arguments: (_) @args
 ) @call
 `,
+            bind_args: #{ of: "args", names: ["event", "callback"] },
             receiver: "recv",
             projections: #{
                 recv: ["ty"],

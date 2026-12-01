@@ -851,6 +851,7 @@ mod tests {
         let path = write_temp(
             r#"
                 fn id() { "demo" }
+                fn api() { 2 }
                 fn triggers() { [ #{ Always: () } ] }
                 fn on_use(ctx) { [] }
             "#,
@@ -868,6 +869,7 @@ mod tests {
         let path = write_temp(
             r#"
                 fn id() { "demo" }
+                fn api() { 2 }
                 fn triggers() { [] }
                 fn on_signature_help(ctx) {
                     let frame = ctx.call;
@@ -892,6 +894,7 @@ mod tests {
         let path = write_temp(
             r#"
                 fn id() { "demo" }
+                fn api() { 2 }
                 fn triggers() { [] }
                 fn on_completion(ctx) {
                     let s = ctx.call_span;
@@ -926,22 +929,19 @@ mod tests {
         let plugin = write_temp(
             r#"
                 fn id() { "widget" }
+                fn api() { 2 }
                 fn triggers() { [ #{ Always: () } ] }
                 fn patterns() {
                     [
                         #{
                             name: "widget_call",
                             query: `
-([
-  (function_call_expression
+((function_call_expression
     function: (_) @fname
-    arguments: (list_expression . (_) @arg)) @call
-  (function_call_expression
-    function: (_) @fname
-    arguments: [(string_literal) (autoquoted_bareword) (bareword)] @arg) @call
-]
+    arguments: (_) @args) @call
 (#eq? @fname "widget"))
 `,
+                            bind_args: #{ of: "args", names: ["arg"] },
                             projections: #{ arg: ["str"] },
                             expect: [
                                 #{ src: "widget('x');", matches: 1, captures: #{ arg: "x" } },

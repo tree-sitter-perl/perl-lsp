@@ -66,6 +66,7 @@ impl BridgePlugin {
                 .into(),
                 projections: Default::default(),
                 receiver: None,
+            bind_args: None,
                 expect: vec![],
             }],
         }
@@ -113,6 +114,7 @@ impl WidgetPlugin {
                 .into(),
                 projections: Default::default(),
                 receiver: None,
+            bind_args: None,
                 expect: vec![],
             }],
         }
@@ -323,10 +325,7 @@ impl QueuePlugin {
                       invocant: (_) @recv
                       method: (_) @verb (#eq? @verb "enqueue_thing")
                       (#receiver-isa? @recv "Widget::Queue")
-                      arguments: [
-                        (list_expression . (_) @task)
-                        (string_literal) @task
-                      ]
+                      arguments: (_) @args
                     ) @call
                 "#
                 .into(),
@@ -336,6 +335,7 @@ impl QueuePlugin {
                     m
                 },
                 receiver: None,
+            bind_args: Some(crate::build::plugin::ArgBinding { of: "args".into(), names: vec!["task".into()] }),
                 expect: vec![],
             }],
         }

@@ -19,7 +19,7 @@
 
 fn id() { "mojo-helpers" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 fn triggers() {
     [
@@ -63,16 +63,17 @@ fn patterns() {
 ([
   (method_call_expression
     method: (_) @verb
-    arguments: (list_expression . (_) @name . (_) @callback)) @call
+    arguments: (_) @args) @call
   (function_call_expression
     function: (_) @verb
-    arguments: (list_expression . (_) @name . (_) @callback)) @call
+    arguments: (_) @args) @call
   (ambiguous_function_call_expression
     function: (_) @verb
-    arguments: (list_expression . (_) @name . (_) @callback)) @call
+    arguments: (_) @args) @call
 ]
 (#eq? @verb "helper"))
 `,
+            bind_args: #{ of: "args", names: ["name", "callback"] },
             projections: #{
                 name: ["str", "strs"],
                 callback: ["sub_params", "callable_edge", "ref_sub_name"],
