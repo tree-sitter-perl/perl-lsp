@@ -1361,7 +1361,26 @@ pub struct ParamType {
     pub from_loader_config: bool,
 }
 
+/// Keys a framework method reads from the hash passed at `place`, with
+/// their docs (`input_keys()` manifest).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InputKeys {
+    /// The method whose argument the keys belong to.
+    pub target: OverrideTarget,
+    /// The written argument (0-based, receiver excluded) holding the hash.
+    pub place: u32,
+    pub keys: Vec<InputKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputKey {
+    pub name: String,
+    #[serde(default)]
+    pub doc: Option<String>,
+}
+
+/// What an override or a manifest entry names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OverrideTarget {
     /// Method `name` defined on the package `class`. Match is by exact
     /// package name on the symbol — does NOT walk the inheritance chain
@@ -1503,6 +1522,13 @@ pub trait FrameworkPlugin: Send + Sync {
     /// The plugin owns its framework's verb list; core stays generic. Default
     /// empty.
     fn column_keyed_verbs(&self) -> &[String] {
+        &[]
+    }
+
+    /// The keys a framework method reads from the hash passed at a place,
+    /// with their docs — installed in the file that declares the method.
+    /// Default empty.
+    fn input_keys(&self) -> &[InputKeys] {
         &[]
     }
 
@@ -2046,6 +2072,10 @@ impl PluginRegistry {
 
     /// Union of column-keyed call verbs across the registry — the verbs whose
     /// first hashref arg is keyed by the receiver class's columns.
+    pub fn input_keys<'a>(&'a self) -> impl Iterator<Item = &'a InputKeys> + 'a {
+        self.plugins.iter().flat_map(|p| p.input_keys().iter())
+    }
+
     pub fn column_keyed_verbs<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {
         self.plugins
             .iter()

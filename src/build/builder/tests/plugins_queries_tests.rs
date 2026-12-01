@@ -1171,7 +1171,11 @@ fn enqueue_options_hash_completion_empty() {
     use tower_lsp::lsp_types::Position;
     use tree_sitter::Parser;
 
-    let src = r#"package MyApp;
+    let src = r#"package Minion;
+sub new { bless {}, shift }
+sub add_task { }
+sub enqueue { my $self = shift; }
+package MyApp;
 use Minion;
 my $minion = Minion->new;
 $minion->add_task(task_x => sub { my ($job, $a) = @_; });
@@ -1200,7 +1204,7 @@ $minion->enqueue(task_x => ['a'], {  });
 
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     let items = crate::lsp::symbols::completion_items_for_test(&fa, &tree, src, pos, &idx, None);
-    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    let labels: Vec<&str> = items.iter().map(|i| i.label.trim_end_matches(" =>")).collect();
 
     for expected in &["priority", "queue", "delay", "attempts"] {
         assert!(
@@ -1221,7 +1225,11 @@ fn enqueue_options_hash_completion_with_existing_keys() {
     use tower_lsp::lsp_types::Position;
     use tree_sitter::Parser;
 
-    let src = r#"package MyApp;
+    let src = r#"package Minion;
+sub new { bless {}, shift }
+sub add_task { }
+sub enqueue { my $self = shift; }
+package MyApp;
 use Minion;
 my $minion = Minion->new;
 $minion->add_task(task_x => sub { my ($job, $a) = @_; });
@@ -1249,7 +1257,7 @@ $minion->enqueue(task_x => ['a'], { priority => 10,  });
 
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     let items = crate::lsp::symbols::completion_items_for_test(&fa, &tree, src, pos, &idx, None);
-    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    let labels: Vec<&str> = items.iter().map(|i| i.label.trim_end_matches(" =>")).collect();
 
     assert!(
         labels.contains(&"queue"),
@@ -1894,13 +1902,17 @@ $minion->enqueue(send_email => [ ]);
 }
 
 /// Hash-key completion on the enqueue options hash
-/// (`$minion->enqueue('task', [args], { | })`) — the cursor_context
-/// layer now recognizes a nested hash literal as a positional
-/// argument and routes it to `HashKeyOwner::Sub { name: enqueue }`.
+/// (`$minion->enqueue('task', [args], { | })`): the cursor_context layer
+/// recognizes a nested hash literal as a positional argument, and the keys
+/// are the ones minion.rhai's `input_keys()` installs on `Minion::enqueue`.
 #[test]
 fn plugin_minion_hashkey_help_on_enqueue_options() {
     use tree_sitter::{Parser, Point};
-    let src = r#"package MyApp;
+    let src = r#"package Minion;
+sub new { bless {}, shift }
+sub add_task { }
+sub enqueue { my $self = shift; }
+package MyApp;
 use Minion;
 
 my $minion = Minion->new;
@@ -1939,9 +1951,11 @@ $minion->enqueue(task_x => ['arg'] => { });
         other => panic!("expected HashKey context, got {:?}", other),
     }
 
-    // Completion path surfaces the plugin's HashKeyDefs.
-    let candidates = fa.complete_hash_keys_for_sub("enqueue", cursor, None);
-    let labels: Vec<&str> = candidates.iter().map(|c| c.label.as_str()).collect();
+    // Completion reaches the keys installed on Minion's `enqueue`.
+    let pos = tower_lsp::lsp_types::Position { line: cursor.row as u32, character: cursor.column as u32 };
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let items = crate::lsp::symbols::completion_items_for_test(&fa, &tree, src, pos, &idx, None);
+    let labels: Vec<&str> = items.iter().map(|i| i.label.trim_end_matches(" =>")).collect();
     for expected in &["priority", "queue", "delay", "attempts"] {
         assert!(
             labels.contains(expected),

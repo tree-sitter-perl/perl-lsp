@@ -691,6 +691,7 @@ fn build_once(
     // Post-pass 2: resolve hash key owners from type constraints
     b.resolve_hash_key_owners();
     b.bind_collected_keys();
+    b.install_input_keys();
 
     // Compute per-package framework facts BEFORE return-type fold so
     // the bag-aware reducer has the right context. Mirrors the data
@@ -807,6 +808,9 @@ fn build_once(
     // class's defs (DBIC columns, Moo slots); variables without a class
     // type keep their lexical grouping.
     bphase!("upgrade_var_hk_owners", b.upgrade_variable_hash_key_owners());
+
+    // A returned lexical's keys are the sub's returned keys.
+    bphase!("bind_returned_keys", b.bind_returned_keys());
 
     // A registered callback's keys are its registration's.
     bphase!("adopt_registered_inputs", b.adopt_registered_inputs());
