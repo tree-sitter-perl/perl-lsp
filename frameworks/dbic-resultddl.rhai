@@ -30,7 +30,7 @@
 
 fn id() { "dbic-resultddl" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 fn triggers() {
     // Fire only where the DSL is actually in scope. In a plain DBIC
@@ -56,19 +56,14 @@ fn patterns() {
 ([
   (ambiguous_function_call_expression
     function: (_) @verb
-    arguments: (list_expression . (_) @name)) @call
+    arguments: (_) @args) @call
   (function_call_expression
     function: (_) @verb
-    arguments: (list_expression . (_) @name)) @call
-  (ambiguous_function_call_expression
-    function: (_) @verb
-    arguments: [(autoquoted_bareword) (bareword) (string_literal)] @name) @call
-  (function_call_expression
-    function: (_) @verb
-    arguments: [(autoquoted_bareword) (bareword) (string_literal)] @name) @call
+    arguments: (_) @args) @call
 ]
 (#any-of? @verb "col" "has_many" "belongs_to" "has_one" "might_have" "many_to_many"))
 `,
+            bind_args: #{ of: "args", names: ["name"] },
             projections: #{
                 name: ["str"],
             },

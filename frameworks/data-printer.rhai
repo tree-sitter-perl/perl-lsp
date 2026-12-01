@@ -36,7 +36,7 @@
 
 fn id() { "data-printer" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 // ---- Debug-left-in lint (pluggable diagnostics via patterns)
 //

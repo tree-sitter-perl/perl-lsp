@@ -20,7 +20,7 @@
 
 fn id() { "mojo-lite" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 fn triggers() {
     [
@@ -192,19 +192,14 @@ fn patterns() {
 ([
   (function_call_expression
     function: (_) @verb
-    arguments: (list_expression . (_) @name . (_)? @config)) @call
+    arguments: (_) @args) @call
   (ambiguous_function_call_expression
     function: (_) @verb
-    arguments: (list_expression . (_) @name . (_)? @config)) @call
-  (function_call_expression
-    function: (_) @verb
-    arguments: [(string_literal) (interpolated_string_literal) (scalar) (bareword)] @name) @call
-  (ambiguous_function_call_expression
-    function: (_) @verb
-    arguments: [(string_literal) (interpolated_string_literal) (scalar) (bareword)] @name) @call
+    arguments: (_) @args) @call
 ]
 (#eq? @verb "plugin"))
 `,
+            bind_args: #{ of: "args", names: ["name", "config"] },
             projections: #{
                 name: ["str", "strs", "content_span"],
             },
@@ -224,22 +219,17 @@ fn patterns() {
 ([
   (function_call_expression
     function: (_) @verb
-    arguments: (list_expression . (_) @path (anonymous_subroutine_expression)? @handler)) @call
+    arguments: (_) @args) @call
   (ambiguous_function_call_expression
     function: (_) @verb
-    arguments: (list_expression . (_) @path (anonymous_subroutine_expression)? @handler)) @call
-  (function_call_expression
-    function: (_) @verb
-    arguments: [(string_literal) (interpolated_string_literal) (scalar)] @path) @call
-  (ambiguous_function_call_expression
-    function: (_) @verb
-    arguments: [(string_literal) (interpolated_string_literal) (scalar)] @path) @call
+    arguments: (_) @args) @call
 ]
 (#any-of? @verb "get" "post" "put" "del" "patch" "any" "under" "websocket"))
 `,
+            bind_args: #{ of: "args", names: ["path"] },
             projections: #{
                 path: ["str"],
-                handler: ["sub_params"],
+                args: ["args"],
             },
             expect: [
                 #{ src: "get '/users/profile' => sub { my $c = shift; };", matches: 1 },
@@ -261,14 +251,10 @@ fn patterns() {
 (method_call_expression
   method: (_) @verb
   (#any-of? @verb "url_for" "redirect_to")
-  arguments: [
-    (list_expression . (_) @path)
-    (string_literal) @path
-    (interpolated_string_literal) @path
-    (scalar) @path
-  ]
+  arguments: (_) @args
 ) @call
 `,
+            bind_args: #{ of: "args", names: ["path"] },
             projections: #{
                 path: ["str"],
             },
@@ -334,12 +320,18 @@ fn route_decl_emissions(m) {
     let owner_class = m["package"];
     if owner_class == () { return out; }
 
-    // Find the handler sub arg. In Lite syntax `get '/x' => sub {...}`
-    // the sub is the @handler capture; other forms (e.g. `get '/x' =>
-    // 'Ctrl#act'` with string target) are handled by mojo-routes.
+    // The handler is the first argument that is a callable (`get '/x' =>
+    // sub {...}`, past an optional defaults hash); a string target
+    // (`get '/x' => 'Ctrl#act'`) is mojo-routes'.
     // The route handler's first positional is always the Mojolicious
     // controller; flag it so the call-site display drops it.
-    let handler = m.captures.handler;
+    let handler = ();
+    let args = m.captures.args;
+    if args != () {
+        for a in args.args {
+            if handler == () && a.callable_return_edge != () { handler = a; }
+        }
+    }
     let params = [];
     if handler != () {
         params = as_invocant_params(handler.sub_params);
@@ -428,7 +420,6 @@ fn url_dispatch_emissions(m) {
             dispatcher: mname,
             owner: #{ Class: owner_class },
             span: path_cap.span,
-            var_text: "",
         }
     };
 

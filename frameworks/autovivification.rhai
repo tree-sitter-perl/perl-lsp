@@ -6,7 +6,7 @@
 
 fn id() { "autovivification" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 fn triggers() { [ #{ UsesModule: "autovivification" } ] }
 

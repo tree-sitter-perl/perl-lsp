@@ -13,7 +13,7 @@
 
 fn id() { "flags" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 // The declarations and the lookups sit in different files, so the plugin
 // runs everywhere and lets its patterns do the choosing.
@@ -29,23 +29,18 @@ fn patterns() {
             // `feature_flag name => ...` has no parens and `enabled('name')`
             // has them: two node kinds, one shape.
             query: `
-([(function_call_expression
+([
+  (function_call_expression
     function: (_) @verb
-    arguments: [
-      (list_expression . (_) @flag)
-      (string_literal) @flag
-      (bareword) @flag
-    ])
+    arguments: (_) @args) @call
   (ambiguous_function_call_expression
     function: (_) @verb
-    arguments: [
-      (list_expression . (_) @flag)
-      (string_literal) @flag
-      (bareword) @flag
-    ])]
-  (#any-of? @verb "feature_flag" "enabled")
-) @call
+    arguments: (_) @args) @call
+]
+(#any-of? @verb "feature_flag" "enabled"))
 `,
+            // The flag's name is the first argument, whatever its spelling.
+            bind_args: #{ of: "args", names: ["flag"] },
             projections: #{ flag: ["str", "content_span"] },
             expect: [
                 #{ src: "feature_flag new_checkout => (default => 0);", matches: 1 },
@@ -69,7 +64,7 @@ fn on_match(pattern, m) {
     let owner = #{ Class: "Shop::Flags" };
 
     // Every site is a reference to the flag ...
-    let out = [ #{ DispatchCall: #{ name: name, dispatcher: verb, owner: owner, span: span, var_text: "" } } ];
+    let out = [ #{ DispatchCall: #{ name: name, dispatcher: verb, owner: owner, span: span } } ];
 
     // ... and the declaration is also where it is defined.
     if verb == "feature_flag" {

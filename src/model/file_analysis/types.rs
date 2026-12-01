@@ -511,44 +511,23 @@ impl ParametricType {
     }
 
 
-    /// Symbol-declarative projection table — list of `(method_name,
-    /// ReturnExpr)` pairs the flavor publishes on
-    /// `Member{base, method}` so consumers chasing through
-    /// inheritance / coderef-edge / dynamic-method routes hit the
-    /// projection without the call-site `parametric_resultset` witness
-    /// firing. Used by `emit_parametric_return_expr_decls`
-    /// after every `extract_resultset_parametric` hit — the `base`
-    /// discovered there pins the class slot for the witness.
-    ///
-    /// `ReturnExpr::Operator(RowOf(Receiver))` evaluates at the
-    /// reducer with `q.receiver = the call's invocant type`. For
-    /// `\&MyRS::find; $cb->($rs, ...)`, the chain typer's coderef
-    /// arm sees the target is `Member{MyRS, find}`,
-    /// inheritance walks to `Member{DBIx::Class::ResultSet,
-    /// find}`, finds the `Operator(RowOf, Receiver)` declaration,
-    /// substitutes `q.receiver = $rs`'s `Parametric(ResultSet)`,
-    /// evaluates `RowOf(ResultSet { row, .. }) → ClassName(row)`.
-    pub fn return_method_declarations(
-        &self,
-    ) -> Vec<(&'static str, crate::model::witnesses::ReturnExpr)> {
+    /// What `method` returns on a value of this flavor, when the flavor
+    /// itself says: a ResultSet's row-taking verbs answer its row. Read at
+    /// the call with the receiver's full type, after the receiver's class
+    /// declared nothing, so a file needs no `resultset('X')` of its own for
+    /// `$rs->first` to type, and a subclass's own `find` still answers first.
+    pub fn method_returns(&self, method: &str) -> Option<InferredType> {
         match self {
-            ParametricType::ResultSet { .. } => {
-                let row_of_receiver = crate::model::witnesses::ReturnExpr::Operator(
-                    crate::model::witnesses::ParametricOp::RowOf(Box::new(
-                        crate::model::witnesses::ReturnExpr::Receiver,
-                    )),
-                );
-                ["find", "first", "single", "next", "create",
-                 "find_or_new", "find_or_create", "update_or_create",
-                 "new_result"]
-                    .iter()
-                    .map(|m| (*m, row_of_receiver.clone()))
-                    .collect()
-            }
+            ParametricType::ResultSet { row, .. } => matches!(
+                method,
+                "find" | "first" | "single" | "next" | "create" | "find_or_new" | "find_or_create"
+                    | "update_or_create" | "new_result"
+            )
+            .then(|| row.row_type()),
             // Members come from the base class's own defs; return
             // projection (arg substitution) is instantiation-aware
             // typing's job, not a declaration table.
-            ParametricType::Instance { .. } | ParametricType::Row { .. } => Vec::new(),
+            ParametricType::Instance { .. } | ParametricType::Row { .. } => None,
         }
     }
 
@@ -1005,6 +984,17 @@ impl InferredType {
             t = inner;
         }
         (!t.is_undef()).then_some(t)
+    }
+
+    /// The value once a guard or an exit has ruled out undef: the
+    /// [`Self::defined_part`], and an open value keeps its `…` — its undef
+    /// arm is as real as its known ones, while the path nothing names may
+    /// be anything once set (`Maybe<Foo>|…` is `Foo|…`).
+    pub fn without_undef(&self) -> Option<InferredType> {
+        match self {
+            InferredType::Open(known) => known.defined_part().map(|t| InferredType::Open(Box::new(t.clone()))),
+            t => t.defined_part().cloned(),
+        }
     }
 
     /// Whether this is the type of an expression that does not complete.

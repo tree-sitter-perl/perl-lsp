@@ -1438,3 +1438,62 @@ fn a_parameterised_type_is_markdown_prose_in_hover() {
         "\n\n*class Box&lt;int>*\n\n*returns: Row&lt;Product>*"
     );
 }
+
+/// A `has_many` accessor answers the related rows' resultset, so a row taken
+/// off it (`$self->cds->first`) dispatches on the related result class.
+#[test]
+fn has_many_accessor_returns_resultset_of_related_rows() {
+    let src = "package MyApp::Schema::Result::CD;
+use base 'DBIx::Class::Core';
+__PACKAGE__->add_columns(title => { data_type => 'varchar' });
+package MyApp::Schema::Result::Artist;
+use base 'DBIx::Class::Core';
+__PACKAGE__->has_many(cds => 'MyApp::Schema::Result::CD');
+sub latest {
+    my ($self) = @_;
+    return $self->cds->first->title;
+}
+1;
+";
+    let (fa, _tree) = parse_with_tree(src);
+    let pt = point_at(src, "->title");
+    let def = fa.find_definition(Point::new(pt.row, pt.column + 2), None);
+    assert_eq!(
+        def.map(|s| s.start.row),
+        Some(2),
+        "`->title` on a row off `has_many` must reach CD's column, got {:?}",
+        def,
+    );
+}
+
+/// A row a source moniker names (`resultset('Review')->find(1)`) reaches its
+/// result class's relationship accessor for the value too, not only for
+/// navigation: `$review->product` is the Product row.
+#[test]
+fn moniker_row_method_returns_through_result_class() {
+    let review_src = "package MyApp::Schema::Result::Review;
+use base 'DBIx::Class::Core';
+__PACKAGE__->belongs_to(product => 'MyApp::Schema::Result::Product', 'product_id');
+1;
+";
+    let consumer_src = "package main;
+my $schema;
+my $review = $schema->resultset('Review')->find(1);
+my $p = $review->product;
+";
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(PathBuf::from("/tmp/moniker_review.pm"), Arc::new(parse(review_src)));
+    let consumer = parse(consumer_src);
+    let at = point_at(consumer_src, "my $p");
+    let t = consumer.inferred_type_via_bag_ctx(
+        "$p",
+        crate::model::witnesses::ReadPoint::position(Point::new(at.row + 1, 0)),
+        Some(&idx),
+    );
+    assert_eq!(
+        t.as_ref().and_then(|t| t.class_name()),
+        Some("MyApp::Schema::Result::Product"),
+        "got {:?}",
+        t,
+    );
+}
