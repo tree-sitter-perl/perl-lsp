@@ -778,21 +778,10 @@ struct Builder<'a> {
     recursive_walk: bool,
 }
 
-/// Owner-and-gating discriminator for `emit_call_arg_key_accesses`.
-/// One emitter, three semantics:
-///   * `Strict(owner)` — supplied owner; emit only if a matching
-///     HashKeyDef is registered for `(key, owner)`. Prevents
-///     `Foo::bar(name=>1)` from latching onto unrelated
-///     `Sub{Foo,new}` keys when `name` isn't actually a `bar` arg.
-///   * `Open(owner)` — supplied owner; emit unconditionally.
-///     The receiver's flavor pinned the owner via
-///     `method_arg_owner` — the type IS the gate; cross-file
-///     producer's HashKeyDef may not be visible at consumer build.
-///   * `Deferred` — owner=None at emit time. Post-walk fixup in
-///     `FileAnalysis::fix_chain_receiver_hash_key_owners`
-///     fills the owner once the enclosing call's receiver type
-///     resolves (in-file via `RefTable::call_spanning` recursion, or
-///     cross-file once `module_index` is available).
+/// How `emit_call_arg_key_accesses` owns a call's argument keys: a free
+/// call this file pins owns them by its input (`Strict`), or defers a key
+/// its file doesn't declare to the call; a method call always binds them
+/// to the call (`Deferred`), its owner read at query time.
 #[derive(Clone)]
 enum Gate {
     Strict(HashKeyOwner),
@@ -801,17 +790,9 @@ enum Gate {
     /// class, cross-file). A miss binds the key to its call (`CallArgKey`),
     /// whose owner is decided at query time with the index in hand.
     StrictOrDefer(HashKeyOwner, RefIdx),
-    Open(HashKeyOwner),
     /// The call's receiver didn't type at build: every key binds to the
     /// call (`CallArgKey`).
     Deferred(RefIdx),
-    /// A plugin-declared column-keyed verb (DBIC `search`/`create`/…): walk only
-    /// the FIRST hashref arg (the `\%cond`/`\%cols`; the trailing `\%attrs` hash
-    /// is not column-keyed). A key that is a `Class` column of the receiver gets
-    /// the column owner; otherwise it falls back to the verb's named input
-    /// (so a generic-named verb like `new` still binds Moo/Corinna ctor
-    /// keys). Carries that input owner.
-    ColumnKeyed(HashKeyOwner, crate::model::witnesses::RefIdx),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

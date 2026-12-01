@@ -672,47 +672,6 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn emit_call_arg_key_accesses(&mut self, args_node: Node<'a>, gate: Gate, receiver: Option<crate::model::file_analysis::ReceiverParam>) {
-        // Unwrap one level into a hash literal / paren wrapper —
-        // search's `{KEY=>...}` is `anonymous_hash_expression`
-        // wrapping a `list_expression` of pairs; constructors are
-        // paren-wrapped. Even-position iteration expects a flat
-        // pair list. Constructor-style args without the wrapper
-        // pass through unchanged.
-        let mut effective = args_node;
-        // A column-keyed verb's column hash is POSITIONALLY the first arg
-        // (`search(\%cond, \%attrs)` → `\%cond`; `create(\%cols)`). Narrow to it
-        // only when arg 0 is itself a hash literal — a scalar/arrayref cond
-        // (`search($cond, \%attrs)`) carries no inline keys, and the trailing
-        // `\%attrs` hash (`order_by`/`rows`/…) must never be mistaken for it
-        // (picking "first hash among args" would walk it).
-        if matches!(gate, Gate::ColumnKeyed(..)) {
-            let arg0 = if effective.is(Kind::AnonymousHashExpression) {
-                Some(effective)
-            } else {
-                crate::cst::nth_element(effective, 0)
-            };
-            match arg0 {
-                // Hashref cond/cols (`search({…})`, `create({…})`): narrow to it.
-                Some(h) if h.is(Kind::AnonymousHashExpression) => effective = h,
-                // Flat constructor pairs (`new(name => 1)`): arg 0 is a stringy
-                // key — walk the top-level pair list (effective unchanged).
-                Some(k) if matches!(
-                    k.kind_of(),
-                    Kind::Bareword | Kind::AutoquotedBareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral
-                ) => {}
-                // A positional non-key first arg (`search($cond, \%attrs)`): the
-                // cond is a prebuilt ref with no inline keys, and the trailing
-                // `\%attrs` hash is not column-keyed. Walk nothing.
-                _ => return,
-            }
-        }
-        if matches!(gate, Gate::ColumnKeyed(..)) {
-            // Pair-walk via the shared `cst::pair_nodes`: Perl tucks the tail
-            // pairs of `a => 1, b => 2` into a right-nested `list_expression`,
-            // which `pair_nodes` flattens.
-            self.emit_arg_key_pairs(crate::cst::pair_nodes(effective), &gate, None);
-            return;
-        }
         let elements = if crate::cst::is_list_literal(args_node) {
             crate::cst::list_elements(args_node)
         } else {
@@ -727,7 +686,7 @@ impl<'a> Builder<'a> {
     pub(super) fn emit_arg_elements(&mut self, elements: &[Node<'a>], gate: &Gate, receiver: Option<crate::model::file_analysis::ReceiverParam>) {
         use crate::model::file_analysis::slot_at_place;
         let owner = match gate {
-            Gate::Strict(o) | Gate::StrictOrDefer(o, _) | Gate::Open(o) | Gate::ColumnKeyed(o, _) => Some(o),
+            Gate::Strict(o) | Gate::StrictOrDefer(o, _) => Some(o),
             Gate::Deferred(_) => None,
         };
         let params = owner.and_then(|o| self.local_params_of(o));
@@ -737,7 +696,6 @@ impl<'a> Builder<'a> {
                 let gate = match (gate, &params) {
                     (Gate::Strict(o), Some(ps)) => Gate::Strict(o.clone().with_slot(slot_at_place(ps, receiver, place))),
                     (Gate::StrictOrDefer(o, c), Some(ps)) => Gate::StrictOrDefer(o.clone().with_slot(slot_at_place(ps, receiver, place)), *c),
-                    (Gate::Open(o), Some(ps)) => Gate::Open(o.clone().with_slot(slot_at_place(ps, receiver, place))),
                     _ => gate.clone(),
                 };
                 self.emit_arg_key_pairs(crate::cst::pair_nodes(*el), &gate, Some(place));
@@ -745,8 +703,10 @@ impl<'a> Builder<'a> {
         }
         // A callee that takes places before its names (`my ($x, %o) = @_`)
         // reads its pairs after them.
-        // TODO(named-arg-binding): a callee another file declares pairs from
-        // the first argument; its places are the index's to count.
+        // TODO(named-arg-binding): a callee the build cannot name (every
+        // method call, a free call another file declares) pairs from the
+        // first argument, so `$self->fail("msg", got => 1)` mints no `got`;
+        // its places are the index's to count.
         let first = params.as_deref().map_or(0, |ps| crate::model::file_analysis::named_offset(ps, receiver)).min(elements.len());
         self.emit_arg_key_pairs(crate::cst::pair_nodes_in(&elements[first..]), gate, None);
     }
@@ -799,26 +759,6 @@ impl<'a> Builder<'a> {
                     if !self.has_hash_key_def(&key, owner) { continue; }
                     owned(owner.clone())
                 }
-                Gate::ColumnKeyed(sub_owner, call) => {
-                    // First-hashref narrowing already happened in `effective`.
-                    // A key that's an actual column → the column owner; else
-                    // the verb's named input if this file declares it. A key
-                    // neither names is the call's to decide once ancestry is
-                    // in hand: a subclass's `new(k => …)` passes an inherited
-                    // constructor key, which no local def names.
-                    let class = match sub_owner {
-                        HashKeyOwner::Input { package: Some(c), .. } => c.to_string(),
-                        _ => continue,
-                    };
-                    let col = HashKeyOwner::Bridged { class };
-                    if self.has_hash_key_def(&key, &col) {
-                        owned(col)
-                    } else if self.has_hash_key_def(&key, sub_owner) {
-                        owned(sub_owner.clone())
-                    } else {
-                        RefBinding::CallArgKey { call: *call, place }
-                    }
-                }
                 Gate::StrictOrDefer(owner, call) => {
                     if self.has_hash_key_def(&key, owner) {
                         owned(owner.clone())
@@ -826,7 +766,6 @@ impl<'a> Builder<'a> {
                         RefBinding::CallArgKey { call: *call, place }
                     }
                 }
-                Gate::Open(owner) => owned(owner.clone()),
                 Gate::Deferred(call) => RefBinding::CallArgKey { call: *call, place },
             };
             let access = self.determine_access(child);

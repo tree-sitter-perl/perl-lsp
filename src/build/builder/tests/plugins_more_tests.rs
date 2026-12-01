@@ -713,21 +713,17 @@ my $m = MooApp->new(name => 'alice');
         !name_access.is_empty(),
         "no HashKeyAccess emitted for `name` in MooApp->new(name => 'alice')",
     );
-    let Some(owner) = name_access[0].hash_key_owner() else {
+    let Some(owner) = fa.key_owner(name_access[0], None) else {
         panic!("HashKeyAccess emitted with no owner");
     };
     assert_eq!(
-        *owner,
+        owner,
         HashKeyOwner::named_input(Some("MooApp".to_string()), "new"),
         "constructor-key owner should be the constructor's named input, matching the has-emitted def",
     );
 
-    // No matching HashKeyDef for `count` → no shadow ref.
-    let count_access: Vec<_> = fa
-        .refs()
-        .iter()
-        .filter(|r| r.target_name == "count" && matches!(r.kind, RefKind::HashKeyAccess { .. }))
-        .collect();
+    // A key nothing declares is still the call's: its own group under the
+    // callee's input, linked to no def.
     let src_no_def = "\
 package Plain;
 sub run {}
@@ -736,21 +732,13 @@ package main;
 my $p = Plain->run(count => 1);
 ";
     let fa2 = build_fa(src_no_def);
-    let no_emit: Vec<_> = fa2
+    let count: Vec<_> = fa2
         .refs()
         .iter()
         .filter(|r| r.target_name == "count" && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+        .map(|r| fa2.key_owner(r, None))
         .collect();
-    assert!(
-        no_emit.is_empty(),
-        "no HashKeyDef registered for Plain::run/count → \
-             must not emit a phantom HashKeyAccess (would shadow other resolution paths)",
-    );
-    // `count` accesses on MooApp (which DOESN'T define count) — should not emit either.
-    assert!(
-        count_access.is_empty(),
-        "MooApp has no `count` HashKeyDef → no HashKeyAccess emission expected",
-    );
+    assert_eq!(count, vec![Some(HashKeyOwner::named_input(Some("Plain".to_string()), "run"))]);
 }
 
 /// `=>` is autoquoting sugar for `,` — `f(name => 'alice')` and
@@ -813,13 +801,13 @@ my $a = MooApp->new('name', 'alice');
              `=>` is autoquoting sugar, not a structural marker",
     );
 
-    let owner_of = |r: &Ref| match r.hash_key_owner() {
-        Some(o) => o.clone(),
+    let owner_of = |fa: &FileAnalysis, r: &Ref| match fa.key_owner(r, None) {
+        Some(o) => o,
         _ => panic!("expected HashKeyAccess with owner"),
     };
     assert_eq!(
-        owner_of(fat_refs[0]),
-        owner_of(bare_refs[0]),
+        owner_of(&fa_fat, fat_refs[0]),
+        owner_of(&fa_bare, bare_refs[0]),
         "both forms must produce the same Sub{{MooApp, new}} owner",
     );
 

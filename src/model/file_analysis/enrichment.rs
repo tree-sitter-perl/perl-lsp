@@ -532,15 +532,6 @@ impl FileAnalysis {
         // owner edge the stamp below sets now that the index is in hand.
         self.stamp_call_bound_key_owners(module_index);
 
-        // Deferred HashKeyAccess owner fix for chain-receiver
-        // method calls — see `fix_chain_receiver_hash_key_owners`.
-        // Enrichment runs it with module_index so cross-file
-        // receiver types resolve; the same routine runs from
-        // `finalize_post_walk` with module_index=None for the
-        // in-file-resolvable case (chain recursion through
-        // `RefTable::call_spanning` doesn't need module_index).
-        self.fix_chain_receiver_hash_key_owners(module_index);
-
         // Cross-file inheritance edges. Local writeback emits
         // `Member(child, m) → Edge(Member(parent, m))`
         // for every method `m` declared on a *local* parent. When

@@ -1031,31 +1031,50 @@ impl FileAnalysis {
     ) -> Option<HashKeyOwner> {
         let enclosing_call = key_ref.arg_key_call().and_then(|crate::model::witnesses::RefIdx(i)| self.refs.get(i as usize));
 
+        // A receiver whose type claims the method's argument keys
+        // (`ParametricType::method_arg_owner`: a ResultSet's `search`
+        // takes its row's columns): the type is the gate.
+        // Both read only the column hash, which is POSITIONALLY the first
+        // argument (`search(\%cond, \%attrs)`): the trailing `\%attrs` keys
+        // (`order_by`, `rows`) are the verb's own.
+        let column_place = matches!(key_ref.arg_key_place(), None | Some(0));
+        if let Some(enclosing) = enclosing_call.filter(|c| column_place && matches!(c.kind, RefKind::MethodCall { .. })) {
+            let verb = enclosing.unqualified_target_name(self.names());
+            if let Some(owner) = self
+                .method_call_invocant_type(enclosing, module_index)
+                .and_then(|t| t.as_parametric().and_then(|p| p.method_arg_owner(verb)))
+            {
+                return Some(owner);
+            }
+        }
+
         // Column-keyed call arg (`$rs->search({ name => … })`, columns
         // cross-file): the key is a COLUMN of the invocant class, not a key of
         // the call's return — mint the column owner so it joins the column group.
         // Checked before the return-deref case below, which would otherwise
         // claim the same span as `Sub{class, verb}`. Gated on the key actually
         // being a column of the class (so `order_by` etc. fall through).
-        if let (Some(enclosing), Some(idx)) = (enclosing_call, module_index) {
+        if let Some(enclosing) = enclosing_call.filter(|_| column_place) {
             let verb = enclosing.unqualified_target_name(self.names());
             if self.is_column_keyed_verb(verb) {
                 for class in self.receiver_classes(enclosing, module_index, ReceiverPolicy::Edge) {
-                    // The class's files as a SET: a shadow in ANY candidate
-                    // overrides DBIC's verb (same gate as the builder's
-                    // `user_shadows_verb`); the column may be minted by any.
-                    let cands = idx.visible_def_candidates(&class);
-                    let shadows = cands.iter().any(|c| {
-                        idx.whole_present(c).symbols.iter().any(|s| {
+                    // The class's files as a SET, this one first: a shadow in
+                    // ANY overrides DBIC's verb; the column may be minted by any.
+                    let mut files: Vec<std::sync::Arc<FileAnalysis>> = Vec::new();
+                    if let Some(idx) = module_index {
+                        files.extend(idx.visible_def_candidates(&class).iter().map(|c| idx.whole_present(c)));
+                    }
+                    let here = std::iter::once(self).chain(files.iter().map(|f| &**f));
+                    let shadows = here.clone().any(|fa| {
+                        fa.symbols.iter().any(|s| {
                             matches!(s.kind, SymKind::Sub | SymKind::Method)
                                 && s.name == verb
                                 && s.package.as_deref() == Some(class.as_str())
                         })
                     });
                     let is_column = !shadows
-                        && cands.iter().any(|c| {
-                            idx.whole_present(c)
-                                .field_projections_named(&key_ref.target_name, &class)
+                        && here.clone().any(|fa| {
+                            fa.field_projections_named(&key_ref.target_name, &class)
                                 // ONLY a real `Class`-owned column (DBIC /
                                 // Class::Accessor). A Moo/Corinna attr is also a
                                 // field projection but its ctor key is

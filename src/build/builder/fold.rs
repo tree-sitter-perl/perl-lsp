@@ -532,145 +532,28 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Post-walk: emit even-position stringy args of every resolved
-    /// `MethodCall` ref as `HashKeyAccess` refs owned by
-    /// `Sub{invocant_class, method_name}`. Pairs with the
-    /// `HashKeyDef` symbols that `has` / `bless { … }` synthesize on
-    /// the callee side; without these refs, `ref_at` on a constructor
-    /// arg only finds the broad `MethodCall` ref and rename clobbers
-    /// the wrong token.
-    ///
-    /// Runs post-PostFold so `invocant_class` is already filled
-    /// against the canonical bag — moves the keys-emission gating
-    /// off the walk-time `invocant_class.is_some()` shortcut that
-    /// previously forced syntactic walk-time class resolution to
-    /// keep working.
+    /// Post-walk: the stringy pair keys of every method call's arguments,
+    /// each bound to its call (`RefBinding::CallArgKey`). Whose keys they
+    /// are depends on the receiver, which another file may type, so the
+    /// owner is read off the call at query time with the index in hand
+    /// (`FileAnalysis::deferred_hash_key_owner`): the receiver type's own
+    /// claim, a column of the class, or the callee's named input. A call
+    /// whose arguments a framework reads is no callable taking names
+    /// (`docs/adr/named-arguments.md`), so its keys are left to the plugin.
     pub(super) fn emit_method_call_arg_keys(&mut self, sites: &CallSites<'a>) {
-        // Snapshot first so we can `&mut self` the emit loop below.
-        // `parametric` = true → Parametric receiver, the type is
-        // the gate (cross-file producer's HashKeyDef isn't visible
-        // here; the Parametric witness already pinned the class).
-        // false → strict has_hash_key_def gating (prevents
-        // `Foo::bar(name=>1)` from latching onto `Sub{Foo,new}`
-        // keys when `name` isn't actually a `bar` arg).
-        // Three paths for hash-key arg owner:
-        //
-        //  * **Parametric receiver claims the method.** Ask the
-        //    flavor: `p.method_arg_owner(method)`. `Some` means
-        //    "I claim — emit unconditionally with this owner;
-        //    the type IS the gate." Cross-file producer's
-        //    HashKeyDef may not be visible at consumer build;
-        //    the type already pinned the class.
-        //  * **Non-Parametric receiver, locally typed.** Fall
-        //    through to the method's named input (`Input`) with `has_hash_key_def` strict-eq gating —
-        //    prevents `Foo::bar(name=>1)` from latching onto
-        //    `Sub{Foo,new}` keys.
-        //  * **Chain receiver, type unresolvable at build.**
-        //    Build doesn't have `module_index` access, so a
-        //    chain hop whose link-type lives in another file
-        //    (helper-style: `$c->sner_r->search({...})`) returns
-        //    None at this point. Emit `HashKeyAccess` refs
-        //    bound to their call (`CallArgKey`); the owner is
-        //    decided from that call once the receiver type is
-        //    resolvable (`docs/adr/query-delayed-facts.md`).
-        enum Path<'a> {
-            Claimed(HashKeyOwner, Node<'a>),
-            Strict(HashKeyOwner, Node<'a>),
-            StrictOrDefer(HashKeyOwner, RefIdx, Node<'a>),
-            Deferred(RefIdx, Node<'a>),
-            ColumnKeyed(HashKeyOwner, RefIdx, Node<'a>),
-        }
-        // Plugin-declared verbs whose first hashref arg is column-keyed (owned
-        // so it doesn't borrow `self` across the `&mut self` emit loop below).
-        let column_keyed: std::collections::HashSet<String> =
-            self.plugins.column_keyed_verbs().map(|s| s.to_string()).collect();
-        let mut pending: Vec<Path<'a>> = Vec::new();
         // Ref order, so the keys this emits keep the order of their calls' refs.
         let mut by_ref: Vec<&CallSite<'a>> = sites.all().iter().collect();
         by_ref.sort_unstable_by_key(|s| s.ref_idx);
-        for site in by_ref {
-            let i = site.ref_idx;
-            let r = &self.refs[i];
-            if !matches!(r.kind, RefKind::MethodCall { invocant_span: Some(_), .. }) {
-                continue;
-            }
-            let Some(args) = site.args else { continue };
-            let invocant_node = site.invocant;
-            let inv_ty = invocant_node.and_then(|n| self.invocant_type_at_node(n));
-            if let Some(claimed) = inv_ty
-                .as_ref()
-                .and_then(|ty| ty.as_parametric())
-                .and_then(|p| p.method_arg_owner(&r.target_name))
-            {
-                pending.push(Path::Claimed(claimed, args));
-                continue;
-            }
-            if let Some(cls) = self.method_call_invocant.get(&i) {
-                // Definitions only — a `use Point` import symbol
-                // (SymKind::Module) does not make the class local.
-                let local_class = self.symbols.iter().any(|s| {
-                    matches!(s.kind, SymKind::Package | SymKind::Class) && s.name == *cls
-                });
-                // A column-keyed verb (`search`/`create`/…) on a locally-defined
-                // class: link the first hashref's column keys to the class's
-                // columns. Cross-file (class elsewhere) stays `StrictOrDefer` —
-                // the deferred owner mints the column owner at query time.
-                let owner = HashKeyOwner::named_input(Some(cls.clone()), r.target_name.clone());
-                // A class that defines its OWN `sub <verb>` has overridden DBIC's
-                // verb — the call dispatches to the user's method, whose hash arg
-                // is not column-keyed — so don't column-key it (fall to Strict).
-                let user_shadows_verb = self.symbols.iter().any(|s| {
-                    matches!(s.kind, SymKind::Sub | SymKind::Method)
-                        && s.name == r.target_name
-                        && s.package.as_deref() == Some(cls.as_str())
-                });
-                if local_class && !user_shadows_verb && column_keyed.contains(&r.target_name) {
-                    pending.push(Path::ColumnKeyed(owner, RefIdx(i as u32), args));
-                    continue;
-                }
-                pending.push(if self.declares_input(&owner) || self.framework_read.contains(&args.id()) {
-                    Path::Strict(owner, args)
-                } else {
-                    // The callable is declared elsewhere (another file, or
-                    // inherited) — a local def miss can't veto; defer the
-                    // gate to query time.
-                    Path::StrictOrDefer(owner, RefIdx(i as u32), args)
-                });
-                continue;
-            }
-            // Receiver type unresolvable at build. Only defer for
-            // chain receivers — bareword/variable receivers that
-            // didn't type are likely user-error or untyped code,
-            // not cross-file. Chain receivers (invocant is a
-            // method-call expression) are exactly the case
-            // post-enrichment can fix.
-            let is_chain_receiver = invocant_node
-                .map(|n| n.is(Kind::MethodCallExpression))
-                .unwrap_or(false);
-            if is_chain_receiver {
-                pending.push(Path::Deferred(RefIdx(i as u32), args));
-            }
-        }
+        let pending: Vec<(RefIdx, Node<'a>)> = by_ref
+            .into_iter()
+            .filter(|site| matches!(self.refs[site.ref_idx].kind, RefKind::MethodCall { invocant_span: Some(_), .. }))
+            .filter_map(|site| Some((RefIdx(site.ref_idx as u32), site.args?)))
+            .filter(|(_, args)| !self.framework_read.contains(&args.id()))
+            .collect();
         // A method call's receiver fills the first parameter (`$_[0]`).
         let member = Some(crate::model::conventions::PERL_SPELLINGS.receiver);
-        for path in pending {
-            match path {
-                Path::Claimed(owner, args) => {
-                    self.emit_call_arg_key_accesses(args, Gate::Open(owner), member);
-                }
-                Path::Strict(owner, args) => {
-                    self.emit_call_arg_key_accesses(args, Gate::Strict(owner), member);
-                }
-                Path::StrictOrDefer(owner, call, args) => {
-                    self.emit_call_arg_key_accesses(args, Gate::StrictOrDefer(owner, call), member);
-                }
-                Path::Deferred(call, args) => {
-                    self.emit_call_arg_key_accesses(args, Gate::Deferred(call), member);
-                }
-                Path::ColumnKeyed(owner, call, args) => {
-                    self.emit_call_arg_key_accesses(args, Gate::ColumnKeyed(owner, call), member);
-                }
-            }
+        for (call, args) in pending {
+            self.emit_call_arg_key_accesses(args, Gate::Deferred(call), member);
         }
     }
 
