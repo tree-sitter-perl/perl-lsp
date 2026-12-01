@@ -994,7 +994,8 @@ impl<'a> Builder<'a> {
                     // Pattern: my (...) = @_, and the values that collect the
                     // rest into one binding (`my %a = (retries => 3, @_)`,
                     // `my $a = {@_}`).
-                    let whole = right.is(Kind::Array) && crate::cst::names_arg_array(right, self.source);
+                    let args = crate::cst::ungrouped(right);
+                    let whole = args.is(Kind::Array) && crate::cst::names_arg_array(args, self.source);
                     let rest = crate::cst::collects_arg_rest(right, self.source);
                     let left = assign.field(Field::Left);
                     let vars = left.map(|l| self.collect_vars_from_decl(l)).unwrap_or_default();

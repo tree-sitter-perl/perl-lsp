@@ -488,7 +488,10 @@ impl<'a> Builder<'a> {
                         continue;
                     }
                     let caps: Vec<(u32, Node<'a>)> =
-                        m.captures.iter().map(|cap| (cap.index, cap.node)).collect();
+                        m.captures
+                            .iter()
+                            .map(|cap| (cap.index, crate::cst::captured_value(self.syntax.parent_raw(cap.node), cap.node)))
+                            .collect();
                     if caps.is_empty() || (check && replaced(&caps)) {
                         continue;
                     }

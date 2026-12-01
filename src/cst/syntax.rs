@@ -323,6 +323,11 @@ impl<'t> SyntaxForest<'t> {
         self.lift(node)?.parent().map(|p| p.ts())
     }
 
+    /// The tree's own parent link, a redundant paren included.
+    pub(crate) fn parent_raw(&self, node: Node<'t>) -> Option<Node<'t>> {
+        self.lift(node)?.parent_raw().map(|p| p.ts())
+    }
+
     pub(crate) fn prev_sibling(&self, node: Node<'t>) -> Option<Node<'t>> {
         self.lift(node)?.prev_sibling().map(|p| p.ts())
     }
@@ -427,7 +432,21 @@ impl<'a, 't> SyntaxNode<'a, 't> {
             .filter(|(id, _)| kinds.iter().any(|k| k.id() == **id))
             .map(move |(_, local)| SyntaxNode { tree, local: local as u32 })
     }
+    /// The node this one is a value of: a redundant paren around it is no
+    /// more its parent than it is the value [`super::NodeExt::field`] hands
+    /// down, so a climb and a descent name the same pairs.
     pub(crate) fn parent(&self) -> Option<SyntaxNode<'a, 't>> {
+        let mut parent = self.parent_raw()?;
+        loop {
+            let above = parent.parent_raw();
+            if super::captured_value(above.map(|a| a.ts()), parent.ts()).id() == parent.ts().id() {
+                return Some(parent);
+            }
+            parent = above?;
+        }
+    }
+    /// The tree's own parent link, a redundant paren included.
+    pub(crate) fn parent_raw(&self) -> Option<SyntaxNode<'a, 't>> {
         let p = self.entry().parent;
         (p != NO_PARENT).then(|| self.at(p))
     }
@@ -445,7 +464,7 @@ impl<'a, 't> SyntaxNode<'a, 't> {
         }
         let mut cur = self.at(self.local - 1);
         while cur.entry().parent != parent {
-            cur = cur.parent()?;
+            cur = cur.parent_raw()?;
         }
         Some(cur)
     }

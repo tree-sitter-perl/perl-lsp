@@ -56,7 +56,7 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
         }
     };
     for m in matches {
-        let construct = m.iter().find_map(|&(cap, id, span, _, _)| {
+        let construct = m.iter().find_map(|&(cap, id, span, _, tail)| {
             let kind = match cap {
                 CtlCap::Branch => ControlKind::Branch,
                 CtlCap::Loop => ControlKind::Loop { once: false },
@@ -67,9 +67,9 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
                 CtlCap::TryQuiet => ControlKind::Try { quiet: true },
                 _ => return None,
             };
-            Some((id, span, kind))
+            Some((id, span, kind, tail))
         });
-        let Some((node, at, kind)) = construct else {
+        let Some((node, at, kind, tail)) = construct else {
             let target = m.iter().find_map(|&(cap, _, _, text, _)| match cap {
                 CtlCap::Label => Some(LeaveTarget::Label(label(&mut view, text))),
                 CtlCap::Levels => text.trim().parse().ok().map(LeaveTarget::Levels),
@@ -90,7 +90,7 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
             continue;
         };
         let ix = *by_node.entry(node).or_insert_with(|| {
-            view.constructs.push(Construct { span: at, kind, cond: None, arms: Vec::new(), label: None });
+            view.constructs.push(Construct { span: at, tail, kind, cond: None, arms: Vec::new(), label: None });
             view.constructs.len() - 1
         });
         // A body that runs before its first test says so in one pattern.
@@ -162,10 +162,13 @@ fn captured<'t, 's>(caps: impl IntoIterator<Item = (CtlCap, Node<'t>)>, source: 
     caps.into_iter()
         .map(|(c, n)| {
             use crate::cst::NodeExt;
+            // A capture is a raw read: an arm spelled `(do { … })` is the
+            // `do`, as `field` would hand it over.
+            let n = crate::cst::ungrouped(n);
             let span = super::node_to_span(n);
             let tail = match n.kind_of() {
-                Kind::Block => n.elements().last().map_or(span.end, |s| s.end_position()),
-                _ => span.end,
+                Kind::Block => n.elements().last().map_or(span.end, crate::cst::value_end),
+                _ => crate::cst::value_end(n),
             };
             let text = match c {
                 CtlCap::Label | CtlCap::Levels => n.utf8_text(source).unwrap_or(""),
@@ -248,7 +251,9 @@ impl<'s> ViewWalk<'s> {
                     if c.node.is(Kind::Block) {
                         work.extend(statements_of(c.node));
                     } else {
-                        work.push(c.node);
+                        // A match roots at the arm's value, not at a paren
+                        // around it.
+                        work.push(crate::cst::ungrouped(c.node));
                     }
                 }
                 self.out.push(captured(m.captures.iter().map(|c| (caps[c.index as usize], c.node)), source));
@@ -312,8 +317,10 @@ pub(super) fn arm_around<'t>(syn: &crate::cst::SyntaxForest<'t>, source: &[u8], 
         }
         let mut it = cursor.matches(query, p, source);
         while let Some(m) = it.next() {
-            if let Some(c) = m.captures.iter().find(|c| caps[c.index as usize].is_arm() && path.contains(&c.node.id())) {
-                return Some(c.node);
+            // The climb skips a redundant paren, so the arm is its value.
+            let arm = m.captures.iter().filter(|c| caps[c.index as usize].is_arm()).map(|c| crate::cst::ungrouped(c.node));
+            if let Some(arm) = arm.into_iter().find(|a| path.contains(&a.id())) {
+                return Some(arm);
             }
         }
         path.push(p.id());
@@ -367,12 +374,13 @@ fn branch_at<'t>(source: &[u8], node: Node<'t>) -> Option<(Option<Node<'t>>, Vec
         }
         let (cond, arms) = found.get_or_insert_with(|| (None, Vec::new()));
         for c in m.captures {
+            let value = crate::cst::ungrouped(c.node);
             match caps[c.index as usize] {
-                CtlCap::Cond => *cond = cond.or(Some(c.node)),
+                CtlCap::Cond => *cond = cond.or(Some(value)),
                 CtlCap::Then | CtlCap::Else => {
                     let holds = caps[c.index as usize] == CtlCap::Then;
-                    if !arms.iter().any(|&(_, n): &(bool, Node<'t>)| n == c.node) {
-                        arms.push((holds, c.node));
+                    if !arms.iter().any(|&(_, n): &(bool, Node<'t>)| n == value) {
+                        arms.push((holds, value));
                     }
                 }
                 _ => {}

@@ -56,6 +56,9 @@ pub struct Arm {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Construct {
     pub span: Span,
+    /// Where its value ends, as an [`Arm::tail`] reads it: the point an
+    /// arm it closes ends at.
+    pub tail: Point,
     pub kind: ControlKind,
     pub cond: Option<Span>,
     pub arms: Vec<Arm>,
@@ -345,7 +348,7 @@ impl<'v> JoinPlan<'v> {
         let mut ends: HashMap<Point, Vec<usize>> = HashMap::new();
         for (i, c) in view.constructs.iter().enumerate() {
             if !c.arms.is_empty() {
-                ends.entry(c.span.end).or_default().push(i);
+                ends.entry(c.tail).or_default().push(i);
             }
         }
         let arm_spans = view.constructs.iter().flat_map(|c| c.arms.iter().map(|a| a.span)).collect();
@@ -908,7 +911,7 @@ impl<'v> JoinPlan<'v> {
             // Its paths out are paths through `a`, so what holds over `a` holds there.
             Some(inner) => out.extend(self.exit_points(inner, writes).into_iter().map(|p| JoinArm { arm: Some(a.span), ..p })),
             None if self.leaves[ix] => {}
-            None => out.push(JoinArm { at: a.span.end, arm: Some(a.span), untaken: None, gates: Vec::new(), mute: false }),
+            None => out.push(JoinArm { at: a.tail, arm: Some(a.span), untaken: None, gates: Vec::new(), mute: false }),
         }
         // Every path out of the arm runs past the calls the arm itself makes.
         for p in &mut out[from..] {

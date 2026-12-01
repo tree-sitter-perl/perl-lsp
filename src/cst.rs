@@ -55,8 +55,13 @@ pub(crate) trait NodeExt<'a>: Sized {
     fn text(&self, src: &'a [u8]) -> Option<&'a str>;
     /// Text of a named field's child.
     fn field_text(&self, field: impl GrammarField, src: &'a [u8]) -> Option<&'a str>;
-    /// The child in `field`.
+    /// The value in `field`: the child, or what a redundant paren around it
+    /// holds ([`grouped_value`]). `my $o = (A->new)` reads as `A->new` does,
+    /// so no reader has to remember that a value may be parenthesized.
     fn field(&self, field: impl GrammarField) -> Option<Node<'a>>;
+    /// The child in `field` as written, paren and all: for a reader whose
+    /// subject is the grouping itself.
+    fn field_raw(&self, field: impl GrammarField) -> Option<Node<'a>>;
     /// Every child in `field`, for a field the grammar repeats per slot.
     fn fields(&self, field: impl GrammarField) -> Vec<Node<'a>>;
     /// The node's kind, in the vocabulary of the grammar that parsed it.
@@ -80,6 +85,10 @@ impl<'a> NodeExt<'a> for Node<'a> {
         self.field(field).and_then(|n| n.text(src))
     }
     fn field(&self, field: impl GrammarField) -> Option<Node<'a>> {
+        let raw = self.child_by_field_id(field.id().get())?;
+        Some(grouped_value(*self, Some(field.id().get()), raw))
+    }
+    fn field_raw(&self, field: impl GrammarField) -> Option<Node<'a>> {
         self.child_by_field_id(field.id().get())
     }
     fn fields(&self, field: impl GrammarField) -> Vec<Node<'a>> {
@@ -196,8 +205,123 @@ pub(crate) struct Elements<'a>(NamedChildren<'a>);
 impl<'a> Iterator for Elements<'a> {
     type Item = Node<'a>;
     fn next(&mut self) -> Option<Node<'a>> {
-        self.0.by_ref().find(|c| !is_trivia(*c))
+        let parent = self.0.node;
+        self.0.by_ref().find(|c| !is_trivia(*c)).map(|c| grouped_value(parent, None, c))
     }
+}
+
+/// The value a query capture names. A capture is a raw read of the tree, so
+/// the capture seam passes each node through here to give it the value
+/// [`NodeExt::field`] would have.
+pub(crate) fn captured_value<'a>(parent: Option<Node<'a>>, node: Node<'a>) -> Node<'a> {
+    let Some(parent) = parent else { return node };
+    let is = |f: Field| parent.field_raw(f).is_some_and(|c| c.id() == node.id());
+    let field = [Field::Left, Field::Right].into_iter().find(|f| is(*f));
+    grouped_value(parent, field.map(|f| GrammarField::id(f).get()), node)
+}
+
+/// `child` of `parent`, or the one value a redundant paren around it holds:
+/// `($x)` is `$x`, `((A->new))` is `A->new`. A paren holding a list, or
+/// nothing, stays what it is. Every value read goes through here
+/// ([`NodeExt::field`], [`NodeExt::elements`]), so the grouping is invisible
+/// unless the paren is itself the syntax ([`group_is_syntax`]).
+fn grouped_value<'a>(parent: Node<'a>, field: Option<u16>, child: Node<'a>) -> Node<'a> {
+    if !child.is(Kind::ParenthesizedExpression) || !is_perl(child) || group_is_syntax(parent, field) {
+        return child;
+    }
+    let mut value = child;
+    while let Some(one) = sole_value(value) {
+        value = one;
+    }
+    value
+}
+
+/// `node`, or the one value it groups: [`grouped_value`] for a node whose
+/// place rules out a paren that is itself the syntax (a branch's arm or
+/// test), so no parent is asked.
+pub(crate) fn ungrouped(node: Node) -> Node {
+    let mut value = node;
+    while let Some(one) = is_perl(value).then(|| sole_value(value)).flatten() {
+        value = one;
+    }
+    value
+}
+
+/// The one value a paren holds, when it holds exactly one and no list.
+fn sole_value(paren: Node) -> Option<Node> {
+    if !paren.is(Kind::ParenthesizedExpression) {
+        return None;
+    }
+    let mut inside = NamedChildren { node: paren, idx: 0 }.filter(|c| !is_trivia(*c));
+    match (inside.next(), inside.next()) {
+        (Some(one), None) if !one.is(Kind::ListExpression) => Some(one),
+        _ => None,
+    }
+}
+
+/// Where the value `node` spells ends: its own end, short of the closer of
+/// every redundant paren that ends it. `$x = ($a || $b)` ends where `$b`
+/// does, so a construct in the value and one around it agree on the point
+/// whichever way the value is grouped.
+pub(crate) fn value_end(node: Node) -> tree_sitter::Point {
+    let mut node = node;
+    loop {
+        let inner = (is_perl(node)).then(|| sole_value(node)).flatten();
+        let last = node.child(node.child_count().saturating_sub(1));
+        node = match (inner, last) {
+            (Some(inner), _) => inner,
+            // A node that ends with its last child ends where that child's
+            // value does.
+            (None, Some(last)) if last.is_named() && !is_trivia(last) && last.end_byte() == node.end_byte() => last,
+            _ => return node.end_position(),
+        };
+    }
+}
+
+/// The places Perl gives a paren a meaning of its own, so it is no
+/// grouping: an assignment's target (`($x) = f()` assigns in list context),
+/// the list a list-context assignment stores (`@a = ('x')` and
+/// `my ($x) = ('x')` assign a one-element list, where `$a = ('x')` is the
+/// string), and `\(@a)` (a reference to each element).
+fn group_is_syntax(parent: Node, field: Option<u16>) -> bool {
+    let left = Some(GrammarField::id(Field::Left).get());
+    let right = Some(GrammarField::id(Field::Right).get());
+    match parent.kind_of() {
+        Kind::AssignmentExpression => field == left || (field == right && assigns_list(parent)),
+        Kind::RefgenExpression => true,
+        _ => false,
+    }
+}
+
+/// Whether `assign` assigns in list context: its target is an array, a
+/// hash, a slice or a list of targets, declared or not.
+fn assigns_list(assign: Node) -> bool {
+    let Some(mut target) = assign.field_raw(Field::Left) else { return false };
+    if matches!(target.kind_of(), Kind::VariableDeclaration | Kind::LocalizationExpression) {
+        if target.field_raw(Field::Variables).is_some() {
+            return true;
+        }
+        let Some(named) = (NamedChildren { node: target, idx: 0 }).find(|c| !is_trivia(*c)) else { return false };
+        target = named;
+    }
+    matches!(
+        target.kind_of(),
+        Kind::Array
+            | Kind::Hash
+            | Kind::ParenthesizedExpression
+            | Kind::ListExpression
+            | Kind::SliceExpression
+            | Kind::KeyvalExpression
+            | Kind::ArrayDerefExpression
+            | Kind::HashDerefExpression
+    )
+}
+
+/// Whether Perl's grammar parsed `node`: the typed view serves POD trees
+/// too, and a kind id means nothing across grammars.
+fn is_perl(node: Node) -> bool {
+    static PERL: std::sync::LazyLock<tree_sitter::Language> = std::sync::LazyLock::new(|| ts_parser_perl::LANGUAGE.into());
+    *node.language() == *PERL
 }
 
 /// Declare a zero-copy typed wrapper for one grammar node kind. Generated
@@ -292,7 +416,7 @@ impl AssignOp {
 pub(crate) fn assignment_write_point(assign: Node) -> tree_sitter::Point {
     match assign.field(Field::Left) {
         Some(left) if left.is(Kind::VariableDeclaration) => left.start_position(),
-        _ => assign.end_position(),
+        _ => value_end(assign),
     }
 }
 
