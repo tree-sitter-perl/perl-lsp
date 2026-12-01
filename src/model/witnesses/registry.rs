@@ -3787,7 +3787,11 @@ impl ReducerRegistry {
                         // the read keeps whatever else it knows. An arm of a
                         // join knows nothing else, so there it is the value.
                         let projected = match step {
-                            ProjectionStep::Defined if !base_ty.may_be_undef() && !matches!(q.attachment, WitnessAttachment::Join { .. }) => None,
+                            ProjectionStep::Defined if !base_ty.may_be_undef()
+                                && !matches!(&base_ty, crate::model::file_analysis::InferredType::Open(known) if known.may_be_undef())
+                                && !matches!(q.attachment, WitnessAttachment::Join { .. }) => None,
+                            // The arm distribution below would drop the `…`.
+                            ProjectionStep::Defined if base_ty.is_open() => base_ty.without_undef(),
                             // What a constraint admits is a proof, and a
                             // value that may be no constraint proves nothing.
                             ProjectionStep::ConstrainedInner => {
