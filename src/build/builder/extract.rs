@@ -705,21 +705,42 @@ impl<'a> Builder<'a> {
         // reads its pairs after them. Where the build cannot name the
         // callee's parameters and the call decides its keys, every
         // key-shaped argument with a value after it is a candidate at its
-        // place, and the callee says at query time which are keys
-        // (`passed_key_call`).
+        // place among the call's values (`ArgPlace`), and the callee says
+        // at query time which are keys (`passed_key_call`).
         let deferred_call = match gate {
             Gate::Deferred(call) => Some(*call),
             Gate::StrictOrDefer(_, call) if params.is_none() => Some(*call),
             _ => None,
         };
         if let Some(call) = deferred_call {
-            let keyed = elements.len().saturating_sub(1);
-            for (i, el) in elements[..keyed].iter().enumerate() {
-                self.emit_arg_key(*el, crate::model::file_analysis::RefBinding::CallArgKey { call, place: None, arg: Some(i as u32) });
+            use crate::cst::ListCount;
+            let counts: Vec<ListCount> = elements.iter().map(|el| crate::cst::list_count(*el)).collect();
+            let values = |cs: &[ListCount]| {
+                cs.iter().try_fold(0u32, |n, c| match c {
+                    ListCount::One => Some(n + 1),
+                    ListCount::Even => Some(n + 2),
+                    ListCount::Unknown => None,
+                })
+            };
+            for (i, el) in elements.iter().enumerate() {
+                let place = crate::model::file_analysis::ArgPlace {
+                    from_start: values(&counts[..i]),
+                    from_end: values(&counts[i + 1..]),
+                };
+                // A key has a value after it.
+                if place.from_end == Some(0) || (place.from_start.is_none() && place.from_end.is_none()) {
+                    continue;
+                }
+                self.emit_arg_key(*el, crate::model::file_analysis::RefBinding::CallArgKey { call, place: None, arg: Some(place) });
             }
             return;
         }
-        let first = params.as_deref().map_or(0, |ps| crate::model::file_analysis::named_offset(ps, receiver)).min(elements.len());
+        let first = match params.as_deref().map(|ps| crate::model::file_analysis::names_start(ps, receiver)) {
+            Some(Some(None)) => return,
+            Some(Some(Some(k))) => k,
+            _ => 0,
+        }
+        .min(elements.len());
         self.emit_arg_key_pairs(crate::cst::pair_nodes_in(&elements[first..]), gate, None);
     }
 

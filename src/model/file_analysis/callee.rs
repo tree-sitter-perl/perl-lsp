@@ -92,12 +92,13 @@ impl Callee {
         out
     }
 
-    /// How many written arguments the callee takes by place before the
-    /// names it collects.
-    pub fn named_offset(&self, origin: &FileAnalysis, index: Option<&dyn CrossFileLookup>) -> usize {
+    /// Where the callee's names begin among a call's values
+    /// (`names_start`): `Some(None)` when it takes none, `None` when its
+    /// parameters are not stated.
+    pub fn names_start(&self, origin: &FileAnalysis, index: Option<&dyn CrossFileLookup>) -> Option<Option<usize>> {
         match self.symbol(origin, index).map(|s| s.detail) {
-            Some(SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. }) => named_offset(&params, self.receiver),
-            _ => 0,
+            Some(SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. }) => names_start(&params, self.receiver),
+            _ => None,
         }
     }
 
@@ -299,16 +300,22 @@ impl FileAnalysis {
 
     /// The call a key argument passes its key to. A flat candidate the
     /// build recorded by its place is a key only from where the callee's
-    /// names begin, every other argument from there
+    /// names begin, every other value from there
     /// (`sub exception { my ($self, $msg, %o) = @_ }`: in
-    /// `$self->exception("msg", got => 1)` `got` is a key, `"msg"` is not);
-    /// a callee nothing names takes its names from the first argument.
+    /// `$self->exception("msg", got => 1)` `got` is a key, `"msg"` is not).
+    /// A callee whose stated parameters are all reached by place takes no
+    /// keys; one that states none, or that nothing names, takes its names
+    /// from the first value.
     pub fn passed_key_call(&self, key: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<&Ref> {
         let crate::model::witnesses::RefIdx(i) = key.arg_key_call()?;
         let call = self.refs.get(i as usize)?;
         if let Some(arg) = key.arg_key_arg() {
-            let offset = self.callee_of(call, index).map_or(0, |c| c.named_offset(self, index)) as u32;
-            if arg < offset || (arg - offset) % 2 == 1 {
+            let names_at = match self.callee_of(call, index).and_then(|c| c.names_start(self, index)) {
+                Some(None) => return None,
+                Some(Some(k)) => k as u32,
+                None => 0,
+            };
+            if !arg.is_key(names_at) {
                 return None;
             }
         }
