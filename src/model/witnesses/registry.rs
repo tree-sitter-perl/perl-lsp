@@ -4227,6 +4227,14 @@ impl ReducerRegistry {
             }
         };
         let arity = exact.then_some(arg_types.len() as u32);
+        // A method the receiver's class declares nothing for may still be
+        // one its value's flavor answers (`$rs->first` is the row).
+        let flavor_method = lookups.iter().find_map(|att| match att {
+            WitnessAttachment::Member { name, aspect: crate::model::witnesses::MemberAspect::Returns, .. } => {
+                Some(name.clone())
+            }
+            _ => None,
+        });
         // SUPER walks the writer's parents in MRO order: the first that
         // answers is the method Perl would run.
         let found = lookups.into_iter().find_map(|att| {
@@ -4244,6 +4252,7 @@ impl ReducerRegistry {
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
             })
         });
+        let found = found.or_else(|| recv.as_ref()?.as_parametric()?.method_returns(&flavor_method?));
         let constructs = matches!(callee, Callee::Method { constructs: true, .. });
         // An invocant leaves its method as the object this call passed.
         let found = found.map(|t| settle_invocant(t, &recv, q.context));

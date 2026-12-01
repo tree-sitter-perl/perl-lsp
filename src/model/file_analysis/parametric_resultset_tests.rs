@@ -1438,3 +1438,30 @@ fn a_parameterised_type_is_markdown_prose_in_hover() {
         "\n\n*class Box&lt;int>*\n\n*returns: Row&lt;Product>*"
     );
 }
+
+/// A `has_many` accessor answers the related rows' resultset, so a row taken
+/// off it (`$self->cds->first`) dispatches on the related result class.
+#[test]
+fn has_many_accessor_returns_resultset_of_related_rows() {
+    let src = "package MyApp::Schema::Result::CD;
+use base 'DBIx::Class::Core';
+__PACKAGE__->add_columns(title => { data_type => 'varchar' });
+package MyApp::Schema::Result::Artist;
+use base 'DBIx::Class::Core';
+__PACKAGE__->has_many(cds => 'MyApp::Schema::Result::CD');
+sub latest {
+    my ($self) = @_;
+    return $self->cds->first->title;
+}
+1;
+";
+    let (fa, _tree) = parse_with_tree(src);
+    let pt = point_at(src, "->title");
+    let def = fa.find_definition(Point::new(pt.row, pt.column + 2), None);
+    assert_eq!(
+        def.map(|s| s.start.row),
+        Some(2),
+        "`->title` on a row off `has_many` must reach CD's column, got {:?}",
+        def,
+    );
+}

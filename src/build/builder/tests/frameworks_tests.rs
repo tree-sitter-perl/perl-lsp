@@ -748,9 +748,14 @@ __PACKAGE__->has_many(comments => 'Schema::Result::Comment', 'post_id');
     let __r = fa.symbol_return_type_via_bag(methods[0].id, None);
     let return_type = __r.as_ref();
     if matches!(methods[0].detail, SymbolDetail::Sub { .. }) {
+        // The related rows' resultset: `->first` / `->search` on it reach the
+        // row class, as on `resultset('Comment')`.
         assert_eq!(
             return_type,
-            Some(&InferredType::ClassName("DBIx::Class::ResultSet".into()))
+            Some(&InferredType::Parametric(ParametricType::ResultSet {
+                base: "DBIx::Class::ResultSet".into(),
+                row: RowSource::Class("Schema::Result::Comment".into()),
+            }))
         );
     }
 }
