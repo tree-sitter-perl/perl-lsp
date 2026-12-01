@@ -28,7 +28,7 @@ Outputs everything into `qa-workspace/` (gitignored):
 | `run-bench.sh [DIR]` | two `--dump-package` runs with bench env var |
 | `analyze-bench.sh BENCH_LOG` | top slow modules, distribution, dup re-parses |
 | `dump-packages.sh [DIR] [PICKS]` | `--dump-package` per line in pick list |
-| `analyze-dumps.sh [DUMPS_DIR]` | per-package coverage, raw/bag mismatches, bless-rep, provenance |
+| `analyze-dumps.sh [DUMPS_DIR]` | per-package coverage, bless-rep, provenance |
 | `run-all.sh [DIR] [PICKS]` | runs everything end-to-end |
 
 ## Pick list format

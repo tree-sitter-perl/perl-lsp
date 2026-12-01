@@ -423,7 +423,6 @@ fn type_queries_take_the_askers_index() {
     const SITES: &[(&str, usize, &str)] = &[
         ("model/file_analysis/queries.rs", 2, "the `#[cfg(test)]` wrappers `inferred_type_via_bag` and `sub_return_type_at_arity`"),
         ("model/file_analysis/class_queries.rs", 1, "`symbol_return_type_stated`: what the file states, for the Surface, descent and the cross-file chase"),
-        ("lsp/cli/query.rs", 2, "`--type-at <file>` reads one file with no project around it"),
         ("build/query_extract/skeleton.rs", 1, "a build has no index: the slot owner is TODO(slot-owner-deferred)"),
     ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");

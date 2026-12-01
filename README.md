@@ -236,9 +236,9 @@ perl-lsp --check [<root>] [--severity error|warning] [--format json|human]
 #     --disable-missing-declaration  no missing-declaration warnings    (disableMissingDeclaration)
 
 # Code exploration
-perl-lsp --outline <file>
-perl-lsp --hover [<root>] <file> <line> <col>   # <root> enables cross-file hover
-perl-lsp --type-at <file> <line> <col>
+perl-lsp --outline <root> <file>
+perl-lsp --hover <root> <file> <line> <col>
+perl-lsp --type-at <root> <file> <line> <col>
 perl-lsp --definition <root> <file> <line> <col>
 perl-lsp --references <root> <file> <line> <col>
 
