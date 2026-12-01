@@ -1784,3 +1784,32 @@ fn a_truth_test_strips_undef_where_it_holds() {
         "a false value may be defined",
     );
 }
+
+/// An open value's undef arm is ruled out like a closed one's, and the `…`
+/// stays: `Maybe<Foo>|…` past a `defined` guard or a `// die` is `Foo|…`.
+#[test]
+fn narrow_an_open_maybe_keeps_its_unknown_part() {
+    let fa = build_fa(
+        "package Foo;\n\
+         sub new { bless {}, shift }\n\
+         sub parse {\n\
+         \x20   my ($class, $t) = @_;\n\
+         \x20   return undef unless $t;\n\
+         \x20   return $class->new if $t eq 'a';\n\
+         \x20   return mystery();\n\
+         }\n\
+         package main;\n\
+         my $p = Foo->parse('a');\n\
+         print $p if defined $p;\n\
+         my $q = Foo->parse('a') // die;\n\
+         print $q;\n",
+    );
+    let open = |t: InferredType| Some(InferredType::Open(Box::new(t)));
+    assert_eq!(
+        fa.inferred_type_via_bag("$p", Point::new(9, 3)),
+        open(InferredType::Optional(Box::new(InferredType::ClassName("Foo".into())))),
+        "unguarded, the value may be undef",
+    );
+    assert_eq!(fa.inferred_type_via_bag("$p", Point::new(10, 6)), open(InferredType::ClassName("Foo".into())), "`defined` guard");
+    assert_eq!(fa.inferred_type_via_bag("$q", Point::new(12, 6)), open(InferredType::ClassName("Foo".into())), "`// die`");
+}

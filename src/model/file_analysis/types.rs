@@ -1007,6 +1007,17 @@ impl InferredType {
         (!t.is_undef()).then_some(t)
     }
 
+    /// The value once a guard or an exit has ruled out undef: the
+    /// [`Self::defined_part`], and an open value keeps its `…` — its undef
+    /// arm is as real as its known ones, while the path nothing names may
+    /// be anything once set (`Maybe<Foo>|…` is `Foo|…`).
+    pub fn without_undef(&self) -> Option<InferredType> {
+        match self {
+            InferredType::Open(known) => known.defined_part().map(|t| InferredType::Open(Box::new(t.clone()))),
+            t => t.defined_part().cloned(),
+        }
+    }
+
     /// Whether this is the type of an expression that does not complete.
     pub fn is_never(&self) -> bool {
         matches!(self, InferredType::Never)
