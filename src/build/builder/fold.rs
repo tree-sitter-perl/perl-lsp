@@ -1855,6 +1855,62 @@ impl<'a> Builder<'a> {
         declares
     }
 
+    /// A sub that returns a lexical's value (`return $conf`, or `$conf` as
+    /// its last statement) returns that lexical's keys: the variable's key
+    /// group becomes `Sub{pkg, sub}`, and each key's first site is its def —
+    /// the mirror of `bind_collected_keys` for a parameter. Runs after the
+    /// class upgrade, so a variable typed to a class keeps its class owner.
+    pub(super) fn bind_returned_keys(&mut self) {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        // The variable ref at each span, for the arm that reads it.
+        let var_at: std::collections::HashMap<Span, SymbolId> = self
+            .refs
+            .iter()
+            .filter(|r| matches!(r.kind, RefKind::Variable))
+            .filter_map(|r| Some((r.span, r.resolved_symbol()?)))
+            .collect();
+        let mut returned: std::collections::HashMap<HashKeyOwner, HashKeyOwner> = std::collections::HashMap::new();
+        for w in self.bag.all() {
+            let (WitnessAttachment::SymbolReturnArm(sub), WitnessPayload::Edge(WitnessAttachment::Expr(arm))) =
+                (&w.attachment, &w.payload)
+            else {
+                continue;
+            };
+            let Some(var) = var_at.get(arm).map(|v| &self.symbols[v.0 as usize]) else { continue };
+            let sub = &self.symbols[sub.0 as usize];
+            if crate::model::conventions::is_constructor_name(&sub.name) {
+                continue;
+            }
+            let group = HashKeyOwner::Variable { name: var.name.clone(), def_scope: var.scope };
+            let owner = HashKeyOwner::Sub { package: sub.package.clone(), name: sub.name.clone() };
+            returned.entry(group).or_insert(owner);
+        }
+        if returned.is_empty() {
+            return;
+        }
+        let mut minted: Vec<(String, Span, ScopeId, HashKeyOwner)> = Vec::new();
+        let mut declared: std::collections::HashSet<(HashKeyOwner, String)> = std::collections::HashSet::new();
+        for r in self.refs.iter_mut() {
+            if !matches!(r.kind, RefKind::HashKeyAccess { .. }) {
+                continue;
+            }
+            let Some(owner) = r.hash_key_owner().and_then(|g| returned.get(g).cloned()) else { continue };
+            if declared.insert((owner.clone(), r.target_name.clone())) {
+                minted.push((r.target_name.clone(), r.span, r.scope, owner.clone()));
+            }
+            r.bind_hash_key_owner(owner);
+        }
+        for (key, span, scope, owner) in minted {
+            if self.has_hash_key_def(&key, &owner) {
+                continue;
+            }
+            let HashKeyOwner::Sub { package, .. } = &owner else { continue };
+            let package = package.clone();
+            let detail = SymbolDetail::HashKeyDef { owner, is_dynamic: false };
+            self.add_symbol_in_scope(scope, key, SymKind::HashKeyDef, span, span, detail, Namespace::Language, package);
+        }
+    }
+
     pub(super) fn bind_collected_keys(&mut self) {
         use crate::model::file_analysis::InputSlot;
         let mut declared: std::collections::HashSet<(HashKeyOwner, String)> = std::collections::HashSet::new();

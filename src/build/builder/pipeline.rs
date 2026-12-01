@@ -808,6 +808,9 @@ fn build_once(
     // type keep their lexical grouping.
     bphase!("upgrade_var_hk_owners", b.upgrade_variable_hash_key_owners());
 
+    // A returned lexical's keys are the sub's returned keys.
+    bphase!("bind_returned_keys", b.bind_returned_keys());
+
     // A registered callback's keys are its registration's.
     bphase!("adopt_registered_inputs", b.adopt_registered_inputs());
 
