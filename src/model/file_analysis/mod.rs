@@ -237,18 +237,6 @@ pub struct FileAnalysis {
     #[serde(default)]
     pub arrow_deref_sites: Vec<ArrowDerefSite>,
 
-    /// Plugin `param_types()` role-contract TCs, each gated on the enclosing
-    /// package's `isa` the rule's `in_role` class. The builder emits one per
-    /// matching sub declaration UNCONDITIONALLY (no local-ancestry
-    /// precondition — it's index-free per rule #1), so a controller whose
-    /// `in_role` ancestor is reachable only CROSS-FILE still carries the
-    /// candidate. The gate (`isa in_role`) is checked at QUERY time in
-    /// `inferred_type_via_bag_ctx`, where the module index resolves the
-    /// enclosing package's ancestry cross-file. The `ReceiverGated` wrapper
-    /// keeps the typed TC unreadable without that check (rule #10). See
-    /// `docs/adr/receiver-gated-dispatch.md` (Phase 2).
-    #[serde(default)]
-    pub gated_param_types: Vec<ReceiverGated<TypeConstraint>>,
     #[serde(default)]
     pub attr_projections: Vec<AttrProjection>,
 
@@ -728,7 +716,6 @@ pub struct FileAnalysisParts {
     pub provisional_dispatches: Vec<ProvisionalDispatch>,
     pub guard_sites: Vec<GuardSite>,
     pub arrow_deref_sites: Vec<ArrowDerefSite>,
-    pub gated_param_types: Vec<ReceiverGated<TypeConstraint>>,
     pub attr_projections: Vec<AttrProjection>,
     pub reassigned_vars: HashSet<SymbolId>,
     pub key_writes: Vec<KeyWrite>,
@@ -790,12 +777,14 @@ impl PluginLoadFact {
 
 /// "This param's type arrives from whoever loads me" — the callee
 /// half. `in_role` re-gates at enrichment (the package must still
-/// isa the declaring role/class).
+/// isa the declaring role/class); `fallback` is the rule's static type,
+/// asserted when no caller agrees on a shape.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoaderConfigParam {
     pub variable: String,
     pub scope: ScopeId,
     pub in_role: String,
+    pub fallback: InferredType,
 }
 
 /// One projection of a field/attr decl — the entity that encodes group

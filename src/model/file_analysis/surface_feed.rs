@@ -123,7 +123,6 @@ impl FileAnalysis {
             // ---- Consumer-side / own-file enrichment inputs and local
             // policy state: they shape THIS file's answers, not what
             // another file's cached state observes of this file.
-            gated_param_types: _gated_param_types, // types this file's own params, query-gated
             provisional_dispatches: _provisional_dispatches, // this file's call-site candidates; foreign readers resolve them live
             loader_config_params: _loader_config_params, // callee markers joined by this file's OWN enrichment
             type_provenance: _type_provenance,   // read-only debugging aid (`--dump-package`)

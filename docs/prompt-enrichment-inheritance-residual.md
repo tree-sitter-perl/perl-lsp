@@ -14,7 +14,7 @@ The short verdict:
   floor for any FA that skipped enrichment.
 
 - **Plugin EMISSION gated on the class's ancestry** — both axes now landed.
-  `param_types` `in_role` rides the `ReceiverGated` query seam;
+  `param_types` `in_role` rides a `WhereIsa` witness opened per query;
   the **`ClassIsa` trigger** axis (H7-5) rides the `GatedEmission` deferral:
   the build records the syntactically-matched-but-ungated emission and
   enrichment re-fires it once `class_isa_prefix` resolves the ancestry
@@ -42,7 +42,7 @@ cross-file/isa-based already, or (iii) BROKEN.
 | `overrides()` | Trigger-INDEPENDENT post-pass (`apply_type_overrides`, `builder.rs:320`). Applied to every build regardless of `use`s. | **(ii) correct.** Plugin-priority witness on `Symbol(sid)`; the home module picks it up even without `use Mojolicious`. Cross-file consumers reach it via the `PackageSymbol → Edge(Symbol)` writeback + cross-file primary lookup. |
 | `dispatch_verbs()` | RECEIVER-isa at QUERY time (`FileAnalysis::applicable_dispatches`). Each candidate rides the cache as `ReceiverGated<DispatchCandidate>`; `resolve_for` walks the single `class_isa` seam (local `package_parents` ∪ `module_index.parents_cached`). | **(ii) correct, all files.** The emit-hook path (`EmitAction::DispatchCall`) covers files that `use Minion`; the manifest path covers cross-file/subclass receivers and now resolves lazily at the query, so non-open workspace/dependency files surface identically. See `docs/adr/receiver-gated-dispatch.md`. |
 | `type_constraint_names()` / `type_constraint_inner()` | Syntactic gate on constraint-constructor call names where the `has`/`isa` appears. | **(i) correctly local.** The constraint vocabulary applies where the constructor expression is written. Not an inheritance question. |
-| `param_types()` | `in_role` gate on the enclosing package, checked CROSS-FILE at QUERY time. The builder emits one `ReceiverGated<TypeConstraint>` per matching sub (ungated, `gate = in_role`); `FileAnalysis::gated_param_type_for` resolves it via `resolve_for(enclosing_package, …)` when the variable is typed. | **(ii) correct, all files.** A controller whose `in_role` ancestor is reachable only through a cross-file intermediate now types its param (the catalyst `$c` case). Resolution shares the single `class_isa` seam; the `ReceiverGated` wrapper keeps the typed TC unreadable without the isa check. Landed via the receiver-gated Phase 2 (`docs/adr/receiver-gated-dispatch.md`). |
+| `param_types()` | `in_role` gate on the enclosing package, checked CROSS-FILE at QUERY time. The builder asserts the param's type as a `WitnessPayload::WhereIsa` witness; the registry opens it per query through `BagContext::isa`. | **(ii) correct, all files.** A controller whose `in_role` ancestor is reachable only through a cross-file intermediate types its param (the catalyst `$c` case), and calls on the param read it like any typed variable. Resolution shares the single `class_isa` seam (`docs/adr/receiver-gated-dispatch.md`). |
 | `app_surface_consumers()` | Trigger-INDEPENDENT bake (`builder.rs:254`) onto `FileAnalysis.plugin.app_surface_consumers`; consumed by `parents_of` as the synthetic `APP_SURFACE_CLASS` edge. | **(ii) correct.** `parents_of` is the single seam; the `PackageSymbol` walk + ancestor walks all route through it, so the surface resolves cross-file from every consumer. |
 
 ### The `ClassIsa` trigger axis (not a manifest member, same root cause)

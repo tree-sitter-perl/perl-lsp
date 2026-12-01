@@ -580,6 +580,14 @@ impl<'a> Builder<'a> {
                     });
                 }
             }
+            // A hash handed to a call is the call's argument: what the sub
+            // returns is the call's value, whatever sits above it.
+            if matches!(
+                ancestor.kind_of(),
+                Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::MethodCallExpression
+            ) {
+                return None;
+            }
             // Check if this is inside a return expression of a sub
             if ancestor.is(Kind::ReturnExpression) {
                 if let Some(name) = self.enclosing_sub_name() {
