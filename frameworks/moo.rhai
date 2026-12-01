@@ -137,6 +137,20 @@ fn framework_mode_makers() {
     ]
 }
 
+// `new` returns an object of the class it was called on. Moo::Object's own
+// body says so only on paths it can type: its `->BUILDALL` arm calls a
+// method Moo generates at runtime, so without this every Moo-built value is
+// open (`Shop::Item|…`), and an open value never warns that it may be undef.
+fn overrides() {
+    [
+        #{
+            target: #{ Method: #{ class: "Moo::Object", name: "new" } },
+            return_type: #{ ReceiverOr: #{ ClassName: "Moo::Object" } },
+            reason: "Moo's constructor returns the object it builds; its BUILDALL path calls a method generated at runtime",
+        },
+    ]
+}
+
 // Derived from the maker manifest, so the plugin's accessor-option
 // vocabulary can never fire for a module core doesn't grant `has`
 // semantics (or vice versa) — one declaration feeds both gates.
