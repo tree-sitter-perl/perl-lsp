@@ -774,6 +774,18 @@ sub run { my ($self) = @_; $self->exception('msg', caller => 1, got => 2) }
     let input = |o: Option<HashKeyOwner>| matches!(o, Some(HashKeyOwner::Input { ref name, .. }) if &**name == "exception");
     assert!(input(owner_of("caller")), "caller: {:?}", owner_of("caller"));
     assert!(input(owner_of("got")), "got: {:?}", owner_of("got"));
+
+    // Only what the callee takes as a key paints as one.
+    let painted = |name: &str| {
+        let r = fa.refs().iter().find(|r| r.target_name == name && r.span.start.row == 3).expect("a ref");
+        fa.semantic_tokens(None).iter().any(|t| t.span == r.span)
+    };
+    assert!(!painted("msg"), "a positional argument is no key");
+    assert!(painted("got"));
+    // The last argument has no value after it: no candidate.
+    let src = "package P;\nsub new { bless {}, shift }\nsub log { my ($self, $text) = @_ }\nsub run { $_[0]->log('hello') }\n";
+    let fa = build_fa(src);
+    assert!(!fa.refs().iter().any(|r| r.target_name == "hello"), "a lone argument is no key candidate");
 }
 
 #[test]

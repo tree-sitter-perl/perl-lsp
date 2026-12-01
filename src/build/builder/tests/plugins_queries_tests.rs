@@ -734,7 +734,7 @@ sub to { my $self = shift; return $self; }
 
     // Semantic token on the bareword — any token kind is fine, the
     // point is SOMETHING lights it up.
-    let tokens = fa.semantic_tokens();
+    let tokens = fa.semantic_tokens(None);
     let app_row = row_app_routes;
     let app_col_start = line_app_routes.find("app").unwrap();
     let app_col_end = app_col_start + "app".len();

@@ -704,15 +704,17 @@ impl<'a> Builder<'a> {
         // A callee that takes places before its names (`my ($x, %o) = @_`)
         // reads its pairs after them. Where the build cannot name the
         // callee's parameters and the call decides its keys, every
-        // key-shaped argument is a candidate at its place, and the callee
-        // says at query time which are keys (`passed_key_call`).
+        // key-shaped argument with a value after it is a candidate at its
+        // place, and the callee says at query time which are keys
+        // (`passed_key_call`).
         let deferred_call = match gate {
             Gate::Deferred(call) => Some(*call),
             Gate::StrictOrDefer(_, call) if params.is_none() => Some(*call),
             _ => None,
         };
         if let Some(call) = deferred_call {
-            for (i, el) in elements.iter().enumerate() {
+            let keyed = elements.len().saturating_sub(1);
+            for (i, el) in elements[..keyed].iter().enumerate() {
                 self.emit_arg_key(*el, crate::model::file_analysis::RefBinding::CallArgKey { call, place: None, arg: Some(i as u32) });
             }
             return;
