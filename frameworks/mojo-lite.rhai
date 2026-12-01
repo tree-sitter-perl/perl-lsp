@@ -20,7 +20,7 @@
 
 fn id() { "mojo-lite" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 fn triggers() {
     [
@@ -270,7 +270,7 @@ fn patterns() {
 ) @call
 `,
             projections: #{
-                path: ["str"],
+                path: ["str", "content_span"],
             },
             expect: [
                 #{ src: "$c->redirect_to('/login');", matches: 1 },
@@ -422,13 +422,33 @@ fn url_dispatch_emissions(m) {
     let owner_class = m["package"];
     if owner_class == () { return out; }
 
+    // `'users#list'` names the action `list` of controller `users`: the
+    // route Handler mojo-routes declares under that action reads its
+    // controller at query time, so the dispatch names it as a qualifier
+    // and its span covers the action alone. A path (`'/a#b'`) or a route
+    // name carries no qualifier.
+    let name = path;
+    let qualifier = ();
+    let span = path_cap.span;
+    let parts = path.split("#");
+    if parts.len() == 2 && parts[0] != "" && parts[1] != "" && !parts[0].contains("/") {
+        let base = path_cap.content_span;
+        if base != () {
+            name = parts[1];
+            qualifier = parts[0];
+            let start = parts[0].len() + 1;
+            span = subspan_cols(base, start, start + name.len());
+        }
+    }
+
     out += #{
         DispatchCall: #{
-            name: path,
+            name: name,
             dispatcher: mname,
             owner: #{ Class: owner_class },
-            span: path_cap.span,
+            span: span,
             var_text: "",
+            qualifier: qualifier,
         }
     };
 

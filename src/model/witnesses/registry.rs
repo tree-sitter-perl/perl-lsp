@@ -1234,21 +1234,53 @@ pub(super) fn sweep_candidate_may_answer(
 
 /// Lay the attachment's `BrandOverlay` marks over its reduced value. After
 /// reduction rather than inside a reducer, because marks ride whatever
-/// answered: an `Invoke`, an edge, a plain type.
-#[inline(never)]
-fn apply_brand_overlays(bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
-    let ReducedValue::Type(mut t) = v else { return v };
-    for w in bag.iter_attachment(q.attachment) {
-        if let WitnessPayload::BrandOverlay { ns, on_class, set, drop } = &w.payload {
-            let applies = t.class_name().is_some_and(|c| {
-                c == on_class || q.context.is_some_and(|ctx| is_subclass_of(c, on_class, ctx))
-            });
-            if applies {
-                t = t.overlay(ns, set, drop);
+/// answered: an `Invoke`, an edge, a plain type. A `MarksFrom` lays the
+/// marks another value carries, read by chasing it.
+impl ReducerRegistry {
+    #[inline(never)]
+    fn apply_brand_overlays(&self, bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue, state: &mut QueryState) -> ReducedValue {
+        let ReducedValue::Type(mut t) = v else { return v };
+        // Marks land only on an `on_class` instance: a value nothing types
+        // carries none until whole-program typing reaches it.
+        let is_instance = |t: &InferredType, on_class: &str| {
+            t.class_name().is_some_and(|c| c == on_class || q.context.is_some_and(|ctx| is_subclass_of(c, on_class, ctx)))
+        };
+        // Inherited marks first: the value's own overlays set over them.
+        let inherited = bag.iter_attachment(q.attachment).filter(|w| matches!(w.payload, WitnessPayload::MarksFrom { .. }));
+        let own = bag.iter_attachment(q.attachment).filter(|w| !matches!(w.payload, WitnessPayload::MarksFrom { .. }));
+        for w in inherited.chain(own) {
+            match &w.payload {
+                WitnessPayload::BrandOverlay { ns, on_class, set, drop } if is_instance(&t, on_class) => {
+                    t = t.overlay(ns, set, drop);
+                }
+                WitnessPayload::MarksFrom { ns, on_class, from } if is_instance(&t, on_class) => {
+                    let sub_q = ReducerQuery {
+                        attachment: from,
+                        point: q.point,
+                        framework: q.framework,
+                        arity_hint: None,
+                        receiver: None,
+                        args: Vec::new(),
+                        context: q.context,
+                    };
+                    let set: Vec<(String, String)> = match &*self.query_rec(bag, &sub_q, state) {
+                        ReducedValue::Type(src) => src
+                            .marks()
+                            .iter()
+                            .filter(|m| m.ns == *ns)
+                            .map(|m| (m.key.clone(), m.value.clone()))
+                            .collect(),
+                        ReducedValue::FactMap(_) | ReducedValue::None | ReducedValue::Effects(_) => Vec::new(),
+                    };
+                    if !set.is_empty() {
+                        t = t.overlay(ns, &set, &[]);
+                    }
+                }
+                _ => {}
             }
         }
+        ReducedValue::Type(t)
     }
-    ReducedValue::Type(t)
 }
 
 fn receiver_key(r: &Option<InferredType>) -> Option<String> {
@@ -1751,7 +1783,8 @@ impl ReducerRegistry {
             }
             #[cfg(test)]
             QUERY_REC_BODIES.with(|c| c.set(c.get() + 1));
-            let result = match apply_brand_overlays(bag, q, self.query_rec_body(bag, q, pos, state)) {
+            let body = self.query_rec_body(bag, q, pos, state);
+            let result = match self.apply_brand_overlays(bag, q, body, state) {
                 ReducedValue::None => no_answer(q),
                 v => v,
             };
@@ -1824,7 +1857,8 @@ impl ReducerRegistry {
             rounds += 1;
             let aside = state.set_aside_answers_through(pos);
             state.frame_seeds.insert(pos, seed.clone());
-            let next = apply_brand_overlays(bag, q, self.query_rec_body(bag, q, pos, state));
+            let body = self.query_rec_body(bag, q, pos, state);
+            let next = self.apply_brand_overlays(bag, q, body, state);
             state.frame_seeds.remove(&pos);
             state.restore_answers_through(pos, aside);
             state.recurs_at.remove(&pos);

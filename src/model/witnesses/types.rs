@@ -430,6 +430,7 @@ impl WitnessPayload {
             | WitnessPayload::Custom { .. }
             | WitnessPayload::DomainCompare { .. }
             | WitnessPayload::BrandOverlay { .. }
+            | WitnessPayload::MarksFrom { .. }
             | WitnessPayload::FreeValue { .. }
             | WitnessPayload::Effect(_)
             | WitnessPayload::EvaluatedBefore(_)
@@ -459,6 +460,7 @@ impl WitnessPayload {
                 f(receiver);
                 f(value);
             }
+            WitnessPayload::MarksFrom { from, .. } => f(from),
             WitnessPayload::Extend(x) => x.value.iter_mut().for_each(|t| t.for_each_attachment_mut(f)),
             WitnessPayload::Invoke { callee, receiver, args } => {
                 match callee {
@@ -524,6 +526,7 @@ impl WitnessPayload {
             | WitnessPayload::Reset
             | WitnessPayload::Invoke { .. }
             | WitnessPayload::BrandOverlay { .. }
+            | WitnessPayload::MarksFrom { .. }
             | WitnessPayload::Extend(_)
             | WitnessPayload::FreeValue { .. }
             | WitnessPayload::Bound { .. }
@@ -771,6 +774,13 @@ pub enum WitnessPayload {
     /// one each get their own verdict. Kept at the END for bincode
     /// variant-index stability.
     WhereIsa { class: String, ancestor: String, arm: Box<WitnessPayload> },
+    /// The plugin `ns`'s marks the value at `from` carries, laid over this
+    /// attachment's value when it is an `on_class` instance: the value
+    /// inherits them as a `BrandOverlay` would set them. An edge for marks
+    /// alone, so the build records where they come from and the query
+    /// reads them (`docs/adr/brands.md`). Kept at the END for bincode
+    /// variant-index stability.
+    MarksFrom { ns: String, on_class: String, from: WitnessAttachment },
 }
 
 /// The type a bound states: a type, or an edge into the alias graph

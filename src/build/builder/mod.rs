@@ -274,6 +274,14 @@ pub(super) enum TailArm {
     Undef(Span, crate::model::witnesses::tags::UndefArm),
 }
 
+/// A value a plugin made the topic DSL's route base: the verb calls after
+/// it inherit its `plugin` marks while it is in force.
+struct RouteBase {
+    at: crate::model::file_analysis::Span,
+    plugin: String,
+    on_class: String,
+}
+
 struct Builder<'a> {
     source: &'a [u8],
     /// Every parse this build reads (the main tree and each `s///e`
@@ -658,10 +666,14 @@ struct Builder<'a> {
     /// walk (see `FileAnalysis::dbic_source_name`).
     dbic_source_name: Option<String>,
 
-    /// Spans of topic-DSL group-scope calls (`group { … }` in lite),
-    /// recorded during the walk so the fold-phase pattern dispatch can
-    /// replay the topic-route base stack in document order.
+    /// Spans of topic-DSL group-scope calls (`group { … }` in lite): a
+    /// route base set inside one is restored when it closes.
     topic_group_spans: Vec<crate::model::file_analysis::Span>,
+    /// Spans of topic-DSL verb calls (`get '/x'` in lite): each one's value
+    /// inherits the marks of the route base in force at it.
+    topic_verb_calls: Vec<crate::model::file_analysis::Span>,
+    /// The route bases plugins set (`EmitAction::SetRouteBase`).
+    route_bases: Vec<RouteBase>,
     /// Plugin-emitted diagnostics (`EmitAction::Diagnostic`), flushed
     /// onto `FileAnalysis.plugin.diagnostics`.
     plugin_diagnostics: Vec<crate::model::file_analysis::PluginDiagnostic>,

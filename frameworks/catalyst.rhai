@@ -62,7 +62,7 @@
 
 fn id() { "catalyst" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 fn triggers() {
     [

@@ -632,6 +632,16 @@ impl std::fmt::Display for InvocantName {
     }
 }
 
+/// The mark an [`Invocant::Marked`] reads: the plugin `plugin`'s `key` mark
+/// on the value at `value`, matched like a bridged token by `match_mode`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InvocantMark {
+    pub plugin: String,
+    pub value: crate::model::file_analysis::Span,
+    pub key: String,
+    pub match_mode: BridgedMatch,
+}
+
 /// A method-call invocant, structurally split by *who resolves it*.
 ///
 /// The ordinary [`Name`](Invocant::Name) case is a receiver written in
@@ -658,6 +668,12 @@ pub enum Invocant {
     /// spelling, however much it looks like one (`self.x`).
     Expr(InvocantName),
     Bridged { plugin: String, token: String, match_mode: BridgedMatch },
+    /// A plugin-routed token read off a VALUE at query time: the `key` mark
+    /// the plugin `plugin` laid on the value at `value` (`docs/adr/brands.md`),
+    /// resolved like a [`Bridged`](Invocant::Bridged) token once read. The
+    /// mark may ride in from another file, so the build never reads it.
+    /// Boxed: every method call carries an `Invocant`.
+    Marked(Box<InvocantMark>),
     /// A receiver that is a part of a variable (`$self->{a}->m`): its value
     /// is that place's, narrowings included, and its text is never a class
     /// spelling. The place rides here, on the receiver it describes, so
@@ -709,7 +725,7 @@ impl Invocant {
     pub fn as_name(&self) -> Option<&InvocantName> {
         match self {
             Invocant::Name(n) | Invocant::Expr(n) | Invocant::Place { name: n, .. } => Some(n),
-            Invocant::Bridged { .. } => None,
+            Invocant::Bridged { .. } | Invocant::Marked(_) => None,
         }
     }
 
@@ -717,12 +733,12 @@ impl Invocant {
     pub fn place(&self) -> Option<&crate::model::file_analysis::Place> {
         match self {
             Invocant::Place { place, .. } => Some(place),
-            Invocant::Name(_) | Invocant::Expr(_) | Invocant::Bridged { .. } => None,
+            Invocant::Name(_) | Invocant::Expr(_) | Invocant::Bridged { .. } | Invocant::Marked(_) => None,
         }
     }
 
     pub fn is_bridged(&self) -> bool {
-        matches!(self, Invocant::Bridged { .. })
+        matches!(self, Invocant::Bridged { .. } | Invocant::Marked(_))
     }
 
     /// The raw text of the invocant — receiver text for `Name`, the token
@@ -733,6 +749,7 @@ impl Invocant {
         match self {
             Invocant::Name(n) | Invocant::Expr(n) | Invocant::Place { name: n, .. } => n,
             Invocant::Bridged { token, .. } => token,
+            Invocant::Marked(_) => "",
         }
     }
 }

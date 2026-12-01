@@ -32,7 +32,7 @@ This doc is the **author's** view: write, validate, snapshot, ship.
 fn id() { "my-helpers" }
 
 // The plugin API this file is written for (see "API versions").
-fn api() { 1 }
+fn api() { 2 }
 
 // Required: when does this plugin fire?
 //   - UsesModule(M) — current package has `use M`
@@ -149,7 +149,8 @@ error, so a field that changes shape breaks nothing loudly on its own.
 
 | Version | What changed |
 |---|---|
-| 1 | The first versioned API: everything this guide describes. |
+| 1 | The first versioned API. |
+| 2 | Patterns all run with the walk: the `phase` key, the fold phase and its `brand` / `topic_base` projections are gone: marks are read off values at query time. `SetRouteBase` names the base VALUE (`at`, `on_class`); a `MethodCallRef` may name its invocant by `invocant_mark` and a `Handler` its `qualifier`, both read off a value's marks at query time; a `DispatchCall` may carry a `qualifier`. |
 
 ### Cache invalidation
 

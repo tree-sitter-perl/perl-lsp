@@ -935,8 +935,6 @@ mod tests {
             isa: None,
             ref_sub_name: None,
             call_name: None,
-            brand: Vec::new(),
-            topic_base: None,
         }
     }
 
@@ -950,6 +948,7 @@ mod tests {
 
         let src = r#"
             fn id() { "demo" }
+            fn api() { 2 }
             fn triggers() { [ #{ UsesModule: "Demo" } ] }
             fn patterns() {
                 [
@@ -1284,6 +1283,7 @@ mod tests {
     fn rhai_override_states_ends_alone() {
         let src = r#"
             fn id() { "demo-ends" }
+            fn api() { 2 }
             fn triggers() { [] }
             fn overrides() {
                 [
@@ -1313,6 +1313,7 @@ mod tests {
         // and forces a rethink.
         let src = r#"
             fn id() { "demo-overrides" }
+            fn api() { 2 }
             fn triggers() { [] }
             fn overrides() {
                 [
@@ -1350,6 +1351,7 @@ mod tests {
         // the name→signal map the pack analyze path looks tokens up in.
         let src = r#"
             fn id() { "demo-attrs" }
+            fn api() { 2 }
             fn triggers() { [] }
             fn attribute_macros() {
                 [
@@ -1397,6 +1399,7 @@ mod tests {
         // that doesn't ship overrides — silent absence, not error.
         let src = r#"
             fn id() { "no-overrides" }
+            fn api() { 2 }
             fn triggers() { [] }
         "#;
         let engine = Arc::new(make_engine());
@@ -1543,6 +1546,7 @@ mod tests {
 
         let src = r#"
             fn id() { "demo2" }
+            fn api() { 2 }
             fn triggers() { [ #{ Always: () } ] }
             fn patterns() {
                 [ #{ name: "wanted_call", query: "(function_call_expression) @call" } ]

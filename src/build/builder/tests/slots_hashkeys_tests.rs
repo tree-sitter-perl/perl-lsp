@@ -1063,6 +1063,23 @@ get('/y')->to('#after_group');
         let tree = parser.parse(src, None).unwrap();
         super::build_with_plugins(&tree, src.as_bytes(), super::default_plugin_registry())
     };
+    // The lite verbs are Route's own methods imported as functions, so
+    // a route's value reads its class (and the marks its `->to` adds)
+    // only through an index that holds Route.
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let route_src = "package Mojolicious::Routes::Route;\nsub get { my $self = shift; return $self }\nsub under { my $self = shift; return $self }\nsub to { my $self = shift; return $self }\n1;\n";
+    let route_fa = {
+        let mut parser = super::create_parser();
+        let tree = parser.parse(route_src, None).unwrap();
+        super::build_with_plugins(&tree, route_src.as_bytes(), super::default_plugin_registry())
+    };
+    idx.insert_cache(
+        "Mojolicious::Routes::Route",
+        Some(std::sync::Arc::new(crate::model::file_analysis::CachedModule::new(
+            crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from("/fake/Mojolicious/Routes/Route.pm")),
+            std::sync::Arc::new(route_fa),
+        ))),
+    );
     let invocant_of = |action: &str| -> String {
         fa.refs()
             .iter()
@@ -1070,8 +1087,10 @@ get('/y')->to('#after_group');
                 if r.target_name != action {
                     return None;
                 }
-                let RefKind::MethodCall { ref invocant, .. } = r.kind else { return None };
-                Some(format!("{:?}", invocant))
+                // The controller is read off the route value's marks at
+                // query time.
+                let RefKind::MethodCall { invocant: crate::model::conventions::Invocant::Marked(ref m), .. } = r.kind else { return None };
+                Some(format!("{:?}", fa.mark_at(m.value, &m.plugin, &m.key, Some(&idx))))
             })
             .unwrap_or_else(|| panic!("no MethodCall ref for {action}"))
     };
@@ -1188,6 +1207,7 @@ fn test_plugin_declared_role_maker_marks_consumer_as_role() {
     // the manifest alone carries the fact.
     let plugin_src = r#"
         fn id() { "house-role-kit" }
+        fn api() { 2 }
         fn triggers() { [ #{ UsesModule: "My::CustomRole" } ] }
         fn role_makers() { ["My::CustomRole"] }
     "#;
@@ -1266,6 +1286,7 @@ fn test_plugin_declared_framework_mode_maker_grants_has_semantics() {
     // this plugin proves the manifest alone carries the fact.
     let plugin_src = r#"
         fn id() { "house-oo-kit" }
+        fn api() { 2 }
         fn triggers() { [ #{ UsesModule: "My::OO" } ] }
         fn framework_mode_makers() {
             [ #{ "module": "My::OO", flavor: "Moo", imports: ["has", "with", "extends"] } ]

@@ -851,6 +851,7 @@ mod tests {
         let path = write_temp(
             r#"
                 fn id() { "demo" }
+                fn api() { 2 }
                 fn triggers() { [ #{ Always: () } ] }
                 fn on_use(ctx) { [] }
             "#,
@@ -868,6 +869,7 @@ mod tests {
         let path = write_temp(
             r#"
                 fn id() { "demo" }
+                fn api() { 2 }
                 fn triggers() { [] }
                 fn on_signature_help(ctx) {
                     let frame = ctx.call;
@@ -892,6 +894,7 @@ mod tests {
         let path = write_temp(
             r#"
                 fn id() { "demo" }
+                fn api() { 2 }
                 fn triggers() { [] }
                 fn on_completion(ctx) {
                     let s = ctx.call_span;
@@ -926,6 +929,7 @@ mod tests {
         let plugin = write_temp(
             r#"
                 fn id() { "widget" }
+                fn api() { 2 }
                 fn triggers() { [ #{ Always: () } ] }
                 fn patterns() {
                     [

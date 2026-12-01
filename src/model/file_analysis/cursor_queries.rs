@@ -187,19 +187,13 @@ impl FileAnalysis {
                         .map(|sym| sym.selection_span);
                 }
                 RefKind::DispatchCall { .. } if r.handler_owner().is_some() => {
-                    let owner = r.handler_owner().unwrap();
+                    let key = r.handler_key().unwrap();
                     // Go-to-def on a dispatch call site lands at the
-                    // first stacked Handler for this (owner, name).
-                    // Features that want all registrations walk
-                    // `refs_to_symbol` or use `refs_to` with
-                    // `TargetKind::Handler`.
-                    for sym in &self.symbols {
-                        if sym.name != r.target_name { continue; }
-                        if let SymbolDetail::Handler { owner: o, .. } = &sym.detail {
-                            if o == owner {
-                                return Some(sym.selection_span);
-                            }
-                        }
+                    // first stacked Handler for this key. Features that
+                    // want all registrations walk `refs_to_symbol` or use
+                    // `refs_to` with `TargetKind::Handler`.
+                    if let Some(sym) = self.symbols.iter().find(|s| self.handler_answers(s, key, module_index)) {
+                        return Some(sym.selection_span);
                     }
                     // No LOCAL Handler — the registration is cross-file.
                     // Return None (terminal) so the LSP adapter's cross-file
@@ -1329,6 +1323,7 @@ impl FileAnalysis {
                     return Some(RenameKind::Handler {
                         owner: owner.clone(),
                         name: r.target_name.clone(),
+                        qualifier: r.handler_key().and_then(|k| k.qualifier).map(str::to_string),
                     });
                 }
                 // Unresolved DispatchCall — owner couldn't be determined
@@ -1365,8 +1360,12 @@ impl FileAnalysis {
                 }
                 SymKind::Package | SymKind::Class => Some(RenameKind::Package(sym.name.clone())),
                 SymKind::Handler => {
-                    if let SymbolDetail::Handler { owner, .. } = &sym.detail {
-                        Some(RenameKind::Handler { owner: owner.clone(), name: sym.name.clone() })
+                    if let SymbolDetail::Handler { owner, qualifier, .. } = &sym.detail {
+                        Some(RenameKind::Handler {
+                            owner: owner.clone(),
+                            name: sym.name.clone(),
+                            qualifier: qualifier.as_ref().and_then(|q| self.handler_qualifier(q, module_index)),
+                        })
                     } else { None }
                 }
                 // A hash-key def with no field group (a return-hash key, the

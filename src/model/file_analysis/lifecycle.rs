@@ -878,21 +878,19 @@ impl FileAnalysis {
         // legitimately coexist (stacked registrations) — we link the ref
         // to the *first* def found so the linked symbol is a single target,
         // and rely on `refs_to_symbol` walking all stacked defs separately
-        // for features like references/rename.
+        // for features like references/rename. A qualified pair reads its
+        // qualifier at query time, so only unqualified ones link here.
         let handler_defs: HashMap<(&str, &HandlerOwner), SymbolId> = self.symbols.iter()
-            .filter_map(|sym| {
-                if let SymbolDetail::Handler { owner, .. } = &sym.detail {
-                    Some(((sym.name.as_str(), owner), sym.id))
-                } else {
-                    None
-                }
+            .filter_map(|sym| match &sym.detail {
+                SymbolDetail::Handler { owner, qualifier: None, .. } => Some(((sym.name.as_str(), owner), sym.id)),
+                _ => None,
             })
             .collect();
         let mut handler_resolutions: Vec<(usize, SymbolId)> = Vec::new();
         for (i, r) in self.refs.iter().enumerate() {
             if r.resolved_symbol().is_some() { continue; }
-            if let Some(owner) = r.handler_owner() {
-                if let Some(&sid) = handler_defs.get(&(r.target_name.as_str(), owner)) {
+            if let Some(key) = r.handler_key().filter(|k| k.qualifier.is_none()) {
+                if let Some(&sid) = handler_defs.get(&(key.name, key.owner)) {
                     handler_resolutions.push((i, sid));
                 }
             }

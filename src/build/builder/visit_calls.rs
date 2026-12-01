@@ -513,20 +513,16 @@ impl<'a> Builder<'a> {
             }
         }
         // A topic-route DSL's scope function (`group { … }` in lite)
-        // brackets the implicit base. The span is recorded so the
-        // fold-phase pattern dispatch replays the topic-route base
-        // stack in document order. The function's NAME comes from the
+        // brackets the implicit base, and its verbs read the base in
+        // force (`link_topic_route_bases`). The names come from the
         // plugin manifest.
-        let lite_group = self
-            .active_topic_dsl()
-            .map(|d| d.group_fn.clone())
-            .is_some_and(|g| {
-                node.field(Field::Function)
-                    .and_then(|f| f.utf8_text(self.source).ok())
-                    == Some(g.as_str())
-            });
-        if lite_group {
-            self.topic_group_spans.push(node_to_span(node));
+        if let Some(dsl) = self.active_topic_dsl() {
+            let called = node.field(Field::Function).and_then(|f| f.utf8_text(self.source).ok());
+            if called == Some(dsl.group_fn.as_str()) {
+                self.topic_group_spans.push(node_to_span(node));
+            } else if called.is_some_and(|c| dsl.verbs.iter().any(|v| v == c)) {
+                self.topic_verb_calls.push(node_to_span(node));
+            }
         }
         // If `modifier_invocant_pos` wasn't consumed by a nested `visit_anonymous_sub`
         // (malformed or modifier-without-sub-body code), clear it so it doesn't leak

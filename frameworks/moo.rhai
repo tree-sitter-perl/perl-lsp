@@ -24,7 +24,7 @@
 
 fn id() { "moo" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 // The base role engines this family ships: `use`-ing one makes the
 // consuming package a ROLE (is_role_package; the composer-mismatch

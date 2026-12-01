@@ -18,7 +18,7 @@
 
 fn id() { "monkey-patch" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 // `monkey_patch` is Mojo::Util's export, so the importing file is the scope.
 fn triggers() {

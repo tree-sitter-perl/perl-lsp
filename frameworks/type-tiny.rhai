@@ -23,7 +23,7 @@
 
 fn id() { "type-tiny" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 // Manifest hooks are global (consulted by name); the triggers gate only the
 // patterns, which read a type library's own declarations.

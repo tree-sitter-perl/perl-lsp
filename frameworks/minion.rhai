@@ -34,7 +34,7 @@
 
 fn id() { "minion" }
 
-fn api() { 1 }
+fn api() { 2 }
 
 // Options accepted in the enqueue hashref (position 3). Emitted once
 // per file as HashKeyDefs owned by `Sub { package: Minion, name: enqueue }`

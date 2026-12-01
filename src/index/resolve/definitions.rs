@@ -579,7 +579,7 @@ impl<'a> CandidateSet<'a> {
         // plain string literal. See `docs/adr/receiver-gated-dispatch.md`.
         if let Some(idx) = self.idx() {
             if let Some(applied) = analysis.dispatch_at(point, Some(idx)) {
-                let locs = dispatch_handler_locations(&applied.owner, &applied.name, idx);
+                let locs = dispatch_handler_locations(applied.key(), idx);
                 if !locs.is_empty() {
                     return locs;
                 }
@@ -918,8 +918,8 @@ impl<'a> CandidateSet<'a> {
             // Cross-file DispatchCall goto-def: `$consumer->emit('ready')` in
             // one file jumps to `$producer->on('ready', sub)` in another.
             // Stacked registrations all surface (multi-location picker).
-            if let (RefKind::DispatchCall { .. }, Some(owner)) = (&r.kind, r.handler_owner()) {
-                let locs = dispatch_handler_locations(owner, &r.target_name, idx);
+            if let (RefKind::DispatchCall { .. }, Some(key)) = (&r.kind, r.handler_key()) {
+                let locs = dispatch_handler_locations(key, idx);
                 if !locs.is_empty() {
                     return locs;
                 }

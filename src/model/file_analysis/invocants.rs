@@ -110,7 +110,7 @@ impl FileAnalysis {
                     }
                 }
                 RefKind::DispatchCall { .. } if r.handler_owner().is_some() => {
-                    let owner = r.handler_owner().unwrap();
+                    let key = r.handler_key().unwrap();
                     // Folded name (`$obj->on($evt)`): the cursor is on the
                     // variable, so resolve the variable — not the event. Mirrors
                     // the `rename_kind_at` guard so references/highlight/rename
@@ -126,13 +126,8 @@ impl FileAnalysis {
                             return Some((sym_id, true));
                         }
                     }
-                    for sym in &self.symbols {
-                        if sym.name != r.target_name { continue; }
-                        if let SymbolDetail::Handler { owner: o, .. } = &sym.detail {
-                            if o == owner {
-                                return Some((sym.id, true));
-                            }
-                        }
+                    if let Some(sym) = self.symbols.iter().find(|s| self.handler_answers(s, key, module_index)) {
+                        return Some((sym.id, true));
                     }
                 }
                 RefKind::DispatchCall { .. } => {}
@@ -777,6 +772,21 @@ impl FileAnalysis {
         self.invocant_type_sourced(r, module_index, &mut ReceiverSource::Stated)
     }
 
+    /// The invocant as a plugin spelled it: its text, or for a marked
+    /// invocant the mark its route value carries at query time.
+    pub fn invocant_token(
+        &self,
+        invocant: &crate::model::conventions::Invocant,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Option<String> {
+        match invocant {
+            crate::model::conventions::Invocant::Marked(mark) => {
+                self.mark_at(mark.value, &mark.plugin, &mark.key, module_index)
+            }
+            other => Some(other.text().to_string()),
+        }
+    }
+
     /// `method_call_invocant_type`, setting `source` to `EnclosingClass`
     /// when the answer is the enclosing-class guess for an untyped receiver.
     fn invocant_type_sourced(
@@ -789,14 +799,16 @@ impl FileAnalysis {
         let (invocant, invocant_span) = (site.invocant, &site.invocant_span);
         let receiver_place = site.invocant.place();
         let invocant = match invocant {
-            crate::model::conventions::Invocant::Bridged { token, match_mode, .. } => {
+            crate::model::conventions::Invocant::Bridged { match_mode, .. } => {
+                let token = self.invocant_token(invocant, module_index)?;
                 return self
-                    .resolve_bridged_class(
-                        token,
-                        *match_mode,
-                        r.unqualified_target_name(self.names()),
-                        module_index,
-                    )
+                    .resolve_bridged_class(&token, *match_mode, r.unqualified_target_name(self.names()), module_index)
+                    .map(InferredType::ClassName);
+            }
+            crate::model::conventions::Invocant::Marked(mark) => {
+                let token = self.invocant_token(invocant, module_index)?;
+                return self
+                    .resolve_bridged_class(&token, mark.match_mode, r.unqualified_target_name(self.names()), module_index)
                     .map(InferredType::ClassName);
             }
             crate::model::conventions::Invocant::Name(n)
@@ -1349,16 +1361,17 @@ impl FileAnalysis {
         class_name: &str,
         dispatchers: &[&str],
         module_index: Option<&dyn CrossFileLookup>,
-        mut visit: impl FnMut(&Symbol, &str),
+        mut visit: impl FnMut(HandlerSeen<'_>),
     ) {
         let disp_matches = |dd: &[String]| {
             dispatchers.is_empty() || dd.iter().any(|d| dispatchers.contains(&d.as_str()))
         };
         self.for_each_ancestor_class(class_name, module_index, |cls| {
             let _ = self.for_each_entity_bridged_to(cls, |sym| {
-                if let SymbolDetail::Handler { dispatchers, .. } = &sym.detail {
+                if let SymbolDetail::Handler { dispatchers, qualifier, .. } = &sym.detail {
                     if disp_matches(dispatchers) {
-                        visit(sym, "this file");
+                        let read = qualifier.as_ref().and_then(|q| self.handler_qualifier(q, module_index));
+                        visit(HandlerSeen { sym, qualifier: read.as_deref(), provenance: "this file" });
                     }
                 }
                 std::ops::ControlFlow::Continue(())
@@ -1366,12 +1379,13 @@ impl FileAnalysis {
             // Cross-file.
             if let Some(idx) = module_index {
                 idx.for_each_entity_bridged_to(cls, &mut |_mod, cached, sym| {
-                    if let SymbolDetail::Handler { dispatchers, .. } = &sym.detail {
+                    if let SymbolDetail::Handler { dispatchers, qualifier, .. } = &sym.detail {
                         if disp_matches(dispatchers) {
                             let prov = cached.path.file_name()
                                 .and_then(|s| s.to_str())
                                 .unwrap_or("cross-file");
-                            visit(sym, prov);
+                            let read = qualifier.as_ref().and_then(|q| idx.whole_present(cached).handler_qualifier(q, Some(idx)));
+                            visit(HandlerSeen { sym, qualifier: read.as_deref(), provenance: prov });
                         }
                     }
                     std::ops::ControlFlow::Continue(())

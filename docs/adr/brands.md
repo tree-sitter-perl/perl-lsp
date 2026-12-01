@@ -47,7 +47,7 @@ removed. An overlay applies only when the value is an `on_class` instance,
 because the plugin matched the expression by its shape alone.
 
 The overlay is a producer fact: the plugin parsed the call's literals at
-walk time and needs no inherited state, so it runs before the fold.
+walk time and needs no inherited state.
 
 ## Carrying marks
 
@@ -64,10 +64,28 @@ returning a plain Route.
 
 ## Reading marks
 
-Fold-phase patterns read a capture's marks in their own namespace through
-the `brand` projection (`[[key, value], …]`). mojo-routes' partial
-`->to('#act')` reads `controller` from its receiver's brand, falling back
-to the `topic_base` projection (the lite topic stack's replayed base).
+Marks are read at query time, never while building: a value's marks may
+ride in from another file, so only a query with the index in hand sees
+them. Two reads exist, both naming a VALUE rather than its content:
+
+- `MethodCallRef.invocant_mark { at, key }`: the call's invocant is the
+  plugin's `key` mark on the value at `at`, resolved like a bridged token
+  once read (`Invocant::Marked`). mojo-routes names each route's action
+  this way, reading `controller_class` off the route's own `->to(...)`
+  value.
+- `Handler.qualifier { at, key, sep }`: the handler's name is qualified by
+  the mark (`HandlerQualifier`). A route's Handler is named by its action
+  and qualified by the `controller` mark, so `url_for('users#list')`
+  (a `DispatchCall` with qualifier `users`) reaches it only when that
+  value reads `users`. Every handler lookup asks
+  `FileAnalysis::handler_answers` with a `HandlerKey`.
+
+A mark can also be inherited without a call: a `MarksFrom { ns, on_class,
+from }` witness lays the marks the value at `from` carries over this
+attachment's value. The lite topic DSL is the one producer: each verb call
+inherits the base value a `SetRouteBase` named, in document order, a base
+set inside a `group { … }` restored when the group closes
+(`Builder::link_topic_route_bases`).
 
 ## Joins and the fold
 

@@ -2,7 +2,7 @@
 //! target matching (`symbol_defines_target`), `references_mask_for`, and the
 //! raw-word / pack def-path helpers.
 use super::*;
-use crate::model::file_analysis::MemberKey;
+use crate::model::file_analysis::{HandlerKey, MemberKey};
 
 /// The identifier under `point` in `source`, or `None` if the cursor is not
 /// on a `[A-Za-z0-9_]` word. Byte-scan (macros vanish from the analysis under
@@ -546,6 +546,7 @@ pub(super) fn symbol_defines_target(
     sym: &crate::model::file_analysis::Symbol,
     target: &TargetRef,
     analysis: &FileAnalysis,
+    module_index: Option<&dyn CrossFileLookup>,
 ) -> bool {
     use crate::model::file_analysis::{HashKeyOwner, SymbolDetail};
     if sym.name != target.name {
@@ -647,13 +648,11 @@ pub(super) fn symbol_defines_target(
         // already collect it) — internal-key members contribute access
         // sites only, no decl matching here.
         TargetKind::InternalHashKey { .. } => false,
-        TargetKind::Handler { owner, name: hname } => {
-            sym.name == *hname
-                && matches!(
-                    &sym.detail,
-                    SymbolDetail::Handler { owner: o, .. } if o == owner
-                )
-        }
+        TargetKind::Handler { owner, name, qualifier } => analysis.handler_answers(
+            sym,
+            HandlerKey { owner, name, qualifier: qualifier.as_deref() },
+            module_index,
+        ),
         // Every `#define` of the name is a declaration (config variants in
         // different headers all surface, matching the forward macro lane's
         // never-prune rule — a `#define`'s symbol can be Variable, Sub, or a
@@ -719,7 +718,7 @@ pub fn references_mask_for(
 ) -> RoleMask {
     let mut found_in_editable = false;
     files.for_each_open(|_url, doc| {
-        if doc.analysis.symbols().iter().any(|s| symbol_defines_target(s, target, &doc.analysis)) {
+        if doc.analysis.symbols().iter().any(|s| symbol_defines_target(s, target, &doc.analysis, module_index)) {
             found_in_editable = true;
         }
     });
@@ -727,7 +726,7 @@ pub fn references_mask_for(
         found_in_editable = editable_copy_satisfies(
             module_index,
             &retrieval_keys(target),
-            &|fa: &FileAnalysis| fa.symbols().iter().any(|s| symbol_defines_target(s, target, fa)),
+            &|fa: &FileAnalysis| fa.symbols().iter().any(|s| symbol_defines_target(s, target, fa, module_index)),
         );
     }
     // A class-keyed Method target whose decl we can't see in editable
@@ -992,7 +991,7 @@ pub(super) fn collect_from_analysis(
     // same-named symbols can pass (in symbol order, as the vec would).
     for &sid in analysis.symbols_named(&target.name) {
         let sym = analysis.symbol(sid);
-        if symbol_defines_target(sym, target, analysis) {
+        if symbol_defines_target(sym, target, analysis, module_index) {
             out.push(RefLocation::at(key.clone(), sym.selection_span, AccessKind::Declaration).with_rewrite(SiteRewrite::literal_if(rewritable_at(sym.selection_span))));
         }
     }
@@ -1346,10 +1345,9 @@ pub(super) fn collect_from_analysis(
                         if c == class || analysis.class_isa(c, class, module_index)
                 )
             }
-            (TargetKind::Handler { owner, name: hname },
+            (TargetKind::Handler { owner, name, qualifier },
              RefKind::DispatchCall { .. }) => {
-                r.target_name == *hname
-                    && matches!(r.handler_owner(), Some(o) if o == owner)
+                r.handler_key() == Some(HandlerKey { owner, name, qualifier: qualifier.as_deref() })
             }
             _ => false,
         };
@@ -1385,9 +1383,10 @@ pub(super) fn collect_from_analysis(
     // any file that's never enriched. `applicable_dispatches` skips sites the
     // emit-hook path already materialized above, so no double-count.
     // See `docs/adr/receiver-gated-dispatch.md`.
-    if let TargetKind::Handler { owner, name: hname } = &target.kind {
+    if let TargetKind::Handler { owner, name, qualifier } = &target.kind {
+        let wanted = HandlerKey { owner, name, qualifier: qualifier.as_deref() };
         for applied in analysis.applicable_dispatches(module_index) {
-            if &applied.name == hname && &applied.owner == owner {
+            if applied.key() == wanted {
                 out.push(RefLocation::at(key.clone(), applied.span, AccessKind::Read).with_rewrite(SiteRewrite::literal_if(rewritable_at(applied.span))));
             }
         }

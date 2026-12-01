@@ -189,8 +189,8 @@ impl FileAnalysis {
             return self.held_callee(call, index);
         }
         // A dispatch call runs the handler registered under its name.
-        if let (RefKind::DispatchCall { .. }, Some(owner)) = (&call.kind, call.handler_owner()) {
-            return Some(self.handler_callee(owner, &call.target_name, index));
+        if let (RefKind::DispatchCall { .. }, Some(key)) = (&call.kind, call.handler_key()) {
+            return Some(self.handler_callee(key, index));
         }
         if !matches!(call.kind, RefKind::FunctionCall) {
             let class = self.receiver_classes(call, index, ReceiverPolicy::Edge).single()?.to_string();
@@ -241,9 +241,9 @@ impl FileAnalysis {
 
     /// The handler registered on `owner` as `name`: this file's first
     /// registration, else the first another file holds.
-    fn handler_callee(&self, owner: &HandlerOwner, name: &str, index: Option<&dyn CrossFileLookup>) -> Callee {
+    fn handler_callee(&self, key: HandlerKey<'_>, index: Option<&dyn CrossFileLookup>) -> Callee {
+        let (owner, name) = (key.owner, key.name);
         let input = HashKeyOwner::Handler { owner: Box::new(owner.clone()), name: name.into(), slot: InputSlot::Named };
-        let registered = |s: &Symbol| s.name == name && matches!(&s.detail, SymbolDetail::Handler { owner: o, .. } if o == owner);
         // A handler that runs a named callable is called as that callable.
         let runs = |s: &Symbol| match &s.detail {
             SymbolDetail::Handler { runs: Some(runs), .. } => match &**runs {
@@ -252,7 +252,7 @@ impl FileAnalysis {
             },
             _ => None,
         };
-        if let Some(sym) = self.symbols.iter().find(|s| registered(s)) {
+        if let Some(sym) = self.symbols.iter().find(|s| self.handler_answers(s, key, index)) {
             if let Some((package, callable)) = runs(sym) {
                 return self.packaged_callee(&package, &callable, index);
             }
@@ -261,7 +261,8 @@ impl FileAnalysis {
         let there = index.and_then(|idx| {
             idx.modules_with_symbol(name).into_iter().find_map(|module| {
                 idx.visible_def_candidates(&module).into_iter().find_map(|cached| {
-                    let found = idx.symbols_present(&cached).symbols().iter().find(|s| registered(s)).map(|s| (s.selection_span, runs(s)))?;
+                    let there = idx.symbols_present(&cached);
+                    let found = there.symbols().iter().find(|s| handler_answers_in(idx, &cached, &there, s, key)).map(|s| (s.selection_span, runs(s)))?;
                     Some((cached, found))
                 })
             })

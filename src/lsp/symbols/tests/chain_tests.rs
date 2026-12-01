@@ -1443,19 +1443,19 @@ sub startup {
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
 
     let _ = &idx;
-    // Helper: the plugin-emitted MethodCallRef for a partial target
-    // carries the inherited controller as its bridged TOKEN (not a frozen
-    // class — resolution to a class is the plugin's query-time job, which
-    // needs a populated index; brand inheritance is what's under test).
+    // Helper: the plugin-emitted MethodCallRef for a partial target reads
+    // the inherited controller's class token off its `->to(...)` value at
+    // query time (resolution to a class needs a populated index; brand
+    // inheritance is what's under test).
     let inherited = |action: &str| -> Option<String> {
         fa.refs().iter().find_map(|r| {
             if let crate::model::file_analysis::RefKind::MethodCall {
-                invocant: crate::model::conventions::Invocant::Bridged { token, .. },
+                invocant: crate::model::conventions::Invocant::Marked(m),
                 ..
             } = &r.kind
             {
                 if r.target_name == action {
-                    return Some(token.clone());
+                    return fa.mark_at(m.value, &m.plugin, &m.key, None);
                 }
             }
             None
