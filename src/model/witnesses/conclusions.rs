@@ -912,7 +912,11 @@ fn bake_one(
     // probe below, because evaluating one of these with no receiver yields
     // None and would bake as absent — a fluent accessor silently answering
     // "no type" to every caller.
-    if let Some(re) = sole_return_expr(bag, att) {
+    // One that reads another attachment (`Of`) is not that syntax alone:
+    // its leaves are read under the caller's receiver and args, and the map
+    // holds no bag to read them in, so it is decoded like any other answer
+    // that moves with its binders.
+    if let Some(re) = sole_return_expr(bag, att).filter(|re| !re.reads_attachments()) {
         crate::util::ghost_stats::count("bake.return_of");
         return Conclusion::ReturnOf(re);
     }
