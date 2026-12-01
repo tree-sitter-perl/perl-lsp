@@ -1465,3 +1465,35 @@ sub latest {
         def,
     );
 }
+
+/// A row a source moniker names (`resultset('Review')->find(1)`) reaches its
+/// result class's relationship accessor for the value too, not only for
+/// navigation: `$review->product` is the Product row.
+#[test]
+fn moniker_row_method_returns_through_result_class() {
+    let review_src = "package MyApp::Schema::Result::Review;
+use base 'DBIx::Class::Core';
+__PACKAGE__->belongs_to(product => 'MyApp::Schema::Result::Product', 'product_id');
+1;
+";
+    let consumer_src = "package main;
+my $schema;
+my $review = $schema->resultset('Review')->find(1);
+my $p = $review->product;
+";
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(PathBuf::from("/tmp/moniker_review.pm"), Arc::new(parse(review_src)));
+    let consumer = parse(consumer_src);
+    let at = point_at(consumer_src, "my $p");
+    let t = consumer.inferred_type_via_bag_ctx(
+        "$p",
+        crate::model::witnesses::ReadPoint::position(Point::new(at.row + 1, 0)),
+        Some(&idx),
+    );
+    assert_eq!(
+        t.as_ref().and_then(|t| t.class_name()),
+        Some("MyApp::Schema::Result::Product"),
+        "got {:?}",
+        t,
+    );
+}

@@ -4163,9 +4163,32 @@ impl ReducerRegistry {
         // The classes a lookup starts at, in the order they answer.
         let lookup_classes = |lookup: &Lookup, recv: &Option<InferredType>| -> Vec<String> {
             match lookup {
-                Lookup::Receiver => {
-                    recv.as_ref().and_then(|t| t.dispatch_name()).map(str::to_string).into_iter().collect()
-                }
+                Lookup::Receiver => match recv.as_ref().and_then(InferredType::as_parametric) {
+                    // A row a source moniker names dispatches on the result
+                    // class that registers it, as the dispatch ladder reads it.
+                    Some(crate::model::file_analysis::ParametricType::Row { moniker, schema }) => q
+                        .context
+                        .and_then(|ctx| {
+                            let mi = ctx.module_index?;
+                            let declared_here = |name: &str| {
+                                ctx.symbols.iter().any(|s| {
+                                    matches!(s.kind, crate::model::file_analysis::SymKind::Class | crate::model::file_analysis::SymKind::Package)
+                                        && s.name == name
+                                })
+                            };
+                            let class = crate::model::file_analysis::dbic_source_class(
+                                moniker.clone(),
+                                schema.as_deref(),
+                                &crate::model::conventions::PERL_SPELLINGS,
+                                &declared_here,
+                                Some(mi),
+                            );
+                            (declared_here(&class) || mi.get_cached(&class).is_some()).then_some(class)
+                        })
+                        .into_iter()
+                        .collect(),
+                    _ => recv.as_ref().and_then(|t| t.dispatch_name()).map(str::to_string).into_iter().collect(),
+                },
                 Lookup::Super { writer } => match q.context {
                     Some(ctx) => crate::model::file_analysis::parents_of(
                         writer,
