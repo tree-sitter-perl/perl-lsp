@@ -789,6 +789,45 @@ sub run { my ($self) = @_; $self->exception('msg', caller => 1, got => 2) }
 }
 
 #[test]
+fn call_argument_places_count_by_shape() {
+    let src = "\
+package Shapes;
+sub new { bless {}, shift }
+sub opts { my ($self, $x, %o) = @_; return $o{name} }
+sub pos2 { my ($self, $a, $b) = @_ }
+sub run {
+  my ($self, %defaults) = @_; my @args;
+  $self->opts($self, %defaults, name => 1);
+  $self->opts(@args, name => 1);
+  $self->pos2('x', 'y');
+}
+";
+    let fa = build_fa(src);
+    let at = |name: &str, row: usize| {
+        fa.refs()
+            .iter()
+            .find(|r| r.target_name == name && r.span.start.row == row && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+            .unwrap_or_else(|| panic!("a candidate for `{name}` on row {row}"))
+    };
+    let input = |o: Option<HashKeyOwner>| matches!(o, Some(HashKeyOwner::Input { ref name, .. }) if &**name == "opts");
+    let tokens = fa.semantic_tokens(None);
+    let painted = |r: &Ref| tokens.iter().any(|t| t.span == r.span);
+    // A hash spreads an even count: `name` sits at place 3, the second place
+    // past where `opts` starts taking names (1).
+    let spread = at("name", 6);
+    assert!(input(fa.key_owner(spread, None)), "after a hash: {:?}", fa.key_owner(spread, None));
+    assert!(painted(spread));
+    // A list of unknown length: counted from the end, `name` is a key.
+    let tail = at("name", 7);
+    assert!(input(fa.key_owner(tail, None)), "after a list: {:?}", fa.key_owner(tail, None));
+    assert!(painted(tail));
+    // A callee whose stated parameters are all positional takes no keys.
+    let x = at("x", 8);
+    assert_eq!(fa.key_owner(x, None), None);
+    assert!(!painted(x), "`x` is a positional argument");
+}
+
+#[test]
 fn red_pin_hash_key_access_emission_is_position_based() {
     // Same `has`-emitted def, two call shapes. Both should land
     // a HashKeyAccess at `name`, with the same owner.

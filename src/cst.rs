@@ -1897,6 +1897,31 @@ pub(crate) fn dynamic_method_scalar(call: Node) -> Option<Node> {
     call.field(Field::Method)?.named_child(0).filter(|c| c.is(Kind::Scalar))
 }
 
+/// How many values an argument adds to a call's flat list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListCount {
+    One,
+    /// A hash's pairs: some even number, so the parity after it holds.
+    Even,
+    /// An array, a slice, a call or a list operator: any number.
+    Unknown,
+}
+
+/// The values `node` adds to a call's flat argument list.
+pub(crate) fn list_count(node: Node) -> ListCount {
+    match node.kind_of() {
+        Kind::Hash | Kind::HashDerefExpression | Kind::KeyvalExpression => ListCount::Even,
+        Kind::FunctionCallExpression
+        | Kind::AmbiguousFunctionCallExpression
+        | Kind::MethodCallExpression
+        | Kind::MapGrepExpression
+        | Kind::SortExpression
+        | Kind::QuotedWordList => ListCount::Unknown,
+        _ if is_flattening(node) => ListCount::Unknown,
+        _ => ListCount::One,
+    }
+}
+
 /// An argument that flattens into any number of values in list context:
 /// an array or hash, a deref of one, or a slice.
 pub(crate) fn is_flattening(node: Node) -> bool {

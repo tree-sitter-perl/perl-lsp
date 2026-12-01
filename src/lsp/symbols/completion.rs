@@ -1001,7 +1001,15 @@ fn call_arg_labels(
             // A handler region holds the handler's names from its first
             // element, as the builder pair-walks it: what the dispatcher
             // passes ahead of them is no place in the region.
-            let offset = if in_region { 0 } else { callee.named_offset(analysis, Some(module_index)) };
+            let offset = if in_region {
+                0
+            } else {
+                match callee.names_start(analysis, Some(module_index)) {
+                    Some(None) => return None,
+                    Some(Some(k)) => k,
+                    None => 0,
+                }
+            };
             let (at_key, used) = site.named_key_after(offset);
             (at_key, used, None)
         }
