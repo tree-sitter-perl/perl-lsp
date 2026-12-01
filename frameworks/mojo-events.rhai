@@ -55,15 +55,10 @@ fn patterns() {
   method: (_) @verb
   (#any-of? @verb "on" "once" "subscribe"
                   "emit" "unsubscribe" "has_subscribers" "catch")
-  arguments: [
-    (list_expression . (_) @event . (_)? @callback)
-    (string_literal) @event
-    (interpolated_string_literal) @event
-    (scalar) @event
-    (bareword) @event
-  ]
+  arguments: (_) @args
 ) @call
 `,
+            bind_args: #{ of: "args", names: ["event", "callback"] },
             receiver: "recv",
             projections: #{
                 recv: ["ty"],
@@ -133,7 +128,6 @@ fn on_match(pattern, m) {
             dispatcher: verb,
             owner: ev.owner,
             span: ev.name_span,
-            var_text: m.captures.recv.text,
             // An emit passes its handlers the arguments after the event.
             args: if verb == "emit" { #{ After: m.captures.event.span } } else { () },
         }

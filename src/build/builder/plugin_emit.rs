@@ -523,13 +523,11 @@ impl<'a> Builder<'a> {
             }
             // The arguments a dispatch call passes its handler are read
             // where the match's captures are in hand (`dispatch_pattern_plugins`).
-            plugin::EmitAction::DispatchCall { name, dispatcher, owner, span, var_text, args, qualifier } => {
+            plugin::EmitAction::DispatchCall { name, dispatcher, owner, span, args, qualifier } => {
                 // Same pattern as HashKeyAccess: record the owner so
                 // `build_indices` can link the ref to its Handler def in
                 // O(1) and `resolve::refs_to` matches cross-file by
-                // (owner, name). The var_text lives on the kind for
-                // features that want to show the receiver in hover.
-                let _ = var_text; // reserved for future hover enrichment
+                // (owner, name).
                 if self.dispatch_dedup.insert((
                     span.start,
                     span.end,

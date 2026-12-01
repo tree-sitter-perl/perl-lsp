@@ -45,13 +45,11 @@ fn patterns() {
             query: `
 (method_call_expression
   method: (_) @verb
-  arguments: [
-    (list_expression) @args
-    (anonymous_hash_expression (list_expression) @args)
-  ]
+  arguments: (_) @args
   (#eq? @verb "add_type"))
 `,
-            projections: #{ args: ["args"] },
+            bind_args: #{ of: "args", names: ["first"] },
+            projections: #{ args: ["args"], first: ["elements"] },
             expect: [
                 #{ src: "__PACKAGE__->add_type(name => Foo, parent => Str);", matches: 1 },
                 #{ src: "$meta->add_type({ name => 'Foo', parent => Int });", matches: 1 },
@@ -67,27 +65,23 @@ fn patterns() {
 ([
   (ambiguous_function_call_expression
     function: (_) @verb
-    arguments: (list_expression . (_) @name . [
-      (ambiguous_function_call_expression function: (_) @as arguments: (_) @parent)
-      (function_call_expression function: (_) @as arguments: (_) @parent)
-    ]))
+    arguments: (_) @args)
   (function_call_expression
     function: (_) @verb
-    arguments: (list_expression . (_) @name . [
-      (ambiguous_function_call_expression function: (_) @as arguments: (_) @parent)
-      (function_call_expression function: (_) @as arguments: (_) @parent)
-    ]))
+    arguments: (_) @args)
 ]
-(#eq? @verb "declare")
-(#eq? @as "as"))
+(#eq? @verb "declare"))
 `,
-            projections: #{ name: ["str"], parent: ["args"] },
+            bind_args: #{ of: "args", names: ["name", "spec"] },
+            projections: #{ name: ["str"], spec: ["call_name", "call_args"] },
             expect: [
                 #{ src: "declare Foo, as Str, where { 1 };", matches: 1 },
                 #{ src: "declare 'Foo', as InstanceOf['X'];", matches: 1 },
                 #{ src: "declare(\"Foo\", as(Str));", matches: 1 },
-                #{ src: "declare Foo;", matches: 0 },
-                #{ src: "declare Foo, where { 1 };", matches: 0 },
+                // The query finds every `declare`; `on_match` keeps the ones
+                // whose second argument is an `as(...)` call.
+                #{ src: "declare Foo;", matches: 1 },
+                #{ src: "declare Foo, where { 1 };", matches: 1 },
             ],
         },
     ]
@@ -99,10 +93,14 @@ fn on_match(pattern, m) {
     if pattern == "add_type" {
         let args = m.captures.args;
         if args == () || args.args == () { return []; }
+        // `add_type({ name => … })` passes the pairs in one hashref.
+        let pairs = args.args;
+        let first = m.captures.first;
+        if pairs.len() == 1 && first != () && !first.elements.is_empty() { pairs = first.elements; }
         let name = ();
         let name_span = ();
         let parent = ();
-        for pair in classified_pairs(args.args, 0) {
+        for pair in classified_pairs(pairs, 0) {
             if pair.key == "name" && pair.value.Str != () {
                 name = pair.value.Str;
                 name_span = pair.value_span;
@@ -112,10 +110,10 @@ fn on_match(pattern, m) {
         return declared_constraint(pkg, name, name_span, parent);
     }
     if pattern == "declare" {
-        let parent = m.captures.parent;
-        if parent == () || parent.args == () || parent.args.is_empty() { return []; }
+        let spec = m.captures.spec;
+        if spec == () || spec.call_name != "as" || spec.call_args.is_empty() { return []; }
         let name = m.captures.name;
-        return declared_constraint(pkg, name.str, name.span, parent.args[0].span);
+        return declared_constraint(pkg, name.str, name.span, spec.call_args[0].span);
     }
     []
 }

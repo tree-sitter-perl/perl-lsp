@@ -1042,7 +1042,7 @@ mod param_types_manifest {
         assert!(rel.is_some(), "the `comments` has_many accessor should synthesize");
         let rt = fa.symbol_return_type_via_bag(rel.unwrap().id, None);
         assert!(
-            matches!(&rt, Some(InferredType::ClassName(c)) if c == "DBIx::Class::ResultSet"),
+            rt.as_ref().and_then(|t| t.class_name()) == Some("DBIx::Class::ResultSet"),
             "has_many accessor must return a ResultSet, got {:?}",
             rt,
         );
