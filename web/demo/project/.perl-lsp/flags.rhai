@@ -69,7 +69,7 @@ fn on_match(pattern, m) {
     let owner = #{ Class: "Shop::Flags" };
 
     // Every site is a reference to the flag ...
-    let out = [ #{ DispatchCall: #{ name: name, dispatcher: verb, owner: owner, span: span, var_text: "" } } ];
+    let out = [ #{ DispatchCall: #{ name: name, dispatcher: verb, owner: owner, span: span } } ];
 
     // ... and the declaration is also where it is defined.
     if verb == "feature_flag" {

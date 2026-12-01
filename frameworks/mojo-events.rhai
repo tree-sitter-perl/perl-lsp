@@ -128,7 +128,6 @@ fn on_match(pattern, m) {
             dispatcher: verb,
             owner: ev.owner,
             span: ev.name_span,
-            var_text: m.captures.recv.text,
             // An emit passes its handlers the arguments after the event.
             args: if verb == "emit" { #{ After: m.captures.event.span } } else { () },
         }

@@ -155,7 +155,7 @@ error, so a field that changes shape breaks nothing loudly on its own.
 | Version | What changed |
 |---|---|
 | 1 | The first versioned API: everything this guide describes. |
-| 2 | A pattern never matches inside a call's `arguments:`; it captures them whole (`arguments: (_) @args`) and names them by place with `bind_args: #{ of: "args", names: [...] }`. Core reads how the call wrote them (one argument or a list, `=>` or `,`, a redundant paren). New projections `elements` (a `{…}`/`[…]` literal's elements) and `call_args` (a call's arguments). |
+| 2 | A pattern never matches inside a call's `arguments:`; it captures them whole (`arguments: (_) @args`) and names them by place with `bind_args: #{ of: "args", names: [...] }`. Core reads how the call wrote them (one argument or a list, `=>` or `,`, a redundant paren). New projections `elements` (a `{…}`/`[…]` literal's elements) and `call_args` (a call's arguments). `DispatchCall` takes no `var_text`: a dispatch on a function call has no receiver to name. |
 
 ### Cache invalidation
 

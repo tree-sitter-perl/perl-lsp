@@ -364,7 +364,6 @@ impl FrameworkPlugin for QueuePlugin {
             dispatcher: "enqueue_thing".into(),
             owner: crate::model::file_analysis::HandlerOwner::Class("Widget::Queue".into()),
             span: task.span,
-            var_text: String::new(),
             args: None,
         }]
     }

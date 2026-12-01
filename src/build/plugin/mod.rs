@@ -553,9 +553,6 @@ pub enum EmitAction {
         owner: HandlerOwner,
         /// Span of the handler-name token — tight so cursor lookups hit.
         span: Span,
-        /// Receiver expression text, e.g. `"$emitter"` or `"$self"`.
-        /// Informational only; empty is fine.
-        var_text: String,
         /// Where this call holds the arguments it passes the handler:
         /// their keys are the handler's named inputs.
         #[serde(default)]

@@ -420,7 +420,6 @@ fn url_dispatch_emissions(m) {
             dispatcher: mname,
             owner: #{ Class: owner_class },
             span: path_cap.span,
-            var_text: "",
         }
     };
 

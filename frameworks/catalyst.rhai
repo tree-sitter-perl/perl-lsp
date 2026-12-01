@@ -330,7 +330,6 @@ fn on_match(pattern, m) {
             dispatcher: verb,
             owner: #{ Class: "Catalyst" },
             span: span,
-            var_text: m.captures.recv.text,
         }
     };
     out

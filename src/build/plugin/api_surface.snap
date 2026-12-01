@@ -148,7 +148,6 @@ name: String,
 dispatcher: String,
 owner: HandlerOwner,
 span: Span,
-var_text: String,
 #[serde(default)]
 args: Option<HandlerArgs>,
 },

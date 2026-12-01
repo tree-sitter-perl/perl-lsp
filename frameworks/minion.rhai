@@ -192,7 +192,6 @@ fn on_match(pattern, m) {
             dispatcher: verb,
             owner: task.owner,
             span: task.name_span,
-            var_text: m.captures.recv.text,
             args: task_args(verb, m),
         }
     };
