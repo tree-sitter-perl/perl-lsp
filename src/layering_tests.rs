@@ -411,6 +411,51 @@ fn inferred_type_has_no_production_caller() {
     );
 }
 
+/// A type query is answered with the index the asker holds: a chain
+/// through another file resolves only there, so an asker that passes
+/// `None` gets an in-file guess and stores or shows it as the answer. The
+/// index-less wrappers are `#[cfg(test)]`; this pins the production calls
+/// that still pass `None`, each with the reason it reads one file alone.
+/// Count-exact, shrink-only.
+#[test]
+fn type_queries_take_the_askers_index() {
+    const ENTRIES: &[&str] = &["inferred_type_via_bag_ctx", "sub_return_type_at_arity_ctx", "symbol_return_type_via_bag_ctx"];
+    const SITES: &[(&str, usize, &str)] = &[
+        ("model/file_analysis/queries.rs", 2, "the `#[cfg(test)]` wrappers `inferred_type_via_bag` and `sub_return_type_at_arity`"),
+        ("model/file_analysis/class_queries.rs", 1, "`symbol_return_type_stated`: what the file states, for the Surface, descent and the cross-file chase"),
+        ("lsp/cli/query.rs", 2, "`--type-at <file>` reads one file with no project around it"),
+        ("build/query_extract/skeleton.rs", 1, "a build has no index: the slot owner is TODO(slot-owner-deferred)"),
+    ];
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found: Vec<(String, usize)> = Vec::new();
+    for (path, _layer, stem) in source_files() {
+        let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        if stem.ends_with("_tests") || stem.ends_with("_test") || stem == "tests" || rel.contains("/tests/") {
+            continue;
+        }
+        let code = without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()));
+        let mut n = 0;
+        for entry in ENTRIES {
+            let needle = format!("{entry}(");
+            for (at, _) in code.match_indices(&needle) {
+                if code[..at].ends_with("fn ") {
+                    continue;
+                }
+                if call_args(&code, at + needle.len() - 1).last().is_some_and(|a| a == "None") {
+                    n += 1;
+                }
+            }
+        }
+        if n > 0 {
+            found.push((rel, n));
+        }
+    }
+    found.sort();
+    let mut want: Vec<(String, usize)> = SITES.iter().map(|(p, n, _)| (p.to_string(), *n)).collect();
+    want.sort();
+    assert_eq!(found, want, "a type query passes no index: hand it the asker's (`Some(idx)`), or add the site with the reason it reads one file alone");
+}
+
 /// `Never` is a projection of the effect lane, made where the registry
 /// answers an expression or a call and nowhere else (`docs/adr/cfg-tier.md`
 /// §Effects, §Unbinding). A builtin row, a declared type, a plugin override or a

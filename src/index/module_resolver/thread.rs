@@ -369,7 +369,7 @@ fn descent(providers: &[Arc<CachedModule>], prefetch: bool) -> Vec<Ask> {
             if !matches!(sym.kind, SymKind::Sub | SymKind::Method) || !matches!(sym.detail, SymbolDetail::Sub { .. }) {
                 continue;
             }
-            if let Some(InferredType::ClassName(c)) = fa.symbol_return_type_via_bag(sym.id, None) {
+            if let Some(InferredType::ClassName(c)) = fa.symbol_return_type_stated(sym.id, None) {
                 asks.push(c);
             }
         }

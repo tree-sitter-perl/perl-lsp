@@ -361,15 +361,11 @@ impl FileAnalysis {
         best.map(|(t, _)| t)
     }
 
-    /// Query the witness bag via the reducer registry for a variable at
-    /// a position. Returns owned `InferredType` because the reducer may
-    /// synthesize a value not stored anywhere. A position is no recorded
-    /// read: a consumer typing the read at a ref asks
-    /// `inferred_type_via_bag_ctx` with `Ref::read_point`.
-    ///
-    /// The bag is the canonical store: `push_type_constraint` (TC
-    /// shape), `call_bindings` propagation, framework accessor
-    /// synthesis, and cross-file enrichment all push witnesses here.
+    /// Test-only: a variable's type at a position with no index, so a
+    /// chain through another file stops at the file's edge. Production
+    /// asks `inferred_type_via_bag_ctx` with the index it holds
+    /// (`layering_tests::type_queries_take_the_askers_index`).
+    #[cfg(test)]
     pub fn inferred_type_via_bag(&self, var_name: &str, point: Point) -> Option<InferredType> {
         self.inferred_type_via_bag_ctx(var_name, ReadPoint::position(point), None)
     }
@@ -823,6 +819,7 @@ impl FileAnalysis {
     ///
     /// `arity` is the number of *additional* args passed after the
     /// invocant on methods (or simply the arg count for plain subs).
+    #[cfg(test)]
     pub fn sub_return_type_at_arity(
         &self,
         sub_name: &str,
@@ -1242,22 +1239,12 @@ impl FileAnalysis {
     pub fn sub_return_type_local(&self, name: &str) -> Option<InferredType> {
         for sym in &self.symbols {
             if sym.name == name && matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                if let Some(t) = self.symbol_return_type_via_bag(sym.id, None) {
+                if let Some(t) = self.symbol_return_type_stated(sym.id, None) {
                     return Some(t);
                 }
             }
         }
         None
-    }
-
-    /// Get the return type of a named sub/method. Local definitions
-    /// first (via the bag's `Symbol(sym_id)` writeback), then imported
-    /// sub returns (resolved lazily through `query_sub_return_type`'s
-    /// walk of `module_index.find_exporters` into the cached module's
-    /// own `Symbol(_)` witnesses).
-    #[allow(dead_code)] // public type-query API; used by tooling/tests
-    pub fn sub_return_type(&self, name: &str) -> Option<InferredType> {
-        self.sub_return_type_at_arity(name, None)
     }
 
     /// How a call to this callable ends, as far as this file states

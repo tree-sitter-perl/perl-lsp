@@ -291,15 +291,15 @@ impl<'a> SubInfo<'a> {
     /// declaration states one, else what the body makes of it, through the
     /// canonical bag-aware query so framework rules (Mojo `$self` etc.)
     /// apply consistently across every consumer.
-    pub fn param_inferred_type(&self, param_name: &str) -> Option<InferredType> {
+    pub fn param_inferred_type(&self, param_name: &str, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
         let declared = match &self.primary.detail {
             SymbolDetail::Sub { params, .. } => params
                 .iter()
                 .find(|p| p.name == param_name)
-                .and_then(|p| self.analysis.param_declared_type(p, None)),
+                .and_then(|p| self.analysis.param_declared_type(p, idx)),
             _ => None,
         };
-        declared.or_else(|| self.analysis.inferred_type_via_bag(param_name, self.primary.span.end))
+        declared.or_else(|| self.analysis.inferred_type_via_bag_ctx(param_name, crate::model::witnesses::ReadPoint::position(self.primary.span.end), idx))
     }
 }
 

@@ -338,7 +338,7 @@ impl FileAnalysis {
             };
             // A union member shares storage with its siblings — surface the
             // overlay so the reader sees what else lives in those bytes.
-            match analysis.union_overlay(sym) {
+            match analysis.union_overlay(sym, module_index) {
                 Some(sibs) if !sibs.is_empty() => {
                     format!("{} — union member (overlays {})", base, sibs.join(", "))
                 }
@@ -523,7 +523,7 @@ impl FileAnalysis {
             // and the user can't tell which one the LSP resolved to.
             let is_sub = matches!(sym.detail, SymbolDetail::Sub { .. });
             let returns = is_sub
-                .then(|| self.symbol_return_type_via_bag(sym.id, None))
+                .then(|| self.symbol_return_type_via_bag_ctx(sym.id, None, module_index))
                 .flatten()
                 .filter(InferredType::is_known)
                 .map(|rt| self.render_type(&rt));

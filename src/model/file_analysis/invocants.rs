@@ -935,7 +935,7 @@ impl FileAnalysis {
             return None;
         }
         let bare = split_qualified(invocant, self.names()).1;
-        if let Some(InferredType::ClassName(c)) = self.sub_return_type_at_arity(bare, Some(0)) {
+        if let Some(InferredType::ClassName(c)) = self.sub_return_type_at_arity_ctx(bare, Some(0), module_index) {
             return Some(InferredType::ClassName(c));
         }
         Some(InferredType::ClassName(self.class_spelling_identity(invocant, point)))
@@ -996,7 +996,7 @@ impl FileAnalysis {
         scope: ScopeId,
         point: Point,
     ) -> Option<String> {
-        self.invocant_classes_in_scope(invocant, scope, point).single().map(str::to_string)
+        self.invocant_classes_in_scope(invocant, scope, point, None).single().map(str::to_string)
     }
 
     /// The value the invocant written `text` (the token left of `->`)
@@ -1009,26 +1009,26 @@ impl FileAnalysis {
     /// `$r->to(...)` must not pretend `to` is the enclosing package's). A
     /// bareword naming a sub whose zero-argument call returns a class is
     /// that call, as Perl reads it; any other bareword is a class spelling.
-    pub fn invocant_text_type(&self, text: &str, point: Point) -> Option<InferredType> {
-        self.invocant_text_type_in(text, self.scope_at(point).unwrap_or(ScopeId(0)), point)
+    pub fn invocant_text_type(&self, text: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        self.invocant_text_type_in(text, self.scope_at(point).unwrap_or(ScopeId(0)), point, idx)
     }
 
-    pub(super) fn invocant_text_type_in(&self, text: &str, scope: ScopeId, point: Point) -> Option<InferredType> {
+    pub(super) fn invocant_text_type_in(&self, text: &str, scope: ScopeId, point: Point, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
         use crate::model::conventions::InvocantText;
         let enclosing = || self.enclosing_class_for_scope(scope).map(InferredType::ClassName);
         match InvocantText::parse(text) {
             InvocantText::CurrentPackage | InvocantText::PositionalReceiver => enclosing(),
             InvocantText::NonScalar(_) => None,
             InvocantText::Scalar(_) => {
-                let bag = self.inferred_type_via_bag(text, point);
-                if bag.as_ref().is_some_and(|t| !self.dispatch_classes_of(t, None).is_empty()) {
+                let bag = self.inferred_type_via_bag_ctx(text, crate::model::witnesses::ReadPoint::position(point), idx);
+                if bag.as_ref().is_some_and(|t| !self.dispatch_classes_of(t, idx).is_empty()) {
                     return bag;
                 }
                 self.is_receiver_at(text, point).then(enclosing).flatten().or(bag)
             }
             InvocantText::Bareword(b) => {
                 let bare = split_qualified(b, self.names()).1;
-                match self.sub_return_type_at_arity(bare, Some(0)) {
+                match self.sub_return_type_at_arity_ctx(bare, Some(0), idx) {
                     Some(t @ InferredType::ClassName(_)) => Some(t),
                     _ => Some(InferredType::ClassName(self.class_spelling_identity(b, point))),
                 }
@@ -1038,16 +1038,16 @@ impl FileAnalysis {
 
     /// The classes `invocant_text_type` dispatches to, one per value the
     /// invocant may be.
-    pub fn invocant_text_classes(&self, invocant: Option<&str>, point: Point) -> ReceiverClasses {
+    pub fn invocant_text_classes(&self, invocant: Option<&str>, point: Point, idx: Option<&dyn CrossFileLookup>) -> ReceiverClasses {
         invocant
-            .and_then(|text| self.invocant_text_type(text, point))
-            .map(|t| self.dispatch_classes_of(&t, None))
+            .and_then(|text| self.invocant_text_type(text, point, idx))
+            .map(|t| self.dispatch_classes_of(&t, idx))
             .unwrap_or_default()
     }
 
-    pub(super) fn invocant_classes_in_scope(&self, invocant: &str, scope: ScopeId, point: Point) -> ReceiverClasses {
-        self.invocant_text_type_in(invocant, scope, point)
-            .map(|t| self.dispatch_classes_of(&t, None))
+    pub(super) fn invocant_classes_in_scope(&self, invocant: &str, scope: ScopeId, point: Point, idx: Option<&dyn CrossFileLookup>) -> ReceiverClasses {
+        self.invocant_text_type_in(invocant, scope, point, idx)
+            .map(|t| self.dispatch_classes_of(&t, idx))
             .unwrap_or_default()
     }
 

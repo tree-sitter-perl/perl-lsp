@@ -2332,7 +2332,7 @@ fn declare_slots(
     let owners: Vec<Option<String>> = writes
         .iter()
         .map(|w| {
-            fa.inferred_type_via_bag(&w.receiver, w.symbol.start)
+            fa.inferred_type_via_bag_ctx(&w.receiver, crate::model::witnesses::ReadPoint::position(w.symbol.start), None)
                 .and_then(|t| t.class_name().map(str::to_string))
         })
         .collect();

@@ -1762,7 +1762,7 @@ sub disagree {
         .iter()
         .find(|s| s.name == "choose" && matches!(s.kind, SymKind::Sub))
         .expect("sub choose");
-    let return_type = fa.symbol_return_type_via_bag(choose.id, None);
+    let return_type = fa.symbol_return_type_stated(choose.id, None);
     assert!(
         matches!(&return_type, Some(InferredType::FirstParam { package }) if package == "MyApp::Widget")
             || matches!(&return_type, Some(InferredType::ClassName(n)) if n == "MyApp::Widget"),
@@ -1775,7 +1775,7 @@ sub disagree {
         .iter()
         .find(|s| s.name == "literal_mix" && matches!(s.kind, SymKind::Sub))
         .expect("sub literal_mix");
-    let return_type = fa.symbol_return_type_via_bag(literal.id, None);
+    let return_type = fa.symbol_return_type_stated(literal.id, None);
     assert_eq!(
         return_type,
         Some(InferredType::Numeric),
@@ -1787,7 +1787,7 @@ sub disagree {
         .iter()
         .find(|s| s.name == "disagree" && matches!(s.kind, SymKind::Sub))
         .expect("sub disagree");
-    let return_type = fa.symbol_return_type_via_bag(disagree.id, None);
+    let return_type = fa.symbol_return_type_stated(disagree.id, None);
     assert_eq!(
         return_type,
         Some(join(&InferredType::Numeric, &InferredType::String, &Unordered)),
@@ -3521,8 +3521,8 @@ shop->buy;
         "#,
     );
     let point = Point { row: 7, column: 6 };
-    assert_eq!(fa.invocant_text_classes(Some("shop"), point).single(), Some("Shop"));
-    assert_eq!(fa.invocant_text_type("shop", point), Some(InferredType::ClassName("Shop".into())));
+    assert_eq!(fa.invocant_text_classes(Some("shop"), point, None).single(), Some("Shop"));
+    assert_eq!(fa.invocant_text_type("shop", point, None), Some(InferredType::ClassName("Shop".into())));
 }
 
 /// A receiver reassigned in its method dispatches on its new value: the
@@ -3544,7 +3544,7 @@ sub m {
         "#,
     );
     let point = Point { row: 9, column: 10 };
-    assert_eq!(fa.invocant_text_classes(Some("$self"), point).single(), Some("Other"));
+    assert_eq!(fa.invocant_text_classes(Some("$self"), point, None).single(), Some("Other"));
 }
 
 /// Demand is what a file uses: its imports, its parents, and every package

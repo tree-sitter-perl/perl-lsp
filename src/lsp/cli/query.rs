@@ -158,7 +158,7 @@ pub(crate) fn cli_type_at(file: &str, line_str: &str, col_str: &str) {
     }
     // Check symbols
     if let Some(sym) = analysis.symbol_at(point) {
-        if let Some(ty) = analysis.inferred_type_via_bag(&sym.name, point) {
+        if let Some(ty) = analysis.inferred_type_via_bag_ctx(&sym.name, crate::model::witnesses::ReadPoint::position(point), None) {
             println!("{}", file_analysis::format_inferred_type(&ty));
             return;
         }
@@ -913,7 +913,7 @@ fn outline_json(analysis: &file_analysis::FileAnalysis) -> String {
                     .collect();
                 entry["params"] = serde_json::json!(param_names);
             }
-            if let Some(rt) = analysis.symbol_return_type_via_bag(sym.id, None) {
+            if let Some(rt) = analysis.symbol_return_type_stated(sym.id, None) {
                 entry["return_type"] = serde_json::json!(file_analysis::format_inferred_type(&rt));
             }
             if is_method {
@@ -1497,18 +1497,18 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
         let probe = sym.span.end;
 
         let bag_default = analysis
-            .sub_return_type_at_arity(&sym.name, None)
+            .sub_return_type_at_arity_ctx(&sym.name, None, Some(&module_index))
             .as_ref()
             .map(file_analysis::format_inferred_type);
         let mut by_arity = serde_json::Map::new();
         for arity in 0u32..=2 {
-            if let Some(t) = analysis.sub_return_type_at_arity(&sym.name, Some(arity)) {
+            if let Some(t) = analysis.sub_return_type_at_arity_ctx(&sym.name, Some(arity), Some(&module_index)) {
                 by_arity.insert(arity.to_string(), serde_json::json!(file_analysis::format_inferred_type(&t)));
             }
         }
 
         let raw_return = analysis
-            .symbol_return_type_via_bag(sym.id, None)
+            .symbol_return_type_stated(sym.id, None)
             .as_ref()
             .map(file_analysis::format_inferred_type);
 

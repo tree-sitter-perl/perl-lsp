@@ -4,12 +4,12 @@
 use super::*;
 
 impl FileAnalysis {
-    /// Bag-routed query: "what does `Symbol(sym_id)` return at this
-    /// arity?" Runs through the full reducer registry — Plugin
-    /// overrides dominate, then arity dispatch, then `SubReturnReducer`
-    /// (which claims plain writeback-pushed `InferredType` witnesses).
-    /// Returns `None` when nothing in the bag answers.
-    pub(crate) fn symbol_return_type_via_bag(
+    /// What this file states `Symbol(sym_id)` returns at this arity, no
+    /// other file consulted: the Surface's `ret`, the resolver's descent
+    /// and the cross-file chase read the file as written. A reader that
+    /// wants the answer asks `symbol_return_type_via_bag_ctx` with its
+    /// index, since a chain through another file answers only there.
+    pub(crate) fn symbol_return_type_stated(
         &self,
         sym_id: SymbolId,
         arg_count: Option<usize>,
@@ -45,7 +45,7 @@ impl FileAnalysis {
         Some((Point { row: line, column: 0 }, format!("{lead}{stmt}")))
     }
 
-    /// As `symbol_return_type_via_bag`, but with a `ModuleIndex` so the
+    /// As `symbol_return_type_stated`, but with a `ModuleIndex` so the
     /// reducer chase can cross module boundaries — the sub's body may return
     /// a value typed by a cross-file method chain (`my $m = Foo->new->bar; …;
     /// return $m`). Without the index that chain dies at the boundary and the
@@ -543,7 +543,7 @@ impl FileAnalysis {
     /// The other members overlaying `sym`'s storage — Variables sharing its
     /// union body scope, rendered `name: type` (bare name when untyped).
     /// `None` when `sym` isn't a union member.
-    pub fn union_overlay(&self, sym: &Symbol) -> Option<Vec<String>> {
+    pub fn union_overlay(&self, sym: &Symbol, idx: Option<&dyn CrossFileLookup>) -> Option<Vec<String>> {
         self.union_container_of(sym)?;
         Some(
             self.symbols
@@ -554,7 +554,7 @@ impl FileAnalysis {
                         && matches!(s.kind, SymKind::Variable | SymKind::Field)
                 })
                 .map(|s| {
-                    match self.inferred_type_via_bag(&s.name, s.span.end) {
+                    match self.inferred_type_via_bag_ctx(&s.name, crate::model::witnesses::ReadPoint::position(s.span.end), idx) {
                         Some(ty) => format!("{}: {}", s.name, s.display_type(&ty)),
                         None => s.name.clone(),
                     }
