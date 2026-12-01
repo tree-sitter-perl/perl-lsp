@@ -749,6 +749,33 @@ my $p = Plain->run(count => 1);
 /// looking for `=>` and would have missed the bare-comma form
 /// — letting cursor-on-key in the bare-comma shape land on
 /// the broad MethodCall ref, which renames the wrong token.
+/// A method call whose callee takes a place before its names
+/// (`my ($self, $msg, %o) = @_`) passes its pairs after that place: the
+/// callee says at query time where they begin, so `"msg"` passes no key
+/// and `got` / `caller` are the callee's named inputs.
+#[test]
+fn method_call_pairs_begin_where_the_callee_names_begin() {
+    let src = "\
+package Parser;
+sub new { bless {}, shift }
+sub exception { my ($self, $msg, %o) = @_; return $o{got} }
+sub run { my ($self) = @_; $self->exception('msg', caller => 1, got => 2) }
+";
+    let fa = build_fa(src);
+    let owner_of = |name: &str| {
+        let r = fa
+            .refs()
+            .iter()
+            .find(|r| r.target_name == name && r.span.start.row == 3 && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+            .unwrap_or_else(|| panic!("a candidate for `{name}`"));
+        fa.key_owner(r, None)
+    };
+    assert_eq!(owner_of("msg"), None, "the callee takes `msg` by place");
+    let input = |o: Option<HashKeyOwner>| matches!(o, Some(HashKeyOwner::Input { ref name, .. }) if &**name == "exception");
+    assert!(input(owner_of("caller")), "caller: {:?}", owner_of("caller"));
+    assert!(input(owner_of("got")), "got: {:?}", owner_of("got"));
+}
+
 #[test]
 fn red_pin_hash_key_access_emission_is_position_based() {
     // Same `has`-emitted def, two call shapes. Both should land
@@ -811,19 +838,15 @@ my $a = MooApp->new('name', 'alice');
         "both forms must produce the same Sub{{MooApp, new}} owner",
     );
 
-    // Even-indexed args ARE keys; odd-indexed (values) must
-    // NOT get a HashKeyAccess regardless of whether they happen
-    // to look like a key string. `'alice'` at idx 1 stays a value.
+    // Even-indexed args ARE keys; an odd-indexed one (a value) is at
+    // most a candidate the callee turns down: it passes no key and has
+    // no owner, whether or not it looks like a key string. `'alice'` at
+    // idx 1 stays a value.
     for fa in [&fa_fat, &fa_bare] {
-        let alice_access: Vec<_> = fa
-            .refs()
-            .iter()
-            .filter(|r| r.target_name == "alice" && matches!(r.kind, RefKind::HashKeyAccess { .. }))
-            .collect();
-        assert!(
-            alice_access.is_empty(),
-            "value-position arg must never become a HashKeyAccess",
-        );
+        for r in fa.refs().iter().filter(|r| r.target_name == "alice" && matches!(r.kind, RefKind::HashKeyAccess { .. })) {
+            assert!(fa.passed_key_call(r, None).is_none(), "value-position arg must never pass a key");
+            assert_eq!(fa.key_owner(r, None), None, "value-position arg must never be owned");
+        }
     }
 
     // Multi-pair, all bare commas — `('a', 1, 'b', 2)`. Both

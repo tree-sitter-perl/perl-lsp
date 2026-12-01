@@ -294,8 +294,25 @@ impl FileAnalysis {
 
     /// The callee of the call a key is passed to.
     pub fn arg_key_callee(&self, key: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
+        self.callee_of(self.passed_key_call(key, index)?, index)
+    }
+
+    /// The call a key argument passes its key to. A flat candidate the
+    /// build recorded by its place is a key only from where the callee's
+    /// names begin, every other argument from there
+    /// (`sub exception { my ($self, $msg, %o) = @_ }`: in
+    /// `$self->exception("msg", got => 1)` `got` is a key, `"msg"` is not);
+    /// a callee nothing names takes its names from the first argument.
+    pub fn passed_key_call(&self, key: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<&Ref> {
         let crate::model::witnesses::RefIdx(i) = key.arg_key_call()?;
-        self.callee_of(self.refs.get(i as usize)?, index)
+        let call = self.refs.get(i as usize)?;
+        if let Some(arg) = key.arg_key_arg() {
+            let offset = self.callee_of(call, index).map_or(0, |c| c.named_offset(self, index)) as u32;
+            if arg < offset || (arg - offset) % 2 == 1 {
+                return None;
+            }
+        }
+        Some(call)
     }
 
     /// The callee of the call whose callee token starts at `at` — a

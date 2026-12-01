@@ -1030,7 +1030,10 @@ impl FileAnalysis {
         key_ref: &Ref,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<HashKeyOwner> {
-        let enclosing_call = key_ref.arg_key_call().and_then(|crate::model::witnesses::RefIdx(i)| self.refs.get(i as usize));
+        let enclosing_call = match key_ref.arg_key_call() {
+            Some(_) => Some(self.passed_key_call(key_ref, module_index)?),
+            None => None,
+        };
 
         // A receiver whose type claims the method's argument keys
         // (`ParametricType::method_arg_owner`: a ResultSet's `search`

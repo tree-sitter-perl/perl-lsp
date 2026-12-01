@@ -2348,6 +2348,15 @@ impl Ref {
         }
     }
 
+    /// The written argument a flat key candidate is, counted from the
+    /// first; `None` for a key whose place the build settled.
+    pub fn arg_key_arg(&self) -> Option<u32> {
+        match self.binding.as_ref()? {
+            RefBinding::CallArgKey { arg, .. } => *arg,
+            _ => None,
+        }
+    }
+
     /// The written argument whose hash literal a call's key sits in;
     /// `None` for a key passed by name.
     pub fn arg_key_place(&self) -> Option<u32> {
@@ -2944,6 +2953,12 @@ pub enum RefBinding {
         /// by name.
         #[serde(default)]
         place: Option<u32>,
+        /// The written argument a flat candidate is, counted from the
+        /// first (`$o->m("msg", got => 1)`: `got` is 1), where the build
+        /// could not tell where the callee's names begin. Whether it is a
+        /// key is the callee's to say (`FileAnalysis::passed_key_call`).
+        #[serde(default)]
+        arg: Option<u32>,
     },
     /// `HashKeyAccess` on the value the `MethodCall` at `call` returns
     /// (`$obj->conf->{host}`). The owner is the keys that call returns,
