@@ -1737,18 +1737,12 @@ impl<'a> Builder<'a> {
             end: Point { row: 0, column: 0 },
         };
         for (plugin_id, ov) in pairs {
-            // A `Method` override is a framework fact about a class —
-            // "method `name` on `class` returns T" — independent of
-            // whether that class is defined locally. Publish it on the
-            // class-keyed attachment so a method call resolves through
-            // `MemberReturnsReducer` even when the home class (e.g.
-            // `Mojolicious::Routes::Route`) lives in external @INC and
-            // isn't indexed: the declarative type IS the answer, no
-            // local symbol required. This is what lets a route-builder
-            // chain (`$r->any(...)->to(...)`) keep its receiver typed —
-            // and therefore brand — without a vendored Mojolicious.
-            // Sub overrides stay symbol-keyed (they name a package
-            // function, not a class method).
+            // A `Method` override states a fact about a class, so it lives
+            // where the class does: the file declaring it carries the
+            // class-keyed fact, at the declaration, and every other file
+            // reaches it through the cross-file `Member` walk. It covers a
+            // method the class answers without declaring (generated,
+            // `AUTOLOAD`); a declared one is answered by its symbol below.
             let payload = ov.return_type.as_ref().map(|r| match r {
                 plugin::OverrideReturn::Type(t) => WitnessPayload::InferredType(t.clone()),
                 plugin::OverrideReturn::Expr(e) => WitnessPayload::ReturnExpr(e.clone()),
@@ -1756,13 +1750,21 @@ impl<'a> Builder<'a> {
             let effect = ov.ends.as_deref().map(|e| {
                 WitnessPayload::Effect(crate::model::witnesses::Effect::Ends(plugin::OverrideEnds::set(e)))
             });
-            if let plugin::OverrideTarget::Method { class, name } = &ov.target {
+            let home = match &ov.target {
+                plugin::OverrideTarget::Method { class, name } => self
+                    .namespace_ranges
+                    .iter()
+                    .find(|r| r.namespace == *class)
+                    .map(|r| (class, name, Span { start: r.span.start, end: r.span.start })),
+                plugin::OverrideTarget::Sub { .. } => None,
+            };
+            if let Some((class, name, at)) = home {
                 if let Some(payload) = &payload {
                     self.push_witness(Witness {
                         attachment: WitnessAttachment::returns_of(class.clone(), name.clone()),
                         source: WitnessSource::Plugin(plugin_id.clone()),
                         payload: payload.clone(),
-                        span: zero,
+                        span: at,
                     });
                 }
                 if let Some(effect) = &effect {
@@ -1770,7 +1772,7 @@ impl<'a> Builder<'a> {
                         attachment: WitnessAttachment::effects_of(class.clone(), name.clone()),
                         source: WitnessSource::Plugin(plugin_id.clone()),
                         payload: effect.clone(),
-                        span: zero,
+                        span: at,
                     });
                 }
             }

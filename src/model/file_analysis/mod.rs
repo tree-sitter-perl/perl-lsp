@@ -497,16 +497,9 @@ impl FileAnalysis {
             .collect();
         // A class the type of one of this file's values names is one its
         // chains walk through, whether or not any token spells it
-        // (`->resultset('X')` is a `DBIx::Class::ResultSet`). A class-keyed
-        // fact (`Member`) states something about a class wherever it is
-        // used, and is no use of it here.
-        use crate::model::witnesses::{WitnessAttachment as At, WitnessPayload};
+        // (`->resultset('X')` is a `DBIx::Class::ResultSet`).
         for w in self.witnesses.all() {
-            let a_value_here = matches!(
-                w.attachment,
-                At::Variable { .. } | At::Expression(_) | At::Expr(_) | At::Symbol(_) | At::SymbolReturnArm(_) | At::BranchArm(_)
-            );
-            if let (true, WitnessPayload::InferredType(t)) = (a_value_here, &w.payload) {
+            if let crate::model::witnesses::WitnessPayload::InferredType(t) = &w.payload {
                 t.for_each_class_name(&mut |c| out.push(c.to_string()));
             }
         }

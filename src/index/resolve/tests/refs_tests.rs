@@ -1117,7 +1117,7 @@ sub create { }
     // The route controller `'Users'` is a plugin-bridged token resolved at
     // query time; an (empty) index hands the highlights projection the plugin
     // resolver, which finds the local `package Users` owning `create`.
-    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let idx = crate::index::module_index::stub_index::with_mojo_stubs();
     let store = OpenDocs::new();
     let highlights_at = |pt: tree_sitter::Point| {
         resolve(
@@ -1196,7 +1196,7 @@ fn references_cross_file_method_respects_class_scope() {
     use tree_sitter::Parser;
 
     let store = OpenDocs::new();
-    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let idx = crate::index::module_index::stub_index::with_mojo_stubs();
     let parse_build = |source: &str| {
         let mut parser = Parser::new();
         parser

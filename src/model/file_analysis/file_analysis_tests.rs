@@ -2129,7 +2129,7 @@ fn test_route_controller_token_resolves_cross_file() {
         "#,
     );
 
-    let idx = ModuleIndex::new_for_test();
+    let idx = crate::index::module_index::stub_index::with_mojo_stubs();
     idx.register_workspace_module(
         std::path::PathBuf::from("/tmp/Some_App_Controller_Users.pm"),
         Arc::new(controller),
@@ -2206,7 +2206,7 @@ fn test_partial_route_brand_composes_with_camelize_cross_file() {
         "#,
     );
 
-    let idx = ModuleIndex::new_for_test();
+    let idx = crate::index::module_index::stub_index::with_mojo_stubs();
     idx.register_workspace_module(
         std::path::PathBuf::from("/tmp/GenericCo_Controller_Alerts.pm"),
         Arc::new(alerts),
@@ -2293,7 +2293,7 @@ fn test_route_controller_token_disambiguates_by_ownership() {
         "#,
     );
 
-    let idx = ModuleIndex::new_for_test();
+    let idx = crate::index::module_index::stub_index::with_mojo_stubs();
     idx.register_workspace_module(
         std::path::PathBuf::from("/tmp/Alpha_Reports.pm"),
         Arc::new(decoy),

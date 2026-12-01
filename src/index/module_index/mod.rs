@@ -327,3 +327,7 @@ pub fn package_names(analysis: &FileAnalysis) -> Vec<(String, bool)> {
 #[cfg(test)]
 #[path = "module_index_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "stub_index_test.rs"]
+pub(crate) mod stub_index;

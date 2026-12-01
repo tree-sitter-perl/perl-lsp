@@ -617,12 +617,12 @@ fn run_one(
             let (_s, _t, analysis) = parse_file(file)?;
             resolve_imports_blocking(idx, &analysis);
             if let Some(r) = analysis.ref_at(point) {
-                if let Some(ty) = analysis.inferred_type_via_bag_ctx(&r.target_name, r.read_point(), None) {
+                if let Some(ty) = analysis.inferred_type_via_bag_ctx(&r.target_name, r.read_point(), Some(idx)) {
                     return Ok(file_analysis::format_inferred_type(&ty));
                 }
             }
             if let Some(sym) = analysis.symbol_at(point) {
-                if let Some(ty) = analysis.inferred_type_via_bag(&sym.name, point) {
+                if let Some(ty) = analysis.inferred_type_via_bag_ctx(&sym.name, crate::model::witnesses::ReadPoint::position(point), Some(idx)) {
                     return Ok(file_analysis::format_inferred_type(&ty));
                 }
             }
