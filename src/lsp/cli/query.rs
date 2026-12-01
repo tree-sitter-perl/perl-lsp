@@ -102,69 +102,20 @@ pub(crate) fn cli_check(args: &[String]) {
     }
 }
 
-/// --outline <file> — Document symbol outline
-pub(crate) fn cli_outline(file: &str) {
-    let (_source, _tree, analysis) = or_exit(parse_file(file));
-    println!("{}", outline_json(&analysis));
-}
-
-/// --hover <file> <line> <col> — single-file type info and docs (no index).
-/// The cross-file form (`--hover <root> ...`) routes through `cli_cursor` so it
-/// can never drift from `--batch`; this no-root form has no index, so it keeps
-/// its own path.
-pub(crate) fn cli_hover_single_file(file: &str, line_str: &str, col_str: &str) {
-    let point = parse_point(line_str, col_str);
-    let (source, _tree, analysis) = or_exit(parse_file(file));
-    // A language without the analysis-native `hover_info` renderer gets the
-    // language-agnostic set projection (matches the LSP); no index here, so
-    // cross-file function hover is unavailable in this form (use the root
-    // form for that).
-    let driver = language_driver::LanguageRegistry::served();
-    let markdown = if !driver.caps().hover_info {
-        let files = open_docs::OpenDocs::new();
-        let cs = resolve::resolve(
-            &files,
-            &analysis,
-            open_docs::FileKey::Path(CanonicalPath::resolve(file)),
-            point,
-            None,
-            resolve::OverrideScope::default(),
-        )
-        .with_source(&source);
-        symbols::pack_hover_markdown(&cs, driver.id())
-    } else {
-        analysis.hover_info(point, &source, None)
+/// --outline <root> <file> — Document symbol outline
+pub(crate) fn cli_outline(root: &str, file: &str) {
+    super::lock_for_file(std::path::Path::new(file));
+    let (ws, idx) = cli_full_startup(root);
+    let req = BatchReq {
+        id: String::new(),
+        q: "outline".into(),
+        file: file.to_string(),
+        line: 0,
+        col: 0,
+        query: None,
+        newname: None, text: None,
     };
-    if let Some(markdown) = markdown {
-        println!("{}", markdown);
-    } else {
-        eprintln!("No hover info at {}:{}", line_str, col_str);
-        super::exit_with(1, "exit");
-    }
-}
-
-/// --type-at <file> <line> <col> — Single type query
-pub(crate) fn cli_type_at(file: &str, line_str: &str, col_str: &str) {
-    let (_source, _tree, analysis) = or_exit(parse_file(file));
-    let point = parse_point(line_str, col_str);
-
-    // Check refs for inferred type — route through the witness bag
-    // so framework / branch / arity rules refine the answer.
-    if let Some(r) = analysis.ref_at(point) {
-        if let Some(ty) = analysis.inferred_type_via_bag_ctx(&r.target_name, r.read_point(), None) {
-            println!("{}", file_analysis::format_inferred_type(&ty));
-            return;
-        }
-    }
-    // Check symbols
-    if let Some(sym) = analysis.symbol_at(point) {
-        if let Some(ty) = analysis.inferred_type_via_bag_ctx(&sym.name, crate::model::witnesses::ReadPoint::position(point), None) {
-            println!("{}", file_analysis::format_inferred_type(&ty));
-            return;
-        }
-    }
-    eprintln!("No type info at {}:{}", line_str, col_str);
-    super::exit_with(1, "exit");
+    print_run_one(&ws, &idx, &req, CoordFmt::ZeroBasedByte);
 }
 
 /// Run `run_one` and reproduce the single-mode contract: `Ok` to stdout,
@@ -779,7 +730,7 @@ fn run_one(
         "outline" => {
             let (_s, _t, analysis) = parse_file(file)?;
             resolve_imports_blocking(idx, &analysis);
-            Ok(outline_json(&analysis))
+            Ok(outline_json(&analysis, idx))
         }
         "workspace-symbol" => {
             let q = req.query.clone().unwrap_or_default().to_lowercase();
@@ -867,9 +818,8 @@ fn key_display(key: &open_docs::FileKey) -> String {
     }
 }
 
-/// Document-symbol outline as the pretty-JSON array string (shared by
-/// `cli_outline` and `run_one`).
-fn outline_json(analysis: &file_analysis::FileAnalysis) -> String {
+/// Document-symbol outline as the pretty-JSON array string.
+fn outline_json(analysis: &file_analysis::FileAnalysis, idx: &module_index::ModuleIndex) -> String {
     let mut results = Vec::new();
     let mut seen: std::collections::HashSet<(String, String, usize, usize)> =
         std::collections::HashSet::new();
@@ -913,7 +863,7 @@ fn outline_json(analysis: &file_analysis::FileAnalysis) -> String {
                     .collect();
                 entry["params"] = serde_json::json!(param_names);
             }
-            if let Some(rt) = analysis.symbol_return_type_stated(sym.id, None) {
+            if let Some(rt) = analysis.symbol_return_type_via_bag_ctx(sym.id, None, Some(idx)) {
                 entry["return_type"] = serde_json::json!(file_analysis::format_inferred_type(&rt));
             }
             if is_method {
@@ -1507,11 +1457,6 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
             }
         }
 
-        let raw_return = analysis
-            .symbol_return_type_stated(sym.id, None)
-            .as_ref()
-            .map(file_analysis::format_inferred_type);
-
         let param_entries: Vec<_> = params
             .iter()
             .map(|p| {
@@ -1662,7 +1607,6 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
             "is_method": is_method,
             "line": sym.selection_span.start.row,
             "params": param_entries,
-            "raw_return_type": raw_return,
             "bag_return_type": bag_default,
             "bag_return_type_at_arity": serde_json::Value::Object(by_arity),
             "symbol_witness_count": symbol_witness_count,

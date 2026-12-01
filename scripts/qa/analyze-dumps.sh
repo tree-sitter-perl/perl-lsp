@@ -2,9 +2,7 @@
 # Usage: ./scripts/qa/analyze-dumps.sh [DUMPS_DIR]
 # Categorizes type-inference findings across a directory of
 # `--dump-package` JSON outputs:
-#   - per-package raw/bag coverage table
-#   - subs where Symbol.return_type is set but bag is null
-#   - subs where Symbol.return_type and bag disagree
+#   - per-package return-type coverage table
 #   - non-framework classes where $self typed as the rep (HashRef/ArrayRef)
 #   - return_type_provenance distribution (PluginOverride / ReducerFold / Delegation / null)
 set -euo pipefail
@@ -22,32 +20,13 @@ for f in "${files[@]}"; do
     {
       pkg: .package,
       total: (.subs | length),
-      raw: ([.subs[] | select(.raw_return_type != null)] | length),
-      bag: ([.subs[] | select(.bag_return_type != null)] | length),
-      raw_no_bag: ([.subs[] | select(.raw_return_type != null and .bag_return_type == null)] | length),
-      raw_neq_bag: ([.subs[] | select(.raw_return_type != null and .bag_return_type != null and .raw_return_type != .bag_return_type)] | length)
-    } | "\(.pkg)\t\(.total)\t\(.raw)\t\(.bag)\t\(.raw_no_bag)\t\(.raw_neq_bag)"
+      bag: ([.subs[] | select(.bag_return_type != null)] | length)
+    } | "\(.pkg)\t\(.total)\t\(.bag)"
   ' "$f"
 done | sort | awk -F'\t' '
-  BEGIN { printf "%-45s %-6s %-6s %-6s %-12s %-12s\n", "package", "subs", "raw", "bag", "raw_no_bag", "raw_neq_bag" }
-  { printf "%-45s %-6s %-6s %-6s %-12s %-12s\n", $1, $2, $3, $4, $5, $6 }
+  BEGIN { printf "%-45s %-6s %-6s\n", "package", "subs", "typed" }
+  { printf "%-45s %-6s %-6s\n", $1, $2, $3 }
 '
-
-echo
-echo "=== Symbol.return_type set but bag is null ==="
-for f in "${files[@]}"; do
-  jq -r '.package as $p | .subs[]
-    | select(.raw_return_type != null and .bag_return_type == null)
-    | "\($p)\t\(.name)\tparams=\(.params|length)\traw=\(.raw_return_type)"' "$f"
-done | sort | uniq
-
-echo
-echo "=== Symbol.return_type and bag disagree ==="
-for f in "${files[@]}"; do
-  jq -r '.package as $p | .subs[]
-    | select(.raw_return_type != null and .bag_return_type != null and .raw_return_type != .bag_return_type)
-    | "\($p)\t\(.name)\tparams=\(.params|length)\traw=\(.raw_return_type)\tbag=\(.bag_return_type)"' "$f"
-done | sort | uniq
 
 echo
 echo "=== bless-rep precedence: \$self typed as rep in non-framework classes ==="
