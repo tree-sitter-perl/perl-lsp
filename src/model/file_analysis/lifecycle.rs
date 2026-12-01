@@ -79,7 +79,6 @@ impl FileAnalysis {
             provisional_dispatches,
             guard_sites,
             arrow_deref_sites,
-            gated_param_types,
             attr_projections,
             reassigned_vars,
             key_writes,
@@ -117,7 +116,6 @@ impl FileAnalysis {
             provisional_dispatches,
             guard_sites,
             arrow_deref_sites,
-            gated_param_types,
             attr_projections,
             reassigned_vars,
             key_writes,
@@ -1402,7 +1400,6 @@ impl FileAnalysis {
         h.cpp_extras += vcap(&self.provisional_dispatches)
             + vcap(&self.guard_sites)
             + vcap(&self.arrow_deref_sites)
-            + vcap(&self.gated_param_types)
             + vcap(&self.attr_projections)
             + vcap(&self.key_writes)
             + vcap(&self.flow_edges)

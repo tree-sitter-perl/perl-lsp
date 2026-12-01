@@ -1639,3 +1639,22 @@ $h->(retries => 2);
     assert_eq!(def(5, 5), Some((1, 29)), "$f's anon sub, not $o's");
     assert_eq!(def(6, 5), Some((3, 23)), "\\&g's sub");
 }
+
+/// A hash handed to a call is that call's argument. What the sub returns is
+/// the call's value, so the hash's keys are no keys of the sub's return.
+#[test]
+fn a_hash_passed_to_a_returned_call_is_not_the_subs_return() {
+    let fa = build_fa(
+        "package P;\nsub passes { my $q = shift; return $q->enqueue(task => [], { priority => 5 }) }\nsub returns { return { priority => 5 } }\nsub blesses { my $c = shift; return bless({ priority => 5 }, $c) }\n",
+    );
+    let owners: Vec<&str> = fa
+        .symbols()
+        .iter()
+        .filter(|s| s.name == "priority")
+        .filter_map(|s| match &s.detail {
+            SymbolDetail::HashKeyDef { owner: HashKeyOwner::Sub { name, .. }, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(owners, vec!["returns", "blesses"]);
+}

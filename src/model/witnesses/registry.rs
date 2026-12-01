@@ -89,6 +89,15 @@ impl FreeAsk {
 /// fan-out is point-free).
 type FanOutKey = (FanOut, Option<String>, Option<u32>);
 
+/// Which files a class ladder asks (`class_candidates`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CandidateHop {
+    /// The files declaring the class.
+    Declarers,
+    /// The files bridging the ladder's callable to the class.
+    Bridging,
+}
+
 /// What the class-keyed fallback ladder (`ReducerRegistry::class_fallback`)
 /// needs to know about an attachment, read off the attachment once so the
 /// ladder never asks which kind it serves.
@@ -2089,9 +2098,12 @@ impl ReducerRegistry {
     ///   2. the class's ancestry (`parents_of`: local ∪ cross-file ∪ the
     ///      app-surface edge), the same attachment re-keyed per parent in MRO
     ///      order;
-    ///   3. plugin-namespace bridges — callable entities in other files
-    ///      bridged to the class, asked by `Symbol(sym.id)` (per-FA SymbolIds
-    ///      can't be portably edge-encoded).
+    ///   3. for a callable, the files whose plugin namespaces bridge one by
+    ///      that name to the class (`$app->helper(x => sub {...})` makes `x`
+    ///      a method of the app surface), asked like a candidate: their bag
+    ///      carries `Member{class, name} → Edge(Symbol(entity))`. Last, as
+    ///      Perl's dispatch reaches such a helper only after the real MRO
+    ///      misses, and listed only when the hops above answered nothing.
     ///
     /// The shared visited set breaks local and cross-file cycles.
     ///
@@ -2134,7 +2146,23 @@ impl ReducerRegistry {
                 }
             }
         }
-        ladder.cross_file.then(|| Self::class_bridges(ctx, ladder)).flatten().or_else(|| rungs.rest())
+        if ladder.callable.is_some() {
+            match ctx.module_index {
+                _ if !ladder.cross_file => {}
+                Some(idx) => {
+                    if let Some(v) = self.class_candidates(bag, q, state, ctx, idx, ladder, CandidateHop::Bridging) {
+                        if let Some(v) = rungs.offer(ladder, v) {
+                            return Some(v);
+                        }
+                    }
+                }
+                // A bridging file is a candidate the bake cannot enumerate:
+                // counted, not poisoned. The consult side asks the index
+                // (`class_is_bridged_to`) before trusting what this map says.
+                None => super::note_bake_exit("bridge", false),
+            }
+        }
+        rungs.rest()
     }
 
     /// Hop (1) of `class_fallback` as a fan-out node (`fan_out_node`). Only
@@ -2152,7 +2180,7 @@ impl ReducerRegistry {
         ladder: &ClassLadder,
     ) -> Option<ReducedValue> {
         let key = (FanOut::Class(q.attachment.clone()), receiver_key(&q.receiver), ladder.arity(q));
-        state.fan_out_node(key, |state| self.class_candidates(bag, q, state, ctx, idx, ladder))
+        state.fan_out_node(key, |state| self.class_candidates(bag, q, state, ctx, idx, ladder, CandidateHop::Declarers))
     }
 
     /// Hop (2) of `class_fallback`: the attachment re-keyed per parent, MRO
@@ -2205,90 +2233,10 @@ impl ReducerRegistry {
         rungs.rest()
     }
 
-    /// Hop (3) of `class_fallback`: callable entities other files' plugin
-    /// namespaces bridged to the class.
-    fn class_bridges(ctx: &BagContext, ladder: &ClassLadder) -> Option<ReducedValue> {
-        let callable = ladder.callable?;
-        let Some(idx) = ctx.module_index else {
-            // NOT a poison and NOT a residual. A bridge target is a per-file
-            // `SymbolId` that no portable key can name, so it would poison
-            // every chase — 99.96% of them, measured. The consult-side guard
-            // (`class_is_bridged_to`) now covers exactly the forms this arm
-            // could contradict, so the bake no longer has to reason about it.
-            super::note_bake_exit("bridge", false);
-            return None;
-        };
-        let package = ladder.owner;
-        // LIVE-mode denominator for the bake's `residual.site.bridge` count:
-        // how often would that consult have yielded anything at all? A
-        // would-be consult that returns nothing is not a dependence, and
-        // counting it as one makes the poison rate look total when it may be
-        // negligible.
-        let mut bridge_seen = false;
-        idx.for_each_entity_bridged_to(package, &mut |_m, _c, _s| {
-            bridge_seen = true;
-            std::ops::ControlFlow::Break(())
-        });
-        crate::util::ghost_stats::count(if bridge_seen {
-            "bridge.live_yields"
-        } else {
-            "bridge.live_empty"
-        });
-        // Per-CLASS, because the guard is per-class while the 98.3%-vacuous
-        // figure is per-call. `enabled()` first: `format!` allocates before
-        // `count` can decline.
-        if bridge_seen && crate::util::ghost_stats::enabled() {
-            crate::util::ghost_stats::count(&format!("bridgecls.{package}"));
-        }
-        let mut found: Option<InferredType> = None;
-        idx.for_each_entity_bridged_to_named(package, callable, &mut |_mod, cached, sym| {
-            use std::ops::ControlFlow;
-            if !matches!(
-                sym.kind,
-                crate::model::file_analysis::SymKind::Sub
-                    | crate::model::file_analysis::SymKind::Method
-            ) {
-                return ControlFlow::Continue(());
-            }
-            if sym.name != callable {
-                return ControlFlow::Continue(());
-            }
-            // Bridged Method's return lives in the bridging file's bag —
-            // rehydrate it if evicted before querying.
-            crate::util::ghost_stats::count("moc.provider_fetched");
-            crate::util::ghost_stats::count("mocsite.bridged");
-            let full = idx.bag_present(cached);
-            if let Some(t) = full.symbol_return_type_via_bag(sym.id, None) {
-                found = Some(t);
-                return ControlFlow::Break(());
-            }
-            // Fallback-on-miss (R4): the bridged Method's return may chain
-            // through the bridging file's OWN imports — baked only into the
-            // enriched overlay. `symbol_return_type_via_bag` owns its answer
-            // (private registry + QueryState), so no `state.pins` push is
-            // needed. Kept index-less by design: a ctx-ful leaf query would
-            // spawn a fresh cycle guard per bridged hop, so mutual bridges
-            // recurse unbounded; the ENRICHING-guarded bake is the safe route
-            // to the same transitive answer.
-            crate::util::ghost_stats::count("consult.bridged");
-            if idx.serves_enriched() {
-                let enriched = idx.enriched_present(cached);
-                if !std::sync::Arc::ptr_eq(&enriched, &full) {
-                    if let Some(t) = enriched.symbol_return_type_via_bag(sym.id, None) {
-                        found = Some(t);
-                        return ControlFlow::Break(());
-                    }
-                }
-            }
-            ControlFlow::Continue(())
-        });
-        found.map(ReducedValue::Type)
-    }
-
-    /// Hop (1) of `class_fallback`: every file declaring the class, asked in
-    /// ladder order, first answer wins, with the consult pre-filter
-    /// (`sweep_candidate_may_answer`) skipping candidates the rows prove
-    /// silent.
+    /// Hops (1) and (3) of `class_fallback`: every file declaring the class,
+    /// or bridging the callable to it, asked in ladder order, first answer
+    /// wins, with the consult pre-filter (`sweep_candidate_may_answer`)
+    /// skipping declarers the rows prove silent.
     ///
     /// Out of line, and `#[inline(never)]`, because of the STACK. This block's
     /// locals — two capture-heavy `attempt` closures, the conclusion-outcome
@@ -2306,6 +2254,7 @@ impl ReducerRegistry {
         ctx: &BagContext,
         idx: &dyn crate::model::file_analysis::CrossFileLookup,
         ladder: &ClassLadder,
+        hop: CandidateHop,
     ) -> Option<ReducedValue> {
         let package = ladder.owner;
         // The memo spelling of this query: point-free, because the answers
@@ -2325,7 +2274,28 @@ impl ReducerRegistry {
         // workers where a batch sweep opened the store (SweepAnswerGuard).
         let verdict_key = super::ConsultVerdictKey::of(&memo_q);
         let mut rungs = RungAnswers::default();
-        for cached in super::session::visible_def_candidates(idx, package).iter() {
+        // A bridged entity lives under the plugin's home package, so a
+        // bridging file is found by the callable's name, and a file that both
+        // declares the class and bridges to it may answer for a member its
+        // rows file under another container.
+        let candidates = match hop {
+            CandidateHop::Declarers => super::session::visible_def_candidates(idx, package),
+            CandidateHop::Bridging => {
+                let callable = ladder.callable?;
+                let mut bridging: Vec<std::sync::Arc<crate::model::file_analysis::CachedModule>> = Vec::new();
+                idx.for_each_entity_bridged_to_named(package, callable, &mut |_m, cached, sym| {
+                    if sym.name == callable
+                        && matches!(sym.kind, crate::model::file_analysis::SymKind::Sub | crate::model::file_analysis::SymKind::Method)
+                        && !bridging.iter().any(|c| c.path == cached.path)
+                    {
+                        bridging.push(std::sync::Arc::clone(cached));
+                    }
+                    std::ops::ControlFlow::Continue(())
+                });
+                std::sync::Arc::new(bridging)
+            }
+        };
+        for cached in candidates.iter() {
             // Rehydrate the target file's bag if its resident copy
             // was Slice-2-evicted; the cross-file chase reads its
             // witnesses (`docs/adr/memory-slice-2-lru.md`).
@@ -2389,9 +2359,11 @@ impl ReducerRegistry {
             // claims, so each (candidate, key) pair is probed once and
             // memo-hits thereafter — the same first-encounter floor as the
             // chase it replaces, at a row probe instead of a decode.
-            let prefilter_denied = ladder.rows_member.is_some_and(|(member, attributed)| {
-                !sweep_candidate_may_answer(idx, cached, package, member, attributed)
-            });
+            let prefilter_denied = hop == CandidateHop::Declarers
+                && !(ladder.callable.is_some() && cached.analysis.namespaces_bridge_to(package))
+                && ladder.rows_member.is_some_and(|(member, attributed)| {
+                    !sweep_candidate_may_answer(idx, cached, package, member, attributed)
+                });
             if prefilter_denied {
                 crate::util::ghost_stats::count("consult.prefilter_skip");
                 if !consult_prefilter_equiv() {
@@ -2531,25 +2503,6 @@ impl ReducerRegistry {
                             if has_ancestors {
                                 crate::util::ghost_stats::count(
                                     "consult.absent_but_inherits",
-                                );
-                                baked_said_absent = false;
-                            }
-                            // The bridge guard, and it closes a
-                            // hole that PREDATES the conclusion
-                            // layer: trusting absence asks only
-                            // "no ancestors", while the live
-                            // ladder's bridge arm runs regardless
-                            // of ancestry. A PARENTLESS BRIDGED
-                            // class therefore has its absence
-                            // trusted while the chase answers
-                            // through the bridge. The substrate
-                            // happens to contain no such class —
-                            // corpus luck, not soundness.
-                            if baked_said_absent
-                                && idx.class_is_bridged_to(package)
-                            {
-                                crate::util::ghost_stats::count(
-                                    "consult.absent_but_bridged",
                                 );
                                 baked_said_absent = false;
                             }
@@ -3490,19 +3443,27 @@ impl ReducerRegistry {
         // effect arm a gate closes ends the way that gate's call does: the
         // callable was looked at, so never no evidence; a path its join
         // speaks for nothing on, reached, silences the join.
-        let gated = raw.iter().any(|w| matches!(w.payload, WitnessPayload::Gated { .. }));
+        // A `WhereIsa` witness holds only where its class isa its ancestor
+        // in the reader's context; one with no context does not hold.
+        let gated = raw.iter().any(|w| matches!(w.payload, WitnessPayload::Gated { .. } | WitnessPayload::WhereIsa { .. }));
         let mut opened: Vec<Option<Witness>> = Vec::with_capacity(if gated { raw.len() } else { 0 });
         let mut dropped = vec![false; if gated { raw.len() } else { 0 }];
         for (i, w) in raw.iter().enumerate().take_while(|_| gated) {
-            let WitnessPayload::Gated { gates, arm } = &w.payload else {
-                opened.push(None);
-                continue;
-            };
-            let payload = match (self.closed_gate(bag, q, state, gates), arm) {
-                (None, Some(a)) => Some((**a).clone()),
-                (None, None) => return Vec::new(),
-                (Some(ends), Some(a)) if matches!(**a, WitnessPayload::Effect(_)) => Some(WitnessPayload::Effect(super::types::Effect::Ends(ends))),
-                (Some(_), _) => None,
+            let payload = match &w.payload {
+                WitnessPayload::Gated { gates, arm } => match (self.closed_gate(bag, q, state, gates), arm) {
+                    (None, Some(a)) => Some((**a).clone()),
+                    (None, None) => return Vec::new(),
+                    (Some(ends), Some(a)) if matches!(**a, WitnessPayload::Effect(_)) => Some(WitnessPayload::Effect(super::types::Effect::Ends(ends))),
+                    (Some(_), _) => None,
+                },
+                WitnessPayload::WhereIsa { class, ancestor, arm } => {
+                    use crate::model::file_analysis::TypeOrder;
+                    q.context.filter(|ctx| ctx.isa(class, ancestor)).map(|_| (**arm).clone())
+                }
+                _ => {
+                    opened.push(None);
+                    continue;
+                }
             };
             dropped[i] = payload.is_none();
             opened.push(payload.map(|payload| Witness { attachment: w.attachment.clone(), source: w.source.clone(), payload, span: w.span }));

@@ -54,10 +54,13 @@ pub struct ConclusionMap(HashMap<ConclusionKey, Conclusion>);
 
 **Evaluation contract.** A conclusion query is `(key, receiver:
 Option<InferredType>, arity: Option<u32>, args: Vec<InferredType>)` —
-deliberately no `point` (see `Timeline`). The evaluator mirrors
-`query_rec_body`'s consult ladder: per visible def candidate, look the key
-up in that file's map; on a form, evaluate it; then the inheritance walk
-over `PackageFacts::parents` (pinned fields, not the bag); then bridges.
+deliberately no `point` (see `Timeline`). The evaluator follows
+`query_rec_body`'s consult ladder as far as declarers go: per visible def
+candidate, look the key up in that file's map; on a form, evaluate it; then
+the inheritance walk over `PackageFacts::parents` (pinned fields, not the
+bag). The live ladder then asks each file bridging a callable of that name
+to the class; the evaluator does not, so the consult serves a `Follow` only
+for a class no file bridges to (`class_is_bridged_to`) and chases the rest.
 Cycle guard and depth cap mirror the registry's `VisitedKey` (here `(file,
 key, receiver, arity)`). Three outcomes per lookup:
 
@@ -88,11 +91,9 @@ per-`FileAnalysis` and shift on unrelated edits. They never appear in a
 key. Every cross-file entry lands on a strings-only attachment
 (`Member`, `TypeName`) or resolves a name to a local
 `Symbol(sid)` on the provider's side (`SubByName` is that lookup given a
-key spelling). The one exception is the bridged hop, which enters at
-`Symbol(sym.id)` because per-FA `SymbolId`s can't be portably edge-encoded;
-the bake closes it from the other side — the bridging file knows its own
-bridges, so it writes those entries under `Member{bridged_class,
-name}`.
+key spelling). A bridging file is asked like a declarer: the bridging
+file knows its own bridges, so its bag (and its map) carries
+`Member{bridged_class, name}`.
 
 Internal ids MAY appear *inside* a persisted `Conclusion`'s `InferredType`
 (e.g. `CodeRef { return_edge: Some(Expr(span)) }`): unlike the Surface, the
