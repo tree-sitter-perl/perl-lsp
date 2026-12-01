@@ -569,6 +569,7 @@ pub fn extract_in(
 
     let root = tree.root_node();
     let mut out = SkeletonAnalysis::for_pack(pack);
+    out.unreadable = crate::cst::unreadable_spans(root);
     out.scopes.push(Scope {
         id: ScopeId(0),
         parent: None,

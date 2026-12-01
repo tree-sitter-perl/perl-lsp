@@ -912,6 +912,35 @@ impl InferredType {
         }
     }
 
+    /// Every class name the type carries, in the shapes `map_class_names`
+    /// rewrites.
+    pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
+        use InferredType::*;
+        match self {
+            ClassName(c) => f(c),
+            FirstParam { package } => f(package),
+            Parametric(ParametricType::ResultSet { base, row }) => {
+                f(base);
+                match row {
+                    RowSource::Class(c) => f(c),
+                    RowSource::Moniker { schema, .. } => schema.iter().for_each(|s| f(s)),
+                }
+            }
+            Parametric(ParametricType::Row { schema, .. }) => schema.iter().for_each(|s| f(s)),
+            Parametric(ParametricType::Instance { base, args }) => {
+                f(base);
+                args.iter().for_each(|a| a.for_each_class_name(f));
+            }
+            Sequence(v) => v.iter().for_each(|e| e.for_each_class_name(f)),
+            TypeConstraintOf(t) => t.iter().for_each(|b| b.for_each_class_name(f)),
+            Branded { base, .. } => base.for_each_class_name(f),
+            HashWithKeys { keys, .. } => keys.iter().filter_map(|(_, v)| v.as_ref()).for_each(|b| b.for_each_class_name(f)),
+            Optional(b) | Open(b) => b.for_each_class_name(f),
+            Union(arms) => arms.iter().for_each(|a| a.for_each_class_name(f)),
+            _ => {}
+        }
+    }
+
     /// This value joined with an arm the join can't see. The seen arm keeps
     /// what it says about the value's kind (the author wrote it as the
     /// value they expect), but a literal shape's key set is complete only
@@ -1275,6 +1304,51 @@ impl InferredType {
         match self {
             InferredType::RefTagOf { names, .. } => names.as_deref().and_then(InferredType::class_name),
             t => t.class_name(),
+        }
+    }
+
+    /// Whether the value is, or holds, a method's own invocant: a value
+    /// that stands for whatever object the method is called on.
+    pub fn names_invocant(&self) -> bool {
+        use InferredType::*;
+        match self {
+            FirstParam { .. } => true,
+            Optional(t) | Open(t) | TypeConstraintOf(Some(t)) => t.names_invocant(),
+            Branded { base, .. } => base.names_invocant(),
+            Union(arms) => arms.iter().any(InferredType::names_invocant),
+            Sequence(v) | Parametric(ParametricType::Instance { args: v, .. }) => {
+                v.iter().any(InferredType::names_invocant)
+            }
+            HashWithKeys { keys, .. } => keys.iter().any(|(_, v)| v.as_ref().is_some_and(|t| t.names_invocant())),
+            _ => false,
+        }
+    }
+
+    /// The value with each invocant it holds replaced by what `f` says a
+    /// method of that package was called on.
+    pub fn settle_invocant(self, f: &mut dyn FnMut(&str) -> InferredType) -> InferredType {
+        use InferredType::*;
+        match self {
+            FirstParam { package } => f(&package),
+            Optional(t) => Optional(Box::new(t.settle_invocant(f))),
+            Open(t) => Open(Box::new(t.settle_invocant(f))),
+            TypeConstraintOf(Some(t)) => TypeConstraintOf(Some(Box::new(t.settle_invocant(f)))),
+            Branded { base, marks } => Branded { base: Box::new(base.settle_invocant(f)), marks },
+            Union(arms) => arms.map(|a| a.clone().settle_invocant(f)),
+            Sequence(v) => Sequence(v.into_iter().map(|e| e.settle_invocant(f)).collect()),
+            Parametric(ParametricType::Instance { base, args }) => Parametric(ParametricType::Instance {
+                base,
+                args: args.into_iter().map(|a| a.settle_invocant(f)).collect(),
+            }),
+            HashWithKeys { mut keys, open } => {
+                for (_, v) in keys.to_mut().iter_mut() {
+                    if let Some(b) = v.take() {
+                        *v = Some(Box::new(b.settle_invocant(f)));
+                    }
+                }
+                HashWithKeys { keys, open }
+            }
+            t => t,
         }
     }
 

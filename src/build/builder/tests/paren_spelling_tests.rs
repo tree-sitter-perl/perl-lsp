@@ -121,3 +121,70 @@ fn as_alias_on_a_double_quoted_name() {
         .find(|s| s.local_name == "here");
     assert!(renamed.is_some_and(|s| s.remote() == "always_here"), "{:?}", fa.imports);
 }
+
+/// `f`'s return in `body`, which must have one.
+fn returns(body: &str) -> InferredType {
+    let fa = build_fa(&format!("package A;\nsub new {{ bless {{}}, shift }}\nsub f {{ {body} }}\n1;\n"));
+    fa.sub_return_type_at_arity("f", None).unwrap_or_else(|| panic!("`{body}` has no return type"))
+}
+
+/// A redundant paren around a value changes nothing a reader sees: each
+/// pair is one program spelled with and without it. The slots are the ones
+/// the paren census wraps (a scalar assignment's value, a return, a ternary
+/// arm, a call argument) and the reads around them: a query capture, a
+/// climb to the assignment, where a value ends.
+#[test]
+fn a_redundant_paren_reads_as_its_value() {
+    let pairs = [
+        ("my $o = A->new; $o", "my $o = (A->new); $o"),
+        ("my $h = { a => 1 }; $h", "my $h = ({ a => 1 }); $h"),
+        ("return A->new;", "return (A->new);"),
+        ("return $_[0] ? A->new : undef;", "return $_[0] ? (A->new) : (undef);"),
+        ("my $c = 0; $c = A->new if $_[0]; $c", "my $c = (0); $c = (A->new) if $_[0]; $c"),
+        ("my $s = shift; $s or $s = $_[0] || 'x'; $s", "my $s = shift; $s or $s = ($_[0] || 'x'); $s"),
+        ("my $i = A->new; $i = undef if $i && $_[0]; $i", "my $i = A->new; $i = (undef) if $i && $_[0]; $i"),
+        ("my $r = $_[0] ? 1 : do { 'x' }; $r", "my $r = $_[0] ? (1) : (do { 'x' }); $r"),
+    ];
+    for (plain, grouped) in pairs {
+        assert_eq!(returns(plain), returns(grouped), "`{plain}` against `{grouped}`");
+    }
+}
+
+/// `(@_)` is `@_`: the same params, and each takes its own argument.
+#[test]
+fn a_paren_around_the_argument_array_binds_the_same_params() {
+    let params = |src: &str| {
+        let fa = build_fa(src);
+        let f = fa.symbols().iter().find(|s| s.name == "f").expect("f");
+        let SymbolDetail::Sub { params, .. } = &f.detail else { panic!("f is a sub") };
+        params.iter().map(|p| (p.name.clone(), p.is_invocant)).collect::<Vec<_>>()
+    };
+    let plain = params("package A;\nsub f { my ($self, $x) = @_; $x }\n1;\n");
+    assert_eq!(plain.len(), 2);
+    assert_eq!(plain, params("package A;\nsub f { my ($self, $x) = (@_); $x }\n1;\n"));
+}
+
+/// In a list-context assignment the paren is the list it stores, so it is
+/// read as one: `@a = ('x')` holds a one-element list, where the scalar
+/// assignment `$a = ('x')` holds the string.
+#[test]
+fn a_list_assignments_paren_is_its_list() {
+    assert_eq!(returns("my @a = ('x'); \\@a"), returns("my @a = ('x', 'y'); \\@a"), "both are array refs");
+    let fa = build_fa("package A;\nsub f { my ($n) = (5); $n }\nsub g { my $n = (5); $n }\n1;\n");
+    assert_eq!(fa.sub_return_type_at_arity("f", None), Some(InferredType::Numeric));
+    assert_eq!(fa.sub_return_type_at_arity("g", None), Some(InferredType::Numeric));
+}
+
+/// A modifier's test in parens is still the head that runs first: the read
+/// in it is evaluated before the statement the source writes ahead of it.
+#[test]
+fn a_parenthesized_modifier_test_still_runs_first() {
+    let order = |src: &str| {
+        let fa = build_fa(src);
+        let reads: Vec<bool> = fa.refs().iter().filter(|r| r.target_name == "$n").map(|r| r.evaluated_before.is_some()).collect();
+        reads
+    };
+    let plain = order("my $n = 1;\nprint 'x' if $n > 0;\n");
+    assert!(plain.iter().any(|b| *b), "{plain:?}");
+    assert_eq!(plain, order("my $n = 1;\nprint 'x' if ($n > 0);\n"));
+}

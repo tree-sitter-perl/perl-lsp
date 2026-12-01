@@ -1089,3 +1089,36 @@ fn flow_document_captures_are_the_minters_vocabulary() {
         assert!(flow_capture_table(&q).is_err(), "{bad} must be refused");
     }
 }
+
+/// The walk reads text the parser could not: an anonymous sub there is a
+/// symbol in the scope it sits in, and what it calls is a reference, so the
+/// passes that scan the whole tree after the walk meet nothing the walk
+/// did not make.
+#[test]
+fn the_walk_reads_unreadable_text() {
+    let fa = build_fa(BROKEN_INSTALL);
+    assert!(fa.symbols().iter().any(|s| s.name == "(anon)"), "the callback is a symbol");
+    let handler = fa.refs().iter().find(|r| r.target_name == "handler").expect("the call inside is a reference");
+    assert!(fa.unreadable_at(handler.span.start));
+}
+
+/// The parser's outermost error nodes are the file's unreadable text, and
+/// only they are.
+#[test]
+fn unreadable_text_is_the_parsers_error_regions() {
+    let fa = build_fa("sub ok { 1 }\n");
+    assert!(fa.unreadable.is_empty());
+    let fa = build_fa(BROKEN_INSTALL);
+    assert_eq!(fa.unreadable.len(), 1, "a nested error region is part of its outermost one");
+}
+
+const BROKEN_INSTALL: &str = r#"	*{ $comparison . 'i' } = sub {
+		handler
+			xs_install => sub {
+	if ( $mutationf eq 'fc' ) {
+		$mutationf = $fol'd;
+	}
+	*$mutation = sub {
+	};
+}
+"#;

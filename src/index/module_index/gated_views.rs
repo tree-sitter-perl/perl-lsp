@@ -24,7 +24,7 @@ const CAP_BYTES: usize = 64 * 1024 * 1024;
 struct Entry {
     generation: u64,
     source: usize,
-    verdicts: Vec<bool>,
+    verdicts: Vec<crate::model::file_analysis::GateVerdict>,
     analysis: Arc<FileAnalysis>,
     bytes: usize,
     touched: AtomicU64,
@@ -45,7 +45,7 @@ impl GatedViews {
         path: &Path,
         generation: u64,
         registered: &Arc<FileAnalysis>,
-        verdicts: Vec<bool>,
+        verdicts: Vec<crate::model::file_analysis::GateVerdict>,
         whole: impl FnOnce() -> Arc<FileAnalysis>,
     ) -> Arc<FileAnalysis> {
         let source_id = Arc::as_ptr(registered) as usize;

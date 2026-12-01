@@ -272,8 +272,9 @@ pub(super) fn connector_keyword_between(
 
 pub(super) fn raw_leading_op(node: tree_sitter::Node, source: &[u8]) -> String {
     // Operator is an anonymous child between start and the first named
-    // child (operand). Read the bytes before the operand node.
-    let Some(operand) = node.field(Field::Operand) else {
+    // child (operand). Read the bytes before the operand node as written:
+    // a paren around the operand is not part of the operator.
+    let Some(operand) = node.field_raw(Field::Operand) else {
         return String::new();
     };
     let start = node.start_byte();
@@ -285,10 +286,10 @@ pub(super) fn raw_leading_op(node: tree_sitter::Node, source: &[u8]) -> String {
 }
 
 pub(super) fn raw_mid_op(node: tree_sitter::Node, source: &[u8]) -> String {
-    let Some(left) = node.field(Field::Left) else {
+    let Some(left) = node.field_raw(Field::Left) else {
         return String::new();
     };
-    let Some(right) = node.field(Field::Right) else {
+    let Some(right) = node.field_raw(Field::Right) else {
         return String::new();
     };
     let start = left.end_byte();

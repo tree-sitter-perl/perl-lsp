@@ -126,6 +126,25 @@ chase `Expr(span)`, not a `ConclusionKey`, so that drill falls back to a
 full blob decode. The map hands out answers, not the ability to keep
 deriving.
 
+**The invocant is a value, not a class.** A method's own invocant, asked
+about with no caller in hand, is `FirstParam { package }` — the object
+some caller will supply — and stays that through the chase. The call
+boundary (`dispatch_invoke`), the conclusion consult and the public query
+exits settle it against the receiver in hand
+(`registry::settle_invocant`, the same `fresh_dispatch_receiver` rule the
+fold applies under a receiver); with none, it reads as the class. So
+`sub conn { my $self = shift; return $self }` bakes to
+`Value(FirstParam { package: "Base" })`, constant in the binders because
+the dependence is *in* the value, and `Child->conn` settles it to `Child`.
+
+A call that picks its method by an unsupplied invocant's class
+(`sub make { my $self = shift; $self->thing }`) marks its chase
+(`ChaseTrace::through_invocant`), and the bake stores such an answer as
+`OpenNone(BinderDependent)`: a subclass overriding `thing` gets another
+answer, and no sample of receivers can prove otherwise. Measured on a
+902-file CPAN install (2026-11-30): 2,511 of 60,864 constants open this
+way; cold and warm `--check` wall unchanged over 6 balanced runs each.
+
 ### `ReturnOf(ReturnExpr)`
 
 The existing `ReturnExpr` (`Concrete` / `Receiver` / `ReceiverOr` /

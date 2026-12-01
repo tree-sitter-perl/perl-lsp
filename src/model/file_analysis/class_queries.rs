@@ -1108,6 +1108,11 @@ impl FileAnalysis {
         namespace_range_at(&self.namespace_ranges, point).map(|r| r.namespace.as_str())
     }
 
+    /// Whether `point` lies in text the parser could not read.
+    pub fn unreadable_at(&self, point: Point) -> bool {
+        self.unreadable.iter().any(|s| s.start <= point && point < s.end)
+    }
+
     /// The import scope in force at `point`: the namespace lane's package,
     /// or the language's root package outside any. The same package the walk
     /// minted on each `Import`, so a binding read here sees exactly the

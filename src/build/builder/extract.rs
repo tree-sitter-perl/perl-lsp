@@ -526,9 +526,14 @@ impl<'a> Builder<'a> {
     /// needs the source typed as a Positional container instead.
     pub(super) fn list_element_nodes(&self, node: Node<'a>) -> Option<Vec<Node<'a>>> {
         // A paren group is a literal list whatever it holds — `(5)` is a
-        // one-element list, so `my ($x) = (5)` binds `$x` to the `5`.
-        crate::cst::is_list_literal(node)
-            .then(|| crate::cst::list_elements(node))
+        // one-element list, so `my ($x) = (5)` binds `$x` to the `5`. One
+        // that holds a single flattening value is that value: `(@_)` is
+        // `@_`, whose elements its own type names.
+        let elems = crate::cst::is_list_literal(node).then(|| crate::cst::list_elements(node))?;
+        match elems.as_slice() {
+            [one] if crate::cst::is_flattening(*one) => None,
+            _ => Some(elems),
+        }
     }
 
     pub(super) fn get_hash_var_from_element(&self, node: Node<'a>) -> Option<String> {

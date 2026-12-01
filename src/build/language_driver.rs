@@ -1153,6 +1153,7 @@ fn remap_spans(
         import_sites,
         use_rows,
         namespace_ranges,
+        unreadable,
         scope_count: _,
         scopes,
         witnesses,
@@ -1336,6 +1337,9 @@ fn remap_spans(
     for section in namespace_ranges.iter_mut() {
         section.span = rspan(section.span);
     }
+    for region in unreadable.iter_mut() {
+        *region = rspan(*region);
+    }
     // Witness spans (the type tier). A length-changing splice (`PBF op_type` →
     // `unsigned op_type`) shifts every span AFTER it, so a declared-type
     // witness left in transformed coords lands past the original query point
@@ -1418,8 +1422,10 @@ fn remap_spans(
         *span = rspan(*span);
     }
     for c in control.constructs.iter_mut() {
-        let crate::model::file_analysis::Construct { span, kind: _, cond, arms, label: _ } = c;
+        let crate::model::file_analysis::Construct { span, tail, kind: _, cond, arms, label: _ } = c;
         *span = rspan(*span);
+        // No pack groups a value redundantly, so its value ends with it.
+        *tail = span.end;
         if let Some(cond) = cond {
             *cond = rspan(*cond);
         }

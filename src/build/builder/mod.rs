@@ -305,6 +305,7 @@ struct Builder<'a> {
     /// (`name(...)`; a `\&name` reference is not a call).
     plain_called_subs: std::collections::HashSet<(String, String)>,
     fold_ranges: Vec<FoldRange>,
+    unreadable: Vec<Span>,
     imports: crate::model::file_analysis::ImportTable,
     /// Return values collected during the walk (explicit `return` + implicit last expr).
     return_infos: Vec<ReturnInfo>,

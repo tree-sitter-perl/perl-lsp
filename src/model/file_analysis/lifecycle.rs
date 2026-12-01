@@ -62,6 +62,7 @@ impl FileAnalysis {
             refs,
             ref_delegates,
             fold_ranges,
+            unreadable,
             imports,
             call_bindings,
             packages,
@@ -97,6 +98,7 @@ impl FileAnalysis {
             symbols: SymbolTable::from_vec(symbols),
             refs: RefTable::from_parts(refs, ref_delegates),
             fold_ranges,
+            unreadable,
             imports,
             call_bindings,
             namespace_ranges,
@@ -1391,7 +1393,8 @@ impl FileAnalysis {
         // bindings / imports.
         h.bindings = self.imports.heap_bytes()
             + vcap(&self.call_bindings)
-            + vcap(&self.fold_ranges);
+            + vcap(&self.fold_ranges)
+            + vcap(&self.unreadable);
 
         // flat fact vectors. The pack and plugin lanes add their own.
         h.cpp_extras += vcap(&self.provisional_dispatches)

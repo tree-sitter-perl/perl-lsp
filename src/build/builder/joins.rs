@@ -348,7 +348,7 @@ impl<'a> Builder<'a> {
         self.syntax
             .ancestors(node)
             .find(|a| a.kind().ends_with("_statement") && a.start_position() <= block.start && a.end_position() >= block.end)
-            .map_or(block.end, |a| a.end_position())
+            .map_or(block.end, crate::cst::value_end)
     }
 }
 

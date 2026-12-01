@@ -8,6 +8,7 @@ fn sp(a: (usize, usize), b: (usize, usize)) -> Span {
 fn branch(span: Span, cond: Span, arms: &[(Span, bool)]) -> Construct {
     Construct {
         span,
+        tail: span.end,
         kind: ControlKind::Branch,
         cond: Some(cond),
         arms: arms.iter().map(|&(span, holds)| Arm { span, role: ArmRole::When(holds), tail: span.end }).collect(),
@@ -74,7 +75,7 @@ fn a_nested_branch_leaves_its_arm_only_when_every_way_leaves() {
 }
 
 fn looped(span: Span, cond: Option<Span>, body: Span, label: Option<u32>) -> Construct {
-    Construct { span, kind: ControlKind::Loop { once: false }, cond, arms: vec![Arm { span: body, role: ArmRole::Body, tail: body.end }], label }
+    Construct { span, tail: span.end, kind: ControlKind::Loop { once: false }, cond, arms: vec![Arm { span: body, role: ArmRole::Body, tail: body.end }], label }
 }
 
 fn joined(plan: &JoinPlan<'_>, c: &Construct, role: JoinRole) -> Vec<Point> {
@@ -88,7 +89,7 @@ fn joined(plan: &JoinPlan<'_>, c: &Construct, role: JoinRole) -> Vec<Point> {
 #[test]
 fn a_jump_leaves_the_construct_it_can_leave() {
     let lp = looped(sp((0, 0), (0, 100)), Some(sp((0, 6), (0, 7))), sp((0, 9), (0, 100)), None);
-    let switch = Construct { span: sp((0, 10), (0, 40)), kind: ControlKind::Block { next: false }, cond: None, arms: Vec::new(), label: None };
+    let switch = Construct { span: sp((0, 10), (0, 40)), tail: sp((0, 10), (0, 40)).end, kind: ControlKind::Block { next: false }, cond: None, arms: Vec::new(), label: None };
     let jump = |at: usize, kind| Leave { span: sp((0, at), (0, at + 6)), kind, target: LeaveTarget::Nearest };
     let view = ControlView {
         constructs: vec![lp, switch],

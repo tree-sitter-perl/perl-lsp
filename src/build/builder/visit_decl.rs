@@ -273,60 +273,27 @@ impl<'a> Builder<'a> {
                 None => self.queue_children(node),
             },
 
-            // ERROR nodes: recover structural declarations (the file's skeleton)
-            // but skip expressions/refs which are unreliable inside broken regions
-            Kind::Error => self.recover_structural_from_error(node),
+            // Text the parser could not read is walked like any other: what
+            // it holds is a symbol or a reference, so every pass after the
+            // walk meets only nodes the walk has seen. Nothing in it is
+            // reported as a mistake (`FileAnalysis::unreadable`,
+            // `docs/adr/error-recovery.md`).
+            Kind::Error => {
+                // Token-stream bleed insurance: a mis-lexed string (`"${@}…"`,
+                // an unterminated heredoc) swallows its closing delimiter and
+                // dissolves every `sub`/`method` after it into stray tokens,
+                // which no node carries. Those are recovered from the region's
+                // source text, after its nodes. See docs/parser-shortcomings.md
+                // (G7). KLUDGE: removable once upstream fixes G7.
+                let steps: Vec<Box<dyn FnOnce(&mut Builder<'a>) + 'a>> = vec![
+                    Box::new(move |b: &mut Builder<'a>| b.queue_children(node)),
+                    Box::new(move |b: &mut Builder<'a>| b.recover_subs_from_error_text(node)),
+                ];
+                self.queue_sequence(steps);
+            }
 
             _ => self.queue_children(node),
         }
-    }
-
-    /// Recover structural declarations from ERROR nodes.
-    /// Only recovers the file's skeleton (packages, imports, subs, classes) —
-    /// expressions and refs inside ERROR are unreliable and skipped.
-    pub(super) fn recover_structural_from_error(&mut self, error_node: Node<'a>) {
-        // Queued, not called: a malformed file is exactly where nesting depth
-        // is least predictable, so ERROR recovery must not stay the one
-        // island that still grows the native stack per level.
-        let mut steps: Vec<Box<dyn FnOnce(&mut Builder<'a>) + 'a>> = Vec::new();
-        for i in 0..error_node.child_count() {
-            if let Some(child) = error_node.child(i) {
-                match child.kind_of() {
-                    Kind::PackageStatement => steps.push(Box::new(move |b: &mut Builder<'a>| b.visit_package(child))),
-                    Kind::UseStatement => steps.push(Box::new(move |b: &mut Builder<'a>| b.visit_use(child))),
-                    Kind::SubroutineDeclarationStatement => {
-                        steps.push(Box::new(move |b: &mut Builder<'a>| b.visit_sub(child, false)))
-                    }
-                    Kind::MethodDeclarationStatement => {
-                        steps.push(Box::new(move |b: &mut Builder<'a>| b.visit_sub(child, true)))
-                    }
-                    Kind::ClassStatement => steps.push(Box::new(move |b: &mut Builder<'a>| b.visit_class(child))),
-                    Kind::AmbiguousFunctionCallExpression => {
-                        steps.push(Box::new(move |b: &mut Builder<'a>| b.visit_function_call(child)))
-                    }
-                    Kind::Error => steps.push(Box::new(move |b: &mut Builder<'a>| {
-                        b.recover_structural_from_error(child)
-                    })),
-                    _ => {}
-                }
-            }
-        }
-        // Token-stream bleed insurance: when a mis-lexed string (`"${@}…"`,
-        // an unterminated heredoc, etc.) swallows the closing delimiter, the
-        // bleed dissolves every `sub`/`method` declaration in the trailing
-        // region into stray tokens — they survive neither as
-        // subroutine_declaration_statement children (the structural loop
-        // above) nor anywhere else in the tree. The file is "decapitated":
-        // a 36-sub module indexes 0 subs, cascading to total loss of
-        // inherited goto-def/references across subclasses. Recover those
-        // declarations from raw source text inside the ERROR span. Generic:
-        // gated only on "we are inside a parse ERROR", never on any module.
-        // See docs/parser-shortcomings.md (G7 — `"${@}"` bleed) and
-        // docs/adr/error-recovery.md. KLUDGE: removable once upstream fixes G7.
-        steps.push(Box::new(move |b: &mut Builder<'a>| {
-            b.recover_subs_from_error_text(error_node)
-        }));
-        self.queue_sequence(steps);
     }
 
     /// Source-text fallback for declarations a token-stream bleed destroyed.
@@ -1027,7 +994,8 @@ impl<'a> Builder<'a> {
                     // Pattern: my (...) = @_, and the values that collect the
                     // rest into one binding (`my %a = (retries => 3, @_)`,
                     // `my $a = {@_}`).
-                    let whole = right.is(Kind::Array) && crate::cst::names_arg_array(right, self.source);
+                    let args = crate::cst::ungrouped(right);
+                    let whole = args.is(Kind::Array) && crate::cst::names_arg_array(args, self.source);
                     let rest = crate::cst::collects_arg_rest(right, self.source);
                     let left = assign.field(Field::Left);
                     let vars = left.map(|l| self.collect_vars_from_decl(l)).unwrap_or_default();

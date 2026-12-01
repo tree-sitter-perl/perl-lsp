@@ -535,10 +535,22 @@ impl WitnessReducer for FrameworkAwareTypeFold {
         // chase through `$o->m`) it answers that receiver, so `return $self`
         // on a subclass instance types the subclass.
         if let Some(package) = first_param_class {
-            return ReducedValue::Type(
+            // Asked with no call in hand, the invocant stays what it is: the
+            // object some caller will supply. Naming the class here would
+            // state the method's class as if every caller passed exactly it.
+            let invocant = if q.receiver.is_none() {
+                InferredType::FirstParam { package }
+            } else {
                 super::registry::fresh_dispatch_receiver(&q.receiver, &package, q.context)
-                    .unwrap_or(InferredType::ClassName(package)),
-            );
+                    .unwrap_or(InferredType::ClassName(package))
+            };
+            // As on the class axis: an undef beside it is absence, not a rep.
+            return ReducedValue::Type(match plain_type {
+                Some(t) if t.is_undef() || t.optional_inner().is_some_and(InferredType::names_invocant) => {
+                    InferredType::Optional(Box::new(invocant))
+                }
+                _ => invocant,
+            });
         }
 
         // Explicit assignments dominate rep observations — `my $x = []`
