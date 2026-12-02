@@ -1508,7 +1508,8 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         // The registry resolves `Of` before reducing; one left here had no answer.
         ReturnExpr::Of(_) => None,
         ReturnExpr::ReceiverOr(fallback) => Some(q.receiver().clone().unwrap_or_else(|| fallback.clone())),
-        ReturnExpr::New(inner) => eval_return_expr(inner, q).map(InferredType::constructed),
+        // A class's name stands for the class: `bless {}, ref $x` is `$x`'s class.
+        ReturnExpr::New(inner) => eval_return_expr(inner, q).map(|t| t.into_invocant().constructed()),
         ReturnExpr::Defined(inner) => eval_return_expr(inner, q).filter(|t| !t.is_undef()),
         ReturnExpr::Operator(op) => match op {
             ParametricOp::RowOf(inner) => {

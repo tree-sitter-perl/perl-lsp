@@ -665,7 +665,7 @@ impl<'a> Builder<'a> {
             if let HashKeyOwner::Sub { package: Some(enclosing), .. } = owner {
                 if let Some(bless) = self.blessing_call(node) {
                     let class = match self.extract_call_args(bless).get(1) {
-                        Some(arg) => self.bless_class_of(*arg).unwrap_or_else(|| enclosing.clone()),
+                        Some(arg) => self.bless_class_spelled(*arg).unwrap_or_else(|| enclosing.clone()),
                         None => enclosing.clone(),
                     };
                     for key in keys {

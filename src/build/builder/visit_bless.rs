@@ -22,11 +22,11 @@ impl<'a> Builder<'a> {
     /// isn't statically determinable (a computed `$class` that doesn't
     /// resolve to a class name) — no TC, the value keeps its rep type.
     ///
-    /// Class resolution for the 2nd arg: `$class`/`shift`/`$_[0]` →
-    /// enclosing class via the bag's FirstParam projection; `__PACKAGE__`
-    /// → current package; a string/bareword literal → its text; a missing
-    /// 2nd arg (`bless {}`) → current package (Perl's one-arg bless blesses
-    /// into the caller's package).
+    /// Class for the 2nd arg: the receiver idiom is deferred to the call
+    /// site; `__PACKAGE__` or a string/bareword literal is its text; any
+    /// other expression is read at query time; a missing 2nd arg (`bless
+    /// {}`) is the current package (Perl's one-arg bless blesses into the
+    /// caller's package).
     pub(super) fn visit_bless_call(&mut self, node: Node<'a>) {
         if let Some(p) = self.current_package.clone() {
             self.blessing_packages.insert(p);
@@ -52,9 +52,27 @@ impl<'a> Builder<'a> {
             }
         }
         let class = match args.get(1) {
-            Some(class_node) => match self.bless_class_of(*class_node) {
+            // The receiver idiom is the deferred witness above.
+            Some(class_node) if self.bless_class_is_receiver(*class_node) => return,
+            Some(class_node) => match self.bless_class_spelled(*class_node) {
                 Some(c) => c,
-                None => return, // honest miss — class undeterminable
+                None => {
+                    let Ok(text) = obj.utf8_text(self.source) else { return };
+                    if !obj.is(Kind::Scalar) {
+                        return;
+                    }
+                    let re = self.bless_class_value(*class_node);
+                    self.push_witness(crate::model::witnesses::Witness {
+                        attachment: crate::model::witnesses::WitnessAttachment::Variable {
+                            name: text.to_string(),
+                            scope: self.current_scope(),
+                        },
+                        source: crate::model::witnesses::WitnessSource::Builder("bless_class".into()),
+                        payload: crate::model::witnesses::WitnessPayload::ReturnExpr(re),
+                        span: Span { start: node.start_position(), end: node.start_position() },
+                    });
+                    return;
+                }
             },
             // One-arg `bless {}` blesses into the current package.
             None => match self.current_package.clone() {
@@ -139,39 +157,25 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Resolve a `bless`'s class argument to a class name. String/bareword
-    /// literals read directly; everything else routes through the same
-    /// invocant-class resolver used for method receivers (so `$class` from
-    /// `shift`, `__PACKAGE__`, etc. resolve identically).
-    pub(super) fn bless_class_of(&self, class_node: Node<'a>) -> Option<String> {
+    /// The class a `bless`'s class argument spells: `__PACKAGE__`, or a
+    /// string / bareword literal. Any other argument is a value whose class
+    /// the query reads (`bless_class_value`).
+    pub(super) fn bless_class_spelled(&self, class_node: Node<'a>) -> Option<String> {
         let class_node = crate::cst::peel_groups(class_node);
-        // `__PACKAGE__` parses as a func0op call (not a bareword), which
-        // `invocant_type_at_node`'s bareword arm doesn't catch.
         if let Some(class) = self.token_class(class_node) {
             return Some(class);
         }
-        // TODO(bless-reads-ref-tag): the registry now lowers `ref $x` to
-        // `$x`'s class (`RefTagOf::names`), but this build-time path reads
-        // syntax, not the bag; this arm and the `ref` arm of
-        // `bless_class_is_receiver` go once bless asks the bag (removing them
-        // today loses 135 census answers).
-        // `bless $r, ref $x` (the clone idiom) blesses into `$x`'s class: the
-        // 2nd arg `ref EXPR` yields EXPR's class *name*, so the bless target is
-        // EXPR's resolved class. `ref EXPR` as a general value is a String, so
-        // this unwrap lives here (the class slot) rather than in the generic
-        // invocant resolver.
-        if class_node.is(Kind::Func1opCallExpression)
-            && class_node.child(0).and_then(|c| c.utf8_text(self.source).ok()) == Some("ref")
-        {
-            return class_node
-                .named_child(0)
-                .and_then(|operand| self.resolve_invocant_class_tree(operand));
-        }
-        if let Some(s) = self.literal_arg_string(class_node) {
-            if !s.is_empty() {
-                return Some(s);
-            }
-        }
-        self.resolve_invocant_class_tree(class_node)
+        self.literal_arg_string(class_node).filter(|s| !s.is_empty())
+    }
+
+    /// A blessed value whose class argument is an expression (`bless $r,
+    /// ref $x`, `bless {}, $kind`): a new value of the class that expression
+    /// names, read at query time (`ReturnExpr::New` reads a `ref`/`blessed`
+    /// string as the class it spells).
+    pub(super) fn bless_class_value(&mut self, class_node: Node<'a>) -> crate::model::witnesses::ReturnExpr {
+        self.emit_expr_witness(class_node);
+        crate::model::witnesses::ReturnExpr::New(Box::new(crate::model::witnesses::ReturnExpr::Of(
+            crate::model::witnesses::WitnessAttachment::Expr(node_to_span(class_node)),
+        )))
     }
 }

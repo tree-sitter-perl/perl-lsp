@@ -416,9 +416,10 @@ impl<'a> Builder<'a> {
                     }
                     // Fixed class: string / bareword / __PACKAGE__ / `ref` of a
                     // non-invocant.
-                    Some(c) => self
-                        .bless_class_of(*c)
-                        .map(|c| WitnessPayload::InferredType(InferredType::ClassName(c))),
+                    Some(c) => Some(match self.bless_class_spelled(*c) {
+                        Some(class) => WitnessPayload::InferredType(InferredType::ClassName(class)),
+                        None => WitnessPayload::ReturnExpr(self.bless_class_value(*c)),
+                    }),
                     // One-arg `bless {}` blesses into the CURRENT package (not the
                     // receiver — Perl's one-arg bless uses __PACKAGE__).
                     None => self
