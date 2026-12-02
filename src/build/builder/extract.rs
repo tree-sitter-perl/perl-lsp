@@ -702,31 +702,19 @@ impl<'a> Builder<'a> {
             }
         }
         // A callee that takes places before its names (`my ($x, %o) = @_`)
-        // reads its pairs after them. Where the build cannot name the
+        // reads its pairs after them, counted by what each argument adds
+        // to the list (`ArgPlace`). Where the build cannot name the
         // callee's parameters and the call decides its keys, every
-        // key-shaped argument with a value after it is a candidate at its
-        // place among the call's values (`ArgPlace`), and the callee says
-        // at query time which are keys (`passed_key_call`).
+        // key-shaped argument with a value after it is a candidate, and
+        // the callee says at query time which are keys (`passed_key_call`).
+        let places = arg_places(elements);
         let deferred_call = match gate {
             Gate::Deferred(call) => Some(*call),
             Gate::StrictOrDefer(_, call) if params.is_none() => Some(*call),
             _ => None,
         };
         if let Some(call) = deferred_call {
-            use crate::cst::ListCount;
-            let counts: Vec<ListCount> = elements.iter().map(|el| crate::cst::list_count(*el)).collect();
-            let values = |cs: &[ListCount]| {
-                cs.iter().try_fold(0u32, |n, c| match c {
-                    ListCount::One => Some(n + 1),
-                    ListCount::Even => Some(n + 2),
-                    ListCount::Unknown => None,
-                })
-            };
-            for (i, el) in elements.iter().enumerate() {
-                let place = crate::model::file_analysis::ArgPlace {
-                    from_start: values(&counts[..i]),
-                    from_end: values(&counts[i + 1..]),
-                };
+            for (el, place) in elements.iter().zip(places) {
                 // A key has a value after it.
                 if place.from_end == Some(0) || (place.from_start.is_none() && place.from_end.is_none()) {
                     continue;
@@ -735,13 +723,16 @@ impl<'a> Builder<'a> {
             }
             return;
         }
-        let first = match params.as_deref().map(|ps| crate::model::file_analysis::names_start(ps, receiver)) {
+        let names_at = match params.as_deref().map(|ps| crate::model::file_analysis::names_start(ps, receiver)) {
             Some(Some(None)) => return,
-            Some(Some(Some(k))) => k,
+            Some(Some(Some(k))) => k as u32,
             _ => 0,
+        };
+        for (el, place) in elements.iter().zip(places) {
+            if place.from_end != Some(0) && place.is_key(names_at) {
+                self.emit_arg_key_pairs(vec![(*el, *el)], gate, None);
+            }
         }
-        .min(elements.len());
-        self.emit_arg_key_pairs(crate::cst::pair_nodes_in(&elements[first..]), gate, None);
     }
 
     /// The parameters of the callable `owner` is the input of, where this
@@ -1003,3 +994,37 @@ impl ElementWrite {
     }
 }
 
+/// Where each of a call's arguments sits among the values it passes.
+fn arg_places(elements: &[Node]) -> Vec<crate::model::file_analysis::ArgPlace> {
+    use crate::cst::ListCount;
+    use crate::model::file_analysis::{ArgPlace, CountedCall};
+    let counts: Vec<ListCount> = elements.iter().map(|el| crate::cst::list_count(*el)).collect();
+    let values = |cs: &[ListCount]| {
+        cs.iter().try_fold(0u32, |n, c| match c {
+            ListCount::One | ListCount::Call => Some(n + 1),
+            ListCount::Even => Some(n + 2),
+            ListCount::Unknown => None,
+        })
+    };
+    (0..elements.len())
+        .map(|i| {
+            let from_start = values(&counts[..i]);
+            let from_end = values(&counts[i + 1..]);
+            let counts = &counts;
+            let calls = |range: std::ops::Range<usize>, before: bool| {
+                range
+                    .filter(move |&j| counts[j] == ListCount::Call)
+                    .map(move |j| CountedCall { span: node_to_span(elements[j]), before })
+            };
+            let mut as_one: Vec<CountedCall> = Vec::new();
+            if from_start.is_some() {
+                as_one.extend(calls(0..i, true));
+            }
+            if from_end.is_some() {
+                as_one.extend(calls(i + 1..elements.len(), false));
+            }
+            let as_one = as_one.into_boxed_slice();
+            ArgPlace { from_start, from_end, as_one }
+        })
+        .collect()
+}

@@ -1903,7 +1903,10 @@ pub(crate) enum ListCount {
     One,
     /// A hash's pairs: some even number, so the parity after it holds.
     Even,
-    /// An array, a slice, a call or a list operator: any number.
+    /// A call: one value as written. Returning a list there misreads the
+    /// pairs after it, which the `list-in-pairs` lint says.
+    Call,
+    /// An array, a slice or a list operator: any number.
     Unknown,
 }
 
@@ -1911,10 +1914,10 @@ pub(crate) enum ListCount {
 pub(crate) fn list_count(node: Node) -> ListCount {
     match node.kind_of() {
         Kind::Hash | Kind::HashDerefExpression | Kind::KeyvalExpression => ListCount::Even,
-        Kind::FunctionCallExpression
-        | Kind::AmbiguousFunctionCallExpression
-        | Kind::MethodCallExpression
-        | Kind::MapGrepExpression
+        Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::MethodCallExpression => {
+            ListCount::Call
+        }
+        Kind::MapGrepExpression
         | Kind::SortExpression
         | Kind::QuotedWordList => ListCount::Unknown,
         _ if is_flattening(node) => ListCount::Unknown,
