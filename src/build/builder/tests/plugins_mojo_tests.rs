@@ -2242,6 +2242,24 @@ fn minion_options_install_where_enqueue_is_declared() {
     );
 }
 
+/// A plugin that binds `enqueue`'s arguments by place reads the task it
+/// binds, not the list it captured whole to reach it: the options hash after
+/// the task's arguments is `enqueue`'s own input, its keys bound to the call
+/// so another file's `Minion::enqueue` owns them, and the task name is no key.
+#[test]
+fn minion_options_hash_is_the_callees_input() {
+    let fa = build_fa(
+        "package MyApp;\nuse Minion;\nmy $minion = Minion->new;\n$minion->enqueue(send_receipt => [ to => 'me' ], { priority => 5 });\n",
+    );
+    let bound = |name: &str| fa.refs().iter().find(|r| r.target_name == name && matches!(r.kind, RefKind::HashKeyAccess { .. })).map(|r| r.binding.clone());
+    assert!(
+        matches!(bound("priority"), Some(Some(crate::model::file_analysis::RefBinding::CallArgKey { place: Some(2), arg: None, .. }))),
+        "the options hash's key is bound to the call at its place; got {:?}",
+        bound("priority"),
+    );
+    assert_eq!(bound("send_receipt"), None, "the task the plugin reads is no key");
+}
+
 /// A hook's params are typed by what Mojolicious passes for that hook's
 /// name: `around_dispatch` passes `($next, $c)`, so `$c` is the controller
 /// and `$next` stays untyped; an app's own hook name types nothing.

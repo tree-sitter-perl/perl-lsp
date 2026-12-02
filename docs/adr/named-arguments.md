@@ -117,7 +117,10 @@ to its call and the owner is read with the index in hand. A builtin and a
 keyword a framework installed (`has`, `extends`), and a call a plugin
 pattern emitted for (DBIC's `__PACKAGE__->has_many(widgets => …)`), are
 no callable taking names: the framework reads their arguments, so they
-never defer.
+never defer. A pattern that binds arguments by place (`bind_args`) reads
+those arguments only: in `$minion->enqueue(task => [@args], {priority =>
+5})` the task is minion's and no key, and the options hash is
+`Minion::enqueue`'s input, bound to the call like any other.
 
 A blessed hash's keys are slots of the class it is blessed into, not of
 the package whose method blesses it: `bless {…}, 'Other'` slots `Other`.

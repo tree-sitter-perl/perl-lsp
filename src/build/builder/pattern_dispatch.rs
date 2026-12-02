@@ -170,6 +170,15 @@ fn with_bound_args<'t>(spec: &PatternSpec, query: &Query, caps: &[(u32, Node<'t>
     out
 }
 
+/// The nodes a match's emission reads. A pattern that binds arguments by
+/// place reads those arguments, not the list it had to capture whole to
+/// reach them: in `$minion->enqueue(task => [@args], {priority => 5})` the
+/// plugin reads the task, and the options hash is `enqueue`'s own input.
+fn framework_reads<'s, 't>(spec: &PatternSpec, query: &Query, caps: &'s [(u32, Node<'t>)]) -> impl Iterator<Item = Node<'t>> + 's {
+    let whole = spec.bind_args.as_ref().and_then(|b| query.capture_index_for_name(&b.of));
+    caps.iter().filter(move |(ix, _)| Some(*ix) != whole).map(|(_, n)| *n)
+}
+
 /// The arguments a whole-`arguments:` capture holds, in written order.
 fn bound_args<'t>(args: Node<'t>) -> Vec<Node<'t>> {
     let args = crate::cst::ungrouped(args);
@@ -854,7 +863,7 @@ impl<'a> Builder<'a> {
                     let actions =
                         crate::util::ghost_stats::timed("pd.on_match", || p.on_match(&spec.name, &mctx));
                     if !actions.is_empty() {
-                        self.framework_read.extend(caps.iter().map(|(_, n)| n.id()));
+                        self.framework_read.extend(framework_reads(spec, query, caps).map(|n| n.id()));
                     }
                     // A value an emission names is read at its `Expr` like
                     // any value, so it carries its value witness even where
