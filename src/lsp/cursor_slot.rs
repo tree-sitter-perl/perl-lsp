@@ -206,7 +206,7 @@ impl Slot {
                 }
                 analysis
                     .param_declared_type(param, module_index)
-                    .or_else(|| analysis.inferred_type_via_bag(&param.name, sig.body_end))
+                    .or_else(|| analysis.inferred_type_via_bag_ctx(&param.name, crate::model::witnesses::ReadPoint::position(sig.body_end), module_index))
             })
             .collect();
         crate::model::file_analysis::join_all(&types, &analysis.type_order(module_index))
@@ -327,7 +327,7 @@ fn detect_slot_tree_native(
     let ctx = cursor_context::detect_cursor_context_tree_with_index(
         tree, source.as_bytes(), point, analysis, module_index,
     )
-    .unwrap_or_else(|| cursor_context::detect_cursor_context(source, point, Some(analysis)));
+    .unwrap_or_else(|| cursor_context::detect_cursor_context(source, point, Some(analysis), module_index));
     slot_from_cursor_context(ctx)
 }
 

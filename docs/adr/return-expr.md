@@ -103,7 +103,7 @@ writer pairs). Without this, a writer's per-Symbol UnionOnArgs
 would be unmatched at a `None` hint and the query would silently
 return None — sym introspection would lose its answer.
 
-`symbol_return_type_via_bag` further defaults `arity_hint` from
+`symbol_return_type_stated` further defaults `arity_hint` from
 `params.len()` when the caller doesn't pin one, so a writer at
 its native arity finds its own arm.
 

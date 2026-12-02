@@ -1040,7 +1040,7 @@ mod param_types_manifest {
                 && matches!(&s.namespace, Namespace::Framework { id } if id == "dbic")
         });
         assert!(rel.is_some(), "the `comments` has_many accessor should synthesize");
-        let rt = fa.symbol_return_type_via_bag(rel.unwrap().id, None);
+        let rt = fa.symbol_return_type_stated(rel.unwrap().id, None);
         assert!(
             rt.as_ref().and_then(|t| t.class_name()) == Some("DBIx::Class::ResultSet"),
             "has_many accessor must return a ResultSet, got {:?}",

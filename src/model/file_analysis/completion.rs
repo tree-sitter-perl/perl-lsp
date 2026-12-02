@@ -235,6 +235,7 @@ impl FileAnalysis {
             invocant,
             self.scope_at(point).unwrap_or(ScopeId(0)),
             point,
+            module_index,
         );
 
         // Pass `module_index` so the ancestor walk reaches CROSS-FILE
@@ -657,6 +658,7 @@ impl FileAnalysis {
                     inv,
                     self.scope_at(point).unwrap_or(ScopeId(0)),
                     point,
+                    module_index,
                 );
                 let param_candidates = self.shared_members(&classes, |cn| self.class_param_completions(cn, used_keys));
                 if !param_candidates.is_empty() {
@@ -861,7 +863,7 @@ impl FileAnalysis {
         // Resolve the classes for scoped lookup
         let classes: ReceiverClasses = match (fq_class, invocant) {
             (Some(fq), _) => [fq].into_iter().collect(),
-            (None, Some(inv)) if is_method => self.invocant_classes_in_scope(inv, scope, point),
+            (None, Some(inv)) if is_method => self.invocant_classes_in_scope(inv, scope, point, module_index),
             _ => ReceiverClasses::default(),
         };
 
@@ -876,7 +878,7 @@ impl FileAnalysis {
                     let idx = module_index?;
                     let cached = idx.candidate_defining_sub(class, name)?;
                     let whole = idx.bag_present(&cached);
-                    whole.sub_info_view(name).map(|sub_info| cross_file_resolved(&sub_info))
+                    whole.sub_info_view(name).map(|sub_info| cross_file_resolved(&sub_info, Some(idx)))
                 }
             })
             .collect();
@@ -911,7 +913,7 @@ impl FileAnalysis {
                     {
                         let whole = idx.bag_present(&cached);
                         if let Some(sub_info) = whole.sub_info_view(&remote) {
-                            return vec![cross_file_resolved(&sub_info)];
+                            return vec![cross_file_resolved(&sub_info, Some(idx))];
                         }
                     }
                 }
@@ -934,7 +936,7 @@ impl FileAnalysis {
         // values narrow to their row-class arg (DBIC `$row->{name}`
         // after `find` etc.). For non-Parametric this is
         // equivalent to `class_name()`. CLAUDE.md invariant #10.
-        if let Some(it) = self.inferred_type_via_bag(var_text, point) {
+        if let Some(it) = self.inferred_type_via_bag_ctx(var_text, crate::model::witnesses::ReadPoint::position(point), module_index) {
             if let Some(cn) = it.hash_key_class() {
                 return Some(HashKeyOwner::Class(cn.to_string()));
             }
@@ -1248,11 +1250,11 @@ pub(super) fn format_cross_file_signature(method_name: &str, sub_info: &SubInfo<
 }
 
 /// Build a `ResolvedSub::CrossFile` from a SubInfo view, snapshotting owned data.
-fn cross_file_resolved(sub_info: &SubInfo<'_>) -> ResolvedSub<'static> {
+fn cross_file_resolved(sub_info: &SubInfo<'_>, idx: Option<&dyn CrossFileLookup>) -> ResolvedSub<'static> {
     let params: Vec<ParamInfo> = sub_info.params().to_vec();
     let param_types: Vec<Option<InferredType>> = params
         .iter()
-        .map(|p| sub_info.param_inferred_type(&p.name))
+        .map(|p| sub_info.param_inferred_type(&p.name, idx))
         .collect();
     ResolvedSub::CrossFile {
         params,

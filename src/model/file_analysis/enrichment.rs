@@ -522,8 +522,8 @@ impl FileAnalysis {
                     if matches!(sym.detail, SymbolDetail::Sub { .. }) {
                         crate::util::ghost_stats::count("chase.return_query");
                         let mut ty = crate::util::ghost_stats::timed(
-                            "chase.symbol_return_type_via_bag",
-                            || whole.symbol_return_type_via_bag(sym.id, None),
+                            "chase.symbol_return_type_stated",
+                            || whole.symbol_return_type_stated(sym.id, None),
                         );
                         if ty.is_none() {
                             crate::util::ghost_stats::count("chase.return_miss");
@@ -536,7 +536,7 @@ impl FileAnalysis {
                                     )
                                 });
                                 if !std::sync::Arc::ptr_eq(en, &whole) {
-                                    ty = en.symbol_return_type_via_bag(sym.id, None);
+                                    ty = en.symbol_return_type_stated(sym.id, None);
                                 }
                             }
                         }

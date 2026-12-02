@@ -1739,7 +1739,7 @@ impl ReducerRegistry {
             // The LIVE counterpart of the poison above, and it has to be
             // thread-local rather than a `QueryState` field: the cap counts
             // frames across the whole THREAD, so it fires inside nested
-            // top-level queries (`symbol_return_type_via_bag`, the enrichment
+            // top-level queries (`symbol_return_type_stated`, the enrichment
             // overlay) that carry a `QueryState` of their own. A per-state flag
             // reads false for exactly the chases truncated deepest.
             QUERY_REC_TRUNCATIONS.with(|c| c.set(c.get() + 1));

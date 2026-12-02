@@ -289,7 +289,7 @@ impl Surface {
                             .map(|a| (a.total, a.required, a.variadic)),
                         ret: feed
                             .analysis
-                            .symbol_return_type_via_bag(sym.id, None)
+                            .symbol_return_type_stated(sym.id, None)
                             .filter(|t| !names_anonymous(t))
                             .map(|t| despan(&t)),
                         hash_keys,

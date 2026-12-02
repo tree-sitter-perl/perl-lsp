@@ -244,19 +244,21 @@ When a comment grows past a few lines, that's a smell: either the code wants a c
 
 **A declared type is a bound, not a witness.** `x: int`, `Foo $p`, `T x;` mint `WitnessPayload::Bound { ty, evidence, extent }`; no reducer folds it as a value, and one registry step after the reducers (`ReducerRegistry::cap_by_bound`) caps their answer by the bound in force — absent/`Unknown` reads the bound, and a known value reads by the bound's own facts (`Evidence::read_written` / `read_proven`, a guard's producer-minted `WitnessPayload::Proof`, `Extent::Slot` for a member, a three-valued `Fit`), never by a span's shape. Never give a declaration a source priority to make it win (`docs/adr/declared-bounds.md`).
 
-**Single shared query path.** `query_variable_type(bag, scopes, framework, var, scope, point)` and `query_sub_return_type(bag, symbols, name, arity_hint, ...)` in `model/witnesses/query.rs` are the only scope-walk + framework + reducer dispatch sites. `FileAnalysis::inferred_type_via_bag` / `sub_return_type_at_arity` (query-time) and `Builder::bag_query_attachment` / `bag_query_expr_span` (build-time) are thin wrappers over the registry. Identical rules in both by construction.
+**Single shared query path.** `query_variable_type(bag, scopes, framework, var, scope, point)` and `query_sub_return_type(bag, symbols, name, arity_hint, ...)` in `model/witnesses/query.rs` are the only scope-walk + framework + reducer dispatch sites. `FileAnalysis::inferred_type_via_bag_ctx` / `sub_return_type_at_arity_ctx` (query-time) and `Builder::bag_query_attachment` / `bag_query_expr_span` (build-time) are thin wrappers over the registry. Identical rules in both by construction.
 
 **`TypeConstraint` is an input-parameter shape.** The struct exists so callers can package `(variable, scope, span, inferred_type)` for `push_type_constraint(tc)`, which translates it into Variable witnesses on the bag. There is no `Vec<TypeConstraint>` field — the bag is the only storage. Enrichment truncates the bag back to `base_witness_count` before re-deriving.
 
 **Query entry points** (call these, not internal helpers):
 
-- `inferred_type_via_bag(var, point)` — variable type at a point.
-- `sub_return_type_at_arity(name, arity)` — sub return type (locals + imports).
+- `inferred_type_via_bag_ctx(var, read_point, index)` — variable type at a point.
+- `sub_return_type_at_arity_ctx(name, arity, index)` — sub return type (locals + imports).
+
+Every entry takes the asker's index: a chain through another file answers only with it, so `None` is an in-file guess. The index-less `inferred_type_via_bag` / `sub_return_type_at_arity` are `#[cfg(test)]`; `symbol_return_type_stated` is the one production file-local read (what the file states: Surface, descent, the cross-file chase), and `layering_tests::type_queries_take_the_askers_index` pins every production `None`.
 - `method_call_return_type_via_bag(ref_idx)` — Expression-attached return type (lets `$r->get('/x')->to('Y#z')` resolve `->to`'s receiver without an intermediate variable).
 - `find_method_return_type(class, method, module_index, arity)` — class-keyed method return type. Thin wrapper that builds a `Member{owner, name}` `ReducerQuery`; the registry handles inheritance walks and cross-file bridges.
 - `mutated_keys_on_class(class)` — **no production caller** (tests + the layering allowlist only), and every `HashKeyDef` minting site passes `is_dynamic: false`. The dynamic-key lane is dormant, not wired: observed writes feed structural SHAPES, not completion. Delete it or revive it deliberately; do not cite it as a live feature.
 
-**Test-only:** `FileAnalysis::inferred_type(var, point)` is raw-state introspection (no framework/branch/arity rules), `#[cfg(test)]` — tests asserting on raw builder state only; `layering_tests::inferred_type_has_no_production_caller` pins it. Use `inferred_type_via_bag` everywhere else.
+**Test-only:** `FileAnalysis::inferred_type(var, point)` is raw-state introspection (no framework/branch/arity rules), `#[cfg(test)]` — tests asserting on raw builder state only; `layering_tests::inferred_type_has_no_production_caller` pins it. Use `inferred_type_via_bag_ctx` everywhere else.
 
 **Adding type behavior = adding a reducer.** Never bypass the bag with direct `InferredType` writes or parallel query helpers. New fact → push a witness (`Edge` if it routes to an existing source); new fold → write a reducer.
 

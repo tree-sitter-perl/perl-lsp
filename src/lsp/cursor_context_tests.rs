@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn test_detect_variable_context() {
     let source = "my $x = $";
-    let ctx = detect_cursor_context(source, Point::new(0, 9), None);
+    let ctx = detect_cursor_context(source, Point::new(0, 9), None, None);
     assert_eq!(ctx, CursorContext::Variable { sigil: '$' });
 }
 
@@ -11,7 +11,7 @@ fn test_detect_variable_context() {
 fn test_detect_method_context() {
     let source = "my $obj = Foo->new; $obj->";
     // Column 26 = after the `>` in `->`
-    let ctx = detect_cursor_context(source, Point::new(0, 26), None);
+    let ctx = detect_cursor_context(source, Point::new(0, 26), None, None);
     assert_eq!(
         ctx,
         CursorContext::Method {
@@ -25,7 +25,7 @@ fn test_detect_method_context() {
 fn test_detect_method_context_mid_word() {
     // Typing `$p->mag` should still be Method context
     let source = "$p->mag";
-    let ctx = detect_cursor_context(source, Point::new(0, 7), None);
+    let ctx = detect_cursor_context(source, Point::new(0, 7), None, None);
     assert_eq!(
         ctx,
         CursorContext::Method {
@@ -38,7 +38,7 @@ fn test_detect_method_context_mid_word() {
 #[test]
 fn test_detect_method_context_class_mid_word() {
     let source = "Foo->ne";
-    let ctx = detect_cursor_context(source, Point::new(0, 7), None);
+    let ctx = detect_cursor_context(source, Point::new(0, 7), None, None);
     assert_eq!(
         ctx,
         CursorContext::Method {
@@ -51,7 +51,7 @@ fn test_detect_method_context_class_mid_word() {
 #[test]
 fn test_detect_hashkey_arrow() {
     let source = "$self->{";
-    let ctx = detect_cursor_context(source, Point::new(0, 8), None);
+    let ctx = detect_cursor_context(source, Point::new(0, 8), None, None);
     assert_eq!(
         ctx,
         CursorContext::HashKey {
@@ -65,7 +65,7 @@ fn test_detect_hashkey_arrow() {
 #[test]
 fn test_detect_hashkey_arrow_midword() {
     let source = "$self->{ho";
-    let ctx = detect_cursor_context(source, Point::new(0, 10), None);
+    let ctx = detect_cursor_context(source, Point::new(0, 10), None, None);
     assert_eq!(
         ctx,
         CursorContext::HashKey {
@@ -79,7 +79,7 @@ fn test_detect_hashkey_arrow_midword() {
 #[test]
 fn test_detect_hashkey_direct_midword() {
     let source = "$hash{ver";
-    let ctx = detect_cursor_context(source, Point::new(0, 9), None);
+    let ctx = detect_cursor_context(source, Point::new(0, 9), None, None);
     assert_eq!(
         ctx,
         CursorContext::HashKey {
@@ -93,7 +93,7 @@ fn test_detect_hashkey_direct_midword() {
 #[test]
 fn test_detect_hashkey_direct() {
     let source = "$hash{";
-    let ctx = detect_cursor_context(source, Point::new(0, 6), None);
+    let ctx = detect_cursor_context(source, Point::new(0, 6), None, None);
     assert_eq!(
         ctx,
         CursorContext::HashKey {
@@ -107,14 +107,14 @@ fn test_detect_hashkey_direct() {
 #[test]
 fn test_detect_general() {
     let source = "my $x = foo";
-    let ctx = detect_cursor_context(source, Point::new(0, 11), None);
+    let ctx = detect_cursor_context(source, Point::new(0, 11), None, None);
     assert_eq!(ctx, CursorContext::General);
 }
 
 #[test]
 fn test_detect_class_method_context() {
     let source = "Calculator->";
-    let ctx = detect_cursor_context(source, Point::new(0, 12), None);
+    let ctx = detect_cursor_context(source, Point::new(0, 12), None, None);
     assert_eq!(
         ctx,
         CursorContext::Method {
@@ -324,7 +324,7 @@ fn test_tree_context_simple_var_method() {
     );
 
     // Text-based fallback also resolves the type
-    let ctx = detect_cursor_context(source, Point::new(1, 6), Some(&fa));
+    let ctx = detect_cursor_context(source, Point::new(1, 6), Some(&fa), None);
     assert_eq!(
         ctx,
         CursorContext::Method {
@@ -337,7 +337,7 @@ fn test_tree_context_simple_var_method() {
 #[test]
 fn test_use_context_module_prefix() {
     let source = "use Mojo::Ba";
-    let ctx = detect_cursor_context(source, Point::new(0, 12), None);
+    let ctx = detect_cursor_context(source, Point::new(0, 12), None, None);
     assert_eq!(
         ctx,
         CursorContext::UseStatement {
@@ -351,7 +351,7 @@ fn test_use_context_module_prefix() {
 #[test]
 fn test_use_context_empty_prefix() {
     let source = "use ";
-    let ctx = detect_cursor_context(source, Point::new(0, 4), None);
+    let ctx = detect_cursor_context(source, Point::new(0, 4), None, None);
     assert_eq!(
         ctx,
         CursorContext::UseStatement {
@@ -365,7 +365,7 @@ fn test_use_context_empty_prefix() {
 #[test]
 fn test_use_context_import_list_qw() {
     let source = "use List::Util qw(ma";
-    let ctx = detect_cursor_context(source, Point::new(0, 20), None);
+    let ctx = detect_cursor_context(source, Point::new(0, 20), None, None);
     assert_eq!(
         ctx,
         CursorContext::UseStatement {
@@ -379,7 +379,7 @@ fn test_use_context_import_list_qw() {
 #[test]
 fn test_use_context_import_list_bare_string() {
     let source = "use Foo 'ba";
-    let ctx = detect_cursor_context(source, Point::new(0, 11), None);
+    let ctx = detect_cursor_context(source, Point::new(0, 11), None, None);
     assert_eq!(
         ctx,
         CursorContext::UseStatement {
@@ -393,14 +393,14 @@ fn test_use_context_import_list_bare_string() {
 #[test]
 fn test_use_context_skips_pragmas() {
     let source = "use strict";
-    let ctx = detect_cursor_context(source, Point::new(0, 10), None);
+    let ctx = detect_cursor_context(source, Point::new(0, 10), None, None);
     assert_eq!(ctx, CursorContext::General);
 }
 
 #[test]
 fn test_require_context_module_prefix() {
     let source = "require DBI";
-    let ctx = detect_cursor_context(source, Point::new(0, 11), None);
+    let ctx = detect_cursor_context(source, Point::new(0, 11), None, None);
     assert_eq!(
         ctx,
         CursorContext::UseStatement {
@@ -414,7 +414,7 @@ fn test_require_context_module_prefix() {
 #[test]
 fn test_detect_qualified_path_basic() {
     let source = "my $x = Math::Util::";
-    let ctx = detect_cursor_context(source, Point::new(0, 20), None);
+    let ctx = detect_cursor_context(source, Point::new(0, 20), None, None);
     assert_eq!(
         ctx,
         CursorContext::QualifiedPath { package: "Math::Util".to_string() },
@@ -426,7 +426,7 @@ fn test_detect_qualified_path_midword() {
     // Cursor mid-typed-name: `Math::Util::squ|` — should still
     // detect Math::Util as the package being qualified against.
     let source = "my $x = Math::Util::squ";
-    let ctx = detect_cursor_context(source, Point::new(0, 23), None);
+    let ctx = detect_cursor_context(source, Point::new(0, 23), None, None);
     assert_eq!(
         ctx,
         CursorContext::QualifiedPath { package: "Math::Util".to_string() },
@@ -449,7 +449,7 @@ fn test_detect_qualified_path_with_unicode_segment() {
     // Point.column is a byte offset (`é` is 2 bytes), not a char
     // count — using `source.len()` keeps us aligned with the rest
     // of the detection path which slices by byte.
-    let ctx = detect_cursor_context(source, Point::new(0, source.len()), None);
+    let ctx = detect_cursor_context(source, Point::new(0, source.len()), None, None);
     assert_eq!(
         ctx,
         CursorContext::QualifiedPath { package: "Acmé::Util".to_string() },

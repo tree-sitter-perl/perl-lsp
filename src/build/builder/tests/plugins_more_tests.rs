@@ -35,7 +35,7 @@ sub _route {
     match &route_sym.detail {
         SymbolDetail::Sub { .. } => {
             assert_eq!(
-                fa.symbol_return_type_via_bag(route_sym.id, None),
+                fa.symbol_return_type_stated(route_sym.id, None),
                 Some(InferredType::ClassName(
                     "Mojolicious::Routes::Route".into()
                 )),
@@ -179,7 +179,7 @@ sub _route {
     match &sym.detail {
         SymbolDetail::Sub { .. } => {
             assert_eq!(
-                fa.symbol_return_type_via_bag(sym.id, None),
+                fa.symbol_return_type_stated(sym.id, None),
                 Some(InferredType::ClassName(
                     "Mojolicious::Routes::Route".into()
                 )),

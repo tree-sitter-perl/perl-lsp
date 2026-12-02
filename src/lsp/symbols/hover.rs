@@ -306,7 +306,7 @@ fn render_symbol_hover(
                 .unwrap_or_else(|| analysis.display_type_of(sym, &ty));
             // A union member's def-site hover carries the storage overlay,
             // same as the member-access path (`FileAnalysis::member_hover`).
-            let overlay = match analysis.union_overlay(sym) {
+            let overlay = match analysis.union_overlay(sym, module_index) {
                 Some(sibs) if !sibs.is_empty() => {
                     format!(" — union member (overlays {})", sibs.join(", "))
                 }

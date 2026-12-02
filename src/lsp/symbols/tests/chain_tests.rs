@@ -394,7 +394,7 @@ fn test_route_pm_chain_decomposition() {
                 continue;
             }
             if matches!(&sym.detail, crate::model::file_analysis::SymbolDetail::Sub { .. }) {
-                let return_type = analysis.symbol_return_type_via_bag(sym.id, None);
+                let return_type = analysis.symbol_return_type_stated(sym.id, None);
                 eprintln!("  sym[{:24}] return_type={:?}", name, return_type);
                 return;
             }
@@ -684,7 +684,7 @@ fn test_demo_chain_empirical_truth_table() {
                 continue;
             }
             if matches!(&sym.detail, crate::model::file_analysis::SymbolDetail::Sub { .. }) {
-                return route_cached.analysis.symbol_return_type_via_bag(sym.id, None);
+                return route_cached.analysis.symbol_return_type_stated(sym.id, None);
             }
         }
         None

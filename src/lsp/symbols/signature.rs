@@ -148,7 +148,7 @@ pub(super) fn dispatch_target_completions(
     point: Point,
     tree: &Tree,
 ) -> Vec<CompletionCandidate> {
-    let classes = analysis.invocant_text_classes(invocant, point);
+    let classes = analysis.invocant_text_classes(invocant, point, Some(module_index));
 
     // Quote-aware insert_text. Three cases:
     //   * cursor inside a string_literal (`->emit('|')`) — the quotes
@@ -526,7 +526,7 @@ fn string_dispatch_signature(
     active_param: usize,
     point: Point,
 ) -> Option<SignatureHelp> {
-    analysis.invocant_text_classes(invocant, point).iter().find_map(|class| {
+    analysis.invocant_text_classes(invocant, point, module_index).iter().find_map(|class| {
         string_dispatch_signature_for(analysis, module_index, class, dispatcher, handler_name, None, active_param)
     })
 }
@@ -545,7 +545,7 @@ pub fn signature_help(
     // claim the slot to suppress native sig (cursor in an options
     // hash of a dispatcher — native would mis-show the task sig).
     let mut skip_string_dispatch = false;
-    if let Some(qctx) = cursor_context::build_plugin_query_context(analysis, tree, text.as_bytes(), point) {
+    if let Some(qctx) = cursor_context::build_plugin_query_context(analysis, tree, text.as_bytes(), point, Some(module_index)) {
         let registry = crate::build::plugin::default_plugin_registry();
         let (uses, parents) = analysis.trigger_view_at(point);
         let query = crate::build::plugin::TriggerQuery {
@@ -698,7 +698,7 @@ pub fn signature_help(
                     // arity rules refine the answer.
                     if let Some(ty) = analysis
                         .param_declared_type(p, Some(module_index))
-                        .or_else(|| analysis.inferred_type_via_bag(&p.name, sig_info.body_end))
+                        .or_else(|| analysis.inferred_type_via_bag_ctx(&p.name, crate::model::witnesses::ReadPoint::position(sig_info.body_end), Some(module_index)))
                         .filter(InferredType::is_known)
                     {
                         format!("{}: {}", base, analysis.render_type(&ty))

@@ -13,7 +13,7 @@ use super::*;
 /// Everything `Surface::project` reads, borrowed from one `FileAnalysis`.
 /// Field reads go through the named borrows. The `analysis` handle exists
 /// ONLY for the derived queries whose conclusions land in projected values
-/// (`symbol_return_type_via_bag`, `is_linkage_visible`,
+/// (`symbol_return_type_stated`, `is_linkage_visible`,
 /// `symbol_is_class_content`, `gated_candidates`, `bridge_classes`) — never for direct field access, which would
 /// bypass the classification gate.
 pub struct SurfaceFeed<'a> {

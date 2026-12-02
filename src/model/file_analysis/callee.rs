@@ -276,7 +276,7 @@ impl FileAnalysis {
 
     /// The callable the value named by the call's token holds there.
     fn held_callee(&self, call: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
-        let held = self.inferred_type_via_bag(&call.target_name, call.span.start)?;
+        let held = self.inferred_type_via_bag_ctx(&call.target_name, crate::model::witnesses::ReadPoint::position(call.span.start), index)?;
         match held.held_callable()? {
             HeldCallable::Symbol(sid) => Some(self.callee_here(self.symbol(sid))),
             HeldCallable::Named { package, name } => Some(self.packaged_callee(package, name, index)),

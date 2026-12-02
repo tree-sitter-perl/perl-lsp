@@ -540,7 +540,7 @@ $app->helper('thing.there' => sub { my ($c, $arg_b) = @_; });
     );
 
     // Its return_type is the shared proxy class.
-    match fa.symbol_return_type_via_bag(thing_syms[0].id, None) {
+    match fa.symbol_return_type_stated(thing_syms[0].id, None) {
         Some(InferredType::ClassName(n)) => {
             assert_eq!(n, "Mojolicious::Controller::_Helper::thing");
         }
@@ -620,12 +620,12 @@ $app->helper('admin.users.purge' => sub { my ($c, $force) = @_; });
 
     // Each non-leaf returns the next proxy in the chain.
     if let Some(InferredType::ClassName(n)) =
-        fa.symbol_return_type_via_bag(admin.id, None)
+        fa.symbol_return_type_stated(admin.id, None)
     {
         assert_eq!(n, "Mojolicious::Controller::_Helper::admin");
     }
     if let Some(InferredType::ClassName(n)) =
-        fa.symbol_return_type_via_bag(users.id, None)
+        fa.symbol_return_type_stated(users.id, None)
     {
         assert_eq!(n, "Mojolicious::Controller::_Helper::admin::users");
     }
@@ -1331,7 +1331,7 @@ sub to  { my $self = shift; return $self; }
         })
         .expect("mojo-lite plugin must synthesize `app`");
     let rt = app_fa
-        .symbol_return_type_via_bag(app_sym.id, None)
+        .symbol_return_type_stated(app_sym.id, None)
         .expect("hop 1: `app` must carry a typed return");
     assert_eq!(
         rt.class_name(),
