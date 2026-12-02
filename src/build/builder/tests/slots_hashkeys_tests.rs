@@ -138,14 +138,7 @@ fn slot_type(fa: &FileAnalysis, class: &str, key: &str) -> Option<InferredType> 
 
         member_spaces: crate::model::conventions::member_spaces_for(&fa.language),
     };
-    let q = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: None,
-        context: Some(&ctx),
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx));
     let reg = ReducerRegistry::with_defaults();
     match reg.query(&fa.witnesses, &q) {
         ReducedValue::Type(t) => Some(t),

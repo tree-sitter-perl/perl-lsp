@@ -1871,12 +1871,7 @@ sub mix {
     let reg = ReducerRegistry::with_defaults();
 
     let att_p = WitnessAttachment::Symbol(pick_sym.id);
-    let q_p = ReducerQuery {
-        args: Vec::new(),        attachment: &att_p,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let q_p = ReducerQuery::new(&att_p, FrameworkFact::Plain, None);
     assert_eq!(
         reg.query(&fa.witnesses, &q_p),
         ReducedValue::Type(InferredType::Numeric),
@@ -1884,12 +1879,7 @@ sub mix {
     );
 
     let att_m = WitnessAttachment::Symbol(mix_sym.id);
-    let q_m = ReducerQuery {
-        args: Vec::new(),        attachment: &att_m,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let q_m = ReducerQuery::new(&att_m, FrameworkFact::Plain, None);
     assert_eq!(
         reg.query(&fa.witnesses, &q_m),
         ReducedValue::Type(join(&InferredType::Numeric, &InferredType::String, &Unordered)),

@@ -37,7 +37,7 @@ use std::collections::HashMap;
 /// one analysis's tables, so a cross-file consumer cannot resolve them, and
 /// baking them would produce keys that only their own file can read — the
 /// storage cost of a map with none of the benefit.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ConclusionKey {
     /// A member's identity and the question asked of it
     /// (`WitnessAttachment::Member`).
@@ -49,6 +49,30 @@ pub enum ConclusionKey {
     },
     SubByName(String),
     TypeName(String),
+}
+
+/// Where a chase would leave its file: what a file's answer depends on in
+/// another file. A closed set: every site that would consult the index names
+/// one (`QueryState::note_exit`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Exit {
+    /// The files that declare this member or type answer it.
+    Declarers(ConclusionKey),
+    /// A parent's member, reached up the MRO from a class this file names.
+    Parent(ConclusionKey),
+    /// A plain function or free value by name, with the name it falls back
+    /// to when the first is not found.
+    Free { name: String, fallback: Option<String> },
+}
+
+impl Exit {
+    /// The ladder rung this exit is, when it is one.
+    pub(super) fn rung(&self) -> Option<&ConclusionKey> {
+        match self {
+            Exit::Declarers(k) | Exit::Parent(k) => Some(k),
+            Exit::Free { .. } => None,
+        }
+    }
 }
 
 impl ConclusionKey {
@@ -328,15 +352,10 @@ impl ConclusionMap {
                 // `ReturnExpr` semantics is a place for the baked answer to
                 // drift from the answer it is supposed to equal.
                 let att = WitnessAttachment::returns_of(String::new(), String::new());
-                let q = ReducerQuery {
-                    attachment: &att,
-                    point: None,
-                    framework: FrameworkFact::Plain,
-                    arity_hint: arity,
-                    receiver: receiver.cloned(),
-                    args: args.to_vec(),
-                    context: None,
-                };
+                let q = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+                    .with_arity(arity)
+                    .with_receiver(receiver.cloned())
+                    .with_args(args.to_vec());
                 match super::reducers::eval_return_expr(re, &q) {
                     Some(t) => Outcome::Answer(t),
                     // `Receiver` with no receiver is a legitimate None (the
@@ -927,17 +946,13 @@ fn bake_one(
     let probe = |receiver: Option<InferredType>, arity: Option<u32>| {
         registry.query_traced(
             bag,
-            &ReducerQuery {
-                attachment: att,
-                point: None,
-                framework: FrameworkFact::Plain,
-                arity_hint: arity,
-                receiver,
-                args: Vec::new(),
+            &{
                 // The file's own context, with `module_index: None` — see
                 // `bake_in_context`. The index stays withheld by design; the
                 // rest is what lets a local parent chain resolve at all.
-                context: ctx,
+                ReducerQuery::new(att, FrameworkFact::Plain, ctx)
+                    .with_arity(arity)
+                    .with_receiver(receiver)
             },
         )
     };

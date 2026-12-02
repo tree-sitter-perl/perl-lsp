@@ -43,15 +43,7 @@ fn a_baked_conclusion_agrees_with_the_live_chase() {
             };
             let live = registry.query(
                 &fa.witnesses,
-                &ReducerQuery {
-                    attachment: att,
-                    point: None,
-                    framework: FrameworkFact::Plain,
-                    arity_hint: None,
-                    receiver: None,
-                    args: Vec::new(),
-                    context: None,
-                },
+                &ReducerQuery::new(att, FrameworkFact::Plain, None),
             );
             let live = match live {
                 ReducedValue::Type(t) => Some(t),
@@ -151,15 +143,9 @@ fn a_return_that_reads_the_bag_is_not_baked_as_syntax() {
     let receiver = crate::model::file_analysis::InferredType::ClassName("Z".to_string());
     let live = registry.query(
         &fa.witnesses,
-        &ReducerQuery {
-            attachment: &att,
-            point: None,
-            framework: FrameworkFact::Plain,
-            arity_hint: Some(1),
-            receiver: Some(receiver.clone()),
-            args: Vec::new(),
-            context: None,
-        },
+        &ReducerQuery::new(&att, FrameworkFact::Plain, None)
+            .with_arity(Some(1))
+            .with_receiver(Some(receiver.clone())),
     );
     assert!(matches!(live, ReducedValue::Type(_)), "the live chase types the setter: {live:?}");
     let baked = map.evaluate(&key, Some(&receiver), Some(1), &[]);
@@ -477,15 +463,7 @@ fn residuals_for(fa: &FileAnalysis, class: &str, name: &str) -> Option<Vec<Concl
     registry
         .query_with_residuals(
             &fa.witnesses,
-            &ReducerQuery {
-                attachment: &att,
-                point: None,
-                framework: FrameworkFact::Plain,
-                arity_hint: None,
-                receiver: None,
-                args: Vec::new(),
-                context: Some(&ctx),
-            },
+            &ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx)),
         )
         .1
 }
@@ -812,15 +790,8 @@ fn returns_under(fa: &FileAnalysis, class: &str, name: &str, receiver: &str) -> 
     let att = WitnessAttachment::returns_of(class.to_string(), name.to_string());
     registry.query(
         &fa.witnesses,
-        &ReducerQuery {
-            attachment: &att,
-            point: None,
-            framework: FrameworkFact::Plain,
-            arity_hint: None,
-            receiver: Some(crate::model::file_analysis::InferredType::ClassName(receiver.to_string())),
-            args: Vec::new(),
-            context: Some(&ctx),
-        },
+        &ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx))
+            .with_receiver(Some(crate::model::file_analysis::InferredType::ClassName(receiver.to_string()))),
     )
 }
 

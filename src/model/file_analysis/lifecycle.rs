@@ -751,17 +751,11 @@ impl FileAnalysis {
                             // restoring that one fact recover the answer?
                             let att = crate::model::witnesses::WitnessAttachment::returns_of(owner.clone(), name.to_string());
                             let ctx = self.bag_context(module_index);
-                            let q = crate::model::witnesses::ReducerQuery {
-                                attachment: &att,
-                                point: None,
-                                framework: fw_access.unwrap_or(
+                            let q = crate::model::witnesses::ReducerQuery::new(&att, fw_access.unwrap_or(
                                     crate::model::witnesses::FrameworkFact::Plain,
-                                ),
-                                arity_hint: arity.map(|n| n as u32),
-                                receiver: Some(recv.clone()),
-                                args: Vec::new(),
-                                context: Some(&ctx),
-                            };
+                                ), Some(&ctx))
+                                .with_arity(arity.map(|n| n as u32))
+                                .with_receiver(Some(recv.clone()));
                             let reg = crate::model::witnesses::ReducerRegistry::with_defaults();
                             crate::util::ghost_stats::count(
                                 match reg.query(&self.witnesses, &q) {

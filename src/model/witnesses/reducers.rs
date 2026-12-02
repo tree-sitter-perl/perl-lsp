@@ -8,33 +8,203 @@ use super::*;
 /// Input to a reducer query: the attachment plus an optional point of
 /// interest (so narrowing-scoped reducers pick the closest containing
 /// witness).
+///
+/// The four BINDERS — `point`, `arity_hint`, `receiver`, `args` — are what a
+/// caller supplies and a stored conclusion cannot know, so they are private:
+/// a read goes through an accessor that marks it (`reads`), and the chase
+/// carries the marks up to the question that supplied the binder
+/// (`docs/adr/conclusion-layer.md` §Effects). A query built from another
+/// with `derive` hands its binders down unchanged (`passed`); a `with_*` sets
+/// one afresh, and a read of it is then the new query's own. Memo keys read
+/// the binders through `keyed`, which marks nothing.
 #[derive(Clone)]
 pub struct ReducerQuery<'a> {
     pub attachment: &'a WitnessAttachment,
-    pub point: Option<ReadPoint>,
+    point: Option<ReadPoint>,
     pub framework: FrameworkFact,
     /// Arity hint for arity-dispatch reducers. `Some(N)` = caller passed
     /// N additional args; `None` = unknown (reducer returns the default
     /// branch).
-    pub arity_hint: Option<u32>,
+    arity_hint: Option<u32>,
     /// Receiver type for `ReturnExpr::Receiver` substitution. Set by the
     /// chain typer's coderef/dynamic-method-call arms and by
     /// `Member{...}` chases originating from a method call with a
     /// known invocant. `None` for build-time symbol probes — `Receiver`
     /// then evaluates to `None` rather than guessing.
-    pub receiver: Option<InferredType>,
+    receiver: Option<InferredType>,
     /// Call-site argument types for `ReturnExpr::Arg(n)` substitution — the
     /// positional mirror of `receiver`. `Arg(n)` evaluates to `args[n]`,
     /// `None` when empty (build-time symbol probe / no call site), exactly
     /// as `Receiver` returns `None` without a receiver. Threaded through
     /// edge chases like `receiver`.
-    pub args: Vec<InferredType>,
+    args: Vec<InferredType>,
     /// Optional scope topology + per-package framework. Lets the
     /// registry chase `Edge(Variable{...})` with `query_variable_type`
     /// semantics (scope-chain walk + framework fold) instead of a flat
     /// lookup. `None` for context-free queries (tests, self-contained
     /// targets).
     pub context: Option<&'a BagContext<'a>>,
+    /// The binders this query took unchanged from the one it was derived
+    /// from: a read of one of them is a read of that query's too.
+    passed: Binders,
+    /// The binders read so far and not yet collected by the chase.
+    reads: std::cell::Cell<Binders>,
+}
+
+/// A set of a query's binders (`ReducerQuery`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Binders(u8);
+
+impl Binders {
+    pub const NONE: Binders = Binders(0);
+    pub const POINT: Binders = Binders(1);
+    pub const ARITY: Binders = Binders(1 << 1);
+    pub const RECEIVER: Binders = Binders(1 << 2);
+    pub const ARGS: Binders = Binders(1 << 3);
+    pub const ALL: Binders = Binders(0b1111);
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn contains(self, other: Binders) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub fn union(self, other: Binders) -> Binders {
+        Binders(self.0 | other.0)
+    }
+
+    pub fn intersect(self, other: Binders) -> Binders {
+        Binders(self.0 & other.0)
+    }
+
+    fn without(self, other: Binders) -> Binders {
+        Binders(self.0 & !other.0)
+    }
+}
+
+/// A query's binders as a memo key reads them: identity, not a read.
+pub(crate) struct KeyedBinders<'q> {
+    pub point: Option<ReadPoint>,
+    pub arity_hint: Option<u32>,
+    pub receiver: &'q Option<InferredType>,
+    pub args: &'q [InferredType],
+}
+
+impl<'a> ReducerQuery<'a> {
+    /// A question with no binders: no point, arity, receiver or arguments.
+    pub fn new(
+        attachment: &'a WitnessAttachment,
+        framework: FrameworkFact,
+        context: Option<&'a BagContext<'a>>,
+    ) -> Self {
+        ReducerQuery {
+            attachment,
+            point: None,
+            framework,
+            arity_hint: None,
+            receiver: None,
+            args: Vec::new(),
+            context,
+            passed: Binders::NONE,
+            reads: std::cell::Cell::new(Binders::NONE),
+        }
+    }
+
+    /// The question about `attachment` asked under this one's binders,
+    /// handed down unchanged.
+    pub fn derive<'b>(&self, attachment: &'b WitnessAttachment) -> ReducerQuery<'b>
+    where
+        'a: 'b,
+    {
+        ReducerQuery {
+            attachment,
+            point: self.point,
+            framework: self.framework,
+            arity_hint: self.arity_hint,
+            receiver: self.receiver.clone(),
+            args: self.args.clone(),
+            context: self.context,
+            passed: Binders::ALL,
+            reads: std::cell::Cell::new(Binders::NONE),
+        }
+    }
+
+    pub fn at(mut self, point: Option<ReadPoint>) -> Self {
+        self.point = point;
+        self.passed = self.passed.without(Binders::POINT);
+        self
+    }
+
+    pub fn with_arity(mut self, arity_hint: Option<u32>) -> Self {
+        self.arity_hint = arity_hint;
+        self.passed = self.passed.without(Binders::ARITY);
+        self
+    }
+
+    pub fn with_receiver(mut self, receiver: Option<InferredType>) -> Self {
+        self.receiver = receiver;
+        self.passed = self.passed.without(Binders::RECEIVER);
+        self
+    }
+
+    pub fn with_args(mut self, args: Vec<InferredType>) -> Self {
+        self.args = args;
+        self.passed = self.passed.without(Binders::ARGS);
+        self
+    }
+
+    pub fn with_framework(mut self, framework: FrameworkFact) -> Self {
+        self.framework = framework;
+        self
+    }
+
+    pub fn with_context<'b>(self, context: Option<&'b BagContext<'b>>) -> ReducerQuery<'b>
+    where
+        'a: 'b,
+    {
+        ReducerQuery { context, ..self }
+    }
+
+    fn mark(&self, b: Binders) {
+        self.reads.set(self.reads.get().union(b));
+    }
+
+    pub fn point(&self) -> Option<ReadPoint> {
+        self.mark(Binders::POINT);
+        self.point
+    }
+
+    pub fn arity_hint(&self) -> Option<u32> {
+        self.mark(Binders::ARITY);
+        self.arity_hint
+    }
+
+    pub fn receiver(&self) -> &Option<InferredType> {
+        self.mark(Binders::RECEIVER);
+        &self.receiver
+    }
+
+    pub fn args(&self) -> &[InferredType] {
+        self.mark(Binders::ARGS);
+        &self.args
+    }
+
+    /// The binders for a memo or cycle key. Not a read.
+    pub(crate) fn keyed(&self) -> KeyedBinders<'_> {
+        KeyedBinders { point: self.point, arity_hint: self.arity_hint, receiver: &self.receiver, args: &self.args }
+    }
+
+    /// Collect the reads made so far.
+    pub(super) fn take_reads(&self) -> Binders {
+        self.reads.replace(Binders::NONE)
+    }
+
+    /// The binders this query took unchanged from the one it was derived from.
+    pub(super) fn passed(&self) -> Binders {
+        self.passed
+    }
 }
 
 /// Where a temporal read asks: every fact made at or before `at`, except
@@ -242,9 +412,7 @@ impl LiveWindow {
     /// Point-narrowing is variable-lifetime semantics; every other
     /// attachment folds all its witnesses.
     pub(crate) fn at(ws: &[&Witness], q: &ReducerQuery) -> Self {
-        let point = q
-            .point
-            .filter(|_| q.attachment.is_temporal());
+        let point = q.attachment.is_temporal().then(|| q.point()).flatten();
         let in_window = |w: &&&Witness| point.is_none_or(|p| p.reaches(w.span.start));
         let reset_at = ws
             .iter()
@@ -538,10 +706,10 @@ impl WitnessReducer for FrameworkAwareTypeFold {
             // Asked with no call in hand, the invocant stays what it is: the
             // object some caller will supply. Naming the class here would
             // state the method's class as if every caller passed exactly it.
-            let invocant = if q.receiver.is_none() {
+            let invocant = if q.receiver().is_none() {
                 InferredType::FirstParam { package }
             } else {
-                super::registry::fresh_dispatch_receiver(&q.receiver, &package, q.context)
+                super::registry::fresh_dispatch_receiver(q.receiver(), &package, q.context)
                     .unwrap_or(InferredType::ClassName(package))
             };
             // As on the class axis: an undef beside it is absence, not a rep.
@@ -1248,10 +1416,7 @@ impl WitnessReducer for ReturnExprReducer {
         // fold: a bless mid-body types the variable only PAST the bless
         // site — a query before it keeps the rep answer (HashRef pre-,
         // instance post-bless).
-        let temporal_gate = |w: &&Witness| match (w.attachment.is_temporal(), q.point) {
-            (true, Some(p)) => p.reaches(w.span.start),
-            _ => true,
-        };
+        let temporal_gate = |w: &&Witness| !w.attachment.is_temporal() || q.point().is_none_or(|p| p.reaches(w.span.start));
         let mut best: Option<(&Witness, u8)> = None;
         for w in ws.iter().rev().filter(|w| temporal_gate(w)) {
             let pr = w.source.priority();
@@ -1283,11 +1448,11 @@ impl WitnessReducer for ReturnExprReducer {
 pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<InferredType> {
     match re {
         ReturnExpr::Concrete(t) => Some(t.clone()),
-        ReturnExpr::Receiver => q.receiver.clone(),
-        ReturnExpr::Arg(i) => q.args.get(*i as usize).cloned(),
+        ReturnExpr::Receiver => q.receiver().clone(),
+        ReturnExpr::Arg(i) => q.args().get(*i as usize).cloned(),
         // The registry resolves `Of` before reducing; one left here had no answer.
         ReturnExpr::Of(_) => None,
-        ReturnExpr::ReceiverOr(fallback) => Some(q.receiver.clone().unwrap_or_else(|| fallback.clone())),
+        ReturnExpr::ReceiverOr(fallback) => Some(q.receiver().clone().unwrap_or_else(|| fallback.clone())),
         ReturnExpr::New(inner) => eval_return_expr(inner, q).map(InferredType::constructed),
         ReturnExpr::Operator(op) => match op {
             ParametricOp::RowOf(inner) => {
@@ -1327,9 +1492,9 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         },
         ReturnExpr::UnionOnArgs { branches } => {
             // First-match wins when the hint is concrete.
-            if q.arity_hint.is_some() {
+            if q.arity_hint().is_some() {
                 for (guard, sub) in branches {
-                    if guard.matches(q.arity_hint) {
+                    if guard.matches(q.arity_hint()) {
                         return eval_return_expr(sub, q);
                     }
                 }
