@@ -79,15 +79,7 @@ impl FileAnalysis {
         let answers: Vec<Value> = atts
             .into_iter()
             .map(|att| {
-                let q = ReducerQuery {
-                    attachment: att,
-                    point: None,
-                    framework: FrameworkFact::Plain,
-                    arity_hint: None,
-                    receiver: None,
-                    args: Vec::new(),
-                    context: Some(&ctx),
-                };
+                let q = ReducerQuery::new(att, FrameworkFact::Plain, Some(&ctx));
                 let answer = match reg.query(&self.witnesses, &q) {
                     ReducedValue::Type(t) => serde_json::json!({ "type": t }),
                     ReducedValue::FactMap(m) => serde_json::json!({ "facts": m }),

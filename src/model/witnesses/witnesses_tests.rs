@@ -83,12 +83,7 @@ fn mojo_sub_name_does_not_flip_type_to_hashref() {
         name: "$self".into(),
         scope: ScopeId(0),
     };
-    let q = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::MojoBase,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::MojoBase, None);
     let v = reg.query(&bag, &q);
     assert_eq!(
         v,
@@ -112,12 +107,7 @@ fn plain_hashref_access_without_class_evidence() {
         name: "$cfg".into(),
         scope: ScopeId(1),
     };
-    let q = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
     assert_eq!(
         reg.query(&bag, &q),
         ReducedValue::Type(InferredType::HashRef)
@@ -152,12 +142,7 @@ fn bless_target_array_with_class_assertion_keeps_class() {
         name: "$x".into(),
         scope: ScopeId(2),
     };
-    let q = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
     assert_eq!(
         reg.query(&bag, &q),
         ReducedValue::Type(InferredType::ClassName("Arr::Foo".into()))
@@ -191,12 +176,7 @@ fn core_class_still_holds_class_against_hashref_access() {
         name: "$self".into(),
         scope: ScopeId(0),
     };
-    let q = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::CoreClass,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::CoreClass, None);
     assert_eq!(
         reg.query(&bag, &q),
         ReducedValue::Type(InferredType::ClassName("MyApp::Thing".into()))
@@ -234,12 +214,7 @@ fn fluent_chain_get_to_resolves_via_edge_chase() {
 
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::Expression(get_ref);
-    let q = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
     assert_eq!(
         reg.query(&bag, &q),
         ReducedValue::Type(InferredType::ClassName("Mojolicious::Routes::Route".into()))
@@ -259,12 +234,7 @@ fn edge_with_unresolved_target_yields_none() {
     });
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::Expression(RefIdx(7));
-    let q = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
     assert_eq!(reg.query(&bag, &q), ReducedValue::None);
 }
 
@@ -288,12 +258,7 @@ fn edge_chase_terminates_on_cycle() {
         span: span(0, 0, 0, 0),
     });
     let reg = ReducerRegistry::with_defaults();
-    let q = ReducerQuery {
-        args: Vec::new(),        attachment: &a,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let q = ReducerQuery::new(&a, FrameworkFact::Plain, None);
     assert_eq!(reg.query(&bag, &q), ReducedValue::None);
 }
 
@@ -316,12 +281,7 @@ fn edge_chase_resolves_transitively() {
         span: span(0, 0, 0, 0),
     });
     let reg = ReducerRegistry::with_defaults();
-    let q = ReducerQuery {
-        args: Vec::new(),        attachment: &a,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let q = ReducerQuery::new(&a, FrameworkFact::Plain, None);
     assert_eq!(
         reg.query(&bag, &q),
         ReducedValue::Type(InferredType::String)
@@ -362,23 +322,15 @@ fn narrowed_span_wins_over_outer_witness_at_inside_point() {
         scope: ScopeId(0),
     };
 
-    let inside = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: Some(ReadPoint::position(p(5, 4))),
-        framework: FrameworkFact::Plain,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let inside = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+        .at(Some(ReadPoint::position(p(5, 4))));
     assert_eq!(
         reg.query(&bag, &inside),
         ReducedValue::Type(InferredType::ArrayRef)
     );
 
-    let outside = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: Some(ReadPoint::position(p(2, 0))),
-        framework: FrameworkFact::Plain,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let outside = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+        .at(Some(ReadPoint::position(p(2, 0))));
     assert_eq!(
         reg.query(&bag, &outside),
         ReducedValue::Type(InferredType::HashRef)
@@ -411,12 +363,7 @@ fn branch_arms_agree_folds_to_that_type() {
     bag.push(wbranch(InferredType::Numeric));
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::BranchArm(span(0, 0, 0, 0));
-    let q = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
     assert_eq!(
         reg.query(&bag, &q),
         ReducedValue::Type(InferredType::Numeric)
@@ -430,12 +377,7 @@ fn branch_arms_disagree_fold_to_a_union() {
     bag.push(wbranch(InferredType::String));
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::BranchArm(span(0, 0, 0, 0));
-    let q = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
     assert_eq!(reg.query(&bag, &q), ReducedValue::Type(crate::model::file_analysis::join(&InferredType::Numeric, &InferredType::String, &crate::model::file_analysis::Unordered)));
 }
 
@@ -486,12 +428,7 @@ fn branch_arm_edge_resolves_through_variable() {
     });
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::BranchArm(span(0, 0, 0, 0));
-    let q = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
     assert_eq!(
         reg.query(&bag, &q),
         ReducedValue::Type(InferredType::String)
@@ -533,14 +470,9 @@ fn arity_zero_returns_string_default_returns_self() {
     let receiver = InferredType::ClassName("MojoRoute".into());
 
     // Caller passes no args: `$r->name` — arity 0.
-    let q0 = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: Some(0),
-        receiver: Some(receiver.clone()),
-        context: None,
-    };
+    let q0 = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+        .with_arity(Some(0))
+        .with_receiver(Some(receiver.clone()));
     assert_eq!(
         reg.query(&bag, &q0),
         ReducedValue::Type(InferredType::String)
@@ -548,14 +480,9 @@ fn arity_zero_returns_string_default_returns_self() {
 
     // Caller passes one arg: `$r->name('x')` — arity 1 falls through
     // to Any → Receiver, returning the invocant class.
-    let q1 = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: Some(1),
-        receiver: Some(receiver.clone()),
-        context: None,
-    };
+    let q1 = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+        .with_arity(Some(1))
+        .with_receiver(Some(receiver.clone()));
     assert_eq!(
         reg.query(&bag, &q1),
         ReducedValue::Type(receiver.clone())
@@ -563,14 +490,8 @@ fn arity_zero_returns_string_default_returns_self() {
 
     // Arity unknown — Empty doesn't match None (strict Some(0)
     // only), Any does. Returns Receiver substitution.
-    let qn = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: Some(receiver.clone()),
-        context: None,
-    };
+    let qn = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+        .with_receiver(Some(receiver.clone()));
     assert_eq!(reg.query(&bag, &qn), ReducedValue::Type(receiver));
 }
 
@@ -587,12 +508,7 @@ fn numeric_then_string_prefers_numeric_noop_when_class_set() {
         name: "$n".into(),
         scope: ScopeId(0),
     };
-    let q = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
     assert_eq!(
         reg.query(&bag, &q),
         ReducedValue::Type(InferredType::Numeric)
@@ -627,12 +543,7 @@ fn plugin_override_priority_dominates_builder_inferred_type() {
     });
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::Symbol(sym_id);
-    let q = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
     match reg.query(&bag, &q) {
         ReducedValue::Type(InferredType::ClassName(name)) => {
             assert_eq!(
@@ -671,12 +582,7 @@ fn plugin_override_reducer_declines_builder_priority_witnesses() {
     });
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::Symbol(sym_id);
-    let q = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
     // SubReturnReducer (registered last) returns the stored type.
     // PluginOverrideReducer's short-circuit didn't fire — if it had,
     // the answer would still be `Type(String)` but this test is
@@ -700,14 +606,7 @@ fn return_expr_concrete_resolves_directly() {
     });
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::Symbol(sym_id);
-    let q = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: None,
-        context: None,
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
     assert_eq!(reg.query(&bag, &q), ReducedValue::Type(InferredType::HashRef));
 }
 
@@ -724,26 +623,13 @@ fn return_expr_receiver_substitutes_from_query() {
     });
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::Symbol(sym_id);
-    let q_with = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: Some(InferredType::ClassName("Foo".into())),
-        context: None,
-    };
+    let q_with = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+        .with_receiver(Some(InferredType::ClassName("Foo".into())));
     assert_eq!(
         reg.query(&bag, &q_with),
         ReducedValue::Type(InferredType::ClassName("Foo".into()))
     );
-    let q_without = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: None,
-        context: None,
-    };
+    let q_without = ReducerQuery::new(&att, FrameworkFact::Plain, None);
     assert_eq!(reg.query(&bag, &q_without), ReducedValue::None);
 }
 
@@ -761,32 +647,17 @@ fn return_expr_arg_substitutes_nth_from_query() {
     });
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::Symbol(sym_id);
-    let q_with = ReducerQuery {
-        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: None,
-        args: vec![
+    let q_with = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+        .with_args(vec![
             InferredType::ClassName("Gadget".into()),
             InferredType::ClassName("Widget".into()),
-        ],
-        context: None,
-    };
+        ]);
     assert_eq!(
         reg.query(&bag, &q_with),
         ReducedValue::Type(InferredType::ClassName("Widget".into())),
         "Arg(1) picks the second argument's type"
     );
-    let q_without = ReducerQuery {
-        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: None,
-        args: Vec::new(),
-        context: None,
-    };
+    let q_without = ReducerQuery::new(&att, FrameworkFact::Plain, None);
     assert_eq!(
         reg.query(&bag, &q_without),
         ReducedValue::None,
@@ -814,42 +685,26 @@ fn return_expr_union_on_args_dispatches_by_arity() {
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::Symbol(sym_id);
 
-    let q_empty = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: Some(0),
-        receiver: Some(InferredType::ClassName("Foo".into())),
-        context: None,
-    };
+    let q_empty = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+        .with_arity(Some(0))
+        .with_receiver(Some(InferredType::ClassName("Foo".into())));
     assert_eq!(
         reg.query(&bag, &q_empty),
         ReducedValue::Type(InferredType::String),
         "arity 0 must hit the Empty arm before Any"
     );
 
-    let q_any = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: Some(1),
-        receiver: Some(InferredType::ClassName("Foo".into())),
-        context: None,
-    };
+    let q_any = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+        .with_arity(Some(1))
+        .with_receiver(Some(InferredType::ClassName("Foo".into())));
     assert_eq!(
         reg.query(&bag, &q_any),
         ReducedValue::Type(InferredType::ClassName("Foo".into())),
         "arity 1 falls through to Any => Receiver"
     );
 
-    let q_no_hint = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: Some(InferredType::ClassName("Foo".into())),
-        context: None,
-    };
+    let q_no_hint = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+        .with_receiver(Some(InferredType::ClassName("Foo".into())));
     assert_eq!(
         reg.query(&bag, &q_no_hint),
         ReducedValue::Type(InferredType::ClassName("Foo".into())),
@@ -879,14 +734,8 @@ fn return_expr_operator_rowof_wraps_receiver() {
         base: "DBIx::Class::ResultSet".into(),
         row: crate::model::file_analysis::RowSource::Class("Schema::Result::Users".into()),
     });
-    let q = ReducerQuery {
-        args: Vec::new(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: Some(receiver.clone()),
-        context: None,
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+        .with_receiver(Some(receiver.clone()));
     let result = reg.query(&bag, &q);
     let ReducedValue::Type(InferredType::ClassName(class)) = result else {
         panic!("expected ClassName(row); got {:?}", result);
@@ -950,25 +799,13 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     let mut state = QueryState::new();
 
     let foo_att = WitnessAttachment::returns_of("Foo", "m");
-    let foo_q = ReducerQuery {
-        args: Vec::new(),        attachment: &foo_att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: Some(InferredType::ClassName("Foo".into())),
-        context: Some(&ctx),
-    };
+    let foo_q = ReducerQuery::new(&foo_att, FrameworkFact::Plain, Some(&ctx))
+        .with_receiver(Some(InferredType::ClassName("Foo".into())));
     let foo_result = reg.query_rec(&bag, &foo_q, &mut state);
 
     let bar_att = WitnessAttachment::returns_of("Bar", "m");
-    let bar_q = ReducerQuery {
-        args: Vec::new(),        attachment: &bar_att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: Some(InferredType::ClassName("Bar".into())),
-        context: Some(&ctx),
-    };
+    let bar_q = ReducerQuery::new(&bar_att, FrameworkFact::Plain, Some(&ctx))
+        .with_receiver(Some(InferredType::ClassName("Bar".into())));
     let bar_result = reg.query_rec(&bag, &bar_q, &mut state);
 
     assert_eq!(
@@ -1234,15 +1071,7 @@ fn value_hop_chases_the_field_subject_and_method_hop_the_package_symbol() {
     );
     let reg = ReducerRegistry::with_defaults();
     let ask = |att: &WitnessAttachment| {
-        let q = ReducerQuery {
-            args: Vec::new(),
-            attachment: att,
-            point: None,
-            framework: FrameworkFact::Plain,
-            arity_hint: None,
-            receiver: None,
-            context: None,
-        };
+        let q = ReducerQuery::new(att, FrameworkFact::Plain, None);
         reg.query(&bag, &q)
     };
     assert_eq!(ask(&var("$r")), ReducedValue::Type(InferredType::Numeric), "a value read is the field");
@@ -1276,15 +1105,7 @@ fn value_hop_on_a_method_only_name_answers_nothing() {
     );
     let reg = ReducerRegistry::with_defaults();
     let att = var("$r");
-    let q = ReducerQuery {
-        args: Vec::new(),
-        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: None,
-        context: None,
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
     assert_eq!(reg.query(&bag, &q), ReducedValue::None);
 }
 
@@ -1322,15 +1143,7 @@ fn callee_aliasing_position_one(bag: &mut WitnessBag, typed: bool) {
 
 fn ask_var(bag: &WitnessBag, name: &str) -> ReducedValue {
     let att = WitnessAttachment::Variable { name: name.into(), scope: ScopeId(0) };
-    let q = ReducerQuery {
-        args: Vec::new(),
-        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: None,
-        context: None,
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
     ReducerRegistry::with_defaults().query(bag, &q)
 }
 
@@ -1449,15 +1262,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
     };
     let att = var("$out");
-    let q = ReducerQuery {
-        args: Vec::new(),
-        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: None,
-        context: Some(&ctx),
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx));
     assert_eq!(
         ReducerRegistry::with_defaults().query(&bag, &q),
         ReducedValue::Type(InferredType::String)
@@ -1478,15 +1283,8 @@ fn an_element_of_a_mixed_sequence_is_any_of_its_values() {
     let bird = InferredType::ClassName("Bird".into());
     push(&mut bag, var("@pets"), WitnessPayload::InferredType(InferredType::Sequence(vec![cat.clone(), bird.clone()])));
     push(&mut bag, var("$p"), WitnessPayload::Projected { base: var("@pets"), step: ProjectionStep::Element });
-    let q = ReducerQuery {
-        args: Vec::new(),
-        attachment: &var("$p"),
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: None,
-        context: None,
-    };
+    let p = var("$p");
+    let q = ReducerQuery::new(&p, FrameworkFact::Plain, None);
     let want = crate::model::file_analysis::join(&cat, &bird, &crate::model::file_analysis::Unordered);
     assert!(matches!(want, InferredType::Union(_)));
     assert_eq!(ReducerRegistry::with_defaults().query(&bag, &q), ReducedValue::Type(want));

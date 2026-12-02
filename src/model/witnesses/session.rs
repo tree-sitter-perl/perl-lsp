@@ -78,8 +78,8 @@ impl ConsultVerdictKey {
     pub fn of(q: &ReducerQuery) -> ConsultVerdictKey {
         ConsultVerdictKey {
             attachment: q.attachment.clone(),
-            receiver: q.receiver.as_ref().map(|t| format!("{t:?}")),
-            arity: q.arity_hint,
+            receiver: q.keyed().receiver.as_ref().map(|t| format!("{t:?}")),
+            arity: q.keyed().arity_hint,
             framework: q.framework,
         }
     }
@@ -478,9 +478,9 @@ fn candidate_key(path: u32, q: &ReducerQuery) -> CandidateKey {
     CandidateKey {
         path,
         attachment: q.attachment.clone(),
-        receiver: q.receiver.as_ref().map(|t| format!("{t:?}")),
-        arity: q.arity_hint,
-        point: q.point,
+        receiver: q.keyed().receiver.as_ref().map(|t| format!("{t:?}")),
+        arity: q.keyed().arity_hint,
+        point: q.keyed().point,
         framework: q.framework,
     }
 }

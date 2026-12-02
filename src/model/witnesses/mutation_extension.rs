@@ -95,15 +95,7 @@ pub(crate) fn emit_mutation_extension_witnesses(
 fn rhs_type(bag: &WitnessBag, ctx: &BagContext, s: Span) -> Option<InferredType> {
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::Expr(s);
-    let q = ReducerQuery {
-        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: None,
-        args: Vec::new(),
-        context: Some(ctx),
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(ctx));
     match reg.query(bag, &q) {
         ReducedValue::Type(t) => Some(t),
         ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,

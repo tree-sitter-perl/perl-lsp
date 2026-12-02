@@ -78,15 +78,8 @@ fn a_read_answers_the_same_through_the_window() {
         rebuilt.rebuild_index();
         for row in 0..18 {
             for column in [0, 1, 4] {
-                let q = ReducerQuery {
-                    attachment: &att,
-                    point: Some(ReadPoint::position(at(row, column))),
-                    framework: FrameworkFact::Plain,
-                    arity_hint: None,
-                    receiver: None,
-                    args: Vec::new(),
-                    context: None,
-                };
+                let q = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+                    .at(Some(ReadPoint::position(at(row, column))));
                 let through = reg.query(&bag, &q);
                 let whole = without_live_window(|| reg.query(&bag, &q));
                 assert_eq!(through, whole, "seed {seed} at {row}:{column}");
@@ -226,15 +219,8 @@ fn read(bag: &WitnessBag, p: Point) -> ReducedValue {
     let att = var();
     ReducerRegistry::with_defaults().query(
         bag,
-        &ReducerQuery {
-            attachment: &att,
-            point: Some(ReadPoint::position(p)),
-            framework: FrameworkFact::Plain,
-            arity_hint: None,
-            receiver: None,
-            args: Vec::new(),
-            context: None,
-        },
+        &ReducerQuery::new(&att, FrameworkFact::Plain, None)
+            .at(Some(ReadPoint::position(p))),
     )
 }
 
@@ -268,15 +254,7 @@ fn read_anywhere(bag: &WitnessBag) -> ReducedValue {
     let att = var();
     ReducerRegistry::with_defaults().query(
         bag,
-        &ReducerQuery {
-            attachment: &att,
-            point: None,
-            framework: FrameworkFact::Plain,
-            arity_hint: None,
-            receiver: None,
-            args: Vec::new(),
-            context: None,
-        },
+        &ReducerQuery::new(&att, FrameworkFact::Plain, None),
     )
 }
 

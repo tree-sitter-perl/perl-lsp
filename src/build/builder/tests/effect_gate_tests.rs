@@ -27,15 +27,7 @@ fn raw_effects(fa: &FileAnalysis, att: &WitnessAttachment) -> ReducedValue {
         lattice: crate::model::conventions::lattice_for(&fa.language),
         member_spaces: crate::model::conventions::member_spaces_for(&fa.language),
     };
-    let q = ReducerQuery {
-        args: Vec::new(),
-        attachment: att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: None,
-        context: Some(&ctx),
-    };
+    let q = ReducerQuery::new(att, FrameworkFact::Plain, Some(&ctx));
     ReducerRegistry::with_defaults().query(&fa.witnesses, &q)
 }
 

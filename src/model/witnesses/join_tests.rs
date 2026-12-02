@@ -71,15 +71,8 @@ fn read(bag: &WitnessBag, point: Point) -> ReducedValue {
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
     };
     let att = WitnessAttachment::Place(Box::new(place()));
-    let q = ReducerQuery {
-        attachment: &att,
-        point: Some(crate::model::witnesses::reducers::ReadPoint::position(point)),
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: None,
-        args: Vec::new(),
-        context: Some(&ctx),
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx))
+        .at(Some(crate::model::witnesses::reducers::ReadPoint::position(point)));
     ReducerRegistry::with_defaults().query(bag, &q)
 }
 

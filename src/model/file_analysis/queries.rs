@@ -512,15 +512,8 @@ impl FileAnalysis {
         } else {
             None
         };
-        let q = ReducerQuery {
-            attachment: &att,
-            point: None,
-            framework: FrameworkFact::Plain,
-            arity_hint: None,
-            receiver: receiver.clone(),
-            args: Vec::new(),
-            context: Some(&ctx),
-        };
+        let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx))
+            .with_receiver(receiver.clone());
         let primary = match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -545,15 +538,9 @@ impl FileAnalysis {
             .to_string();
             let arity = self.refs[ref_idx].arg_count.map(|c| c as u32);
             let moc = WitnessAttachment::returns_of(class, method);
-            let mq = ReducerQuery {
-                attachment: &moc,
-                point: None,
-                framework: FrameworkFact::Plain,
-                arity_hint: arity,
-                receiver,
-                args: Vec::new(),
-                context: Some(&ctx),
-            };
+            let mq = ReducerQuery::new(&moc, FrameworkFact::Plain, Some(&ctx))
+                .with_arity(arity)
+                .with_receiver(receiver);
             match reg.query(&self.witnesses, &mq) {
                 ReducedValue::Type(t) => Some(t),
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -589,15 +576,7 @@ impl FileAnalysis {
         let att = WitnessAttachment::Expr(span);
         let reg = ReducerRegistry::with_defaults();
         let ctx = self.bag_context(module_index);
-        let q = ReducerQuery {
-            attachment: &att,
-            point: None,
-            framework: FrameworkFact::Plain,
-            arity_hint: None,
-            receiver: None,
-            args: Vec::new(),
-            context: Some(&ctx),
-        };
+        let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx));
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,

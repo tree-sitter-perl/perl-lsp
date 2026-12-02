@@ -34,15 +34,9 @@ pub fn query_sub_return_type(
     });
     if let Some(sym) = local_sym {
         let att = WitnessAttachment::Symbol(sym.id);
-        let q = ReducerQuery {
-            attachment: &att,
-            point: None,
-            framework: FrameworkFact::Plain,
-            arity_hint,
-            receiver: receiver.clone(),
-            args: Vec::new(),
-            context,
-        };
+        let q = ReducerQuery::new(&att, FrameworkFact::Plain, context)
+            .with_arity(arity_hint)
+            .with_receiver(receiver.clone());
         match reg.query(bag, &q) {
             ReducedValue::Type(t) => return Some(t),
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
@@ -61,15 +55,9 @@ pub fn query_sub_return_type(
             let effective_receiver = receiver
                 .clone()
                 .or_else(|| Some(InferredType::ClassName(class.clone())));
-            let q = ReducerQuery {
-                attachment: &att,
-                point: None,
-                framework: FrameworkFact::Plain,
-                arity_hint,
-                receiver: effective_receiver,
-                args: Vec::new(),
-                context,
-            };
+            let q = ReducerQuery::new(&att, FrameworkFact::Plain, context)
+                .with_arity(arity_hint)
+                .with_receiver(effective_receiver);
             match reg.query(bag, &q) {
                 ReducedValue::Type(t) => return Some(t),
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
@@ -88,15 +76,7 @@ pub fn query_sub_return_type(
 /// nothing answers is no evidence, the top (`Ends::all()`).
 pub fn query_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Option<&BagContext>) -> Ends {
     debug_assert!(attachment.asks_effects(), "an effect query asks an effect attachment");
-    let q = ReducerQuery {
-        attachment,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: None,
-        args: Vec::new(),
-        context,
-    };
+    let q = ReducerQuery::new(attachment, FrameworkFact::Plain, context);
     match ReducerRegistry::with_defaults().query(bag, &q) {
         ReducedValue::Effects(e) => e,
         ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::None => Ends::all(),
@@ -107,15 +87,7 @@ pub fn query_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Opt
 /// `Expression(ref)`) ends: what it states of itself, and for a call, how
 /// the definitions it runs end. No evidence is the top.
 pub fn query_expr_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Option<&BagContext>) -> Ends {
-    let q = ReducerQuery {
-        attachment,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: None,
-        args: Vec::new(),
-        context,
-    };
+    let q = ReducerQuery::new(attachment, FrameworkFact::Plain, context);
     ReducerRegistry::with_defaults()
         .expr_ends(bag, &q, &mut QueryState::new(), attachment)
         .unwrap_or(Ends::all())
@@ -133,15 +105,7 @@ pub fn query_declared_bound(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAtt
         BoundType::Type(t) => return Some(t.clone()),
         BoundType::Edge(edge) => edge,
     };
-    let q = ReducerQuery {
-        attachment: edge,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: None,
-        args: Vec::new(),
-        context: Some(ctx),
-    };
+    let q = ReducerQuery::new(edge, FrameworkFact::Plain, Some(ctx));
     match ReducerRegistry::with_defaults().query(bag, &q) {
         ReducedValue::Type(t) => Some(t),
         ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -167,15 +131,8 @@ pub fn query_place_type(
         .and_then(|pkg| ctx.package_framework.framework_of(pkg))
         .unwrap_or(FrameworkFact::Plain);
     let att = WitnessAttachment::Place(Box::new(place.clone()));
-    let q = ReducerQuery {
-        attachment: &att,
-        point: Some(point),
-        framework,
-        arity_hint: None,
-        receiver: None,
-        args: Vec::new(),
-        context: Some(ctx),
-    };
+    let q = ReducerQuery::new(&att, framework, Some(ctx))
+        .at(Some(point));
     match ReducerRegistry::with_defaults().query(bag, &q) {
         ReducedValue::Type(t) => Some(t),
         ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,

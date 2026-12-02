@@ -322,15 +322,7 @@ impl<'a> Builder<'a> {
             .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
             .map(|s| {
                 let att = WitnessAttachment::Symbol(s.id);
-                let q = ReducerQuery {
-                    attachment: &att,
-                    point: None,
-                    framework: FrameworkFact::Plain,
-                    arity_hint: None,
-                    receiver: None,
-                    args: Vec::new(),
-                    context: Some(&ctx),
-                };
+                let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx));
                 let resolved = match reg.query(&self.bag, &q) {
                     ReducedValue::Type(t) => Some(t),
                     ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -792,15 +784,9 @@ impl<'a> Builder<'a> {
         };
         let reg = ReducerRegistry::with_defaults();
         let ctx = self.bag_context();
-        let q = ReducerQuery {
-            attachment: att,
-            point: None,
-            framework: FrameworkFact::Plain,
-            arity_hint,
-            receiver,
-            args: Vec::new(),
-            context: Some(&ctx),
-        };
+        let q = ReducerQuery::new(att, FrameworkFact::Plain, Some(&ctx))
+            .with_arity(arity_hint)
+            .with_receiver(receiver);
         match reg.query(&self.bag, &q) {
             ReducedValue::Type(t) => Some(t),
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -897,15 +883,9 @@ impl<'a> Builder<'a> {
         let att = WitnessAttachment::Expr(span);
         let reg = ReducerRegistry::with_defaults();
         let ctx = self.bag_context();
-        let q = ReducerQuery {
-            attachment: &att,
-            point: None,
-            framework: FrameworkFact::Plain,
-            arity_hint,
-            receiver,
-            args: Vec::new(),
-            context: Some(&ctx),
-        };
+        let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx))
+            .with_arity(arity_hint)
+            .with_receiver(receiver);
         match reg.query(&self.bag, &q) {
             ReducedValue::Type(InferredType::FirstParam { package }) => {
                 Some(InferredType::ClassName(package))
@@ -1180,15 +1160,7 @@ impl<'a> Builder<'a> {
             //   - `Plugin + InferredType` for plugin overrides
             let resolved = sub_sym_id.and_then(|id| {
                 let att = WitnessAttachment::Symbol(id);
-                let q = ReducerQuery {
-                    attachment: &att,
-                    point: None,
-                    framework: FrameworkFact::Plain,
-                    arity_hint: None,
-                    receiver: None,
-                    args: Vec::new(),
-                    context: Some(&ctx),
-                };
+                let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx));
                 match reg.query(&self.bag, &q) {
                     ReducedValue::Type(t) => Some(t),
                     ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
