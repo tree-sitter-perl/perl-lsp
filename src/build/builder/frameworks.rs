@@ -505,8 +505,10 @@ impl<'a> Builder<'a> {
                 // so the getter reads the default's DEFINED value.
                 let getter_type = mojo_default_node.and_then(|n| {
                     self.emit_expr_witness(n);
-                    let value = if n.is(Kind::AnonymousSubroutineExpression) {
-                        self.coderef_return_edge_for(n)?
+                    // A callable default is a builder Mojo calls: the
+                    // getter returns what it returns.
+                    let value = if let Some(callable) = self.passed_callable(n) {
+                        self.coderef_return_edge_for(callable)?
                     } else {
                         crate::model::witnesses::WitnessAttachment::Expr(node_to_span(n))
                     };

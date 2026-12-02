@@ -2259,6 +2259,24 @@ get '/' => sub ($c) { $c->users->fetch(timeout => 1) };\n",
     assert!(defs.iter().any(|d| d.span.start == at(1, 42)), "the call's key lands on the helper's read, got {defs:?}");
 }
 
+/// A helper's callback held by a variable is the callable its write
+/// passes: the call's keys land on the held sub's reads as on a written one.
+#[test]
+fn a_held_helper_callback_takes_the_keys_its_call_passes() {
+    let store = OpenDocs::new();
+    let path = PathBuf::from("/tmp/resolve_held_helper_keys.pl");
+    let fa = parse(
+        "use Mojolicious::Lite -signatures;\n\
+my $fetch = sub ($c, %o) { $o{timeout} };\n\
+helper fetch => $fetch;\n\
+get '/' => sub ($c) { $c->fetch(timeout => 1) };\n",
+    );
+    let key = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(&path));
+    let at = |row, column| tree_sitter::Point { row, column };
+    let defs = resolve(&store, &fa, key.clone(), at(3, 32), None, OverrideScope::default()).definitions();
+    assert!(defs.iter().any(|d| d.span.start == at(1, 30)), "the call's key lands on the held sub's read, got {defs:?}");
+}
+
 /// The query-time `ReceiverGated` gap closer: a Handler `refs_to` must
 /// include a dispatch call-site in a NON-OPEN workspace file whose receiver
 /// `isa Minion` only CROSS-FILE and which does NOT `use Minion` itself. The

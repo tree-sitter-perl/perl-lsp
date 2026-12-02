@@ -810,29 +810,23 @@ impl<'a> Builder<'a> {
             string_values.extend(string_value.clone());
         }
         self.emit_expr_witness(arg);
-        let sub_params = if arg.is(Kind::AnonymousSubroutineExpression) {
-            self.extract_anonymous_sub_params(arg)
-        } else {
-            Vec::new()
+        // The callable this argument passes, as written: `sub {...}` or
+        // `\&name` here, or the one a scalar holds by constant fold
+        // (`my $h = sub {...}; get '/x' => $h`). Its anonymous sub's symbol
+        // was minted when the sub was walked. Any other value is read at
+        // query time (`return_via_call`), never typed here.
+        let callable = self.passed_callable(arg);
+        let sub_params = match callable {
+            Some(c) if c.is(Kind::AnonymousSubroutineExpression) => self.extract_anonymous_sub_params(c),
+            _ => Vec::new(),
         };
-        // The callable written here, from syntax: an anonymous sub (whose
-        // symbol `emit_expr_witness` minted) or `\&name`. A value holding
-        // one is read at query time (`return_via_call`), never typed here.
-        let callable_return_edge = match arg.kind_of() {
-            Kind::AnonymousSubroutineExpression => self.coderef_return_edge_for(arg),
-            Kind::RefgenExpression if matches!(crate::cst::refgen_operand(arg), Some(crate::cst::RefgenOperand::Code)) => {
-                self.coderef_return_edge_for(arg)
-            }
-            _ => None,
-        };
+        let callable_return_edge = callable.and_then(|c| self.coderef_return_edge_for(c));
         // `\&name` refgen — the named sub a registration plugin may want to
-        // type the first param of. Same name extraction the return-edge path
-        // uses; bare names stay bare so the deferred resolver scopes them to
-        // the current package.
-        let ref_sub_name = if arg.is(Kind::RefgenExpression) {
-            self.extract_names_from_refgen(arg).into_iter().next()
-        } else {
-            None
+        // type the first param of. Bare names stay bare so the deferred
+        // resolver scopes them to the current package.
+        let ref_sub_name = match callable {
+            Some(c) if c.is(Kind::RefgenExpression) => self.extract_names_from_refgen(c).into_iter().next(),
+            _ => None,
         };
         let value_shape = self.classify_value_shape(arg);
         plugin::ArgInfo {

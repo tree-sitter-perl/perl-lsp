@@ -1223,7 +1223,7 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn visit_assignment(&mut self, node: Node<'a>) {
-        let mut const_writes: Vec<(String, ConstFold)> = Vec::new();
+        let mut const_writes: Vec<(String, ConstFold<'a>)> = Vec::new();
         // Check for @ISA assignment: `our @ISA = (...)`
         if let Some(left) = node.field(Field::Left) {
             // The assigned variable, whatever declares it (`my`/`our`/
@@ -1351,6 +1351,7 @@ impl<'a> Builder<'a> {
                 match fold {
                     ConstFold::Literal(text, span) => self.write_constant_literal(&var, at, text, span),
                     ConstFold::Values(values) => self.write_constant(&var, at, values),
+                    ConstFold::Callable(callable) => self.write_constant_callable(&var, at, callable),
                 }
             }
             if let Some(right) = self.assignment_rhs(node) {
@@ -1428,7 +1429,7 @@ impl<'a> Builder<'a> {
     /// (keeping its span for rename) or a fully foldable interpolation, an
     /// array the RHS's string list. Anything else is `Values(None)`, a write
     /// the fold can't name.
-    fn plain_write_fold(&self, var: &str, node: Node<'a>) -> ConstFold {
+    fn plain_write_fold(&self, var: &str, node: Node<'a>) -> ConstFold<'a> {
         let rhs = self.assignment_rhs(node);
         if var.starts_with('@') {
             return ConstFold::Values(rhs.map(|r| self.extract_string_names(r)));
@@ -1444,6 +1445,7 @@ impl<'a> Builder<'a> {
                 Some((text, span)) => ConstFold::Literal(text, span),
                 None => ConstFold::Values(None),
             },
+            Some(right) if crate::cst::is_written_callable(right) => ConstFold::Callable(right),
             _ => ConstFold::Values(None),
         }
     }
@@ -1850,9 +1852,10 @@ pub(super) fn qualifier_admits_local_sub(qualifier: Option<&str>, sym_package: O
 
 /// A plain write's effect on the constant table, computed before the
 /// declaration it may introduce is visited.
-enum ConstFold {
+enum ConstFold<'a> {
     Literal(String, Span),
     Values(Option<Vec<String>>),
+    Callable(Node<'a>),
 }
 
 /// The kinds a sub or method declaration carries.

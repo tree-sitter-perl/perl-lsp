@@ -159,23 +159,29 @@ pub struct ArgInfo {
     /// (rule #8/#10). Populated for every arg.
     #[serde(default)]
     pub value_shape: ValueShape,
-    /// If this arg is an anonymous sub (`sub ($a, $b) { ... }` or a block
-    /// that begins with `my ($a, $b) = @_`), its extracted param list.
+    /// If this arg passes an anonymous sub (`sub ($a, $b) { ... }` or a
+    /// block that begins with `my ($a, $b) = @_`), written here or held by
+    /// a constant-folded scalar, its extracted param list.
     /// Used by handler-registration plugins (Mojo events, Dancer routes,
     /// etc.) to capture the handler's signature and store it on the
     /// HashKeyDef so signature help can surface it at call sites.
     #[serde(default)]
     pub sub_params: Vec<EmittedParam>,
-    /// The callable WRITTEN in this slot, from syntax alone: an anonymous
-    /// sub's `Symbol(sub_id)`, a `\&name` reference's `Member{owner,
-    /// name}`. `None` for any other value (`$cb`, a call): what a value
-    /// holds is read at query time, so a plugin that wants the return of
-    /// whatever the value holds names the value with `return_via_call`.
+    /// The callable this slot passes AS WRITTEN: an anonymous sub's
+    /// `Symbol(sub_id)`, a `\&name` reference's `Member{owner, name}`,
+    /// written here or in the one write a scalar's constant fold reaches.
+    /// `None` for any other value (a call, a copy, a branch): what such a
+    /// value holds is read at query time, so a plugin that wants the
+    /// return of whatever the value holds names the value with
+    /// `return_via_call`. `sub_params` and `ref_sub_name` read the same
+    /// callable.
     ///
     /// ```perl
     /// $app->helper(name => sub { ... });          # Symbol(anon sub)
     /// $app->helper(name => \&Foo::bar);           # Member{Foo, bar}
-    /// $app->helper(name => $sub);                 # None
+    /// my $sub = sub { ... };
+    /// $app->helper(name => $sub);                 # Symbol(anon sub)
+    /// $app->helper(name => make_sub());           # None
     /// ```
     #[serde(default)]
     pub callable_return_edge: Option<crate::model::witnesses::WitnessAttachment>,
