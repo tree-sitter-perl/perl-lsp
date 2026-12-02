@@ -376,6 +376,11 @@ struct Builder<'a> {
     /// site when the builder's ref-index tables (`call_refs`,
     /// `method_call_invocant`, `method_call_args`) move onto `CallSite`.
     slot_write_rhs_span: std::collections::HashMap<Span, SlotWriteSite>,
+    /// The pairs of hash literals that become an object's slots — a literal
+    /// blessed where it stands or assigned to a variable — each a slot write
+    /// `(key, key span, value span, the object written)`, filed like an
+    /// `$obj->{k} = v` write whose object is not typed yet.
+    literal_slot_writes: Vec<(String, Span, Span, crate::model::witnesses::WitnessAttachment)>,
     /// Values that are what a call returns (assignments, `return other()`).
     call_bindings: Vec<CallBinding>,
     /// Raw POD text blocks collected during the walk (for tail-POD post-pass).
