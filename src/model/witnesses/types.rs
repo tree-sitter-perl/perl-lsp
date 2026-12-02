@@ -555,7 +555,7 @@ impl ReturnExpr {
                 branches.iter_mut().for_each(|(_, r)| r.for_each_attachment_mut(f))
             }
             ReturnExpr::Of(a) => f(a),
-            ReturnExpr::New(inner) | ReturnExpr::Defined(inner) => inner.for_each_attachment_mut(f),
+            ReturnExpr::New(inner) | ReturnExpr::Defined(inner) | ReturnExpr::Constrained(inner) => inner.for_each_attachment_mut(f),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) => {}
         }
     }
@@ -577,7 +577,7 @@ impl ReturnExpr {
                 schema.for_each_class_name(f);
             }
             ReturnExpr::UnionOnArgs { branches } => branches.iter().for_each(|(_, r)| r.for_each_class_name(f)),
-            ReturnExpr::New(inner) | ReturnExpr::Defined(inner) => inner.for_each_class_name(f),
+            ReturnExpr::New(inner) | ReturnExpr::Defined(inner) | ReturnExpr::Constrained(inner) => inner.for_each_class_name(f),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::Of(_) => {}
         }
     }
@@ -1126,6 +1126,11 @@ pub enum ReturnExpr {
     ///
     /// Kept at the END for bincode variant-index stability.
     Defined(Box<ReturnExpr>),
+    /// What the inner constraint value constrains to: `isa => $Num` reads
+    /// `$Num`'s `TypeConstraintOf(T)` and answers `T`.
+    ///
+    /// Kept at the END for bincode variant-index stability.
+    Constrained(Box<ReturnExpr>),
 }
 
 impl ReturnExpr {
@@ -1142,6 +1147,7 @@ impl ReturnExpr {
             },
             ReturnExpr::New(inner) => ReturnExpr::New(Box::new(inner.map_of(f))),
             ReturnExpr::Defined(inner) => ReturnExpr::Defined(Box::new(inner.map_of(f))),
+            ReturnExpr::Constrained(inner) => ReturnExpr::Constrained(Box::new(inner.map_of(f))),
             ReturnExpr::Operator(op) => ReturnExpr::Operator(match op {
                 ParametricOp::RowOf(inner) => ParametricOp::RowOf(Box::new(inner.map_of(f))),
                 ParametricOp::ParamOf { index, of } => {
@@ -1169,7 +1175,7 @@ impl ReturnExpr {
         match self {
             ReturnExpr::Of(_) => true,
             ReturnExpr::UnionOnArgs { branches } => branches.iter().any(|(_, e)| e.reads_attachments()),
-            ReturnExpr::New(inner) | ReturnExpr::Defined(inner) => inner.reads_attachments(),
+            ReturnExpr::New(inner) | ReturnExpr::Defined(inner) | ReturnExpr::Constrained(inner) => inner.reads_attachments(),
             ReturnExpr::Operator(ParametricOp::RowOf(r) | ParametricOp::ParamOf { of: r, .. }) => r.reads_attachments(),
             ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().any(ReturnExpr::reads_attachments),
             ReturnExpr::Operator(ParametricOp::MonikerRows { schema, .. }) => schema.reads_attachments(),

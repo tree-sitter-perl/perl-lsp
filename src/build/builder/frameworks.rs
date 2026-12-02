@@ -342,16 +342,16 @@ impl<'a> Builder<'a> {
         // Map isa value to InferredType
         let return_type = match mode {
             FrameworkMode::Moo | FrameworkMode::Moose => {
-                // String / bareword isa (`'Str'`, `'My::Class'`) → meaning-map.
-                // A parametric constraint (`InstanceOf['Foo']`) isn't a string,
-                // so resolve its expression type and ask the *constraint* what
-                // it constrains to (rule #10 — the type answers). Same path
-                // covers `isa => $t` where `$t` is a constraint-typed variable.
+                // A spelling (`'Str'`, `'My::Class'`, `InstanceOf['Foo']`)
+                // folds through the vocabulary; any other value (`isa =>
+                // $t`) is read at query time for what it constrains.
                 isa_value_node.and_then(|n| self.isa_type_of(n, mode))
             }
             FrameworkMode::MojoBase => {
                 // Fluent return: ClassName(current_package)
-                self.current_package.as_ref().map(|pkg| InferredType::ClassName(pkg.clone()))
+                self.current_package
+                    .as_ref()
+                    .map(|pkg| crate::model::witnesses::ReturnExpr::Concrete(InferredType::ClassName(pkg.clone())))
             }
         };
 
@@ -396,12 +396,7 @@ impl<'a> Builder<'a> {
                     // (when known). When `isa` doesn't pin a type
                     // we still record provenance via `None` so
                     // dump-package shows the synth origin.
-                    let getter_arm = return_type.clone().map(|t| {
-                        (
-                            crate::model::witnesses::ArgGuard::Empty,
-                            crate::model::witnesses::ReturnExpr::Concrete(t),
-                        )
-                    });
+                    let getter_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::Empty, t));
                     self.record_framework_accessor_witness(
                         getter_id,
                         name,
@@ -440,12 +435,7 @@ impl<'a> Builder<'a> {
                         if return_type.is_some() {
                             self.symbols[writer_id.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN;
                         }
-                        let writer_arm = return_type.clone().map(|t| {
-                            (
-                                crate::model::witnesses::ArgGuard::AtLeast(1),
-                                crate::model::witnesses::ReturnExpr::Concrete(t),
-                            )
-                        });
+                        let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::AtLeast(1), t));
                         self.record_framework_accessor_witness(
                             writer_id,
                             name,
@@ -478,12 +468,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                             },
                         );
-                        let writer_arm = return_type.clone().map(|t| {
-                            (
-                                crate::model::witnesses::ArgGuard::AtLeast(1),
-                                crate::model::witnesses::ReturnExpr::Concrete(t),
-                            )
-                        });
+                        let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::AtLeast(1), t));
                         self.record_framework_accessor_witness(
                             writer_id,
                             &writer_name,
@@ -506,13 +491,7 @@ impl<'a> Builder<'a> {
                     // class-scoped union (its name doesn't collide
                     // with the getter's).
                     if let Some(t) = return_type.clone() {
-                        self.publish_class_accessor_union(
-                            name,
-                            vec![(
-                                crate::model::witnesses::ArgGuard::Any,
-                                crate::model::witnesses::ReturnExpr::Concrete(t),
-                            )],
-                        );
+                        self.publish_class_accessor_union(name, vec![(crate::model::witnesses::ArgGuard::Any, t)]);
                     }
                 }
             }
@@ -711,7 +690,7 @@ impl<'a> Builder<'a> {
             if key != "isa" {
                 continue;
             }
-            return self.isa_type_of(v_node, mode);
+            return self.isa_spelled(v_node, mode);
         }
         None
     }
@@ -834,39 +813,6 @@ impl<'a> Builder<'a> {
             return;
         }
         names.extend(self.extract_string_list(node));
-    }
-
-    /// Walk a constraint constructor's args (`InstanceOf['Foo']`,
-    /// `Enum['a','b']`, `Maybe[InstanceOf['Foo']]`) into a flat param list
-    /// for the plugin fold. The arg is the parameterizing arrayref
-    /// `['Foo', ...]`; we flatten its elements via `constraint_param_for`
-    /// (string → `string`, nested constructor → `ty`). Rule #1: only the
-    /// builder walks these nodes — the plugin gets the structured params.
-    pub(super) fn extract_constraint_params(&mut self, call_node: Node<'a>) -> Vec<plugin::ConstraintParam> {
-        let mut leaf = |el: Node<'a>| self.constraint_param_for(el);
-        walk_constraint_params(call_node, &mut leaf)
-    }
-
-    /// One arrayref element of a constraint constructor → a `ConstraintParam`.
-    /// A string-literal param fills `string` (class names, enum values); a
-    /// nested constructor (`Maybe[InstanceOf['Foo']]`, `ArrayRef[Int]`) is a
-    /// *value* in its own right, so we type its expression through the bag —
-    /// the same `expr_payload` path the outer call walks, hence any nesting
-    /// depth resolves — and fill `ty` with the resulting `TypeConstraintOf`.
-    /// The plugin's fold then projects (a `Maybe` passthrough asks the param's
-    /// `ty` for its `constrained_inner`). rule #1: the builder walks the node.
-    pub(super) fn constraint_param_for(&mut self, el: Node<'a>) -> plugin::ConstraintParam {
-        if matches!(el.kind_of(), Kind::StringLiteral | Kind::InterpolatedStringLiteral) {
-            return plugin::ConstraintParam {
-                string: crate::cst::string_content_text(el, self.source),
-                ty: None,
-            };
-        }
-        self.emit_expr_witness(el);
-        plugin::ConstraintParam {
-            string: None,
-            ty: self.bag_query_expr_span(node_to_span(el)),
-        }
     }
 
     // ---- Runtime exporter modeling ----
@@ -1192,13 +1138,6 @@ impl<'a> Builder<'a> {
 /// tree's spans live in the string's own coordinate space — emitting
 /// `Expr(span)` witnesses from it would collide with this file's own
 /// attachments. One walk, one fold, two resolvers.
-pub(super) fn walk_constraint_params<'a>(
-    call_node: Node<'a>,
-    leaf: &mut dyn FnMut(Node<'a>) -> plugin::ConstraintParam,
-) -> Vec<plugin::ConstraintParam> {
-    constraint_param_nodes(call_node).into_iter().map(leaf).collect()
-}
-
 /// The parameter nodes of a constraint constructor, arrayref flattened.
 fn constraint_param_nodes<'a>(call_node: Node<'a>) -> Vec<Node<'a>> {
     let mut out = Vec::new();
@@ -1224,6 +1163,15 @@ fn find_constraint_call<'a>(node: Node<'a>) -> Option<Node<'a>> {
         }
     }
     None
+}
+
+/// Where a constraint spelling came from.
+#[derive(Clone, Copy)]
+pub(super) enum Spelled {
+    /// A re-parsed `isa` string: Moose's type grammar.
+    InString,
+    /// An expression written in this file.
+    Written,
 }
 
 /// The text of a tree that is exactly one bare identifier, else `None`.
@@ -1253,7 +1201,27 @@ impl<'a> Builder<'a> {
         &mut self,
         node: Node<'a>,
         mode: FrameworkMode,
-    ) -> Option<InferredType> {
+    ) -> Option<crate::model::witnesses::ReturnExpr> {
+        use crate::model::witnesses::{ReturnExpr, WitnessAttachment};
+        if let Some(t) = self.isa_spelled(node, mode) {
+            return Some(ReturnExpr::Concrete(t));
+        }
+        if self.extract_node_string(node).is_some() || self.fold_constraint(node, self.source, Spelled::Written).is_some() {
+            // The vocabulary owns it and it constrains nothing expressible.
+            return None;
+        }
+        // A value written in the file that is not a constraint spelling
+        // (`isa => $Num`, `isa => $Person->plus_constructors(...)`): what it
+        // constrains is read from its value at query time.
+        self.emit_expr_witness(node);
+        Some(ReturnExpr::Constrained(Box::new(ReturnExpr::Of(WitnessAttachment::Expr(node_to_span(node))))))
+    }
+
+    /// The type an `isa` value's SPELLING constrains its attribute to: a
+    /// string in Moose's type grammar, or a constraint constructor written
+    /// in the file. Nothing is typed; a value that is not a spelling has no
+    /// answer here.
+    pub(super) fn isa_spelled(&mut self, node: Node<'a>, mode: FrameworkMode) -> Option<InferredType> {
         // A string is Moose's type grammar, which is Perl-parsable — so parse
         // it rather than pattern-matching brackets. `Maybe[Int]`,
         // `InstanceOf['Foo']` and `ArrayRef[Str]` all yield the shapes the
@@ -1261,11 +1229,7 @@ impl<'a> Builder<'a> {
         if let Some(text) = self.extract_node_string(node) {
             return self.isa_type_of_string(&text, mode);
         }
-        // Written in the file: type the expression and ask the constraint
-        // what it constrains (rule #10 — the value answers). Also covers
-        // `isa => $t` where `$t` holds a constraint.
-        self.emit_expr_witness(node);
-        self.bag_query_expr_span(node_to_span(node))?.constrained_inner().cloned()
+        self.fold_constraint(node, self.source, Spelled::Written)?.constrained_inner().cloned()
     }
 
     fn isa_type_of_string(&mut self, text: &str, mode: FrameworkMode) -> Option<InferredType> {
@@ -1273,7 +1237,7 @@ impl<'a> Builder<'a> {
         let src = text.as_bytes();
         let root = tree.root_node();
 
-        if let Some(c) = self.fold_constraint_tree(root, src) {
+        if let Some(c) = self.fold_constraint(root, src, Spelled::InString) {
             return c.constrained_inner().cloned();
         }
 
@@ -1290,28 +1254,44 @@ impl<'a> Builder<'a> {
         None
     }
 
-    /// Fold a re-parsed constraint tree to its constraint VALUE. `None` means
-    /// the vocabulary does not own the name — which is what lets Moose read
-    /// it as a class.
-    fn fold_constraint_tree(&mut self, root: Node<'_>, src: &[u8]) -> Option<InferredType> {
-        if let Some(name) = bare_identifier_text(root, src) {
+    /// Fold a constraint spelling to its constraint VALUE, from syntax
+    /// alone: a string param contributes its content, a nested constructor
+    /// recurses through the plugin's vocabulary, and anything else (a
+    /// variable holding a constraint, a method call) folds to nothing, so the
+    /// plugin reads that param as unknown. `None` means the vocabulary does
+    /// not own the name — which is what lets Moose read it as a class.
+    pub(super) fn fold_constraint(&mut self, node: Node<'_>, src: &[u8], from: Spelled) -> Option<InferredType> {
+        if let Some(name) = bare_identifier_text(node, src) {
+            let name = self.owned_constraint_name(name, node.start_position(), from)?;
             return self.plugins.type_constraint_inner(&name, &[]);
         }
-        let call = find_constraint_call(root)?;
+        let call = match from {
+            Spelled::InString => find_constraint_call(node)?,
+            Spelled::Written => Some(node)
+                .filter(|n| matches!(n.kind_of(), Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression))?,
+        };
         let name = call.field(Field::Function)?.utf8_text(src).ok()?.to_string();
-        // The leaf resolver for a re-parsed tree: no symbols and no witnesses
-        // exist here, so a string literal contributes its content and a
-        // nested constructor recurses through the vocabulary.
+        let name = self.owned_constraint_name(name, call.start_position(), from)?;
         let params: Vec<plugin::ConstraintParam> = constraint_param_nodes(call)
             .into_iter()
             .map(|el| match crate::cst::string_content_text(el, src) {
                 Some(string) => plugin::ConstraintParam { string: Some(string), ty: None },
-                None => plugin::ConstraintParam {
-                    string: None,
-                    ty: self.fold_constraint_tree(el, src),
-                },
+                None => plugin::ConstraintParam { string: None, ty: self.fold_constraint(el, src, from) },
             })
             .collect();
         self.plugins.type_constraint_inner(&name, &params)
+    }
+
+    /// The name a constraint spelling asks the vocabulary under. A string is
+    /// Moose's type grammar and names the vocabulary directly; a name written
+    /// in this file is a constructor only where the file imports it.
+    fn owned_constraint_name(&self, name: String, at: tree_sitter::Point, from: Spelled) -> Option<String> {
+        match from {
+            Spelled::InString => Some(name),
+            Spelled::Written => {
+                let bare = super::arity::bare_name(&name).to_string();
+                (self.type_constraint_names.contains(&bare) && self.constraint_name_imported(&bare, at)).then_some(bare)
+            }
+        }
     }
 }

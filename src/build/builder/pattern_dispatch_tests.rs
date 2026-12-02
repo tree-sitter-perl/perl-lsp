@@ -145,6 +145,7 @@ impl FrameworkPlugin for WidgetPlugin {
             outline_label: None,
             verb: None,
             return_via_edge: None,
+            return_via_call: None,
             attr: None,
             callable: None,
         }]

@@ -114,7 +114,7 @@ impl<'a> Builder<'a> {
     /// be imported to compile. `-all` / `:all` / bare `use` expand to the
     /// full vocabulary through the plugin's `on_use`, and house type
     /// libraries reach the same place via `SyntheticUse`.
-    fn constraint_name_imported(&self, name: &str, at: Point) -> bool {
+    pub(super) fn constraint_name_imported(&self, name: &str, at: Point) -> bool {
         self.imports.binding(self.import_scope_at(at), name).is_some()
     }
 
@@ -433,25 +433,14 @@ impl<'a> Builder<'a> {
             | Kind::AmbiguousFunctionCallExpression
             | Kind::Bareword => {
                 let called = self.forward_callee_name(node)?;
-                // The constraint-name table keys on the bare name; the symbol
-                // lookup below gets the qualified spelling, which is the half
-                // that decides whether a local sub is even a candidate.
-                let bare = bare_name(&called).to_string();
                 // Type::Tiny constraint constructor (`InstanceOf['Foo']`): the
                 // call is a *value* of type `TypeConstraintOf(inner)` — you
-                // call `->check` on it, not Foo's methods. The plugin folds the
-                // params (core extracts them, rule #1); we wrap.
-                if self.type_constraint_names.contains(&bare)
-                    && self.constraint_name_imported(&bare, node.start_position())
-                {
-                    let params = self.extract_constraint_params(node);
-                    // The plugin returns the whole constraint value, not the
-                    // inner — it is the half that knows whether a name it
-                    // owns has an expressible inner at all. Core wrapping it
-                    // again would nest a constraint inside a constraint.
-                    if let Some(c) = self.plugins.type_constraint_inner(&bare, &params) {
-                        return Some(WitnessPayload::InferredType(c));
-                    }
+                // call `->check` on it, not Foo's methods. Its spelling is
+                // folded through the plugin's vocabulary (`fold_constraint`),
+                // which returns the whole constraint value: it is the half
+                // that knows whether a name it owns has an expressible inner.
+                if let Some(c) = self.fold_constraint(node, self.source, super::frameworks::Spelled::Written) {
+                    return Some(WitnessPayload::InferredType(c));
                 }
                 // A callee this file doesn't define yet answers None here, so
                 // the node queues for `resolve_forward_expr_witnesses`: a sub

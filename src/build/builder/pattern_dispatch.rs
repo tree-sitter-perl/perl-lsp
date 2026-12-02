@@ -1222,7 +1222,7 @@ impl<'a> Builder<'a> {
     /// Compute the declared projections for one captured node. `text`
     /// and `span` are free and always present; everything else routes
     /// through the SAME extractors the emit-hook pre-capture uses
-    /// (`arg_info_for`, `invocant_type_at_node`) — laziness comes from
+    /// (`arg_info_for`) — laziness comes from
     /// only being here for actual matches.
     fn project_capture(
         &mut self,
@@ -1236,7 +1236,6 @@ impl<'a> Builder<'a> {
             string_value: None,
             string_values: Vec::new(),
             content_span: None,
-            inferred_type: None,
             value_shape: None,
             sub_params: Vec::new(),
             callable_return_edge: None,
@@ -1279,9 +1278,6 @@ impl<'a> Builder<'a> {
             if wants("ref_sub_name") {
                 data.ref_sub_name = ai.ref_sub_name;
             }
-        }
-        if wants("ty") {
-            data.inferred_type = self.invocant_type_at_node(node);
         }
         if wants("list") {
             data.list = self.extract_arg_name_list(node);

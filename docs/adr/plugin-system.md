@@ -216,15 +216,23 @@ inference returns nothing useful — but `Expr(span)` for the body's last
 expression IS populated by the time anyone queries the synthesized
 callable's return type.
 
-Mechanism: `EmitAction::Method.return_via_edge: Option<WitnessAttachment>`.
-Plugin sets it to `args[N].callable_return_edge` (populated by the builder
-from the arg's bag-resolved `CodeRef` shape — an anonymous-sub body, a
-rebound scalar, or a named `\&Foo::bar` ref). Builder pushes `Symbol(sid) → Edge(Expr(span))`
-instead of the usual `Symbol(sid) → InferredType(rt)`. The bag's edge-
-chase resolver follows it at query time. Class-scoped synth gets the
+Mechanism: `EmitAction::Method.return_via_call: Option<WitnessAttachment>`.
+The plugin names the callback VALUE (`#{ Expr: cb.span }`) and the builder
+pushes `Symbol(sid) → Invoke{ callee: Value(att) }`: at query time the
+registry reads what the value holds — an anonymous sub written in place, a
+variable bound to one, a `\&Foo::bar` reference — and the method returns
+what calling it returns. Nothing about the value is typed at build. A
+plugin that knows the target itself (Moo `handles` names
+`Member{owner, remote}`) uses `return_via_edge` and gets
+`Symbol(sid) → Edge(target)`. Class-scoped synth gets the
 edge mirrored to `Member{owner, name}` by
 `write_back_sub_return_types` so cross-file `find_method_return_type`
 queries reach it via the class-keyed attachment.
+
+`args[N].callable_return_edge` (the `callable_edge` projection) is the
+callable WRITTEN in the slot, from syntax alone — an anonymous sub's
+symbol or a `\&name` member — for the plugins that need its identity at
+build (an anonymous callback's keys become the method's inputs).
 
 Anonymous subs push a Sub scope so `Expr(body_last)` gets its return-
 arm witness; the scope exists for return-arm semantics only — anon

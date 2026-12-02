@@ -303,6 +303,7 @@ impl<'a> Builder<'a> {
                 verb,
                 attr,
                 return_via_edge,
+                return_via_call,
                 callable,
             } => {
                 let return_type_for_bag = return_type.clone();
@@ -409,6 +410,16 @@ impl<'a> Builder<'a> {
                         attachment: WitnessAttachment::Symbol(sid),
                         source: WitnessSource::Plugin(plugin_id),
                         payload: WitnessPayload::Edge(target),
+                        span,
+                    });
+                } else if let Some(value) = return_via_call {
+                    // The value is read at query time: whatever callable it
+                    // holds there, the method returns what calling it does.
+                    use crate::model::witnesses::{Callee, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+                    self.push_witness(Witness {
+                        attachment: WitnessAttachment::Symbol(sid),
+                        source: WitnessSource::Plugin(plugin_id),
+                        payload: WitnessPayload::Invoke { callee: Callee::Value(value), receiver: None, args: None },
                         span,
                     });
                 }
@@ -757,11 +768,9 @@ impl<'a> Builder<'a> {
     /// registering handlers (`->on('ready', sub ($s, $m) {})`) can preserve
     /// the handler signature for later sig-help lookup.
     ///
-    /// `&mut self` because the inferred-type derivation emits the arg's
-    /// `Expr(span)` witness onto the bag before querying it — the order
-    /// matters: emit first, then query. Reversing yields `None` from the
-    /// query (no witness on the attachment yet) and the caller would
-    /// silently skip the `callable_return_edge` projection.
+    /// `&mut self` because it emits the arg's `Expr(span)` witness, which
+    /// mints an anonymous sub's symbol and gives `return_via_call` a value
+    /// to read.
     pub(super) fn arg_info_for(&mut self, arg: Node<'a>) -> plugin::ArgInfo {
         let text = arg.utf8_text(self.source).unwrap_or("").to_string();
         let mut content_span: Option<Span> = None;
@@ -802,37 +811,21 @@ impl<'a> Builder<'a> {
             string_values.extend(string_value.clone());
         }
         self.emit_expr_witness(arg);
-        let inferred_type = self.bag_query_expr_span(node_to_span(arg));
         let sub_params = if arg.is(Kind::AnonymousSubroutineExpression) {
             self.extract_anonymous_sub_params(arg)
         } else {
             Vec::new()
         };
-        // `callable_return_edge` flows from whichever
-        // `InferredType::CodeRef { return_edge }` is reachable for
-        // this arg. Three reachability paths covered uniformly:
-        //
-        //   helper(name => sub { … })             (anon literal)
-        //   my $sub = sub { … }; helper(_, $sub)   (rebound anon)
-        //   helper(name => \&Foo::bar)             (named ref)
-        //
-        // The literal paths (anon-sub + refgen) flow through
-        // `emit_expr_witness`'s closed-syntax arms in `expr_payload`;
-        // the rebind path goes through `invocant_type_at_node`'s
-        // `scalar` arm, which `bag_query_variable`-resolves the
-        // variable's TC. Either yields the right `CodeRef` shape;
-        // the projection extracts the attachment whatever its target
-        // shape (`Expr(span)` for anon, `Member{...}` for refgen).
-        let callable_return_edge = inferred_type
-            .as_ref()
-            .and_then(InferredType::callable_return_edge)
-            .cloned()
-            .or_else(|| {
-                self.invocant_type_at_node(arg)
-                    .as_ref()
-                    .and_then(InferredType::callable_return_edge)
-                    .cloned()
-            });
+        // The callable written here, from syntax: an anonymous sub (whose
+        // symbol `emit_expr_witness` minted) or `\&name`. A value holding
+        // one is read at query time (`return_via_call`), never typed here.
+        let callable_return_edge = match arg.kind_of() {
+            Kind::AnonymousSubroutineExpression => self.coderef_return_edge_for(arg),
+            Kind::RefgenExpression if matches!(crate::cst::refgen_operand(arg), Some(crate::cst::RefgenOperand::Code)) => {
+                self.coderef_return_edge_for(arg)
+            }
+            _ => None,
+        };
         // `\&name` refgen — the named sub a registration plugin may want to
         // type the first param of. Same name extraction the return-edge path
         // uses; bare names stay bare so the deferred resolver scopes them to
@@ -849,7 +842,6 @@ impl<'a> Builder<'a> {
             string_values,
             span: node_to_span(arg),
             content_span,
-            inferred_type,
             value_shape,
             sub_params,
             callable_return_edge,

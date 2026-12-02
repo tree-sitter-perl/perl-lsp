@@ -148,7 +148,6 @@ pub struct ArgInfo {
     /// `string_content` child to point at).
     #[serde(default)]
     pub content_span: Option<Span>,
-    pub inferred_type: Option<InferredType>,
     /// The arg's syntactic value shape, classified one level deep —
     /// `Str` / `Num` / `HashPairs` (`{ k => v }`) / `ArrayItems`
     /// (`[ a, b ]` / `[qw/…/]`) / `Other`. This is the generic primitive
@@ -167,28 +166,17 @@ pub struct ArgInfo {
     /// HashKeyDef so signature help can surface it at call sites.
     #[serde(default)]
     pub sub_params: Vec<EmittedParam>,
-    /// Witness-bag attachment whose type IS this arg's callable
-    /// return when invoked, projected from
-    /// `arg.inferred_type.callable_return_edge()`. Plugins emit
-    /// `Symbol(method_id) → Edge(target)` against it so a
-    /// synthesized callable's return follows the source
-    /// callable's return at query time.
-    ///
-    /// Three reachability shapes resolve uniformly:
+    /// The callable WRITTEN in this slot, from syntax alone: an anonymous
+    /// sub's `Symbol(sub_id)`, a `\&name` reference's `Member{owner,
+    /// name}`. `None` for any other value (`$cb`, a call): what a value
+    /// holds is read at query time, so a plugin that wants the return of
+    /// whatever the value holds names the value with `return_via_call`.
     ///
     /// ```perl
-    /// $app->helper(name => sub { ... });          # anon literal
-    /// my $sub = sub { ... };
-    /// $app->helper(name => $sub);                 # rebound anon
-    /// $app->helper(name => \&Foo::bar);           # named ref (cross-file ok)
+    /// $app->helper(name => sub { ... });          # Symbol(anon sub)
+    /// $app->helper(name => \&Foo::bar);           # Member{Foo, bar}
+    /// $app->helper(name => $sub);                 # None
     /// ```
-    ///
-    /// Anon-sub origins yield the anon sub's `Symbol(sub_id)`; named-
-    /// sub references yield `Member{owner, name}`, which
-    /// resolves through the bag's MRO + `module_index` machinery
-    /// — so cross-file `\&Foo::bar` works without any consumer-
-    /// side branching. `None` for genuinely opaque coderefs
-    /// (params typed `CodeRef`, deref-shape narrowing, etc.).
     #[serde(default)]
     pub callable_return_edge: Option<crate::model::witnesses::WitnessAttachment>,
     /// If this arg is a refgen of a named sub (`\&foo`, `\&Foo::bar`,
@@ -462,18 +450,20 @@ pub enum EmitAction {
         ///     references (the bag's MRO + cross-file machinery
         ///     resolves it).
         ///
-        /// Set to `args[N].callable_return_edge` for the relevant
-        /// callback arg — works for anon literals, rebound
-        /// scalars, AND `\&Foo::bar` references (cross-file). The
-        /// host populates `callable_return_edge` from the arg's
-        /// bag-resolved `CodeRef` shape.
-        ///
         /// Mutually exclusive with `return_type` in spirit — if
         /// both are set, `return_type` wins (the plugin overrode
         /// explicitly). Builder pushes `Symbol(sid) → Edge(target)`;
         /// the bag's edge-chase resolver follows it at query time.
         #[serde(default)]
         return_via_edge: Option<crate::model::witnesses::WitnessAttachment>,
+        /// The method returns what CALLING the value at this attachment
+        /// returns (a helper's callback, written in place or held by a
+        /// variable: `#{ Expr: cb.span }`). The value is read at query
+        /// time, so `my $cb = sub {…}; helper(name => $cb)` lifts the same
+        /// return as the literal. `return_type` and `return_via_edge` win
+        /// over it.
+        #[serde(default)]
+        return_via_call: Option<crate::model::witnesses::WitnessAttachment>,
         /// The attr this accessor PROJECTS (Moo `predicate`/`clearer`/
         /// custom `reader`/`writer` names derived from `has 'attr'`).
         /// Setting it enrolls the method in the attr's projection group:
@@ -971,19 +961,14 @@ pub struct CaptureData {
     /// literal.
     #[serde(default)]
     pub content_span: Option<Span>,
-    /// Projection `ty` — the node's resolved type (receiver typing via
-    /// the bag query at the node's span). Named `ty`, not `type`, to
-    /// stay clear of Rhai reserved words.
-    #[serde(rename = "ty", default)]
-    pub inferred_type: Option<InferredType>,
     /// Projection `shape` — one-level value-shape classification.
     #[serde(rename = "shape", default)]
     pub value_shape: Option<ValueShape>,
     /// Projection `sub_params` — anon-sub param list.
     #[serde(default)]
     pub sub_params: Vec<EmittedParam>,
-    /// Projection `callable_edge` — witness attachment whose type IS
-    /// this callable's return when invoked.
+    /// Projection `callable_edge` — the callable written in this slot
+    /// (`ArgInfo::callable_return_edge`).
     #[serde(rename = "callable_edge", default)]
     pub callable_return_edge: Option<crate::model::witnesses::WitnessAttachment>,
     /// Projection `list` — the node's flat `(name, span)` string list
@@ -2338,6 +2323,7 @@ mod tests {
             outline_label: None,
             verb: None,
             return_via_edge: None,
+            return_via_call: None,
             attr: None,
             callable: None,
         };

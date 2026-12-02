@@ -8,7 +8,6 @@ pub string_values: Vec<String>,
 pub span: Span,
 #[serde(default)]
 pub content_span: Option<Span>,
-pub inferred_type: Option<InferredType>,
 #[serde(default)]
 pub value_shape: ValueShape,
 #[serde(default)]
@@ -112,6 +111,8 @@ outline_label: Option<String>,
 verb: Option<String>,
 #[serde(default)]
 return_via_edge: Option<crate::model::witnesses::WitnessAttachment>,
+#[serde(default)]
+return_via_call: Option<crate::model::witnesses::WitnessAttachment>,
 #[serde(default)]
 attr: Option<String>,
 #[serde(default)]
@@ -285,8 +286,6 @@ pub string_value: Option<String>,
 pub string_values: Vec<String>,
 #[serde(default)]
 pub content_span: Option<Span>,
-#[serde(rename = "ty", default)]
-pub inferred_type: Option<InferredType>,
 #[serde(rename = "shape", default)]
 pub value_shape: Option<ValueShape>,
 #[serde(default)]
