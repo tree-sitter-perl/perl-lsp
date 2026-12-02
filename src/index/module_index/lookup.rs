@@ -49,13 +49,15 @@ impl ModuleIndex {
         }
     }
 
-    /// Every module bridging `class_name`, and every module holding a
-    /// handler whose owner waits on its receiver (`RECEIVER_OWNED`): its
-    /// view says whether the receiver is that class.
+    /// Every module bridging `class_name`.
     pub fn modules_bridging_to(&self, class_name: &str) -> Vec<String> {
-        let mut result: Vec<String> = [class_name, crate::model::file_analysis::RECEIVER_OWNED]
-            .into_iter()
-            .filter_map(|key| self.core.edges.bridges.get(key))
+        self.bridging_modules(&[class_name])
+    }
+
+    fn bridging_modules(&self, keys: &[&str]) -> Vec<String> {
+        let mut result: Vec<String> = keys
+            .iter()
+            .filter_map(|key| self.core.edges.bridges.get(*key))
             .flat_map(|bucket| bucket.as_slice().to_vec())
             .collect();
         result.sort();
@@ -160,7 +162,7 @@ impl ModuleIndex {
             &crate::model::file_analysis::Symbol,
         ) -> std::ops::ControlFlow<()>,
     ) {
-        self.bridged_walk(class_name, None, visit)
+        self.bridged_walk(class_name, None, false, visit)
     }
 
     /// The one speller of the bridged-entity loop. `name_hint` is the
@@ -171,10 +173,17 @@ impl ModuleIndex {
     /// everywhere the store cannot speak, container-BLIND (an entity's
     /// container is the plugin's home package, not the bridged class), and
     /// the visitor's semantics are unchanged for every candidate reached.
+    ///
+    /// `handlers` also walks the modules holding a handler whose owner
+    /// waits on its receiver (`RECEIVER_OWNED`): only their settled view
+    /// says whether the receiver is `class_name`, so only a handler reader
+    /// pays for asking — every class lookup paying it cost 3.7x wall on a
+    /// Mojo app (2026-12-02).
     fn bridged_walk(
         &self,
         class_name: &str,
         name_hint: Option<&str>,
+        handlers: bool,
         mut visit: impl FnMut(
             &str,
             &Arc<CachedModule>,
@@ -182,7 +191,12 @@ impl ModuleIndex {
         ) -> std::ops::ControlFlow<()>,
     ) {
         use crate::model::file_analysis::CrossFileLookup;
-        for mod_name in self.modules_bridging_to(class_name) {
+        let keys: &[&str] = if handlers {
+            &[class_name, crate::model::file_analysis::RECEIVER_OWNED]
+        } else {
+            &[class_name]
+        };
+        for mod_name in self.bridging_modules(keys) {
             // Every candidate file of the name — the bridging namespace may
             // live in a losing candidate.
             for cached in CrossFileLookup::def_candidates(self, &mod_name) {
@@ -889,7 +903,19 @@ impl CrossFileLookup for ModuleIndex {
             &crate::model::file_analysis::Symbol,
         ) -> std::ops::ControlFlow<()>,
     ) {
-        self.bridged_walk(class_name, Some(name), f)
+        self.bridged_walk(class_name, Some(name), false, f)
+    }
+
+    fn for_each_handler_bridged_to(
+        &self,
+        class_name: &str,
+        f: &mut dyn FnMut(
+            &str,
+            &Arc<CachedModule>,
+            &crate::model::file_analysis::Symbol,
+        ) -> std::ops::ControlFlow<()>,
+    ) {
+        self.bridged_walk(class_name, None, true, f)
     }
 
     fn direct_children_of(&self, class: &str) -> Vec<(String, String)> {
