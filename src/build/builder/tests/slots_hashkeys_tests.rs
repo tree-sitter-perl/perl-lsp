@@ -194,6 +194,42 @@ fn slot_type_keyed_by_owner_class() {
     assert_eq!(bar_h.class_name(), Some("Sidecar"), "got {bar_h:?}");
 }
 
+// A hash literal that becomes the object is the object's first slot writes:
+// each key of `bless { k => v }` (or of the literal a later-blessed variable
+// holds) is read back off the class like `$self->{k} = v`.
+
+#[test]
+fn blessed_literal_keys_are_slot_writes() {
+    let src = "package K;\nsub new {\n  my ($class) = @_;\n  return bless { name => 'x', items => [] }, $class;\n}\n";
+    let fa = build_fa(src);
+    let t = slot_type(&fa, "K", "name").expect("Member{K, name, Holds} from the blessed literal");
+    assert_eq!(t, InferredType::String, "got {t:?}");
+    assert!(slot_type(&fa, "K", "items").is_some(), "the arrayref key is a slot write too");
+}
+
+#[test]
+fn a_literal_blessed_through_its_variable_writes_the_slots() {
+    let src = "package K;\nsub new {\n  my ($class) = @_;\n  my $self = { name => 'x' };\n  return bless $self, $class;\n}\n";
+    let fa = build_fa(src);
+    let t = slot_type(&fa, "K", "name").expect("Member{K, name, Holds} through $self");
+    assert_eq!(t, InferredType::String, "got {t:?}");
+}
+
+#[test]
+fn a_blessed_literal_read_from_another_package_types_the_key() {
+    let src = "package K;\nsub mk { return bless { name => 'x' }, 'K' }\npackage main;\nmy $k = K::mk();\nmy $n = $k->{name};\n";
+    let fa = build_fa(src);
+    let t = fa.inferred_type_via_bag("$n", Point::new(4, 20)).expect("$n typed off K's slot");
+    assert_eq!(t, InferredType::String, "got {t:?}");
+}
+
+#[test]
+fn an_unblessed_literal_gives_no_class_slots() {
+    let src = "package K;\nsub conf {\n  my $h = { name => 'x' };\n  return $h;\n}\n";
+    let fa = build_fa(src);
+    assert_eq!(slot_type(&fa, "K", "name"), None);
+}
+
 
 #[test]
 fn test_braced_invocant_bless_is_receiver_poly() {
