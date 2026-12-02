@@ -149,9 +149,6 @@ impl<'a> Builder<'a> {
     ) {
         match mode {
             ChainPassMode::PreFold => {
-                crate::util::ghost_stats::timed("chain::assignments", || {
-                    self.apply_chain_typing_assignments()
-                });
                 // Refresh `invocant_class` each iteration too.
                 // Variable invocants whose TC just landed in the
                 // worklist's previous iteration become resolvable
@@ -345,155 +342,41 @@ impl<'a> Builder<'a> {
         (answers, self.bag.content_fingerprint(), invocant_filled)
     }
 
-    /// Symbolically execute the rhs of every `my $X = <expr>` and
-    /// push the resulting class type into the bag. ONE recursive typer
-    /// (`resolve_invocant_class_tree`) handles every expression shape
-    /// it knows — scalar lookup, method-call chain, bareword, shift
-    /// idiom, function call. No "is it a chain" branch. Whatever the
-    /// rhs is, the typer descends.
-    ///
-    /// Idempotent: skips an assignment if a Variable witness for `$X`
-    /// already exists at the assignment's start point. Walk-time
-    /// inference covers literals/constructors via the existing path;
-    /// this pass fills in anything that was unresolvable at walk time
-    /// (specifically chains whose links' return types only became
-    /// known after the first `resolve_return_types`).
-    ///
-    /// Provenance: each pushed witness carries
-    /// `WitnessSource::Builder("type_constraint")` (via
-    /// `push_type_constraint`) so a future debug dump can answer "why
-    /// does $X have this type?" without re-running the typer.
-    ///
-    /// Reads the main tree's assignments off its kind column.
-    ///
-    /// The recursive typer (`resolve_invocant_class_tree`) uses
-    /// `self.current_package` for the `$self` / `shift` / `$_[0]`
-    /// fallback. After the live walk, `current_package` is stale
-    /// (= last package opened in the file). To make the typer
-    /// package-correct at every assignment site, we query
-    /// `namespace_ranges` for the package at the assignment's
-    /// position and override `current_package` for the call.
-    ///
-    /// Why `namespace_ranges` and not "track package_statement
-    /// nodes": `package X;` is a SIBLING of the subs that follow
-    /// it in the AST, not a parent — its scope extends forward
-    /// through siblings until the next `package`. Walking the
-    /// AST and saving/restoring on package_statement entry/exit
-    /// doesn't model that. `namespace_ranges` is the flat record
-    /// populated at walk time and trimmed by successor decls;
-    /// a point-query gives the right answer at any byte.
-    pub(super) fn apply_chain_typing_assignments(&mut self) {
+    /// A list destructure of a resultset binds rows: `my ($a, $b) =
+    /// $rs->search(...)` evaluates the resultset in list context, so each
+    /// scalar slot holds `RowOf` the source's value. The source is the RHS,
+    /// or a list-fluent call's invocant (`$rs->all`; the verbs are the
+    /// plugins'). Written as an edge whatever the RHS types to: `RowOf`
+    /// answers only over a resultset, at query time.
+    pub(super) fn emit_list_row_edges(&mut self) {
+        use crate::model::witnesses::{ParametricOp, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let assignments: Vec<Node<'a>> =
             self.syntax.file_nodes_of_kind(&[Kind::AssignmentExpression]).into_iter().map(|n| n.ts()).collect();
-        let mut to_push: Vec<(String, ScopeId, Span, InferredType)> = Vec::new();
-        crate::util::ghost_stats::count_by("chain.assignment_nodes", assignments.len() as u64);
-        // Snapshot of the bag's typed-Variable witnesses, keyed by
-        // (name, span.start) — the idempotency checks below ask exactly this
-        // question per assignment, and a full-bag scan per assignment is
-        // O(assignments * bag) (6+ s of a 46k-line file's fold). Safe as a
-        // snapshot: the RHS typer takes `&self`, and this pass's own pushes
-        // land only after the loop, so the bag cannot change mid-loop.
-        let mut typed_at: std::collections::HashMap<(crate::model::file_analysis::Binding, Point), Vec<usize>> =
-            std::collections::HashMap::new();
-        {
-            let _t = crate::util::ghost_stats::ScopedNs::start("chain::already_index");
-            for (i, w) in self.bag.all().iter().enumerate() {
-                if let (Some(binding), crate::model::witnesses::WitnessPayload::InferredType(_)) =
-                    (w.attachment.variable_binding(), &w.payload)
-                {
-                    typed_at
-                        .entry((binding.clone(), w.span.start))
-                        .or_default()
-                        .push(i);
-                }
-            }
-        }
-        for &node in &assignments {
-            let (Some(left), Some(right)) = (
-                node.field(Field::Left),
-                node.field(Field::Right),
-            ) else { continue };
-            let span = node_to_span(node);
-            // Where the write lands; the typed witness and the idempotency
-            // probe both key on it, like the walk's own TC.
-            let at = crate::cst::assignment_write_point(node);
-            let write_span = Span { start: at, end: span.end };
-
-            // List-context row extraction: `my ($a, $b, ...) = $rs->search(
-            // ...)` / `= $rs->all` — a resultset evaluated in LIST context
-            // yields ROWS, so each scalar binds a row (not the resultset).
-            // Runs BEFORE `get_var_text_from_lhs` (which returns None for a
-            // paren-list decl, so these sites got no typing at all before).
-            // The row moniker resolves to the FQ class at query time exactly
-            // like the `->first`/`->create` scalar case.
+        for node in assignments {
+            let (Some(left), Some(right)) = (node.field(Field::Left), node.field(Field::Right)) else { continue };
             let list_scalars = self.paren_list_scalars(left);
-            if !list_scalars.is_empty() {
-                let saved = self.current_package.clone();
-                self.current_package = self.package_at_pos(span.start).map(|s| s.to_string());
-                let rhs = self.invocant_type_at_node(right);
-                // The row class the list binds to: the RHS is either the
-                // resultset itself (fluent `->search` / a bare `$rs`) or a
-                // row-list verb (`->all`/`->populate`) whose INVOCANT is the
-                // resultset — both yield rows of that resultset's row class.
-                // (Row-list verbs are DBIC's; this small set lives here with
-                // `extract_resultset_parametric` until the DBIC plugin owns
-                // the parametric semantics.)
-                let row_from = |t: &Option<InferredType>| match t {
-                    Some(InferredType::Parametric(
-                        crate::model::file_analysis::ParametricType::ResultSet { row, .. },
-                    )) => Some(row.row_type()),
-                    _ => None,
-                };
-                let row = row_from(&rhs).or_else(|| {
-                    if !right.is(Kind::MethodCallExpression) {
-                        return None;
-                    }
-                    let m = right
-                        .field(Field::Method)
-                        .and_then(|m| m.utf8_text(self.source).ok())?;
-                    if m != "all" && m != "populate" {
-                        return None;
-                    }
-                    let inv_ty = right
-                        .field(Field::Invocant)
-                        .and_then(|inv| self.invocant_type_at_node(inv));
-                    row_from(&inv_ty)
-                });
-                self.current_package = saved;
-                if let Some(row_ty) = row {
-                    let sid = self.innermost_scope_id_at(span.start);
-                    for name in list_scalars {
-                        let already = typed_at
-                            .get(&(self.binding_of(&name, at, sid).0, at))
-                            .is_some_and(|idxs| {
-                                idxs.iter().any(|&i| {
-                                    let crate::model::witnesses::WitnessPayload::InferredType(t) =
-                                        &self.bag.all()[i].payload
-                                    else {
-                                        return false;
-                                    };
-                                    t.subsumes_narrowing(&row_ty)
-                                })
-                            });
-                        if !already {
-                            to_push.push((name, sid, write_span, row_ty.clone()));
-                        }
-                    }
-                    continue;
-                }
+            if list_scalars.is_empty() {
+                continue;
             }
-
-            // A rebind's value is its flow edge, plain or compound, and
-            // where paths rejoin `assemble_joins` says what it holds.
-        }
-
-        for (variable, scope, constraint_span, ty) in to_push {
-            self.push_type_constraint(TypeConstraint {
-                variable,
-                scope,
-                constraint_span,
-                inferred_type: ty,
-            });
+            let list_source = match right.field(Field::Invocant) {
+                Some(invocant) if self.is_list_fluent_verb_call(right) => invocant,
+                _ => right,
+            };
+            self.emit_expr_witness(list_source);
+            let at = crate::cst::assignment_write_point(node);
+            let sid = self.innermost_scope_id_at(node.start_position());
+            let rows = ReturnExpr::Operator(ParametricOp::RowOf(Box::new(ReturnExpr::Of(WitnessAttachment::Expr(
+                node_to_span(list_source),
+            )))));
+            for name in list_scalars {
+                let w = self.bound_witness(Witness {
+                    attachment: WitnessAttachment::Variable { name, scope: sid },
+                    source: WitnessSource::Builder("list_rows".into()),
+                    payload: WitnessPayload::ReturnExpr(rows.clone()),
+                    span: Span { start: at, end: at },
+                });
+                self.bag.push(w);
+            }
         }
     }
 
@@ -649,10 +532,8 @@ impl<'a> Builder<'a> {
         timed("fold::arity", || self.emit_arity_return_witnesses());
         timed("fold::mc_edges", || self.emit_method_call_return_edges());
         timed("fold::tag_narrowing", || self.emit_tag_narrowing_witnesses());
-        let (return_types, return_provenance) =
-            timed("fold::seed", || self.seed_return_types_from_bag(reg, method_sym_by_name));
+        let return_provenance = timed("fold::seed", || self.seed_return_types_from_bag(reg, method_sym_by_name));
         timed("fold::writeback", || self.write_back_sub_return_types(&return_provenance));
-        timed("fold::call_binding", || self.propagate_call_bindings_to_constraints(&return_types));
     }
 
     /// Re-emittable: every `MethodCall` ref's value is published as
@@ -1086,10 +967,8 @@ impl<'a> Builder<'a> {
     /// pushed by `populate_witness_bag`,
     /// `ReturnExpr(UnionOnArgs{..})` for arity-discriminated subs,
     /// `Plugin + InferredType` for plugin overrides). No bag
-    /// writes — the seed pass only builds the name-keyed
-    /// `return_types` map for downstream consumers (call-binding
-    /// propagation, hash-key fixup) and the per-sym provenance
-    /// entries.
+    /// writes — the seed pass only records the per-sym provenance
+    /// entries for `--dump-package`.
     ///
     /// Provenance: records `ReducerFold { reducer: "return_arms" }`
     /// unless `self.type_provenance` already carries a stronger entry
@@ -1101,10 +980,7 @@ impl<'a> Builder<'a> {
         &mut self,
         reg: &crate::model::witnesses::ReducerRegistry,
         method_sym_by_name: &std::collections::HashMap<String, Vec<usize>>,
-    ) -> (
-        std::collections::HashMap<String, InferredType>,
-        std::collections::HashMap<String, crate::model::file_analysis::TypeProvenance>,
-    ) {
+    ) -> std::collections::HashMap<String, crate::model::file_analysis::TypeProvenance> {
         use crate::model::witnesses::{
             FrameworkFact, ReducedValue, ReducerQuery, WitnessAttachment,
         };
@@ -1191,7 +1067,7 @@ impl<'a> Builder<'a> {
                 );
             }
         }
-        (return_types, return_provenance)
+        return_provenance
     }
 
     /// Step 7: writeback. Mirror per-sym answers onto
@@ -1406,78 +1282,6 @@ impl<'a> Builder<'a> {
         }
         for w in writeback_witnesses {
             self.push_witness(w);
-        }
-    }
-
-    /// `CallBindingPropagator` — not a witness reducer, just the
-    /// bag-and-TC sync pass that runs after the fold. For each
-    /// `my $cfg = get_config()` binding recorded
-    /// during the walk, push BOTH the legacy `TypeConstraint` and the
-    /// corresponding `Variable` witness so any later bag query about
-    /// `$cfg` sees the call-resolved type without a separate sync pass.
-    /// Inline expression propagation (`get_config()->{key}` without an
-    /// intermediate variable) is a separate code path — not handled here.
-    ///
-    /// Idempotent across re-runs — each binding's witness is REPLACED
-    /// (targeted remove at its own attachment+point, then re-push) when
-    /// the callee's return type is currently known, so refinement flows
-    /// through without duplication. A binding whose callee answer is
-    /// currently unknown KEEPS its previously-published witness: in a
-    /// recursive cluster (`my $t = FetchObject(...); return $t;` —
-    /// Config::Universal, File::stat::Extra) the published witness is
-    /// itself what resolves the recursive return arm, and the arms then
-    /// DISAGREE → the sub's answer drops to None → a wholesale
-    /// clear-and-emit would retract the witness → the arm un-resolves →
-    /// the answer comes back → period-2 oscillation, and the fold rides
-    /// the 64-iteration bail every build. Never retracting is the
-    /// monotone repair: the cluster settles (deterministically) instead
-    /// of flipping.
-    pub(super) fn propagate_call_bindings_to_constraints(
-        &mut self,
-        return_types: &std::collections::HashMap<String, InferredType>,
-    ) {
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-
-        // Batched: collect every replacement first, then ONE bulk removal and
-        // the pushes. The per-binding remove-then-push spelling costs a full
-        // bag retain + index rebuild PER BINDING — O(bindings * bag), the
-        // dominant term of the giant-file fold (~22 s of a 46k-line file's
-        // 30 s build). Each (attachment, point) names one binding site, so
-        // removing them together is equivalent.
-        let mut to_remove: Vec<(WitnessAttachment, tree_sitter::Point)> = Vec::new();
-        let mut to_push: Vec<Witness> = Vec::new();
-        for binding in &self.call_bindings {
-            let crate::model::file_analysis::CallHolder::Variable(variable) = &binding.holder else { continue };
-            let call = &self.refs[binding.call.0 as usize];
-            // A method's value is its `Invoke` edge, typed on the receiver.
-            if !matches!(call.kind, RefKind::FunctionCall) {
-                continue;
-            }
-            let func_name = &call.target_name;
-            let rt = return_types
-                .get(func_name)
-                .cloned()
-                .or_else(|| crate::model::builtins::builtin_return_type(func_name));
-            if let Some(rt) = rt {
-                let w = self.bound_witness(Witness {
-                    attachment: WitnessAttachment::Variable {
-                        name: variable.clone(),
-                        scope: binding.scope,
-                    },
-                    source: WitnessSource::Builder("call_binding".into()),
-                    payload: WitnessPayload::InferredType(rt),
-                    span: Span {
-                        start: binding.span.start,
-                        end: binding.span.start,
-                    },
-                });
-                to_remove.push((w.attachment.clone(), binding.span.start));
-                to_push.push(w);
-            }
-        }
-        self.bag.remove_attachment_sources_at(&to_remove, "call_binding");
-        for w in to_push {
-            self.bag.push(w);
         }
     }
 

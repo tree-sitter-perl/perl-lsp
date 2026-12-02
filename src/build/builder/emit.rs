@@ -1010,7 +1010,8 @@ impl<'a> Builder<'a> {
     /// A call this file never defines the callee of, once the symbol table is
     /// final: an `Invoke` the registry resolves at query time, through the
     /// callee's exporters, or for a qualified call (`Foo::bar()`) as the
-    /// package's member it names. A builtin is not a sub.
+    /// package's member it names. A builtin is not a sub: it answers its
+    /// return slot from `model::builtins`.
     fn imported_call_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         if !matches!(node.kind_of(), Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression)
             || self.is_bless_call(node)
@@ -1026,7 +1027,12 @@ impl<'a> Builder<'a> {
         // `use` binds what the module exports, which only the index knows.
         let package = match qualifier {
             Some(package) => Some((package.to_string(), leaf.to_string())),
-            None if crate::model::builtins::is_builtin(&called) => return None,
+            // A builtin's value is its own return slot, the same one the
+            // named-unary arm reads; a builtin with none says nothing.
+            None if crate::model::builtins::is_builtin(&called) => {
+                return crate::model::builtins::builtin_return_type(&called)
+                    .map(crate::model::witnesses::WitnessPayload::InferredType);
+            }
             None => self
                 .imports
                 .binding(self.import_scope_at(node.start_position()), &called)
@@ -1188,30 +1194,6 @@ impl<'a> Builder<'a> {
         });
     }
 
-
-    /// What does this anonymous-sub return, by inspecting the body's
-    /// last expression? Emits the body's last-expression witness
-    /// onto the bag, then queries the resolved type at that
-    /// attachment. Used by Mojo `has 'x' => sub { [] }` to type the
-    /// getter's return. Recursion handles `sub { sub { [] } }`:
-    /// the outer's `bag_query` yields `CodeRef { return_edge }`,
-    /// but the caller wants the inner sub's *return*, so we recurse
-    /// into the nested anon-sub's body if the bag's CodeRef shape
-    /// doesn't unwrap on its own.
-    pub(super) fn infer_anonymous_sub_return_type(&mut self, node: Node<'a>) -> Option<InferredType> {
-        if !node.is(Kind::AnonymousSubroutineExpression) {
-            return None;
-        }
-        let body = node.field(Field::Body)?;
-        let last_stmt = crate::cst::last_element(body)?;
-        let expr = match last_stmt.kind_of() {
-            Kind::ExpressionStatement | Kind::ReturnExpression => crate::cst::nth_element(last_stmt, 0)?,
-            _ => last_stmt,
-        };
-        self.emit_expr_witness(expr);
-        self.bag_query_expr_span(node_to_span(expr))
-            .or_else(|| self.infer_anonymous_sub_return_type(expr))
-    }
 
     /// Push a type constraint on a variable node if it's a scalar.
     pub(super) fn push_var_type_constraint(&mut self, var_node: Node<'a>, context_node: Node<'a>, inferred_type: InferredType) {

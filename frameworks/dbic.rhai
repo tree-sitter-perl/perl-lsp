@@ -94,6 +94,13 @@ fn fluent_verbs() {
     ["search", "search_rs"]
 }
 
+// List-fluent verbs — in LIST context the call is its invocant's list, so
+// `my ($a, $b) = $rs->all` destructures the resultset's rows. In scalar
+// context `all` is a count, which is why these are not `fluent_verbs`.
+fn list_fluent_verbs() {
+    ["all", "populate"]
+}
+
 fn is_resultset_rel(verb) {
     verb == "has_many" || verb == "many_to_many"
 }

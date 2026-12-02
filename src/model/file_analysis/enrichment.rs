@@ -550,8 +550,8 @@ impl FileAnalysis {
         }
 
         // Push call-binding TCs for imports whose return type the
-        // cross-file scan resolved. Same shape the local-sub path
-        // produces (`propagate_call_bindings_to_constraints`).
+        // cross-file scan resolved. A local sub's value reaches the
+        // variable through its flow edge to the call instead.
         let mut to_push: Vec<TypeConstraint> = Vec::new();
         for (variable, func, binding) in self.variable_function_calls() {
             if self.sub_return_type_local(func).is_some()

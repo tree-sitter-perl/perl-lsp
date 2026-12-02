@@ -517,24 +517,24 @@ impl<'a> Builder<'a> {
                 }
             }
             FrameworkMode::MojoBase => {
-                // Infer getter return type from default value if present
-                let getter_type = if let Some(n) = mojo_default_node {
-                    if n.is(Kind::AnonymousSubroutineExpression) {
-                        self.infer_anonymous_sub_return_type(n)
-                    } else {
-                        self.emit_expr_witness(n);
-                        self.bag_query_expr_span(node_to_span(n))
-                    }
-                } else {
-                    None
-                };
+                // The getter returns what the default holds: the default's
+                // value, or what a builder sub returns, read at query time.
                 // `has parent => undef` means "starts empty, set later" — the
                 // attribute is a mutable slot, and `Undef` as a return
                 // CONTRACT becomes a lie the moment anyone sets it (D1 would
-                // then flag every `$self->parent->…` as a guaranteed die).
-                // The initial value of a slot is not a claim about the
-                // getter; make no claim instead.
-                let getter_type = getter_type.filter(|t| !t.is_undef());
+                // then flag every `$self->parent->…` as a guaranteed die),
+                // so the getter reads the default's DEFINED value.
+                let getter_type = mojo_default_node.and_then(|n| {
+                    self.emit_expr_witness(n);
+                    let value = if n.is(Kind::AnonymousSubroutineExpression) {
+                        self.coderef_return_edge_for(n)?
+                    } else {
+                        crate::model::witnesses::WitnessAttachment::Expr(node_to_span(n))
+                    };
+                    Some(crate::model::witnesses::ReturnExpr::Defined(Box::new(
+                        crate::model::witnesses::ReturnExpr::Of(value),
+                    )))
+                });
                 let fluent_type = self
                     .current_package
                     .as_ref()
@@ -559,12 +559,7 @@ impl<'a> Builder<'a> {
                         },
                     );
                     accessor_ids.push((name.clone(), getter_id));
-                    let getter_arm = getter_type.clone().map(|t| {
-                        (
-                            crate::model::witnesses::ArgGuard::Empty,
-                            crate::model::witnesses::ReturnExpr::Concrete(t),
-                        )
-                    });
+                    let getter_arm = getter_type.clone().map(|re| (crate::model::witnesses::ArgGuard::Empty, re));
                     self.record_framework_accessor_witness(
                         getter_id,
                         name,
@@ -623,12 +618,7 @@ impl<'a> Builder<'a> {
                     // dynamic-method) substitutes `q.receiver` for
                     // `Receiver`, evaluating to the call's invocant
                     // class for fluent return.
-                    let getter_arm = getter_type.clone().map(|t| {
-                        (
-                            crate::model::witnesses::ArgGuard::Empty,
-                            crate::model::witnesses::ReturnExpr::Concrete(t),
-                        )
-                    });
+                    let getter_arm = getter_type.clone().map(|re| (crate::model::witnesses::ArgGuard::Empty, re));
                     let writer_arm = (
                         crate::model::witnesses::ArgGuard::AtLeast(1),
                         crate::model::witnesses::ReturnExpr::Receiver,

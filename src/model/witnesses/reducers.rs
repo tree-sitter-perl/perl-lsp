@@ -1509,6 +1509,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         ReturnExpr::Of(_) => None,
         ReturnExpr::ReceiverOr(fallback) => Some(q.receiver().clone().unwrap_or_else(|| fallback.clone())),
         ReturnExpr::New(inner) => eval_return_expr(inner, q).map(InferredType::constructed),
+        ReturnExpr::Defined(inner) => eval_return_expr(inner, q).filter(|t| !t.is_undef()),
         ReturnExpr::Operator(op) => match op {
             ParametricOp::RowOf(inner) => {
                 // Project eagerly: `RowOf` only has meaning over a

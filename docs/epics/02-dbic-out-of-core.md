@@ -45,7 +45,7 @@ make sense to fix on the plugin side of the move.
 | Its re-emittable dedup set | `src/build/builder/` | `grep -rn 'parametric_emitted_refs' src/build/` (struct field + clear-and-emit doc + insert sites) |
 | Hardcoded DBIC class names in the model | `src/model/file_analysis/invocants.rs` | `grep -n 'DBIx::Class' src/model/file_analysis/invocants.rs` — the result-class predicate encodes `DBIx::Class::Core` / `::Row` / `::Schema` / `::ResultSet` |
 | Parametric semantics read side | `src/model/file_analysis/types.rs` | `grep -n 'fn hash_key_class\|fn dispatch_class\|fn element_type' src/model/file_analysis/` — these accessors ENCODE DBIC's semantics ("type_args[0] is the row class") in core |
-| Plugin as it stands | `frameworks/dbic.rhai` | `column_keyed_verbs`, `fluent_verbs`, `column_actions`, `relationship_method`, `on_match` |
+| Plugin as it stands | `frameworks/dbic.rhai` | `column_keyed_verbs`, `fluent_verbs`, `list_fluent_verbs`, `column_actions`, `relationship_method`, `on_match` |
 | Manifest plumbing template | `src/build/plugin/mod.rs` + `rhai_host.rs` | pick the freshest landed manifest family and copy its five touch points: trait default → registry iterator → rhai read → struct init → `FrameworkPlugin for RhaiPlugin` impl |
 | Where a baked table lands | `src/model/file_analysis/plugin_facts.rs` | the plugin lane — a new baked manifest union goes IN here, never beside it |
 

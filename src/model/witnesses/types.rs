@@ -554,7 +554,7 @@ impl ReturnExpr {
                 branches.iter_mut().for_each(|(_, r)| r.for_each_attachment_mut(f))
             }
             ReturnExpr::Of(a) => f(a),
-            ReturnExpr::New(inner) => inner.for_each_attachment_mut(f),
+            ReturnExpr::New(inner) | ReturnExpr::Defined(inner) => inner.for_each_attachment_mut(f),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) => {}
         }
     }
@@ -1097,6 +1097,12 @@ pub enum ReturnExpr {
     ///
     /// Kept at the END for bincode variant-index stability.
     New(Box<ReturnExpr>),
+    /// The inner value, unless it is `undef`: a slot's initial value read as
+    /// its getter's return (Mojo `has parent => undef` starts empty and is set
+    /// later, so its `undef` is no claim about what the getter returns).
+    ///
+    /// Kept at the END for bincode variant-index stability.
+    Defined(Box<ReturnExpr>),
 }
 
 impl ReturnExpr {
@@ -1112,7 +1118,20 @@ impl ReturnExpr {
                 branches: branches.iter().map(|(g, e)| (g.clone(), e.map_of(f))).collect(),
             },
             ReturnExpr::New(inner) => ReturnExpr::New(Box::new(inner.map_of(f))),
-            other => other.clone(),
+            ReturnExpr::Defined(inner) => ReturnExpr::Defined(Box::new(inner.map_of(f))),
+            ReturnExpr::Operator(op) => ReturnExpr::Operator(match op {
+                ParametricOp::RowOf(inner) => ParametricOp::RowOf(Box::new(inner.map_of(f))),
+                ParametricOp::ParamOf { index, of } => {
+                    ParametricOp::ParamOf { index: *index, of: Box::new(of.map_of(f)) }
+                }
+                ParametricOp::InstanceOf { base, args } => ParametricOp::InstanceOf {
+                    base: base.clone(),
+                    args: args.iter().map(|a| a.map_of(f)).collect(),
+                },
+            }),
+            ReturnExpr::Concrete(_) | ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::ReceiverOr(_) => {
+                self.clone()
+            }
         }
     }
 
@@ -1122,8 +1141,10 @@ impl ReturnExpr {
         match self {
             ReturnExpr::Of(_) => true,
             ReturnExpr::UnionOnArgs { branches } => branches.iter().any(|(_, e)| e.reads_attachments()),
-            ReturnExpr::New(inner) => inner.reads_attachments(),
-            _ => false,
+            ReturnExpr::New(inner) | ReturnExpr::Defined(inner) => inner.reads_attachments(),
+            ReturnExpr::Operator(ParametricOp::RowOf(r) | ParametricOp::ParamOf { of: r, .. }) => r.reads_attachments(),
+            ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().any(ReturnExpr::reads_attachments),
+            ReturnExpr::Concrete(_) | ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::ReceiverOr(_) => false,
         }
     }
 }

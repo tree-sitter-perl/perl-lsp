@@ -795,11 +795,21 @@ impl<'a> Builder<'a> {
     /// `search`/`search_rs` keep a resultset a resultset; this stays generic).
     /// The verb list is the plugin's (#10/#8).
     pub(super) fn is_fluent_verb_call(&self, node: Node<'a>) -> bool {
-        node.is(Kind::MethodCallExpression)
-            && node
-                .field(Field::Method)
-                .and_then(|m| m.utf8_text(self.source).ok())
-                .is_some_and(|m| self.plugins.fluent_verbs().any(|v| v == m))
+        self.method_call_verb(node).is_some_and(|m| self.plugins.fluent_verbs().any(|v| v == m))
+    }
+
+    /// Is this call a plugin-declared LIST-fluent verb (`$rs->all`), whose
+    /// list-context value is its invocant's list?
+    pub(super) fn is_list_fluent_verb_call(&self, node: Node<'a>) -> bool {
+        self.method_call_verb(node).is_some_and(|m| self.plugins.list_fluent_verbs().any(|v| v == m))
+    }
+
+    /// The method a method call names, as written.
+    fn method_call_verb(&self, node: Node<'a>) -> Option<&'a str> {
+        if !node.is(Kind::MethodCallExpression) {
+            return None;
+        }
+        node.field(Field::Method)?.utf8_text(self.source).ok()
     }
 
     /// Like `first_string_literal_arg` but additionally const-folds
