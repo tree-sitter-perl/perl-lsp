@@ -3924,3 +3924,87 @@ fn returned_variable_keys_are_the_subs() {
     assert_eq!(keys("cfg"), ["host", "port"]);
     assert_eq!(keys("tail"), ["a", "b"]);
 }
+
+/// A scope answers a fact about a file or a class with its index's answer:
+/// another file's stored conclusions, its fingerprint, the flush epoch. It
+/// answered for the index before, so a query through a scope never used a
+/// stored answer and decoded instead.
+#[test]
+fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
+    use std::sync::Arc;
+    struct Holds;
+    impl CrossFileLookup for Holds {
+        crate::model::file_analysis::lookup_defaults!(
+            identity, resolution_epoch, restamp_owed, closedness_certificate,
+            store_closedness_certificate, callable_ends, member_ends, get_cached_scoped,
+            def_candidates, leaf_def_candidates, module_member_target, visible_def_candidates,
+            visible_def_candidates_widening, candidate_defining_sub,
+            candidate_defining_sub_in_package, bag_present, enriched_present, serves_enriched,
+            whole_present, symbols_present, sweep_consult_answer, remember_sweep_consult,
+            candidate_may_declare, candidate_bag_may_answer, refs_present, ref_candidate_paths,
+            ref_indexed_paths, prefetch_refs, cached_by_path, parents_cached, module_has_symbol,
+            search_roots, file_role, workspace_root_path, module_path_cached, is_scoped,
+            visibility_scope, flat_scope, for_each_cached_file, for_each_workspace_file,
+            for_each_entity_bridged_to_named, for_each_handler_bridged_to,
+            direct_specializations_of, includers_of, visible_defs_with_prefix, defs_with_prefix,
+        );
+        fn flush_epoch(&self) -> u64 {
+            7
+        }
+        fn class_is_bridged_to(&self, _class: &str) -> bool {
+            false
+        }
+        fn surface_fingerprint_of(&self, _path: &std::path::Path) -> Option<u64> {
+            Some(9)
+        }
+        fn conclusions_for(
+            &self,
+            _path: &std::path::Path,
+        ) -> Option<Arc<crate::model::witnesses::ConclusionMap>> {
+            Some(Arc::new(crate::model::witnesses::ConclusionMap::default()))
+        }
+        fn complete_module_names(&self, _prefix: &str) -> Vec<(String, bool)> {
+            vec![("Shop::Cart".into(), true)]
+        }
+        fn get_cached(&self, _m: &str) -> Option<Arc<CachedModule>> {
+            None
+        }
+        fn modules_with_symbol(&self, _n: &str) -> Vec<String> {
+            Vec::new()
+        }
+        fn find_exporters(&self, _n: &str) -> Vec<String> {
+            Vec::new()
+        }
+        fn defining_module_cached(&self, _e: &str, _n: &str) -> Option<Arc<CachedModule>> {
+            None
+        }
+        fn module_declaring_method_in_package(&self, _n: &str, _c: &str) -> Option<String> {
+            None
+        }
+        fn for_each_cached(&self, _f: &mut dyn FnMut(&str, &Arc<CachedModule>)) {}
+        fn for_each_reexport_module(
+            &self,
+            _s: Vec<String>,
+            _v: &mut dyn FnMut(&Arc<CachedModule>) -> std::ops::ControlFlow<()>,
+        ) {
+        }
+        fn for_each_entity_bridged_to(
+            &self,
+            _c: &str,
+            _f: &mut dyn FnMut(&str, &Arc<CachedModule>, &Symbol) -> std::ops::ControlFlow<()>,
+        ) {
+        }
+        fn direct_children_of(&self, _c: &str) -> Vec<(String, String)> {
+            Vec::new()
+        }
+        fn for_each_loader_shape(&self, _f: &mut dyn FnMut(&str, &InferredType)) {}
+    }
+    let fa = build_fa_from_source("package Shop::Order;\nsub total { $_[0]->{cart}->total }\n");
+    let scope = ScopedLookup::for_origin(&Holds, &fa, None, PackVisibility::Host);
+    let other = std::path::Path::new("/lib/Shop/Cart.pm");
+    assert!(scope.conclusions_for(other).is_some(), "another file's stored answers");
+    assert_eq!(scope.surface_fingerprint_of(other), Some(9));
+    assert_eq!(scope.flush_epoch(), 7);
+    assert!(!scope.class_is_bridged_to("Shop::Cart"));
+    assert_eq!(scope.complete_module_names("Shop"), vec![("Shop::Cart".to_string(), true)]);
+}
