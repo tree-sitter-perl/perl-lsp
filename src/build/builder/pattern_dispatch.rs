@@ -18,7 +18,7 @@ use tree_sitter::{
     CaptureQuantifier, Node, Query, QueryCursor, QueryPredicateArg, StreamingIterator,
 };
 
-use crate::model::file_analysis::{DispatchCandidate, HandlerOwner, InferredType, ReceiverGated, RefBinding, Span};
+use crate::model::file_analysis::{DispatchCandidate, HandlerOwner, ReceiverGated, RefBinding, Span};
 use crate::build::plugin::{self, CaptureData, CaptureValue, MatchContext, PatternSpec};
 
 use super::{node_to_span, Builder};

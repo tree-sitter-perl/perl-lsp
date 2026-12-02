@@ -108,7 +108,6 @@ mod docs;
 #[derive(Clone, Copy)]
 struct CallSite<'a> {
     ref_idx: usize,
-    invocant: Option<Node<'a>>,
     /// The call's `arguments` node.
     ///
     /// Tree-sitter-perl `arguments` field shapes encountered in the
@@ -138,23 +137,6 @@ struct CallSite<'a> {
 type CallSites<'a> = crate::cst::NodeFacts<CallSite<'a>>;
 
 
-/// Which chain-typing tasks the reducer should apply on this call.
-///
-/// `PreFold` runs between the two `resolve_return_types` calls —
-/// assignments and return arms feed the second fold (assignments via
-/// the bag's Variable query for `return $var`; return arms directly
-/// through `return_infos`). Invocants are query-time outputs (`Ref.invocant_class`)
-/// and don't influence the fold, so they wait until after every sub
-/// return type is resolved.
-///
-/// `PostFold` runs once after the second `resolve_return_types` and
-/// types method-call invocants (e.g. the `get_foo` in `get_foo()->bar()`)
-/// using the now-final symbol table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ChainPassMode {
-    PreFold,
-    PostFold,
-}
 
 
 /// Which arity branch a `return_expression` represents. Computed
@@ -595,18 +577,10 @@ struct Builder<'a> {
     /// gate prefix cross-file. See `file_analysis::GatedEmission`.
     gated_emissions: Vec<crate::model::file_analysis::GatedEmission>,
 
-    /// Build-time chain-typing cache for MethodCall ref invocants.
-    /// Keyed by `refs[idx]`. Walk-time fills it for syntactic cases
-    /// (constructor pattern `Foo->new`, `__PACKAGE__->m`); PostFold's
-    /// `apply_chain_typing_invocants` fills it for variable invocants
-    /// whose TC has crystallized. Build-time consumers
-    /// (`emit_method_call_arg_keys`, `emit_method_call_return_edges`,
-    /// fixed-point movement counter) read it.
-    ///
-    /// **Build-only.** Never copied into `FileAnalysis`. The reader-
-    /// side counterpart is `FileAnalysis::resolve_receiver`,
-    /// which queries the bag at read time and so picks up cross-file
-    /// enrichment automatically.
+    /// The class a plugin-emitted `MethodCallRef` declares as its receiver
+    /// (`invocant: "Minion"`), keyed by ref: a ref the walk never saw has
+    /// no receiver expression, so its call's value looks the method up on
+    /// this class. Walked calls read their receiver's `Expr` instead.
     method_call_invocant: std::collections::HashMap<usize, String>,
     /// Plugin-declared projection-group members: accessor methods whose
     /// names derive from an attr (`predicate => has_x`). Flushed into

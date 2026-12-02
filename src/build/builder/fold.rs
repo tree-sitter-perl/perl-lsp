@@ -128,46 +128,6 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The post-walk **ChainTypingReducer**: reads assignments off the
-    /// syntax tree and receivers off each call's site, in two modes — `PreFold`
-    /// (assignments + return arms feed the next `resolve_return_types`)
-    /// and `PostFold` (invocants are query-time outputs, so they need
-    /// every sub return type resolved first). The worklist driver
-    /// (`fold_to_fixed_point`) calls `PreFold` each iteration and
-    /// `PostFold` once after the lattice settles. Assignment + invocant
-    /// typing run through `resolve_invocant_class_tree`; return arms
-    /// feed the fold via `return_infos`.
-    ///
-    /// Idempotent across calls — assignments skip if a TC already
-    /// exists, return arms only upgrade `None → Some`, invocants skip
-    /// if `invocant_class` is already pinned. Running the reducer twice
-    /// in `PostFold` mode types strictly the same set as one call.
-    pub(super) fn run_chain_typing_reducer(
-        &mut self,
-        sites: &CallSites<'a>,
-        mode: ChainPassMode,
-    ) {
-        match mode {
-            ChainPassMode::PreFold => {
-                // Refresh `invocant_class` each iteration too.
-                // Variable invocants whose TC just landed in the
-                // worklist's previous iteration become resolvable
-                // here — earlier this only ran in PostFold, which
-                // meant the bag's `method_call_return` edges
-                // (re-emitted from filled invocant_class) couldn't
-                // see them until the loop already terminated.
-                // `apply_chain_typing_invocants` is idempotent (skips
-                // refs whose class is already pinned).
-                crate::util::ghost_stats::timed("chain::invocants", || {
-                    self.apply_chain_typing_invocants(sites)
-                });
-            }
-            ChainPassMode::PostFold => {
-                self.apply_chain_typing_invocants(sites);
-            }
-        }
-    }
-
     /// Sub/Method symbols by name, for the fold's seed pass. `symbols` is
     /// stable across the fold, so this runs once.
     pub(super) fn build_method_sym_by_name(&self) -> std::collections::HashMap<String, Vec<usize>> {
@@ -181,21 +141,16 @@ impl<'a> Builder<'a> {
         sym_by_name
     }
 
-    /// Fixed-point loop driving chain typing + reducer dispatch. Each
-    /// iteration runs `ChainPassMode::PreFold` (assignment typing +
-    /// return-arm refresh) followed by `resolve_return_types` (the
-    /// reducer-dispatch driver); when the snapshot of Sub/Method return
-    /// types and the bag length stops moving, the lattice has settled
-    /// and the loop exits.
+    /// Fixed-point loop driving reducer dispatch. Each iteration runs
+    /// `resolve_return_types` (the reducer-dispatch driver) and the
+    /// mutation extension; when the snapshot of Sub/Method return types and
+    /// the bag's content stops moving, the lattice has settled and the loop
+    /// exits.
     ///
-    /// The two re-emittable passes inside `resolve_return_types`
-    /// (arity-return witnesses, call-binding propagator) are
-    /// **clear-and-emit**: they drop their prior outputs at the start
-    /// of every call so the bag stays canonical regardless of how many
-    /// iterations the loop runs. Chain typing's bag-existence check
-    /// keeps it idempotent on the same assignment span. The result:
-    /// each fact lands in the bag exactly once at the end of the loop,
-    /// no matter how deep the chain is.
+    /// The re-emittable passes inside `resolve_return_types` are
+    /// **clear-and-emit**: they drop their prior outputs at the start of
+    /// every call so the bag stays canonical regardless of how many
+    /// iterations the loop runs.
     ///
     /// `MAX_FOLD_ITERATIONS` is the all-builds safety net: the lattice
     /// argument (witnesses are monotonically appended; reduced answers
@@ -204,13 +159,7 @@ impl<'a> Builder<'a> {
     /// `debug_assert!` fires in dev so the regression is caught
     /// immediately; in release we log and break to keep the LSP
     /// responsive instead of spinning forever.
-    ///
-    /// `ChainPassMode::PostFold` (invocant-class refresh on
-    /// `MethodCall` refs) runs once after the loop terminates, since
-    /// invocant typing is a query-time write that doesn't feed back
-    /// into the bag — a single pass against the now-final symbol
-    /// table is sufficient.
-    pub(super) fn fold_to_fixed_point(&mut self, sites: &CallSites<'a>) {
+    pub(super) fn fold_to_fixed_point(&mut self) {
         use crate::model::witnesses::ReducerRegistry;
         const MAX_FOLD_ITERATIONS: usize = 64;
         let method_sym_by_name = self.build_method_sym_by_name();
@@ -239,10 +188,6 @@ impl<'a> Builder<'a> {
                      bailing out to keep the LSP responsive"
                 );
                 break;
-            }
-            {
-                let _t = crate::util::ghost_stats::ScopedNs::start("fold::chain_pre");
-                self.run_chain_typing_reducer(sites, ChainPassMode::PreFold);
             }
             self.resolve_return_types(&reg, &method_sym_by_name);
             // Mutation extension: fold key writes into variable shapes
@@ -283,10 +228,6 @@ impl<'a> Builder<'a> {
             prev = cur;
         }
         self.bag.untrack_content();
-        {
-            let _t = crate::util::ghost_stats::ScopedNs::start("fold::chain_post");
-            self.run_chain_typing_reducer(sites, ChainPassMode::PostFold);
-        }
         // Totals, not a line per file: at corpus scale the per-file form is
         // 138k unreadable lines, and the average is what says whether the
         // lattice is settling. `build::fold_to_fixed_point`'s sample count is
@@ -308,7 +249,7 @@ impl<'a> Builder<'a> {
     pub(super) fn fold_state_snapshot(
         &self,
         reg: &crate::model::witnesses::ReducerRegistry,
-    ) -> (Vec<(SymbolId, Option<InferredType>)>, u64, usize) {
+    ) -> (Vec<(SymbolId, Option<InferredType>)>, u64) {
         use crate::model::witnesses::{
             FrameworkFact, ReducedValue, ReducerQuery, WitnessAttachment,
         };
@@ -331,15 +272,7 @@ impl<'a> Builder<'a> {
             })
             .collect();
         answers.sort_by_key(|(id, _)| id.0);
-        // Count entries in the build-time invocant cache so
-        // progressive chain-typing inside the loop registers as
-        // movement — without this, an iteration that only newly
-        // fills the invocant cache (driving the next iteration's
-        // `emit_method_call_return_edges` to publish a new edge)
-        // would produce the same answers/bag snapshot and the loop
-        // would terminate prematurely.
-        let invocant_filled = self.method_call_invocant.len();
-        (answers, self.bag.content_fingerprint(), invocant_filled)
+        (answers, self.bag.content_fingerprint())
     }
 
     /// A list destructure of a resultset binds rows: `my ($a, $b) =
@@ -376,33 +309,6 @@ impl<'a> Builder<'a> {
                     span: Span { start: at, end: at },
                 });
                 self.bag.push(w);
-            }
-        }
-    }
-
-    /// Re-resolve `invocant_class` on every MethodCall ref using the
-    /// tree + the now-final symbol table (return types have been
-    /// filled in by the second `resolve_return_types`). This catches
-    /// function-call chains like `get_foo()->bar()` where the
-    /// invocant's class can only be pinned after `get_foo`'s
-    /// return_type is known.
-    ///
-    /// Reads each ref's receiver off its call site. Refs whose class was
-    /// already pinned during the walk keep their value.
-    pub(super) fn apply_chain_typing_invocants(&mut self, sites: &CallSites<'a>) {
-        // Ref order, so resolution runs in the order the refs were minted.
-        let mut pending: Vec<(usize, Node<'a>)> = sites
-            .all()
-            .iter()
-            .filter(|s| !self.method_call_invocant.contains_key(&s.ref_idx))
-            .filter_map(|s| Some((s.ref_idx, s.invocant?)))
-            .collect();
-        pending.sort_unstable_by_key(|&(i, _)| i);
-        crate::util::ghost_stats::count_by("chain.invocants_pending", pending.len() as u64);
-        let _t = crate::util::ghost_stats::ScopedNs::start("chain::invoc_resolve");
-        for (i, node) in pending {
-            if let Some(class) = self.resolve_invocant_class_tree(node) {
-                self.method_call_invocant.insert(i, class);
             }
         }
     }

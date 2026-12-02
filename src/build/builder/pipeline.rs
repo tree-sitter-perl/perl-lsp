@@ -748,30 +748,11 @@ fn build_once(
     // to the cross-file lookup (`Callee::Function { local: None }`).
     bphase!("resolve_fwd_expr_witnesses", b.resolve_forward_expr_witnesses());
 
-    // Worklist driver: one fixed-point loop over chain typing +
-    // reducer dispatch (rather than a manually-ordered
-    // `fold → chain → fold → chain` sequence). Each iteration runs
-    // `ChainPassMode::PreFold` (assignment + return-arm refresh)
-    // followed by `resolve_return_types`; the loop exits when the
-    // snapshot of Sub/Method return types and bag length stops
-    // moving. Invocant-class refresh runs once after the lattice
-    // settles.
-    //
-    // The two re-emittable passes inside `resolve_return_types`
-    // (arity-return witnesses, call-binding propagator) became
-    // clear-and-emit in this same commit, so the bag stays canonical
-    // regardless of how many iterations the loop runs — each fact
-    // lands exactly once at the end. Chain typing's TC-existence
-    // check keeps it idempotent on the same assignment span.
-    //
-    // For shallow files (no through-chain dependencies on inferred
-    // sub return types) the loop terminates in two iterations: one
-    // to derive the initial fold answer, one to confirm stability.
-    // Deeper chains take more iterations; `MAX_FOLD_ITERATIONS`
-    // (debug-only) catches dependency-tracking bugs that would
-    // otherwise spin forever.
+    // Worklist driver: one fixed-point loop over reducer dispatch
+    // (`fold_to_fixed_point`); its re-emittable passes are clear-and-emit,
+    // so each fact lands once however many iterations run.
     let call_sites = crate::cst::NodeFacts::new(syntax.len(), std::mem::take(&mut b.call_sites));
-    bphase!("fold_to_fixed_point", b.fold_to_fixed_point(&call_sites));
+    bphase!("fold_to_fixed_point", b.fold_to_fixed_point());
     // PostFold filled `invocant_class` on MethodCall refs after the
     // worklist exited; re-emit method-call return edges so
     // Expression(refidx) chases resolve through to
@@ -788,7 +769,7 @@ fn build_once(
     // a byte-identical FileAnalysis — including witness counts,
     // unlike the pre-Phase-6 pipeline.
     if extra_re_fold {
-        b.fold_to_fixed_point(&call_sites);
+        b.fold_to_fixed_point();
     }
 
     // Post-pass: emit `HashKeyAccess` refs for even-position stringy

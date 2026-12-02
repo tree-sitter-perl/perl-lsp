@@ -383,34 +383,6 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Resolve a method-call invocant NODE to a class name. Thin
-    /// wrapper over `invocant_type_at_node` that projects the
-    /// resulting `InferredType` to a class string. Same caller
-    /// contract: callable both walk-time (variable arms read TCs,
-    /// the bag has plugin/framework synthesis answers) and
-    /// post-walk (the bag is canonical for everything).
-    pub(super) fn resolve_invocant_class_tree(&self, node: Node<'a>) -> Option<String> {
-        let t = self.invocant_type_at_node(node)?;
-        if let Some(c) = t.class_name() {
-            return Some(c.to_string());
-        }
-        // `FirstParam` projection: a TC carrying `FirstParam{package}`
-        // (the `my $self = shift;` idiom) pins the package even
-        // when `class_name()` doesn't recognize the variant.
-        if let InferredType::FirstParam { package } = t {
-            return Some(package);
-        }
-        // Last fallback for bareword nodes: if the bag returned
-        // something non-class, treat the syntactic text as the class.
-        // Pre-bag-routing this was the bareword arm's `Some(text.to_string())`
-        // tail; preserved here so unrelated InferredType variants
-        // (Numeric / String / etc.) on a bareword still degrade to
-        // the class-name interpretation rather than vanishing.
-        if matches!(node.kind_of(), Kind::Bareword | Kind::Package) {
-            return node.utf8_text(self.source).ok().map(|s| s.to_string());
-        }
-        None
-    }
     /// The active topic-route DSL, when a plugin declared one whose
     /// gating module is in scope. Core knows no names — the plugin
     /// manifest carries the module, the verbs, and the scope function.
