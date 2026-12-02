@@ -1301,11 +1301,9 @@ pub struct AttributeMacro {
 /// Recognized TRIGGER-INDEPENDENTLY (like `DispatchVerb`): the load
 /// happens on the receiver app regardless of the enclosing file's
 /// class — a `Mojolicious::Plugin` subclass, never an app, for the
-/// whole nested-plugin cascade. `receiver_class` is the honest intent
-/// (the app type); the load FACT is a suppression signal for the
-/// entrypoint lint, so recording errs toward silence rather than
-/// gating on a receiver type that only resolves at query time (see
-/// `record_plugin_loads`).
+/// whole nested-plugin cascade. A load holds until its receiver isa
+/// `receiver_class`, settled at query time with the reader's index
+/// (`FileAnalysis::settled_loads`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoadVerb {
     pub verb: String,

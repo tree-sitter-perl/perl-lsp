@@ -161,8 +161,8 @@ fn overrides() {
 // call-site shape is future work (long-distance param typing).
 // `$app->plugin('X')` LOADS X — recognized core-side, trigger-
 // independently (the cascade is in Mojolicious::Plugin files no Mojo
-// trigger matches). receiver_class is the honest app type; the load
-// fact is a lint-suppression signal, recorded liberally.
+// trigger matches). A load holds until its receiver isa receiver_class,
+// read at query time.
 fn load_verbs() {
     [
         #{ verb: "plugin", receiver_class: "Mojolicious", name_arg_index: 0, namespace: "Mojolicious::Plugin" },

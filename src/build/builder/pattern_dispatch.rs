@@ -18,7 +18,7 @@ use tree_sitter::{
     CaptureQuantifier, Node, Query, QueryCursor, QueryPredicateArg, StreamingIterator,
 };
 
-use crate::model::file_analysis::{DispatchCandidate, HandlerOwner, ReceiverGated, RefBinding, Span};
+use crate::model::file_analysis::{ReceiverIsa, RefBinding, Span, TriggerGate};
 use crate::build::plugin::{self, CaptureData, CaptureValue, MatchContext, PatternSpec};
 
 use super::{node_to_span, Builder};
@@ -29,10 +29,9 @@ use crate::build::query_predicates::admits;
 /// A `#receiver-isa?` deferred predicate on a pattern: NOT a match-time
 /// filter (receiver isa is a cross-file, query-time question — see
 /// `docs/adr/receiver-gated-dispatch.md`). It tags the match so its
-/// `DispatchCall` emissions are recorded as `ReceiverGated` candidates
-/// instead of applied directly; `FileAnalysis::applicable_dispatches`
-/// resolves them against the receiver's actual class at query time,
-/// exactly like the `dispatch_verbs()` manifest path.
+/// emissions are recorded as a `GatedEmission` held on the receiver
+/// (`ReceiverIsa`) instead of applied directly; a reader's view decides it
+/// against the receiver's value at query time.
 struct ReceiverGate {
     capture_index: u32,
     target_class: String,
@@ -868,7 +867,7 @@ impl<'a> Builder<'a> {
                     // A value an emission names is read at its `Expr` like
                     // any value, so it carries its value witness even where
                     // nothing else reads it: a loader's config (the `$conf`
-                    // join in `record_loader_shapes`), a value a plugin
+                    // join in `FileAnalysis::settled_loads`), a value a plugin
                     // marks or makes a route base (a statement-level
                     // `->to(...)`), deferred or not. Emitted in the match
                     // site's scope, as the emissions themselves are.
@@ -884,30 +883,27 @@ impl<'a> Builder<'a> {
                         }
                     }
                     self.scope_stack.pop();
-                    if defer {
+                    // A #receiver-isa? gate holds the match's emissions on
+                    // the gated capture's value, read at query time with the
+                    // index in hand (an untyped receiver holds).
+                    let receiver_isa = receiver_gate_for(query, pattern_index).and_then(|g| {
+                        let node = caps.iter().find(|(ix, _)| *ix == g.capture_index).map(|(_, n)| *n)?;
+                        self.emit_expr_witness(node);
+                        Some(ReceiverIsa { at: node_to_span(node), class: g.target_class })
+                    });
+                    if defer || receiver_isa.is_some() {
+                        let trigger = defer.then(|| TriggerGate { prefixes: gate_prefixes, receiver });
                         self.record_gated_pattern_emission(
                             p.id(),
-                            gate_prefixes,
+                            trigger,
+                            receiver_isa,
                             pkg_for_gate,
-                            receiver,
                             mspan.start,
                             actions,
                         );
                         self.current_package = saved;
                         continue;
                     }
-                    // A #receiver-isa? gate defers DispatchCall
-                    // emissions to query time, reading the gated
-                    // capture's value there (as record_provisional_dispatch's).
-                    let gate = receiver_gate_for(query, pattern_index);
-                    let receiver = gate.as_ref().and_then(|g| {
-                        let node = caps
-                            .iter()
-                            .find(|(ix, _)| *ix == g.capture_index)
-                            .map(|(_, n)| *n)?;
-                        self.emit_expr_witness(node);
-                        Some(node_to_span(node))
-                    });
                     // Emissions attach to the scope AND package open
                     // at the match site — the same context a
                     // walk-time hook emission would have gotten
@@ -918,39 +914,7 @@ impl<'a> Builder<'a> {
                     let match_scope = self.scope_at_point(mspan.start);
                     self.scope_stack.push(match_scope);
                     for a in actions {
-
-                        if let (
-                            Some(g),
-                            plugin::EmitAction::DispatchCall {
-                                name,
-                                dispatcher,
-                                owner,
-                                span,
-                                qualifier,
-                                ..
-                            },
-                        ) = (&gate, &a)
-                        {
-                            // Receiver-gated dispatch is class-owned by
-                            // definition; a Global handler has no receiver
-                            // gate, so it takes the ungated emit path below.
-                            if let HandlerOwner::Class(owner_class) = owner {
-                                self.provisional_dispatches.push(ReceiverGated::new(
-                                    g.target_class.clone(),
-                                    DispatchCandidate {
-                                        name: name.clone(),
-                                        span: *span,
-                                        dispatcher: dispatcher.clone(),
-                                        owner_class: owner_class.clone(),
-                                        receiver,
-                                        call_span: mspan,
-                                        qualifier: qualifier.clone(),
-                                    },
-                                ));
-                                continue;
-                            }
-                        }
-                        let handler_args = match &a {
+                    let handler_args = match &a {
                             plugin::EmitAction::DispatchCall { args: Some(region), .. } => Some(region.clone()),
                             _ => None,
                         };
@@ -998,9 +962,9 @@ impl<'a> Builder<'a> {
     fn record_gated_pattern_emission(
         &mut self,
         plugin_id: &str,
-        gate_prefixes: Vec<String>,
+        trigger: Option<TriggerGate>,
+        receiver_isa: Option<ReceiverIsa>,
         package: String,
-        receiver: Option<Span>,
         scope_point: tree_sitter::Point,
         actions: Vec<plugin::EmitAction>,
     ) {
@@ -1114,6 +1078,23 @@ impl<'a> Builder<'a> {
                         binding: Some(RefBinding::Handler { owner, sym: None }),
                     });
                 }
+                EmitAction::MethodCallRef { method_name, invocant, span, invocant_span, bridged, invocant_mark } => {
+                    let (invocant, _declared) = Self::plugin_invocant(plugin_id, invocant, bridged, invocant_mark);
+                    refs.push(GatedRef {
+                        kind: RefKind::MethodCall {
+                            invocant,
+                            invocant_span,
+                            method_name_span: span,
+                            member_op: None,
+                            named_by_string: false,
+                            constructs: false,
+                        },
+                        span,
+                        target_name: method_name,
+                        access: crate::model::file_analysis::AccessKind::Read,
+                        binding: None,
+                    });
+                }
                 EmitAction::HashKeyAccess { name, owner, var_text, span, access } => {
                     refs.push(GatedRef {
                         kind: RefKind::HashKeyAccess { var_text, dies_on_undef: false },
@@ -1137,9 +1118,9 @@ impl<'a> Builder<'a> {
             return;
         }
         self.gated_emissions.push(GatedEmission {
-            gate_prefixes,
+            trigger,
+            receiver_isa,
             package,
-            receiver,
             scope_point,
             plugin_id: plugin_id.to_string(),
             symbols,

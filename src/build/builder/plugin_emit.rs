@@ -71,6 +71,48 @@ impl<'a> Builder<'a> {
         ));
     }
 
+    /// A plugin `MethodCallRef`'s invocant, and the class it declares.
+    ///
+    /// `bridged`: when Some(mode), the invocant is a class key the emitting
+    /// plugin already transformed (a camelized Mojo controller name), not a
+    /// Perl receiver. It becomes `Invocant::Bridged` so the freeze pass never
+    /// pins it and core resolves it generically by the declared match mode.
+    /// A non-bridged invocant is the intended receiver class / canonical
+    /// variable, treated as the declared class unless it's a sigil-shape.
+    pub(super) fn plugin_invocant(
+        plugin_id: &str,
+        invocant: String,
+        bridged: Option<crate::model::conventions::BridgedMatch>,
+        invocant_mark: Option<plugin::MarkRead>,
+    ) -> (crate::model::conventions::Invocant, Option<String>) {
+        let declared = if bridged.is_some()
+            || invocant_mark.is_some()
+            || invocant.is_empty()
+            || invocant.starts_with('$')
+            || invocant.starts_with('@')
+            || invocant.starts_with('%')
+        {
+            None
+        } else {
+            Some(invocant.clone())
+        };
+        let invocant = match (invocant_mark, bridged) {
+            (Some(mark), match_mode) => crate::model::conventions::Invocant::Marked(Box::new(
+                crate::model::conventions::InvocantMark {
+                    plugin: plugin_id.to_string(),
+                    value: mark.at,
+                    key: mark.key,
+                    match_mode: match_mode.unwrap_or_default(),
+                },
+            )),
+            (None, Some(match_mode)) => {
+                crate::model::conventions::Invocant::bridged(plugin_id.to_string(), invocant, match_mode)
+            }
+            (None, None) => crate::model::conventions::Invocant::assume_canonical(invocant),
+        };
+        (invocant, declared)
+    }
+
     /// Record `PluginLoadFact`s for a method-form load verb
     /// (`$app->plugin(...)`), TRIGGER-INDEPENDENTLY — the nested-plugin
     /// cascade runs inside `Mojolicious::Plugin` files that no Mojo
@@ -82,10 +124,8 @@ impl<'a> Builder<'a> {
     /// the full constant-fold — a `qw(...)` loop topic, a `$_` postfix
     /// fold, OR a folded scalar constant — so `$app->plugin($_) for
     /// qw/A B C/` records A, B, AND C, and `$app->plugin(SOME_CONST)`
-    /// records the folded name. The load fact is a SUPPRESSION signal
-    /// for the entrypoint lint, so an untyped receiver records (honest-
-    /// silent); the verb-name specificity + workspace-only + tail-match
-    /// bound any false suppression. config_span (arg i+1) rides through
+    /// records the folded name. The receiver rides on the fact and is
+    /// settled where the load is read; config_span (arg i+1) rides through
     /// for loader-config `$conf` typing.
     pub(super) fn record_plugin_loads(
         &mut self,
@@ -100,26 +140,15 @@ impl<'a> Builder<'a> {
         if names.is_empty() {
             return;
         }
-        // Skip a load on a receiver KNOWN to be a different concrete
-        // class — the only confident negative we have at walk time
-        // (the app receiver is param-typed, hence None here).
-        if let Some(InferredType::ClassName(c)) =
-            invocant_node.and_then(|n| self.invocant_type_at_node(n))
-        {
-            if c != spec.receiver_class
-                && !self.package_isa_local(&c, &spec.receiver_class)
-            {
-                // an untyped/None receiver still records; a confirmed
-                // foreign class does not. cross-file isa isn't available
-                // at build, so this only fires on a locally-known class.
-                if self.package_parents.contains_key(&c) {
-                    return;
-                }
-            }
-        }
+        // The load holds on its receiver: read at query time, with the
+        // reader's index (`FileAnalysis::settled_loads`).
+        let receiver = invocant_node.map(|n| {
+            self.emit_expr_witness(n);
+            crate::model::file_analysis::ReceiverIsa { at: node_to_span(n), class: spec.receiver_class.clone() }
+        });
         // Emit the config value's Expr witness so a cross-file
         // `expr_type_at_span(config_span)` (the loader-config `$conf`
-        // join in `record_loader_shapes`) resolves the value's shape.
+        // join in `FileAnalysis::settled_loads`) resolves the value's shape.
         let config_span = match args_flat.get(spec.name_arg_index + 1) {
             Some(&cfg) => {
                 self.emit_expr_witness(cfg);
@@ -131,7 +160,12 @@ impl<'a> Builder<'a> {
             if n.is_empty() {
                 continue;
             }
-            self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(n, config_span, spec.namespace.as_deref()));
+            self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(
+                n,
+                config_span,
+                spec.namespace.as_deref(),
+                receiver.clone(),
+            ));
         }
     }
 
@@ -450,7 +484,7 @@ impl<'a> Builder<'a> {
                 };
             }
             plugin::EmitAction::PluginLoad { name, config_span, namespace } => {
-                self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(name, config_span, namespace.as_deref()));
+                self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(name, config_span, namespace.as_deref(), None));
             }
             plugin::EmitAction::MethodCallRef { method_name, invocant, span, invocant_span, bridged, invocant_mark } => {
                 // Standard MethodCall ref — gd/gr/hover/rename route to
@@ -466,17 +500,6 @@ impl<'a> Builder<'a> {
                 // A non-bridged invocant is the intended receiver class /
                 // canonical variable, treated as the resolved class unless
                 // it's a sigil-shape.
-                let invocant_class = if bridged.is_some()
-                    || invocant_mark.is_some()
-                    || invocant.is_empty()
-                    || invocant.starts_with('$')
-                    || invocant.starts_with('@')
-                    || invocant.starts_with('%')
-                {
-                    None
-                } else {
-                    Some(invocant.clone())
-                };
                 if !self.method_call_ref_dedup.insert((
                     span.start,
                     span.end,
@@ -484,20 +507,7 @@ impl<'a> Builder<'a> {
                 )) {
                     return;
                 }
-                let invocant = match (invocant_mark, bridged) {
-                    (Some(mark), match_mode) => crate::model::conventions::Invocant::Marked(Box::new(
-                        crate::model::conventions::InvocantMark {
-                            plugin: plugin_id.clone(),
-                            value: mark.at,
-                            key: mark.key,
-                            match_mode: match_mode.unwrap_or_default(),
-                        },
-                    )),
-                    (None, Some(match_mode)) => {
-                        crate::model::conventions::Invocant::bridged(plugin_id.clone(), invocant, match_mode)
-                    }
-                    (None, None) => crate::model::conventions::Invocant::assume_canonical(invocant),
-                };
+                let (invocant, invocant_class) = Self::plugin_invocant(&plugin_id, invocant, bridged, invocant_mark);
                 let ref_idx = self.refs.len();
                 self.refs.push(Ref {
                     kind: RefKind::MethodCall {

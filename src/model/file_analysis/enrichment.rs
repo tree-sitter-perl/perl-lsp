@@ -88,8 +88,12 @@ impl FileAnalysis {
             .gated_emissions
             .iter()
             .map(|em| {
-                let receiver = em.receiver.and_then(|span| self.receiver_class_at(span, module_index));
-                let fires = ask(em.question_of(&em.package)) || receiver.as_deref().is_some_and(|c| ask(em.question_of(c)));
+                let trigger_holds = em.trigger.as_ref().is_none_or(|t| {
+                    let receiver = t.receiver.and_then(|span| self.receiver_class_at(span, module_index));
+                    ask(t.question_of(&em.package)) || receiver.as_deref().is_some_and(|c| ask(t.question_of(c)))
+                });
+                let fires = trigger_holds
+                    && em.receiver_isa.as_ref().is_none_or(|r| self.receiver_isa(r, module_index));
                 if fires { GateVerdict::Fires } else { GateVerdict::Held }
             })
             .collect()
@@ -99,6 +103,31 @@ impl FileAnalysis {
     /// under `module_index`, aligned with that list.
     pub fn receiver_owner_classes(&self, module_index: Option<&dyn CrossFileLookup>) -> Vec<Option<String>> {
         self.plugin.receiver_owners.iter().map(|&at| self.receiver_class_at(at, module_index)).collect()
+    }
+
+    /// Whether the value at `gate.at` isa `gate.class` under `module_index`:
+    /// any arm of its type passing does. An untyped value does not.
+    pub fn receiver_isa(&self, gate: &ReceiverIsa, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        let Some(t) = self.expr_type_at_span(gate.at, module_index) else { return false };
+        self.dispatch_classes_of(&t, module_index)
+            .iter()
+            .any(|c| !c.is_empty() && self.class_isa(c, &gate.class, module_index))
+    }
+
+    /// This file's plugin loads under `module_index`: each whose receiver
+    /// isa its loader's class (an untyped receiver holds), with the config
+    /// value it passes typed. The load facts themselves are candidates
+    /// (demand, Surface); a reader that acts on a load asks here.
+    pub fn settled_loads(&self, module_index: Option<&dyn CrossFileLookup>) -> Vec<SettledLoad> {
+        self.plugin
+            .loads
+            .iter()
+            .filter(|l| l.receiver.as_ref().is_none_or(|r| self.receiver_isa(r, module_index)))
+            .map(|l| SettledLoad {
+                name: l.name.clone(),
+                config: l.config_span.and_then(|at| self.expr_type_at_span(at, module_index)),
+            })
+            .collect()
     }
 
     fn receiver_class_at(&self, span: Span, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
@@ -131,7 +160,10 @@ impl FileAnalysis {
     /// Whether deciding this file's gates reads the witness bag: an
     /// emission that names its receiver types that expression.
     pub fn gates_read_the_bag(&self) -> bool {
-        self.plugin.gated_emissions.iter().any(|em| em.receiver.is_some())
+        self.plugin
+            .gated_emissions
+            .iter()
+            .any(|em| em.receiver_isa.is_some() || em.trigger.as_ref().is_some_and(|t| t.receiver.is_some()))
     }
 
     /// Every gated emission's content as if each gate fired. The producer

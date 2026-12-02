@@ -265,11 +265,11 @@ fn patterns() {
   method: (_) @verb
   (#any-of? @verb "model" "view" "controller" "forward" "detach" "visit")
   arguments: (_) @args
+  (#receiver-isa? @recv "Catalyst")
 ) @call
 `,
             bind_args: #{ of: "args", names: ["target"] },
             projections: #{
-                recv: ["ty"],
                 target: ["str", "content_span"],
             },
             expect: [
@@ -285,16 +285,8 @@ fn on_match(pattern, m) {
     let out = [];
     let verb = m.captures.verb.text;
 
-    // Gate on receiver being Catalyst-typed when we can confirm it.
-    // When unknown (unresolved $c), still fire — Catalyst method names
-    // are distinctive enough and the trigger already narrowed us to
-    // Catalyst-flavored packages.
-    let rtype = m.captures.recv.ty;
-    let receiver_is_catalyst = rtype == ()
-        || (rtype.contains("ClassName")
-            && (rtype.ClassName == "Catalyst"
-                || rtype.ClassName.starts_with("Catalyst::")));
-    if !receiver_is_catalyst { return out; }
+    // `#receiver-isa?` holds every emission until `$c`'s value isa
+    // Catalyst, read at query time with the index; an untyped `$c` holds.
 
     let target = m.captures.target;
     if target == () { return out; }

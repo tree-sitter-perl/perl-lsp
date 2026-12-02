@@ -472,21 +472,16 @@ impl ModuleIndex {
         self.core.dependency_map_for(driver, root)
     }
 
-    /// The workspace-registration reads that need the FULL analysis:
-    /// loaded-module tracking (imports + method-form plugin loads — fed
-    /// even for PACKAGELESS entrypoint scripts, which is where `plugin
-    /// 'X'` loads live) and loader-config shapes, which read the witness
-    /// bag via `expr_type_at_span`. Callers stripping a resident copy run
-    /// this on the whole analysis FIRST; `register_workspace_module`
-    /// bundles it for full-copy callers.
+    /// The workspace-registration projections: loaded-module tracking for
+    /// imports, and whether the file loads plugins — fed even for
+    /// PACKAGELESS entrypoint scripts, which is where `plugin 'X'` loads
+    /// live. Neither reads the witness bag, so a stripped copy feeds them as
+    /// well as a whole one.
     pub fn record_workspace_projections(&self, path: &std::path::Path, analysis: &FileAnalysis) {
         for imp in &analysis.imports {
             self.loaded_modules.insert(imp.module_name.clone(), ());
         }
-        for f in &analysis.plugin.loads {
-            self.loaded_modules.insert(f.name.clone(), ());
-        }
-        self.core.record_loader_shapes(&path.display().to_string(), analysis);
+        self.core.record_load_contributor(&crate::util::canonical_path::CanonicalPath::resolve(path), analysis);
     }
 
     /// The residency half of workspace registration: the path-keyed
@@ -1103,22 +1098,13 @@ impl ModuleIndex {
             next.dedup();
             frontier = next;
         }
-        let mut shapes: Vec<(String, Vec<u8>)> = self
-            .core
-            .loader_config_shapes
-            .iter()
-            .map(|e| {
-                let mut buf = Vec::new();
-                for pair in e.value() {
-                    buf.extend(bincode::serialize(pair).unwrap_or_default());
-                }
-                (e.key().clone(), buf)
-            })
-            .collect();
-        shapes.sort();
-        for (name, buf) in shapes {
-            name.hash(&mut h);
-            buf.hash(&mut h);
+        // Every loader's settled loads are read with this index, so each
+        // contributor's registration generation moves the key.
+        let mut loaders: Vec<_> = self.core.load_contributors.iter().map(|e| e.key().clone()).collect();
+        loaders.sort();
+        for path in loaders {
+            path.hash(&mut h);
+            self.registration_gen_of(&path).hash(&mut h);
         }
         h.finish()
     }
@@ -1223,12 +1209,9 @@ impl ModuleIndex {
         self.core.retire_dependency(&canon);
         self.core.all_files.remove(&canon);
         self.core.edges.remove_path_record(canon.as_path());
-        // The inverse of `record_workspace_projections`' shape half. Its own
-        // retraction only fires when the SAME file re-registers, so a deleted
-        // file would otherwise keep typing `$conf` in a plugin's `register`
-        // from a contributor that no longer exists. Keyed exactly as the
-        // recording side spells it.
-        self.core.purge_loader_shapes(&canon.display().to_string());
+        // A deleted file stops loading: it would otherwise keep typing
+        // `$conf` in a plugin's `register`.
+        self.core.forget_load_contributor(&canon);
         // `loaded_modules` deliberately has NO inverse: several files may load
         // one module, so dropping on one file's deletion would wrongly
         // un-suppress the entrypoint lint. Its reader is biased honest-quiet,

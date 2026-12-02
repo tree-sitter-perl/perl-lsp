@@ -1567,23 +1567,6 @@ mod tests {
     }
 
     #[test]
-    fn catalyst_skips_non_catalyst_receiver() {
-        let engine = Arc::new(make_engine());
-        let bundled = load_bundled(engine);
-        let plugin = bundled
-            .into_iter()
-            .find(|p| p.id() == "catalyst")
-            .expect("catalyst is bundled");
-
-        // `$schema->model('Foo')` — DBIx::Class::Schema, NOT Catalyst.
-        // The plugin must not emit for non-Catalyst receivers.
-        let m = catalyst_match("model", "DBIx::Class::Schema", "Foo", sp(0, 0, 0, 5));
-        let emissions = plugin.on_match("context_call", &m);
-        assert!(emissions.is_empty(),
-            "non-Catalyst receiver must not emit; got: {:?}", emissions);
-    }
-
-    #[test]
     fn non_matching_on_match_returns_empty() {
         use crate::build::plugin::MatchContext;
 
