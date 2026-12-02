@@ -1780,22 +1780,56 @@ impl CandidateVerdict {
 }
 
 impl<'a> CrossFileLookup for ScopedLookup<'a> {
+    // The scope is its own lookup: what it answers turns on the asker's
+    // visibility, so neither the memos keyed by identity nor a sweep's
+    // verdicts (keyed by path, not by who asked) may be shared with the
+    // index it wraps. The candidate walks run through the scope's own
+    // candidates.
     crate::model::file_analysis::lookup_defaults!(
         identity,
-        restamp_owed,
-        flush_epoch,
-        class_is_bridged_to,
-        surface_fingerprint_of,
-        closedness_certificate,
-        store_closedness_certificate,
-        conclusions_for,
-        candidate_defining_sub,
-        candidate_defining_sub_in_package,
         sweep_consult_answer,
         remember_sweep_consult,
+        candidate_defining_sub,
+        candidate_defining_sub_in_package,
         parents_cached,
-        complete_module_names,
     );
+    // Facts about a file or a class, the same whoever asks. A certificate
+    // is checked against the reader's own view (`is_valid`), so one minted
+    // through a scope holds for any reader that sees the same providers.
+    fn restamp_owed(&self, path: &std::path::Path, stamped_at: Option<u64>) -> bool {
+        self.inner.restamp_owed(path, stamped_at)
+    }
+    fn flush_epoch(&self) -> u64 {
+        self.inner.flush_epoch()
+    }
+    fn class_is_bridged_to(&self, class: &str) -> bool {
+        self.inner.class_is_bridged_to(class)
+    }
+    fn surface_fingerprint_of(&self, path: &std::path::Path) -> Option<u64> {
+        self.inner.surface_fingerprint_of(path)
+    }
+    fn closedness_certificate(
+        &self,
+        class: &str,
+    ) -> Option<std::sync::Arc<crate::model::witnesses::ClosednessCertificate>> {
+        self.inner.closedness_certificate(class)
+    }
+    fn store_closedness_certificate(
+        &self,
+        class: &str,
+        cert: std::sync::Arc<crate::model::witnesses::ClosednessCertificate>,
+    ) {
+        self.inner.store_closedness_certificate(class, cert)
+    }
+    fn conclusions_for(
+        &self,
+        path: &std::path::Path,
+    ) -> Option<std::sync::Arc<crate::model::witnesses::ConclusionMap>> {
+        self.inner.conclusions_for(path)
+    }
+    fn complete_module_names(&self, prefix: &str) -> Vec<(String, bool)> {
+        self.inner.complete_module_names(prefix)
+    }
     fn resolution_epoch(&self) -> u64 {
         self.inner.resolution_epoch()
     }
