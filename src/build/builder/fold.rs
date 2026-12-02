@@ -557,21 +557,6 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Emit a `HashKeyAccess` ref for a hash-key access applied to a
-    /// method-call result whose return type is known
-    /// (`$obj->get_config->{host}`). Mirrors `resolve_hash_owner_from_tree`'s
-    /// query-time logic at build time so the stored ref carries a
-    /// resolvable owner (cross-file `refs_to` + the O(1) linked-symbol
-    /// link both consult the stored owner, not the tree fallback):
-    ///   - method returns a Sub-keyed hash (`return { host => … }`) →
-    ///     `Sub{package, method}` owner, matching the implicit-return
-    ///     HashKeyDefs.
-    ///   - method returns a class instance → `Class(C)` via
-    ///     `hash_key_class()` (Parametric row-class or dispatch class).
-    /// Honest about ignorance: a chain whose return type doesn't resolve
-    /// to either emits nothing, so a should-miss stays a miss rather
-    /// than a wrong-owner latch.
-    ///
     /// Post-fold owner upgrade for variable derefs: `$row->{name}` where
     /// `$row`'s class only settled during the worklist fold (RowOf
     /// projections, chain assignments). `resolve_hash_key_owners` ran
@@ -604,8 +589,11 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Runs post-fold (after `emit_method_call_arg_keys`) so
-    /// `invocant_type_at_node` answers against the canonical bag.
+    /// Emit a `HashKeyAccess` ref for each key read off a method call's
+    /// value (`$obj->get_config->{host}`), bound to that call
+    /// (`RefBinding::CallValueKey`). Whose keys they are — the `Sub` that
+    /// returns them, or the class of the instance it returns — is read at
+    /// query time, with the index in hand.
     pub(super) fn emit_chained_hash_key_refs(&mut self) {
         // The chained shape only: a plain `$var->{key}` is the walk's.
         let chained: Vec<Node<'a>> = self
@@ -615,67 +603,25 @@ impl<'a> Builder<'a> {
             .map(|n| n.ts())
             .filter(|n| crate::cst::nth_element(*n, 0).is_some_and(|c| c.is(Kind::MethodCallExpression)))
             .collect();
-        // Snapshot resolved (key_span, key_text, access, owner, order) first
-        // so the emit loop can `&mut self`.
-        let mut pending: Vec<(Span, String, AccessKind, HashKeyOwner, Option<Box<Span>>)> = Vec::new();
+        let mut pending: Vec<(Span, String, AccessKind, RefIdx, Option<Box<Span>>)> = Vec::new();
         for &node in &chained {
-            let Some(container) = node.named_child(0) else { continue };
+            let Some(container) = crate::cst::nth_element(node, 0) else { continue };
+            // One call: a `$o->$m` folded to several names has no one value.
+            let Some(&[call]) = self.call_refs.get(&container.id()).map(Vec::as_slice) else { continue };
             let Some(key_node) = node.field(Field::Key) else { continue };
             let Some((key_text, is_dynamic)) = self.extract_key_text(key_node) else { continue };
-            if is_dynamic { continue; }
-
-            // First the Sub-keyed-return path: the called method's
-            // implicit/explicit `return { k => … }` registers its keys
-            // under `Sub{package, method}`. If such a def exists for our
-            // key name, that's the precise owner. This case has no class
-            // identity (the value is a plain HashRef), so it must be
-            // tried before the `hash_key_class()` fallback.
-            let method_name = container
-                .field(Field::Method)
-                .and_then(|n| n.utf8_text(self.source).ok())
-                .map(|s| s.to_string());
-            let sub_owner = method_name.as_ref().and_then(|name| {
-                let mut candidates: Vec<HashKeyOwner> = self
-                    .symbols
-                    .iter()
-                    .filter(|s| {
-                        matches!(s.kind, SymKind::Sub | SymKind::Method) && &s.name == name
-                    })
-                    .map(|s| HashKeyOwner::Sub {
-                        package: s.package.clone(),
-                        name: name.clone(),
-                    })
-                    .collect();
-                // Imported synthetic defs carry a None package.
-                candidates.push(HashKeyOwner::Sub { package: None, name: name.clone() });
-                candidates
-                    .into_iter()
-                    .find(|owner| self.has_hash_key_def(&key_text, owner))
-            });
-
-            let owner = match sub_owner {
-                Some(o) => o,
-                None => {
-                    // Class-instance return: project to the hash-key
-                    // class (Parametric row-class else dispatch class).
-                    let Some(class) = self
-                        .invocant_type_at_node(container)
-                        .and_then(|ty| ty.hash_key_class().map(|s| s.to_string()))
-                    else {
-                        continue;
-                    };
-                    HashKeyOwner::Class(class)
-                }
-            };
+            if is_dynamic {
+                continue;
+            }
             pending.push((
                 node_to_span(key_node),
                 key_text,
                 self.determine_access(node),
-                owner,
+                RefIdx(call as u32),
                 self.evaluated_before(key_node),
             ));
         }
-        for (span, key_text, access, owner, evaluated_before) in pending {
+        for (span, key_text, access, call, evaluated_before) in pending {
             self.refs.push(Ref {
                 kind: RefKind::HashKeyAccess {
                     var_text: String::new(),
@@ -685,10 +631,7 @@ impl<'a> Builder<'a> {
                 scope: self.scope_at_point(span.start),
                 target_name: key_text,
                 access,
-                binding: Some(crate::model::file_analysis::RefBinding::HashKey {
-                    owner,
-                    sym: None,
-                }),
+                binding: Some(crate::model::file_analysis::RefBinding::CallValueKey { call }),
                 folded_from: None,
                 arg_count: None,
                 evaluated_before,
