@@ -1021,16 +1021,26 @@ impl<'a> Builder<'a> {
         let called = self.forward_callee_name(node)?;
         let (qualifier, leaf) =
             crate::model::file_analysis::split_qualified(&called, &crate::model::conventions::PERL_SPELLINGS);
-        match qualifier {
-            Some(package) => {
+        // A `use` that names the callee binds it to its module's sub, under
+        // the name the module declares (`-as` / a plugin's rename); a bare
+        // `use` binds what the module exports, which only the index knows.
+        let package = match qualifier {
+            Some(package) => Some((package.to_string(), leaf.to_string())),
+            None if crate::model::builtins::is_builtin(&called) => return None,
+            None => self
+                .imports
+                .binding(self.import_scope_at(node.start_position()), &called)
+                .map(|(import, sym)| (import.module_name.clone(), sym.remote().to_string())),
+        };
+        match package {
+            Some((package, name)) => {
                 let args = self.extract_call_args(node);
                 Some(crate::model::witnesses::WitnessPayload::Invoke {
-                    callee: crate::model::witnesses::Callee::Package { package: package.to_string(), name: leaf.to_string() },
+                    callee: crate::model::witnesses::Callee::Package { package, name },
                     receiver: None,
                     args: Some(self.call_operands(&args)),
                 })
             }
-            None if crate::model::builtins::is_builtin(&called) => None,
             None => Some(self.call_invoke(node, called, None)),
         }
     }

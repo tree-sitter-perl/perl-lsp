@@ -150,3 +150,25 @@ fn a_callee_this_file_never_defines_is_looked_up_across_files() {
         "a qualified call names its package and a builtin is no sub, so neither asks the exporters"
     );
 }
+
+#[test]
+fn a_use_that_names_the_callee_binds_it_to_its_module() {
+    use crate::model::witnesses::{Callee, WitnessPayload};
+    // A named import binds the module's sub under the name it declares it
+    // by; a bare `use` binds what the module exports, which only the index
+    // knows, so that call still asks the exporters.
+    let src = "use Carp qw(confess);\nuse String::Formatter stringf => { -as => 'fmt' };\nuse List::Util;\nmy $a = confess('x');\nmy $b = fmt('%s', 1);\nmy $c = first(1);\n1;\n";
+    let mut calls: Vec<String> = build_fa(src)
+        .witnesses
+        .all()
+        .iter()
+        .filter_map(|w| match &w.payload {
+            WitnessPayload::Invoke { callee: Callee::Package { package, name }, .. } => Some(format!("{package}::{name}")),
+            WitnessPayload::Invoke { callee: Callee::Function { name, local: None, .. }, .. } => Some(format!("?{name}")),
+            _ => None,
+        })
+        .collect();
+    calls.sort();
+    calls.dedup();
+    assert_eq!(calls, vec!["?first", "Carp::confess", "String::Formatter::stringf"]);
+}
