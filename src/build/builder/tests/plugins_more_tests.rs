@@ -835,15 +835,17 @@ fn local_callee_pairs_count_by_shape() {
 package Local;
 sub opts { my ($x, %o) = @_; return $o{name} }
 sub run { my %defaults; opts(1, %defaults, name => 1); opts(1, name => 2) }
+sub cond { my ($c, %p) = @_; opts(1, ($c ? (a => 1) : ()), %p, name => 3) }
 ";
     let fa = build_fa(src);
     let names: Vec<_> = fa
         .refs()
         .iter()
-        .filter(|r| r.target_name == "name" && r.span.start.row == 2)
+        .filter(|r| r.target_name == "name" && (2..=3).contains(&r.span.start.row))
         .map(|r| fa.key_owner(r, None))
         .collect();
-    assert_eq!(names.len(), 2, "{names:?}");
+    // A ternary of `(a => 1)` and `()` adds an even count.
+    assert_eq!(names.len(), 3, "{names:?}");
     assert!(names.iter().all(|o| matches!(o, Some(HashKeyOwner::Input { name, .. }) if &**name == "opts")), "{names:?}");
 }
 

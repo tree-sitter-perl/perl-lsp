@@ -1001,7 +1001,8 @@ fn arg_places(elements: &[Node]) -> Vec<crate::model::file_analysis::ArgPlace> {
     let counts: Vec<ListCount> = elements.iter().map(|el| crate::cst::list_count(*el)).collect();
     let values = |cs: &[ListCount]| {
         cs.iter().try_fold(0u32, |n, c| match c {
-            ListCount::One | ListCount::Call => Some(n + 1),
+            ListCount::Exactly(k) => Some(n + k),
+            ListCount::Call => Some(n + 1),
             ListCount::Even => Some(n + 2),
             ListCount::Unknown => None,
         })
