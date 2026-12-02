@@ -377,11 +377,19 @@ impl FileAnalysis {
         &'a self,
         module_index: Option<&'a dyn CrossFileLookup>,
     ) -> crate::model::witnesses::BagContext<'a> {
+        self.bag_context_reading(crate::model::witnesses::IndexReads::new(module_index))
+    }
+
+    /// This file's context, reading the index through `index`.
+    pub(crate) fn bag_context_reading<'a>(
+        &'a self,
+        index: crate::model::witnesses::IndexReads<'a>,
+    ) -> crate::model::witnesses::BagContext<'a> {
         crate::model::witnesses::BagContext {
             scopes: &self.scopes,
             symbols: self.symbols(),
             package_framework: &self.packages,
-            module_index,
+            index,
             package_parents: &self.packages,
             app_surface_consumers: &self.plugin.app_surface_consumers,
             lattice: crate::model::conventions::lattice_for(&self.language),

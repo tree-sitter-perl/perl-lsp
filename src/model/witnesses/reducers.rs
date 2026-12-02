@@ -264,7 +264,7 @@ impl ReadPoint {
 /// can run `query_variable_type` for `Variable` targets — the only edge
 /// target whose resolution needs more than the bag itself.
 ///
-/// `module_index` lets materialization recurse into cached modules' bags
+/// `index` lets materialization recurse into cached modules' bags
 /// when a `Member{package,...}` names a class in another file.
 /// `package_parents` is the per-class inheritance graph (Perl DFS-MRO);
 /// the registry walks it for `Member{C, m}` queries the local bag
@@ -276,7 +276,9 @@ pub struct BagContext<'a> {
     /// declaration. Empty for a copy whose symbols were evicted.
     pub symbols: &'a [crate::model::file_analysis::Symbol],
     pub package_framework: &'a dyn crate::model::file_analysis::PackageFrameworks,
-    pub module_index: Option<&'a dyn crate::model::file_analysis::CrossFileLookup>,
+    /// The index, reachable only through a handle that records each
+    /// question as an exit (`IndexReads`).
+    pub index: super::IndexReads<'a>,
     pub package_parents: &'a dyn crate::model::file_analysis::LocalParents,
     /// Manifest-declared app-surface consumer classes — threaded so the
     /// `Member` inheritance walk injects the synthetic surface
@@ -296,11 +298,11 @@ pub struct BagContext<'a> {
 /// place, so a join asks it without building anything.
 impl crate::model::file_analysis::TypeOrder for BagContext<'_> {
     fn isa(&self, child: &str, ancestor: &str) -> bool {
-        crate::model::file_analysis::class_isa(child, ancestor, self.package_parents, self.module_index)
+        crate::model::file_analysis::class_isa(child, ancestor, self.package_parents, self.index.lookup())
     }
 
     fn common_class(&self, classes: &[&str]) -> Option<String> {
-        crate::model::file_analysis::least_common_class(classes, self.package_parents, self.module_index)
+        crate::model::file_analysis::least_common_class(classes, self.package_parents, self.index.lookup())
     }
 
     fn holds(&self, rule: crate::model::file_analysis::Subsumption) -> bool {
@@ -312,9 +314,9 @@ impl crate::model::file_analysis::TypeOrder for BagContext<'_> {
         use crate::model::file_analysis::SymKind;
         let declared = |c: &str| {
             self.symbols.iter().any(|s| matches!(s.kind, SymKind::Class | SymKind::Package) && s.name == c)
-                || self.module_index.is_some_and(|idx| idx.get_cached(c).is_some() || !idx.def_candidates(c).is_empty())
+                || self.index.lookup().is_some_and(|idx| idx.get_cached(c).is_some() || !idx.def_candidates(c).is_empty())
         };
-        crate::model::file_analysis::ancestry_closed(class, self.package_parents, self.module_index, &declared)
+        crate::model::file_analysis::ancestry_closed(class, self.package_parents, self.index.lookup(), &declared)
     }
 }
 

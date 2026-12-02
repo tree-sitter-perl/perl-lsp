@@ -1804,6 +1804,7 @@ fn file_roles_are_read_from_the_record() {
         ("index/module_index/file_records.rs", 1, "the accessor"),
         ("index/module_index/lookup.rs", 1, "`CrossFileLookup::file_role` for the index"),
         ("model/file_analysis/cross_file.rs", 1, "`ScopedLookup` delegates to the index it scopes"),
+        ("model/witnesses/index_reads.rs", 1, "`IndexReads` delegates to the index it reads through"),
         ("index/module_index/index_core.rs", 3, "the name slot ranks a workspace candidate first (`derive_slot`, \
           a landing's shadow check) and the tier never lands a file the project registered (`tier_providers`)"),
         ("index/module_index/registration.rs", 2, "`for_each_registered_file` is the workspace sweep; \
@@ -1822,6 +1823,29 @@ fn file_roles_are_read_from_the_record() {
         ("index/module_index/lookup.rs", 1, "`for_each_cached_file`: every held file, every role"),
     ];
     drift.extend(allowlist_drift("sweep over the path home", &seen, allow));
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
+/// A chase reaches the index only through `IndexReads`, which records each
+/// question as an exit: `BagContext` carries the handle, never the index.
+/// A raw `CrossFileLookup` in the witnesses module is a way around it, so
+/// every mention is allowlisted with what it receives.
+#[test]
+fn the_chase_reads_the_index_through_its_handle() {
+    let files: Vec<(String, String)> = layer_files(&[Layer::Model])
+        .into_iter()
+        .filter(|(rel, _)| rel.starts_with("model/witnesses/"))
+        .collect();
+    let seen = count_lines(&files, &|l| l.contains("CrossFileLookup"));
+    let allow: &[(&str, usize, &str)] = &[
+        ("model/witnesses/index_reads.rs", 7, "the handle itself"),
+        ("model/witnesses/registry.rs", 8, "a memo scope keyed by the index it was opened on (identity only), \
+          and consult helpers handed the handle's own `lookup()`"),
+        ("model/witnesses/session.rs", 14, "resolution sessions keyed by the index's identity; the consult \
+          passes the handle's `lookup()`"),
+        ("model/witnesses/closedness.rs", 5, "certificates built and checked by the consult, from the handle"),
+    ];
+    let drift = allowlist_drift("raw index in the witnesses module", &seen, allow);
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 

@@ -110,7 +110,12 @@ impl FileAnalysis {
         };
         let att = WitnessAttachment::Symbol(sym_id);
         let reg = ReducerRegistry::with_defaults();
-        let ctx = self.bag_context(module_index);
+        // Where the answer leaves the file is asked of the index even when
+        // none is in reach: a withheld one logs each question.
+        let ctx = match (with_exits, module_index) {
+            (true, None) => self.bag_context_reading(crate::model::witnesses::IndexReads::withheld()),
+            _ => self.bag_context(module_index),
+        };
         // Default the arity hint from the sym's own param count when
         // the caller didn't supply one — the sym's params count IS its
         // native arity. Mojo writer (params=1) answers its

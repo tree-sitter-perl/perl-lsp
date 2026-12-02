@@ -451,7 +451,7 @@ fn residuals_for(fa: &FileAnalysis, class: &str, name: &str) -> Option<Vec<Concl
         package_framework: &fa.packages,
         // Withheld: this is what makes the chase EXIT rather than answer, and
         // the exit is the thing being recorded.
-        module_index: None,
+        index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &fa.packages,
         app_surface_consumers: &fa.plugin.app_surface_consumers,
         lattice: crate::model::conventions::lattice_for(&fa.language),
@@ -781,7 +781,7 @@ fn returns_under(fa: &FileAnalysis, class: &str, name: &str, receiver: &str) -> 
         scopes: &fa.scopes,
         symbols: fa.symbols(),
         package_framework: &fa.packages,
-        module_index: None,
+        index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &fa.packages,
         app_surface_consumers: &fa.plugin.app_surface_consumers,
         lattice: crate::model::conventions::lattice_for(&fa.language),

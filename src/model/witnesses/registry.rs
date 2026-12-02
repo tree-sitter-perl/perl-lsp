@@ -480,7 +480,7 @@ struct PassOwner {
 }
 
 fn lookup_addr(idx: &dyn crate::model::file_analysis::CrossFileLookup) -> usize {
-    idx as *const dyn crate::model::file_analysis::CrossFileLookup as *const () as usize
+    idx.identity()
 }
 
 impl FoldMemo {
@@ -696,7 +696,7 @@ fn fold_memo_probe(
 /// share it (`None` when no scope is open, or when the answer may depend on
 /// more than the scope pins).
 fn fold_memo_stamp(bag: &WitnessBag, q: &ReducerQuery) -> Option<FoldMemoStamp> {
-    let index = q.context.and_then(|ctx| ctx.module_index);
+    let index = q.context.and_then(|ctx| ctx.index.answering());
     // Generation 0 is a bag no mutation has named yet; it names nothing.
     if bounds_unfilled()
         || bag.generation() == 0
@@ -767,7 +767,7 @@ fn fold_memo_store(
     // A walk out of consult budget answers from what it already had, which
     // no cut records; the budget never comes back within a walk, so "still
     // available now" means it was available for the whole subtree.
-    if q.context.and_then(|ctx| ctx.module_index).is_some_and(super::session::budget_spent) {
+    if q.context.and_then(|ctx| ctx.index.answering()).is_some_and(super::session::budget_spent) {
         return;
     }
     if effect.rungs.len() > FOLD_MEMO_MAX_RUNGS {
@@ -1204,6 +1204,7 @@ impl QueryState {
     /// frame first and the new one collects only its own. A frame with no
     /// question of its own (`None`: a fan-out over names) hands nothing up.
     fn push_effect(&mut self, q: Option<&ReducerQuery>) {
+        self.drain_index_reads(q);
         let (id, passed) = q.map_or((0, super::Binders::NONE), |q| (query_id(q), q.passed()));
         if let Some(q) = q.filter(|_| self.open_effect().query == id) {
             let reads = q.take_reads();
@@ -1214,7 +1215,20 @@ impl QueryState {
     }
 
     /// Close the innermost frame's effect and fold it into its parent.
+    /// Record the questions `q`'s context put to the index since the last
+    /// drain, as exits of the frame open now: they were asked by the code
+    /// running in it.
+    fn drain_index_reads(&mut self, q: Option<&ReducerQuery>) {
+        let Some(ctx) = q.and_then(|q| q.context) else { return };
+        let exits = ctx.index.drain();
+        let open = self.open_effect();
+        for e in &exits {
+            open.effect.add_exit(e);
+        }
+    }
+
     fn pop_effect(&mut self, q: Option<&ReducerQuery>) -> std::sync::Arc<ChaseTrace> {
+        self.drain_index_reads(q);
         let mut frame = self.effects.pop().expect("push_effect pairs with pop_effect");
         if let Some(q) = q {
             frame.effect.reads = frame.effect.reads.union(q.take_reads());
@@ -1255,6 +1269,7 @@ impl QueryState {
     /// The whole query's effect: its own frame, with every closed frame folded in.
     fn into_effect(mut self, q: &ReducerQuery) -> ChaseTrace {
         debug_assert_eq!(self.effects.len(), 1, "an effect frame left open");
+        self.drain_index_reads(Some(q));
         let mut effect = std::mem::take(&mut self.effects[0].effect);
         if self.effects[0].query == query_id(q) {
             effect.reads = effect.reads.union(q.take_reads());
@@ -1454,7 +1469,7 @@ fn is_subclass_of(child: &str, ancestor: &str, ctx: &BagContext) -> bool {
         for p in crate::model::file_analysis::parents_of(
             &c,
             ctx.package_parents,
-            ctx.module_index,
+            ctx.index.lookup(),
             ctx.app_surface_consumers,
         ) {
             if p == ancestor {
@@ -1735,7 +1750,7 @@ impl ReducerRegistry {
         // A query with no scope open answers through one of its own, so a
         // slot read resolves the bucket's owners by the same index a scoped
         // query does: an index-free answer does not depend on where it is asked.
-        let _own_scope = (q.context.and_then(|ctx| ctx.module_index).is_none()
+        let _own_scope = (q.context.and_then(|ctx| ctx.index.answering()).is_none()
             && FOLD_MEMO.with(|m| m.borrow().is_none())
             && !build_memos_disabled())
         .then(FoldMemoScope::enter);
@@ -2081,7 +2096,7 @@ impl ReducerRegistry {
         // CHASING. Gating the hops individually let the cheap ones through
         // and the walk kept running; one gate at the boundary is the honest
         // placement.
-        if let Some(idx) = q.context.and_then(|c| c.module_index) {
+        if let Some(idx) = q.context.and_then(|c| c.index.answering()) {
             if !super::session::budget_available(idx) {
                 return v;
             }
@@ -2272,7 +2287,7 @@ impl ReducerRegistry {
     ) -> Option<ReducedValue> {
         let ctx = q.context?;
         let mut rungs = RungAnswers::default();
-        match ctx.module_index {
+        match ctx.index.answering() {
             _ if !ladder.cross_file => {}
             Some(idx) => {
                 if let Some(v) = self.class_candidates_node(bag, q, state, ctx, idx, ladder) {
@@ -2301,7 +2316,7 @@ impl ReducerRegistry {
             }
         }
         if ladder.callable.is_some() {
-            match ctx.module_index {
+            match ctx.index.answering() {
                 _ if !ladder.cross_file => {}
                 Some(idx) => {
                     if let Some(v) = self.class_candidates(bag, q, state, ctx, idx, ladder, CandidateHop::Bridging) {
@@ -2351,10 +2366,10 @@ impl ReducerRegistry {
         let parents = crate::model::file_analysis::parents_of(
             ladder.owner,
             ctx.package_parents,
-            ctx.module_index,
+            ctx.index.lookup(),
             ctx.app_surface_consumers,
         );
-        if ladder.rungs_on_parents && ctx.module_index.is_none() {
+        if ladder.rungs_on_parents && ctx.index.answering().is_none() {
             // The parent NAME is local (`PackageFacts.parents`), so a parent
             // hop is nameable even though the parent's FILE is not reachable
             // from here. Each parent is a ladder rung, recorded in MRO order:
@@ -2446,7 +2461,7 @@ impl ReducerRegistry {
                         scopes: &full.scopes,
                         symbols: full.symbols(),
                         package_framework: &full.packages,
-                        module_index: Some(idx),
+                        index: super::IndexReads::new(Some(idx)),
                         package_parents: &full.packages,
                         app_surface_consumers: &full.plugin.app_surface_consumers,
                         lattice: crate::model::conventions::lattice_for(&full.language),
@@ -2632,7 +2647,7 @@ impl ReducerRegistry {
                                 !crate::model::file_analysis::parents_of(
                                     package,
                                     ctx.package_parents,
-                                    ctx.module_index,
+                                    ctx.index.lookup(),
                                     ctx.app_surface_consumers,
                                 )
                                 .is_empty();
@@ -2821,7 +2836,7 @@ impl ReducerRegistry {
                         scopes: &full.scopes,
                         symbols: full.symbols(),
                         package_framework: &full.packages,
-                        module_index: None,
+                        index: super::IndexReads::withheld(),
                         package_parents: &full.packages,
                         app_surface_consumers: &full.plugin.app_surface_consumers,
                         lattice: crate::model::conventions::lattice_for(&full.language),
@@ -4222,7 +4237,7 @@ impl ReducerRegistry {
                     Some(crate::model::file_analysis::ParametricType::Row { moniker, schema }) => q
                         .context
                         .and_then(|ctx| {
-                            let mi = ctx.module_index?;
+                            let mi = ctx.index.lookup()?;
                             let declared_here = |name: &str| {
                                 ctx.symbols.iter().any(|s| {
                                     matches!(s.kind, crate::model::file_analysis::SymKind::Class | crate::model::file_analysis::SymKind::Package)
@@ -4246,7 +4261,7 @@ impl ReducerRegistry {
                     Some(ctx) => crate::model::file_analysis::parents_of(
                         writer,
                         ctx.package_parents,
-                        ctx.module_index,
+                        ctx.index.lookup(),
                         ctx.app_surface_consumers,
                     ),
                     None => Vec::new(),
@@ -4350,7 +4365,7 @@ impl ReducerRegistry {
         receiver: Option<InferredType>,
         args: &[InferredType],
     ) -> Option<InferredType> {
-        let Some(ctx) = q.context.filter(|c| c.module_index.is_some()) else {
+        let Some(ctx) = q.context.filter(|c| c.index.answering().is_some()) else {
             super::note_bake_exit("free_name", false);
             state.note_exit(super::Exit::Free {
                 name: name.to_string(),
@@ -4383,7 +4398,7 @@ impl ReducerRegistry {
         args: &[InferredType],
         state: &mut QueryState,
     ) -> Option<InferredType> {
-        let idx = ctx.module_index?;
+        let idx = ctx.index.answering()?;
         if !super::session::budget_available(idx) {
             return None;
         }
@@ -4439,7 +4454,7 @@ impl ReducerRegistry {
                 scopes: &full.scopes,
                 symbols: full.symbols(),
                 package_framework: &full.packages,
-                module_index: Some(idx),
+                index: super::IndexReads::new(Some(idx)),
                 package_parents: &full.packages,
                 app_surface_consumers: &full.plugin.app_surface_consumers,
                 lattice: crate::model::conventions::lattice_for(&full.language),
@@ -4692,7 +4707,7 @@ impl ReducerRegistry {
                     // declares no callable of the name re-exports one, which
                     // the exporters that declare it answer for.
                     None => {
-                        let idx = q.context?.module_index?;
+                        let idx = q.context?.index.lookup()?;
                         let declared = idx
                             .find_exporters(name)
                             .iter()
@@ -4713,7 +4728,7 @@ impl ReducerRegistry {
                 let parents = crate::model::file_analysis::parents_of(
                     writer,
                     ctx.package_parents,
-                    ctx.module_index,
+                    ctx.index.lookup(),
                     ctx.app_surface_consumers,
                 );
                 // The first parent in MRO order that defines it is the one
@@ -4743,7 +4758,7 @@ impl ReducerRegistry {
                 if bag.iter_attachment(&att).next().is_some() || defines_member_here(bag, package, *space, name) {
                     return ask(state, att);
                 }
-                match q.context?.module_index?.member_ends(package, name) {
+                match q.context?.index.lookup()?.member_ends(package, name) {
                     crate::model::file_analysis::MemberEnds::Declared(e) => Some(e),
                     _ => None,
                 }
@@ -4757,7 +4772,7 @@ impl ReducerRegistry {
     /// file. Only skips work; a name it misses answers the top.
     fn name_may_not_complete(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, name: &str) -> bool {
         let Some(ctx) = q.context else { return false };
-        if ctx.module_index.is_some_and(|idx| idx.callable_ends(name).is_some()) {
+        if ctx.index.lookup().is_some_and(|idx| idx.callable_ends(name).is_some()) {
             return true;
         }
         ctx.symbols
@@ -4783,7 +4798,7 @@ impl ReducerRegistry {
                 }
                 let current = family[i].clone();
                 let mut children = ctx.package_parents.local_children(&current);
-                if let Some(idx) = ctx.module_index {
+                if let Some(idx) = ctx.index.lookup() {
                     children.extend(idx.direct_children_of(&current).into_iter().map(|(pkg, _)| pkg));
                 }
                 for c in children {
@@ -4824,18 +4839,18 @@ impl ReducerRegistry {
                 return self.ask_ends(bag, q, state, att);
             }
             let local = !ctx.package_parents.declared_parents(&k).is_empty();
-            match ctx.module_index.map(|idx| idx.member_ends(&k, name)) {
+            match ctx.index.lookup().map(|idx| idx.member_ends(&k, name)) {
                 Some(crate::model::file_analysis::MemberEnds::Declared(e)) => return Some(e),
                 Some(crate::model::file_analysis::MemberEnds::Absent) => {}
                 Some(crate::model::file_analysis::MemberEnds::Unknown) | None if !local => return None,
                 _ => {}
             }
             let dynamic = ctx.package_parents.has_dynamic_parents(&k)
-                || ctx.module_index.is_some_and(|idx| idx.def_candidates(&k).iter().any(|c| c.analysis.has_dynamic_parents(&k)));
+                || ctx.index.lookup().is_some_and(|idx| idx.def_candidates(&k).iter().any(|c| c.analysis.has_dynamic_parents(&k)));
             if dynamic {
                 return None;
             }
-            let parents = crate::model::file_analysis::parents_of(&k, ctx.package_parents, ctx.module_index, ctx.app_surface_consumers);
+            let parents = crate::model::file_analysis::parents_of(&k, ctx.package_parents, ctx.index.lookup(), ctx.app_surface_consumers);
             // Depth first, left to right: Perl's default MRO.
             stack.extend(parents.into_iter().rev());
         }
@@ -5031,7 +5046,7 @@ fn file_shows_absent(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str
         todo.extend(crate::model::file_analysis::parents_of(
             &c,
             ctx.package_parents,
-            ctx.module_index,
+            ctx.index.lookup(),
             ctx.app_surface_consumers,
         ));
         seen.push(c);

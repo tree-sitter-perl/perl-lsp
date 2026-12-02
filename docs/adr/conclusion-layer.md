@@ -291,9 +291,15 @@ in play) writes `OpenNone`, never absence, never a value.
 
 Runs post-fold, post-finalize, in the persist path beside blob encode, on
 non-degraded analyses only — degraded analyses are never persisted at all,
-so the map inherits that gate. The bake's registry runs with
-`module_index: None`: no cross-file value can be materialized, and every
-fallback that would consult the index residualizes as `Link` instead. Key
+so the map inherits that gate. The bake's registry reads the index through a
+WITHHELD handle (`IndexReads::withheld`): every question answers empty, so no
+cross-file value can be materialized, and every question is logged as an exit
+of the chase — the class, member or free name it asked about. An answer whose
+chase asked anything is `LeavesFile`, never a `Value`, so a read cannot escape
+the record by being one nobody remembered to note. The chase reaches the index
+only through that handle (`layering_tests::the_chase_reads_the_index_through_its_handle`).
+A class this file declares is still an exit when its ancestry is read: another
+file may declare more of the same package. Key
 enumeration is the bag's attachment index plus symbol names plus declared
 bridges. Degradation rule: a cap hit or unrecognized payload writes
 `OpenNone`, never a truncated or guessed answer.
