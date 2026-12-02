@@ -828,6 +828,58 @@ sub run {
 }
 
 #[test]
+fn local_callee_pairs_count_by_shape() {
+    // The callee is declared here, so the build places its keys itself,
+    // counting what each argument adds to the list.
+    let src = "\
+package Local;
+sub opts { my ($x, %o) = @_; return $o{name} }
+sub run { my %defaults; opts(1, %defaults, name => 1); opts(1, name => 2) }
+sub cond { my ($c, %p) = @_; opts(1, ($c ? (a => 1) : ()), %p, name => 3) }
+";
+    let fa = build_fa(src);
+    let names: Vec<_> = fa
+        .refs()
+        .iter()
+        .filter(|r| r.target_name == "name" && (2..=3).contains(&r.span.start.row))
+        .map(|r| fa.key_owner(r, None))
+        .collect();
+    // A ternary of `(a => 1)` and `()` adds an even count.
+    assert_eq!(names.len(), 3, "{names:?}");
+    assert!(names.iter().all(|o| matches!(o, Some(HashKeyOwner::Input { name, .. }) if &**name == "opts")), "{names:?}");
+}
+
+#[test]
+fn a_call_counted_as_one_is_read_at_what_it_gives() {
+    use crate::model::file_analysis::{ArgPlace, CountedCall, ListValues, Span};
+    let at = |c| Span { start: tree_sitter::Point::new(0, c), end: tree_sitter::Point::new(0, c + 1) };
+    // `m(get(), caller => 1)`, names from value 1: `caller` is a key with
+    // `get()` one value, a value with it two, unknown with it a list.
+    let caller = ArgPlace { from_start: Some(1), from_end: Some(1), as_one: Box::new([CountedCall { span: at(0), before: true }]) };
+    assert!(caller.is_key(1));
+    assert!(caller.as_read(|_| ListValues::Exactly(1)).is_key(1));
+    assert!(!caller.as_read(|_| ListValues::Exactly(2)).is_key(1));
+    // Past a list the start has no count; the end still pairs it.
+    let read = caller.as_read(|_| ListValues::Any);
+    assert_eq!((read.from_start, read.from_end), (None, Some(1)));
+}
+
+#[test]
+fn an_arrayref_return_does_not_move_the_pairs() {
+    // `[1, 2]` reads as a two-item Sequence, the same type as `(1, 2)`;
+    // one value either way until the type tells them apart.
+    let src = "\
+package Refs;
+sub new { bless {}, shift }
+sub pair_ref { return [1, 2] }
+sub opts { my ($self, %o) = @_; return $o{name} }
+sub run { my ($self) = @_; $self->opts(pair_ref(), 'x', name => 1) }
+";
+    let fa = build_fa(src);
+    assert!(fa.misread_pairs(None).is_empty(), "{:?}", fa.misread_pairs(None));
+}
+
+#[test]
 fn red_pin_hash_key_access_emission_is_position_based() {
     // Same `has`-emitted def, two call shapes. Both should land
     // a HashKeyAccess at `name`, with the same owner.

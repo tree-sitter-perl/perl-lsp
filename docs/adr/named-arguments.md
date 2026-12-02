@@ -51,6 +51,18 @@ the key is extracted. Its owner is the callee's, read off that call; a
 key read inside the arguments (`f(x => $h->{name})`) belongs to its own
 hash, not to the call.
 
+Perl passes a flat list, so a key is a key by where it sits in it. Each
+argument counts what it adds to the list (`ArgPlace`): a scalar or a call
+one value, a hash's pairs an even number, an array or `map` no count. A
+key is counted from the start, or back from the end past an argument of
+no count, and is a key from where the callee's names begin
+(`names_start`: a callee whose stated parameters are all positional takes
+none). A call counted as one is asked at query time what it returns; one
+that gives another count moves the pairs after it, which is almost always
+a bug, and the `list-in-pairs` lint says so where it moves a key the code
+was written with. Every type answers one value until the array-types
+stack tells a list return from a reference (`TODO(list-values)`).
+
 ## A callable's input keys are their own owner
 
 `HashKeyOwner::Input { package, name, slot }` owns the keys a callable

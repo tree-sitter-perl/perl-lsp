@@ -19,6 +19,38 @@ pub mod codes {
     pub const MISSING_DECLARATION: &str = "missing-declaration";
     pub const RESOLVED_BY_WIDENING: &str = "resolved-by-widening";
     pub const READONLY_WRITE: &str = "readonly-write";
+    pub const LIST_IN_PAIRS: &str = "list-in-pairs";
+}
+
+/// `list-in-pairs`: a call among a call's key/value arguments that gives
+/// other than one value, so a key the code passes lands as a value
+/// (`FileAnalysis::misread_pairs`). Always on: the code reads one way and
+/// runs another.
+pub fn list_in_pairs_diagnostics(analysis: &FileAnalysis, module_index: &ModuleIndex) -> Vec<Diagnostic> {
+    use crate::model::file_analysis::ListValues;
+    analysis
+        .misread_pairs(Some(module_index))
+        .into_iter()
+        .map(|m| {
+            let gives = match m.values {
+                ListValues::Exactly(1) => "one value".to_string(),
+                ListValues::Exactly(n) => format!("{n} values"),
+                ListValues::Even => "a hash's pairs".to_string(),
+                ListValues::Any => "a list".to_string(),
+            };
+            Diagnostic {
+                range: span_to_range(m.span),
+                severity: Some(DiagnosticSeverity::WARNING),
+                code: Some(NumberOrString::String(codes::LIST_IN_PAIRS.into())),
+                source: Some("perl-lsp".into()),
+                message: format!(
+                    "misleading: this call gives {gives} here, not one, so `{}` and the pairs after it are misread",
+                    m.key
+                ),
+                ..Default::default()
+            }
+        })
+        .collect()
 }
 
 /// `resolved-by-widening`: a class or function reference whose identity
@@ -878,6 +910,7 @@ fn collect_diagnostics_once(
         });
     }
 
+    diagnostics.extend(list_in_pairs_diagnostics(analysis, module_index));
     diagnostics
 }
 
