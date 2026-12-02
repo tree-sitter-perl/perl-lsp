@@ -211,6 +211,11 @@ variable: String,
 at: Span,
 inferred_type: InferredType,
 },
+VarHolds {
+variable: String,
+at: Span,
+value: Span,
+},
 NamedSubParamType {
 sub_name: String,
 param_index: usize,
@@ -419,6 +424,18 @@ pub requires_action_attr: bool,
 pub implicit_action_names: Vec<String>,
 #[serde(default)]
 pub from_loader_config: bool,
+}
+
+pub struct InputKeys {
+pub target: OverrideTarget,
+pub place: u32,
+pub keys: Vec<InputKey>,
+}
+
+pub struct InputKey {
+pub name: String,
+#[serde(default)]
+pub doc: Option<String>,
 }
 
 pub enum OverrideTarget {

@@ -1171,7 +1171,11 @@ fn enqueue_options_hash_completion_empty() {
     use tower_lsp::lsp_types::Position;
     use tree_sitter::Parser;
 
-    let src = r#"package MyApp;
+    let src = r#"package Minion;
+sub new { bless {}, shift }
+sub add_task { }
+sub enqueue { my $self = shift; }
+package MyApp;
 use Minion;
 my $minion = Minion->new;
 $minion->add_task(task_x => sub { my ($job, $a) = @_; });
@@ -1200,7 +1204,7 @@ $minion->enqueue(task_x => ['a'], {  });
 
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     let items = crate::lsp::symbols::completion_items_for_test(&fa, &tree, src, pos, &idx, None);
-    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    let labels: Vec<&str> = items.iter().map(|i| i.label.trim_end_matches(" =>")).collect();
 
     for expected in &["priority", "queue", "delay", "attempts"] {
         assert!(
@@ -1221,7 +1225,11 @@ fn enqueue_options_hash_completion_with_existing_keys() {
     use tower_lsp::lsp_types::Position;
     use tree_sitter::Parser;
 
-    let src = r#"package MyApp;
+    let src = r#"package Minion;
+sub new { bless {}, shift }
+sub add_task { }
+sub enqueue { my $self = shift; }
+package MyApp;
 use Minion;
 my $minion = Minion->new;
 $minion->add_task(task_x => sub { my ($job, $a) = @_; });
@@ -1249,7 +1257,7 @@ $minion->enqueue(task_x => ['a'], { priority => 10,  });
 
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     let items = crate::lsp::symbols::completion_items_for_test(&fa, &tree, src, pos, &idx, None);
-    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    let labels: Vec<&str> = items.iter().map(|i| i.label.trim_end_matches(" =>")).collect();
 
     assert!(
         labels.contains(&"queue"),
@@ -1392,13 +1400,11 @@ get '/home' => sub { my $c = shift; };
     );
 }
 
-/// mojo-events emits a PluginNamespace per emitter class. Bridges to
-/// the emitter class; entity_names are the event Handler names.
-/// Multiple `->on/->once/->subscribe` wire-ups on the same emitter
-/// accumulate under the same namespace id.
+/// mojo-events files each wire-up under its receiver's class, read where
+/// the file is read: the build names the receiver and guesses no class, and
+/// the view settles it, so the emitter's events are reachable from it.
 #[test]
-fn mojo_events_emits_emitter_plugin_namespace() {
-    use crate::model::file_analysis::Bridge;
+fn mojo_events_owner_is_the_receivers_class() {
     let src = r#"package My::Emitter;
 use parent 'Mojo::EventEmitter';
 sub register {
@@ -1409,33 +1415,20 @@ sub register {
 }
 "#;
     let fa = build_fa(src);
+    let bridged = |fa: &FileAnalysis| {
+        let mut names = Vec::new();
+        let _ = fa.for_each_entity_bridged_to("My::Emitter", |s| {
+            names.push(s.name.clone());
+            std::ops::ControlFlow::Continue(())
+        });
+        names.sort();
+        names
+    };
+    assert!(bridged(&fa).is_empty(), "the build guesses no owner class");
+    assert_eq!(fa.plugin.receiver_owners.len(), 3, "each wire-up names its receiver");
 
-    let ns = fa
-        .plugin.namespaces
-        .iter()
-        .find(|n| n.kind == "events" && n.bridges.contains(&Bridge::Class("My::Emitter".into())))
-        .expect("an `events` namespace must bridge My::Emitter");
-
-    let entity_names: Vec<&str> = ns
-        .entities
-        .iter()
-        .map(|id| fa.symbol(*id).name.as_str())
-        .collect();
-    for ev in ["connect", "disconnect", "ready"] {
-        assert!(
-            entity_names.contains(&ev),
-            "event `{}` must land in the namespace; got: {:?}",
-            ev,
-            entity_names
-        );
-    }
-
-    let count = fa
-        .plugin.namespaces
-        .iter()
-        .filter(|n| n.plugin_id == ns.plugin_id && n.id == ns.id)
-        .count();
-    assert_eq!(count, 1, "one namespace per emitter, not one per wire-up");
+    let view = fa.with_view_verdicts(&fa.view_verdicts(None));
+    assert_eq!(bridged(&view), ["connect", "disconnect", "ready"]);
 }
 
 /// mojo-routes emits a PluginNamespace per declaring package. Each
@@ -1894,13 +1887,17 @@ $minion->enqueue(send_email => [ ]);
 }
 
 /// Hash-key completion on the enqueue options hash
-/// (`$minion->enqueue('task', [args], { | })`) — the cursor_context
-/// layer now recognizes a nested hash literal as a positional
-/// argument and routes it to `HashKeyOwner::Sub { name: enqueue }`.
+/// (`$minion->enqueue('task', [args], { | })`): the cursor_context layer
+/// recognizes a nested hash literal as a positional argument, and the keys
+/// are the ones minion.rhai's `input_keys()` installs on `Minion::enqueue`.
 #[test]
 fn plugin_minion_hashkey_help_on_enqueue_options() {
     use tree_sitter::{Parser, Point};
-    let src = r#"package MyApp;
+    let src = r#"package Minion;
+sub new { bless {}, shift }
+sub add_task { }
+sub enqueue { my $self = shift; }
+package MyApp;
 use Minion;
 
 my $minion = Minion->new;
@@ -1939,9 +1936,11 @@ $minion->enqueue(task_x => ['arg'] => { });
         other => panic!("expected HashKey context, got {:?}", other),
     }
 
-    // Completion path surfaces the plugin's HashKeyDefs.
-    let candidates = fa.complete_hash_keys_for_sub("enqueue", cursor, None);
-    let labels: Vec<&str> = candidates.iter().map(|c| c.label.as_str()).collect();
+    // Completion reaches the keys installed on Minion's `enqueue`.
+    let pos = tower_lsp::lsp_types::Position { line: cursor.row as u32, character: cursor.column as u32 };
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let items = crate::lsp::symbols::completion_items_for_test(&fa, &tree, src, pos, &idx, None);
+    let labels: Vec<&str> = items.iter().map(|i| i.label.trim_end_matches(" =>")).collect();
     for expected in &["priority", "queue", "delay", "attempts"] {
         assert!(
             labels.contains(expected),

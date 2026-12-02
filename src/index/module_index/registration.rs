@@ -850,7 +850,7 @@ impl ModuleIndex {
                 g.on_invalidate(&path.to_string_lossy());
             }
         }
-        let whole = crate::model::file_analysis::CrossFileLookup::whole_present(self, cached);
+        let whole = self.whole_view(cached, false);
         // A private copy, because enrichment must never write through the
         // shared Arc (the R4 rule this overlay exists to enforce). `clone`
         // IS that private copy — the bincode round-trip this replaced
