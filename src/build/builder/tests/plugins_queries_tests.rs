@@ -1400,13 +1400,11 @@ get '/home' => sub { my $c = shift; };
     );
 }
 
-/// mojo-events emits a PluginNamespace per emitter class. Bridges to
-/// the emitter class; entity_names are the event Handler names.
-/// Multiple `->on/->once/->subscribe` wire-ups on the same emitter
-/// accumulate under the same namespace id.
+/// mojo-events files each wire-up under its receiver's class, read where
+/// the file is read: the build names the receiver and guesses no class, and
+/// the view settles it, so the emitter's events are reachable from it.
 #[test]
-fn mojo_events_emits_emitter_plugin_namespace() {
-    use crate::model::file_analysis::Bridge;
+fn mojo_events_owner_is_the_receivers_class() {
     let src = r#"package My::Emitter;
 use parent 'Mojo::EventEmitter';
 sub register {
@@ -1417,33 +1415,20 @@ sub register {
 }
 "#;
     let fa = build_fa(src);
+    let bridged = |fa: &FileAnalysis| {
+        let mut names = Vec::new();
+        let _ = fa.for_each_entity_bridged_to("My::Emitter", |s| {
+            names.push(s.name.clone());
+            std::ops::ControlFlow::Continue(())
+        });
+        names.sort();
+        names
+    };
+    assert!(bridged(&fa).is_empty(), "the build guesses no owner class");
+    assert_eq!(fa.plugin.receiver_owners.len(), 3, "each wire-up names its receiver");
 
-    let ns = fa
-        .plugin.namespaces
-        .iter()
-        .find(|n| n.kind == "events" && n.bridges.contains(&Bridge::Class("My::Emitter".into())))
-        .expect("an `events` namespace must bridge My::Emitter");
-
-    let entity_names: Vec<&str> = ns
-        .entities
-        .iter()
-        .map(|id| fa.symbol(*id).name.as_str())
-        .collect();
-    for ev in ["connect", "disconnect", "ready"] {
-        assert!(
-            entity_names.contains(&ev),
-            "event `{}` must land in the namespace; got: {:?}",
-            ev,
-            entity_names
-        );
-    }
-
-    let count = fa
-        .plugin.namespaces
-        .iter()
-        .filter(|n| n.plugin_id == ns.plugin_id && n.id == ns.id)
-        .count();
-    assert_eq!(count, 1, "one namespace per emitter, not one per wire-up");
+    let view = fa.with_view_verdicts(&fa.view_verdicts(None));
+    assert_eq!(bridged(&view), ["connect", "disconnect", "ready"]);
 }
 
 /// mojo-routes emits a PluginNamespace per declaring package. Each

@@ -48,7 +48,7 @@ impl Default for HandlerDisplay {
 /// hash keys and dispatch handlers are different concepts even though
 /// both happen to be keyed by a name under a class. Keeping them split
 /// prevents overload creep — each stays free to evolve on its own axis.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum HandlerOwner {
     /// Handler is registered on a specific class (typical for Mojo
     /// events, Moose roles, DBIC relationships, etc.).
@@ -66,14 +66,95 @@ pub enum HandlerOwner {
     /// (`RailNames`) is the rail document's declaration, asked through
     /// `names_are`, never a second variant.
     Rail(String),
+    /// The class of the value at `at` — the receiver of the call that
+    /// registered or dispatched the handler (`$app->minion->on(...)`).
+    /// The build names the expression; its class is read with the index in
+    /// hand where the file is read (`FileAnalysis::settle_receiver_owners`),
+    /// so a receiver typed by another file owns its handlers. Settled, it is
+    /// the same owner as `Class` of that class; unsettled it names no class
+    /// and is equal only to itself.
+    Receiver(Box<ReceiverOwner>),
+}
+
+/// A [`HandlerOwner::Receiver`]: boxed, so a ref binding holding an owner
+/// stays the width of a class name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReceiverOwner {
+    pub at: Span,
+    #[serde(default)]
+    pub class: Option<String>,
+}
+
+/// What an owner IS for matching: a settled receiver is its class.
+#[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum OwnerIdentity<'a> {
+    Class(&'a str),
+    Rail(&'a str),
+    Unsettled(Span),
 }
 
 impl HandlerOwner {
-    /// A class's handler becomes `class`'s; a rail has no class to move.
-    fn retarget(&mut self, class: &str) {
-        if let HandlerOwner::Class(c) = self {
-            *c = class.to_string();
+    fn identity(&self) -> OwnerIdentity<'_> {
+        match self {
+            HandlerOwner::Class(c) => OwnerIdentity::Class(c),
+            HandlerOwner::Rail(r) => OwnerIdentity::Rail(r),
+            HandlerOwner::Receiver(r) => match &r.class {
+                Some(c) => OwnerIdentity::Class(c),
+                None => OwnerIdentity::Unsettled(r.at),
+            },
         }
+    }
+
+    /// The class owning the handler, where one does: a class owner, or a
+    /// receiver whose class is settled.
+    pub fn class(&self) -> Option<&str> {
+        match self.identity() {
+            OwnerIdentity::Class(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// The receiver expression this owner waits on, if it is one.
+    pub fn receiver_at(&self) -> Option<Span> {
+        match self {
+            HandlerOwner::Receiver(r) => Some(r.at),
+            _ => None,
+        }
+    }
+
+    /// Settle a receiver owner to the class its expression has (`None`
+    /// unsettles it). Re-settling overwrites, so a view applied under a
+    /// new index never keeps an older answer.
+    pub fn settle(&mut self, class_of: &impl Fn(Span) -> Option<String>) {
+        if let HandlerOwner::Receiver(r) = self {
+            r.class = class_of(r.at);
+        }
+    }
+}
+
+impl PartialEq for HandlerOwner {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
+    }
+}
+
+impl Eq for HandlerOwner {}
+
+impl std::hash::Hash for HandlerOwner {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.identity().hash(state)
+    }
+}
+
+impl PartialOrd for HandlerOwner {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for HandlerOwner {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.identity().cmp(&other.identity())
     }
 }
 
@@ -101,7 +182,7 @@ impl HandlerOwner {
     /// nobody declared denotes strings — the common and conservative case.
     pub fn names_are(&self, pack: &PackFacts) -> RailNames {
         match self {
-            HandlerOwner::Class(_) => RailNames::Strings,
+            HandlerOwner::Class(_) | HandlerOwner::Receiver(_) => RailNames::Strings,
             HandlerOwner::Rail(rail) => {
                 if pack.class_named_rails.iter().any(|r| r == rail) {
                     RailNames::Classes
@@ -175,16 +256,24 @@ pub enum Bridge {
     Class(String),
 }
 
+/// The bridge key a handler owned by an unsettled receiver files under: no
+/// class is known until the file is read with the index, so a by-class
+/// lookup visits these files too and asks their view. Not a Perl package.
+pub const RECEIVER_OWNED: &str = "<receiver-owned>";
+
 /// Every class this file's entities are reachable from: each namespace
 /// bridge, and the owner of each class-owned Handler. Owning a handler IS
-/// bridging it to the owner — one stored fact, read as both.
+/// bridging it to the owner — one stored fact, read as both. A handler
+/// whose owner waits on its receiver bridges `RECEIVER_OWNED`.
 pub(crate) fn bridge_classes<'a>(
     symbols: &'a [Symbol],
     namespaces: &'a [PluginNamespace],
 ) -> impl Iterator<Item = &'a str> {
     let bridged = namespaces.iter().flat_map(|ns| ns.bridges.iter().map(|Bridge::Class(c)| c.as_str()));
     let owners = symbols.iter().filter_map(|s| match &s.detail {
-        SymbolDetail::Handler { owner: HandlerOwner::Class(c), .. } => Some(c.as_str()),
+        SymbolDetail::Handler { owner, .. } => {
+            owner.class().or_else(|| owner.receiver_at().map(|_| RECEIVER_OWNED))
+        }
         _ => None,
     });
     bridged.chain(owners)
@@ -207,7 +296,7 @@ pub(crate) fn for_each_entity_bridged_to<'a>(
         }
     }
     for sym in symbols {
-        if matches!(&sym.detail, SymbolDetail::Handler { owner: HandlerOwner::Class(c), .. } if c == class)
+        if matches!(&sym.detail, SymbolDetail::Handler { owner, .. } if owner.class() == Some(class))
             && seen.insert(sym.id)
         {
             visit(sym)?;
@@ -947,8 +1036,7 @@ pub struct GatedEmission {
     pub package: String,
     /// The match's receiver expression, where the pattern names one
     /// (`PatternSpec::receiver`). Its class is read when the gate is decided,
-    /// with the index in hand: the gate is asked of that class too, and the
-    /// handlers the emission registers are that class's.
+    /// with the index in hand, and the gate is asked of that class too.
     #[serde(default)]
     pub receiver: Option<Span>,
     /// Match-site point; the re-fired symbols/refs attach to the scope here.
@@ -972,56 +1060,136 @@ impl GatedEmission {
 }
 
 /// How one [`GatedEmission`] was decided against an index.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateVerdict {
     Held,
-    /// The emission applies. `receiver` is the class its receiver
-    /// expression has under that index, when it names one and it is typed.
-    Fires { receiver: Option<String> },
+    Fires,
 }
 
 impl GateVerdict {
     pub fn fires(&self) -> bool {
-        matches!(self, GateVerdict::Fires { .. })
+        matches!(self, GateVerdict::Fires)
     }
 }
 
-impl GatedSymbol {
-    /// The symbol as registered on `class`, the emission's receiver.
-    fn owned_by(&self, class: &str) -> GatedSymbol {
-        let mut s = self.clone();
-        match &mut s.detail {
-            SymbolDetail::Handler { owner, .. } => owner.retarget(class),
-            SymbolDetail::HashKeyDef { owner: HashKeyOwner::Handler { owner, .. }, .. } => owner.retarget(class),
-            _ => {}
+/// What a reader's copy of a file is applied under: each gated emission's
+/// verdict, and the class each receiver owner (`receiver_owners`) settles
+/// to. Two reads under equal verdicts see the same copy.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ViewVerdicts {
+    pub gates: Vec<GateVerdict>,
+    pub receivers: Vec<Option<String>>,
+}
+
+impl ViewVerdicts {
+    /// Whether the copy differs from the file as built: a gate fires, or a
+    /// receiver owner names a class.
+    pub fn changes_anything(&self) -> bool {
+        self.gates.iter().any(GateVerdict::fires) || self.receivers.iter().any(Option::is_some)
+    }
+}
+
+impl HashKeyOwner {
+    /// The handler owner inside a handler's input key, if this is one.
+    pub fn owning_handler(&self) -> Option<&HandlerOwner> {
+        match self {
+            HashKeyOwner::Handler { owner, .. } => Some(owner),
+            _ => None,
         }
-        s
     }
-}
 
-impl GatedRef {
-    /// The ref as naming a handler of `class`, the emission's receiver.
-    fn owned_by(&self, class: &str) -> GatedRef {
-        let mut r = self.clone();
-        match &mut r.binding {
-            Some(RefBinding::Handler { owner, .. }) => owner.retarget(class),
-            Some(RefBinding::HashKey { owner: HashKeyOwner::Handler { owner, .. }, .. }) => owner.retarget(class),
-            _ => {}
+    pub(super) fn owning_handler_mut(&mut self) -> Option<&mut HandlerOwner> {
+        match self {
+            HashKeyOwner::Handler { owner, .. } => Some(owner),
+            _ => None,
         }
-        r
     }
 }
 
-impl GatedEmission {
-    /// The emission's content under `verdict`: registered on the receiver's
-    /// class where the verdict names one, as the build recorded it otherwise.
-    pub fn content(&self, verdict: &GateVerdict) -> (Vec<GatedSymbol>, Vec<GatedRef>) {
-        match verdict {
-            GateVerdict::Fires { receiver: Some(class) } if self.receiver.is_some() => (
-                self.symbols.iter().map(|s| s.owned_by(class)).collect(),
-                self.refs.iter().map(|r| r.owned_by(class)).collect(),
-            ),
-            _ => (self.symbols.clone(), self.refs.clone()),
+impl SymbolDetail {
+    /// The handler owner this symbol carries: a handler's own, or that of
+    /// a handler input key it defines.
+    pub fn owning_handler(&self) -> Option<&HandlerOwner> {
+        match self {
+            SymbolDetail::Handler { owner, .. } => Some(owner),
+            SymbolDetail::HashKeyDef { owner, .. } => owner.owning_handler(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn owning_handler_mut(&mut self) -> Option<&mut HandlerOwner> {
+        match self {
+            SymbolDetail::Handler { owner, .. } => Some(owner),
+            SymbolDetail::HashKeyDef { owner, .. } => owner.owning_handler_mut(),
+            _ => None,
+        }
+    }
+}
+
+impl RefBinding {
+    /// The handler owner this binding names: a dispatch's, or that of a
+    /// handler input key it reads.
+    pub fn owning_handler(&self) -> Option<&HandlerOwner> {
+        match self {
+            RefBinding::Handler { owner, .. } => Some(owner),
+            RefBinding::HashKey { owner, .. } => owner.owning_handler(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn owning_handler_mut(&mut self) -> Option<&mut HandlerOwner> {
+        match self {
+            RefBinding::Handler { owner, .. } => Some(owner),
+            RefBinding::HashKey { owner, .. } => owner.owning_handler_mut(),
+            _ => None,
+        }
+    }
+}
+
+/// Every receiver expression a handler owner among `symbols`, `refs` and
+/// the gated emissions waits on, sorted and once each: what
+/// `PluginFacts::receiver_owners` records.
+pub fn receiver_owner_sites<'a>(
+    symbols: impl IntoIterator<Item = &'a SymbolDetail>,
+    refs: impl IntoIterator<Item = &'a Option<RefBinding>>,
+    gated: &'a [GatedEmission],
+) -> Vec<Span> {
+    let gated_symbols = gated.iter().flat_map(|em| em.symbols.iter().map(|s| &s.detail));
+    let gated_refs = gated.iter().flat_map(|em| em.refs.iter().map(|r| &r.binding));
+    let mut out: Vec<Span> = symbols
+        .into_iter()
+        .chain(gated_symbols)
+        .filter_map(|d| d.owning_handler()?.receiver_at())
+        .chain(refs.into_iter().chain(gated_refs).filter_map(|b| b.as_ref()?.owning_handler()?.receiver_at()))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+impl FileAnalysis {
+    /// Settle every receiver owner in this file's symbols and refs to the
+    /// class `receivers` gives its expression (aligned with
+    /// `PluginFacts::receiver_owners`). Overwrites, so applying a later
+    /// answer to a copy that holds an earlier one is exact.
+    pub(super) fn settle_receiver_owners(&mut self, receivers: &[Option<String>]) {
+        if self.plugin.receiver_owners.is_empty() {
+            return;
+        }
+        let sites = &self.plugin.receiver_owners;
+        let class_of = |at: Span| {
+            let i = sites.iter().position(|s| *s == at)?;
+            receivers.get(i).cloned().flatten()
+        };
+        for sym in self.symbols.as_mut_slice() {
+            if let Some(owner) = sym.detail.owning_handler_mut() {
+                owner.settle(&class_of);
+            }
+        }
+        for r in self.refs.iter_mut() {
+            if let Some(owner) = r.binding.as_mut().and_then(RefBinding::owning_handler_mut) {
+                owner.settle(&class_of);
+            }
         }
     }
 }

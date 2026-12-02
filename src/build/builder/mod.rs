@@ -212,12 +212,19 @@ struct ReturnInfo {
 struct DeferredVarType {
     variable: String,
     at: Span,
-    inferred_type: InferredType,
+    holds: DeferredHolds,
     /// Emitting plugin id — the flushed TC rides a `Plugin`-priority
     /// witness so the plugin's explicit knowledge (`$c` is a controller)
     /// dominates builder heuristics (`my $c = shift` typing `$c` as the
     /// enclosing class).
     plugin_id: String,
+}
+
+/// What a plugin says a variable holds: a type, or the value of an
+/// expression (an edge to it).
+enum DeferredHolds {
+    Type(InferredType),
+    ValueOf(Span),
 }
 
 /// A named sub of a package that may be a class, whose first parameter is

@@ -2214,3 +2214,56 @@ fn minion_options_install_where_enqueue_is_declared() {
         "a calling file declares no options"
     );
 }
+
+/// A hook's params are typed by what Mojolicious passes for that hook's
+/// name: `around_dispatch` passes `($next, $c)`, so `$c` is the controller
+/// and `$next` stays untyped; an app's own hook name types nothing.
+#[test]
+fn plugin_mojo_hooks_type_params_by_hook_name() {
+    let src = r#"
+package MyApp;
+use Mojo::Base 'Mojolicious';
+
+sub startup ($self) {
+    $self->hook(around_dispatch => sub ($next, $c) {
+        $c->render(text => 'x');
+    });
+    $self->hook(after_build_tx => sub ($tx, $app) {
+        $tx->res;
+    });
+    $self->hook(my_own_hook => sub ($c) {
+        $c->render(text => 'x');
+    });
+}
+"#;
+    let fa = build_fa(src);
+    let class = |s: &str| Some(InferredType::ClassName(s.into()));
+    assert_eq!(first_param_type(&fa, "$c", 6, 8), class("Mojolicious::Controller"));
+    assert_eq!(first_param_type(&fa, "$next", 6, 8), None, "a position the table leaves out stays untyped");
+    assert_eq!(first_param_type(&fa, "$tx", 9, 8), class("Mojo::Transaction::HTTP"));
+    assert_eq!(first_param_type(&fa, "$app", 9, 8), class("Mojolicious"));
+    assert_eq!(first_param_type(&fa, "$c", 12, 8), None, "a hook the table doesn't list types nothing");
+}
+
+/// The Lite verb and a named-sub callback read the same table.
+#[test]
+fn plugin_mojo_hooks_lite_verb_and_named_sub() {
+    let src = r#"
+use Mojolicious::Lite;
+
+hook before_dispatch => sub {
+    my $c = shift;
+    $c->req;
+};
+app->hook(after_dispatch => \&_log);
+
+sub _log {
+    my $c = shift;
+    $c->res;
+}
+"#;
+    let fa = build_fa(src);
+    let class = |s: &str| Some(InferredType::ClassName(s.into()));
+    assert_eq!(first_param_type(&fa, "$c", 5, 8), class("Mojolicious::Controller"));
+    assert_eq!(first_param_type(&fa, "$c", 11, 8), class("Mojolicious::Controller"));
+}

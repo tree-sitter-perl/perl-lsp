@@ -5,6 +5,9 @@ use Mojo::Base 'Mojolicious::Plugin', -signatures;
 sub register ( $self, $app, $conf ) {
     $app->plugin( Minion => { SQLite => 'shop.db' } );
 
+    # Minion's own events: Minion emits worker when one starts.
+    $app->minion->on( worker => sub ( $minion, $worker ) { $app->log->debug('worker up') } );
+
     # A task is registered by name.
     $app->minion->add_task(
         send_receipt => sub ( $job, %args ) {

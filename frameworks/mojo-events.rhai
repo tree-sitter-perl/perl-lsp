@@ -26,15 +26,12 @@ fn triggers() {
     [
         #{ ClassIsa: "Mojo::EventEmitter" },
         // Event wire-ups also happen inside Mojo plugins subscribing to an
-        // emitter they hold (`$minion->on(worker => ...)` in a plugin's
+        // emitter they hold (`$app->minion->on(worker => ...)` in a plugin's
         // `register`). The plugin package isn't itself an EventEmitter, so
-        // this trigger opens the door there. `resolve_event` does NOT gate on
-        // receiver class — it takes the receiver's class as the handler's
-        // owner (falling back to the match-site package), the same
-        // no-allowlist stance as minion: the `on`/`emit`/`subscribe` verb +
-        // a string first arg is the signal. A stray `$x->on('e', sub)` in
-        // such a file thus registers an owner-scoped handler; harmless
-        // (owner won't match an unrelated `emit`).
+        // this trigger opens the door there. The handler's owner is the
+        // receiver's class, read where the file is read; a receiver nothing
+        // types owns its handlers under no class, so a stray `$x->on('e',
+        // sub)` matches no `emit`.
         #{ ClassIsa: "Mojolicious::Plugin" },
     ]
 }
@@ -61,7 +58,6 @@ fn patterns() {
             bind_args: #{ of: "args", names: ["event", "callback"] },
             receiver: "recv",
             projections: #{
-                recv: ["ty"],
                 event: ["str", "content_span"],
                 callback: ["sub_params", "callable_edge"],
             },
@@ -75,26 +71,16 @@ fn patterns() {
     ]
 }
 
-// Shared resolver: name + owner class + tight span around the name
-// argument. Returns () when the call isn't eligible (dynamic name,
-// no owner class, etc.).
+// Shared resolver: name + owner + tight span around the name argument.
+// Returns () when the call isn't eligible (dynamic name). The owner is
+// the class of the call's receiver, which core reads with the index in
+// hand: the emitter is often another file's (`$app->minion`).
 fn resolve_event(m) {
     let ev = m.captures.event;
     if ev == () { return (); }
 
     let name = ev.str;
     if name == () { return (); }
-
-    let owner_class = ();
-    let rtype = m.captures.recv.ty;
-    if rtype != () && rtype.contains("ClassName") {
-        owner_class = rtype.ClassName;
-    }
-    if owner_class == () {
-        // `package` is a Rhai reserved word — bracket access required.
-        owner_class = m["package"];
-    }
-    if owner_class == () { return (); }
 
     // Prefer the string-content span (inside the quotes) so rename rewrites
     // just `connect`, not `'connect'` (a bareword replacement would strip the
@@ -106,7 +92,7 @@ fn resolve_event(m) {
 
     #{
         name: name,
-        owner: #{ Class: owner_class },
+        owner: #{ Receiver: #{ at: m.captures.recv.span } },
         name_span: nspan,
     }
 }
@@ -163,30 +149,14 @@ fn on_match(pattern, m) {
             }
         };
 
-        // Register the event into a namespace per emitter class. Bridges
-        // to the emitter class so workspace-wide "events on EmitterX"
-        // lookups walk `for_each_entity_bridged_to(EmitterX, ...)` and
-        // find the Handler entities. One namespace per emitter class per
-        // file; multiple on/once/subscribe sites accumulate entities.
-        out += #{
-            PluginNamespace: #{
-                id: "mojo-events:" + ev.owner.Class,
-                kind: "events",
-                bridges: [ #{ Class: ev.owner.Class } ],
-                entity_names: [ev.name],
-                decl_span: ev.name_span,
-            }
-        };
-
-        // Type the callback's first positional as the emitter class
-        // so the user can ->-complete on it inside the handler body.
-        // `ev.owner` is a Class map — project back to the string.
+        // Mojo::EventEmitter passes the emitter as the callback's first
+        // positional: it holds the receiver's value, typed where asked.
         if params.len() >= 1 && cb != () {
             out += #{
-                VarType: #{
+                VarHolds: #{
                     variable: params[0].name,
                     at: cb.span,
-                    inferred_type: #{ ClassName: ev.owner.Class },
+                    value: m.captures.recv.span,
                 }
             };
         }

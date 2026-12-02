@@ -211,6 +211,11 @@ variable: String,
 at: Span,
 inferred_type: InferredType,
 },
+VarHolds {
+variable: String,
+at: Span,
+value: Span,
+},
 NamedSubParamType {
 sub_name: String,
 param_index: usize,

@@ -3276,3 +3276,42 @@ fn a_name_the_project_holds_is_answered_without_the_tier() {
     assert_eq!(idx.file_role(&installed), Some(FileRole::Dependency));
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// A front door claiming a path the tier landed first keeps the path's
+/// feed record: the record describes the file, and the project's stripped
+/// copy replays it. Dropping it on the claim left the file's handler
+/// bridges behind, so a by-class handler walk never reached the file.
+#[test]
+fn a_claimed_landing_keeps_the_feed_its_stripped_copy_replays() {
+    use crate::index::module_index::ModuleEdgeIndexes;
+    use crate::model::file_analysis::RECEIVER_OWNED;
+    let src = "package My::Emitter;\nuse parent 'Mojo::EventEmitter';\n\
+               sub new { my $self = bless {}, shift; $self->on('ready', sub { 1 }); $self }\n";
+    let whole = Arc::new(CachedModule::new(
+        crate::util::canonical_path::CanonicalPath::fixture(PathBuf::from("/fake/My/Emitter.pm")),
+        Arc::new(build_fa(src)),
+    ));
+    let bridges = |edges: &ModuleEdgeIndexes| -> Vec<String> {
+        edges
+            .snapshot()
+            .into_iter()
+            .filter(|(map, _, _)| *map == "bridges")
+            .map(|(_, key, _)| key)
+            .collect()
+    };
+    let idx = ModuleIndex::new_for_test();
+    idx.insert_cache("My::Emitter", Some(Arc::clone(&whole)));
+    assert!(bridges(&idx.core.edges).iter().any(|k| k == RECEIVER_OWNED), "the landing bridges its handler");
+
+    // The split workspace registration: names recorded from the whole copy,
+    // then the stripped copy registered once its blob commits.
+    let names = idx.workspace_feed_prestrip(&whole.path, &whole.analysis);
+    let mut stripped = (*whole.analysis).clone();
+    stripped.evict_to(crate::model::file_analysis::Residency::Skeleton);
+    let parts = super::WorkspaceRegistrationParts { arc: Arc::new(stripped), names, surface: None };
+    idx.register_workspace_residency(whole.path.to_path_buf(), parts);
+    assert!(
+        bridges(&idx.core.edges).iter().any(|k| k == RECEIVER_OWNED),
+        "the project's stripped copy lost the handler bridge"
+    );
+}
