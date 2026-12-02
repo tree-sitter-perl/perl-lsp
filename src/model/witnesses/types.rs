@@ -1171,6 +1171,11 @@ pub enum ArgGuard {
     /// is the sound necessary condition).
     AtMost(u32),
     Any,
+    /// Every arity no other branch guards, answered only when the guarded
+    /// branches agree (every arm returns the invocant class); when they
+    /// disagree, that arity has no answer. Its branch is the sub's arm join,
+    /// so the ways out no guard names (a fallthrough tail) still count.
+    Unguarded,
 }
 
 impl ArgGuard {
@@ -1189,6 +1194,8 @@ impl ArgGuard {
             (ArgGuard::AtLeast(n), Some(h)) => h >= n,
             (ArgGuard::AtMost(n), Some(h)) => h <= n,
             (ArgGuard::Any, _) => true,
+            // Read only once nothing else matched (`eval_return_expr`).
+            (ArgGuard::Unguarded, _) => false,
             _ => false,
         }
     }

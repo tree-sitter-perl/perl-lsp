@@ -1122,13 +1122,12 @@ impl<'a> Builder<'a> {
         //
         // Two seeds per typed-owner write: the untyped `mutation` Fact
         // (key-name completion via `mutated_keys_on_class`) and — when
-        // the owner resolves to a CLASS and the RHS has a recorded span
-        // and a bag-resolved type — a typed `Member{class, key, Holds} →
-        // Edge(Expr(rhs_span))`, the slot's value as any language's member
-        // write states it. The edge routes through the same canonical chase
-        // as implicit-return chains; `FieldValueReducer` agrees the
-        // per-write arms. Honest-skip if the owner is a `Sub` (not a
-        // class), or the RHS is unknown — never a bare slot seed. A write
+        // the owner resolves to a CLASS and the RHS has a recorded span —
+        // a `Member{class, key, Holds} → Edge(Expr(rhs_span))`, the slot's
+        // value as any language's member write states it. The edge routes
+        // through the same canonical chase as implicit-return chains;
+        // `FieldValueReducer` agrees the per-write arms. A `Sub` owner is
+        // not a class and seeds no slot. A write
         // through an object the build cannot type yet is filed under
         // `SlotWrites{key}` with its receiver instead: the build has no
         // index, so the owner is the reader's to decide.
@@ -1170,14 +1169,10 @@ impl<'a> Builder<'a> {
                 span,
             });
         }
+        // Every write is an arm of the slot, typed or not: the build cannot
+        // tell `= shift` from `= $app->pg->db` (typed in another file), so
+        // the edge is written and the read folds what it reaches.
         for (class, key, span, rhs_span) in slot_writes {
-            // Only seed when the RHS actually resolves to a type — a bare
-            // `Edge(Expr(rhs_span))` to an unresolved span folds to None,
-            // which is honest, but emitting nothing for `= shift` / `= $param`
-            // keeps the attachment absent entirely (no guess).
-            if self.bag_query_expr_span(rhs_span).is_none() {
-                continue;
-            }
             self.bag.push(Witness {
                 attachment: WitnessAttachment::holds_of(class, crate::model::conventions::PERL_CONVENTIONS.member_spaces.values, key),
                 source: WitnessSource::Builder("slot_write".into()),
@@ -1186,11 +1181,6 @@ impl<'a> Builder<'a> {
             });
         }
         for (key, span, rhs_span, receiver) in unowned_writes {
-            // The same honest skip as an owned write: an unresolved RHS seeds
-            // nothing.
-            if self.bag_query_expr_span(rhs_span).is_none() {
-                continue;
-            }
             self.bag.push(Witness {
                 attachment: WitnessAttachment::SlotWrites {
                     space: crate::model::conventions::PERL_CONVENTIONS.member_spaces.values,

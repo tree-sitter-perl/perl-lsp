@@ -173,12 +173,34 @@ fn slot_type_two_disagreeing_writes_union() {
 }
 
 #[test]
-fn slot_type_unknown_rhs_no_slot() {
-    // `= shift` / `= $param` carry no resolvable type — no slot seed,
-    // never a guess.
+fn slot_type_unknown_rhs_is_an_untyped_arm() {
+    // `= $param` has no type the file can name, but it is still a write:
+    // the build cannot tell it from `= $app->pg->db`, typed in another
+    // file, so the edge is written and the slot holds an untyped value —
+    // never a guess, and never nothing.
     let src = "package Foo;\nsub init {\n  my $self = shift;\n  my $param = shift;\n  $self->{h} = $param;\n}\n";
     let fa = build_fa(src);
-    assert_eq!(slot_type(&fa, "Foo", "h"), None);
+    assert_eq!(slot_type(&fa, "Foo", "h"), Some(InferredType::Unknown));
+}
+
+#[test]
+fn a_write_typed_elsewhere_still_writes_the_slot_edge() {
+    // `$app->pg->db` types only with the index; the build writes the edge
+    // anyway, so the slot answers once the reader holds the index.
+    let src = "package Foo;\nsub init {\n  my ($self, $app) = @_;\n  $self->{db} = $app->pg->db;\n}\n";
+    let fa = build_fa(src);
+    let att = crate::model::witnesses::WitnessAttachment::holds_of(
+        "Foo".to_string(),
+        crate::model::conventions::PERL_CONVENTIONS.member_spaces.values,
+        "db".to_string(),
+    );
+    assert!(
+        fa.witnesses
+            .for_attachment(&att)
+            .iter()
+            .any(|w| matches!(w.payload, crate::model::witnesses::WitnessPayload::Edge(_))),
+        "the slot write's edge is in the bag"
+    );
 }
 
 #[test]
