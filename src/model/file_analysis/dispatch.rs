@@ -1346,6 +1346,10 @@ pub struct GatedRef {
     pub access: AccessKind,
     #[serde(default)]
     pub binding: Option<RefBinding>,
+    /// A plugin method-call ref's declared class: the call is looked up on
+    /// it, as the build's fold does for a ref it applies directly.
+    #[serde(default)]
+    pub declared_class: Option<String>,
 }
 
 /// What a set of [`GatedEmission`]s adds to a file, minted file-native

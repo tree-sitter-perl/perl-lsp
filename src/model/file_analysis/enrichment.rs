@@ -311,6 +311,27 @@ impl FileAnalysis {
                 }
             }
             for gr in refs {
+                // The edge the build's fold gives a plugin call it applies
+                // directly (`emit_method_call_return_edges`): the call is
+                // looked up on its declared class, never on its receiver.
+                if let (Some(class), RefKind::MethodCall { .. }) = (&gr.declared_class, &gr.kind) {
+                    let at = self.refs.len() + mint.refs.len();
+                    let name = crate::model::conventions::MethodToken::parse(&gr.target_name).name().to_string();
+                    mint.witnesses.push(Witness {
+                        attachment: WitnessAttachment::Expression(crate::model::witnesses::RefIdx(at as u32)),
+                        source: WitnessSource::Builder("method_call_return".into()),
+                        payload: WitnessPayload::Invoke {
+                            callee: crate::model::witnesses::Callee::Method {
+                                constructs: crate::model::conventions::is_constructor_name(&name),
+                                name,
+                                lookup: crate::model::witnesses::Lookup::Named(class.clone()),
+                            },
+                            receiver: None,
+                            args: None,
+                        },
+                        span: gr.span,
+                    });
+                }
                 mint.refs.push(Ref {
                     kind: gr.kind.clone(),
                     span: gr.span,

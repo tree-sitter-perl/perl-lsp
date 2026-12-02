@@ -322,20 +322,13 @@ impl RefTable {
             .unwrap_or(0);
     }
 
-    /// Refresh the name/target lookups only — the enrichment refresh.
-    /// `calls_by_span` and `member_hops` are left alone on purpose: every
-    /// entry they hold points into the baseline prefix (they are built
-    /// before the baseline is sealed, and no post-build pass mints call or
-    /// member refs), and enrichment restores that prefix verbatim before
-    /// appending only synthetic key refs.
+    /// Refresh the lookups after enrichment or a view rewrote the refs above
+    /// the baseline. The name/target lookups are rebuilt whole; the
+    /// positional ones (`calls_by_span`, `member_hops`) keep their baseline
+    /// prefix and re-index only the suffix, which is usually key refs and
+    /// costs no sort. A view's applied emission can append calls there (a
+    /// plugin's method-call ref held on its receiver).
     pub fn refresh_name_target_indices(&mut self, names: &NameSpellings) {
-        debug_assert!(
-            self.refs[self.base_count.min(self.refs.len())..].iter().all(|r| {
-                !matches!(r.kind, RefKind::MethodCall { .. } | RefKind::FunctionCall { .. })
-                    && member_hop_key(r).is_none()
-            }),
-            "a ref appended above the baseline would be missing from the positional indices"
-        );
         self.by_key.clear();
         self.by_target.clear();
         for i in 0..self.refs.len() {
@@ -344,6 +337,34 @@ impl RefTable {
                 self.by_target.entry(sym_id).or_default().push(i);
             }
         }
+        let base = self.base_count.min(self.refs.len());
+        let had_suffix = self.calls_by_span.iter().chain(&self.member_hops).any(|&i| i >= base);
+        self.calls_by_span.retain(|&i| i < base);
+        self.member_hops.retain(|&i| i < base);
+        let mut grew = false;
+        for i in base..self.refs.len() {
+            let r = &self.refs[i];
+            if matches!(r.kind, RefKind::MethodCall { .. } | RefKind::FunctionCall { .. }) && !r.constructs() {
+                self.calls_by_span.push(i);
+                grew = true;
+            }
+            if member_hop_key(r).is_some() {
+                self.member_hops.push(i);
+                grew = true;
+            }
+        }
+        if !grew && !had_suffix {
+            return;
+        }
+        let refs = &self.refs;
+        self.calls_by_span.sort_by_key(|&i| (refs[i].span.start, refs[i].span.end, i));
+        self.member_hops.sort_by_key(|&i| (member_hop_key(&refs[i]), i));
+        self.longest_call_chain = self
+            .calls_by_span
+            .chunk_by(|&a, &b| refs[a].span.start == refs[b].span.start)
+            .map(<[usize]>::len)
+            .max()
+            .unwrap_or(0);
     }
 
     /// Strip the resident refs and every index over them — the refs

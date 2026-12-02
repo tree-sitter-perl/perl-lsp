@@ -1076,10 +1076,11 @@ impl<'a> Builder<'a> {
                         target_name: name,
                         access: crate::model::file_analysis::AccessKind::Read,
                         binding: Some(RefBinding::Handler { owner, sym: None }),
+                        declared_class: None,
                     });
                 }
                 EmitAction::MethodCallRef { method_name, invocant, span, invocant_span, bridged, invocant_mark } => {
-                    let (invocant, _declared) = Self::plugin_invocant(plugin_id, invocant, bridged, invocant_mark);
+                    let (invocant, declared_class) = Self::plugin_invocant(plugin_id, invocant, bridged, invocant_mark);
                     refs.push(GatedRef {
                         kind: RefKind::MethodCall {
                             invocant,
@@ -1093,6 +1094,7 @@ impl<'a> Builder<'a> {
                         target_name: method_name,
                         access: crate::model::file_analysis::AccessKind::Read,
                         binding: None,
+                        declared_class,
                     });
                 }
                 EmitAction::HashKeyAccess { name, owner, var_text, span, access } => {
@@ -1102,6 +1104,7 @@ impl<'a> Builder<'a> {
                         target_name: name,
                         access,
                         binding: Some(RefBinding::HashKey { owner, sym: None }),
+                        declared_class: None,
                     });
                 }
                 other => {
