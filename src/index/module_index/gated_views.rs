@@ -24,7 +24,7 @@ const CAP_BYTES: usize = 64 * 1024 * 1024;
 struct Entry {
     generation: u64,
     source: usize,
-    verdicts: Vec<crate::model::file_analysis::GateVerdict>,
+    verdicts: crate::model::file_analysis::ViewVerdicts,
     analysis: Arc<FileAnalysis>,
     bytes: usize,
     touched: AtomicU64,
@@ -33,6 +33,11 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct GatedViews {
     entries: DashMap<PathBuf, Entry>,
+    /// Each file's settled receiver classes, valid at the registration
+    /// generation and index epoch they were typed at: typing a receiver
+    /// is a cross-file query, and a view is read far more often than the
+    /// index moves.
+    receivers: DashMap<PathBuf, (u64, u64, Vec<Option<String>>)>,
     bytes: AtomicUsize,
     clock: AtomicU64,
 }
@@ -45,7 +50,7 @@ impl GatedViews {
         path: &Path,
         generation: u64,
         registered: &Arc<FileAnalysis>,
-        verdicts: Vec<crate::model::file_analysis::GateVerdict>,
+        verdicts: crate::model::file_analysis::ViewVerdicts,
         whole: impl FnOnce() -> Arc<FileAnalysis>,
     ) -> Arc<FileAnalysis> {
         let source_id = Arc::as_ptr(registered) as usize;
@@ -57,7 +62,7 @@ impl GatedViews {
             }
         }
         crate::util::ghost_stats::count("gated_view.apply");
-        let analysis = Arc::new(whole().with_gated_emissions(&verdicts));
+        let analysis = Arc::new(whole().with_view_verdicts(&verdicts));
         let bytes = analysis.heap_estimate().total();
         let entry = Entry {
             generation,
@@ -73,6 +78,43 @@ impl GatedViews {
         }
         self.evict_to_cap(path);
         analysis
+    }
+
+    /// `path`'s receiver classes at (`generation`, `epoch`), typed by
+    /// `type_them` on a miss. A file whose receivers are being typed on this
+    /// thread answers unsettled instead of typing them again: typing one
+    /// receiver can read the view of the file it sits in.
+    pub(crate) fn receivers(
+        &self,
+        path: &Path,
+        generation: u64,
+        epoch: impl Fn() -> u64,
+        type_them: impl FnOnce() -> Vec<Option<String>>,
+    ) -> Vec<Option<String>> {
+        thread_local! {
+            static SETTLING: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let before = epoch();
+        if let Some(e) = self.receivers.get(path) {
+            if e.0 == generation && e.1 == before {
+                crate::util::ghost_stats::count("gated_view.receivers_hit");
+                return e.2.clone();
+            }
+        }
+        if SETTLING.with(|s| s.borrow().iter().any(|p| p == path)) {
+            crate::util::ghost_stats::count("gated_view.receivers_reentered");
+            return Vec::new();
+        }
+        SETTLING.with(|s| s.borrow_mut().push(path.to_path_buf()));
+        let typed = type_them();
+        SETTLING.with(|s| s.borrow_mut().retain(|p| p != path));
+        crate::util::ghost_stats::count("gated_view.receivers_typed");
+        // Kept only when nothing moved while typing: a torn answer serves
+        // this read alone.
+        if epoch() == before {
+            self.receivers.insert(path.to_path_buf(), (generation, before, typed.clone()));
+        }
+        typed
     }
 
     fn tick(&self) -> u64 {

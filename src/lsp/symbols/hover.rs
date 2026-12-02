@@ -173,10 +173,15 @@ fn render_candidate_hover(
         None => Some(None),
     };
     let module_index = cs.scoped_index();
+    // Several declarations may share a site (a framework's keys installed at
+    // the method that reads them); the one named what resolved is the answer.
+    let named = cs.origin_analysis().ref_at(cs.cursor()).map(|r| r.target_name.as_str());
     let sym_at = |a: &FileAnalysis| -> Option<usize> {
+        let at = |s: &crate::model::file_analysis::Symbol| s.selection_span.start == loc.span.start;
         a.symbols()
             .iter()
-            .position(|s| s.selection_span.start == loc.span.start)
+            .position(|s| at(s) && Some(s.name.as_str()) == named)
+            .or_else(|| a.symbols().iter().position(at))
             .or_else(|| {
                 a.symbols()
                     .iter()
@@ -277,6 +282,13 @@ fn render_symbol_hover(
             out.push_str(d);
         }
     };
+    // A key's declaration site may be the code that reads it, not a line
+    // naming the key; the key and its doc are the hover.
+    if sym.kind == FaSymKind::HashKeyDef {
+        let mut out = format!("**Hash key `{}`**", sym.name);
+        doc(&mut out);
+        return out;
+    }
     if matches!(sym.kind, FaSymKind::Variable | FaSymKind::Field | FaSymKind::Enumerator) {
         if let Some(ty) = analysis
             .declared_value_type(sym.id, type_point, module_index)

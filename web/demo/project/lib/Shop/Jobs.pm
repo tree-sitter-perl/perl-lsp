@@ -5,6 +5,9 @@ use Mojo::Base 'Mojolicious::Plugin', -signatures;
 sub register ( $self, $app, $conf ) {
     $app->plugin( Minion => { SQLite => 'shop.db' } );
 
+    # Minion's own events: Minion emits worker when one starts.
+    $app->minion->on( worker => sub ( $minion, $worker ) { $app->log->debug('worker up') } );
+
     # A task is registered by name.
     $app->minion->add_task(
         send_receipt => sub ( $job, %args ) {
@@ -13,11 +16,13 @@ sub register ( $self, $app, $conf ) {
             $job->finish("receipt for $total sent to $to");
         }
     );
-}
 
-# Enqueued by the same name, with the arguments the task reads.
-sub receipt_for ( $self, $app, $order ) {
-    return $app->minion->enqueue( send_receipt => [ to => 'me@example.com', total => 12 ], { priority => 5 } );
+    # Enqueued by the same name, with the arguments the task reads.
+    $app->helper(
+        queue_receipt => sub ( $c, $order ) {
+            return $app->minion->enqueue( send_receipt => [ to => 'me@example.com', total => 12 ], { priority => 5 } );
+        }
+    );
 }
 
 1;

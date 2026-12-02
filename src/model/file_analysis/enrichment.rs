@@ -88,18 +88,48 @@ impl FileAnalysis {
             .gated_emissions
             .iter()
             .map(|em| {
-                let receiver = em
-                    .receiver
-                    .and_then(|span| self.expr_type_at_span(span, module_index))
-                    .and_then(|t| t.class_name_lenient().map(str::to_string));
+                let receiver = em.receiver.and_then(|span| self.receiver_class_at(span, module_index));
                 let fires = ask(em.question_of(&em.package)) || receiver.as_deref().is_some_and(|c| ask(em.question_of(c)));
-                if fires { GateVerdict::Fires { receiver } } else { GateVerdict::Held }
+                if fires { GateVerdict::Fires } else { GateVerdict::Held }
             })
             .collect()
     }
 
-    /// Whether deciding this file's gates reads the witness bag: an emission
-    /// that names its receiver types that expression.
+    /// The class each receiver owner's expression (`receiver_owners`) has
+    /// under `module_index`, aligned with that list.
+    pub fn receiver_owner_classes(&self, module_index: Option<&dyn CrossFileLookup>) -> Vec<Option<String>> {
+        self.plugin.receiver_owners.iter().map(|&at| self.receiver_class_at(at, module_index)).collect()
+    }
+
+    fn receiver_class_at(&self, span: Span, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
+        self.expr_type_at_span(span, module_index).and_then(|t| t.class_name_lenient().map(str::to_string))
+    }
+
+    /// Both halves of a reader's copy under `module_index`: the gates, and
+    /// the receiver owners settled.
+    pub fn view_verdicts(&self, module_index: Option<&dyn CrossFileLookup>) -> ViewVerdicts {
+        ViewVerdicts { gates: self.gate_verdicts(module_index), receivers: self.receiver_owner_classes(module_index) }
+    }
+
+    /// Settle this file's receiver owners against `module_index`: what an
+    /// editor is served. Kept out of enrichment, which builds copies for
+    /// type queries that never read a handler's owner.
+    pub fn settle_receivers_with(&mut self, module_index: Option<&dyn CrossFileLookup>) {
+        if self.plugin.receiver_owners.is_empty() {
+            return;
+        }
+        let receivers = self.receiver_owner_classes(module_index);
+        self.settle_receiver_owners(&receivers);
+    }
+
+    /// Whether a reader's copy of this file differs from the build: it has
+    /// gated emissions or receiver owners to decide.
+    pub fn has_view_verdicts(&self) -> bool {
+        !self.plugin.gated_emissions.is_empty() || !self.plugin.receiver_owners.is_empty()
+    }
+
+    /// Whether deciding this file's gates reads the witness bag: an
+    /// emission that names its receiver types that expression.
     pub fn gates_read_the_bag(&self) -> bool {
         self.plugin.gated_emissions.iter().any(|em| em.receiver.is_some())
     }
@@ -110,14 +140,22 @@ impl FileAnalysis {
     /// reader, so a candidate the gate refuses costs a wasted decode, never
     /// a wrong answer.
     pub fn gated_candidates(&self) -> GatedMint {
-        self.mint_gated(|_| GateVerdict::Fires { receiver: None })
+        self.mint_gated(|_| GateVerdict::Fires)
     }
 
     /// The symbols a listing adds to this file under `verdicts`, with no
     /// view built. A symbol-evicted copy cannot dedup them against its own
     /// symbols; a listing dedups its results.
-    pub fn shown_gated_symbols(&self, verdicts: &[GateVerdict]) -> Vec<Symbol> {
-        self.mint_gated(|i| verdicts.get(i).cloned().unwrap_or(GateVerdict::Held)).symbols
+    pub fn shown_gated_symbols(&self, verdicts: &ViewVerdicts) -> Vec<Symbol> {
+        let mut symbols = self.mint_gated(|i| verdicts.gates.get(i).copied().unwrap_or(GateVerdict::Held)).symbols;
+        let sites = &self.plugin.receiver_owners;
+        let class_of = |at: Span| verdicts.receivers.get(sites.iter().position(|s| *s == at)?).cloned().flatten();
+        for s in &mut symbols {
+            if let Some(owner) = s.detail.owning_handler_mut() {
+                owner.settle(&class_of);
+            }
+        }
+        symbols
     }
 
     /// Every name a gated emission could add to this file, as the rows key
@@ -144,18 +182,24 @@ impl FileAnalysis {
         RowSeeds { refs: self.ref_row_seeds(), syms: self.sym_row_seeds(), held: self.held_row_names() }
     }
 
-    /// A copy with the emissions `verdicts` fires applied: the view of a
-    /// gated file. The applied content sits above the enrichment baselines,
-    /// so a later enrichment of the copy truncates and re-applies it.
-    pub fn with_gated_emissions(&self, verdicts: &[GateVerdict]) -> FileAnalysis {
+    /// A copy applied under `verdicts`: the view of a gated file. The
+    /// applied content sits above the enrichment baselines, so a later
+    /// enrichment of the copy truncates and re-applies it; receiver owners
+    /// are settled in place, and re-settling overwrites.
+    pub fn with_view_verdicts(&self, verdicts: &ViewVerdicts) -> FileAnalysis {
         let mut copy = self.clone();
-        copy.apply_gated_emissions(verdicts);
+        copy.apply_view_verdicts(verdicts);
         copy.rebuild_enrichment_indices();
         copy
     }
 
+    fn apply_view_verdicts(&mut self, verdicts: &ViewVerdicts) {
+        self.apply_gated_emissions(&verdicts.gates);
+        self.settle_receiver_owners(&verdicts.receivers);
+    }
+
     fn apply_gated_emissions(&mut self, verdicts: &[GateVerdict]) {
-        let mint = self.mint_gated(|i| verdicts.get(i).cloned().unwrap_or(GateVerdict::Held));
+        let mint = self.mint_gated(|i| verdicts.get(i).copied().unwrap_or(GateVerdict::Held));
         for sym in mint.symbols {
             self.symbols.push(sym);
         }
@@ -179,10 +223,10 @@ impl FileAnalysis {
             if !verdict.fires() {
                 continue;
             }
-            let (symbols, refs) = em.content(&verdict);
+            let (symbols, refs) = (&em.symbols, &em.refs);
             let scope = self.scope_at(em.scope_point).unwrap_or(ScopeId(0));
             let ns = Namespace::framework(em.plugin_id.clone());
-            for gs in &symbols {
+            for gs in symbols {
                 let pkg = gs.on_class.clone().or_else(|| Some(em.package.clone()));
                 let same = |s: &Symbol| {
                     s.name == gs.name && s.kind == gs.kind && s.package == pkg && s.namespace == ns
@@ -234,7 +278,7 @@ impl FileAnalysis {
                     }
                 }
             }
-            for gr in &refs {
+            for gr in refs {
                 mint.refs.push(Ref {
                     kind: gr.kind.clone(),
                     span: gr.span,
@@ -316,7 +360,8 @@ impl FileAnalysis {
         &mut self,
         module_index: Option<&dyn CrossFileLookup>,
     ) {
-        self.enrich_imported_types_with_keys_for(module_index, None)
+        self.enrich_imported_types_with_keys_for(module_index, None);
+        self.settle_receivers_with(module_index);
     }
 
     /// Enrich as `path`, so the re-stamp gate can ask whether any provider of
