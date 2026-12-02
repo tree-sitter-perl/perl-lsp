@@ -3915,3 +3915,22 @@ fn marked_token(fa: &FileAnalysis, r: &Ref, idx: &crate::index::module_index::Mo
         _ => None,
     }
 }
+
+/// A sub that returns a lexical returns its keys: the literal's and the
+/// later write's, by `return` or as the last statement, and each key's first
+/// site is its def.
+#[test]
+fn returned_variable_keys_are_the_subs() {
+    let fa = build_fa_from_source(
+        "package main;\nsub cfg { my $conf = { port => 1 }; $conf->{host} = 'h'; return $conf }\nsub tail { my %c = (a => 1); $c{b} = 2; %c }\nmy $y = cfg();\nprint $y->{host};\n",
+    );
+    assert_eq!(key_owner_of(&fa, "host", 4, None), sub_owner("main", "cfg"));
+    let keys = |sub: &str| {
+        let mut ks: Vec<String> =
+            fa.hash_key_defs_for_owner(&sub_owner("main", sub).unwrap()).iter().map(|s| s.name.clone()).collect();
+        ks.sort();
+        ks
+    };
+    assert_eq!(keys("cfg"), ["host", "port"]);
+    assert_eq!(keys("tail"), ["a", "b"]);
+}

@@ -1683,6 +1683,102 @@ impl<'a> Builder<'a> {
         declares
     }
 
+    /// The keys a plugin says a method reads from the hash at a place
+    /// (`input_keys()`), minted with their docs in the file that declares
+    /// the method, at its name. The owner is the method's input at that
+    /// place, by the parameter mapping a call's keys take (`slot_at_place`),
+    /// so `$minion->enqueue(t => [], { priority => 5 })` names them through
+    /// its callee.
+    pub(super) fn install_input_keys(&mut self) {
+        use crate::build::plugin::OverrideTarget;
+        let entries: Vec<crate::build::plugin::InputKeys> = self.plugins.input_keys().cloned().collect();
+        for entry in entries {
+            let (package, name, receiver) = match &entry.target {
+                OverrideTarget::Method { class, name } => {
+                    (Some(class.as_str()), name.as_str(), Some(crate::model::conventions::PERL_SPELLINGS.receiver))
+                }
+                OverrideTarget::Sub { package, name } => (package.as_deref(), name.as_str(), None),
+            };
+            let Some(sub) = self.symbols.iter().find(|s| {
+                matches!(s.kind, SymKind::Sub | SymKind::Method) && s.name == name && s.package.as_deref() == package
+            }) else {
+                continue;
+            };
+            let SymbolDetail::Sub { params, .. } = &sub.detail else { continue };
+            let slot = crate::model::file_analysis::slot_at_place(params, receiver, entry.place);
+            let owner = HashKeyOwner::input_of(sub, &self.namespace_ranges).with_slot(slot);
+            let (at, scope, pkg) = (sub.selection_span, sub.scope, sub.package.clone());
+            for key in entry.keys {
+                if self.has_hash_key_def(&key.name, &owner) {
+                    continue;
+                }
+                let detail = SymbolDetail::HashKeyDef { owner: owner.clone(), is_dynamic: false };
+                let id = self.add_symbol_in_scope(scope, key.name, SymKind::HashKeyDef, at, at, detail, Namespace::Language, pkg.clone());
+                self.symbols[id.0 as usize].presentation.doc = key.doc;
+            }
+        }
+    }
+
+    /// A sub that returns a lexical's value (`return $conf`, or `$conf` as
+    /// its last statement) returns that lexical's keys: the variable's key
+    /// group becomes `Sub{pkg, sub}`, and each key's first site is its def —
+    /// the mirror of `bind_collected_keys` for a parameter. Runs after the
+    /// class upgrade, so a variable typed to a class keeps its class owner.
+    pub(super) fn bind_returned_keys(&mut self) {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        let mut returned: std::collections::HashMap<HashKeyOwner, HashKeyOwner> = std::collections::HashMap::new();
+        for w in self.bag.all() {
+            let (WitnessAttachment::SymbolReturnArm(sub), WitnessPayload::Edge(arm @ WitnessAttachment::Expr(_))) =
+                (&w.attachment, &w.payload)
+            else {
+                continue;
+            };
+            // The arm is the value of a lexical: its place, whole.
+            let Some(var) = self.bag.iter_attachment(arm).find_map(|v| match &v.payload {
+                WitnessPayload::Edge(WitnessAttachment::Place(p)) if p.path.is_empty() => match p.root {
+                    crate::model::file_analysis::Binding::Lexical(sid) => Some(sid),
+                    _ => None,
+                },
+                _ => None,
+            }) else {
+                continue;
+            };
+            let var = &self.symbols[var.0 as usize];
+            let (name, def_scope) = (var.name.clone(), var.scope);
+            let sub = &self.symbols[sub.0 as usize];
+            if crate::model::conventions::is_constructor_name(&sub.name) {
+                continue;
+            }
+            let group = HashKeyOwner::Variable { name, def_scope };
+            let owner = HashKeyOwner::Sub { package: sub.package.clone(), name: sub.name.clone() };
+            returned.entry(group).or_insert(owner);
+        }
+        if returned.is_empty() {
+            return;
+        }
+        let mut minted: Vec<(String, Span, ScopeId, HashKeyOwner)> = Vec::new();
+        let mut declared: std::collections::HashSet<(HashKeyOwner, String)> = std::collections::HashSet::new();
+        for r in self.refs.iter_mut() {
+            if !matches!(r.kind, RefKind::HashKeyAccess { .. }) {
+                continue;
+            }
+            let Some(owner) = r.hash_key_owner().and_then(|g| returned.get(g).cloned()) else { continue };
+            if declared.insert((owner.clone(), r.target_name.clone())) {
+                minted.push((r.target_name.clone(), r.span, r.scope, owner.clone()));
+            }
+            r.bind_hash_key_owner(owner);
+        }
+        for (key, span, scope, owner) in minted {
+            if self.has_hash_key_def(&key, &owner) {
+                continue;
+            }
+            let HashKeyOwner::Sub { package, .. } = &owner else { continue };
+            let package = package.clone();
+            let detail = SymbolDetail::HashKeyDef { owner, is_dynamic: false };
+            self.add_symbol_in_scope(scope, key, SymKind::HashKeyDef, span, span, detail, Namespace::Language, package);
+        }
+    }
+
     pub(super) fn bind_collected_keys(&mut self) {
         use crate::model::file_analysis::InputSlot;
         let mut declared: std::collections::HashSet<(HashKeyOwner, String)> = std::collections::HashSet::new();
