@@ -57,7 +57,6 @@ impl BridgePlugin {
             patterns: vec![PatternSpec {
                 name: "make".into(),
                 language: "perl".into(),
-                phase: "walk".into(),
                 query: r#"
                     (method_call_expression
                       method: (_) @verb (#eq? @verb "make_widget")
@@ -105,7 +104,6 @@ impl WidgetPlugin {
             patterns: vec![PatternSpec {
                 name: "finish".into(),
                 language: "perl".into(),
-                phase: "walk".into(),
                 query: r#"
                     (method_call_expression
                       method: (_) @verb (#eq? @verb "finish_widget")
@@ -319,7 +317,6 @@ impl QueuePlugin {
             patterns: vec![PatternSpec {
                 name: "enqueue".into(),
                 language: "perl".into(),
-                phase: "walk".into(),
                 query: r#"
                     (method_call_expression
                       invocant: (_) @recv
@@ -365,6 +362,7 @@ impl FrameworkPlugin for QueuePlugin {
             owner: crate::model::file_analysis::HandlerOwner::Class("Widget::Queue".into()),
             span: task.span,
             args: None,
+            qualifier: None,
         }]
     }
 }

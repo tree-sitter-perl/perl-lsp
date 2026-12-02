@@ -608,6 +608,23 @@ impl FileAnalysis {
         }
     }
 
+    /// The value of plugin `ns`'s `key` mark on the value at `span`: the
+    /// one reader of a mark (`docs/adr/brands.md`), at query time because
+    /// the mark may ride in from another file.
+    pub fn mark_at(
+        &self,
+        span: Span,
+        ns: &str,
+        key: &str,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Option<String> {
+        self.expr_type_at_span(span, module_index)?
+            .marks()
+            .iter()
+            .find(|m| m.ns == ns && m.key == key)
+            .map(|m| m.value.clone())
+    }
+
     /// The type of the expression occupying `span`, resolved tree-free
     /// from the bag. This is the single query-time entry that
     /// `resolve_receiver` and `resolve_expression_type` both

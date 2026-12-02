@@ -511,6 +511,8 @@ fn build_once(
         role_packages: std::collections::HashSet::new(),
         dbic_source_name: None,
         topic_group_spans: Vec::new(),
+        topic_verb_calls: Vec::new(),
+        route_bases: Vec::new(),
         plugin_diagnostics: Vec::new(),
         topic_dsls,
         reassigning_refs: Vec::new(),
@@ -617,6 +619,7 @@ fn build_once(
     // named-sub flushes below so pattern emissions ride the same
     // machinery as walk-interleaved hook emissions.
     bphase!("pattern_dispatch", b.dispatch_pattern_plugins());
+    b.link_topic_route_bases();
     // After every walk- and pattern-time parent, so the framework base
     // is the MRO's last stop, behind the package's roles.
     b.apply_framework_bases();
@@ -776,14 +779,6 @@ fn build_once(
     // freshly-published edges.
     bphase!("emit_mc_return_edges", b.emit_method_call_return_edges());
     bphase!("emit_array_push_witns", b.emit_array_push_witnesses());
-    // Fold-phase pattern dispatch: patterns declared `phase: "fold"`
-    // run HERE — after PostFold, so their projections read settled
-    // chain typing (route brands, resolved invocants). Matches
-    // dispatch in document order with the topic-route base replayed
-    // from the walk's recorded group spans; `SetRouteBase` emissions
-    // update the replay base instead of the (stale) walk stack.
-    bphase!("pattern_dispatch_fold", b.dispatch_pattern_plugins_fold());
-
     // Test-only: re-run the worklist fold one more time to pin
     // idempotency. Production callers always pass `false`; only
     // `build_with_plugins_extra_re_fold` flips this on. Re-running

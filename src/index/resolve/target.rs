@@ -289,8 +289,8 @@ impl TargetRef {
             }
             RenameKind::Constant { name, package } => TargetRef::new(name, TargetKind::Constant { package }, origin),
             RenameKind::Package(name) => TargetRef::new(name, TargetKind::Package, origin),
-            RenameKind::Handler { owner, name } => {
-                TargetRef::new(name.clone(), TargetKind::Handler { owner, name }, origin)
+            RenameKind::Handler { owner, name, qualifier } => {
+                TargetRef::new(name.clone(), TargetKind::Handler { owner, name, qualifier }, origin)
             }
             RenameKind::HashKey(_) | RenameKind::Variable => return None,
         })
@@ -408,6 +408,9 @@ pub enum TargetKind {
     Handler {
         owner: HandlerOwner,
         name: String,
+        /// The qualifier the handler reads at query time
+        /// (`HandlerKey::qualifier`).
+        qualifier: Option<String>,
     },
     /// A pack-language file-scope value reachable by BARE NAME from any file
     /// that can see it (C's flat linkage): an object- or function-like

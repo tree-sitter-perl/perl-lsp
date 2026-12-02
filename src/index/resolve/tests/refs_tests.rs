@@ -2116,6 +2116,7 @@ sub fire ($minion) {\n  $minion->enqueue('send_email' => ['a@b']);\n}\n1;\n",
             kind: TargetKind::Handler {
                 owner: crate::model::file_analysis::HandlerOwner::Class("Minion".to_string()),
                 name: "send_email".to_string(),
+                qualifier: None,
             },
             method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
         },
@@ -2315,6 +2316,7 @@ sub fire {\n  my $self = shift;\n  my $minion = My::Minion->new;\n  $minion->enq
             kind: TargetKind::Handler {
                 owner: crate::model::file_analysis::HandlerOwner::Class("Minion".to_string()),
                 name: "send_email".to_string(),
+                qualifier: None,
             },
             method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
         },

@@ -2109,7 +2109,7 @@ fn test_route_controller_token_resolves_cross_file() {
     let app = build_fa_from_source(
         r#"
         package Some::App;
-        use Mojolicious::Lite;
+        use Mojo::Base 'Mojolicious';
         sub startup {
             my $self = shift;
             $self->routes->get('/users')->to('users#list');
@@ -2140,7 +2140,7 @@ fn test_route_controller_token_resolves_cross_file() {
         .iter()
         .find(|r| {
             r.target_name == "list"
-                && matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.text() == "Users")
+                && marked_token(&app, r, &idx).as_deref() == Some("Users")
         })
         .expect("plugin emits MethodCall {invocant: users, method: list} for ->to('users#list')");
 
@@ -2225,7 +2225,7 @@ fn test_partial_route_brand_composes_with_camelize_cross_file() {
             .iter()
             .find(|r| {
                 r.target_name == action
-                    && matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.text() == "Alerts")
+                    && marked_token(&app, r, &idx).as_deref() == Some("Alerts")
             })
             .unwrap_or_else(|| {
                 panic!("partial ->to('#{action}') should emit MethodCall {{invocant: Alerts (camelized), method: {action}}}")
@@ -2246,7 +2246,7 @@ fn test_partial_route_brand_composes_with_camelize_cross_file() {
         .iter()
         .find(|r| {
             r.target_name == "index"
-                && matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.text() == "Billing")
+                && marked_token(&app, r, &idx).as_deref() == Some("Billing")
         })
         .expect("sibling group partial ->to('#index') should inherit `billing` (camelized)");
     assert_eq!(
@@ -2267,7 +2267,7 @@ fn test_route_controller_token_disambiguates_by_ownership() {
     let app = build_fa_from_source(
         r#"
         package Some::App;
-        use Mojolicious::Lite;
+        use Mojo::Base 'Mojolicious';
         sub startup {
             my $self = shift;
             $self->routes->get('/r')->to('reports#monthly');
@@ -2308,7 +2308,7 @@ fn test_route_controller_token_disambiguates_by_ownership() {
         .iter()
         .find(|r| {
             r.target_name == "monthly"
-                && matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.text() == "Reports")
+                && marked_token(&app, r, &idx).as_deref() == Some("Reports")
         })
         .expect("MethodCall for ->to('reports#monthly')");
 
@@ -3738,7 +3738,7 @@ fn row_types_keep_their_size() {
     assert!(size_of::<InferredType>() <= 160, "InferredType: {}", size_of::<InferredType>());
     assert!(size_of::<Witness>() <= 336, "Witness: {}", size_of::<Witness>());
     assert!(size_of::<Ref>() <= 376, "Ref: {}", size_of::<Ref>());
-    assert!(size_of::<SymbolDetail>() <= 80, "SymbolDetail: {}", size_of::<SymbolDetail>());
+    assert!(size_of::<SymbolDetail>() <= 88, "SymbolDetail: {}", size_of::<SymbolDetail>());
     assert!(size_of::<Symbol>() <= 416, "Symbol: {}", size_of::<Symbol>());
 }
 
@@ -3903,6 +3903,17 @@ fn returned_call_delegates_key_ownership_to_its_callee() {
         "package main;\nsub get_config { return { host => 'h' }; }\nsub chain { return get_config(); }\nmy $c = chain();\nprint $c->{host};\n",
     );
     assert_eq!(key_owner_of(&fa, "host", 4, None), sub_owner("main", "get_config"));
+}
+
+/// The class token a route's MethodCall reads off its `->to(...)` value's
+/// marks at query time.
+fn marked_token(fa: &FileAnalysis, r: &Ref, idx: &crate::index::module_index::ModuleIndex) -> Option<String> {
+    match &r.kind {
+        RefKind::MethodCall { invocant: crate::model::conventions::Invocant::Marked(m), .. } => {
+            fa.mark_at(m.value, &m.plugin, &m.key, Some(idx))
+        }
+        _ => None,
+    }
 }
 
 /// A sub that returns a lexical returns its keys: the literal's and the

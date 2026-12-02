@@ -21,7 +21,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_perl-lsp");
 
 const APP_PL: &str = "\
 package Some::App;
-use Mojolicious::Lite;
+use Mojo::Base 'Mojolicious';
 sub startup {
     my $self = shift;
     $self->routes->get('/users')->to('users#list');

@@ -1958,6 +1958,11 @@ pub enum SymbolDetail {
         /// callback has none; its keys are the handler's own.
         #[serde(default)]
         runs: Option<Box<HashKeyOwner>>,
+        /// The rest of the handler's identity, read off a value at query
+        /// time: a dispatch reaches it only by naming the same qualifier.
+        /// Boxed: every symbol carries a `SymbolDetail`.
+        #[serde(default)]
+        qualifier: Option<Box<HandlerQualifier>>,
     },
     /// Package, Module, or other kinds needing no extra data.
     None,
@@ -2391,6 +2396,15 @@ impl Ref {
             RefBinding::Handler { owner, .. } => Some(owner),
             _ => None,
         }
+    }
+
+    /// What this dispatch names (`HandlerKey`), when its owner resolved.
+    pub fn handler_key(&self) -> Option<HandlerKey<'_>> {
+        let qualifier = match &self.kind {
+            RefKind::DispatchCall { qualifier, .. } => qualifier.as_deref(),
+            _ => None,
+        };
+        Some(HandlerKey { owner: self.handler_owner()?, name: &self.target_name, qualifier })
     }
 
     /// A ref that never wins a same-span cursor tie: it rides ANOTHER
@@ -2944,9 +2958,9 @@ pub enum RenameKind {
     /// declaration states (`None` where neither told).
     Method { name: String, class: String, member: Option<MemberKind> },
     HashKey(String),
-    /// Rename a `Handler` by (owner, name) — touches the handler symbol's
-    /// name + every `DispatchCall` ref targeting it.
-    Handler { owner: HandlerOwner, name: String },
+    /// Rename a `Handler` by (owner, name, qualifier) — touches the
+    /// handler symbol's name + every `DispatchCall` ref targeting it.
+    Handler { owner: HandlerOwner, name: String, qualifier: Option<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3027,6 +3041,11 @@ pub enum RefKind {
         /// the dispatcher's plugin says.
         #[serde(default)]
         args: Option<HandlerRegion>,
+        /// The qualifier the dispatch names beside the handler's name
+        /// (`alerts` in `url_for('alerts#list')`); only a handler whose
+        /// `HandlerQualifier` reads the same answers it.
+        #[serde(default)]
+        qualifier: Option<Box<str>>,
     },
     /// A member VALUE on a receiver — `$this->prop`, `obj->field`, a
     /// `$this->prop = …` write. The syntax told the extractor the token

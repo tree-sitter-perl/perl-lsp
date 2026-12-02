@@ -1442,7 +1442,7 @@ sub register {
 fn mojo_routes_emits_app_plugin_namespace() {
     use crate::model::file_analysis::Bridge;
     let src = r#"package MyApp;
-use Mojolicious;
+use Mojo::Base 'Mojolicious';
 sub startup {
     my $self = shift;
     my $r = $self->routes;
@@ -1454,9 +1454,18 @@ sub startup {
 
     // Identify by semantic shape — a `routes` namespace that
     // bridges to Mojolicious::Controller (the happy-path owner
-    // for the workspace-wide url_for lookup). Entity names are
-    // the Controller#action form, distinguishing from the Lite
+    // for the workspace-wide url_for lookup). Its entities are the
+    // actions, each spelled with the controller its `->to(...)` value
+    // reads at query time, distinguishing them from the Lite
     // path-based flavor.
+    let spelled = |id: SymbolId| {
+        let sym = fa.symbol(id);
+        let read = match &sym.detail {
+            SymbolDetail::Handler { qualifier: Some(q), .. } => fa.handler_qualifier(q, None),
+            _ => None,
+        };
+        crate::model::file_analysis::HandlerSeen { sym, qualifier: read.as_deref(), provenance: "" }.spelled()
+    };
     let ns = fa
         .plugin.namespaces
         .iter()
@@ -1466,17 +1475,14 @@ sub startup {
                     .contains(&Bridge::Class("Mojolicious::Controller".into()))
                 && n.entities
                     .iter()
-                    .any(|id| fa.symbol(*id).name.contains('#'))
+                    .any(|id| spelled(*id).contains('#'))
         })
         .expect(
             "a `routes` namespace must bridge Mojolicious::Controller with Ctrl#action entities",
         );
 
-    let entity_names: Vec<&str> = ns
-        .entities
-        .iter()
-        .map(|id| fa.symbol(*id).name.as_str())
-        .collect();
+    let entity_names: Vec<String> = ns.entities.iter().map(|id| spelled(*id)).collect();
+    let entity_names: Vec<&str> = entity_names.iter().map(String::as_str).collect();
     assert!(
         entity_names.contains(&"Users#list"),
         "route Users#list must land in the namespace; got: {:?}",

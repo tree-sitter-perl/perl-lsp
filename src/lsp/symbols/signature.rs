@@ -27,7 +27,7 @@ pub(super) fn class_has_dispatch_handlers(
         class,
         &[dispatcher],
         Some(module_index),
-        |_sym, _prov| { found = true; },
+        |_| { found = true; },
     );
     found
 }
@@ -174,14 +174,14 @@ pub(super) fn dispatch_target_completions(
         std::collections::BTreeMap::new();
     analysis.for_each_dispatch_handler_on_class(
         class, &[method_name], Some(module_index),
-        |sym, provenance| {
-            let SymbolDetail::Handler { params, .. } = &sym.detail else { return };
+        |seen| {
+            let SymbolDetail::Handler { params, .. } = &seen.sym.detail else { return };
             let display: Vec<String> = params
                 .iter()
                 .filter(|p| !p.is_invocant)
                 .map(|p| p.name.clone())
                 .collect();
-            acc.entry(sym.name.clone()).or_insert((display, provenance.to_string()));
+            acc.entry(seen.spelled()).or_insert((display, seen.provenance.to_string()));
         },
     );
 
@@ -308,23 +308,25 @@ pub(super) fn dispatch_target_items_for(
     use crate::model::file_analysis::SymbolDetail;
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut out: Vec<CompletionItem> = Vec::new();
-    let mut emit = |sym: &crate::model::file_analysis::Symbol| {
+    let mut emit = |handler: crate::model::file_analysis::HandlerSeen<'_>| {
+        let sym = handler.sym;
         let SymbolDetail::Handler { .. } = &sym.detail else { return };
-        if !seen.insert(sym.name.clone()) { return; }
+        let name = handler.spelled();
+        if !seen.insert(name.clone()) { return; }
         let display = sym.presentation.display.unwrap_or_default();
         let detail = sym.presentation.verb().map(str::to_string);
         out.push(CompletionItem {
-            label: sym.name.clone(),
+            label: name.clone(),
             kind: Some(handler_display_to_completion_kind(&display)),
             detail,
-            filter_text: Some(sym.name.clone()),
-            sort_text: Some(format!(" 000{}", sym.name)),
-            insert_text: Some(format!("'{}'", sym.name)),
+            filter_text: Some(name.clone()),
+            sort_text: Some(format!(" 000{name}")),
+            insert_text: Some(format!("'{name}'")),
             ..Default::default()
         });
     };
     let dispatchers: Vec<&str> = dispatcher_names.iter().map(String::as_str).collect();
-    analysis.for_each_dispatch_handler_on_class(owner_class, &dispatchers, Some(module_index), |sym, _| emit(sym));
+    analysis.for_each_dispatch_handler_on_class(owner_class, &dispatchers, Some(module_index), emit);
     out
 }
 
@@ -397,7 +399,7 @@ fn dispatch_info_for_enclosing_call(
     tree: &Tree,
     _source: &[u8],
     point: Point,
-) -> Option<(String, String, String)> {
+) -> Option<(String, String, String, Option<String>)> {
     // Walk up from the cursor until we hit the enclosing method call.
     let mut node = tree.root_node().descendant_for_point_range(point, point)?;
     let call = loop {
@@ -415,8 +417,9 @@ fn dispatch_info_for_enclosing_call(
     for r in analysis.refs() {
         let RefKind::DispatchCall { dispatcher, .. } = &r.kind else { continue };
         if !span_contains_span(&call_start, &r.span) { continue; }
-        let Some(class) = r.handler_owner().and_then(HandlerOwner::class) else { continue };
-        return Some((r.target_name.clone(), class.to_string(), dispatcher.clone()));
+        let Some(key) = r.handler_key() else { continue };
+        let Some(class) = key.owner.class() else { continue };
+        return Some((r.target_name.clone(), class.to_string(), dispatcher.clone(), key.qualifier.map(str::to_string)));
     }
     None
 }
@@ -440,6 +443,7 @@ fn string_dispatch_signature_for(
     class: &str,
     dispatcher: &str,
     handler_name: &str,
+    qualifier: Option<&str>,
     active_param: usize,
 ) -> Option<SignatureHelp> {
     let mut signatures: Vec<SignatureInformation> = Vec::new();
@@ -492,9 +496,9 @@ fn string_dispatch_signature_for(
     };
 
     // Stacked registrations (several `->on('ready', …)`) each add one.
-    analysis.for_each_dispatch_handler_on_class(class, &[], module_index, |sym, provenance| {
-        if sym.name != handler_name { return; }
-        push_sig(&mut signatures, sym, (provenance != "this file").then_some(provenance));
+    analysis.for_each_dispatch_handler_on_class(class, &[], module_index, |seen| {
+        if !seen.named_by(handler_name, qualifier) { return; }
+        push_sig(&mut signatures, seen.sym, (seen.provenance != "this file").then_some(seen.provenance));
     });
 
     if signatures.is_empty() { return None; }
@@ -523,7 +527,7 @@ fn string_dispatch_signature(
     point: Point,
 ) -> Option<SignatureHelp> {
     analysis.invocant_text_classes(invocant, point).iter().find_map(|class| {
-        string_dispatch_signature_for(analysis, module_index, class, dispatcher, handler_name, active_param)
+        string_dispatch_signature_for(analysis, module_index, class, dispatcher, handler_name, None, active_param)
     })
 }
 
@@ -567,7 +571,7 @@ pub fn signature_help(
                     // convention (params[0] is invocant, stripped).
                     if let Some(sig) = string_dispatch_signature_for(
                         analysis, Some(module_index),
-                        &owner_class, &dispatcher, &handler_name,
+                        &owner_class, &dispatcher, &handler_name, None,
                         active_param + 1,
                     ) {
                         return Some(sig);
@@ -618,7 +622,7 @@ pub fn signature_help(
         // knowledge — including const-folding `$dynamic` back to
         // `'connect'` — so sig help inherits folding for free and
         // can't drift from what hover shows.
-        if let Some((handler_name, owner_class, dispatcher)) =
+        if let Some((handler_name, owner_class, dispatcher, qualifier)) =
             dispatch_info_for_enclosing_call(analysis, tree, text.as_bytes(), point)
         {
             if let Some(sig) = string_dispatch_signature_for(
@@ -627,6 +631,7 @@ pub fn signature_help(
                 &owner_class,
                 &dispatcher,
                 &handler_name,
+                qualifier.as_deref(),
                 call_ctx.active_param,
             ) {
                 return Some(sig);

@@ -216,12 +216,10 @@ pub(super) fn completion_detail_for_import(
 /// Shared by the materialized-ref path and the query-time `dispatch_at` path
 /// so both resolve handlers identically.
 pub(super) fn dispatch_handler_locations(
-    owner: &HandlerOwner,
-    name: &str,
+    key: crate::model::file_analysis::HandlerKey<'_>,
     module_index: &dyn CrossFileLookup,
 ) -> Vec<RefLocation> {
-    module_index
-        .handler_registrations(owner, name)
+    crate::model::file_analysis::handler_registrations(module_index, key)
         .into_iter()
         .map(|(cached, sym)| RefLocation::at(FileKey::Path(cached.path.clone()), sym.selection_span, AccessKind::Declaration))
         .collect()

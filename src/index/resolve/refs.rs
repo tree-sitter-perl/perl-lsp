@@ -505,7 +505,9 @@ pub(super) fn retrieval_keys(target: &TargetRef) -> Vec<String> {
 /// (unstamped method-call invocants, unowned hash keys), and a bag-stripped
 /// view would silently drop their sites. Handler targets additionally
 /// resolve receiver-gated dispatch candidates through the bag, so any file
-/// carrying provisional dispatches takes the whole view for them.
+/// carrying provisional dispatches takes the whole view for them, as does
+/// a qualified Handler target in a file declaring a qualified handler of
+/// the name: its qualifier is read off the marked value through the bag.
 ///
 /// The pre-scan runs on the rows view's OWN refs, so the upgrade decision
 /// can never miss a row the matcher would see. Cost model: verdict-baked
@@ -518,7 +520,14 @@ pub(super) fn matcher_view(
 ) -> std::sync::Arc<FileAnalysis> {
     let view = idx.refs_present(cached);
     let needs_whole = match &target.kind {
-        TargetKind::Handler { .. } => !view.provisional_dispatches.is_empty(),
+        TargetKind::Handler { name, qualifier, .. } => {
+            !view.provisional_dispatches.is_empty()
+                || (qualifier.is_some()
+                    && view.symbols().iter().any(|s| {
+                        s.name == *name
+                            && matches!(&s.detail, crate::model::file_analysis::SymbolDetail::Handler { qualifier: Some(_), .. })
+                    }))
+        }
         TargetKind::Sub { .. } | TargetKind::Method { .. } => target
             .retrieval_keys(view.names())
             .iter()

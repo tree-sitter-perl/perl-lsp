@@ -293,13 +293,8 @@ impl FileAnalysis {
                     }
                 }
                 RefKind::DispatchCall { dispatcher, .. } => {
-                    if let Some(owner) = r.handler_owner() {
-                        return Some(self.format_handler_hover(
-                            &r.target_name,
-                            owner,
-                            Some(dispatcher),
-                            module_index,
-                        ));
+                    if let Some(key) = r.handler_key() {
+                        return Some(self.format_handler_hover(key, Some(dispatcher), module_index));
                     }
                 }
             }
@@ -309,8 +304,10 @@ impl FileAnalysis {
         if let Some(sym) = self.symbol_at(point) {
             // Handler symbols get a specialized multi-registration hover
             // (stacked defs, dispatcher list, param shapes).
-            if let SymbolDetail::Handler { owner, .. } = &sym.detail {
-                return Some(self.format_handler_hover(&sym.name, owner, None, module_index));
+            if let SymbolDetail::Handler { owner, qualifier, .. } = &sym.detail {
+                let read = qualifier.as_ref().and_then(|q| self.handler_qualifier(q, module_index));
+                let key = HandlerKey { owner, name: &sym.name, qualifier: read.as_deref() };
+                return Some(self.format_handler_hover(key, None, module_index));
             }
             return Some(self.format_symbol_hover(sym, source, module_index));
         }
@@ -378,11 +375,11 @@ impl FileAnalysis {
     /// case where events are defined in a lib and emitted from scripts.
     pub(super) fn format_handler_hover(
         &self,
-        name: &str,
-        owner: &HandlerOwner,
+        key: HandlerKey<'_>,
         active_dispatcher: Option<&str>,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> String {
+        let owner = key.owner;
         // A rail, or a receiver no index typed, has no class to gather
         // stacked registrations under; the header renders and the
         // class-keyed gathers below find nothing.
@@ -393,17 +390,24 @@ impl FileAnalysis {
         // is `(line_number, display_params)` rather than a `&Symbol`
         // reference so cross-file handlers (owned by other
         // FileAnalyses) flow through the same formatting path.
-        let mut registrations: Vec<(usize, Vec<String>)> = self.symbols.iter()
-            .filter(|s| s.name == name)
+        let here: Vec<&Symbol> = self.symbols.iter().filter(|s| self.handler_answers(s, key, module_index)).collect();
+        let mut registrations: Vec<(usize, Vec<String>)> = here.iter()
             .filter_map(|s| match &s.detail {
-                SymbolDetail::Handler { owner: o, params, .. } if o == owner => {
-                    Some((s.selection_span.start.row + 1, display_handler_params(params)))
-                }
+                SymbolDetail::Handler { params, .. } => Some((s.selection_span.start.row + 1, display_handler_params(params))),
                 _ => None,
             })
             .collect();
-
-        let cross_file = module_index.map(|idx| idx.handler_registrations(owner, name)).unwrap_or_default();
+        let cross_file = module_index.map(|idx| handler_registrations(idx, key)).unwrap_or_default();
+        // The name as a dispatch spells it: the qualifier joined by the
+        // separator its registrations declare.
+        let sep = here.iter().copied().chain(cross_file.iter().map(|(_, s)| s)).find_map(|s| match &s.detail {
+            SymbolDetail::Handler { qualifier: Some(q), .. } => Some(q.sep.as_str()),
+            _ => None,
+        });
+        let name = match (key.qualifier, sep) {
+            (Some(q), Some(sep)) => format!("{q}{sep}{}", key.name),
+            _ => key.name.to_string(),
+        };
         for (_, sym) in &cross_file {
             if let SymbolDetail::Handler { params, .. } = &sym.detail {
                 registrations.push((sym.selection_span.start.row + 1, display_handler_params(params)));
@@ -414,16 +418,8 @@ impl FileAnalysis {
 
         // Dispatchers: union across stacked registrations, current-file only
         // (plugins declare them consistently, no need to walk deps).
-        let registrations_ref: Vec<&Symbol> = self.symbols.iter()
-            .filter(|s| s.name == name)
-            .filter(|s| matches!(
-                &s.detail,
-                SymbolDetail::Handler { owner: o, .. } if o == owner
-            ))
-            .collect();
-
         // Union dispatcher lists across the current-file registrations.
-        let mut dispatchers: Vec<String> = registrations_ref.iter()
+        let mut dispatchers: Vec<String> = here.iter()
             .filter_map(|s| match &s.detail {
                 SymbolDetail::Handler { dispatchers, .. } => Some(dispatchers.clone()),
                 _ => None,

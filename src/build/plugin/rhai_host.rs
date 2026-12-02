@@ -946,8 +946,6 @@ mod tests {
             isa: None,
             ref_sub_name: None,
             call_name: None,
-            brand: Vec::new(),
-            topic_base: None,
         }
     }
 

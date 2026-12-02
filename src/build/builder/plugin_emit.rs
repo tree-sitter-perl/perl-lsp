@@ -66,6 +66,7 @@ impl<'a> Builder<'a> {
                 owner_class: spec.owner_class.clone(),
                 receiver_class,
                 call_span,
+                qualifier: None,
             },
         ));
     }
@@ -166,18 +167,74 @@ impl<'a> Builder<'a> {
         });
     }
 
+    /// Each topic-DSL verb call inherits the marks of the route base in
+    /// force at it: the last base set before it in document order, a base
+    /// set inside a `group { … }` restored when the group closes. Recorded
+    /// as a `MarksFrom` edge, so the marks themselves are read at query
+    /// time, wherever they come from.
+    pub(super) fn link_topic_route_bases(&mut self) {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        if self.route_bases.is_empty() {
+            return;
+        }
+        // At a shared start a verb call reads the base before the base its
+        // own `->to` sets (`under('/x')->to('a#')` is under the old base).
+        let mut events: Vec<(Span, Option<usize>)> = self.topic_verb_calls.iter().map(|c| (*c, None)).collect();
+        events.extend(self.route_bases.iter().enumerate().map(|(i, b)| (b.at, Some(i))));
+        events.sort_by_key(|(at, base)| (at.start.row, at.start.column, base.is_some()));
+        let mut groups = self.topic_group_spans.clone();
+        groups.sort_by_key(|g| (g.start.row, g.start.column));
+        let mut gi = 0usize;
+        let mut frames: Vec<(Span, Option<usize>)> = Vec::new();
+        let mut current: Option<usize> = None;
+        let mut edges = Vec::new();
+        for (at, base) in events {
+            let point = at.start;
+            while let Some((g, _)) = frames.last() {
+                if (point.row, point.column) > (g.end.row, g.end.column) {
+                    current = frames.pop().expect("checked non-empty").1;
+                } else {
+                    break;
+                }
+            }
+            while gi < groups.len() && (groups[gi].start.row, groups[gi].start.column) <= (point.row, point.column) {
+                if crate::model::file_analysis::contains_point(&groups[gi], point) {
+                    frames.push((groups[gi], current));
+                }
+                gi += 1;
+            }
+            match base {
+                Some(i) => current = Some(i),
+                None => {
+                    if let Some(b) = current.map(|i| &self.route_bases[i]) {
+                        edges.push(Witness {
+                            attachment: WitnessAttachment::Expr(at),
+                            source: WitnessSource::Plugin(b.plugin.clone()),
+                            payload: WitnessPayload::MarksFrom {
+                                ns: b.plugin.clone(),
+                                on_class: b.on_class.clone(),
+                                from: WitnessAttachment::Expr(b.at),
+                            },
+                            span: at,
+                        });
+                    }
+                }
+            }
+        }
+        for w in edges {
+            self.push_witness(w);
+        }
+    }
+
     /// Convert a plugin-produced `EmitAction` into real builder state. All
     /// emitted symbols carry a `Namespace::Framework { id }` tag so downstream
     /// queries can distinguish plugin-synthesized entities from native ones.
     pub(super) fn apply_emit_action(&mut self, plugin_id: String, action: plugin::EmitAction) {
         let ns = Namespace::framework(plugin_id.clone());
         match action {
-            // SetRouteBase is meaningful only in the fold-phase pattern
-            // dispatch, where the driver intercepts it before
-            // `apply_emit_action` to update the replayed topic base; a
-            // walk-phase SetRouteBase has no live stack to write and is
-            // ignored.
-            plugin::EmitAction::SetRouteBase { .. } => {}
+            plugin::EmitAction::SetRouteBase { at, on_class } => {
+                self.route_bases.push(super::RouteBase { at, plugin: plugin_id, on_class });
+            }
             plugin::EmitAction::Brand { at, on_class, set, drop } => {
                 self.push_brand_overlay(plugin_id, at, on_class, set, drop);
             }
@@ -360,7 +417,7 @@ impl<'a> Builder<'a> {
             }
             plugin::EmitAction::Handler {
                 name, owner, dispatchers, params, span, selection_span, display,
-                hide_in_outline, outline_label, verb, callable,
+                hide_in_outline, outline_label, verb, callable, qualifier,
             } => {
                 // Dedup: the partial-route re-dispatch re-runs `->to`
                 // plugins post-fold, so the same Handler (same name +
@@ -381,6 +438,7 @@ impl<'a> Builder<'a> {
                     dispatchers: dispatchers.into(),
                     params: params.into_iter().map(Into::into).collect(),
                     runs: runs.map(Box::new),
+                    qualifier: qualifier.map(|q| Box::new(q.of(&plugin_id))),
                 };
                 let sid = self.add_symbol_ns(name, SymKind::Handler, span, selection_span, detail, ns);
                 *self.presentation_mut(sid) = crate::model::file_analysis::Presentation {
@@ -394,7 +452,7 @@ impl<'a> Builder<'a> {
             plugin::EmitAction::PluginLoad { name, config_span, namespace } => {
                 self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(name, config_span, namespace.as_deref()));
             }
-            plugin::EmitAction::MethodCallRef { method_name, invocant, span, invocant_span, bridged } => {
+            plugin::EmitAction::MethodCallRef { method_name, invocant, span, invocant_span, bridged, invocant_mark } => {
                 // Standard MethodCall ref — gd/gr/hover/rename route to
                 // the usual resolution path (inheritance walk + module
                 // index + type inference). The plugin's job is just
@@ -409,6 +467,7 @@ impl<'a> Builder<'a> {
                 // canonical variable, treated as the resolved class unless
                 // it's a sigil-shape.
                 let invocant_class = if bridged.is_some()
+                    || invocant_mark.is_some()
                     || invocant.is_empty()
                     || invocant.starts_with('$')
                     || invocant.starts_with('@')
@@ -425,11 +484,19 @@ impl<'a> Builder<'a> {
                 )) {
                     return;
                 }
-                let invocant = match bridged {
-                    Some(match_mode) => {
+                let invocant = match (invocant_mark, bridged) {
+                    (Some(mark), match_mode) => crate::model::conventions::Invocant::Marked(Box::new(
+                        crate::model::conventions::InvocantMark {
+                            plugin: plugin_id.clone(),
+                            value: mark.at,
+                            key: mark.key,
+                            match_mode: match_mode.unwrap_or_default(),
+                        },
+                    )),
+                    (None, Some(match_mode)) => {
                         crate::model::conventions::Invocant::bridged(plugin_id.clone(), invocant, match_mode)
                     }
-                    None => crate::model::conventions::Invocant::assume_canonical(invocant),
+                    (None, None) => crate::model::conventions::Invocant::assume_canonical(invocant),
                 };
                 let ref_idx = self.refs.len();
                 self.refs.push(Ref {
@@ -456,7 +523,7 @@ impl<'a> Builder<'a> {
             }
             // The arguments a dispatch call passes its handler are read
             // where the match's captures are in hand (`dispatch_pattern_plugins`).
-            plugin::EmitAction::DispatchCall { name, dispatcher, owner, span, args } => {
+            plugin::EmitAction::DispatchCall { name, dispatcher, owner, span, args, qualifier } => {
                 // Same pattern as HashKeyAccess: record the owner so
                 // `build_indices` can link the ref to its Handler def in
                 // O(1) and `resolve::refs_to` matches cross-file by
@@ -468,7 +535,7 @@ impl<'a> Builder<'a> {
                     name.clone(),
                 )) {
                     self.refs.push(Ref {
-                        kind: RefKind::DispatchCall { dispatcher, args: args.map(plugin::HandlerArgs::region) },
+                        kind: RefKind::DispatchCall { dispatcher, args: args.map(plugin::HandlerArgs::region), qualifier: qualifier.map(Into::into) },
                         span,
                         scope: self.current_scope(),
                         target_name: name,

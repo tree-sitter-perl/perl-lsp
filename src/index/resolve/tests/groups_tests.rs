@@ -1256,6 +1256,7 @@ fn test_event_handler_refs_mark_folded_site_non_rewritable() {
         kind: TargetKind::Handler {
             owner: crate::model::file_analysis::HandlerOwner::Class("App".to_string()),
             name: "connect".to_string(),
+            qualifier: None,
         },
         method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
     };

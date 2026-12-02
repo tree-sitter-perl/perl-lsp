@@ -392,8 +392,9 @@ fn completion_items_native(
     ) {
         for r in &refs {
             if let RefKind::MethodCall { invocant, .. } = &r.kind {
+                let Some(token) = analysis.invocant_token(invocant, Some(module_index)) else { continue };
                 let early = mid_string_methodref_completions(
-                    analysis, module_index, invocant.text(), source, point, r.span,
+                    analysis, module_index, &token, source, point, r.span,
                 );
                 if !early.is_empty() {
                     return (early, false);

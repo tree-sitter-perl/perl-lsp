@@ -66,9 +66,21 @@ Elements(Span),
 After(Span),
 }
 
+pub struct MarkRead {
+pub at: Span,
+pub key: String,
+}
+
+pub struct QualifierRead {
+pub at: Span,
+pub key: String,
+pub sep: String,
+}
+
 pub enum EmitAction {
 SetRouteBase {
-controller: String,
+at: Span,
+on_class: String,
 },
 Brand {
 at: Span,
@@ -142,6 +154,8 @@ outline_label: Option<String>,
 verb: Option<String>,
 #[serde(default)]
 callable: Option<crate::model::witnesses::WitnessAttachment>,
+#[serde(default)]
+qualifier: Option<QualifierRead>,
 },
 DispatchCall {
 name: String,
@@ -150,6 +164,8 @@ owner: HandlerOwner,
 span: Span,
 #[serde(default)]
 args: Option<HandlerArgs>,
+#[serde(default)]
+qualifier: Option<String>,
 },
 PluginLoad {
 name: String,
@@ -166,6 +182,8 @@ span: Span,
 invocant_span: Option<Span>,
 #[serde(default)]
 bridged: Option<crate::model::conventions::BridgedMatch>,
+#[serde(default)]
+invocant_mark: Option<MarkRead>,
 },
 Diagnostic {
 message: String,
@@ -242,8 +260,6 @@ pub struct PatternSpec {
 pub name: String,
 #[serde(default = "default_pattern_language")]
 pub language: String,
-#[serde(default = "default_pattern_phase")]
-pub phase: String,
 pub query: String,
 #[serde(default)]
 pub projections: std::collections::HashMap<String, Vec<String>>,
@@ -291,10 +307,6 @@ pub call_args: Vec<ArgInfo>,
 pub ref_sub_name: Option<String>,
 #[serde(default)]
 pub call_name: Option<String>,
-#[serde(default)]
-pub brand: Vec<(String, String)>,
-#[serde(default)]
-pub topic_base: Option<String>,
 #[serde(default)]
 pub isa: Option<InferredType>,
 }

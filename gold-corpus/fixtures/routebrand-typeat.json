@@ -11,7 +11,7 @@
       "status": "gold",
       "expect": {
         "all": [
-          "Mojolicious::Routes::Route<controller=alerts, section=admin>"
+          "Mojolicious::Routes::Route<controller=alerts, controller_class=Alerts, section=admin>"
         ]
       }
     }

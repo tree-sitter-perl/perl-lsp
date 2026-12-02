@@ -44,6 +44,100 @@ impl Default for HandlerDisplay {
     fn default() -> Self { Self::Event }
 }
 
+/// The part of a handler's name the build cannot know: the `key` mark the
+/// plugin `plugin` laid on the value at `at`, read at query time
+/// (`docs/adr/brands.md`). A Mojolicious route action `list` declared by
+/// `$alerts->get('/')->to('#list')` under `$alerts = $r->any('/a')->to('alerts#')`
+/// is `alerts#list`: the controller is the `controller` mark its own
+/// `->to(...)` value carries, which may ride in from another file. `sep`
+/// joins the qualifier to the name for display, as the plugin spells it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct HandlerQualifier {
+    pub plugin: String,
+    pub at: Span,
+    pub key: String,
+    pub sep: String,
+}
+
+/// What a dispatch site names: the handler's owner, its name, and the
+/// qualifier written beside the name. Every handler lookup asks
+/// `FileAnalysis::handler_answers` with one, so none can match on the name
+/// and owner alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandlerKey<'a> {
+    pub owner: &'a HandlerOwner,
+    pub name: &'a str,
+    pub qualifier: Option<&'a str>,
+}
+
+impl FileAnalysis {
+    /// The qualifier a handler declared with `q` answers to, read off the
+    /// marked value at query time.
+    pub fn handler_qualifier(&self, q: &HandlerQualifier, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
+        self.mark_at(q.at, &q.plugin, &q.key, module_index)
+    }
+
+    /// Is `sym`, declared in this file, the handler `key` reaches? A
+    /// qualified handler answers only a dispatch naming the qualifier its
+    /// value reads; an unqualified one only a dispatch naming none.
+    pub fn handler_answers(&self, sym: &Symbol, key: HandlerKey<'_>, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        if sym.name != key.name {
+            return false;
+        }
+        let SymbolDetail::Handler { owner, qualifier, .. } = &sym.detail else { return false };
+        owner == key.owner
+            && match (qualifier, key.qualifier) {
+                (None, None) => true,
+                (Some(q), Some(named)) => self.handler_qualifier(q, module_index).as_deref() == Some(named),
+                _ => false,
+            }
+    }
+}
+
+/// A handler a walk over a class's handlers visits: the symbol, the
+/// qualifier its value reads (`HandlerQualifier`), and where it lives.
+#[derive(Debug, Clone, Copy)]
+pub struct HandlerSeen<'a> {
+    pub sym: &'a Symbol,
+    pub qualifier: Option<&'a str>,
+    pub provenance: &'a str,
+}
+
+impl HandlerSeen<'_> {
+    /// The name a dispatch spells to reach it.
+    pub fn spelled(&self) -> String {
+        match (&self.sym.detail, self.qualifier) {
+            (SymbolDetail::Handler { qualifier: Some(q), .. }, Some(read)) => format!("{read}{}{}", q.sep, self.sym.name),
+            _ => self.sym.name.clone(),
+        }
+    }
+
+    /// Does a dispatch naming `key` (owner aside) reach it?
+    pub fn named_by(&self, name: &str, qualifier: Option<&str>) -> bool {
+        let declared = matches!(&self.sym.detail, SymbolDetail::Handler { qualifier: Some(_), .. });
+        self.sym.name == name && declared == qualifier.is_some() && self.qualifier == qualifier
+    }
+}
+
+/// `FileAnalysis::handler_answers` for `sym`, read from `copy` (any
+/// residency of `cached`): a qualifier is read off the marked value, so a
+/// qualified handler a qualified dispatch names is asked of the whole file.
+pub fn handler_answers_in(
+    idx: &dyn CrossFileLookup,
+    cached: &std::sync::Arc<CachedModule>,
+    copy: &FileAnalysis,
+    sym: &Symbol,
+    key: HandlerKey<'_>,
+) -> bool {
+    if sym.name != key.name {
+        return false;
+    }
+    if key.qualifier.is_some() && matches!(&sym.detail, SymbolDetail::Handler { qualifier: Some(_), .. }) {
+        return idx.whole_present(cached).handler_answers(sym, key, Some(idx));
+    }
+    copy.handler_answers(sym, key, Some(idx))
+}
+
 /// Owner of a `Handler` symbol. Distinct from `HashKeyOwner` because
 /// hash keys and dispatch handlers are different concepts even though
 /// both happen to be keyed by a name under a class. Keeping them split
@@ -971,6 +1065,9 @@ pub struct DispatchCandidate {
     /// so the resolver can find that ref and resolve the receiver class with
     /// the index when `receiver_class` is `None`.
     pub call_span: Span,
+    /// The qualifier the call names beside `name` (`HandlerKey::qualifier`).
+    #[serde(default)]
+    pub qualifier: Option<String>,
 }
 
 /// A build-time dispatch candidate gated on its receiver type: a call to a
@@ -1251,6 +1348,13 @@ pub struct AppliedDispatch {
     pub name: String,
     pub span: Span,
     pub owner: HandlerOwner,
+    pub qualifier: Option<String>,
+}
+
+impl AppliedDispatch {
+    pub fn key(&self) -> HandlerKey<'_> {
+        HandlerKey { owner: &self.owner, name: &self.name, qualifier: self.qualifier.as_deref() }
+    }
 }
 
 /// A dispatch candidate whose receiver couldn't be typed — a typing gap the

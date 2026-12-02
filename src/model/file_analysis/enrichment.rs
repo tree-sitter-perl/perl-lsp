@@ -812,6 +812,7 @@ impl FileAnalysis {
                     name: c.name.clone(),
                     span: c.span,
                     owner: HandlerOwner::Class(c.owner_class.clone()),
+                    qualifier: c.qualifier.clone(),
                 });
             }
         }
@@ -847,6 +848,7 @@ impl FileAnalysis {
                     name: c.name.clone(),
                     span: c.span,
                     owner: HandlerOwner::Class(c.owner_class.clone()),
+                    qualifier: c.qualifier.clone(),
                 });
             }
         }

@@ -463,6 +463,34 @@ pub enum MemberEnds {
     Declared(crate::model::witnesses::Ends),
 }
 
+/// Every `Handler` symbol a dispatch naming `key` reaches in an indexed
+/// file, with the file holding it — THE registration gather hover and
+/// dispatch goto-def share. Candidates are the files fed under the name
+/// plus the row store's: a file that declares no package (a script
+/// calling `$obj->on(...)`) is fed under no module name, and only its
+/// rows find it.
+pub fn handler_registrations(idx: &dyn CrossFileLookup, key: super::HandlerKey<'_>) -> Vec<(std::sync::Arc<CachedModule>, super::Symbol)> {
+    let name = key.name;
+    let mut files: Vec<std::sync::Arc<CachedModule>> = idx
+        .modules_with_symbol(name)
+        .iter()
+        .flat_map(|module| idx.visible_def_candidates(module))
+        .collect();
+    files.extend(idx.ref_candidate_paths(&[name.to_string()]).iter().filter_map(|path| idx.cached_by_path(path)));
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.dedup_by(|a, b| a.path == b.path);
+    let mut out = Vec::new();
+    for cached in files {
+        let held = idx.symbols_present(&cached);
+        for sym in held.symbols() {
+            if super::handler_answers_in(idx, &cached, &held, sym, key) {
+                out.push((cached.clone(), sym.clone()));
+            }
+        }
+    }
+    out
+}
+
 pub trait CrossFileLookup {
     /// Monotone validity counter for everything a cross-file walk reads —
     /// registrations, freshness records, cache-slot/loader-shape swaps.
@@ -902,42 +930,6 @@ pub trait CrossFileLookup {
         out
     }
     fn modules_with_symbol(&self, name: &str) -> Vec<String>;
-    /// Every `Handler` symbol registered as `(owner, name)` in an indexed
-    /// file, with the file holding it — THE registration gather hover and
-    /// dispatch goto-def share. Candidates are the files fed under the name
-    /// plus the row store's: a file that declares no package (a script
-    /// calling `$obj->on(...)`) is fed under no module name, and only its
-    /// rows find it.
-    fn handler_registrations(
-        &self,
-        owner: &super::HandlerOwner,
-        name: &str,
-    ) -> Vec<(std::sync::Arc<CachedModule>, super::Symbol)> {
-        let mut files: Vec<std::sync::Arc<CachedModule>> = self
-            .modules_with_symbol(name)
-            .iter()
-            .flat_map(|module| self.visible_def_candidates(module))
-            .collect();
-        files.extend(
-            self.ref_candidate_paths(&[name.to_string()])
-                .iter()
-                .filter_map(|path| self.cached_by_path(path)),
-        );
-        files.sort_by(|a, b| a.path.cmp(&b.path));
-        files.dedup_by(|a, b| a.path == b.path);
-        let mut out = Vec::new();
-        for cached in files {
-            let whole = self.whole_present(&cached);
-            for sym in whole.symbols() {
-                if sym.name == name
-                    && matches!(&sym.detail, super::SymbolDetail::Handler { owner: o, .. } if o == owner)
-                {
-                    out.push((cached.clone(), sym.clone()));
-                }
-            }
-        }
-        out
-    }
     /// Whether `module` is in `modules_with_symbol(name)`, without
     /// materializing the bucket: a per-query membership test.
     fn module_has_symbol(&self, name: &str, module: &str) -> bool {

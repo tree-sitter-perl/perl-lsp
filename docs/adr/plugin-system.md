@@ -58,7 +58,7 @@ A plugin declares the shapes it cares about as tree-sitter queries
 (`patterns() → [PatternSpec]`) instead of receiving an eagerly pre-built
 `CallContext` for every call site in every file. Every spec that compiles
 across every plugin is concatenated into **one** tree-sitter `Query`; the
-tree is traversed once per round (walk or fold — a `PatternSpec.phase`),
+tree is traversed once per round,
 and `pattern_index` (offset by each spec's own pattern count) routes each
 match back to its owning plugin. A spec whose own query fails to compile is
 dropped before concatenation, so one malformed `.rhai` cannot take dispatch
@@ -75,15 +75,12 @@ or not any plugin matches. This is the load-bearing efficiency move: capture
 cost is now proportional to what plugins actually ask for, not to every call
 site in every file.
 
-**Two phases, one contract each.** Walk-phase patterns dispatch during the
-tree walk and participate in a gating fixed point (an emission from one
-match can grow what a later match's trigger sees, so the walk round settles
-before moving on). Fold-phase patterns dispatch once, after the worklist
-fold's PostFold pass, so their projections read fold-derived state (chain
-typing already settled); fold-phase matches replay in document order with
-no gating fixed point (fold emissions don't grow trigger inputs). A pattern
-that needs `VarType` / named-sub-param flushes must run at walk phase — the
-fold round runs after those flush.
+**One phase.** Patterns dispatch with the walk and participate in a
+gating fixed point (an emission from one match can grow what a later
+match's trigger sees, so the walk round settles before moving on). Nothing
+a pattern emits waits on the fold: a fact that depends on a value's type is
+recorded as an edge or a read the query resolves (a `MarksFrom` witness, an
+`invocant_mark`, a `Handler` qualifier), never answered while building.
 
 Diagnostics ride the identical seam as a new `EmitAction` variant
 (`Diagnostic { message, span, severity, code }`), not a parallel mechanism:

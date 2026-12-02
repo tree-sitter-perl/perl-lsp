@@ -321,7 +321,7 @@ fn eligible_walk_specs<'p>(
     let mut out = Vec::new();
     for p in plugins.all() {
         for spec in p.patterns() {
-            if spec.language != "perl" || spec.phase != "walk" {
+            if spec.language != "perl" {
                 continue;
             }
             match cached_pattern_query(&spec.query) {
@@ -849,8 +849,6 @@ impl<'a> Builder<'a> {
                         pkg,
                         uses,
                         parents,
-                        None,
-                        p.id(),
                     );
                     drop(c);
                     let actions =
@@ -858,6 +856,25 @@ impl<'a> Builder<'a> {
                     if !actions.is_empty() {
                         self.framework_read.extend(caps.iter().map(|(_, n)| n.id()));
                     }
+                    // A value an emission names is read at its `Expr` like
+                    // any value, so it carries its value witness even where
+                    // nothing else reads it: a loader's config (the `$conf`
+                    // join in `record_loader_shapes`), a value a plugin
+                    // marks or makes a route base (a statement-level
+                    // `->to(...)`), deferred or not. Emitted in the match
+                    // site's scope, as the emissions themselves are.
+                    self.scope_stack.push(self.scope_at_point(mspan.start));
+                    for a in &actions {
+                        let at = match a {
+                            plugin::EmitAction::PluginLoad { config_span: Some(cfg), .. } => *cfg,
+                            plugin::EmitAction::Brand { at, .. } | plugin::EmitAction::SetRouteBase { at, .. } => *at,
+                            _ => continue,
+                        };
+                        if let Some((_, node)) = caps.iter().find(|(_, n)| node_to_span(*n) == at) {
+                            self.emit_expr_witness(*node);
+                        }
+                    }
+                    self.scope_stack.pop();
                     if defer {
                         self.record_gated_pattern_emission(
                             p.id(),
@@ -896,24 +913,7 @@ impl<'a> Builder<'a> {
                     let match_scope = self.scope_at_point(mspan.start);
                     self.scope_stack.push(match_scope);
                     for a in actions {
-                        // A loader's config value must carry an Expr
-                        // witness at `config_span` so a cross-file
-                        // `expr_type_at_span` (the `$conf` join in
-                        // `record_loader_shapes`) resolves its shape.
-                        // The captured node lives in `caps`; emit for
-                        // it, mirroring the method-form recorder.
-                        if let plugin::EmitAction::PluginLoad {
-                            config_span: Some(cfg),
-                            ..
-                        } = &a
-                        {
-                            if let Some((_, node)) = caps
-                                .iter()
-                                .find(|(_, n)| node_to_span(*n) == *cfg)
-                            {
-                                self.emit_expr_witness(*node);
-                            }
-                        }
+
                         if let (
                             Some(g),
                             plugin::EmitAction::DispatchCall {
@@ -921,6 +921,7 @@ impl<'a> Builder<'a> {
                                 dispatcher,
                                 owner,
                                 span,
+                                qualifier,
                                 ..
                             },
                         ) = (&gate, &a)
@@ -938,6 +939,7 @@ impl<'a> Builder<'a> {
                                         owner_class: owner_class.clone(),
                                         receiver_class: receiver_hint.clone(),
                                         call_span: mspan,
+                                        qualifier: qualifier.clone(),
                                     },
                                 ));
                                 continue;
@@ -970,225 +972,6 @@ impl<'a> Builder<'a> {
         crate::util::ghost_stats::count_by("build.pattern_rounds", rounds_run);
     }
 
-
-    /// Fold-phase dispatch: patterns declared `phase: "fold"` run after
-    /// the worklist fold's PostFold pass, when chain typing has settled
-    /// (route brands, resolved invocants). Differences from the walk
-    /// phase, all deliberate:
-    ///
-    ///   - Matches from ALL fold patterns dispatch in DOCUMENT order,
-    ///     because `SetRouteBase` emissions from earlier matches feed
-    ///     later matches' `topic_base` projections.
-    ///   - The topic-route base is REPLAYED: the walk recorded group
-    ///     scopes (`topic_group_spans`); a base set inside a group
-    ///     restores when the replay passes the group's end — the
-    ///     group-scoped push/pop semantics of a topic-DSL base.
-    ///   - `SetRouteBase` emissions update the replay base instead of
-    ///     the (stale) walk stack.
-    ///   - Single pass, no gating fixed point: fold emissions don't
-    ///     grow trigger inputs today. Revisit if one ever does.
-    ///
-    /// The deferred `VarType` / named-sub-param flushes ran long before
-    /// this phase — fold patterns must not emit those actions.
-    pub(super) fn dispatch_pattern_plugins_fold(&mut self) {
-        if self.plugins.is_empty() {
-            return;
-        }
-        let plugins = self.plugins.clone();
-        type Collected<'p, 'a> = (
-            &'p dyn plugin::FrameworkPlugin,
-            &'p PatternSpec,
-            &'static Query,
-            usize,
-            Vec<(u32, Node<'a>)>,
-            Span,
-        );
-        let mut collected: Vec<Collected<'_, 'a>> = Vec::new();
-        for p in plugins.all() {
-            for spec in p.patterns() {
-                if spec.language != "perl" || spec.phase != "fold" {
-                    continue;
-                }
-                let query = match cached_pattern_query(&spec.query) {
-                    Ok(q) => q,
-                    Err(e) => {
-                        log::error!(
-                            "plugin `{}` pattern `{}`: query compile failed: {}",
-                            p.id(),
-                            spec.name,
-                            e
-                        );
-                        continue;
-                    }
-                };
-                let (matches, _) = self.file_matches(query, |m| admits(query, m, || self.syntax));
-                crate::util::timings::record_pattern_matches(p.id(), &spec.name, matches.len());
-                for (pattern_index, caps) in matches {
-                    let caps = with_bound_args(spec, query, &caps);
-                    let span = union_span(&caps);
-                    collected.push((p, spec, query, pattern_index, caps, span));
-                }
-            }
-        }
-        collected.sort_by_key(|(_, _, _, _, _, s)| (s.start.row, s.start.column));
-
-        let groups = self.topic_group_spans.clone();
-        let mut gi = 0usize;
-        let mut base_stack: Vec<(Span, Option<String>)> = Vec::new();
-        let mut current_base: Option<String> = None;
-        let mut dispatched: HashSet<(String, String, Span)> = HashSet::new();
-
-        for (p, spec, query, pattern_index, caps, mspan) in collected {
-            let point = mspan.start;
-            // Leave group frames the replay has passed (inner frames
-            // sit on top, so inner-first restore order is automatic).
-            while let Some((gspan, _)) = base_stack.last() {
-                if (point.row, point.column) > (gspan.end.row, gspan.end.column) {
-                    let (_, saved) = base_stack.pop().expect("checked non-empty");
-                    current_base = saved;
-                } else {
-                    break;
-                }
-            }
-            // Enter group frames that contain this match.
-            while gi < groups.len() {
-                let g = groups[gi];
-                if (g.start.row, g.start.column) > (point.row, point.column) {
-                    break;
-                }
-                if crate::model::file_analysis::contains_point(&g, point) {
-                    base_stack.push((g, current_base.clone()));
-                }
-                gi += 1;
-            }
-
-            let key = (p.id().to_string(), spec.name.clone(), mspan);
-            if dispatched.contains(&key) {
-                continue;
-            }
-            let pkg = self.package_at_point(point);
-            let uses = self.package_uses.get(&pkg).cloned().unwrap_or_default();
-            let parents = self.transitive_parents(&pkg);
-            let tq = plugin::TriggerQuery {
-                package_uses: &uses,
-                package_parents: &parents,
-            };
-            let fires = plugin::trigger_fires(p.triggers(), &tq);
-            // Cross-file `ClassIsa` deferral, same rule as the walk phase.
-            let gate_prefixes = if fires {
-                Vec::new()
-            } else {
-                Self::cross_file_gate_prefixes(p.triggers())
-            };
-            let receiver = if fires || gate_prefixes.is_empty() {
-                None
-            } else {
-                Self::pattern_receiver(spec, query, &caps)
-            };
-            let defer =
-                !fires && !gate_prefixes.is_empty() && (!parents.is_empty() || receiver.is_some());
-            if !fires && !defer {
-                continue;
-            }
-            dispatched.insert(key);
-            crate::util::timings::record_pattern_dispatch(p.id(), &spec.name);
-
-            let pkg_for_gate = pkg.clone();
-            let saved = std::mem::replace(&mut self.current_package, Some(pkg.clone()));
-            let mctx = self.build_match_context(
-                spec,
-                query,
-                pattern_index,
-                &caps,
-                mspan,
-                pkg,
-                uses,
-                parents,
-                current_base.as_deref(),
-                p.id(),
-            );
-            let actions = p.on_match(&spec.name, &mctx);
-            if !actions.is_empty() {
-                self.framework_read.extend(caps.iter().map(|(_, n)| n.id()));
-            }
-            if defer {
-                self.record_gated_pattern_emission(
-                    p.id(),
-                    gate_prefixes,
-                    pkg_for_gate,
-                    receiver,
-                    mspan.start,
-                    actions,
-                );
-                self.current_package = saved;
-                continue;
-            }
-            let gate = receiver_gate_for(query, pattern_index);
-            let receiver_hint = gate.as_ref().and_then(|g| {
-                let node = caps
-                    .iter()
-                    .find(|(ix, _)| *ix == g.capture_index)
-                    .map(|(_, n)| *n)?;
-                match self.invocant_type_at_node(node) {
-                    Some(InferredType::ClassName(c)) => Some(c),
-                    _ => None,
-                }
-            });
-            let match_scope = self.scope_at_point(mspan.start);
-            self.scope_stack.push(match_scope);
-            for a in actions {
-                // Same loader-config witness rule as the walk phase: a
-                // PluginLoad's config value must carry an Expr witness at
-                // `config_span` or `record_loader_shapes`' cross-file join
-                // silently loses the shape — the phases must not diverge.
-                if let plugin::EmitAction::PluginLoad {
-                    config_span: Some(cfg),
-                    ..
-                } = &a
-                {
-                    if let Some((_, node)) =
-                        caps.iter().find(|(_, n)| node_to_span(*n) == *cfg)
-                    {
-                        self.emit_expr_witness(*node);
-                    }
-                }
-                if let plugin::EmitAction::SetRouteBase { controller } = &a {
-                    current_base = Some(controller.clone());
-                    continue;
-                }
-                if let (
-                    Some(g),
-                    plugin::EmitAction::DispatchCall {
-                        name,
-                        dispatcher,
-                        owner,
-                        span,
-                        ..
-                    },
-                ) = (&gate, &a)
-                {
-                    // Global handlers carry no receiver gate — ungated path.
-                    if let HandlerOwner::Class(owner_class) = owner {
-                        self.provisional_dispatches.push(ReceiverGated::new(
-                            g.target_class.clone(),
-                            DispatchCandidate {
-                                name: name.clone(),
-                                span: *span,
-                                dispatcher: dispatcher.clone(),
-                                owner_class: owner_class.clone(),
-                                receiver_class: receiver_hint.clone(),
-                                call_span: mspan,
-                            },
-                        ));
-                        continue;
-                    }
-                }
-                self.apply_emit_action(p.id().to_string(), a);
-            }
-            self.scope_stack.pop();
-            self.current_package = saved;
-        }
-    }
 
     /// A pattern matched syntactically but its `ClassIsa` trigger did NOT
     /// fire against LOCAL ancestry (rule #1: the builder is index-free, so
@@ -1271,7 +1054,7 @@ impl<'a> Builder<'a> {
                 }
                 EmitAction::Handler {
                     name, owner, dispatchers, params, span, selection_span,
-                    display, hide_in_outline, outline_label, verb, callable: _,
+                    display, hide_in_outline, outline_label, verb, callable: _, qualifier,
                 } => {
                     symbols.push(GatedSymbol {
                         name,
@@ -1283,6 +1066,7 @@ impl<'a> Builder<'a> {
                             dispatchers: dispatchers.into(),
                             params: params.into_iter().map(Into::into).collect(),
                             runs: None,
+                            qualifier: qualifier.map(|q| Box::new(q.of(plugin_id))),
                         },
                         presentation: crate::model::file_analysis::Presentation {
                             hide_in_outline,
@@ -1316,9 +1100,9 @@ impl<'a> Builder<'a> {
                         return_type,
                     });
                 }
-                EmitAction::DispatchCall { name, dispatcher, owner, span, .. } => {
+                EmitAction::DispatchCall { name, dispatcher, owner, span, qualifier, .. } => {
                     refs.push(GatedRef {
-                        kind: RefKind::DispatchCall { dispatcher, args: None },
+                        kind: RefKind::DispatchCall { dispatcher, args: None, qualifier: qualifier.map(Into::into) },
                         span,
                         target_name: name,
                         access: crate::model::file_analysis::AccessKind::Read,
@@ -1390,8 +1174,6 @@ impl<'a> Builder<'a> {
         package: String,
         package_uses: Vec<String>,
         package_parents: Vec<String>,
-        topic_base: Option<&str>,
-        ns: &str,
     ) -> MatchContext {
         let names = query.capture_names();
         let quants = query.capture_quantifiers(pattern_index);
@@ -1419,7 +1201,7 @@ impl<'a> Builder<'a> {
                 .unwrap_or(&[]);
             let datas: Vec<CaptureData> = nodes
                 .iter()
-                .map(|n| self.project_capture(*n, projections, topic_base, ns))
+                .map(|n| self.project_capture(*n, projections))
                 .collect();
             let many = matches!(
                 quants.get(idx as usize),
@@ -1457,8 +1239,6 @@ impl<'a> Builder<'a> {
         &mut self,
         node: Node<'a>,
         projections: &[String],
-        topic_base: Option<&str>,
-        ns: &str,
     ) -> CaptureData {
         let wants = |k: &str| projections.iter().any(|p| p == k);
         let mut data = CaptureData {
@@ -1479,8 +1259,6 @@ impl<'a> Builder<'a> {
             isa: None,
             ref_sub_name: None,
             call_name: None,
-            brand: Vec::new(),
-            topic_base: None,
         };
         if wants("str")
             || wants("strs")
@@ -1547,25 +1325,6 @@ impl<'a> Builder<'a> {
         }
         if wants("call_name") {
             data.call_name = self.invocant_call_name(node);
-        }
-        if wants("brand") {
-            data.brand = self
-                .invocant_type_at_node(node)
-                .map(|t| {
-                    t.marks()
-                        .iter()
-                        .filter(|m| m.ns == ns)
-                        .map(|m| (m.key.clone(), m.value.clone()))
-                        .collect()
-                })
-                .unwrap_or_default();
-        }
-        if wants("topic_base") {
-            if let (Some(dsl), Some(callee)) = (self.active_topic_dsl(), self.invocant_call_name(node)) {
-                if dsl.verbs.iter().any(|v| *v == callee) {
-                    data.topic_base = topic_base.map(str::to_string);
-                }
-            }
         }
         if wants("is_package_receiver") {
             // The emit-hook path's `is_pkg_call` asks the same helper.

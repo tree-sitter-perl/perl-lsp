@@ -1,5 +1,26 @@
 use super::*;
 
+/// The controller class token a route's MethodCall reads off its
+/// `->to(...)` value's marks at query time.
+fn route_invocant(fa: &FileAnalysis, r: &Ref) -> Option<String> {
+    match &r.kind {
+        RefKind::MethodCall { invocant: crate::model::conventions::Invocant::Marked(m), .. } => {
+            fa.mark_at(m.value, &m.plugin, &m.key, None)
+        }
+        _ => None,
+    }
+}
+
+/// A Handler's name as a dispatch spells it: its qualifier, read at query
+/// time, joined to its name.
+fn handler_spelled(fa: &FileAnalysis, s: &Symbol) -> String {
+    let read = match &s.detail {
+        SymbolDetail::Handler { qualifier: Some(q), .. } => fa.handler_qualifier(q, None),
+        _ => None,
+    };
+    crate::model::file_analysis::HandlerSeen { sym: s, qualifier: read.as_deref(), provenance: "" }.spelled()
+}
+
 // ---- Framework plugin integration ----
 
 /// End-to-end: the bundled `mojo-events` Rhai plugin should synthesize a
@@ -221,6 +242,7 @@ sub run {
             kind: TargetKind::Handler {
                 owner: HandlerOwner::Class("Producer".to_string()),
                 name: "ready".to_string(),
+                qualifier: None,
             },
             method_classes: Vec::new(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
         },
@@ -755,8 +777,8 @@ $r->post('/users')->to(controller => 'Users', action => 'create');
         "one Handler symbol per route so outline + workspace-symbol find them"
     );
 
-    let names: std::collections::HashSet<&str> =
-        route_syms.iter().map(|s| s.name.as_str()).collect();
+    let names: std::collections::HashSet<String> =
+        route_syms.iter().map(|s| handler_spelled(&fa, s)).collect();
     assert!(
         names.contains("Users#list"),
         "route identity `Users#list` present; got: {:?}",
@@ -884,7 +906,7 @@ $r->get('/users')->to('Users#list');
     );
     let r = route_refs
         .iter()
-        .find(|r| matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.text() == "Users"))
+        .find(|r| route_invocant(&fa, r).as_deref() == Some("Users"))
         .expect("MethodCall with invocant=Users");
 
     // Sanity: ref span covers the string literal so cursor anywhere
@@ -910,8 +932,7 @@ $r->get('/users')->to(controller => 'Users', action => 'list');
     let fa = build_fa(src);
 
     let has_ref = fa.refs().iter().any(|r| {
-        matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.text() == "Users")
-            && r.target_name == "list"
+        route_invocant(&fa, r).as_deref() == Some("Users") && r.target_name == "list"
     });
     assert!(
         has_ref,
@@ -994,7 +1015,7 @@ $r->get('/users')->to('Users#list');
     let route_handler = fa
         .symbols()
         .iter()
-        .find(|s| s.kind == SymKind::Handler && s.name == "Users#list")
+        .find(|s| s.kind == SymKind::Handler && handler_spelled(&fa, s) == "Users#list")
         .expect("Users#list Handler");
 
     if let SymbolDetail::Handler { dispatchers, .. } = &route_handler.detail {
@@ -1373,7 +1394,7 @@ fn helper_and_route_with_same_leaf_name_do_not_cross_link() {
     let src = r#"
 package MyApp;
 use Mojolicious::Lite;
-
+my $app = Mojolicious->new;
 $app->helper('users.create', sub ($c, $user) {});
 $app->routes->post('/users')->to(controller => 'Users', action => 'create');
 "#;
@@ -1403,8 +1424,7 @@ $app->routes->post('/users')->to(controller => 'Users', action => 'create');
         .refs()
         .iter()
         .find(|r| {
-            matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.text() == "Users")
-                && r.target_name == "create"
+            route_invocant(&fa, r).as_deref() == Some("Users") && r.target_name == "create"
         })
         .expect("route should emit MethodCall create@Users");
 

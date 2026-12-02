@@ -347,6 +347,31 @@ impl HandlerArgs {
     }
 }
 
+/// A read of one of the emitting plugin's marks off the value at `at`
+/// (`docs/adr/brands.md`). It names the value, not the mark's content, so the
+/// read happens at query time with the index in hand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkRead {
+    pub at: Span,
+    pub key: String,
+}
+
+/// A handler qualifier as a plugin declares it: its `key` mark on the value
+/// at `at`, joined to the name by `sep` for display.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QualifierRead {
+    pub at: Span,
+    pub key: String,
+    pub sep: String,
+}
+
+impl QualifierRead {
+    /// The qualifier as the model stores it: the read names its plugin.
+    pub fn of(self, plugin: &str) -> crate::model::file_analysis::HandlerQualifier {
+        crate::model::file_analysis::HandlerQualifier { plugin: plugin.to_string(), at: self.at, key: self.key, sep: self.sep }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EmitAction {
     // ==== Data emissions ====
@@ -357,15 +382,16 @@ pub enum EmitAction {
     /// `->to('ctrl#…')` emits it when the receiver is its declared
     /// base-setter verb. Core never parses route specs.
     SetRouteBase {
-        controller: String,
+        at: Span,
+        on_class: String,
     },
 
     /// Mark the value of the method call spanning `at` (`InferredType::
     /// overlay`): `set` lands in the emitting plugin's namespace and `drop`
     /// keys leave it, applied only when the call's value is an `on_class`
     /// instance. The marks then ride the value through assignment and
-    /// receiver-returning calls; a later match reads them back through the
-    /// `brand` projection (`docs/adr/brands.md`).
+    /// receiver-returning calls, and a query reads them back off the value
+    /// (`docs/adr/brands.md`).
     Brand {
         at: Span,
         on_class: String,
@@ -540,6 +566,10 @@ pub enum EmitAction {
         /// an anonymous callback's keys are the handler's named inputs.
         #[serde(default)]
         callable: Option<crate::model::witnesses::WitnessAttachment>,
+        /// The rest of the handler's identity, read at query time off the
+        /// plugin's own mark on a value (`HandlerQualifier`).
+        #[serde(default)]
+        qualifier: Option<QualifierRead>,
     },
     /// Emit a call-site reference for a Handler — e.g. the cursor is on
     /// `'ready'` in `$x->emit('ready', ...)`. `dispatcher` is the
@@ -557,6 +587,10 @@ pub enum EmitAction {
         /// their keys are the handler's named inputs.
         #[serde(default)]
         args: Option<HandlerArgs>,
+        /// The qualifier the call names beside `name` (`alerts` in
+        /// `url_for('alerts#list')`).
+        #[serde(default)]
+        qualifier: Option<String>,
     },
     /// Emit a MethodCall reference pointing at a named method on a known
     /// class. Used where a string or other expression represents a
@@ -603,6 +637,11 @@ pub enum EmitAction {
         /// Tail is opt-in — the plugin must ask for it.
         #[serde(default)]
         bridged: Option<crate::model::conventions::BridgedMatch>,
+        /// The invocant is the `key` mark this plugin laid on the value at
+        /// `at`, read at query time (`Invocant::Marked`); `invocant` is then
+        /// unused and `bridged` says how the read token matches a class.
+        #[serde(default)]
+        invocant_mark: Option<MarkRead>,
     },
     /// Emit a diagnostic at a span — the pluggable-lint channel. A
     /// pattern selects the sites, `on_match` decides, and the
@@ -868,15 +907,6 @@ pub struct PatternSpec {
     /// Which grammar this query targets. Default "perl".
     #[serde(default = "default_pattern_language")]
     pub language: String,
-    /// When this pattern dispatches. `"walk"` (default) = post-walk,
-    /// pre-fold — the slot for declaration shapes. `"fold"` = after
-    /// the worklist fold's PostFold pass, when chain typing has
-    /// settled — the slot for patterns whose projections read
-    /// fold-derived state (route brands, resolved invocants). Fold
-    /// matches dispatch in document order with the topic-route base
-    /// replayed, so `SetRouteBase` emissions scope correctly.
-    #[serde(default = "default_pattern_phase")]
-    pub phase: String,
     /// Tree-sitter query source. Standard text predicates (`#eq?`,
     /// `#match?`, `#any-of?`, …) are evaluated by the query engine at
     /// match time, structural ones (`#has-parent?`, `#has-ancestor?` and
@@ -917,10 +947,6 @@ pub struct ArgBinding {
 
 fn default_pattern_language() -> String {
     "perl".to_string()
-}
-
-fn default_pattern_phase() -> String {
-    "walk".to_string()
 }
 
 fn default_diag_severity() -> String {
@@ -994,16 +1020,6 @@ pub struct CaptureData {
     /// A generic syntax fact; plugins match their own DSL verbs.
     #[serde(default)]
     pub call_name: Option<String>,
-    /// Projection `brand` — the marks this node's value carries in the
-    /// matching plugin's own namespace, as `[[key, value], …]`. Fold-phase
-    /// patterns only: marks settle with the fold.
-    #[serde(default)]
-    pub brand: Vec<(String, String)>,
-    /// Projection `topic_base` — when this node is a CALL to the active
-    /// topic DSL's verb, the base the replayed topic-route stack has in
-    /// force there (what an earlier `SetRouteBase` set). Fold-phase only.
-    #[serde(default)]
-    pub topic_base: Option<String>,
     /// Projection `isa` — the resolved `isa` option type in a
     /// `has`-style option tail (string vocabulary via the framework
     /// mode, constructor calls via the `type_constraint_*` fold).
