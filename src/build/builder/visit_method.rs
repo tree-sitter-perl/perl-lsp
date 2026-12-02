@@ -331,7 +331,7 @@ impl<'a> Builder<'a> {
                 // mark the ref so `emit_method_call_return_edges` skips its
                 // standard `Edge(Member)` — that edge would resolve to
                 // plain `resultset` and mask the row-class arg.
-                if let Some(ty) = self.extract_resultset_parametric(node) {
+                if let Some(re) = self.extract_resultset_parametric(node) {
                     self.parametric_emitted_refs.insert(idx);
                     let r_span = self.refs[idx].span;
                     self.push_witness(crate::model::witnesses::Witness {
@@ -341,7 +341,12 @@ impl<'a> Builder<'a> {
                         source: crate::model::witnesses::WitnessSource::Builder(
                             "parametric_resultset".into(),
                         ),
-                        payload: crate::model::witnesses::WitnessPayload::InferredType(ty.clone()),
+                        payload: match re {
+                            crate::model::witnesses::ReturnExpr::Concrete(t) => {
+                                crate::model::witnesses::WitnessPayload::InferredType(t)
+                            }
+                            re => crate::model::witnesses::WitnessPayload::ReturnExpr(re),
+                        },
                         span: r_span,
                     });
 
@@ -752,8 +757,9 @@ impl<'a> Builder<'a> {
     /// First arg must be a string literal — a non-literal
     /// (variable, computed) means the row class is dynamic and
     /// we don't claim.
-    pub(super) fn extract_resultset_parametric(&self, node: Node<'a>) -> Option<InferredType> {
+    pub(super) fn extract_resultset_parametric(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::ReturnExpr> {
         use crate::model::file_analysis::ParametricType;
+        use crate::model::witnesses::ReturnExpr;
         if !node.is(Kind::MethodCallExpression) {
             return None;
         }
@@ -775,16 +781,19 @@ impl<'a> Builder<'a> {
                 || self.symbols.iter().any(|s| {
                     s.name == row_name && matches!(s.kind, SymKind::Package | SymKind::Class)
                 });
-            let row = if names_class {
-                crate::model::file_analysis::RowSource::Class(row_name)
-            } else {
-                let schema = node
-                    .field(Field::Invocant)
-                    .and_then(|inv| self.invocant_type_at_node(inv))
-                    .and_then(|t| t.class_name().map(str::to_string));
-                crate::model::file_analysis::RowSource::Moniker { moniker: row_name, schema }
-            };
-            return Some(InferredType::Parametric(ParametricType::ResultSet { base, row }));
+            if names_class {
+                let row = crate::model::file_analysis::RowSource::Class(row_name);
+                return Some(ReturnExpr::Concrete(InferredType::Parametric(ParametricType::ResultSet { base, row })));
+            }
+            // A moniker is scoped to the schema the receiver is, which
+            // another file may type: read at query time.
+            let invocant = node.field(Field::Invocant)?;
+            self.emit_expr_witness(invocant);
+            return Some(ReturnExpr::Operator(crate::model::witnesses::ParametricOp::MonikerRows {
+                base,
+                moniker: row_name,
+                schema: Box::new(ReturnExpr::Of(crate::model::witnesses::WitnessAttachment::Expr(node_to_span(invocant)))),
+            }));
         }
         None
     }

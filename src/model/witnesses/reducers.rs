@@ -1427,6 +1427,7 @@ impl WitnessReducer for ReturnExprReducer {
             WitnessAttachment::Symbol(_)
                 | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }
                 | WitnessAttachment::Expr(_)
+                | WitnessAttachment::Expression(_)
                 | WitnessAttachment::Variable { .. }
                 | WitnessAttachment::Place(_)
                 | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Holds, .. }
@@ -1544,6 +1545,13 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                 Some(InferredType::Parametric(ParametricType::Instance {
                     base: base.clone(),
                     args: out,
+                }))
+            }
+            ParametricOp::MonikerRows { base, moniker, schema } => {
+                let schema = eval_return_expr(schema, q).and_then(|t| t.dispatch_name().map(str::to_string));
+                Some(InferredType::Parametric(ParametricType::ResultSet {
+                    base: base.clone(),
+                    row: crate::model::file_analysis::RowSource::Moniker { moniker: moniker.clone(), schema },
                 }))
             }
         },
