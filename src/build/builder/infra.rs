@@ -53,11 +53,9 @@ impl<'a> Builder<'a> {
     /// Package/class name surrounding `node`. Reads the innermost
     /// containing scope's `package` field — set on both
     /// `package Foo;` and `class Foo { … }` entries, so this works
-    /// for either flavor of class declaration. Used by
-    /// `invocant_type_at_node` for `$self` / `shift` / `__PACKAGE__`
-    /// resolution post-walk, where `self.current_package` is stale
-    /// (it holds the walk's last-opened package, not the one
-    /// containing the node we're querying).
+    /// for either flavor of class declaration. Post-walk,
+    /// `self.current_package` is stale (it holds the walk's
+    /// last-opened package, not the one containing the node).
     pub(super) fn package_for_node(&self, node: Node<'a>) -> Option<String> {
         let scope_id = self.scope_at_point(node.start_position());
         let mut cur = Some(scope_id);
@@ -586,5 +584,42 @@ impl<'s> ScopeCursor<'s> {
             self.open.pop();
         }
         self.open.last().map_or(ScopeId(0), |s| s.id)
+    }
+}
+
+impl<'a> Builder<'a> {
+    /// The active topic-route DSL, when a plugin declared one whose
+    /// gating module is in scope. Core knows no names — the plugin
+    /// manifest carries the module, the verbs, and the scope function.
+    pub(super) fn active_topic_dsl(&self) -> Option<&plugin::TopicRouteDsl> {
+        self.topic_dsls.iter().find(|d| {
+            self.package_uses
+                .values()
+                .any(|ms| ms.iter().any(|m| *m == d.module))
+        })
+    }
+
+    /// Transitive parent walk within the current file. Depth-limited like
+    /// `resolve_method_in_ancestors`. Returns parents in BFS order. Used
+    /// for plugin trigger matching so a class that transitively extends
+    /// `Mojo::EventEmitter` (via an intermediate base) still fires its
+    /// plugins — matches Perl's own MRO behavior.
+    pub(super) fn transitive_parents(&self, pkg: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut stack: Vec<String> = self.package_parents.get(pkg).cloned().unwrap_or_default();
+        let mut depth = 0;
+        while let Some(p) = stack.pop() {
+            if depth > 20 { break; }
+            if !seen.insert(p.clone()) { continue; }
+            out.push(p.clone());
+            if let Some(grandparents) = self.package_parents.get(&p) {
+                for gp in grandparents {
+                    stack.push(gp.clone());
+                }
+            }
+            depth += 1;
+        }
+        out
     }
 }

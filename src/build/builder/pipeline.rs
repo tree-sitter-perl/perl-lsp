@@ -243,16 +243,15 @@ pub fn build_with_plugins(
     build_with_plugins_inner(tree, source, plugins, Entry { as_read: false, extra_re_fold: false })
 }
 
-/// Test-only entry: build the file, then re-run the worklist fold
-/// driver (`fold_to_fixed_point`) one extra time before finalizing.
+/// Test-only entry: build the file, then run the fold's passes
+/// (`run_fold_passes`) one extra time before finalizing.
 ///
 /// The fold is fully idempotent: the resulting
 /// `FileAnalysis` is byte-identical to a plain `build_with_plugins(...)`
 /// call — same `type_provenance`, same `sub_return_type_at_arity`
-/// answers, same witness counts. The two re-emittable passes inside
-/// `resolve_return_types` (arity-return emission, call-binding
-/// propagator) clear their prior outputs before re-emitting, so each
-/// fact lands in the bag exactly once regardless of iteration count.
+/// answers, same witness counts. Every pass clears its prior outputs
+/// before re-emitting, so each fact lands in the bag exactly once
+/// however many times the passes run.
 /// The `post_walk_fold_is_observably_idempotent` invariant test
 /// asserts the answer-level guarantee directly.
 #[cfg(test)]
@@ -445,7 +444,6 @@ fn build_once(
         call_bindings: Vec::new(),
         pod_texts: Vec::new(),
         package_parents: Default::default(),
-        invocant_memo: Default::default(),
         package_uses: std::collections::HashMap::new(),
         use_dedup: std::collections::HashSet::new(),
         dispatch_dedup: std::collections::HashSet::new(),
@@ -748,36 +746,20 @@ fn build_once(
     // to the cross-file lookup (`Callee::Function { local: None }`).
     bphase!("resolve_fwd_expr_witnesses", b.resolve_forward_expr_witnesses());
 
-    // Worklist driver: one fixed-point loop over reducer dispatch
-    // (`fold_to_fixed_point`); its re-emittable passes are clear-and-emit,
-    // so each fact lands once however many iterations run.
+    // The fold's passes, once each (`run_fold_passes`).
     let call_sites = crate::cst::NodeFacts::new(syntax.len(), std::mem::take(&mut b.call_sites));
-    bphase!("fold_to_fixed_point", b.fold_to_fixed_point());
-    // PostFold filled `invocant_class` on MethodCall refs after the
-    // worklist exited; re-emit method-call return edges so
-    // Expression(refidx) chases resolve through to
-    // Member{package, method} for any invocant freshly known.
-    // Then push array contributions: spans queryable through the
-    // freshly-published edges.
-    bphase!("emit_mc_return_edges", b.emit_method_call_return_edges());
+    bphase!("run_fold_passes", b.run_fold_passes());
     bphase!("emit_array_push_witns", b.emit_array_push_witnesses());
-    // Test-only: re-run the worklist fold one more time to pin
-    // idempotency. Production callers always pass `false`; only
-    // `build_with_plugins_extra_re_fold` flips this on. Re-running
-    // `fold_to_fixed_point` against a settled state should land in
-    // 1 iteration (loop sees `prev == cur` immediately) and produce
-    // a byte-identical FileAnalysis — including witness counts,
-    // unlike the pre-Phase-6 pipeline.
+    // Test-only: run the passes again over the settled bag, to pin that
+    // they are clear-and-emit (`build_with_plugins_extra_re_fold`).
     if extra_re_fold {
-        b.fold_to_fixed_point();
+        b.run_fold_passes();
     }
 
     // Post-pass: emit `HashKeyAccess` refs for even-position stringy
     // args on every resolved `MethodCall` ref (`MooApp->new(name => 'alice')`,
-    // helper-emitted controllers, etc.). Runs after `fold_to_fixed_point`
-    // so `invocant_class` is canonical against the bag — was a walk-time
-    // emission gated on the partially-resolved walk-time class, now it's
-    // a single post-walk pass that reads each ref's call site.
+    // helper-emitted controllers, etc.): a single post-walk pass that
+    // reads each ref's call site.
     bphase!("emit_mc_arg_keys", b.emit_method_call_arg_keys(&call_sites));
 
     // Post-pass: chained hashref-key accesses (`$obj->get_config->{host}`),
@@ -899,7 +881,7 @@ fn build_once(
 impl<'a> Builder<'a> {
     /// Push a `TypeConstraint` shape into the witness bag — Variable
     /// `InferredType` + class-assertion / FirstParam observation when
-    /// the type is a class identity. Walk-time and worklist callers go
+    /// the type is a class identity. Walk-time and fold callers go
     /// through here so `bag_query_variable` sees seeded types
     /// immediately. Mirrors `FileAnalysis::push_type_constraint`'s
     /// shape (the FA helper handles enrichment-time pushes after the
@@ -923,7 +905,7 @@ impl<'a> Builder<'a> {
     /// zero-width at the site, a `WitnessPayload::Reset`.
     /// `FrameworkAwareTypeFold` reads it as the cutoff every earlier belief
     /// dies at, and as the value only when nothing typed lands at or after
-    /// it. Idempotent per site, so the worklist fold can mint it each round.
+    /// it. Idempotent per site.
     pub(crate) fn push_reset_marker(&mut self, variable: String, scope: ScopeId, at: Point) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let w = self.bound_witness(Witness {
@@ -1059,8 +1041,7 @@ impl<'a> Builder<'a> {
     /// sites.
     ///
     /// Method-call return edges (`Expression(refidx) → Edge(Member{package, method})`)
-    /// are emitted later — by `emit_method_call_return_edges` from
-    /// inside the worklist, once `invocant_class` is filled.
+    /// are emitted later, by `emit_method_call_return_edges` in the fold.
     /// A sub a glob installs from a named sub is that sub: calling it
     /// returns what the sub returns and ends as it ends. Only a sub this
     /// file declares is followed; any other source leaves the installed

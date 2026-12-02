@@ -1,5 +1,5 @@
-//! Post-passes and the worklist fold: `fold_to_fixed_point`, chain-typing
-//! reducer passes, return-type seeding/writeback, bag query wrappers.
+//! Post-passes and the fold (`run_fold_passes`): arity unions, call
+//! `Invoke`s, member mirrors, return provenance, bag query wrappers.
 
 use super::*;
 
@@ -141,138 +141,49 @@ impl<'a> Builder<'a> {
         sym_by_name
     }
 
-    /// Fixed-point loop driving reducer dispatch. Each iteration runs
-    /// `resolve_return_types` (the reducer-dispatch driver) and the
-    /// mutation extension; when the snapshot of Sub/Method return types and
-    /// the bag's content stops moving, the lattice has settled and the loop
-    /// exits.
+    /// The fold's passes, once each. Every pass publishes edges or reads
+    /// the bag, and none feeds an earlier one, so the edge passes run first
+    /// and the readers after them: arity unions, call `Invoke`s and the
+    /// member mirrors, then tag narrowing and mutation extension, then the
+    /// return provenance `--dump-package` shows.
     ///
-    /// The re-emittable passes inside `resolve_return_types` are
-    /// **clear-and-emit**: they drop their prior outputs at the start of
-    /// every call so the bag stays canonical regardless of how many
-    /// iterations the loop runs.
-    ///
-    /// `MAX_FOLD_ITERATIONS` is the all-builds safety net: the lattice
-    /// argument (witnesses are monotonically appended; reduced answers
-    /// refine within a finite enum) guarantees termination, but a
-    /// dependency-tracking bug could let the snapshot oscillate. The
-    /// `debug_assert!` fires in dev so the regression is caught
-    /// immediately; in release we log and break to keep the LSP
-    /// responsive instead of spinning forever.
-    pub(super) fn fold_to_fixed_point(&mut self) {
-        use crate::model::witnesses::ReducerRegistry;
-        const MAX_FOLD_ITERATIONS: usize = 64;
+    /// Each pass is clear-and-emit, so running it again over a settled
+    /// bag lands the same witnesses (`build_with_plugins_extra_re_fold`).
+    pub(super) fn run_fold_passes(&mut self) {
+        use crate::util::ghost_stats::timed;
         let method_sym_by_name = self.build_method_sym_by_name();
-        // One registry for the entire fold — stateless/immutable, so sharing
-        // across snapshot queries and seed pass is safe.
-        let reg = ReducerRegistry::with_defaults();
-        let mut iters = 0usize;
-        self.bag.track_content();
-        let mut prev = self.fold_state_snapshot(&reg);
-        loop {
-            iters += 1;
-            debug_assert!(
-                iters < MAX_FOLD_ITERATIONS,
-                "type-inference fold did not converge in {iters} iterations — \
-                 lattice argument or dependency tracking is broken"
+        let reg = crate::model::witnesses::ReducerRegistry::with_defaults();
+        timed("fold::arity", || self.emit_arity_return_witnesses());
+        timed("fold::mc_edges", || self.emit_method_call_return_edges());
+        timed("fold::writeback", || self.write_back_sub_return_types());
+        timed("fold::tag_narrowing", || self.emit_tag_narrowing_witnesses());
+        timed("fold::mutation_ext", || {
+            let bindings: Vec<_> = self
+                .key_writes
+                .iter()
+                .map(|w| self.binding_of(&w.var_text, w.span.start, w.scope))
+                .collect();
+            let ctx = crate::model::witnesses::BagContext {
+                scopes: &self.scopes,
+                symbols: &self.symbols,
+                package_framework: &self.package_framework,
+                index: crate::model::witnesses::IndexReads::new(None),
+                package_parents: &self.package_parents,
+                app_surface_consumers: &self.app_surface_consumers,
+                lattice: crate::model::conventions::lattice_for(crate::model::conventions::PERL_LANGUAGE),
+
+                member_spaces: crate::model::conventions::member_spaces_for(crate::model::conventions::PERL_LANGUAGE),
+            };
+            crate::model::witnesses::emit_mutation_extension_witnesses(
+                &mut self.bag,
+                &ctx,
+                &self.key_writes,
+                true,
+                &bindings,
             );
-            if iters >= MAX_FOLD_ITERATIONS {
-                // Name the input: at corpus scale an un-located bail is
-                // unactionable. The bulk indexers set the thread's current
-                // file; other build sites (open docs) leave it unset.
-                let whom = crate::util::timings::current_file()
-                    .map(|f| format!(" in {f}"))
-                    .unwrap_or_default();
-                eprintln!(
-                    "perl-lsp: type-inference fold exceeded {MAX_FOLD_ITERATIONS} iterations{whom}; \
-                     bailing out to keep the LSP responsive"
-                );
-                break;
-            }
-            self.resolve_return_types(&reg, &method_sym_by_name);
-            // Mutation extension: fold key writes into variable shapes
-            // (re-emittable, clear-and-emit). After the return-type
-            // passes so call-binding-propagated shapes are visible.
-            {
-                let _t = crate::util::ghost_stats::ScopedNs::start("fold::mutation_ext");
-                let bindings: Vec<_> = self
-                    .key_writes
-                    .iter()
-                    .map(|w| self.binding_of(&w.var_text, w.span.start, w.scope))
-                    .collect();
-                let ctx = crate::model::witnesses::BagContext {
-                    scopes: &self.scopes,
-                    symbols: &self.symbols,
-                    package_framework: &self.package_framework,
-                    index: crate::model::witnesses::IndexReads::new(None),
-                    package_parents: &self.package_parents,
-                    app_surface_consumers: &self.app_surface_consumers,
-                    lattice: crate::model::conventions::lattice_for(crate::model::conventions::PERL_LANGUAGE),
-
-                    member_spaces: crate::model::conventions::member_spaces_for(crate::model::conventions::PERL_LANGUAGE),
-                };
-                crate::model::witnesses::emit_mutation_extension_witnesses(
-                    &mut self.bag,
-                    &ctx,
-                    &self.key_writes,
-                    true,
-                    &bindings,
-                );
-            }
-            let cur = crate::util::ghost_stats::timed("fold::snapshot", || {
-                self.fold_state_snapshot(&reg)
-            });
-            if cur == prev {
-                break;
-            }
-            prev = cur;
-        }
-        self.bag.untrack_content();
-        // Totals, not a line per file: at corpus scale the per-file form is
-        // 138k unreadable lines, and the average is what says whether the
-        // lattice is settling. `build::fold_to_fixed_point`'s sample count is
-        // the divisor.
-        crate::util::ghost_stats::count_by("build.fold_iterations", iters as u64);
-        crate::util::ghost_stats::count_by("build.fold_bag_len", self.bag.len() as u64);
-    }
-
-    /// Snapshot of the answers the worklist driver tracks for fixed
-    /// point detection: every Sub/Method's return type + the bag's
-    /// content. Two consecutive iterations producing the same snapshot
-    /// means no fold pass changed any sub's answer or any witness — the
-    /// lattice has settled.
-    ///
-    /// Content, not length: a clear-and-emit pass (call-binding, mutation
-    /// extension, …) re-pushes its witnesses every iteration, so it can
-    /// swap a closed shape for an open one at the same count, and a pass
-    /// that ran earlier in the iteration read the old one.
-    pub(super) fn fold_state_snapshot(
-        &self,
-        reg: &crate::model::witnesses::ReducerRegistry,
-    ) -> (Vec<(SymbolId, Option<InferredType>)>, u64) {
-        use crate::model::witnesses::{
-            FrameworkFact, ReducedValue, ReducerQuery, WitnessAttachment,
-        };
-        let ctx = self.bag_context();
-        let mut answers: Vec<(SymbolId, Option<InferredType>)> = self
-            .symbols
-            .iter()
-            .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
-            .map(|s| {
-                let att = WitnessAttachment::Symbol(s.id);
-                let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx));
-                let resolved = match reg.query(&self.bag, &q) {
-                    ReducedValue::Type(t) => Some(t),
-                    ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
-                };
-                // Marks are a value's, not a sub's return contract: the
-                // snapshot compares bases so a branded implicit return
-                // doesn't oscillate against the brandless writeback push.
-                (s.id, resolved.map(InferredType::into_unbranded))
-            })
-            .collect();
-        answers.sort_by_key(|(id, _)| id.0);
-        (answers, self.bag.content_fingerprint())
+        });
+        let return_provenance = timed("fold::seed", || self.seed_return_types_from_bag(&reg, &method_sym_by_name));
+        self.record_return_provenance(&return_provenance);
     }
 
     /// A list destructure of a resultset binds rows: `my ($a, $b) =
@@ -339,8 +250,8 @@ impl<'a> Builder<'a> {
     }
 
     /// Post-fold owner upgrade for variable derefs: `$row->{name}` where
-    /// `$row`'s class only settled during the worklist fold (RowOf
-    /// projections, chain assignments). `resolve_hash_key_owners` ran
+    /// `$row`'s class only settles once the fold's edges are in (RowOf
+    /// projections). `resolve_hash_key_owners` ran
     /// pre-fold and could only stamp the lexical `Variable` owner; this
     /// re-asks the canonical bag and promotes to `Class(C)` when the
     /// variable's type yields a class. Untyped variables keep their
@@ -421,33 +332,12 @@ impl<'a> Builder<'a> {
     }
 
 
-    /// The tiny reducer-dispatch driver. Each step is a named helper
-    /// below. The call-binding propagator and hash-key-owner fixup are
-    /// post-fold sync passes — conceptually "not reducers" and stay
-    /// procedural,
-    /// but factored out as named methods. The reducer registry
-    /// (`PluginOverrideReducer`, `ReturnExprReducer`,
-    /// `MemberReturnsReducer`, `SubReturnReducer`) lives in
-    /// `witnesses.rs` and folds the bag at query time.
-    pub(super) fn resolve_return_types(
-        &mut self,
-        reg: &crate::model::witnesses::ReducerRegistry,
-        method_sym_by_name: &std::collections::HashMap<String, Vec<usize>>,
-    ) {
-        use crate::util::ghost_stats::timed;
-        timed("fold::arity", || self.emit_arity_return_witnesses());
-        timed("fold::mc_edges", || self.emit_method_call_return_edges());
-        timed("fold::tag_narrowing", || self.emit_tag_narrowing_witnesses());
-        let return_provenance = timed("fold::seed", || self.seed_return_types_from_bag(reg, method_sym_by_name));
-        timed("fold::writeback", || self.write_back_sub_return_types(&return_provenance));
-    }
-
     /// Re-emittable: every `MethodCall` ref's value is published as
     /// `Expression(refidx) → Invoke{..}` — the method on the receiver's
     /// full type, at the call's own args.
     ///
-    /// Clear-and-emit on tag `method_call_return` so repeat calls
-    /// inside the worklist driver stay idempotent.
+    /// Clear-and-emit on tag `method_call_return`, so a repeat run stays
+    /// idempotent.
     pub(super) fn emit_method_call_return_edges(&mut self) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
 
@@ -542,10 +432,7 @@ impl<'a> Builder<'a> {
 
     /// Generic registry query against any attachment shape.
     /// `bag_query_expr_span` is a thin wrapper for the common
-    /// `Expr(span)` case; the coderef-call arm of
-    /// `invocant_type_at_node` uses this to chase a CodeRef's
-    /// `return_edge` (which can be `Expr(body_last)` for anon
-    /// literals or `Member{owner, name}` for `\&foo`).
+    /// `Expr(span)` case.
     pub(super) fn bag_query_attachment(
         &self,
         att: &crate::model::witnesses::WitnessAttachment,
@@ -557,9 +444,7 @@ impl<'a> Builder<'a> {
     /// `arity_hint` and `receiver` into the registry query so
     /// `ReturnExprReducer` (UnionOnArgs branches, Receiver
     /// substitution, Operator(RowOf, Receiver) projections) can
-    /// answer with the right arm. Used by the chain typer's
-    /// coderef-call / dynamic-method-call arms where the call
-    /// site contributes both pieces of context.
+    /// answer with the right arm.
     pub(super) fn bag_query_attachment_with(
         &self,
         att: &crate::model::witnesses::WitnessAttachment,
@@ -623,66 +508,6 @@ impl<'a> Builder<'a> {
         crate::model::witnesses::query_place_type(&self.bag, &self.bag_context(), place, scope, crate::model::witnesses::ReadPoint::position(point))
     }
 
-    /// Bag-routed lookup for a sub's return type by name. Goes through
-    /// `query_sub_return_type` so symbol-declarative arity dispatch
-    /// (`ReturnExprReducer` on `UnionOnArgs`), the per-Symbol stored
-    /// return (`SubReturnReducer`), and cross-file imports (recurse
-    /// into the cached module's bag) all compose. `arity_hint` is
-    /// `None` for the
-    /// chain-typer's invocant resolution since chain typing wants
-    /// "what does this sub return when called as I see it being
-    /// called" — for invocant resolution that's typically the
-    /// zero-arg form (a chain like `app->routes` calls `app()` then
-    /// `routes()` on its return).
-    pub(super) fn bag_query_named_sub(&self, name: &str, arity_hint: Option<u32>) -> Option<InferredType> {
-        let ctx = self.bag_context();
-        crate::model::witnesses::query_sub_return_type(
-            &self.bag,
-            &self.symbols,
-            name,
-            arity_hint,
-            None,
-            Some(&ctx),
-        )
-    }
-
-    /// Bag-routed lookup for a method-call expression's return type
-    /// at its `Expr(span)`, where its brand overlays sit too. Mirrors `FileAnalysis::method_call_return_type_via_bag`
-    /// but reads `&self.bag` (the in-progress builder bag). Includes
-    /// the `FirstParam → ClassName` projection so chain-typer
-    /// consumers see a concrete class instead of a parametric type.
-    ///
-    /// `receiver` populates `q.receiver` so `ReturnExpr::Receiver` /
-    /// `Operator(RowOf(Receiver))` substitution evaluates correctly
-    /// at the chase. Direct method calls (`$rs->find(...)`) pass the
-    /// invocant's resolved type — for DBIC, that's the
-    /// `Parametric(ResultSet)` flowing through chain typing.
-    pub(super) fn bag_query_call(
-        &self,
-        span: Span,
-        arity_hint: Option<u32>,
-        receiver: Option<InferredType>,
-    ) -> Option<InferredType> {
-        use crate::model::witnesses::{
-            FrameworkFact, ReducedValue, ReducerQuery, ReducerRegistry,
-            WitnessAttachment,
-        };
-        let att = WitnessAttachment::Expr(span);
-        let reg = ReducerRegistry::with_defaults();
-        let ctx = self.bag_context();
-        let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx))
-            .with_arity(arity_hint)
-            .with_receiver(receiver);
-        match reg.query(&self.bag, &q) {
-            ReducedValue::Type(InferredType::FirstParam { package }) => {
-                Some(InferredType::ClassName(package))
-            }
-            ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
-        }
-    }
-
-
     /// Step 2: emit a `UnionOnArgs` `ReturnExpr` per arity-
     /// discriminated sub on `Symbol(sub_id)` and
     /// `Member{owner, name}`. The bag's `ReturnExprReducer`
@@ -698,9 +523,6 @@ impl<'a> Builder<'a> {
     ///
     /// Idempotent across re-runs — clears every prior
     /// `arity_detection` witness from the bag before re-emitting.
-    /// The worklist driver calls `resolve_return_types` repeatedly
-    /// until fixed point; without this clear-and-emit, each
-    /// iteration would duplicate every arity witness in the bag.
     pub(super) fn emit_arity_return_witnesses(&mut self) {
         use crate::model::witnesses::{
             ArgGuard, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource,
@@ -976,6 +798,23 @@ impl<'a> Builder<'a> {
         return_provenance
     }
 
+    /// Record what answered each sub's return, for `--dump-package`. An
+    /// upstream `PluginOverride` / `Delegation` provenance was never put in
+    /// the map, so it stays.
+    fn record_return_provenance(
+        &mut self,
+        return_provenance: &std::collections::HashMap<String, crate::model::file_analysis::TypeProvenance>,
+    ) {
+        for sym in &self.symbols {
+            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
+                continue;
+            }
+            if let Some(prov) = return_provenance.get(&sym.name) {
+                self.type_provenance.insert(sym.id, prov.clone());
+            }
+        }
+    }
+
     /// Step 7: writeback. Mirror per-sym answers onto
     /// `Member{owner, name}` for the primary sym of each
     /// `(class, name)` pair, plus plugin-namespace bridges and
@@ -1004,40 +843,14 @@ impl<'a> Builder<'a> {
     ///
     /// Idempotent across re-runs: `bag.remove_by_source_tag("local_return")`
     /// (and `"plugin_bridge"` / `"inheritance"`) at the start of every
-    /// call drops the prior pass's witnesses before re-emitting. The
-    /// worklist driver calls `resolve_return_types` repeatedly until
-    /// fixed point; without this clear-and-emit, each iteration would
-    /// duplicate every sub's writeback witnesses.
-    pub(super) fn write_back_sub_return_types(
-        &mut self,
-        return_provenance: &std::collections::HashMap<
-            String,
-            crate::model::file_analysis::TypeProvenance,
-        >,
-    ) {
+    /// call drops the prior pass's witnesses before re-emitting.
+    pub(super) fn write_back_sub_return_types(&mut self) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
 
         self.bag.remove_by_source_tag("local_return");
         self.bag.remove_by_source_tag("plugin_bridge");
         self.bag.remove_by_source_tag("inheritance");
 
-        // The bag is canonical — walk-time synthesis pushes
-        // `Symbol(sid)` witnesses directly (Plugin overrides, plugin
-        // synth, return arm chains, implicit-return edges from
-        // `populate_witness_bag`, ReturnExpr arity unions). The seed
-        // pass's job is purely to read the registry's answer per sym
-        // and surface it in the name-keyed `return_types` map for
-        // downstream consumers (call-binding propagation, hash-key
-        // fixup). Writeback (below) mirrors per-sym answers onto
-        // `Member` via edges.
-        for sym in &self.symbols {
-            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                continue;
-            }
-            if let Some(prov) = return_provenance.get(&sym.name) {
-                self.type_provenance.insert(sym.id, prov.clone());
-            }
-        }
         // Publish `Member{owner, name} → Edge(Symbol(sid))`
         // for the primary sym of each (class, name) pair. The edge
         // routes class-keyed queries to the sym's own bag answer
@@ -1207,11 +1020,9 @@ impl<'a> Builder<'a> {
     /// Mechanism: pushes a Plugin-source `InferredType` witness onto
     /// `Symbol(sym_id)`. The `PluginOverrideReducer` priority
     /// short-circuit (witnesses.rs) makes that witness dominate any
-    /// inferred Symbol+InferredType evidence in the same fold. Direct
-    /// writes to `Symbol.return_type` happen later in
-    /// `resolve_return_types`, sourced from the bag — this keeps the
-    /// override flow uniform with the rest of the type-inference
-    /// pipeline (no parallel "pinned by override" path).
+    /// inferred Symbol+InferredType evidence — the override flows like
+    /// the rest of the type-inference pipeline (no parallel "pinned by
+    /// override" path).
     pub(super) fn apply_type_overrides(&mut self) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
 

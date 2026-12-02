@@ -75,7 +75,7 @@ would silently surface as a type the analyzer can't name.
 
 ### `Receiver` is a placeholder, evaluated at the consumer
 
-The chain typer threads each call's invocant as `q.receiver`.
+A call's `Invoke` threads its invocant as `q.receiver`.
 `Receiver` evaluates to whatever the caller asks about — and the
 same declaration answers the direct call (`$rs->find(...)`),
 the coderef-of-method (`\&MyRS::find; $cb->($rs, ...)`), and the

@@ -25,9 +25,8 @@ use std::sync::Arc;
 
 /// Rounds a single flush may take before it is declared non-convergent.
 ///
-/// The all-builds safety net, same role as `MAX_FOLD_ITERATIONS` one tier
-/// down: convergence is a property of the lattice, not of this number, and a
-/// flush that reaches the cap has found a bug rather than a deep chain. Real
+/// The all-builds safety net: convergence is a property of the lattice, not
+/// of this number, and a flush that reaches the cap has found a bug rather than a deep chain. Real
 /// dependency chains in a workspace are single digits.
 pub const MAX_FLUSH_ROUNDS: usize = 32;
 

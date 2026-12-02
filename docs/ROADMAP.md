@@ -47,11 +47,6 @@ wait on the whole-program engine); Epics 4 and 7 carry pointers back to it.
 Small items that have no epic home and need none. Take them
 opportunistically; each is a commit, not an arc.
 
-- Fold safety net: `eprintln!` → `tracing::error!` at the release-mode
-  `MAX_FOLD_ITERATIONS` break, plus a synthetic-oscillator test so it
-  can't bit-rot.
-- Full-bag scans in `apply_chain_typing_assignments` — index when
-  profiling flags them.
 - Cursor-context qualified-path/invocant detection should ask the tree,
   not byte-walk (`extract_package_from_prefix` and sibling).
 - `return_via_edge` chases lack `TypeProvenance` — stamp

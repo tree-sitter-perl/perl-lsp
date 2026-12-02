@@ -128,9 +128,9 @@ impl<'a> Builder<'a> {
     /// `Some(0)` both attach here and the reducer picks by `arity_hint`
     /// (without this, `level(1)` returns the getter's `String` instead
     /// of the writer's invocant type). Class-keyed so `Sweet::flavor` /
-    /// `Sour::flavor` stay independent. The chain typer's coderef-edge,
-    /// dynamic-method, and direct-method routes all hit this attachment
-    /// with their call-site receiver, so substitution answers uniformly.
+    /// `Sour::flavor` stay independent. A call's `Invoke` (direct,
+    /// coderef-of-method, dynamic-method) hits this attachment with its
+    /// call-site receiver, so substitution answers uniformly.
     ///
     /// Branch ordering is the caller's responsibility (each framework
     /// knows its arm shape): `Empty` / `Exact(N)` first, `AtLeast(N)`
@@ -592,11 +592,9 @@ impl<'a> Builder<'a> {
                     );
 
                     // Symbol-declarative ReturnExpr for class-keyed
-                    // dispatch. The chain typer's `Member{package,
-                    // name}` chase (direct call, coderef-of-method,
-                    // dynamic-method) substitutes `q.receiver` for
-                    // `Receiver`, evaluating to the call's invocant
-                    // class for fluent return.
+                    // dispatch. A call's `Member{package, name}` chase
+                    // substitutes `q.receiver` for `Receiver`, evaluating
+                    // to the call's invocant class for fluent return.
                     let getter_arm = getter_type.clone().map(|re| (crate::model::witnesses::ArgGuard::Empty, re));
                     let writer_arm = (
                         crate::model::witnesses::ArgGuard::AtLeast(1),

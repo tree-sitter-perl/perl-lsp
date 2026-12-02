@@ -711,13 +711,9 @@ sub action {
 /// **Composition: rebound coderef in helper arg slot.** Same end
 /// result as `…composes_in_file` but the callback is bound to a
 /// scalar first (`my $body = sub { … }; $app->helper(name =>
-/// $body)`). Forces the chain typer + bag's `CodeRef.return_edge`
-/// to carry through the rebinding — `infer_expression_type` only
-/// fires for literal-in-arg-slot, so the rebind path comes from
-/// `invocant_type_at_node` resolving `$body` to the bag-typed
-/// CodeRef. If `callable_return_edge` is reachable through both
-/// shapes, the helper's synthesized return Edges into the body
-/// the same way and the `name`-key resolution composes.
+/// $body)`). The bag's `CodeRef.return_edge` has
+/// to carry through the rebinding: the helper returns what calling
+/// `$body`'s value returns (`return_via_call`), read at query time.
 #[test]
 fn mojo_helper_returning_resultset_via_rebound_coderef_composes() {
     let src = "

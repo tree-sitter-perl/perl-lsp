@@ -1032,3 +1032,34 @@ fn arg_places(elements: &[Node]) -> Vec<crate::model::file_analysis::ArgPlace> {
         })
         .collect()
 }
+
+impl<'a> Builder<'a> {
+    /// Read a string-ish arg node's literal value (string content or
+    /// bareword/autoquoted key text). `None` for non-literal args.
+    pub(super) fn literal_arg_string(&self, arg: Node<'a>) -> Option<String> {
+        match arg.kind_of() {
+            Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
+                crate::cst::string_content_text(arg, self.source)
+            }
+            Kind::AutoquotedBareword | Kind::Bareword => {
+                arg.utf8_text(self.source).ok().map(|s| s.to_string())
+            }
+            _ => None,
+        }
+    }
+
+    /// The called function's name when `inv` is a call — the generic
+    /// syntax fact the `call_name` projection carries to plugins.
+    pub(super) fn invocant_call_name(&self, inv: Node<'a>) -> Option<String> {
+        if !matches!(
+            inv.kind_of(),
+            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
+        ) {
+            return None;
+        }
+        inv.field(Field::Function)?
+            .utf8_text(self.source)
+            .ok()
+            .map(str::to_string)
+    }
+}

@@ -503,8 +503,7 @@ publishes the next generation atomically:
   frozen baseline every time — comparing against the baseline on every
   visit would run any cycle until the round cap, since an unchanged
   re-derivation would never register as "no change from last visit."
-- **Round cap (`MAX_FLUSH_ROUNDS = 32`).** The same role as the witness
-  fold's `MAX_FOLD_ITERATIONS`: convergence is a property of the lattice,
+- **Round cap (`MAX_FLUSH_ROUNDS = 32`).** Convergence is a property of the lattice,
   not of this number, and hitting the cap means a bug, not a deep
   dependency chain (real workspace chains are single digits deep). A
   non-convergent flush is abandoned rather than published — a
