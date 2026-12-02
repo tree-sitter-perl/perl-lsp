@@ -1112,7 +1112,19 @@ impl ReturnExpr {
                 branches: branches.iter().map(|(g, e)| (g.clone(), e.map_of(f))).collect(),
             },
             ReturnExpr::New(inner) => ReturnExpr::New(Box::new(inner.map_of(f))),
-            other => other.clone(),
+            ReturnExpr::Operator(op) => ReturnExpr::Operator(match op {
+                ParametricOp::RowOf(inner) => ParametricOp::RowOf(Box::new(inner.map_of(f))),
+                ParametricOp::ParamOf { index, of } => {
+                    ParametricOp::ParamOf { index: *index, of: Box::new(of.map_of(f)) }
+                }
+                ParametricOp::InstanceOf { base, args } => ParametricOp::InstanceOf {
+                    base: base.clone(),
+                    args: args.iter().map(|a| a.map_of(f)).collect(),
+                },
+            }),
+            ReturnExpr::Concrete(_) | ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::ReceiverOr(_) => {
+                self.clone()
+            }
         }
     }
 
@@ -1123,7 +1135,9 @@ impl ReturnExpr {
             ReturnExpr::Of(_) => true,
             ReturnExpr::UnionOnArgs { branches } => branches.iter().any(|(_, e)| e.reads_attachments()),
             ReturnExpr::New(inner) => inner.reads_attachments(),
-            _ => false,
+            ReturnExpr::Operator(ParametricOp::RowOf(r) | ParametricOp::ParamOf { of: r, .. }) => r.reads_attachments(),
+            ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().any(ReturnExpr::reads_attachments),
+            ReturnExpr::Concrete(_) | ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::ReceiverOr(_) => false,
         }
     }
 }
