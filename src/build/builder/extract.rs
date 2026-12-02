@@ -691,7 +691,7 @@ impl<'a> Builder<'a> {
         };
         let params = owner.and_then(|o| self.local_params_of(o));
         for (i, el) in elements.iter().enumerate() {
-            if el.is(Kind::AnonymousHashExpression) {
+            if el.is(Kind::AnonymousHashExpression) && !self.framework_read.contains(&el.id()) {
                 let place = i as u32;
                 let gate = match (gate, &params) {
                     (Gate::Strict(o), Some(ps)) => Gate::Strict(o.clone().with_slot(slot_at_place(ps, receiver, place))),
@@ -715,8 +715,11 @@ impl<'a> Builder<'a> {
         };
         if let Some(call) = deferred_call {
             for (el, place) in elements.iter().zip(places) {
-                // A key has a value after it.
-                if place.from_end == Some(0) || (place.from_start.is_none() && place.from_end.is_none()) {
+                // A key has a value after it, and is no argument a framework reads.
+                if place.from_end == Some(0)
+                    || (place.from_start.is_none() && place.from_end.is_none())
+                    || self.framework_read.contains(&el.id())
+                {
                     continue;
                 }
                 self.emit_arg_key(*el, crate::model::file_analysis::RefBinding::CallArgKey { call, place: None, arg: Some(place) });
@@ -729,7 +732,7 @@ impl<'a> Builder<'a> {
             _ => 0,
         };
         for (el, place) in elements.iter().zip(places) {
-            if place.from_end != Some(0) && place.is_key(names_at) {
+            if place.from_end != Some(0) && place.is_key(names_at) && !self.framework_read.contains(&el.id()) {
                 self.emit_arg_key_pairs(vec![(*el, *el)], gate, None);
             }
         }
