@@ -955,11 +955,10 @@ impl<'a> Builder<'a> {
 
         let mut to_push: Vec<Witness> = Vec::new();
         // Symbols whose arity union governs: their non-arity `return_arm_chain`
-        // fallback must be retracted so a query at an arity the union DOESN'T
-        // cover honestly answers None instead of the arm-join's arity-blind
-        // merge (which subsumes `HashRef` under a fluent `$self` return — the
-        // exact leak that made Mojo::DOM::attr report the invocant class at
-        // arity 1).
+        // fallback is retracted, so an arity the union doesn't guard answers
+        // what the arms agree on rather than the arm-join's arity-blind merge
+        // (which subsumes `HashRef` under a fluent `$self` return — the leak
+        // that made Mojo::DOM::attr report the invocant class at arity 1).
         let mut authoritative_syms: Vec<SymbolId> = Vec::new();
         for scope in &discriminated {
             let arms = match by_scope.get(scope) {
@@ -970,13 +969,6 @@ impl<'a> Builder<'a> {
             // ReturnExprReducer's UnionOnArgs picks first-match.
             // Empty / Exact(N) before Default; ties broken by
             // source order (stable).
-            // The KNOWN arm types (drop the unresolvable ones). Whether they
-            // genuinely agree decides if the arity union must be authoritative
-            // (retract the non-arity fallback) — see the retraction below.
-            let known_arm_types: Vec<InferredType> = arms
-                .iter()
-                .filter_map(|(_, body_span)| self.bag_query_expr_span(*body_span))
-                .collect();
             let mut sorted: Vec<(ArgGuard, ReturnExpr)> = Vec::new();
             // Guarded arms hold their arity even when their body doesn't type
             // yet: the read is lazy (the call's receiver, the index), and an
@@ -1030,12 +1022,11 @@ impl<'a> Builder<'a> {
                     _ => None,
                 })
                 .max();
-            let mut default_arm: Option<Span> = None;
-            for (branch, body_span) in arms {
-                if matches!(branch, ArityBranch::Default) && self.bag_query_expr_span(*body_span).is_some() {
-                    default_arm = Some(*body_span);
-                }
-            }
+            let default_arm: Option<Span> = arms
+                .iter()
+                .filter(|(branch, _)| matches!(branch, ArityBranch::Default))
+                .map(|(_, body_span)| *body_span)
+                .last();
             if let Some(body_span) = default_arm {
                 let guard = match atmost_ceiling {
                     Some(n) => ArgGuard::AtLeast(n.saturating_add(1)),
@@ -1047,19 +1038,12 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let Some(sym_id) = self.find_sub_symbol_for_scope(*scope) else { continue };
-            // Retract the non-arity `return_arm_chain` fallback ONLY when the
-            // known arms genuinely DISAGREE (Mojo::DOM::attr: HashRef vs the
-            // fluent $self). Then a gap arity honestly answers None instead of
-            // the arm-join's fluent leak. When the arms AGREE (Path::Tiny::path
-            // — every branch returns the invocant class), the arm-join is the
-            // correct answer at any arity AND at the no-hint query hover uses,
-            // so the fallback must stay. "Agree" excludes the lossy
-            // Object-subsumes-HashRef dominance — that's a merge, not agreement.
-            // An arm that doesn't type yet can't be shown to agree, so it
-            // keeps the union authoritative too.
-            if known_arm_types.len() < arms.len() || arms_genuinely_agree(&known_arm_types, &self.bag_context()).is_none() {
-                authoritative_syms.push(sym_id);
-            }
+            // The union governs every arity: an arity no arm guards reads the
+            // arm join through `Unguarded`, which answers only when the
+            // guarded arms agree. So the arity-blind arm join beside it is
+            // retracted.
+            sorted.push((ArgGuard::Unguarded, ReturnExpr::Of(WitnessAttachment::SymbolReturnArm(sym_id))));
+            authoritative_syms.push(sym_id);
             let return_expr = ReturnExpr::UnionOnArgs { branches: sorted };
             // The Symbol attachment carries it for in-file Symbol-
             // keyed lookups. The Member attachment mirrors

@@ -1462,6 +1462,38 @@ impl WitnessReducer for ReturnExprReducer {
     }
 }
 
+/// Do the return arms agree in a way that is the sub's genuine return type —
+/// as opposed to the lossy Object-subsumes-HashRef *dominance* that
+/// the lattice join (`types.rs::join`) also accepts? Decides what an
+/// arity-discriminated sub answers at an arity no arm guards: the agreed type
+/// when the arms agree (every arm returns the invocant class), else nothing
+/// (a getter's `HashRef` beside the fluent `$self` is no answer).
+pub(crate) fn arms_genuinely_agree(
+    types: &[InferredType],
+    order: &dyn crate::model::file_analysis::TypeOrder,
+) -> Option<InferredType> {
+    use crate::model::file_analysis::{Subsumption, TypeOrder};
+    /// `order`, less the merges that are not agreement: an object absorbing
+    /// a hash, and widening many classes to a common one.
+    struct Agreement<'a>(&'a dyn TypeOrder);
+    impl TypeOrder for Agreement<'_> {
+        fn isa(&self, child: &str, ancestor: &str) -> bool {
+            self.0.isa(child, ancestor)
+        }
+        fn common_class(&self, _: &[&str]) -> Option<String> {
+            None
+        }
+        fn holds(&self, rule: Subsumption) -> bool {
+            rule != Subsumption::ObjectAbsorbsHash && self.0.holds(rule)
+        }
+    }
+    match crate::model::file_analysis::join_all(types, &Agreement(order))? {
+        // Several values, or a value only some arms return: no agreement.
+        InferredType::Union(_) | InferredType::Optional(_) | InferredType::Unknown => None,
+        t => Some(t),
+    }
+}
+
 /// Evaluate a `ReturnExpr` against a query. Pure substitution — the only
 /// context read is `q.receiver` / `q.arity_hint`. Returns `None` when:
 ///   - `Receiver` is encountered but `q.receiver` is `None`.
@@ -1514,6 +1546,20 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             }
         },
         ReturnExpr::UnionOnArgs { branches } => {
+            // An arity no branch guards reads the `Unguarded` branch, and
+            // only when the guarded branches agree: whether they agree is a
+            // fact about their values, read here with the asker's index
+            // rather than at build.
+            let otherwise = || {
+                let (_, rest) = branches.iter().find(|(g, _)| matches!(g, ArgGuard::Unguarded))?;
+                let guarded: Option<Vec<InferredType>> = branches
+                    .iter()
+                    .filter(|(g, _)| !matches!(g, ArgGuard::Unguarded))
+                    .map(|(_, sub)| eval_return_expr(sub, q))
+                    .collect();
+                arms_genuinely_agree(&guarded?, class_order(q))?;
+                eval_return_expr(rest, q)
+            };
             // First-match wins when the hint is concrete.
             if q.arity_hint().is_some() {
                 for (guard, sub) in branches {
@@ -1521,7 +1567,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                         return eval_return_expr(sub, q);
                     }
                 }
-                return None;
+                return otherwise();
             }
             // Hint-less query (introspection / class-keyed lookup with no
             // call site): prefer the `Any` arm (the union's catch-all),
@@ -1538,7 +1584,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                     return eval_return_expr(sub, q);
                 }
             }
-            None
+            otherwise()
         }
     }
 }
