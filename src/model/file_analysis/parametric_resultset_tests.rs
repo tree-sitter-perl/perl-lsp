@@ -247,14 +247,14 @@ $rs->SUPER::search({{ name => 'X' }});
     let (fa, _tree) = parse_with_tree(&src);
     let key = point_at(&src, "name => 'X'");
     let r = fa.ref_at(key).expect("name key ref");
+    let owner = fa.key_owner(r, None);
     assert!(
         matches!(
-            r.hash_key_owner(),
+            &owner,
             Some(crate::model::file_analysis::HashKeyOwner::Bridged { class })
                 if class == "Schema::Result::Users"
         ),
-        "SUPER::search's hash-key arg must carry the row-class Bridged owner; got {:?}",
-        r.hash_key_owner(),
+        "SUPER::search's hash-key arg must carry the row-class Bridged owner; got {owner:?}",
     );
     let def = fa.find_definition(key, None);
     assert_eq!(

@@ -354,9 +354,11 @@ struct Builder<'a> {
     /// What the symbols say about inputs, kept as they are added
     /// (`InputIndex`): the gates ask it per call, per key.
     input_index: std::cell::RefCell<InputIndex>,
-    /// The nodes a plugin pattern captured in a match it emitted for: a
-    /// call whose arguments a framework reads is no callable taking names,
-    /// so its keys are the framework's (`docs/adr/named-arguments.md`).
+    /// The nodes a plugin pattern read in a match it emitted for
+    /// (`pattern_dispatch::framework_reads`): a call whose arguments a
+    /// framework reads is no callable taking names, and an argument it
+    /// reads is no key, so its keys are the framework's
+    /// (`docs/adr/named-arguments.md`).
     framework_read: std::collections::HashSet<usize>,
     /// For each Sub/Method scope, its fallthrough arms (see [`TailArm`]).
     /// The tail-arm pass mints them on the sub's return arms; types ride the
@@ -790,21 +792,11 @@ struct Builder<'a> {
     recursive_walk: bool,
 }
 
-/// Owner-and-gating discriminator for `emit_call_arg_key_accesses`.
-/// One emitter, three semantics:
-///   * `Strict(owner)` — supplied owner; emit only if a matching
-///     HashKeyDef is registered for `(key, owner)`. Prevents
-///     `Foo::bar(name=>1)` from latching onto unrelated
-///     `Sub{Foo,new}` keys when `name` isn't actually a `bar` arg.
-///   * `Open(owner)` — supplied owner; emit unconditionally.
-///     The receiver's flavor pinned the owner via
-///     `method_arg_owner` — the type IS the gate; cross-file
-///     producer's HashKeyDef may not be visible at consumer build.
-///   * `Deferred` — owner=None at emit time. Post-walk fixup in
-///     `FileAnalysis::fix_chain_receiver_hash_key_owners`
-///     fills the owner once the enclosing call's receiver type
-///     resolves (in-file via `RefTable::call_spanning` recursion, or
-///     cross-file once `module_index` is available).
+/// How `emit_call_arg_key_accesses` owns a call's argument keys: a free
+/// call this file pins owns them by its input (`Strict`), or defers a key
+/// its file doesn't declare to the call; a call whose callee the build
+/// cannot name binds them to the call (`Deferred`), and a plugin-named
+/// argument region binds its names to the dispatch call (`Region`).
 #[derive(Clone)]
 enum Gate {
     Strict(HashKeyOwner),
@@ -813,17 +805,12 @@ enum Gate {
     /// class, cross-file). A miss binds the key to its call (`CallArgKey`),
     /// whose owner is decided at query time with the index in hand.
     StrictOrDefer(HashKeyOwner, RefIdx),
-    Open(HashKeyOwner),
-    /// The call's receiver didn't type at build: every key binds to the
-    /// call (`CallArgKey`).
+    /// The callee is decided at query time, and with it where its names
+    /// begin: every key binds to the call (`CallArgKey`).
     Deferred(RefIdx),
-    /// A plugin-declared column-keyed verb (DBIC `search`/`create`/…): walk only
-    /// the FIRST hashref arg (the `\%cond`/`\%cols`; the trailing `\%attrs` hash
-    /// is not column-keyed). A key that is a `Class` column of the receiver gets
-    /// the column owner; otherwise it falls back to the verb's named input
-    /// (so a generic-named verb like `new` still binds Moo/Corinna ctor
-    /// keys). Carries that input owner.
-    ColumnKeyed(HashKeyOwner, crate::model::witnesses::RefIdx),
+    /// A region a plugin names holds its handler's names from its first
+    /// element; every key binds to the dispatch call (`CallArgKey`).
+    Region(RefIdx),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

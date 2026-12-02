@@ -672,47 +672,6 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn emit_call_arg_key_accesses(&mut self, args_node: Node<'a>, gate: Gate, receiver: Option<crate::model::file_analysis::ReceiverParam>) {
-        // Unwrap one level into a hash literal / paren wrapper —
-        // search's `{KEY=>...}` is `anonymous_hash_expression`
-        // wrapping a `list_expression` of pairs; constructors are
-        // paren-wrapped. Even-position iteration expects a flat
-        // pair list. Constructor-style args without the wrapper
-        // pass through unchanged.
-        let mut effective = args_node;
-        // A column-keyed verb's column hash is POSITIONALLY the first arg
-        // (`search(\%cond, \%attrs)` → `\%cond`; `create(\%cols)`). Narrow to it
-        // only when arg 0 is itself a hash literal — a scalar/arrayref cond
-        // (`search($cond, \%attrs)`) carries no inline keys, and the trailing
-        // `\%attrs` hash (`order_by`/`rows`/…) must never be mistaken for it
-        // (picking "first hash among args" would walk it).
-        if matches!(gate, Gate::ColumnKeyed(..)) {
-            let arg0 = if effective.is(Kind::AnonymousHashExpression) {
-                Some(effective)
-            } else {
-                crate::cst::nth_element(effective, 0)
-            };
-            match arg0 {
-                // Hashref cond/cols (`search({…})`, `create({…})`): narrow to it.
-                Some(h) if h.is(Kind::AnonymousHashExpression) => effective = h,
-                // Flat constructor pairs (`new(name => 1)`): arg 0 is a stringy
-                // key — walk the top-level pair list (effective unchanged).
-                Some(k) if matches!(
-                    k.kind_of(),
-                    Kind::Bareword | Kind::AutoquotedBareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral
-                ) => {}
-                // A positional non-key first arg (`search($cond, \%attrs)`): the
-                // cond is a prebuilt ref with no inline keys, and the trailing
-                // `\%attrs` hash is not column-keyed. Walk nothing.
-                _ => return,
-            }
-        }
-        if matches!(gate, Gate::ColumnKeyed(..)) {
-            // Pair-walk via the shared `cst::pair_nodes`: Perl tucks the tail
-            // pairs of `a => 1, b => 2` into a right-nested `list_expression`,
-            // which `pair_nodes` flattens.
-            self.emit_arg_key_pairs(crate::cst::pair_nodes(effective), &gate, None);
-            return;
-        }
         let elements = if crate::cst::is_list_literal(args_node) {
             crate::cst::list_elements(args_node)
         } else {
@@ -727,28 +686,56 @@ impl<'a> Builder<'a> {
     pub(super) fn emit_arg_elements(&mut self, elements: &[Node<'a>], gate: &Gate, receiver: Option<crate::model::file_analysis::ReceiverParam>) {
         use crate::model::file_analysis::slot_at_place;
         let owner = match gate {
-            Gate::Strict(o) | Gate::StrictOrDefer(o, _) | Gate::Open(o) | Gate::ColumnKeyed(o, _) => Some(o),
-            Gate::Deferred(_) => None,
+            Gate::Strict(o) | Gate::StrictOrDefer(o, _) => Some(o),
+            Gate::Deferred(_) | Gate::Region(_) => None,
         };
         let params = owner.and_then(|o| self.local_params_of(o));
         for (i, el) in elements.iter().enumerate() {
-            if el.is(Kind::AnonymousHashExpression) {
+            if el.is(Kind::AnonymousHashExpression) && !self.framework_read.contains(&el.id()) {
                 let place = i as u32;
                 let gate = match (gate, &params) {
                     (Gate::Strict(o), Some(ps)) => Gate::Strict(o.clone().with_slot(slot_at_place(ps, receiver, place))),
                     (Gate::StrictOrDefer(o, c), Some(ps)) => Gate::StrictOrDefer(o.clone().with_slot(slot_at_place(ps, receiver, place)), *c),
-                    (Gate::Open(o), Some(ps)) => Gate::Open(o.clone().with_slot(slot_at_place(ps, receiver, place))),
                     _ => gate.clone(),
                 };
                 self.emit_arg_key_pairs(crate::cst::pair_nodes(*el), &gate, Some(place));
             }
         }
         // A callee that takes places before its names (`my ($x, %o) = @_`)
-        // reads its pairs after them.
-        // TODO(named-arg-binding): a callee another file declares pairs from
-        // the first argument; its places are the index's to count.
-        let first = params.as_deref().map_or(0, |ps| crate::model::file_analysis::named_offset(ps, receiver)).min(elements.len());
-        self.emit_arg_key_pairs(crate::cst::pair_nodes_in(&elements[first..]), gate, None);
+        // reads its pairs after them, counted by what each argument adds
+        // to the list (`ArgPlace`). Where the build cannot name the
+        // callee's parameters and the call decides its keys, every
+        // key-shaped argument with a value after it is a candidate, and
+        // the callee says at query time which are keys (`passed_key_call`).
+        let places = arg_places(elements);
+        let deferred_call = match gate {
+            Gate::Deferred(call) => Some(*call),
+            Gate::StrictOrDefer(_, call) if params.is_none() => Some(*call),
+            _ => None,
+        };
+        if let Some(call) = deferred_call {
+            for (el, place) in elements.iter().zip(places) {
+                // A key has a value after it, and is no argument a framework reads.
+                if place.from_end == Some(0)
+                    || (place.from_start.is_none() && place.from_end.is_none())
+                    || self.framework_read.contains(&el.id())
+                {
+                    continue;
+                }
+                self.emit_arg_key(*el, crate::model::file_analysis::RefBinding::CallArgKey { call, place: None, arg: Some(place) });
+            }
+            return;
+        }
+        let names_at = match params.as_deref().map(|ps| crate::model::file_analysis::names_start(ps, receiver)) {
+            Some(Some(None)) => return,
+            Some(Some(Some(k))) => k as u32,
+            _ => 0,
+        };
+        for (el, place) in elements.iter().zip(places) {
+            if place.from_end != Some(0) && place.is_key(names_at) && !self.framework_read.contains(&el.id()) {
+                self.emit_arg_key_pairs(vec![(*el, *el)], gate, None);
+            }
+        }
     }
 
     /// The parameters of the callable `owner` is the input of, where this
@@ -776,93 +763,81 @@ impl<'a> Builder<'a> {
     /// The keys of a pair walk, each bound as `gate` says; `place` is the
     /// written argument whose hash literal they sit in.
     pub(super) fn emit_arg_key_pairs(&mut self, pairs: Vec<(Node<'a>, Node<'a>)>, gate: &Gate, place: Option<u32>) {
+        use crate::model::file_analysis::RefBinding;
         for (child, _value) in pairs {
-            if !matches!(
-                child.kind_of(),
-                Kind::Bareword | Kind::AutoquotedBareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral
-            ) {
-                continue;
-            }
-            let Some((key, is_dynamic)) = self.extract_key_text(child) else { continue };
-            if is_dynamic { continue; }
             // Gate decides whether to emit + what owner to record.
             // Strict checks the local symbol table for a matching
             // HashKeyDef (prevents `Foo::bar(name=>1)` from latching
-            // onto unrelated `Sub{Foo,new}` keys). Open trusts the
-            // caller (the receiver's flavor pinned the owner). A key
-            // whose owner needs other files binds to its call instead
-            // (`RefBinding::CallArgKey`).
-            use crate::model::file_analysis::RefBinding;
-            let owned = |owner: HashKeyOwner| RefBinding::HashKey { owner, sym: None };
-            let binding: RefBinding = match gate {
-                Gate::Strict(owner) => {
-                    if !self.has_hash_key_def(&key, owner) { continue; }
-                    owned(owner.clone())
-                }
-                Gate::ColumnKeyed(sub_owner, call) => {
-                    // First-hashref narrowing already happened in `effective`.
-                    // A key that's an actual column → the column owner; else
-                    // the verb's named input if this file declares it. A key
-                    // neither names is the call's to decide once ancestry is
-                    // in hand: a subclass's `new(k => …)` passes an inherited
-                    // constructor key, which no local def names.
-                    let class = match sub_owner {
-                        HashKeyOwner::Input { package: Some(c), .. } => c.to_string(),
-                        _ => continue,
-                    };
-                    let col = HashKeyOwner::Bridged { class };
-                    if self.has_hash_key_def(&key, &col) {
-                        owned(col)
-                    } else if self.has_hash_key_def(&key, sub_owner) {
-                        owned(sub_owner.clone())
+            // onto unrelated `Sub{Foo,new}` keys). A key whose owner needs
+            // other files binds to its call instead (`RefBinding::CallArgKey`).
+            self.emit_arg_key_with(child, |b, key| {
+                let owned = |owner: &HashKeyOwner| RefBinding::HashKey { owner: owner.clone(), sym: None };
+                match gate {
+                    Gate::Strict(owner) => b.has_hash_key_def(key, owner).then(|| owned(owner)),
+                    Gate::StrictOrDefer(owner, call) => Some(if b.has_hash_key_def(key, owner) {
+                        owned(owner)
                     } else {
-                        RefBinding::CallArgKey { call: *call, place }
-                    }
+                        RefBinding::CallArgKey { call: *call, place, arg: None }
+                    }),
+                    Gate::Deferred(call) | Gate::Region(call) => Some(RefBinding::CallArgKey { call: *call, place, arg: None }),
                 }
-                Gate::StrictOrDefer(owner, call) => {
-                    if self.has_hash_key_def(&key, owner) {
-                        owned(owner.clone())
-                    } else {
-                        RefBinding::CallArgKey { call: *call, place }
-                    }
-                }
-                Gate::Open(owner) => owned(owner.clone()),
-                Gate::Deferred(call) => RefBinding::CallArgKey { call: *call, place },
-            };
-            let access = self.determine_access(child);
-            // `scope_at_point` instead of `current_scope` so this
-            // works both inside the walk (function-call args path)
-            // and post-walk (method-call args path; scope_stack is
-            // empty by then). Equivalent at walk-time because a
-            // node's innermost containing scope IS what
-            // current_scope would return.
-            //
-            // A quoted key (`{ "name", 2 }`) must rename its CONTENT, not the
-            // whole literal — rewriting the quotes turns it into a bareword
-            // (`{ fullname, 2 }`), a `strict subs` error in a plain-comma list.
-            let span = if matches!(
-                child.kind_of(),
-                Kind::StringLiteral | Kind::InterpolatedStringLiteral
-            ) {
-                crate::cst::string_content_span(child)
-            } else {
-                node_to_span(child)
-            };
-            self.refs.push(Ref {
-                kind: RefKind::HashKeyAccess {
-                    var_text: String::new(),
-                    dies_on_undef: false,
-                },
-                span,
-                scope: self.scope_at_point(span.start),
-                target_name: key,
-                access,
-                binding: Some(binding),
-                folded_from: None,
-                arg_count: None,
-                evaluated_before: self.evaluated_before(child),
             });
         }
+    }
+
+    /// A key-shaped argument's ref, bound as given.
+    fn emit_arg_key(&mut self, child: Node<'a>, binding: crate::model::file_analysis::RefBinding) {
+        self.emit_arg_key_with(child, |_, _| Some(binding));
+    }
+
+    /// A key-shaped argument's ref, bound as `bind` says for its key text;
+    /// `None` emits nothing.
+    fn emit_arg_key_with(
+        &mut self,
+        child: Node<'a>,
+        bind: impl FnOnce(&Self, &str) -> Option<crate::model::file_analysis::RefBinding>,
+    ) {
+        if !matches!(
+            child.kind_of(),
+            Kind::Bareword | Kind::AutoquotedBareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral
+        ) {
+            return;
+        }
+        let Some((key, is_dynamic)) = self.extract_key_text(child) else { return };
+        if is_dynamic {
+            return;
+        }
+        let Some(binding) = bind(self, &key) else { return };
+        let access = self.determine_access(child);
+        // `scope_at_point` instead of `current_scope` so this
+        // works both inside the walk (function-call args path)
+        // and post-walk (method-call args path; scope_stack is
+        // empty by then). Equivalent at walk-time because a
+        // node's innermost containing scope IS what
+        // current_scope would return.
+        //
+        // A quoted key (`{ "name", 2 }`) must rename its CONTENT, not the
+        // whole literal — rewriting the quotes turns it into a bareword
+        // (`{ fullname, 2 }`), a `strict subs` error in a plain-comma list.
+        let span = if matches!(child.kind_of(), Kind::StringLiteral | Kind::InterpolatedStringLiteral) {
+            crate::cst::string_content_span(child)
+        } else {
+            node_to_span(child)
+        };
+        self.refs.push(Ref {
+            kind: RefKind::HashKeyAccess {
+                var_text: String::new(),
+                dies_on_undef: false,
+            },
+            span,
+            scope: self.scope_at_point(span.start),
+            target_name: key,
+            access,
+            binding: Some(binding),
+            folded_from: None,
+            arg_count: None,
+            evaluated_before: self.evaluated_before(child),
+        });
     }
 
     /// The keys a dispatch call passes its handler, from the region the
@@ -895,7 +870,7 @@ impl<'a> Builder<'a> {
                 elements.extend_from_slice(&all[i + 1..]);
             }
         }
-        self.emit_arg_elements(&elements, &Gate::Deferred(crate::model::witnesses::RefIdx(call as u32)), None);
+        self.emit_arg_elements(&elements, &Gate::Region(crate::model::witnesses::RefIdx(call as u32)), None);
     }
 
     /// Strict (no `found_by` broadening) check: is a HashKeyDef
@@ -1022,3 +997,38 @@ impl ElementWrite {
     }
 }
 
+/// Where each of a call's arguments sits among the values it passes.
+fn arg_places(elements: &[Node]) -> Vec<crate::model::file_analysis::ArgPlace> {
+    use crate::cst::ListCount;
+    use crate::model::file_analysis::{ArgPlace, CountedCall};
+    let counts: Vec<ListCount> = elements.iter().map(|el| crate::cst::list_count(*el)).collect();
+    let values = |cs: &[ListCount]| {
+        cs.iter().try_fold(0u32, |n, c| match c {
+            ListCount::Exactly(k) => Some(n + k),
+            ListCount::Call => Some(n + 1),
+            ListCount::Even => Some(n + 2),
+            ListCount::Unknown => None,
+        })
+    };
+    (0..elements.len())
+        .map(|i| {
+            let from_start = values(&counts[..i]);
+            let from_end = values(&counts[i + 1..]);
+            let counts = &counts;
+            let calls = |range: std::ops::Range<usize>, before: bool| {
+                range
+                    .filter(move |&j| counts[j] == ListCount::Call)
+                    .map(move |j| CountedCall { span: node_to_span(elements[j]), before })
+            };
+            let mut as_one: Vec<CountedCall> = Vec::new();
+            if from_start.is_some() {
+                as_one.extend(calls(0..i, true));
+            }
+            if from_end.is_some() {
+                as_one.extend(calls(i + 1..elements.len(), false));
+            }
+            let as_one = as_one.into_boxed_slice();
+            ArgPlace { from_start, from_end, as_one }
+        })
+        .collect()
+}

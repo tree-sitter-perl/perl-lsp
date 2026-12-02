@@ -2052,7 +2052,7 @@ fn test_indirect_object_constructor_keys_bind_like_arrow_calls() {
         .iter()
         .filter(|r| r.target_name == "name")
         .filter_map(|r| match &r.kind {
-            RefKind::HashKeyAccess { .. } => Some((r.span.start.row, r.hash_key_owner().cloned())),
+            RefKind::HashKeyAccess { .. } => Some((r.span.start.row, fa.key_owner(r, None))),
             _ => None,
         })
         .collect();

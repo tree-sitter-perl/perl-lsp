@@ -1897,6 +1897,72 @@ pub(crate) fn dynamic_method_scalar(call: Node) -> Option<Node> {
     call.field(Field::Method)?.named_child(0).filter(|c| c.is(Kind::Scalar))
 }
 
+/// How many values an argument adds to a call's flat list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListCount {
+    Exactly(u32),
+    /// A hash's pairs: some even number, so the parity after it holds.
+    Even,
+    /// A call: one value as written. Returning a list there misreads the
+    /// pairs after it, which the `list-in-pairs` lint says.
+    Call,
+    /// An array, a slice or a list operator: any number.
+    Unknown,
+}
+
+impl ListCount {
+    /// The count inside a group, where a call is one value.
+    fn inner(self) -> ListCount {
+        if self == ListCount::Call { ListCount::Exactly(1) } else { self }
+    }
+
+    /// Two counts one after the other.
+    fn then(self, next: ListCount) -> ListCount {
+        use ListCount::*;
+        match (self.inner(), next.inner()) {
+            (Exactly(a), Exactly(b)) => Exactly(a + b),
+            (Even, Even) => Even,
+            (Even, Exactly(n)) | (Exactly(n), Even) if n % 2 == 0 => Even,
+            _ => Unknown,
+        }
+    }
+
+    /// One count or the other (a ternary's arms).
+    fn or(self, other: ListCount) -> ListCount {
+        use ListCount::*;
+        let even = |c: ListCount| matches!(c, Even) || matches!(c, Exactly(n) if n % 2 == 0);
+        let (a, b) = (self.inner(), other.inner());
+        if a == b {
+            a
+        } else if even(a) && even(b) {
+            Even
+        } else {
+            Unknown
+        }
+    }
+}
+
+/// The values `node` adds to a call's flat argument list.
+pub(crate) fn list_count(node: Node) -> ListCount {
+    match node.kind_of() {
+        Kind::Hash | Kind::HashDerefExpression | Kind::KeyvalExpression => ListCount::Even,
+        Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::MethodCallExpression => {
+            ListCount::Call
+        }
+        Kind::MapGrepExpression | Kind::SortExpression | Kind::QuotedWordList => ListCount::Unknown,
+        Kind::StubExpression => ListCount::Exactly(0),
+        Kind::ConditionalExpression => match (node.field(Field::Consequent), node.field(Field::Alternative)) {
+            (Some(c), Some(a)) => list_count(c).or(list_count(a)),
+            _ => ListCount::Unknown,
+        },
+        _ if is_list_literal(node) => {
+            list_elements(node).into_iter().fold(ListCount::Exactly(0), |n, el| n.then(list_count(el)))
+        }
+        _ if is_flattening(node) => ListCount::Unknown,
+        _ => ListCount::Exactly(1),
+    }
+}
+
 /// An argument that flattens into any number of values in list context:
 /// an array or hash, a deref of one, or a slice.
 pub(crate) fn is_flattening(node: Node) -> bool {

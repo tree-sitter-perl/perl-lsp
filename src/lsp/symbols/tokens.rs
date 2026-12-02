@@ -58,8 +58,11 @@ pub fn inlay_hints(
         .collect()
 }
 
-pub fn semantic_tokens(analysis: &FileAnalysis) -> Vec<SemanticToken> {
-    let tokens = analysis.semantic_tokens();
+pub fn semantic_tokens(
+    analysis: &FileAnalysis,
+    module_index: Option<&dyn crate::model::file_analysis::CrossFileLookup>,
+) -> Vec<SemanticToken> {
+    let tokens = analysis.semantic_tokens(module_index);
 
     let mut result = Vec::new();
     let mut prev_line: u32 = 0;

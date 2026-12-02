@@ -2101,14 +2101,73 @@ pub fn slot_at_place(params: &[ParamInfo], receiver: Option<ReceiverParam>, plac
     }
 }
 
-/// How many written arguments a callable takes by place before its
-/// collected names (`my ($x, %o) = @_` → 1); none when it collects none.
-pub fn named_offset(params: &[ParamInfo], receiver: Option<ReceiverParam>) -> usize {
-    let written: Vec<&ParamInfo> = written_params(params, receiver).map(|(_, p)| p).collect();
-    match written.iter().position(|p| p.pass == ParamPass::RestNamed) {
-        Some(k) if written[..k].iter().all(|p| p.pass == ParamPass::Positional) => k,
-        _ => 0,
+/// Where a call's argument sits among the values the call passes: how
+/// many come before it and after it, a hash's pairs counting as two (any
+/// even number keeps the parity), a call as one, and `None` past an
+/// argument of unknown length (an array, `map`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ArgPlace {
+    pub from_start: Option<u32>,
+    pub from_end: Option<u32>,
+    /// The calls counted as one value on a side that has a count, so a
+    /// lint can ask what each really returns (`FileAnalysis::misread_pairs`).
+    #[serde(default)]
+    pub as_one: Box<[CountedCall]>,
+}
+
+/// An argument call an [`ArgPlace`] counted as one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CountedCall {
+    /// The call's expression.
+    pub span: Span,
+    /// Before the argument (its `from_start` counted it), else after it.
+    pub before: bool,
+}
+
+impl ArgPlace {
+    /// Whether a call whose callee's names begin at value `names_at`
+    /// passes this argument as a key: a key from there on, every other
+    /// value; counted back from the end when what comes before has no
+    /// known length, since the pairs run to the end.
+    /// This place with each call it counted as one counted at the values
+    /// `values` says it gives: one more or fewer for an exact count, no
+    /// count from that side past an even or unknown one.
+    pub fn as_read(&self, mut values: impl FnMut(Span) -> crate::model::file_analysis::ListValues) -> ArgPlace {
+        use crate::model::file_analysis::ListValues;
+        let (mut from_start, mut from_end) = (self.from_start, self.from_end);
+        for c in self.as_one.iter() {
+            let side = if c.before { &mut from_start } else { &mut from_end };
+            if side.is_none() {
+                continue;
+            }
+            *side = match values(c.span) {
+                ListValues::Exactly(n) => side.map(|s| s + n - 1),
+                ListValues::Even | ListValues::Any => None,
+            };
+        }
+        ArgPlace { from_start, from_end, as_one: Box::default() }
     }
+
+    pub fn is_key(&self, names_at: u32) -> bool {
+        match (self.from_start, self.from_end) {
+            (Some(s), _) => s >= names_at && (s - names_at) % 2 == 0,
+            (None, Some(e)) => e % 2 == 1,
+            (None, None) => false,
+        }
+    }
+}
+
+/// The value at which a callable's names begin among a call's written
+/// arguments: the first parameter a call may reach by name or that
+/// collects the rest (`my ($x, %o) = @_` → 1); `Some(None)` when every
+/// stated parameter is reached by place, so the callable takes no names;
+/// `None` when it states no parameters (it reads `@_` itself).
+pub fn names_start(params: &[ParamInfo], receiver: Option<ReceiverParam>) -> Option<Option<usize>> {
+    let written: Vec<&ParamInfo> = written_params(params, receiver).map(|(_, p)| p).collect();
+    if written.is_empty() {
+        return None;
+    }
+    Some(written.iter().position(|p| p.pass != ParamPass::Positional))
 }
 
 /// The parameters a call's written arguments fill, with their index in
@@ -2335,6 +2394,15 @@ impl Ref {
     pub fn arg_key_call(&self) -> Option<crate::model::witnesses::RefIdx> {
         match self.binding.as_ref()? {
             RefBinding::CallArgKey { call, .. } => Some(*call),
+            _ => None,
+        }
+    }
+
+    /// Where a flat key candidate sits among its call's values; `None`
+    /// for a key whose place the build settled.
+    pub fn arg_key_arg(&self) -> Option<&ArgPlace> {
+        match self.binding.as_ref()? {
+            RefBinding::CallArgKey { arg, .. } => arg.as_ref(),
             _ => None,
         }
     }
@@ -2935,6 +3003,12 @@ pub enum RefBinding {
         /// by name.
         #[serde(default)]
         place: Option<u32>,
+        /// Where a flat candidate sits among the values the call passes,
+        /// where the build could not tell where the callee's names begin
+        /// (`$o->m("msg", got => 1)`: `got` is 1 from the start). Whether it
+        /// is a key is the callee's to say (`FileAnalysis::passed_key_call`).
+        #[serde(default)]
+        arg: Option<ArgPlace>,
     },
 }
 

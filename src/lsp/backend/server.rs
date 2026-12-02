@@ -1391,11 +1391,13 @@ impl LanguageServer for Backend {
     ) -> Result<Option<SemanticTokensResult>> {
         let uri = &params.text_document.uri;
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
-        let doc = match self.open_docs.get_open(uri) {
-            Some(doc) => doc,
+        // Snapshot + drop the store guard before the blocking hop: a call's
+        // keys are its callee's to say, and the callee may live elsewhere.
+        let analysis = match self.open_docs.get_open(uri) {
+            Some(doc) => Arc::clone(&doc.analysis),
             None => return self.not_ready_or_null(uri),
         };
-        let tokens = symbols::semantic_tokens(&doc.analysis);
+        let tokens = self.run_query(move |cx| symbols::semantic_tokens(&analysis, Some(cx.lookup()))).await?;
         Ok(Some(SemanticTokensResult::Tokens(SemanticTokens {
             result_id: None,
             data: tokens,

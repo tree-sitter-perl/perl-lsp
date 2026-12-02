@@ -245,14 +245,8 @@ impl FileAnalysis {
         // Each step is timed on its own (ScopedNs, per-file exclusive time):
         // finalize's cost doesn't track file size, and one aggregate tag
         // can't say which step it is.
-        // Fill HashKeyAccess owners that are resolvable in-file
-        // via the invocant ladder (`method_call_invocant_type`).
-        // Cross-file gaps stay None until
-        // `enrich_imported_types_with_keys` re-runs the same
-        // routine with `module_index`.
         {
             let _g = crate::util::ghost_stats::ScopedNs::start("finalize::hash_key_owners");
-            self.fix_chain_receiver_hash_key_owners(None);
             self.stamp_call_bound_key_owners(None);
         }
         // Stamp the build-time-resolved dispatch target on MethodCall
@@ -800,38 +794,6 @@ impl FileAnalysis {
         }
         stamped
     }
-
-    /// Set the owner binding on call-bound `HashKeyAccess` refs
-    /// (`RefBinding::CallArgKey`) whose call's receiver types as a
-    /// `Parametric` flavor that claims this method's args (DBIC's
-    /// `search`/`find`/`update`/...). Build binds these keys to the call
-    /// for receivers it can't resolve at walk time; this routine fills
-    /// them once the receiver's type is resolvable.
-    ///
-    /// `module_index = None` resolves only in-file chains. The
-    /// same routine runs from enrichment with `module_index =
-    /// Some(_)` to fill cross-file gaps. Idempotent — only call-bound
-    /// refs are touched, so a second run leaves them alone.
-    pub(super) fn fix_chain_receiver_hash_key_owners(&mut self, module_index: Option<&dyn CrossFileLookup>) {
-        let mut owner_fixes: Vec<(usize, HashKeyOwner)> = Vec::new();
-        for (i, r) in self.refs.iter().enumerate() {
-            let Some(crate::model::witnesses::RefIdx(c)) = r.arg_key_call() else { continue };
-            let Some(call) = self.refs.get(c as usize) else { continue };
-            let Some(ty) = self.method_call_invocant_type(call, module_index) else {
-                continue;
-            };
-            let Some(p) = ty.as_parametric() else { continue };
-            // Bare method name: a qualified spelling (`SUPER::search`,
-            // `Foo::search`) claims args exactly like the bare one — the
-            // flavor's vocabulary is unqualified.
-            let Some(o) = p.method_arg_owner(call.unqualified_target_name(self.names())) else { continue };
-            owner_fixes.push((i, o));
-        }
-        for (i, o) in owner_fixes {
-            self.refs[i].bind_hash_key_owner(o);
-        }
-    }
-
 
     /// Link each owner-resolved key ref not yet linked to the `HashKeyDef`
     /// its owner declares under its name.

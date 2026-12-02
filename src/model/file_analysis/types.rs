@@ -832,6 +832,16 @@ pub enum HeldCallable<'t> {
     Named { package: &'t str, name: &'t str },
 }
 
+/// How many values a value gives where a list is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListValues {
+    Exactly(u32),
+    /// Some even number: a hash's pairs.
+    Even,
+    /// Any number.
+    Any,
+}
+
 impl InferredType {
     /// The callable a code value holds, where its value names one.
     pub fn held_callable(&self) -> Option<HeldCallable<'_>> {
@@ -1079,6 +1089,19 @@ impl InferredType {
             self,
             InferredType::HashRef | InferredType::HashWithKeys { .. }
         )
+    }
+
+    /// How many values this gives where a list is read (a call among a
+    /// call's arguments). Every type reads as one value today: a
+    /// `Sequence` is both `return (1, 2)` and `return [1, 2]`, so it says
+    /// nothing about the count.
+    // TODO(list-values): the array-types stack answers `Exactly(n)` for a
+    // list the return arm flattens (`return @r`, `return (1, 2)`), `Even`
+    // for a flattened hash (`return %h`, which reads `HashRef` today) and
+    // `Any` for a list of unknown length, and the `list-in-pairs` lint
+    // fires on them with no change of its own.
+    pub fn list_values(&self) -> ListValues {
+        ListValues::Exactly(1)
     }
 
     /// Array-shaped rep, regardless of element knowledge — the

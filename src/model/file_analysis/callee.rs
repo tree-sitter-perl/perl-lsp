@@ -92,12 +92,13 @@ impl Callee {
         out
     }
 
-    /// How many written arguments the callee takes by place before the
-    /// names it collects.
-    pub fn named_offset(&self, origin: &FileAnalysis, index: Option<&dyn CrossFileLookup>) -> usize {
+    /// Where the callee's names begin among a call's values
+    /// (`names_start`): `Some(None)` when it takes none, `None` when its
+    /// parameters are not stated.
+    pub fn names_start(&self, origin: &FileAnalysis, index: Option<&dyn CrossFileLookup>) -> Option<Option<usize>> {
         match self.symbol(origin, index).map(|s| s.detail) {
-            Some(SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. }) => named_offset(&params, self.receiver),
-            _ => 0,
+            Some(SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. }) => names_start(&params, self.receiver),
+            _ => None,
         }
     }
 
@@ -294,8 +295,82 @@ impl FileAnalysis {
 
     /// The callee of the call a key is passed to.
     pub fn arg_key_callee(&self, key: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
+        self.callee_of(self.passed_key_call(key, index)?, index)
+    }
+
+    /// The call a key argument passes its key to. A flat candidate the
+    /// build recorded by its place is a key only from where the callee's
+    /// names begin, every other value from there
+    /// (`sub exception { my ($self, $msg, %o) = @_ }`: in
+    /// `$self->exception("msg", got => 1)` `got` is a key, `"msg"` is not).
+    /// A callee whose stated parameters are all reached by place takes no
+    /// keys; one that states none, or that nothing names, takes its names
+    /// from the first value.
+    pub fn passed_key_call(&self, key: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<&Ref> {
         let crate::model::witnesses::RefIdx(i) = key.arg_key_call()?;
-        self.callee_of(self.refs.get(i as usize)?, index)
+        let call = self.refs.get(i as usize)?;
+        if let Some(arg) = key.arg_key_arg() {
+            let names_at = self.names_at(call, index)?;
+            if !arg.as_read(|span| self.list_values_at(span, index)).is_key(names_at) {
+                return None;
+            }
+        }
+        Some(call)
+    }
+
+    /// The value at which `call`'s callee takes names; `None` for a callee
+    /// that takes none.
+    fn names_at(&self, call: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<u32> {
+        match self.callee_of(call, index).and_then(|c| c.names_start(self, index)) {
+            Some(None) => None,
+            Some(Some(k)) => Some(k as u32),
+            None => Some(0),
+        }
+    }
+
+    /// How many values the expression at `span` gives in an argument list;
+    /// one where its type is unknown.
+    fn list_values_at(&self, span: Span, index: Option<&dyn CrossFileLookup>) -> crate::model::file_analysis::ListValues {
+        self.expr_type_at_span(span, index)
+            .map_or(crate::model::file_analysis::ListValues::Exactly(1), |t| t.list_values())
+    }
+
+    /// Calls among a call's arguments whose values move the key/value
+    /// pairs the code was written with: a key that reads as one with each
+    /// argument call giving one value is no key, or no longer decidable,
+    /// with each giving what it returns (`get_two(), caller => 1`). One
+    /// entry per call, at the first key it moves.
+    pub fn misread_pairs(&self, index: Option<&dyn CrossFileLookup>) -> Vec<MisreadPairs> {
+        let mut out: Vec<MisreadPairs> = Vec::new();
+        for key in self.refs.iter() {
+            let Some(arg) = key.arg_key_arg() else { continue };
+            if arg.as_one.is_empty() {
+                continue;
+            }
+            let Some(crate::model::witnesses::RefIdx(i)) = key.arg_key_call() else { continue };
+            let Some(call) = self.refs.get(i as usize) else { continue };
+            let Some(names_at) = self.names_at(call, index) else { continue };
+            if !arg.is_key(names_at) {
+                continue;
+            }
+            let mut values = Vec::new();
+            let read = arg.as_read(|span| {
+                let v = self.list_values_at(span, index);
+                values.push((span, v));
+                v
+            });
+            if read.is_key(names_at) {
+                continue;
+            }
+            let Some(&(span, values)) = values.iter().find(|(_, v)| *v != crate::model::file_analysis::ListValues::Exactly(1)) else {
+                continue;
+            };
+            if out.iter().any(|m| m.span == span) {
+                continue;
+            }
+            out.push(MisreadPairs { span, values, key: key.target_name.to_string() });
+        }
+        out
     }
 
     /// The callee of the call whose callee token starts at `at` — a
@@ -508,4 +583,16 @@ fn callee_there(index: &dyn CrossFileLookup, module: Arc<CachedModule>, span: Sp
     let sym = fa.symbols().iter().find(|s| s.selection_span == span);
     let input = sym.map_or_else(|| HashKeyOwner::named_input(None, ""), |s| HashKeyOwner::input_of(s, &fa.namespace_ranges));
     Callee { input, at: Some(CalleeAt::There { module, span }), receiver: None }
+}
+
+/// An argument call whose values move the pairs after it
+/// (`FileAnalysis::misread_pairs`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MisreadPairs {
+    /// The call.
+    pub span: Span,
+    /// What it gives.
+    pub values: crate::model::file_analysis::ListValues,
+    /// The first key it moves.
+    pub key: String,
 }

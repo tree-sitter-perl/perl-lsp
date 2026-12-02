@@ -715,7 +715,7 @@ fn run_one(
         }
         "semantic-tokens" => {
             let doc = cli_open_document(file, idx)?;
-            let tokens = symbols::semantic_tokens(&doc.analysis);
+            let tokens = symbols::semantic_tokens(&doc.analysis, Some(idx));
             let legend = symbols::semantic_token_types();
             let (mut line, mut col): (u32, u32) = (0, 0);
             let mut out = String::new();
