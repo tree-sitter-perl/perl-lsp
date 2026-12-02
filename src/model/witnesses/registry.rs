@@ -315,7 +315,7 @@ pub struct ChaseEffect {
 impl ChaseEffect {
     /// Nothing outside the bag and the question's attachment moves the answer.
     pub fn is_closed(&self) -> bool {
-        self.exits.is_empty() && self.reads.is_empty() && !self.through_invocant && !self.truncated
+        self.exits.is_empty() && self.reads.from_callers().is_empty() && !self.through_invocant && !self.truncated
     }
 
     /// The exits, sorted and without duplicates: the form a stored record
@@ -1171,6 +1171,24 @@ impl QueryState {
         self.open_effect().effect.poison = true;
     }
 
+    /// Settle what `q`'s own frame read of an invocant no caller supplied
+    /// (`Binders::INVOCANT`), now its answer is in hand: an answer that
+    /// names that invocant reads it by name, and one made from it without
+    /// naming it read the receiver.
+    fn settle_invocant_read(&mut self, q: &ReducerQuery, result: &ReducedValue) {
+        use super::Binders;
+        let names_it = matches!(result, ReducedValue::Type(t) if t.names_invocant());
+        let pending = q.take_reads();
+        let open = self.open_effect();
+        let mut reads = open.effect.reads.union(pending);
+        if names_it && q.keyed().receiver.is_none() {
+            reads = reads.union(Binders::INVOCANT);
+        } else if !names_it && reads.contains(Binders::INVOCANT) {
+            reads = reads.without(Binders::INVOCANT).union(Binders::RECEIVER);
+        }
+        open.effect.reads = reads;
+    }
+
     /// A call dispatched on an invocant no caller supplied.
     fn went_through_invocant(&mut self) {
         self.open_effect().effect.through_invocant = true;
@@ -1898,6 +1916,7 @@ impl ReducerRegistry {
                 v => v,
             };
             let result = self.pass_round_loop(bag, q, pos, result, state);
+            state.settle_invocant_read(q, &result);
             if joined {
                 state.open_joins.pop();
             }

@@ -1037,7 +1037,7 @@ fn bake_one(
 
     // A call inside chose its method by the invocant's class, or the chase
     // read a binder a caller supplies: the answer is one caller's.
-    if effect.through_invocant || !effect.reads.is_empty() {
+    if effect.through_invocant || !effect.reads.from_callers().is_empty() {
         crate::util::ghost_stats::count("bake.binder_dependent");
         return Conclusion::OpenNone(OpenReason::BinderDependent);
     }

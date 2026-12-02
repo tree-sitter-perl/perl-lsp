@@ -61,7 +61,13 @@ impl Binders {
     pub const ARITY: Binders = Binders(1 << 1);
     pub const RECEIVER: Binders = Binders(1 << 2);
     pub const ARGS: Binders = Binders(1 << 3);
-    pub const ALL: Binders = Binders(0b1111);
+    /// The invocant no caller supplied, answered by name (`FirstParam`).
+    /// Free while the answer still names it, since whoever supplies the
+    /// receiver settles it; a receiver read where the answer turns it into
+    /// something else (`ref($self)->SUPER::new`), since a subclass caller
+    /// gets another class (`QueryState::settle_invocant_read`).
+    pub const INVOCANT: Binders = Binders(1 << 4);
+    pub const ALL: Binders = Binders(0b11111);
 
     pub fn is_empty(self) -> bool {
         self.0 == 0
@@ -79,8 +85,14 @@ impl Binders {
         Binders(self.0 & other.0)
     }
 
-    fn without(self, other: Binders) -> Binders {
+    pub(crate) fn without(self, other: Binders) -> Binders {
         Binders(self.0 & !other.0)
+    }
+
+    /// The binders whose value a caller supplies: every read but an
+    /// invocant the answer still names.
+    pub fn from_callers(self) -> Binders {
+        self.without(Binders::INVOCANT)
     }
 }
 
@@ -145,7 +157,7 @@ impl<'a> ReducerQuery<'a> {
 
     pub fn with_receiver(mut self, receiver: Option<InferredType>) -> Self {
         self.receiver = receiver;
-        self.passed = self.passed.without(Binders::RECEIVER);
+        self.passed = self.passed.without(Binders::RECEIVER.union(Binders::INVOCANT));
         self
     }
 
