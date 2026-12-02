@@ -633,7 +633,15 @@ impl<'a> Builder<'a> {
                 self.deferred_var_types.push(DeferredVarType {
                     variable,
                     at,
-                    inferred_type,
+                    holds: DeferredHolds::Type(inferred_type),
+                    plugin_id: plugin_id.clone(),
+                });
+            }
+            plugin::EmitAction::VarHolds { variable, at, value } => {
+                self.deferred_var_types.push(DeferredVarType {
+                    variable,
+                    at,
+                    holds: DeferredHolds::ValueOf(value),
                     plugin_id: plugin_id.clone(),
                 });
             }
