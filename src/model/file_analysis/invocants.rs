@@ -1321,7 +1321,7 @@ impl FileAnalysis {
             });
             // Cross-file.
             if let Some(idx) = module_index {
-                idx.for_each_entity_bridged_to(cls, &mut |_mod, cached, sym| {
+                idx.for_each_handler_bridged_to(cls, &mut |_mod, cached, sym| {
                     if let SymbolDetail::Handler { dispatchers, qualifier, .. } = &sym.detail {
                         if disp_matches(dispatchers) {
                             let prov = cached.path.file_name()

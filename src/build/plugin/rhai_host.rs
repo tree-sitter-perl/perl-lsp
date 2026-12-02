@@ -291,6 +291,7 @@ pub struct RhaiPlugin {
     type_check_methods: Vec<TypeCheckMethod>,
     constraint_libraries: Vec<String>,
     column_keyed_verbs: Vec<String>,
+    input_keys: Vec<crate::build::plugin::InputKeys>,
     fluent_verbs: Vec<String>,
     meta_methods: Vec<String>,
     topic_route_dsl: Option<crate::build::plugin::TopicRouteDsl>,
@@ -388,6 +389,8 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "constraint_libraries");
         let column_keyed_verbs: Vec<String> =
             read_manifest_list(&engine, &ast, &signatures, &id, "column_keyed_verbs");
+        let input_keys: Vec<crate::build::plugin::InputKeys> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "input_keys");
         let fluent_verbs: Vec<String> =
             read_manifest_list(&engine, &ast, &signatures, &id, "fluent_verbs");
         let meta_methods: Vec<String> =
@@ -431,6 +434,7 @@ impl RhaiPlugin {
             type_check_methods,
             constraint_libraries,
             column_keyed_verbs,
+            input_keys,
             fluent_verbs,
             meta_methods,
             topic_route_dsl,
@@ -571,6 +575,10 @@ impl FrameworkPlugin for RhaiPlugin {
         &self.column_keyed_verbs
     }
 
+    fn input_keys(&self) -> &[crate::build::plugin::InputKeys] {
+        &self.input_keys
+    }
+
     fn fluent_verbs(&self) -> &[String] {
         &self.fluent_verbs
     }
@@ -671,6 +679,7 @@ impl FrameworkPlugin for RhaiPlugin {
 const BUNDLED: &[(&str, &str)] = &[
     ("mojo-events", include_str!("../../../frameworks/mojo-events.rhai")),
     ("mojo-helpers", include_str!("../../../frameworks/mojo-helpers.rhai")),
+    ("mojo-hooks", include_str!("../../../frameworks/mojo-hooks.rhai")),
     ("mojo-routes", include_str!("../../../frameworks/mojo-routes.rhai")),
     ("mojo-lite", include_str!("../../../frameworks/mojo-lite.rhai")),
     ("minion", include_str!("../../../frameworks/minion.rhai")),
@@ -1063,6 +1072,7 @@ mod tests {
         for (id, src) in [
             ("mojo-events", include_str!("../../../frameworks/mojo-events.rhai")),
             ("mojo-helpers", include_str!("../../../frameworks/mojo-helpers.rhai")),
+            ("mojo-hooks", include_str!("../../../frameworks/mojo-hooks.rhai")),
             ("mojo-routes", include_str!("../../../frameworks/mojo-routes.rhai")),
             ("mojo-lite", include_str!("../../../frameworks/mojo-lite.rhai")),
             ("minion", include_str!("../../../frameworks/minion.rhai")),
@@ -1091,6 +1101,7 @@ mod tests {
     #[test]
     fn bundled_mojo_events_loads_and_emits() {
         use crate::build::plugin::{CaptureData, CaptureValue, MatchContext};
+        use crate::model::file_analysis::{HandlerOwner, ReceiverOwner};
 
         let engine = Arc::new(make_engine());
         let bundled = load_bundled(engine);
@@ -1118,10 +1129,7 @@ mod tests {
         );
         captures.insert(
             "recv".to_string(),
-            CaptureValue::One(Box::new(CaptureData {
-                inferred_type: Some(InferredType::ClassName("My::Emitter".into())),
-                ..cap("$self", sp(3, 4, 3, 9))
-            })),
+            CaptureValue::One(Box::new(cap("$self", sp(3, 4, 3, 9)))),
         );
         captures.insert(
             "event".to_string(),
@@ -1144,29 +1152,21 @@ mod tests {
         };
 
         let emissions = plugin.on_match("event_call", &m);
-        // DispatchCall (ref) + Handler (def) + PluginNamespace (bridge).
-        assert_eq!(emissions.len(), 3,
-            "dispatch call + handler + namespace; got: {:?}", emissions);
+        // DispatchCall (ref) + Handler (def); the callback has no params,
+        // so no first param holds the emitter.
+        assert_eq!(emissions.len(), 2, "dispatch call + handler; got: {:?}", emissions);
 
+        let receiver = HandlerOwner::Receiver(Box::new(ReceiverOwner { at: sp(3, 4, 3, 9), class: None }));
         let has_dispatch = emissions.iter().any(|e| {
-            matches!(e, EmitAction::DispatchCall { name, dispatcher, .. }
-                if name == "connect" && dispatcher == "on")
+            matches!(e, EmitAction::DispatchCall { name, dispatcher, owner, .. }
+                if name == "connect" && dispatcher == "on" && *owner == receiver)
         });
-        assert!(has_dispatch, "missing DispatchCall for 'connect' via ->on");
+        assert!(has_dispatch, "missing receiver-owned DispatchCall for 'connect' via ->on");
 
         let has_handler = emissions.iter().any(|e| {
-            matches!(e, EmitAction::Handler { name, .. } if name == "connect")
+            matches!(e, EmitAction::Handler { name, owner, .. } if name == "connect" && *owner == receiver)
         });
-        assert!(has_handler, "missing Handler symbol for 'connect'");
-
-        let has_namespace = emissions.iter().any(|e| {
-            matches!(e, EmitAction::PluginNamespace { id, kind, entity_names, .. }
-                if id == "mojo-events:My::Emitter"
-                    && kind == "events"
-                    && entity_names.iter().any(|n| n == "connect"))
-        });
-        assert!(has_namespace,
-            "missing PluginNamespace for My::Emitter events; got: {:?}", emissions);
+        assert!(has_handler, "missing receiver-owned Handler symbol for 'connect'");
     }
 
     #[test]

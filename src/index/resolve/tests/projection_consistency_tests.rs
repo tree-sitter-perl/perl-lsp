@@ -202,6 +202,15 @@ fn projection_contracts_hold_at_every_corpus_cursor() {
         idx.register_workspace_module(p.clone(), fa.clone());
         analyses.push((p.clone(), fa));
     }
+    // An editor is served each file's view (`OpenDocs::enrich_open`): its
+    // gates decided and its receiver owners settled against the index.
+    let analyses: Vec<(PathBuf, std::sync::Arc<FileAnalysis>)> = analyses
+        .into_iter()
+        .map(|(p, fa)| {
+            let view = fa.with_view_verdicts(&fa.view_verdicts(Some(&idx)));
+            (p, std::sync::Arc::new(view))
+        })
+        .collect();
 
     let mut violations: Vec<String> = Vec::new();
     let mut cursors = 0usize;
