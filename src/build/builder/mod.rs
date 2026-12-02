@@ -354,9 +354,11 @@ struct Builder<'a> {
     /// What the symbols say about inputs, kept as they are added
     /// (`InputIndex`): the gates ask it per call, per key.
     input_index: std::cell::RefCell<InputIndex>,
-    /// The nodes a plugin pattern captured in a match it emitted for: a
-    /// call whose arguments a framework reads is no callable taking names,
-    /// so its keys are the framework's (`docs/adr/named-arguments.md`).
+    /// The nodes a plugin pattern read in a match it emitted for
+    /// (`pattern_dispatch::framework_reads`): a call whose arguments a
+    /// framework reads is no callable taking names, and an argument it
+    /// reads is no key, so its keys are the framework's
+    /// (`docs/adr/named-arguments.md`).
     framework_read: std::collections::HashSet<usize>,
     /// For each Sub/Method scope, its fallthrough arms (see [`TailArm`]).
     /// The tail-arm pass mints them on the sub's return arms; types ride the
