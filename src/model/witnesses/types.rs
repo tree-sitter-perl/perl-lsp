@@ -550,12 +550,35 @@ impl ReturnExpr {
             ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => {
                 args.iter_mut().for_each(|r| r.for_each_attachment_mut(f))
             }
+            ReturnExpr::Operator(ParametricOp::MonikerRows { schema, .. }) => schema.for_each_attachment_mut(f),
             ReturnExpr::UnionOnArgs { branches } => {
                 branches.iter_mut().for_each(|(_, r)| r.for_each_attachment_mut(f))
             }
             ReturnExpr::Of(a) => f(a),
             ReturnExpr::New(inner) | ReturnExpr::Defined(inner) => inner.for_each_attachment_mut(f),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) => {}
+        }
+    }
+}
+
+impl ReturnExpr {
+    /// Every class name the expression states: in the types it names and the
+    /// classes its operators build.
+    pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
+        match self {
+            ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) => t.for_each_class_name(f),
+            ReturnExpr::Operator(ParametricOp::RowOf(r) | ParametricOp::ParamOf { of: r, .. }) => r.for_each_class_name(f),
+            ReturnExpr::Operator(ParametricOp::InstanceOf { base, args }) => {
+                f(base);
+                args.iter().for_each(|a| a.for_each_class_name(f));
+            }
+            ReturnExpr::Operator(ParametricOp::MonikerRows { base, schema, .. }) => {
+                f(base);
+                schema.for_each_class_name(f);
+            }
+            ReturnExpr::UnionOnArgs { branches } => branches.iter().for_each(|(_, r)| r.for_each_class_name(f)),
+            ReturnExpr::New(inner) | ReturnExpr::Defined(inner) => inner.for_each_class_name(f),
+            ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::Of(_) => {}
         }
     }
 }
@@ -1128,6 +1151,11 @@ impl ReturnExpr {
                     base: base.clone(),
                     args: args.iter().map(|a| a.map_of(f)).collect(),
                 },
+                ParametricOp::MonikerRows { base, moniker, schema } => ParametricOp::MonikerRows {
+                    base: base.clone(),
+                    moniker: moniker.clone(),
+                    schema: Box::new(schema.map_of(f)),
+                },
             }),
             ReturnExpr::Concrete(_) | ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::ReceiverOr(_) => {
                 self.clone()
@@ -1144,6 +1172,7 @@ impl ReturnExpr {
             ReturnExpr::New(inner) | ReturnExpr::Defined(inner) => inner.reads_attachments(),
             ReturnExpr::Operator(ParametricOp::RowOf(r) | ParametricOp::ParamOf { of: r, .. }) => r.reads_attachments(),
             ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().any(ReturnExpr::reads_attachments),
+            ReturnExpr::Operator(ParametricOp::MonikerRows { schema, .. }) => schema.reads_attachments(),
             ReturnExpr::Concrete(_) | ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::ReceiverOr(_) => false,
         }
     }
@@ -1178,6 +1207,13 @@ pub enum ParametricOp {
     ///
     /// Kept at the END for bincode variant-index stability.
     InstanceOf { base: String, args: Vec<ReturnExpr> },
+    /// The resultset of a DBIC source named by its moniker
+    /// (`$schema->resultset('Artist')`), scoped to the schema class `schema`
+    /// evaluates to: the receiver's class, read with the asker's index. A
+    /// schema that evaluates to no class leaves the moniker unscoped.
+    ///
+    /// Kept at the END for bincode variant-index stability.
+    MonikerRows { base: String, moniker: String, schema: Box<ReturnExpr> },
 }
 
 /// Guard for `ReturnExpr::UnionOnArgs` branches, matched against

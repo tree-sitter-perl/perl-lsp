@@ -1427,6 +1427,7 @@ impl WitnessReducer for ReturnExprReducer {
             WitnessAttachment::Symbol(_)
                 | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }
                 | WitnessAttachment::Expr(_)
+                | WitnessAttachment::Expression(_)
                 | WitnessAttachment::Variable { .. }
                 | WitnessAttachment::Place(_)
                 | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Holds, .. }
@@ -1508,7 +1509,8 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         // The registry resolves `Of` before reducing; one left here had no answer.
         ReturnExpr::Of(_) => None,
         ReturnExpr::ReceiverOr(fallback) => Some(q.receiver().clone().unwrap_or_else(|| fallback.clone())),
-        ReturnExpr::New(inner) => eval_return_expr(inner, q).map(InferredType::constructed),
+        // A class's name stands for the class: `bless {}, ref $x` is `$x`'s class.
+        ReturnExpr::New(inner) => eval_return_expr(inner, q).map(|t| t.into_invocant().constructed()),
         ReturnExpr::Defined(inner) => eval_return_expr(inner, q).filter(|t| !t.is_undef()),
         ReturnExpr::Operator(op) => match op {
             ParametricOp::RowOf(inner) => {
@@ -1543,6 +1545,13 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                 Some(InferredType::Parametric(ParametricType::Instance {
                     base: base.clone(),
                     args: out,
+                }))
+            }
+            ParametricOp::MonikerRows { base, moniker, schema } => {
+                let schema = eval_return_expr(schema, q).and_then(|t| t.dispatch_name().map(str::to_string));
+                Some(InferredType::Parametric(ParametricType::ResultSet {
+                    base: base.clone(),
+                    row: crate::model::file_analysis::RowSource::Moniker { moniker: moniker.clone(), schema },
                 }))
             }
         },

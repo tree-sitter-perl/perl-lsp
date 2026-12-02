@@ -18,7 +18,7 @@ use tree_sitter::{
     CaptureQuantifier, Node, Query, QueryCursor, QueryPredicateArg, StreamingIterator,
 };
 
-use crate::model::file_analysis::{DispatchCandidate, HandlerOwner, InferredType, ReceiverGated, RefBinding, Span};
+use crate::model::file_analysis::{DispatchCandidate, HandlerOwner, ReceiverGated, RefBinding, Span};
 use crate::build::plugin::{self, CaptureData, CaptureValue, MatchContext, PatternSpec};
 
 use super::{node_to_span, Builder};
@@ -897,20 +897,16 @@ impl<'a> Builder<'a> {
                         continue;
                     }
                     // A #receiver-isa? gate defers DispatchCall
-                    // emissions to query time. The build-time
-                    // receiver type is a HINT on the candidate
-                    // (same role as record_provisional_dispatch's),
-                    // never the verdict.
+                    // emissions to query time, reading the gated
+                    // capture's value there (as record_provisional_dispatch's).
                     let gate = receiver_gate_for(query, pattern_index);
-                    let receiver_hint = gate.as_ref().and_then(|g| {
+                    let receiver = gate.as_ref().and_then(|g| {
                         let node = caps
                             .iter()
                             .find(|(ix, _)| *ix == g.capture_index)
                             .map(|(_, n)| *n)?;
-                        match self.invocant_type_at_node(node) {
-                            Some(InferredType::ClassName(c)) => Some(c),
-                            _ => None,
-                        }
+                        self.emit_expr_witness(node);
+                        Some(node_to_span(node))
                     });
                     // Emissions attach to the scope AND package open
                     // at the match site — the same context a
@@ -946,7 +942,7 @@ impl<'a> Builder<'a> {
                                         span: *span,
                                         dispatcher: dispatcher.clone(),
                                         owner_class: owner_class.clone(),
-                                        receiver_class: receiver_hint.clone(),
+                                        receiver,
                                         call_span: mspan,
                                         qualifier: qualifier.clone(),
                                     },
