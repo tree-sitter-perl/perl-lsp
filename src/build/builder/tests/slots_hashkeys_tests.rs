@@ -1102,20 +1102,7 @@ get('/y')->to('#after_group');
     // The lite verbs are Route's own methods imported as functions, so
     // a route's value reads its class (and the marks its `->to` adds)
     // only through an index that holds Route.
-    let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    let route_src = "package Mojolicious::Routes::Route;\nsub get { my $self = shift; return $self }\nsub under { my $self = shift; return $self }\nsub to { my $self = shift; return $self }\n1;\n";
-    let route_fa = {
-        let mut parser = super::create_parser();
-        let tree = parser.parse(route_src, None).unwrap();
-        super::build_with_plugins(&tree, route_src.as_bytes(), super::default_plugin_registry())
-    };
-    idx.insert_cache(
-        "Mojolicious::Routes::Route",
-        Some(std::sync::Arc::new(crate::model::file_analysis::CachedModule::new(
-            crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from("/fake/Mojolicious/Routes/Route.pm")),
-            std::sync::Arc::new(route_fa),
-        ))),
-    );
+    let idx = crate::index::module_index::stub_index::with_mojo_stubs();
     let invocant_of = |action: &str| -> String {
         fa.refs()
             .iter()

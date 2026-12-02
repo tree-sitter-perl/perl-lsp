@@ -611,7 +611,7 @@ get '/users/profile' => sub { my ($c) = @_; };
         app_src.as_bytes(),
     ));
 
-    let idx = std::sync::Arc::new(ModuleIndex::new_for_test());
+    let idx = std::sync::Arc::new(crate::index::module_index::stub_index::with_mojo_stubs());
     idx.register_workspace_module(std::path::PathBuf::from("/tmp/app.pl"), app_fa);
 
     let ctrl_src = r#"package Users;
@@ -944,7 +944,7 @@ $r->get('/users')->to('Users#lis');
         .unwrap();
     let tree = parser.parse(src, None).unwrap();
     let analysis = served(&tree, src);
-    let idx = ModuleIndex::new_for_test();
+    let idx = crate::index::module_index::stub_index::with_mojo_stubs();
 
     // Cursor just after 'lis' in 'Users#lis' — active editing state.
     let (line_idx, line) = src

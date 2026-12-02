@@ -536,7 +536,7 @@ sub to  { my $self = shift; return $self; }
 
     // Sanity: `$r` is still typed after the second run (not just
     // "didn't crash" — the state is actually usable).
-    let r_type = fa.inferred_type_via_bag("$r", tree_sitter::Point { row: 5, column: 0 });
+    let r_type = fa.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 5, column: 0 }), Some(&idx));
     assert!(
         r_type.as_ref().and_then(|t| t.class_name()) == Some("Mojolicious::Routes"),
         "after two enrichments, $$r should still be typed as Mojolicious::Routes; got: {:?}",
@@ -763,7 +763,7 @@ sub to { my $self = shift; return $self; }
     // invocant_classes_in_scope uses for method resolution, so if
     // this says None, nothing on line 71 can work.
     let r_point = probe(row_r_get_to, col_of(line_r_get_to, "$r"));
-    let r_type = fa.inferred_type_via_bag("$r", r_point);
+    let r_type = fa.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(r_point), Some(&idx));
     assert_eq!(
         r_type.as_ref().and_then(|t| t.class_name()),
         Some("Mojolicious::Routes"),
@@ -1451,6 +1451,7 @@ sub startup {
 }
 "#;
     let fa = build_fa(src);
+    let idx = crate::index::module_index::stub_index::with_mojo_stubs();
 
     // Identify by semantic shape — a `routes` namespace that
     // bridges to Mojolicious::Controller (the happy-path owner
@@ -1461,7 +1462,7 @@ sub startup {
     let spelled = |id: SymbolId| {
         let sym = fa.symbol(id);
         let read = match &sym.detail {
-            SymbolDetail::Handler { qualifier: Some(q), .. } => fa.handler_qualifier(q, None),
+            SymbolDetail::Handler { qualifier: Some(q), .. } => fa.handler_qualifier(q, Some(&idx)),
             _ => None,
         };
         crate::model::file_analysis::HandlerSeen { sym, qualifier: read.as_deref(), provenance: "" }.spelled()

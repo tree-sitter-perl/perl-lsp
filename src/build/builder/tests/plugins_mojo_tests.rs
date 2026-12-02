@@ -1,11 +1,18 @@
 use super::*;
 
+thread_local! {
+    /// The Mojolicious classes a route chain walks: their plugin facts live
+    /// in their own files, so a route's value types only through an index.
+    static MOJO: crate::index::module_index::ModuleIndex =
+        crate::index::module_index::stub_index::with_mojo_stubs();
+}
+
 /// The controller class token a route's MethodCall reads off its
 /// `->to(...)` value's marks at query time.
 fn route_invocant(fa: &FileAnalysis, r: &Ref) -> Option<String> {
     match &r.kind {
         RefKind::MethodCall { invocant: crate::model::conventions::Invocant::Marked(m), .. } => {
-            fa.mark_at(m.value, &m.plugin, &m.key, None)
+            MOJO.with(|idx| fa.mark_at(m.value, &m.plugin, &m.key, Some(idx)))
         }
         _ => None,
     }
@@ -15,7 +22,7 @@ fn route_invocant(fa: &FileAnalysis, r: &Ref) -> Option<String> {
 /// time, joined to its name.
 fn handler_spelled(fa: &FileAnalysis, s: &Symbol) -> String {
     let read = match &s.detail {
-        SymbolDetail::Handler { qualifier: Some(q), .. } => fa.handler_qualifier(q, None),
+        SymbolDetail::Handler { qualifier: Some(q), .. } => MOJO.with(|idx| fa.handler_qualifier(q, Some(idx))),
         _ => None,
     };
     crate::model::file_analysis::HandlerSeen { sym: s, qualifier: read.as_deref(), provenance: "" }.spelled()
@@ -1706,7 +1713,7 @@ sub list {
 "#;
     let ctrl_fa = build_fa(ctrl_src);
 
-    let idx = std::sync::Arc::new(crate::index::module_index::ModuleIndex::new_for_test());
+    let idx = std::sync::Arc::new(crate::index::module_index::stub_index::with_mojo_stubs());
     idx.register_workspace_module(std::path::PathBuf::from("/tmp/app.pl"), app_fa);
     idx.register_workspace_module(
         std::path::PathBuf::from("/tmp/Users.pm"),
@@ -1776,7 +1783,7 @@ get '/hello' => sub { my ($c) = @_; };
 "#;
     let app_fa = std::sync::Arc::new(build_fa(app_src));
 
-    let idx = std::sync::Arc::new(crate::index::module_index::ModuleIndex::new_for_test());
+    let idx = std::sync::Arc::new(crate::index::module_index::stub_index::with_mojo_stubs());
     idx.register_workspace_module(std::path::PathBuf::from("/tmp/app.pl"), app_fa);
 
     // Case 1: empty string, cursor between the quotes.
