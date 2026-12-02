@@ -679,6 +679,7 @@ impl FrameworkPlugin for RhaiPlugin {
 const BUNDLED: &[(&str, &str)] = &[
     ("mojo-events", include_str!("../../../frameworks/mojo-events.rhai")),
     ("mojo-helpers", include_str!("../../../frameworks/mojo-helpers.rhai")),
+    ("mojo-hooks", include_str!("../../../frameworks/mojo-hooks.rhai")),
     ("mojo-routes", include_str!("../../../frameworks/mojo-routes.rhai")),
     ("mojo-lite", include_str!("../../../frameworks/mojo-lite.rhai")),
     ("minion", include_str!("../../../frameworks/minion.rhai")),
@@ -1073,6 +1074,7 @@ mod tests {
         for (id, src) in [
             ("mojo-events", include_str!("../../../frameworks/mojo-events.rhai")),
             ("mojo-helpers", include_str!("../../../frameworks/mojo-helpers.rhai")),
+            ("mojo-hooks", include_str!("../../../frameworks/mojo-hooks.rhai")),
             ("mojo-routes", include_str!("../../../frameworks/mojo-routes.rhai")),
             ("mojo-lite", include_str!("../../../frameworks/mojo-lite.rhai")),
             ("minion", include_str!("../../../frameworks/minion.rhai")),
