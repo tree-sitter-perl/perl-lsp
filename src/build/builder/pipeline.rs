@@ -441,6 +441,7 @@ fn build_once(
         framework_read: std::collections::HashSet::new(),
         sub_tail: std::collections::HashMap::new(),
         slot_write_rhs_span: std::collections::HashMap::new(),
+        literal_slot_writes: Vec::new(),
         call_bindings: Vec::new(),
         pod_texts: Vec::new(),
         package_parents: Default::default(),
@@ -1162,6 +1163,7 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+        unowned_writes.extend(std::mem::take(&mut self.literal_slot_writes));
         for (owner, key, span) in mutations {
             self.bag.push(Witness {
                 attachment: WitnessAttachment::HashKey { owner, name: key.clone() },

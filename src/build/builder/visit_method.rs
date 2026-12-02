@@ -682,7 +682,47 @@ impl<'a> Builder<'a> {
             }
         }
 
+        self.record_literal_slot_writes(node);
         self.queue_children(node);
+    }
+
+    /// A hash literal that becomes an object writes each of its pairs to
+    /// the object's slots, the same as `$obj->{k} = v`: one blessed where it
+    /// stands writes the bless's value, one assigned to a variable writes
+    /// the variable (a hash built and then blessed is the object it
+    /// becomes). Which class the object is is the reader's to decide.
+    fn record_literal_slot_writes(&mut self, node: Node<'a>) {
+        use crate::model::witnesses::WitnessAttachment;
+        let Some(parent) = self.syntax.parent(node) else { return };
+        let object = if let Some(bless) = self.blessing_call(node).filter(|b| {
+            self.extract_call_args(*b).first().map(|a| crate::cst::peel_groups(*a).byte_range()) == Some(node.byte_range())
+        }) {
+            WitnessAttachment::Expr(node_to_span(bless))
+        } else if parent.is(Kind::AssignmentExpression)
+            && parent.field(Field::Right).map(|r| r.byte_range()) == Some(node.byte_range())
+        {
+            let Some(left) = parent.field(Field::Left) else { return };
+            let var = if left.is(Kind::VariableDeclaration) { left.field(Field::Variable) } else { Some(left) };
+            let Some(var) = var.filter(|v| crate::cst::is_plain_scalar(*v)) else { return };
+            let Ok(name) = var.utf8_text(self.source) else { return };
+            let root = self.binding_key_here(name, parent.end_position());
+            if !matches!(root, crate::model::file_analysis::Binding::Lexical(_)) {
+                return;
+            }
+            WitnessAttachment::Place(Box::new(crate::model::file_analysis::Place { root, path: Vec::new() }))
+        } else {
+            return;
+        };
+        for (k_node, v_node) in crate::cst::pair_nodes(node) {
+            if !matches!(k_node.kind_of(), Kind::AutoquotedBareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral) {
+                continue;
+            }
+            let Some((key, false)) = self.extract_key_text(k_node) else { continue };
+            // The slot write files only a typed value, and the walk reaches
+            // this value after the literal; emitting is idempotent per span.
+            self.emit_expr_witness(v_node);
+            self.literal_slot_writes.push((key, node_to_span(k_node), node_to_span(v_node), object.clone()));
+        }
     }
 
     /// The `bless` call this anon-hash node is the operand of (within 5
