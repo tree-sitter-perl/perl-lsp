@@ -649,10 +649,8 @@ impl<'a> Builder<'a> {
         timed("fold::arity", || self.emit_arity_return_witnesses());
         timed("fold::mc_edges", || self.emit_method_call_return_edges());
         timed("fold::tag_narrowing", || self.emit_tag_narrowing_witnesses());
-        let (return_types, return_provenance) =
-            timed("fold::seed", || self.seed_return_types_from_bag(reg, method_sym_by_name));
+        let return_provenance = timed("fold::seed", || self.seed_return_types_from_bag(reg, method_sym_by_name));
         timed("fold::writeback", || self.write_back_sub_return_types(&return_provenance));
-        timed("fold::call_binding", || self.propagate_call_bindings_to_constraints(&return_types));
     }
 
     /// Re-emittable: every `MethodCall` ref's value is published as
@@ -1086,10 +1084,8 @@ impl<'a> Builder<'a> {
     /// pushed by `populate_witness_bag`,
     /// `ReturnExpr(UnionOnArgs{..})` for arity-discriminated subs,
     /// `Plugin + InferredType` for plugin overrides). No bag
-    /// writes — the seed pass only builds the name-keyed
-    /// `return_types` map for downstream consumers (call-binding
-    /// propagation, hash-key fixup) and the per-sym provenance
-    /// entries.
+    /// writes — the seed pass only records the per-sym provenance
+    /// entries for `--dump-package`.
     ///
     /// Provenance: records `ReducerFold { reducer: "return_arms" }`
     /// unless `self.type_provenance` already carries a stronger entry
@@ -1101,10 +1097,7 @@ impl<'a> Builder<'a> {
         &mut self,
         reg: &crate::model::witnesses::ReducerRegistry,
         method_sym_by_name: &std::collections::HashMap<String, Vec<usize>>,
-    ) -> (
-        std::collections::HashMap<String, InferredType>,
-        std::collections::HashMap<String, crate::model::file_analysis::TypeProvenance>,
-    ) {
+    ) -> std::collections::HashMap<String, crate::model::file_analysis::TypeProvenance> {
         use crate::model::witnesses::{
             FrameworkFact, ReducedValue, ReducerQuery, WitnessAttachment,
         };
@@ -1191,7 +1184,7 @@ impl<'a> Builder<'a> {
                 );
             }
         }
-        (return_types, return_provenance)
+        return_provenance
     }
 
     /// Step 7: writeback. Mirror per-sym answers onto
@@ -1406,78 +1399,6 @@ impl<'a> Builder<'a> {
         }
         for w in writeback_witnesses {
             self.push_witness(w);
-        }
-    }
-
-    /// `CallBindingPropagator` — not a witness reducer, just the
-    /// bag-and-TC sync pass that runs after the fold. For each
-    /// `my $cfg = get_config()` binding recorded
-    /// during the walk, push BOTH the legacy `TypeConstraint` and the
-    /// corresponding `Variable` witness so any later bag query about
-    /// `$cfg` sees the call-resolved type without a separate sync pass.
-    /// Inline expression propagation (`get_config()->{key}` without an
-    /// intermediate variable) is a separate code path — not handled here.
-    ///
-    /// Idempotent across re-runs — each binding's witness is REPLACED
-    /// (targeted remove at its own attachment+point, then re-push) when
-    /// the callee's return type is currently known, so refinement flows
-    /// through without duplication. A binding whose callee answer is
-    /// currently unknown KEEPS its previously-published witness: in a
-    /// recursive cluster (`my $t = FetchObject(...); return $t;` —
-    /// Config::Universal, File::stat::Extra) the published witness is
-    /// itself what resolves the recursive return arm, and the arms then
-    /// DISAGREE → the sub's answer drops to None → a wholesale
-    /// clear-and-emit would retract the witness → the arm un-resolves →
-    /// the answer comes back → period-2 oscillation, and the fold rides
-    /// the 64-iteration bail every build. Never retracting is the
-    /// monotone repair: the cluster settles (deterministically) instead
-    /// of flipping.
-    pub(super) fn propagate_call_bindings_to_constraints(
-        &mut self,
-        return_types: &std::collections::HashMap<String, InferredType>,
-    ) {
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-
-        // Batched: collect every replacement first, then ONE bulk removal and
-        // the pushes. The per-binding remove-then-push spelling costs a full
-        // bag retain + index rebuild PER BINDING — O(bindings * bag), the
-        // dominant term of the giant-file fold (~22 s of a 46k-line file's
-        // 30 s build). Each (attachment, point) names one binding site, so
-        // removing them together is equivalent.
-        let mut to_remove: Vec<(WitnessAttachment, tree_sitter::Point)> = Vec::new();
-        let mut to_push: Vec<Witness> = Vec::new();
-        for binding in &self.call_bindings {
-            let crate::model::file_analysis::CallHolder::Variable(variable) = &binding.holder else { continue };
-            let call = &self.refs[binding.call.0 as usize];
-            // A method's value is its `Invoke` edge, typed on the receiver.
-            if !matches!(call.kind, RefKind::FunctionCall) {
-                continue;
-            }
-            let func_name = &call.target_name;
-            let rt = return_types
-                .get(func_name)
-                .cloned()
-                .or_else(|| crate::model::builtins::builtin_return_type(func_name));
-            if let Some(rt) = rt {
-                let w = self.bound_witness(Witness {
-                    attachment: WitnessAttachment::Variable {
-                        name: variable.clone(),
-                        scope: binding.scope,
-                    },
-                    source: WitnessSource::Builder("call_binding".into()),
-                    payload: WitnessPayload::InferredType(rt),
-                    span: Span {
-                        start: binding.span.start,
-                        end: binding.span.start,
-                    },
-                });
-                to_remove.push((w.attachment.clone(), binding.span.start));
-                to_push.push(w);
-            }
-        }
-        self.bag.remove_attachment_sources_at(&to_remove, "call_binding");
-        for w in to_push {
-            self.bag.push(w);
         }
     }
 

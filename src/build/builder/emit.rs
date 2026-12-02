@@ -1010,7 +1010,8 @@ impl<'a> Builder<'a> {
     /// A call this file never defines the callee of, once the symbol table is
     /// final: an `Invoke` the registry resolves at query time, through the
     /// callee's exporters, or for a qualified call (`Foo::bar()`) as the
-    /// package's member it names. A builtin is not a sub.
+    /// package's member it names. A builtin is not a sub: it answers its
+    /// return slot from `model::builtins`.
     fn imported_call_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         if !matches!(node.kind_of(), Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression)
             || self.is_bless_call(node)
@@ -1026,7 +1027,12 @@ impl<'a> Builder<'a> {
         // `use` binds what the module exports, which only the index knows.
         let package = match qualifier {
             Some(package) => Some((package.to_string(), leaf.to_string())),
-            None if crate::model::builtins::is_builtin(&called) => return None,
+            // A builtin's value is its own return slot, the same one the
+            // named-unary arm reads; a builtin with none says nothing.
+            None if crate::model::builtins::is_builtin(&called) => {
+                return crate::model::builtins::builtin_return_type(&called)
+                    .map(crate::model::witnesses::WitnessPayload::InferredType);
+            }
             None => self
                 .imports
                 .binding(self.import_scope_at(node.start_position()), &called)
