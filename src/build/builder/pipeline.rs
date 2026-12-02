@@ -640,15 +640,21 @@ fn build_once(
         // Anchored at the variable's binding site: a write marker at the
         // declaration must not retire the plugin's claim about it.
         let at = b.binding_site_of(&d.variable, scope).map(|p| Span { start: p, end: p }).unwrap_or(d.at);
-        b.push_plugin_type_constraint(
-            TypeConstraint {
-                variable: d.variable,
-                scope,
-                constraint_span: at,
-                inferred_type: d.inferred_type,
-            },
-            d.plugin_id,
-        );
+        match d.holds {
+            DeferredHolds::Type(inferred_type) => b.push_plugin_type_constraint(
+                TypeConstraint { variable: d.variable, scope, constraint_span: at, inferred_type },
+                d.plugin_id,
+            ),
+            DeferredHolds::ValueOf(value) => {
+                use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+                b.push_witness(Witness {
+                    attachment: WitnessAttachment::Variable { name: d.variable, scope },
+                    source: WitnessSource::Plugin(d.plugin_id),
+                    payload: WitnessPayload::Edge(WitnessAttachment::Expr(value)),
+                    span: Span { start: at.start, end: at.start },
+                });
+            }
+        }
     }
 
     // Named-sub param typing (`->helper(_ => \&sub)`): same flush window —
@@ -857,6 +863,11 @@ fn build_once(
     }
 
     let packages = b.package_facts();
+    let receiver_owners = crate::model::file_analysis::receiver_owner_sites(
+        b.symbols.iter().map(|s| &s.detail),
+        b.refs.iter().map(|r| &r.binding),
+        &b.gated_emissions,
+    );
     let mut fa = FileAnalysis::new(crate::model::file_analysis::FileAnalysisParts {
         scopes: b.scopes,
         symbols: b.symbols,
@@ -876,6 +887,7 @@ fn build_once(
             namespaces: b.plugin_namespaces,
             loads: b.plugin_loads,
             diagnostics: b.plugin_diagnostics,
+            receiver_owners,
             gated_emissions: b.gated_emissions,
             app_surface_consumers: b.app_surface_consumers,
             meta_methods: b.meta_methods,

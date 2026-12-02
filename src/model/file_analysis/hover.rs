@@ -383,13 +383,10 @@ impl FileAnalysis {
         active_dispatcher: Option<&str>,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> String {
-        let class = match owner {
-            HandlerOwner::Class(n) => n.as_str(),
-            // A rail has no class to gather stacked registrations under;
-            // the header renders and the class-keyed gathers below find
-            // nothing.
-            HandlerOwner::Rail(_) => "",
-        };
+        // A rail, or a receiver no index typed, has no class to gather
+        // stacked registrations under; the header renders and the
+        // class-keyed gathers below find nothing.
+        let class = owner.class().unwrap_or("");
 
         // Gather stacked registrations from this file first, then any
         // additional ones in the workspace/dependency cache. Each entry

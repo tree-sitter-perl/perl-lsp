@@ -415,8 +415,8 @@ fn dispatch_info_for_enclosing_call(
     for r in analysis.refs() {
         let RefKind::DispatchCall { dispatcher, .. } = &r.kind else { continue };
         if !span_contains_span(&call_start, &r.span) { continue; }
-        let Some(HandlerOwner::Class(class)) = r.handler_owner() else { continue };
-        return Some((r.target_name.clone(), class.clone(), dispatcher.clone()));
+        let Some(class) = r.handler_owner().and_then(HandlerOwner::class) else { continue };
+        return Some((r.target_name.clone(), class.to_string(), dispatcher.clone()));
     }
     None
 }
@@ -451,7 +451,7 @@ fn string_dispatch_signature_for(
                     sym: &crate::model::file_analysis::Symbol,
                     provenance: Option<&str>| {
         let SymbolDetail::Handler { owner, dispatchers, params, .. } = &sym.detail else { return };
-        let HandlerOwner::Class(n) = owner else { return };
+        let Some(n) = owner.class() else { return };
         if n != class { return; }
         let dispatcher_ok = dispatchers.is_empty()
             || dispatchers.iter().any(|d| d == dispatcher);

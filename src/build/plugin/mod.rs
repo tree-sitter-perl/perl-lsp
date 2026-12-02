@@ -746,6 +746,18 @@ pub enum EmitAction {
         inferred_type: InferredType,
     },
 
+    /// `variable` (in the scope at `at`, like `VarType`) holds the value
+    /// of the expression at `value`: an edge, so the variable has whatever
+    /// type that expression has where it is asked, with the index in hand.
+    /// Mojo's emitter passes itself to every handler:
+    /// `$app->minion->on(worker => sub ($minion, $worker) {…})` makes
+    /// `$minion` hold `$app->minion`.
+    VarHolds {
+        variable: String,
+        at: Span,
+        value: Span,
+    },
+
     /// Type the `param_index`-th positional of a *named* sub by name.
     /// The named-sub analogue of `VarType`: `->helper(name => \&_greet)`
     /// types `_greet`'s first positional as `Mojolicious::Controller`,

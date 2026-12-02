@@ -54,6 +54,13 @@ pub struct PluginFacts {
     /// consumer is the rule-#10 shape this exists to prevent.
     #[serde(default)]
     pub meta_methods: Vec<String>,
+
+    /// The receiver expressions this file's handler owners wait on
+    /// (`HandlerOwner::Receiver`), sorted, once each — symbols, refs and
+    /// gated emissions alike. Never evicted, so the index knows from a
+    /// stripped copy that a reader's view settles them.
+    #[serde(default)]
+    pub receiver_owners: Vec<Span>,
 }
 
 impl PluginFacts {
@@ -64,6 +71,7 @@ impl PluginFacts {
         h.misc += vcap(&self.namespaces)
             + vcap(&self.diagnostics)
             + vcap(&self.app_surface_consumers)
-            + vcap(&self.meta_methods);
+            + vcap(&self.meta_methods)
+            + vcap(&self.receiver_owners);
     }
 }
