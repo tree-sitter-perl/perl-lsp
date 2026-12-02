@@ -422,7 +422,7 @@ impl Drop for RetrievalMemoGuard {
 
 fn index_identity(idx: &dyn CrossFileLookup) -> (usize, u64) {
     (
-        idx as *const dyn CrossFileLookup as *const () as usize,
+        idx.identity(),
         idx.resolution_epoch(),
     )
 }

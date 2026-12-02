@@ -492,6 +492,13 @@ pub fn handler_registrations(idx: &dyn CrossFileLookup, key: super::HandlerKey<'
 }
 
 pub trait CrossFileLookup {
+    /// Which index this is, for scopes and sessions keyed by the index they
+    /// were opened on. A handle over an index (`witnesses::IndexReads`)
+    /// answers its index's identity, so reading through it keeps those keys.
+    fn identity(&self) -> usize {
+        self as *const Self as *const () as usize
+    }
+
     /// Monotone validity counter for everything a cross-file walk reads —
     /// registrations, freshness records, cache-slot/loader-shape swaps.
     /// The resolution session memoizes consult ANSWERS against it: any

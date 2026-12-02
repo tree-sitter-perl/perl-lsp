@@ -654,7 +654,7 @@ impl FileAnalysis {
                 scopes: &self.scopes,
                 symbols: self.symbols.as_slice(),
                 package_framework: &self.packages,
-                module_index,
+                index: crate::model::witnesses::IndexReads::new(module_index),
                 package_parents: &self.packages,
                 app_surface_consumers: &self.plugin.app_surface_consumers,
                 lattice: crate::model::conventions::lattice_for(&self.language),

@@ -40,11 +40,14 @@ fn a_cross_file_dependent_return_change_shows_in_its_exits() {
 
     assert_eq!(
         method(&sa).exits,
-        vec![crate::model::witnesses::Exit::Declarers(crate::model::witnesses::ConclusionKey::returns_of(
-            "Other::Alpha",
-            "make"
-        ))],
-        "the return reads the function it calls"
+        vec![
+            crate::model::witnesses::Exit::Declarers(crate::model::witnesses::ConclusionKey::returns_of(
+                "Other::Alpha",
+                "make"
+            )),
+            crate::model::witnesses::Exit::Named("Other::Alpha".to_string()),
+        ],
+        "the return reads the function it calls, and asks the index for its class's parents"
     );
     assert_ne!(sa, sb, "a switched callee must change the surface");
     assert_eq!(sa, surface(&same_callee), "the same callee keeps the surface");

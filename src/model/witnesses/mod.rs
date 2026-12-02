@@ -38,6 +38,8 @@ mod conclusions;
 pub use conclusions::*;
 mod closedness;
 pub use closedness::*;
+mod index_reads;
+pub use index_reads::IndexReads;
 
 // ---- Witness bag ----
 

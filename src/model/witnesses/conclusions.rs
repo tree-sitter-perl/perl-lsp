@@ -63,6 +63,11 @@ pub enum Exit {
     /// A plain function or free value by name, with the name it falls back
     /// to when the first is not found.
     Free { name: String, fallback: Option<String> },
+    /// What the index holds under a class or module name: its files, its
+    /// parents and children, the members another file bridges to it.
+    Named(String),
+    /// The whole index: an enumeration of everything it holds.
+    Whole,
 }
 
 impl Exit {
@@ -70,7 +75,7 @@ impl Exit {
     pub fn rung(&self) -> Option<&ConclusionKey> {
         match self {
             Exit::Declarers(k) | Exit::Parent(k) => Some(k),
-            Exit::Free { .. } => None,
+            Exit::Free { .. } | Exit::Named(_) | Exit::Whole => None,
         }
     }
 }

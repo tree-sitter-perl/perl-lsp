@@ -216,7 +216,7 @@ impl ResolutionSession {
         let Some(idx) = idx else {
             return ResolutionSession { owns: false };
         };
-        let id = idx as *const dyn CrossFileLookup as *const () as usize;
+        let id = idx.identity();
         let epoch = idx.resolution_epoch();
         SESSION.with(|s| {
             let mut slot = s.borrow_mut();
@@ -362,7 +362,7 @@ fn with_session<R>(
     idx: &dyn CrossFileLookup,
     f: impl FnOnce(&mut SessionState) -> R,
 ) -> Option<R> {
-    let id = idx as *const dyn CrossFileLookup as *const () as usize;
+    let id = idx.identity();
     SESSION.with(|s| {
         let mut slot = s.borrow_mut();
         let Some(st) = slot.as_mut() else {
@@ -504,7 +504,7 @@ pub(super) fn budget_available(idx: &dyn CrossFileLookup) -> bool {
 /// side effects, for a caller deciding whether an answer is whole.
 /// No walk open (or one on another lookup) has no budget to spend.
 pub(super) fn budget_spent(idx: &dyn CrossFileLookup) -> bool {
-    let id = idx as *const dyn CrossFileLookup as *const () as usize;
+    let id = idx.identity();
     SESSION.with(|s| {
         s.borrow().as_ref().filter(|st| st.index_id == id).is_some_and(|st| {
             st.exhausted || st.fuel == 0 || st.deadline.is_some_and(|d| std::time::Instant::now() >= d)
