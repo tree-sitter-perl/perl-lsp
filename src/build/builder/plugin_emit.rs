@@ -30,9 +30,9 @@ impl<'a> Builder<'a> {
 
     /// Record a provisional dispatch when a method call matches a plugin
     /// `dispatch_verbs()` declaration. The receiver isa check happens later,
-    /// at enrichment, against the cross-file-resolved receiver class — here
-    /// we just capture the candidate (name + span + the build-time receiver
-    /// class hint, if any). Trigger-independent: keyed off the global verb
+    /// at query time, against the cross-file-resolved receiver class — here
+    /// we just capture the candidate (name + span + the receiver
+    /// expression, if any). Trigger-independent: keyed off the global verb
     /// manifest, not the file's `use`s, so a `$minion->enqueue('T')` in a
     /// plain class is captured the same as one in a Mojo app.
     pub(super) fn record_provisional_dispatch(
@@ -50,10 +50,10 @@ impl<'a> Builder<'a> {
             return;
         }
         let span = info.span;
-        let receiver_class = match invocant_node.and_then(|n| self.invocant_type_at_node(n)) {
-            Some(InferredType::ClassName(c)) => Some(c),
-            _ => None,
-        };
+        let receiver = invocant_node.map(|n| {
+            self.emit_expr_witness(n);
+            node_to_span(n)
+        });
         let call_span = node_to_span(node);
         // Gate the candidate on the verb's `target_class`: the inner
         // payload is unreadable until a receiver isa-resolves at query time.
@@ -64,7 +64,7 @@ impl<'a> Builder<'a> {
                 span,
                 dispatcher: method.to_string(),
                 owner_class: spec.owner_class.clone(),
-                receiver_class,
+                receiver,
                 call_span,
                 qualifier: None,
             },

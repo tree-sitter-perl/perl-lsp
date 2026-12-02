@@ -1054,16 +1054,14 @@ pub struct DispatchCandidate {
     pub dispatcher: String,
     /// Handler owner the synthesized ref pairs against (e.g. `Minion`).
     pub owner_class: String,
-    /// Receiver's class as resolved at build time, if any. `None` when the
-    /// receiver type wasn't known locally (e.g. a helper-returned value);
-    /// query-time resolution then re-resolves it cross-file via `call_span`'s
-    /// MethodCall ref + the module index.
+    /// The receiver expression's span, whose `Expr` witness the build
+    /// recorded: the gate reads its classes with the asker's index.
     #[serde(default)]
-    pub receiver_class: Option<String>,
+    pub receiver: Option<Span>,
     /// Whole-call span of the dispatch call (`node_to_span` of the
     /// `method_call_expression`). Matches the native MethodCall ref's `span`,
     /// so the resolver can find that ref and resolve the receiver class with
-    /// the index when `receiver_class` is `None`.
+    /// the index when the candidate names no `receiver`.
     pub call_span: Span,
     /// The qualifier the call names beside `name` (`HandlerKey::qualifier`).
     #[serde(default)]
@@ -1087,8 +1085,8 @@ impl ProvisionalDispatch {
     /// handler-link payload (`name`, `owner_class`) stays behind
     /// `resolve_for`. Defined ON the type so the type author — not an outside
     /// consumer — draws the input/content line.
-    pub(super) fn receiver_hint(&self) -> Option<&String> {
-        self.inner.receiver_class.as_ref()
+    pub(super) fn receiver(&self) -> Option<Span> {
+        self.inner.receiver
     }
     pub(super) fn call_span(&self) -> Span {
         self.inner.call_span

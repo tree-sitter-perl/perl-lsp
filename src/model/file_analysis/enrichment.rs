@@ -745,17 +745,20 @@ impl FileAnalysis {
         out
     }
 
-    /// Resolve the receiver classes for a gated dispatch candidate: the
-    /// build-time hint, else the call's invocant via the MethodCall ref at
-    /// `call_span` (cross-file aware through the bag). Uses only the gate-input
-    /// accessors, never the gated handler payload.
+    /// Resolve the receiver classes for a gated dispatch candidate: its
+    /// receiver expression's value, else the call's invocant via the
+    /// MethodCall ref at `call_span`, both read with the asker's index. Uses
+    /// only the gate-input accessors, never the gated handler payload.
     fn dispatch_receiver_classes(
         &self,
         gated: &ProvisionalDispatch,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> ReceiverClasses {
-        if let Some(hint) = gated.receiver_hint() {
-            return [hint.clone()].into_iter().collect();
+        if let Some(span) = gated.receiver() {
+            return self
+                .expr_type_at_span(span, module_index)
+                .map(|t| self.dispatch_classes_of(&t, module_index))
+                .unwrap_or_default();
         }
         let call_span = gated.call_span();
         let dispatcher = gated.dispatcher();
