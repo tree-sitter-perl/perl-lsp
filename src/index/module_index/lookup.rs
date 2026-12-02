@@ -20,14 +20,28 @@ impl ModuleIndex {
     /// The looseness only SUPPRESSES the lint — the honest-quiet
     /// direction.
     pub fn is_module_loaded(&self, module: &str) -> bool {
-        if self.loaded_modules.contains_key(module) {
-            return true;
-        }
         use crate::model::{conventions::PERL_SPELLINGS, file_analysis::split_qualified};
         let tail = split_qualified(module, &PERL_SPELLINGS).1;
-        self.loaded_modules
-            .iter()
-            .any(|e| split_qualified(e.key(), &PERL_SPELLINGS).1 == tail)
+        let names = |n: &str| n == module || split_qualified(n, &PERL_SPELLINGS).1 == tail;
+        if self.loaded_modules.contains_key(module) || self.loaded_modules.iter().any(|e| names(e.key())) {
+            return true;
+        }
+        let loaders: Vec<_> = self.core.load_contributors.iter().map(|e| e.key().clone()).collect();
+        loaders.iter().any(|path| self.settled_loads_of(path).iter().any(|l| names(&l.name)))
+    }
+
+    /// `path`'s plugin loads as this index settles them
+    /// (`FileAnalysis::settled_loads`), memoized per registration generation
+    /// and index epoch like its receiver owners.
+    pub(crate) fn settled_loads_of(
+        &self,
+        path: &crate::util::canonical_path::CanonicalPath,
+    ) -> Vec<crate::model::file_analysis::SettledLoad> {
+        let Some(cached) = self.core.all_files.get(path).map(|c| c.clone()) else { return Vec::new() };
+        let generation = self.registration_gen_of(path);
+        self.gated_views.loads.get_or_settle(&cached.path, generation, || self.enrichment_epoch(), || {
+            self.bag_copy_for(&cached, |_| true).settled_loads(Some(self))
+        })
     }
 
     /// Was `module` registered from the workspace tree (vs @INC)?
@@ -333,7 +347,7 @@ impl ModuleIndex {
                 self.bag_copy_for(cached, |fa| fa.gates_read_the_bag()).gate_verdicts(Some(self))
             },
             receivers: if settle && !cached.analysis.plugin.receiver_owners.is_empty() {
-                self.gated_views.receivers(&cached.path, generation, || self.enrichment_epoch(), || {
+                self.gated_views.receivers.get_or_settle(&cached.path, generation, || self.enrichment_epoch(), || {
                     self.bag_copy_for(cached, |_| true).receiver_owner_classes(Some(self))
                 })
             } else {
@@ -381,7 +395,7 @@ impl ModuleIndex {
         let generation = self.registration_gen_of(&cached.path);
         crate::model::file_analysis::ViewVerdicts {
             gates: self.bag_copy_for(cached, |fa| fa.gates_read_the_bag()).gate_verdicts(Some(self)),
-            receivers: self.gated_views.receivers(&cached.path, generation, || self.enrichment_epoch(), || {
+            receivers: self.gated_views.receivers.get_or_settle(&cached.path, generation, || self.enrichment_epoch(), || {
                 self.bag_copy_for(cached, |_| true).receiver_owner_classes(Some(self))
             }),
         }
@@ -994,9 +1008,13 @@ impl CrossFileLookup for ModuleIndex {
     }
 
     fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &crate::model::file_analysis::InferredType)) {
-        for entry in self.core.loader_config_shapes.iter() {
-            for (_contributor, t) in entry.value() {
-                f(entry.key(), t);
+        let mut loaders: Vec<_> = self.core.load_contributors.iter().map(|e| e.key().clone()).collect();
+        loaders.sort();
+        for path in &loaders {
+            for l in self.settled_loads_of(path) {
+                if let Some(t) = &l.config {
+                    f(&l.name, t);
+                }
             }
         }
     }

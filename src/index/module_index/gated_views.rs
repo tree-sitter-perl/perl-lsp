@@ -33,11 +33,10 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct GatedViews {
     entries: DashMap<PathBuf, Entry>,
-    /// Each file's settled receiver classes, valid at the registration
-    /// generation and index epoch they were typed at: typing a receiver
-    /// is a cross-file query, and a view is read far more often than the
-    /// index moves.
-    receivers: DashMap<PathBuf, (u64, u64, Vec<Option<String>>)>,
+    /// Each file's settled receiver owner classes.
+    pub(crate) receivers: Settled<Vec<Option<String>>, ReceiverTags>,
+    /// Each file's settled plugin loads.
+    pub(crate) loads: Settled<Vec<crate::model::file_analysis::SettledLoad>, LoadTags>,
     bytes: AtomicUsize,
     clock: AtomicU64,
 }
@@ -80,43 +79,6 @@ impl GatedViews {
         analysis
     }
 
-    /// `path`'s receiver classes at (`generation`, `epoch`), typed by
-    /// `type_them` on a miss. A file whose receivers are being typed on this
-    /// thread answers unsettled instead of typing them again: typing one
-    /// receiver can read the view of the file it sits in.
-    pub(crate) fn receivers(
-        &self,
-        path: &Path,
-        generation: u64,
-        epoch: impl Fn() -> u64,
-        type_them: impl FnOnce() -> Vec<Option<String>>,
-    ) -> Vec<Option<String>> {
-        thread_local! {
-            static SETTLING: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
-        }
-        let before = epoch();
-        if let Some(e) = self.receivers.get(path) {
-            if e.0 == generation && e.1 == before {
-                crate::util::ghost_stats::count("gated_view.receivers_hit");
-                return e.2.clone();
-            }
-        }
-        if SETTLING.with(|s| s.borrow().iter().any(|p| p == path)) {
-            crate::util::ghost_stats::count("gated_view.receivers_reentered");
-            return Vec::new();
-        }
-        SETTLING.with(|s| s.borrow_mut().push(path.to_path_buf()));
-        let typed = type_them();
-        SETTLING.with(|s| s.borrow_mut().retain(|p| p != path));
-        crate::util::ghost_stats::count("gated_view.receivers_typed");
-        // Kept only when nothing moved while typing: a torn answer serves
-        // this read alone.
-        if epoch() == before {
-            self.receivers.insert(path.to_path_buf(), (generation, before, typed.clone()));
-        }
-        typed
-    }
-
     fn tick(&self) -> u64 {
         self.clock.fetch_add(1, Ordering::Relaxed) + 1
     }
@@ -142,5 +104,81 @@ impl GatedViews {
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
+    }
+}
+
+/// A per-file answer settled with the index, valid at the registration
+/// generation and index epoch it was settled at: settling reads the file's
+/// values with the index, a cross-file query, and the answer is read far
+/// more often than the index moves.
+pub(crate) struct Settled<T, K> {
+    entries: DashMap<PathBuf, (u64, u64, T)>,
+    tags: std::marker::PhantomData<K>,
+}
+
+/// The counters a [`Settled`] memo reports under.
+pub(crate) trait SettledTags {
+    const HIT: &'static str;
+    const REENTERED: &'static str;
+    const SETTLED: &'static str;
+}
+
+pub(crate) struct ReceiverTags;
+impl SettledTags for ReceiverTags {
+    const HIT: &'static str = "gated_view.receivers_hit";
+    const REENTERED: &'static str = "gated_view.receivers_reentered";
+    const SETTLED: &'static str = "gated_view.receivers_typed";
+}
+
+pub(crate) struct LoadTags;
+impl SettledTags for LoadTags {
+    const HIT: &'static str = "gated_view.loads_hit";
+    const REENTERED: &'static str = "gated_view.loads_reentered";
+    const SETTLED: &'static str = "gated_view.loads_settled";
+}
+
+impl<T, K> Default for Settled<T, K> {
+    fn default() -> Self {
+        Self { entries: DashMap::new(), tags: std::marker::PhantomData }
+    }
+}
+
+impl<T: Clone + Default, K: SettledTags> Settled<T, K> {
+    /// `path`'s answer at (`generation`, `epoch`), settled by `settle` on a
+    /// miss. A file whose answer is being settled on this thread answers
+    /// empty instead of settling it again: settling can read the view of
+    /// the file it sits in.
+    pub(crate) fn get_or_settle(
+        &self,
+        path: &Path,
+        generation: u64,
+        epoch: impl Fn() -> u64,
+        settle: impl FnOnce() -> T,
+    ) -> T {
+        thread_local! {
+            static SETTLING: std::cell::RefCell<Vec<(&'static str, PathBuf)>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let before = epoch();
+        if let Some(e) = self.entries.get(path) {
+            if e.0 == generation && e.1 == before {
+                crate::util::ghost_stats::count(K::HIT);
+                return e.2.clone();
+            }
+        }
+        let key = (K::SETTLED, path.to_path_buf());
+        if SETTLING.with(|s| s.borrow().contains(&key)) {
+            crate::util::ghost_stats::count(K::REENTERED);
+            return T::default();
+        }
+        SETTLING.with(|s| s.borrow_mut().push(key.clone()));
+        let settled = settle();
+        SETTLING.with(|s| s.borrow_mut().retain(|k| *k != key));
+        crate::util::ghost_stats::count(K::SETTLED);
+        // Kept only when nothing moved while settling: a torn answer serves
+        // this read alone.
+        if epoch() == before {
+            self.entries.insert(path.to_path_buf(), (generation, before, settled.clone()));
+        }
+        settled
     }
 }

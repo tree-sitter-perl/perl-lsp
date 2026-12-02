@@ -1122,18 +1122,15 @@ impl ProvisionalDispatch {
 /// `docs/prompt-enrichment-inheritance-residual.md`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GatedEmission {
-    /// Any of these `ClassIsa` prefixes holding cross-file re-fires the
-    /// emission — trigger semantics are OR across a plugin's triggers, and
-    /// only `ClassIsa` triggers can newly-fire cross-file (`UsesModule` /
-    /// `Always` are settled locally at build).
-    pub gate_prefixes: Vec<String>,
-    /// The package whose cross-file ancestry is checked against the gate.
+    /// The plugin trigger the build could not confirm locally; `None` when
+    /// it fired at build.
+    pub trigger: Option<TriggerGate>,
+    /// The match's `#receiver-isa?` predicate: its emissions hold until the
+    /// receiver's value isa the class.
+    pub receiver_isa: Option<ReceiverIsa>,
+    /// The package at the match site: the gated symbols' package, and what
+    /// the trigger gate asks its ancestry of.
     pub package: String,
-    /// The match's receiver expression, where the pattern names one
-    /// (`PatternSpec::receiver`). Its class is read when the gate is decided,
-    /// with the index in hand, and the gate is asked of that class too.
-    #[serde(default)]
-    pub receiver: Option<Span>,
     /// Match-site point; the re-fired symbols/refs attach to the scope here.
     #[serde(with = "PointDef")]
     pub scope_point: Point,
@@ -1147,11 +1144,34 @@ pub struct GatedEmission {
     pub refs: Vec<GatedRef>,
 }
 
-impl GatedEmission {
-    /// What the emission waits on, asked of `class`.
+/// A plugin's `ClassIsa` triggers, asked cross-file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TriggerGate {
+    /// Any of these `ClassIsa` prefixes holding cross-file re-fires the
+    /// emission — trigger semantics are OR across a plugin's triggers, and
+    /// only `ClassIsa` triggers can newly-fire cross-file (`UsesModule` /
+    /// `Always` are settled locally at build).
+    pub prefixes: Vec<String>,
+    /// The match's receiver expression, where the pattern names one
+    /// (`PatternSpec::receiver`). Its class is read when the gate is decided,
+    /// with the index in hand, and the gate is asked of that class too.
+    #[serde(default)]
+    pub receiver: Option<Span>,
+}
+
+impl TriggerGate {
+    /// What the trigger waits on, asked of `class`.
     pub fn question_of(&self, class: &str) -> Question {
-        Question::ClassIsaPrefix { package: class.to_string(), prefixes: self.gate_prefixes.clone() }
+        Question::ClassIsaPrefix { package: class.to_string(), prefixes: self.prefixes.clone() }
     }
+}
+
+/// "The value at `at` isa `class`", read with the asker's index. An untyped
+/// receiver holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiverIsa {
+    pub at: Span,
+    pub class: String,
 }
 
 /// How one [`GatedEmission`] was decided against an index.
@@ -1326,6 +1346,10 @@ pub struct GatedRef {
     pub access: AccessKind,
     #[serde(default)]
     pub binding: Option<RefBinding>,
+    /// A plugin method-call ref's declared class: the call is looked up on
+    /// it, as the build's fold does for a ref it applies directly.
+    #[serde(default)]
+    pub declared_class: Option<String>,
 }
 
 /// What a set of [`GatedEmission`]s adds to a file, minted file-native

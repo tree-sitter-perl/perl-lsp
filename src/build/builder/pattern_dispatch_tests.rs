@@ -378,37 +378,28 @@ fn build_queue_fa(source: &str) -> FileAnalysis {
     crate::build::builder::build_with_plugins(&tree, source.as_bytes(), Arc::new(reg))
 }
 
+fn dispatch_refs(fa: &FileAnalysis) -> Vec<String> {
+    fa.refs()
+        .iter()
+        .filter(|r| matches!(&r.kind, crate::model::file_analysis::RefKind::DispatchCall { .. }))
+        .map(|r| r.target_name.clone())
+        .collect()
+}
+
 #[test]
 fn receiver_isa_gate_defers_dispatch_to_query_time() {
     let fa = build_queue_fa(
         "package P;\nmy $q = Widget::Queue->new;\n$q->enqueue_thing('resize');\n",
     );
-
-    // The DispatchCall was NOT applied directly — no ref exists yet.
-    assert!(
-        !fa.refs().iter().any(|r| matches!(
-            &r.kind,
-            crate::model::file_analysis::RefKind::DispatchCall { .. }
-        )),
-        "a gated match's DispatchCall must not materialize at build time"
-    );
-    // It landed as a ReceiverGated candidate instead.
-    assert_eq!(
-        fa.provisional_dispatches.len(),
-        1,
-        "one provisional dispatch candidate expected"
-    );
-    assert_eq!(fa.provisional_dispatches[0].gate(), "Widget::Queue");
-    // The receiver types as exactly the gate class, so query-time
-    // resolution applies it (local walk, no module index needed).
-    let applied = fa.applicable_dispatches(None);
-    assert_eq!(
-        applied.len(),
-        1,
-        "receiver isa gate should resolve at query time; got {:?}",
-        applied
-    );
-    assert_eq!(applied[0].name, "resize");
+    // The DispatchCall was NOT applied directly: it is held on the receiver.
+    assert!(dispatch_refs(&fa).is_empty(), "a gated match's DispatchCall must not materialize at build time");
+    assert_eq!(fa.plugin.gated_emissions.len(), 1, "one held emission expected");
+    let gate = fa.plugin.gated_emissions[0].receiver_isa.as_ref().expect("held on its receiver");
+    assert_eq!(gate.class, "Widget::Queue");
+    // The receiver types as exactly the gate class, so a reader's view
+    // applies it (local walk, no module index needed).
+    let view = fa.with_view_verdicts(&fa.view_verdicts(None));
+    assert_eq!(dispatch_refs(&view), vec!["resize".to_string()]);
 }
 
 #[test]
@@ -416,11 +407,17 @@ fn receiver_isa_gate_blocks_foreign_receiver() {
     let fa = build_queue_fa(
         "package P;\nmy $q = My::Other->new;\n$q->enqueue_thing('resize');\n",
     );
-    // Candidate recorded (build time never judges) …
-    assert_eq!(fa.provisional_dispatches.len(), 1);
-    // … but a receiver typed as an unrelated class never unlocks it.
-    assert!(
-        fa.applicable_dispatches(None).is_empty(),
-        "a foreign receiver class must not unlock the gated payload"
-    );
+    // Held (build time never judges) …
+    assert_eq!(fa.plugin.gated_emissions.len(), 1);
+    // … and a receiver typed as an unrelated class never fires it.
+    let view = fa.with_view_verdicts(&fa.view_verdicts(None));
+    assert!(dispatch_refs(&view).is_empty(), "a foreign receiver class must not unlock the gated payload");
+}
+
+#[test]
+fn receiver_isa_gate_holds_on_an_untyped_receiver() {
+    let fa = build_queue_fa("package P;\nsub go { my ($q) = @_; $q->enqueue_thing('resize'); }\n");
+    assert_eq!(fa.plugin.gated_emissions.len(), 1);
+    let view = fa.with_view_verdicts(&fa.view_verdicts(None));
+    assert!(dispatch_refs(&view).is_empty(), "an untyped receiver holds the emission");
 }

@@ -4,7 +4,7 @@
 //! the same `Arc<IndexCore>`, so every operation on the shared state has
 //! exactly one spelling — a method here — and the side-effect set of an
 //! operation cannot diverge per entry path (the drift class where an
-//! @INC-resolved module fed `edges` but never `loader_config_shapes`
+//! @INC-resolved module fed `edges` but never the loader-config shapes
 //! because the thread held loose Arcs without the shapes map).
 
 use super::*;
@@ -34,22 +34,10 @@ pub(crate) struct IndexCore {
     pub(crate) cache: DashMap<String, Option<Arc<CachedModule>>>,
     /// See `ModuleEdgeIndexes` — names + bridges + children reverse maps.
     pub(crate) edges: ModuleEdgeIndexes,
-    /// Loader-config shapes projected at registration: load-name →
-    /// (contributor, shape) pairs from each file's `PluginLoad` facts.
-    /// Projected HERE because lite entrypoints are PACKAGELESS — they
-    /// never enter the cache, so enrichment can't reach their bags;
-    /// the config value is a literal, so its shape is final at the
-    /// contributor's own build. Fed by `record_workspace_projections`
-    /// (before the packageless early-return) AND `insert_resolved`.
-    pub(crate) loader_config_shapes: DashMap<String, Vec<(String, InferredTypeOwned)>>,
-    /// Reverse index: contributor → the load-names it recorded a shape under.
-    /// Retracting a contributor used to `retain` over the whole shape map — an
-    /// ALL-SHARD write barrier, run once per registered file by the bulk walk.
-    /// Almost no file contributes a shape, so the scan was pure overhead
-    /// 124k times over at workspace scale; with this, a non-contributor's
-    /// retraction is one lookup miss and a contributor's touches only its own
-    /// names.
-    shapes_by_contributor: DashMap<String, Vec<String>>,
+    /// The files that record a plugin load (`PluginLoadFact`), any tier.
+    /// Only the set is kept: a load's receiver and config value are read
+    /// where a reader asks (`ModuleIndex::settled_loads_of`), with its index.
+    pub(crate) load_contributors: DashMap<crate::util::canonical_path::CanonicalPath, ()>,
     /// Paths whose persisted derivation a consult found STALE — the repair
     /// lane's push half.
     ///
@@ -240,8 +228,7 @@ impl IndexCore {
         IndexCore {
             cache: DashMap::new(),
             edges: ModuleEdgeIndexes::new(),
-            loader_config_shapes: DashMap::new(),
-            shapes_by_contributor: DashMap::new(),
+            load_contributors: DashMap::new(),
             repair_pushed: DashMap::new(),
             builtins: DashMap::new(),
             available: Default::default(),
@@ -544,12 +531,6 @@ impl IndexCore {
         let providers = self.tier_providers(result)?;
         crate::util::ghost_stats::count("epoch.shape.insert_resolved");
         self.note_shape_change();
-        // One purge, then one push per provider: `record_loader_shapes`
-        // clears the contributor's entries before pushing, so calling it
-        // per provider would leave only the last one's shapes.
-        if door == FrontDoor::Hub {
-            self.purge_loader_shapes(module_name);
-        }
         for m in &providers {
             if let Some(bc) = self.bag_cache.read().ok().and_then(|g| g.clone()) {
                 bc.invalidate(&m.path);
@@ -559,7 +540,7 @@ impl IndexCore {
             match door {
                 FrontDoor::Hub => {
                     self.edges.feed(module_name, &m.path, &m.analysis);
-                    self.push_loader_shapes(module_name, &m.analysis);
+                    self.record_load_contributor(&m.path, &m.analysis);
                 }
                 FrontDoor::Pack => {
                     let (_, specs) = ModuleIndex::prepare_pack_feed(&m.analysis);
@@ -768,6 +749,7 @@ impl IndexCore {
         crate::util::ghost_stats::count("dependency.retired");
         self.note_shape_change();
         self.all_files.remove(path);
+        self.forget_load_contributor(path);
         for p in &record.loads_as {
             self.drop_candidate(&p.name, path);
         }
@@ -791,7 +773,6 @@ impl IndexCore {
             self.edges.feed(name, &c.path, &c.analysis);
         }
         if survivors.is_empty() {
-            self.purge_loader_shapes(name);
             if matches!(self.cache.get(name).as_deref(), Some(Some(c)) if c.path == *path) {
                 self.clear_slot(name);
             }
@@ -966,61 +947,22 @@ impl IndexCore {
             .any(|s| matches!(s.kind, crate::model::file_analysis::SymKind::Class) && s.name == name)
     }
 
-    /// Drop `contributor`'s loader-shape entries. Split from the push so a
-    /// name with several providers purges once and accumulates the union.
-    pub(crate) fn purge_loader_shapes(&self, contributor: &str) {
+    /// Record whether `path` loads plugins. Every write moves the shape
+    /// epoch: a reader's settled loads read the set.
+    pub(crate) fn record_load_contributor(&self, path: &crate::util::canonical_path::CanonicalPath, analysis: &FileAnalysis) {
         crate::util::ghost_stats::count("epoch.shape.record_loader_shapes");
-        // The epoch always moves: this runs from a registration writer, and
-        // over-invalidation is the safe direction. It is one relaxed add and
-        // was never the cost here — the whole-map `retain` this replaced was,
-        // being an ALL-SHARD write barrier run once per registered file.
         self.note_shape_change();
-        // Retract only THIS contributor's names. A file that recorded no shape
-        // — nearly all of them at workspace scale — is one lookup miss.
-        let Some((_, names)) = self.shapes_by_contributor.remove(contributor) else {
-            crate::util::ghost_stats::count("epoch.shape.purge_skipped_empty");
-            return;
-        };
-        for name in names {
-            let now_empty = match self.loader_config_shapes.get_mut(&name) {
-                Some(mut v) => {
-                    v.retain(|(c, _)| c != contributor);
-                    v.is_empty()
-                }
-                None => false,
-            };
-            if now_empty {
-                // Keep the "no shapes under this name" state indistinguishable
-                // from never-recorded, so readers need no empty-vec arm.
-                self.loader_config_shapes.remove_if(&name, |_, v| v.is_empty());
-            }
+        if analysis.plugin.loads.is_empty() {
+            self.load_contributors.remove(path);
+        } else {
+            self.load_contributors.insert(path.clone(), ());
         }
     }
 
-    /// Project each `PluginLoad` fact's config value into a stored
-    /// shape under its load-name. The value is a literal in the
-    /// contributor's file, so `expr_type_at_span` with no index is
-    /// already final — this is a registration-time projection of
-    /// local facts (the same tier as export names), not a cached
-    /// cross-file resolution.
-    pub(crate) fn record_loader_shapes(&self, contributor: &str, analysis: &FileAnalysis) {
-        self.purge_loader_shapes(contributor);
-        self.push_loader_shapes(contributor, analysis);
-    }
-
-    fn push_loader_shapes(&self, contributor: &str, analysis: &FileAnalysis) {
-        for f in &analysis.plugin.loads {
-            let Some(span) = f.config_span else { continue };
-            if let Some(t) = analysis.expr_type_at_span(span, None) {
-                self.loader_config_shapes
-                    .entry(f.name.clone())
-                    .or_default()
-                    .push((contributor.to_string(), t));
-                self.shapes_by_contributor
-                    .entry(contributor.to_string())
-                    .or_default()
-                    .push(f.name.clone());
-            }
+    /// `path` no longer loads anything: its file left.
+    pub(crate) fn forget_load_contributor(&self, path: &crate::util::canonical_path::CanonicalPath) {
+        if self.load_contributors.remove(path).is_some() {
+            self.note_shape_change();
         }
     }
 }

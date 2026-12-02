@@ -758,20 +758,34 @@ pub struct PluginLoadFact {
     /// demand: the plugin's `register` runs at load.
     #[serde(default)]
     pub module: String,
+    /// The loading call's receiver and the class it must be
+    /// (`$app->plugin('X')` loads only on a Mojolicious): the load holds
+    /// until a reader settles it with the index. A function-form load
+    /// (`plugin 'X'` in a Lite script) has none.
+    #[serde(default)]
+    pub receiver: Option<ReceiverIsa>,
+}
+
+/// A [`PluginLoadFact`] as a reader sees it: its receiver settled, its config
+/// value typed, both with the reader's index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettledLoad {
+    pub name: String,
+    pub config: Option<InferredType>,
 }
 
 impl PluginLoadFact {
     /// A load of `name`: a bare name loads from `namespace` where the
     /// loader has one (`plugin 'Minion'`), any other loads itself
     /// (`start_app('MyApp')`).
-    pub fn new(name: String, config_span: Option<Span>, namespace: Option<&str>) -> Self {
+    pub fn new(name: String, config_span: Option<Span>, namespace: Option<&str>, receiver: Option<ReceiverIsa>) -> Self {
         let spellings = &crate::model::conventions::PERL_SPELLINGS;
         let module = match (crate::model::conventions::split_qualified(&name, spellings), namespace) {
             ((Some(_), _), _) => name.clone(),
             (_, Some(ns)) => crate::model::conventions::join_qualified(ns, &name, crate::model::conventions::PERL_SEP),
             (_, None) => name.clone(),
         };
-        PluginLoadFact { name, config_span, module }
+        PluginLoadFact { name, config_span, module, receiver }
     }
 }
 
