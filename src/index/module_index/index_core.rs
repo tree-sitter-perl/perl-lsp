@@ -756,6 +756,11 @@ impl IndexCore {
     /// candidacy under every name the map placed it, those names' edge feeds
     /// (re-fed from the survivors) and slots (re-derived). A workspace file
     /// at `path` is the front door's and is left alone.
+    ///
+    /// The path's feed record stays: it describes the file, not the tier,
+    /// and a front door claiming the path may already have recorded it from
+    /// the whole copy — dropping it left the stripped copy nothing to
+    /// replay. A caller whose file is gone drops it itself.
     pub(crate) fn retire_dependency(&self, path: &crate::util::canonical_path::CanonicalPath) {
         let Some(record) = self.records.forget_dependency(path) else {
             return;
@@ -766,7 +771,6 @@ impl IndexCore {
         for p in &record.loads_as {
             self.drop_candidate(&p.name, path);
         }
-        self.edges.remove_path_record(path);
         crate::util::ghost_stats::count("epoch.freshness.remove");
         self.freshness.remove(path.as_path());
         if let Some(bc) = self.bag_cache.read().ok().and_then(|g| g.clone()) {

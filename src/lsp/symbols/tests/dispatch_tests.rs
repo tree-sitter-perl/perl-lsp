@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// The analysis as an editor is served it: built, then viewed, which
+/// settles each handler owner to its receiver's class.
+fn served(tree: &tree_sitter::Tree, src: &str) -> FileAnalysis {
+    let fa = crate::build::builder::build(tree, src.as_bytes());
+    fa.with_view_verdicts(&fa.view_verdicts(None))
+}
+
 // ---- String-dispatch signature help (mojo-events plugin path) ----
 
 /// `$self->emit('ready', CURSOR)` should surface the `->on('ready', sub
@@ -31,7 +38,7 @@ sub fire {
         .set_language(&ts_parser_perl::LANGUAGE.into())
         .unwrap();
     let tree = parser.parse(src, None).unwrap();
-    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let analysis = served(&tree, src);
     let idx = ModuleIndex::new_for_test();
 
     // Cursor just after `'hi', ` on the emit line — active_param=2 means
@@ -107,7 +114,7 @@ sub go {
         .set_language(&ts_parser_perl::LANGUAGE.into())
         .unwrap();
     let tree = parser.parse(src, None).unwrap();
-    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let analysis = served(&tree, src);
     let idx = ModuleIndex::new_for_test();
 
     let pos = {
@@ -165,7 +172,7 @@ sub fire {
         .set_language(&ts_parser_perl::LANGUAGE.into())
         .unwrap();
     let tree = parser.parse(src, None).unwrap();
-    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let analysis = served(&tree, src);
     let idx = ModuleIndex::new_for_test();
 
     let (line_idx, line) = src
@@ -218,7 +225,7 @@ sub fire {
         .set_language(&ts_parser_perl::LANGUAGE.into())
         .unwrap();
     let tree = parser.parse(src, None).unwrap();
-    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let analysis = served(&tree, src);
     let idx = ModuleIndex::new_for_test();
 
     let (line_idx, line) = src
@@ -275,7 +282,7 @@ sub fire {
         .set_language(&ts_parser_perl::LANGUAGE.into())
         .unwrap();
     let tree = parser.parse(src, None).unwrap();
-    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let analysis = served(&tree, src);
     let idx = ModuleIndex::new_for_test();
 
     let (line_idx, line) = src
@@ -327,7 +334,7 @@ sub fire {
         .set_language(&ts_parser_perl::LANGUAGE.into())
         .unwrap();
     let tree = parser.parse(src, None).unwrap();
-    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let analysis = served(&tree, src);
     let idx = ModuleIndex::new_for_test();
 
     // Cursor inside the empty `()` of `$self->emit()`.
@@ -418,7 +425,7 @@ sub use_it {
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
     let tree = parser.parse(src, None).unwrap();
-    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let analysis = served(&tree, src);
     let idx = ModuleIndex::new_for_test();
 
     let (line_idx, line) = src
@@ -458,7 +465,7 @@ sub fire { my $self = shift; $self->emit(); }
         .set_language(&ts_parser_perl::LANGUAGE.into())
         .unwrap();
     let tree = parser.parse(src, None).unwrap();
-    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let analysis = served(&tree, src);
     let idx = ModuleIndex::new_for_test();
 
     let (line_idx, line) = src
@@ -517,7 +524,7 @@ sub fire {
         .set_language(&ts_parser_perl::LANGUAGE.into())
         .unwrap();
     let tree = parser.parse(src, None).unwrap();
-    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let analysis = served(&tree, src);
     let idx = ModuleIndex::new_for_test();
 
     // Cursor BETWEEN the two quotes in `->emit('')`.
@@ -879,7 +886,7 @@ sub fire {
         .set_language(&ts_parser_perl::LANGUAGE.into())
         .unwrap();
     let tree = parser.parse(src, None).unwrap();
-    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let analysis = served(&tree, src);
     let idx = ModuleIndex::new_for_test();
 
     let (line_idx, line) = src
@@ -936,7 +943,7 @@ $r->get('/users')->to('Users#lis');
         .set_language(&ts_parser_perl::LANGUAGE.into())
         .unwrap();
     let tree = parser.parse(src, None).unwrap();
-    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let analysis = served(&tree, src);
     let idx = crate::index::module_index::stub_index::with_mojo_stubs();
 
     // Cursor just after 'lis' in 'Users#lis' — active editing state.
@@ -1008,7 +1015,7 @@ $r->get('/users')->to('Us');
         .set_language(&ts_parser_perl::LANGUAGE.into())
         .unwrap();
     let tree = parser.parse(src, None).unwrap();
-    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let analysis = served(&tree, src);
     let idx = ModuleIndex::new_for_test();
 
     let (line_idx, line) = src
@@ -1052,7 +1059,7 @@ sub other {
         .set_language(&ts_parser_perl::LANGUAGE.into())
         .unwrap();
     let tree = parser.parse(src, None).unwrap();
-    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let analysis = served(&tree, src);
     let idx = ModuleIndex::new_for_test();
 
     let (line_idx, line) = src
@@ -1096,7 +1103,7 @@ sub fire {
         .set_language(&ts_parser_perl::LANGUAGE.into())
         .unwrap();
     let tree = parser.parse(src, None).unwrap();
-    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let analysis = served(&tree, src);
     let idx = ModuleIndex::new_for_test();
 
     let pos = {
@@ -1153,7 +1160,7 @@ sub fire {
         .set_language(&ts_parser_perl::LANGUAGE.into())
         .unwrap();
     let tree = parser.parse(src, None).unwrap();
-    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let analysis = served(&tree, src);
     let idx = ModuleIndex::new_for_test();
 
     let (line_idx, line) = src
@@ -1210,7 +1217,7 @@ $p->move();
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
     let tree = parser.parse(src, None).unwrap();
-    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let analysis = served(&tree, src);
     let idx = ModuleIndex::new_for_test();
     let labels = |needle: &str| -> Vec<String> {
         let (row, line) = src.lines().enumerate().find(|(_, l)| l.contains(needle)).unwrap();
@@ -1237,7 +1244,7 @@ fn labels_where(src_with_marker: &str, marker: &str) -> Vec<String> {
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
     let tree = parser.parse(&src, None).unwrap();
-    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let analysis = served(&tree, &src);
     let idx = ModuleIndex::new_for_test();
     completion_items_for_test(&analysis, &tree, &src, Position { line, character }, &idx, None)
         .into_iter()

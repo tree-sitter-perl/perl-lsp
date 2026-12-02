@@ -439,35 +439,6 @@ impl FileAnalysis {
         let imported_owner = HashKeyOwner::Sub { package: None, name: sub_name.to_string() };
         push_unique(self.complete_hash_keys_for_owner(&imported_owner, module_index), &mut out, &mut seen);
 
-        // Final sweep: match any HashKeyDef whose owner is Sub{name: sub_name}
-        // regardless of package. Covers plugin-synthesized options (e.g.
-        // `Sub { package: Minion, name: enqueue }` from the minion plugin)
-        // where the sub itself isn't in the local symbol table.
-        let pseudo_syms: Vec<_> = self.symbols.iter()
-            .filter(|s| {
-                if !matches!(s.kind, SymKind::HashKeyDef) { return false; }
-                matches!(&s.detail, SymbolDetail::HashKeyDef {
-                    owner: HashKeyOwner::Sub { name, .. }, ..
-                } if name == sub_name)
-            })
-            .collect();
-        for def in pseudo_syms {
-            if seen.insert(def.name.clone()) {
-                let detail = format!("{}() option", sub_name);
-                out.push(CompletionCandidate {
-                    label: def.name.clone(),
-                    kind: SymKind::Variable,
-                    is_static: false,
-                    detail: Some(detail),
-                    insert_text: None,
-                    sort_priority: PRIORITY_FILE_WIDE,
-                    additional_edits: vec![],
-                    import_fact: None,
-                    display_override: None,
-                });
-            }
-        }
-
         // Body-derived keys: if the sub has a final hashref-ish param
         // (`sub foo { my ($x, $opts) = @_; $opts->{priority} }`), the
         // key accesses in the body reveal the expected option names.

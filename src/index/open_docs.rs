@@ -201,6 +201,7 @@ impl OpenDocs {
             Some(idx),
             url.to_file_path().ok().as_deref(),
         );
+        fa.settle_receivers_with(Some(idx));
         let enriched = Arc::new(fa);
         if let Some(mut doc) = self.open.get_mut(url) {
             if Arc::ptr_eq(&doc.analysis, &base) {

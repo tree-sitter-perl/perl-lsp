@@ -2219,42 +2219,78 @@ $minion->add_task(send_email => sub {
     );
 }
 
-/// Minion's `enqueue` options go in a hashref at position 3
-/// (`enqueue(task, [args], {priority => 10})`). The plugin emits
-/// HashKeyDefs for the common keys owned by Sub{Minion,enqueue}
-/// — what's missing is cursor-context routing for "hash literal
-/// as positional arg" → `HashKey { source_sub: "enqueue" }`.
-/// Skipped until the core learns that shape; the emission side is
-/// pinned here so regressing it trips.
+/// minion.rhai's `input_keys()` installs Minion's enqueue options, with
+/// their docs, in the file that declares `Minion::enqueue`, at its name,
+/// owned by the input a call's options hash names. A file that only calls
+/// `enqueue` mints none.
 #[test]
-fn plugin_minion_enqueue_options_hashkeys_emitted() {
-    let src = r#"
-package MyApp;
-use Minion;
-
-my $minion = Minion->new;
-$minion->enqueue(task_x => ['arg'] => { priority => 10 });
-"#;
-    let fa = build_fa(src);
-
-    // Options emitted as HashKeyDef symbols owned by Sub{Minion, enqueue}.
-    let option_names: Vec<&str> = fa
+fn minion_options_install_where_enqueue_is_declared() {
+    let declares = build_fa("package Minion;\nsub enqueue { my $self = shift; }\n1;\n");
+    let options: Vec<(&str, Option<&str>)> = declares
         .symbols()
         .iter()
-        .filter(|s| {
-            s.kind == SymKind::HashKeyDef
-                && matches!(&s.namespace, Namespace::Framework { id } if id == "minion")
-        })
-        .map(|s| s.name.as_str())
+        .filter(|s| s.kind == SymKind::HashKeyDef)
+        .map(|s| (s.name.as_str(), s.doc()))
         .collect();
-    for expected in &[
-        "priority", "queue", "delay", "attempts", "notes", "parents", "expire", "lax",
-    ] {
-        assert!(
-            option_names.contains(expected),
-            "enqueue option `{}` must be emitted; got: {:?}",
-            expected,
-            option_names
-        );
+    for expected in &["priority", "queue", "delay", "attempts", "notes", "parents", "expire", "lax"] {
+        assert!(options.iter().any(|(n, d)| n == expected && d.is_some()), "`{expected}` with its doc; got {options:?}");
     }
+    let calls = build_fa("package MyApp;\nuse Minion;\nmy $minion = Minion->new;\n$minion->enqueue(task_x => ['arg'] => { priority => 10 });\n");
+    assert!(
+        !calls.symbols().iter().any(|s| s.kind == SymKind::HashKeyDef && s.name == "queue"),
+        "a calling file declares no options"
+    );
+}
+
+/// A hook's params are typed by what Mojolicious passes for that hook's
+/// name: `around_dispatch` passes `($next, $c)`, so `$c` is the controller
+/// and `$next` stays untyped; an app's own hook name types nothing.
+#[test]
+fn plugin_mojo_hooks_type_params_by_hook_name() {
+    let src = r#"
+package MyApp;
+use Mojo::Base 'Mojolicious';
+
+sub startup ($self) {
+    $self->hook(around_dispatch => sub ($next, $c) {
+        $c->render(text => 'x');
+    });
+    $self->hook(after_build_tx => sub ($tx, $app) {
+        $tx->res;
+    });
+    $self->hook(my_own_hook => sub ($c) {
+        $c->render(text => 'x');
+    });
+}
+"#;
+    let fa = build_fa(src);
+    let class = |s: &str| Some(InferredType::ClassName(s.into()));
+    assert_eq!(first_param_type(&fa, "$c", 6, 8), class("Mojolicious::Controller"));
+    assert_eq!(first_param_type(&fa, "$next", 6, 8), None, "a position the table leaves out stays untyped");
+    assert_eq!(first_param_type(&fa, "$tx", 9, 8), class("Mojo::Transaction::HTTP"));
+    assert_eq!(first_param_type(&fa, "$app", 9, 8), class("Mojolicious"));
+    assert_eq!(first_param_type(&fa, "$c", 12, 8), None, "a hook the table doesn't list types nothing");
+}
+
+/// The Lite verb and a named-sub callback read the same table.
+#[test]
+fn plugin_mojo_hooks_lite_verb_and_named_sub() {
+    let src = r#"
+use Mojolicious::Lite;
+
+hook before_dispatch => sub {
+    my $c = shift;
+    $c->req;
+};
+app->hook(after_dispatch => \&_log);
+
+sub _log {
+    my $c = shift;
+    $c->res;
+}
+"#;
+    let fa = build_fa(src);
+    let class = |s: &str| Some(InferredType::ClassName(s.into()));
+    assert_eq!(first_param_type(&fa, "$c", 5, 8), class("Mojolicious::Controller"));
+    assert_eq!(first_param_type(&fa, "$c", 11, 8), class("Mojolicious::Controller"));
 }

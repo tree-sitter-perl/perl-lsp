@@ -1051,6 +1051,20 @@ pub trait CrossFileLookup {
         let _ = name;
         self.for_each_entity_bridged_to(class_name, f)
     }
+    /// The bridged walk for a HANDLER reader: also reaches handlers whose
+    /// owner is a receiver the index settles to `class_name`. The default
+    /// has no settled views to ask and delegates.
+    fn for_each_handler_bridged_to(
+        &self,
+        class_name: &str,
+        f: &mut dyn FnMut(
+            &str,
+            &std::sync::Arc<CachedModule>,
+            &Symbol,
+        ) -> std::ops::ControlFlow<()>,
+    ) {
+        self.for_each_entity_bridged_to(class_name, f)
+    }
     /// Direct children/composers of `class` as (package, module) pairs
     /// — the `children_index` inverse, depth 1 (the graph walker
     /// supplies transitivity).
@@ -1779,6 +1793,17 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         ) -> std::ops::ControlFlow<()>,
     ) {
         self.inner.for_each_entity_bridged_to(class_name, f)
+    }
+    fn for_each_handler_bridged_to(
+        &self,
+        class_name: &str,
+        f: &mut dyn FnMut(
+            &str,
+            &std::sync::Arc<CachedModule>,
+            &Symbol,
+        ) -> std::ops::ControlFlow<()>,
+    ) {
+        self.inner.for_each_handler_bridged_to(class_name, f)
     }
     fn for_each_entity_bridged_to_named(
         &self,

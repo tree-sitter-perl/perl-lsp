@@ -49,17 +49,20 @@ impl ModuleIndex {
         }
     }
 
+    /// Every module bridging `class_name`.
     pub fn modules_bridging_to(&self, class_name: &str) -> Vec<String> {
-        match self.core.edges.bridges.get(class_name) {
-            Some(bucket) => {
-                // The bucket is unique by construction; sort only, so the
-                // order is stable across runs.
-                let mut result = bucket.as_slice().to_vec();
-                result.sort();
-                result
-            }
-            None => Vec::new(),
-        }
+        self.bridging_modules(&[class_name])
+    }
+
+    fn bridging_modules(&self, keys: &[&str]) -> Vec<String> {
+        let mut result: Vec<String> = keys
+            .iter()
+            .filter_map(|key| self.core.edges.bridges.get(*key))
+            .flat_map(|bucket| bucket.as_slice().to_vec())
+            .collect();
+        result.sort();
+        result.dedup();
+        result
     }
 
     /// Every cached module containing a package that directly lists
@@ -159,7 +162,7 @@ impl ModuleIndex {
             &crate::model::file_analysis::Symbol,
         ) -> std::ops::ControlFlow<()>,
     ) {
-        self.bridged_walk(class_name, None, visit)
+        self.bridged_walk(class_name, None, false, visit)
     }
 
     /// The one speller of the bridged-entity loop. `name_hint` is the
@@ -170,10 +173,17 @@ impl ModuleIndex {
     /// everywhere the store cannot speak, container-BLIND (an entity's
     /// container is the plugin's home package, not the bridged class), and
     /// the visitor's semantics are unchanged for every candidate reached.
+    ///
+    /// `handlers` also walks the modules holding a handler whose owner
+    /// waits on its receiver (`RECEIVER_OWNED`): only their settled view
+    /// says whether the receiver is `class_name`, so only a handler reader
+    /// pays for asking — every class lookup paying it cost 3.7x wall on a
+    /// Mojo app (2026-12-02).
     fn bridged_walk(
         &self,
         class_name: &str,
         name_hint: Option<&str>,
+        handlers: bool,
         mut visit: impl FnMut(
             &str,
             &Arc<CachedModule>,
@@ -181,7 +191,12 @@ impl ModuleIndex {
         ) -> std::ops::ControlFlow<()>,
     ) {
         use crate::model::file_analysis::CrossFileLookup;
-        for mod_name in self.modules_bridging_to(class_name) {
+        let keys: &[&str] = if handlers {
+            &[class_name, crate::model::file_analysis::RECEIVER_OWNED]
+        } else {
+            &[class_name]
+        };
+        for mod_name in self.bridging_modules(keys) {
             // Every candidate file of the name — the bridging namespace may
             // live in a losing candidate.
             for cached in CrossFileLookup::def_candidates(self, &mod_name) {
@@ -301,15 +316,33 @@ impl ModuleIndex {
     /// passes through here, and a file whose gates fire under the current
     /// ancestry is handed the copy with them applied. A whole copy, whatever
     /// axes the view promised: an applied copy is a superset of all of them.
-    fn gated_view(&self, cached: &Arc<CachedModule>, view: Arc<FileAnalysis>) -> Arc<FileAnalysis> {
-        if cached.analysis.plugin.gated_emissions.is_empty() {
-            return view;
-        }
-        let verdicts = self.gate_verdicts_of(cached);
-        if !verdicts.iter().any(|v| v.fires()) {
+    ///
+    /// `settle` says whether the reader reads handler owners (symbols,
+    /// refs): only then are the file's receiver owners typed. A type query
+    /// never reads one, and typing receivers inside every bag read recursed
+    /// across a framework's files.
+    fn gated_view(&self, cached: &Arc<CachedModule>, view: Arc<FileAnalysis>, settle: bool) -> Arc<FileAnalysis> {
+        if !cached.analysis.has_view_verdicts() {
             return view;
         }
         let generation = self.registration_gen_of(&cached.path);
+        let verdicts = crate::model::file_analysis::ViewVerdicts {
+            gates: if cached.analysis.plugin.gated_emissions.is_empty() {
+                Vec::new()
+            } else {
+                self.bag_copy_for(cached, |fa| fa.gates_read_the_bag()).gate_verdicts(Some(self))
+            },
+            receivers: if settle && !cached.analysis.plugin.receiver_owners.is_empty() {
+                self.gated_views.receivers(&cached.path, generation, || self.enrichment_epoch(), || {
+                    self.bag_copy_for(cached, |_| true).receiver_owner_classes(Some(self))
+                })
+            } else {
+                Vec::new()
+            },
+        };
+        if !verdicts.changes_anything() {
+            return view;
+        }
         self.gated_views.applied(&cached.path, generation, &cached.analysis, verdicts, || {
             if view.is_fully_resident() {
                 view
@@ -319,16 +352,39 @@ impl ModuleIndex {
         })
     }
 
-    /// `cached`'s gate verdicts under this index. A gate that names its
-    /// receiver types that expression, which reads the bag: such a file is
-    /// decided on its whole copy, never on a stripped one that would answer
-    /// "untyped".
-    fn gate_verdicts_of(&self, cached: &Arc<CachedModule>) -> Vec<crate::model::file_analysis::GateVerdict> {
-        if cached.analysis.gates_read_the_bag() && !cached.analysis.is_fully_resident() {
+    /// `cached` whole, as a reader is handed it; `settle` as for
+    /// `gated_view`. The enriched overlay reads it unsettled: it serves
+    /// type queries.
+    pub(crate) fn whole_view(&self, cached: &Arc<CachedModule>, settle: bool) -> Arc<FileAnalysis> {
+        let view = if cached.analysis.is_fully_resident() {
+            cached.analysis.clone()
+        } else {
+            self.rehydrate_or_resident(cached)
+        };
+        self.gated_view(cached, view, settle)
+    }
+
+    /// `cached` as a decide that reads the bag needs it (`reads_bag`): a
+    /// stripped copy would answer "untyped", so such a decide reads the
+    /// whole one.
+    fn bag_copy_for(&self, cached: &Arc<CachedModule>, reads_bag: impl Fn(&FileAnalysis) -> bool) -> Arc<FileAnalysis> {
+        if reads_bag(&cached.analysis) && !cached.analysis.is_fully_resident() {
             crate::util::ghost_stats::count("gated_view.verdict_rehydrate");
-            return self.rehydrate_or_resident(cached).gate_verdicts(Some(self));
+            return self.rehydrate_or_resident(cached);
         }
-        cached.analysis.gate_verdicts(Some(self))
+        cached.analysis.clone()
+    }
+
+    /// `cached`'s view verdicts as a listing reads them: gates and settled
+    /// receivers.
+    fn view_verdicts_of(&self, cached: &Arc<CachedModule>) -> crate::model::file_analysis::ViewVerdicts {
+        let generation = self.registration_gen_of(&cached.path);
+        crate::model::file_analysis::ViewVerdicts {
+            gates: self.bag_copy_for(cached, |fa| fa.gates_read_the_bag()).gate_verdicts(Some(self)),
+            receivers: self.gated_views.receivers(&cached.path, generation, || self.enrichment_epoch(), || {
+                self.bag_copy_for(cached, |_| true).receiver_owner_classes(Some(self))
+            }),
+        }
     }
 
     /// The gated symbols a listing adds to `cached` now: those whose gate
@@ -345,7 +401,7 @@ impl ModuleIndex {
         if !could_match {
             return Vec::new();
         }
-        fa.shown_gated_symbols(&self.gate_verdicts_of(cached))
+        fa.shown_gated_symbols(&self.view_verdicts_of(cached))
     }
 }
 
@@ -412,12 +468,7 @@ impl CrossFileLookup for ModuleIndex {
 
 
     fn whole_present(&self, cached: &Arc<CachedModule>) -> Arc<FileAnalysis> {
-        let view = if cached.analysis.is_fully_resident() {
-            cached.analysis.clone()
-        } else {
-            self.rehydrate_or_resident(cached)
-        };
-        self.gated_view(cached, view)
+        self.whole_view(cached, true)
     }
 
     fn symbols_present(&self, cached: &Arc<CachedModule>) -> Arc<FileAnalysis> {
@@ -431,7 +482,7 @@ impl CrossFileLookup for ModuleIndex {
         } else {
             self.rehydrate_rows_or_resident(cached)
         };
-        self.gated_view(cached, view)
+        self.gated_view(cached, view, true)
     }
 
     fn refs_present(&self, cached: &Arc<CachedModule>) -> Arc<FileAnalysis> {
@@ -446,7 +497,7 @@ impl CrossFileLookup for ModuleIndex {
         } else {
             self.rehydrate_rows_or_resident(cached)
         };
-        self.gated_view(cached, view)
+        self.gated_view(cached, view, true)
     }
 
     fn sweep_consult_answer(
@@ -733,7 +784,7 @@ impl CrossFileLookup for ModuleIndex {
             crate::util::ghost_stats::count("bagpresent.rehydrate");
             self.rehydrate_or_resident(cached)
         };
-        self.gated_view(cached, view)
+        self.gated_view(cached, view, false)
     }
 
     // `parents_cached`: the trait default unions over `def_candidates`
@@ -852,7 +903,19 @@ impl CrossFileLookup for ModuleIndex {
             &crate::model::file_analysis::Symbol,
         ) -> std::ops::ControlFlow<()>,
     ) {
-        self.bridged_walk(class_name, Some(name), f)
+        self.bridged_walk(class_name, Some(name), false, f)
+    }
+
+    fn for_each_handler_bridged_to(
+        &self,
+        class_name: &str,
+        f: &mut dyn FnMut(
+            &str,
+            &Arc<CachedModule>,
+            &crate::model::file_analysis::Symbol,
+        ) -> std::ops::ControlFlow<()>,
+    ) {
+        self.bridged_walk(class_name, None, true, f)
     }
 
     fn direct_children_of(&self, class: &str) -> Vec<(String, String)> {
