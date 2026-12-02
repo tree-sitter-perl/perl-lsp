@@ -1195,30 +1195,6 @@ impl<'a> Builder<'a> {
     }
 
 
-    /// What does this anonymous-sub return, by inspecting the body's
-    /// last expression? Emits the body's last-expression witness
-    /// onto the bag, then queries the resolved type at that
-    /// attachment. Used by Mojo `has 'x' => sub { [] }` to type the
-    /// getter's return. Recursion handles `sub { sub { [] } }`:
-    /// the outer's `bag_query` yields `CodeRef { return_edge }`,
-    /// but the caller wants the inner sub's *return*, so we recurse
-    /// into the nested anon-sub's body if the bag's CodeRef shape
-    /// doesn't unwrap on its own.
-    pub(super) fn infer_anonymous_sub_return_type(&mut self, node: Node<'a>) -> Option<InferredType> {
-        if !node.is(Kind::AnonymousSubroutineExpression) {
-            return None;
-        }
-        let body = node.field(Field::Body)?;
-        let last_stmt = crate::cst::last_element(body)?;
-        let expr = match last_stmt.kind_of() {
-            Kind::ExpressionStatement | Kind::ReturnExpression => crate::cst::nth_element(last_stmt, 0)?,
-            _ => last_stmt,
-        };
-        self.emit_expr_witness(expr);
-        self.bag_query_expr_span(node_to_span(expr))
-            .or_else(|| self.infer_anonymous_sub_return_type(expr))
-    }
-
     /// Push a type constraint on a variable node if it's a scalar.
     pub(super) fn push_var_type_constraint(&mut self, var_node: Node<'a>, context_node: Node<'a>, inferred_type: InferredType) {
         if var_node.is(Kind::Scalar) {
