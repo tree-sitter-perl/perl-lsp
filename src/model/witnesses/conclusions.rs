@@ -67,7 +67,7 @@ pub enum Exit {
 
 impl Exit {
     /// The ladder rung this exit is, when it is one.
-    pub(super) fn rung(&self) -> Option<&ConclusionKey> {
+    pub fn rung(&self) -> Option<&ConclusionKey> {
         match self {
             Exit::Declarers(k) | Exit::Parent(k) => Some(k),
             Exit::Free { .. } => None,
@@ -213,6 +213,10 @@ pub enum OpenReason {
     /// DOES conclude about — it simply inherits from somewhere this file
     /// cannot see.
     AbsentNotClosed,
+    /// An answer, but one the chase reached while it would also have left
+    /// the file (`Exit`), or one a budget cut short: another file can change
+    /// it, so it is not this file's constant.
+    LeavesFile,
 }
 
 impl OpenReason {
@@ -230,6 +234,7 @@ impl OpenReason {
             OpenReason::KindDisagreement => "concl.open.kind_disagreement",
             OpenReason::KeyCollision => "concl.open.key_collision",
             OpenReason::AbsentNotClosed => "concl.open.absent_not_closed",
+            OpenReason::LeavesFile => "concl.open.leaves_file",
         }
     }
 }
@@ -940,24 +945,12 @@ fn bake_one(
         return Conclusion::ReturnOf(re);
     }
 
-    // Constant probe. Two queries differing only in their binders must agree
-    // before a `Value` is licensed: an answer that moves with the receiver is
-    // exactly what `Value` may not represent.
-    let probe = |receiver: Option<InferredType>, arity: Option<u32>| {
-        registry.query_traced(
-            bag,
-            &{
-                // The file's own context, with `module_index: None` — see
-                // `bake_in_context`. The index stays withheld by design; the
-                // rest is what lets a local parent chain resolve at all.
-                ReducerQuery::new(att, FrameworkFact::Plain, ctx)
-                    .with_arity(arity)
-                    .with_receiver(receiver)
-            },
-        )
-    };
-
-    let (bare, bare_residuals, through_invocant) = probe(None, None);
+    // One chase with no binders. Its effect says what the answer depends on
+    // beyond this bag: a binder it read, an exit it would have taken. Only an
+    // answer that depends on neither is this file's constant. The context is
+    // the file's own, with `module_index: None` — see `bake_in_context`.
+    let (bare, bare_residuals, effect) =
+        registry.query_traced(bag, &ReducerQuery::new(att, FrameworkFact::Plain, ctx));
     crate::util::ghost_stats::count("bake.attempted");
     let ReducedValue::Type(t) = bare else {
         crate::util::ghost_stats::count("bake.no_bare_answer");
@@ -1042,48 +1035,21 @@ fn bake_one(
         return Conclusion::OpenNone(open_reason);
     };
 
-    // A call inside chose its method by the invocant's class: a subclass
-    // caller may reach an override, so the answer is this class's alone.
-    if through_invocant {
-        crate::util::ghost_stats::count("bake.through_invocant");
+    // A call inside chose its method by the invocant's class, or the chase
+    // read a binder a caller supplies: the answer is one caller's.
+    if effect.through_invocant || !effect.reads.is_empty() {
+        crate::util::ghost_stats::count("bake.binder_dependent");
         return Conclusion::OpenNone(OpenReason::BinderDependent);
     }
-    // A receiver the file cannot have produced. If the answer moves, the
-    // conclusion is binder-dependent and must not be a constant.
-    let probe_receiver = Some(InferredType::ClassName(
-        "Perl::LSP::ConclusionProbe".to_string(),
-    ));
-    let (probed, _, _) = probe(probe_receiver.clone(), Some(1));
-    // An invocant in the answer says how it moves with the receiver, so it
-    // is compared as that receiver settles it.
-    let t_settled = super::registry::settle_invocant(t.clone(), &probe_receiver, ctx);
-    let demote = |why: &'static str, reason: OpenReason| {
-        crate::util::ghost_stats::count(why);
-        Conclusion::OpenNone(reason)
-    };
-    match probed {
-        ReducedValue::Type(t2) if t2 == t_settled => {
-            crate::util::ghost_stats::count("bake.value");
-            Conclusion::Value(t)
-        }
-        // Answered differently under a different receiver/arity. That IS
-        // binder-dependence, and not in a shape we can store — decode rather
-        // than freeze whichever of the two answers we happened to see first.
-        ReducedValue::Type(_) => {
-            demote("bake.demoted_by_binder_probe", OpenReason::BinderDependent)
-        }
-        // Facts, not a type, where the bare probe gave a type. The two probes
-        // disagree about the KIND of answer, which no conclusion form
-        // represents.
-        ReducedValue::FactMap(_) | ReducedValue::Effects(_) => {
-            demote("bake.demoted_kind_disagreement", OpenReason::KindDisagreement)
-        }
-        // The answer vanished once a receiver was supplied — binder-dependent
-        // in the most direct way there is.
-        ReducedValue::None => {
-            demote("bake.demoted_by_binder_probe", OpenReason::BinderDependent)
-        }
+    // The chase would have left the file somewhere on the way to this
+    // answer; the key being baked is not an exit of its own.
+    let self_key = ConclusionKey::from_attachment(att);
+    if effect.truncated || effect.exits.iter().any(|e| self_key.is_none() || e.rung() != self_key.as_ref()) {
+        crate::util::ghost_stats::count("bake.leaves_file");
+        return Conclusion::OpenNone(OpenReason::LeavesFile);
     }
+    crate::util::ghost_stats::count("bake.value");
+    Conclusion::Value(t)
 }
 
 /// Shape breakdown of the self-only population, one hop: does the attachment

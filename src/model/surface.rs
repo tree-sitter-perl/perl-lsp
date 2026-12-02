@@ -68,6 +68,11 @@ pub struct MethodSurface {
     /// that resolves to `None` here is honest — the consumer's enrichment
     /// re-asks with an index.
     pub ret: Option<InferredType>,
+    /// Where answering `ret` would leave the file, sorted: the other files'
+    /// members and functions the return reads (`Exit`). `ret` alone cannot
+    /// see `total { Util::round_cents(..) }` switch to `floor_cents`, since
+    /// both answer `None` here; the exits can.
+    pub exits: Vec<crate::model::witnesses::Exit>,
     /// Hash keys owned by this sub (`HashKeyOwner::Sub`) — the
     /// imported-hash-key completion surface.
     pub hash_keys: Vec<String>,
@@ -281,17 +286,18 @@ impl Surface {
                         name: sym.name.clone(),
                     });
                     let input_keys = keys_of(HashKeyOwner::input_of(sym, &fa.namespace_ranges));
+                    let (ret, exits) = feed.analysis.symbol_return_stated_with_exits(sym.id);
+                    // The member being projected is not an exit of its own.
+                    let own = sym.package.as_ref().map(|p| crate::model::witnesses::ConclusionKey::returns_of(p.clone(), sym.name.clone()));
+                    let exits = exits.into_iter().filter(|e| own.is_none() || e.rung() != own.as_ref()).collect();
                     let m = MethodSurface {
                         name: sym.name.clone(),
                         kind: crate::model::file_analysis::sym_kind_code(&sym.kind),
                         arity: sym
                             .param_arity()
                             .map(|a| (a.total, a.required, a.variadic)),
-                        ret: feed
-                            .analysis
-                            .symbol_return_type_stated(sym.id, None)
-                            .filter(|t| !names_anonymous(t))
-                            .map(|t| despan(&t)),
+                        ret: ret.filter(|t| !names_anonymous(t)).map(|t| despan(&t)),
+                        exits,
                         hash_keys,
                         input_keys,
                         ends: feed.analysis.local_ends(sym.id),
@@ -413,6 +419,8 @@ impl Surface {
                         ) if *id == sym.id => Some(despan(t)),
                         _ => None,
                     }),
+                    // A gated candidate's return is a plugin's stated type.
+                    exits: Vec::new(),
                     hash_keys: Vec::new(),
                     input_keys: Vec::new(),
                     ends: None,

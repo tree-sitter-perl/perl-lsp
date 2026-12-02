@@ -1657,24 +1657,30 @@ impl ReducerRegistry {
         (out, residuals)
     }
 
-    /// `query_with_residuals`, and whether the chase chose a method by the
-    /// class of an invocant nobody supplied.
+    /// `query_with_residuals`, and what the answer depends on beyond the bag
+    /// (`ChaseEffect`).
     pub fn query_traced(
         &self,
         bag: &WitnessBag,
         q: &ReducerQuery,
-    ) -> (ReducedValue, Option<Vec<super::ConclusionKey>>, bool) {
+    ) -> (ReducedValue, Option<Vec<super::ConclusionKey>>, ChaseEffect) {
+        let truncations_before = QUERY_REC_TRUNCATIONS.with(|c| c.get());
         let (out, effect) = self.query_effect(bag, q);
-        let through = effect.through_invocant;
+        let chase = ChaseEffect {
+            exits: effect.exits,
+            reads: effect.reads,
+            through_invocant: effect.through_invocant,
+            truncated: QUERY_REC_TRUNCATIONS.with(|c| c.get()) != truncations_before,
+        };
         if effect.poison || effect.rungs.is_empty() {
-            return (out, None, through);
+            return (out, None, chase);
         }
         // Order preserved, duplicates dropped: the same parent can be reached
         // by two candidate files, and a repeated rung would make the walk redo
         // work rather than change its answer.
         let mut seen = std::collections::HashSet::new();
         let rungs = effect.rungs.into_iter().filter(|k| seen.insert(k.clone())).collect();
-        (out, Some(rungs), through)
+        (out, Some(rungs), chase)
     }
 
     /// Query the registry for the first reducer returning a non-`None`
@@ -1696,6 +1702,17 @@ impl ReducerRegistry {
         }
     }
 
+    /// `query`, and the places the chase would have left the file, sorted:
+    /// what the answer depends on in other files when the query has no index.
+    pub fn query_with_exits(&self, bag: &WitnessBag, q: &ReducerQuery) -> (ReducedValue, Vec<super::Exit>) {
+        let (out, _, effect) = self.query_traced(bag, q);
+        let out = match out {
+            ReducedValue::Type(t) => ReducedValue::Type(settle_invocant(t, q.receiver(), q.context)),
+            v => v,
+        };
+        (out, effect.sorted_exits())
+    }
+
     fn query_effect(&self, bag: &WitnessBag, q: &ReducerQuery) -> (ReducedValue, ChaseTrace) {
         // A query with no scope open answers through one of its own, so a
         // slot read resolves the bucket's owners by the same index a scoped
@@ -1704,7 +1721,7 @@ impl ReducerRegistry {
             && FOLD_MEMO.with(|m| m.borrow().is_none())
             && !build_memos_disabled())
         .then(FoldMemoScope::enter);
-        let mut state = QueryState::new();
+        let mut state = QueryState::for_query(q);
         // Is the CONCLUSION LAYER CLOSED for the shape that dominates
         // cross-file traffic? A `Member` answer that never reads an
         // `Expr(span)` witness could be served from stored conclusions; one

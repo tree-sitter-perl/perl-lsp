@@ -186,6 +186,16 @@ impl<'a> ReducerQuery<'a> {
         &self.receiver
     }
 
+    /// The receiver, when a caller supplied one. Asking reads it only then:
+    /// a reader that answers the binder by name without one (`FirstParam`,
+    /// settled by whoever supplies it) depends on no caller.
+    pub fn supplied_receiver(&self) -> Option<&InferredType> {
+        if self.receiver.is_some() {
+            self.mark(Binders::RECEIVER);
+        }
+        self.receiver.as_ref()
+    }
+
     pub fn args(&self) -> &[InferredType] {
         self.mark(Binders::ARGS);
         &self.args
@@ -706,11 +716,10 @@ impl WitnessReducer for FrameworkAwareTypeFold {
             // Asked with no call in hand, the invocant stays what it is: the
             // object some caller will supply. Naming the class here would
             // state the method's class as if every caller passed exactly it.
-            let invocant = if q.receiver().is_none() {
-                InferredType::FirstParam { package }
-            } else {
-                super::registry::fresh_dispatch_receiver(q.receiver(), &package, q.context)
-                    .unwrap_or(InferredType::ClassName(package))
+            let invocant = match q.supplied_receiver() {
+                None => InferredType::FirstParam { package },
+                Some(r) => super::registry::fresh_dispatch_receiver(&Some(r.clone()), &package, q.context)
+                    .unwrap_or(InferredType::ClassName(package)),
             };
             // As on the class axis: an undef beside it is absence, not a rep.
             return ReducedValue::Type(match plain_type {

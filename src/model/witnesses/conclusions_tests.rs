@@ -815,3 +815,4 @@ fn a_memo_answer_stays_its_own_receivers() {
         }
     }
 }
+
