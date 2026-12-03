@@ -2,6 +2,7 @@
 //! `ParametricType` + template matching, `TypeProvenance`, return-arm joins.
 
 use super::*;
+use crate::model::stack::with_stack_headroom;
 
 // ---- Type constraints ----
 
@@ -30,8 +31,20 @@ pub struct TypeConstraint {
 /// been through (`shared_walk`), and a rewrite memoizes by allocation
 /// (`InferredType::rewrite`). The wire form names an allocation the first
 /// time it is written and refers to it after.
+///
+/// A chain of holds is as deep as its source is long, and every walker
+/// passes through a list at each level: the ones written here (comparison,
+/// `Debug`, serde, `Drop`) are where the derived walks re-enter, so each
+/// grows the stack there (`with_stack_headroom`).
 #[derive(Clone)]
-pub struct Shared<T>(std::sync::Arc<Vec<T>>);
+pub struct Shared<T>(std::mem::ManuallyDrop<std::sync::Arc<Vec<T>>>);
+
+impl<T> Drop for Shared<T> {
+    fn drop(&mut self) {
+        // SAFETY: the one drop of the field, which nothing reads after.
+        with_stack_headroom(|| unsafe { std::mem::ManuallyDrop::drop(&mut self.0) })
+    }
+}
 
 pub type SharedKeys = Shared<(String, Option<Held>)>;
 pub type SharedSeq = Shared<Held>;
@@ -102,7 +115,11 @@ impl From<InferredType> for Held {
 
 impl<T> Shared<T> {
     pub fn new(v: Vec<T>) -> Self {
-        Shared(std::sync::Arc::new(v))
+        Shared::of(std::sync::Arc::new(v))
+    }
+
+    fn of(list: std::sync::Arc<Vec<T>>) -> Self {
+        Shared(std::mem::ManuallyDrop::new(list))
     }
 
     pub fn as_slice(&self) -> &[T] {
@@ -283,7 +300,7 @@ impl<T: Ord + HoldsShared> Ord for Shared<T> {
             if t.equal.borrow().contains(&pair) {
                 return std::cmp::Ordering::Equal;
             }
-            let ord = self.0.cmp(&other.0);
+            let ord = with_stack_headroom(|| self.0.cmp(&other.0));
             if ord.is_eq() {
                 t.equal.borrow_mut().insert(pair);
             }
@@ -301,14 +318,14 @@ impl<T: PartialEq + HoldsShared> PartialEq for Shared<T> {
             return false;
         }
         if !self.nests() && !other.nests() {
-            return *self.0 == *other.0;
+            return **self.0 == **other.0;
         }
         let pair = (self.addr(), other.addr());
         shared_walk::within(shared_walk::Kind::Eq, |t| {
             if t.equal.borrow().contains(&pair) {
                 return true;
             }
-            let eq = *self.0 == *other.0;
+            let eq = with_stack_headroom(|| **self.0 == **other.0);
             if eq {
                 t.equal.borrow_mut().insert(pair);
             }
@@ -328,7 +345,7 @@ impl<T: std::fmt::Debug + HoldsShared> std::fmt::Debug for Shared<T> {
             if !t.printed.borrow_mut().insert(self.addr()) {
                 return f.write_str("<shared>");
             }
-            self.0.fmt(f)
+            with_stack_headroom(|| self.0.fmt(f))
         })
     }
 }
@@ -347,7 +364,7 @@ impl<T: Serialize + HoldsShared> Serialize for Shared<T> {
             if let Some(n) = t.written.borrow().get(&self.addr()) {
                 return s.serialize_newtype_variant("SharedWire", 1, "Ref", n);
             }
-            let out = s.serialize_newtype_variant("SharedWire", 0, "Def", &*self.0)?;
+            let out = with_stack_headroom(|| s.serialize_newtype_variant("SharedWire", 0, "Def", &**self.0))?;
             let mut written = t.written.borrow_mut();
             let n = written.len() as u32;
             written.insert(self.addr(), n);
@@ -358,18 +375,18 @@ impl<T: Serialize + HoldsShared> Serialize for Shared<T> {
 
 impl<'de, T: serde::Deserialize<'de> + Send + Sync + 'static> serde::Deserialize<'de> for Shared<T> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        shared_walk::within(shared_walk::Kind::De, |t| match SharedWire::<T>::deserialize(d)? {
+        shared_walk::within(shared_walk::Kind::De, |t| match with_stack_headroom(|| SharedWire::<T>::deserialize(d))? {
             SharedWire::Def(v) => {
                 let arc = std::sync::Arc::new(v);
                 t.read.borrow_mut().push(arc.clone());
-                Ok(Shared(arc))
+                Ok(Shared::of(arc))
             }
             SharedWire::Ref(n) => t
                 .read
                 .borrow()
                 .get(n as usize)
                 .and_then(|a| a.clone().downcast::<Vec<T>>().ok())
-                .map(Shared)
+                .map(Shared::of)
                 .ok_or_else(|| serde::de::Error::custom("a shared list referred to before it was written")),
         })
     }
@@ -2280,6 +2297,10 @@ impl InferredType {
     }
 
     fn rewrite_in(&self, rw: &mut Rewrite) -> Option<InferredType> {
+        with_stack_headroom(|| self.rewrite_node(rw))
+    }
+
+    fn rewrite_node(&self, rw: &mut Rewrite) -> Option<InferredType> {
         use InferredType as T;
         if let Some(t) = (rw.pre)(self) {
             return Some(t);
@@ -2366,7 +2387,7 @@ impl InferredType {
         if f(self) {
             return true;
         }
-        match self {
+        with_stack_headroom(|| match self {
             T::HashWithKeys { keys, .. } => {
                 (!keys.nests() || seen.insert(keys.addr()))
                     && keys.iter().filter_map(|(_, v)| v.as_ref()).any(|s| s.any_node_in(f, seen))
@@ -2381,7 +2402,7 @@ impl InferredType {
             }
             T::Branded { base, .. } => base.any_node_in(f, seen),
             _ => false,
-        }
+        })
     }
 }
 

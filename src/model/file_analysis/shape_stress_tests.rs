@@ -469,3 +469,71 @@ fn recursion_through_the_index() {
     assert_eq!(under(&top, "next"), ask_with(&files[1], "node", Some(&idx), 2_000).expect("typed"));
     assert!(wire(&top) < n * 120, "{} bytes", wire(&top));
 }
+
+/// A stack that holds a few dozen levels of a derived walk, as
+/// `witnesses_tests::SMALL_STACK`: what runs on it and comes back grew its
+/// own stack.
+const SMALL_STACK: usize = 256 * 1024;
+
+/// `depth` shapes, each held by the one above under a key of its own, the
+/// innermost holding `leaf`.
+fn tower(depth: usize, leaf: InferredType) -> InferredType {
+    (0..depth).rev().fold(leaf, |under, i| InferredType::HashWithKeys {
+        keys: vec![(format!("n{i}"), Some(Held::new(under))), ("v".to_string(), Some(Held::new(InferredType::Numeric)))].into(),
+        open: false,
+    })
+}
+
+/// Every walk over a value goes as deep as the value does, on whatever
+/// stack it is given: comparison, printing, the wire, the node walks, the
+/// join, rendering, closing a pass over it, and dropping it.
+#[test]
+fn a_walk_is_as_deep_as_its_value_on_any_stack() {
+    const DEPTH: usize = 4_000;
+    // A join compares what it joins at every level, so it is run shallower.
+    const JOINED: usize = 1_000;
+    std::thread::Builder::new()
+        .stack_size(SMALL_STACK)
+        .spawn(|| {
+            let a = tower(DEPTH, InferredType::String);
+            let b = tower(DEPTH, InferredType::String);
+            let other = tower(DEPTH, InferredType::Numeric);
+            assert!(a == b && a != other);
+            assert_eq!(a.cmp(&b), std::cmp::Ordering::Equal);
+            assert_ne!(a.cmp(&other), std::cmp::Ordering::Equal);
+            assert!(format!("{a:?}").len() > DEPTH);
+            assert!(wire(&a) > DEPTH);
+
+            let mut nodes = 0;
+            assert!(!a.any_node(&mut |_| {
+                nodes += 1;
+                false
+            }));
+            assert!(nodes > DEPTH);
+            let swapped = a
+                .rewrite(&mut |t| matches!(t, InferredType::String).then_some(InferredType::Numeric), &mut |_| None)
+                .expect("the leaf is rewritten");
+            assert!(swapped == other);
+
+            let (short, short_other) = (tower(JOINED, InferredType::String), tower(JOINED, InferredType::Numeric));
+            let joined = join(&short, &short_other, &Unordered);
+            assert!(joined != short && joined != short_other);
+            assert!(format_type_shape(&joined).len() > JOINED);
+
+            let looped = tower(DEPTH, InferredType::pending(7, None));
+            let closed = close_pass(7, Some(&looped), &[&looped], &Unordered);
+            let value = closed.value.expect("the pass holds itself");
+            assert!(!value.names_a_pass());
+            assert!(closed.holders[0].as_ref() == Some(&value));
+            assert!(wire(&value) > DEPTH);
+            assert!(format_type_shape(&value).len() > DEPTH);
+            let short_loop = tower(JOINED, InferredType::pending(7, None));
+            let short_value = close_pass(7, Some(&short_loop), &[], &Unordered).value.expect("the pass holds itself");
+            assert!(join(&short_value, &short, &Unordered).is_known());
+
+            drop((a, b, other, swapped, joined, looped, closed.holders, value, short_value));
+        })
+        .expect("spawn")
+        .join()
+        .expect("no walk overflows the stack");
+}

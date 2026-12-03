@@ -1765,24 +1765,6 @@ fn no_answer(q: &ReducerQuery) -> ReducedValue {
     }
 }
 
-/// Headroom a recursive resolver keeps before it switches to a fresh stack
-/// segment. One `query_rec` hop costs about 5 KiB in a debug build and under
-/// 1 KiB in release, so this is many hops of margin.
-const STACK_RED_ZONE: usize = 64 * 1024;
-/// Size of each segment mapped once the red zone is reached. It is unmapped
-/// when the recursion unwinds past it; a larger segment means a deep chase
-/// crosses into a new one less often.
-const STACK_SEGMENT: usize = 1024 * 1024;
-
-/// Runs `f`, first moving onto a fresh stack segment if this thread is within
-/// `STACK_RED_ZONE` of the end of its stack. Every recursive resolver calls
-/// this at its single re-entry point, so its depth cap is a work budget and
-/// not a function of the thread's stack size or the build profile. `f` runs on
-/// the same thread, so thread-locals are unaffected.
-pub(crate) fn with_stack_headroom<R>(f: impl FnOnce() -> R) -> R {
-    stacker::maybe_grow(STACK_RED_ZONE, STACK_SEGMENT, f)
-}
-
 thread_local! {
     /// Set when an edge chase reads an `Expr(span)` attachment — the marker
     /// for "this answer needed the raw derivation, not just a conclusion".
@@ -2033,7 +2015,7 @@ impl ReducerRegistry {
         q: &ReducerQuery,
         state: &mut QueryState,
     ) -> std::sync::Arc<ReducedValue> {
-        with_stack_headroom(|| self.query_rec_on_stack(bag, q, state))
+        crate::model::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, q, state))
     }
 
     fn query_rec_on_stack(
@@ -5028,7 +5010,7 @@ impl ReducerRegistry {
         if !state.ends_path.insert(key.clone()) {
             return EndsWalk::Top;
         }
-        let walked = with_stack_headroom(|| self.ends_walk_body(bag, q, state, att));
+        let walked = crate::model::stack::with_stack_headroom(|| self.ends_walk_body(bag, q, state, att));
         state.ends_path.remove(&key);
         walked
     }

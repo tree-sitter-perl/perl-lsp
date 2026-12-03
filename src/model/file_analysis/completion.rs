@@ -1349,6 +1349,10 @@ impl<'v> TypeRender<'v> {
 
     /// Count what the rendering will go through, each one's parts once.
     fn count(&mut self, ty: &InferredType) {
+        crate::model::stack::with_stack_headroom(|| self.count_node(ty))
+    }
+
+    fn count_node(&mut self, ty: &InferredType) {
         match ty {
             InferredType::HashWithKeys { keys, .. } if self.keys => {
                 if self.first_reach((keys.addr(), LIST)) {
@@ -1424,6 +1428,10 @@ impl<'v> TypeRender<'v> {
     }
 
     fn fmt(&mut self, ty: &InferredType) -> String {
+        crate::model::stack::with_stack_headroom(|| self.fmt_node(ty))
+    }
+
+    fn fmt_node(&mut self, ty: &InferredType) -> String {
         match ty {
             InferredType::ClassName(name) => name.clone(),
             InferredType::FirstParam { package } => package.clone(),
