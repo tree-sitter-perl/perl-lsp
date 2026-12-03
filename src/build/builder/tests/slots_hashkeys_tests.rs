@@ -1713,6 +1713,69 @@ fn keys_of(t: &InferredType) -> Vec<&str> {
     keys.iter().map(|(k, _)| k.as_str()).collect()
 }
 
+/// A node built round a loop from the node before it, by subs that call
+/// each other, is a recursive type: the answer holds itself by name, and a
+/// drill opens it one level per step, as deep as the read goes.
+#[test]
+fn a_shape_wrapping_its_own_recurrence_is_a_recursion() {
+    let fa = build_fa(
+        "package P;\nsub new { bless {}, shift }\n\
+         sub prim {\n    my $self = shift;\n\
+         \x20   if ($self->{a}) { return { type => 'complement', of => $self->prim } }\n\
+         \x20   if ($self->{c}) { return $self->expr }\n\
+         \x20   return { type => 'primary' };\n}\n\
+         sub expr {\n    my $self = shift;\n    my $lhs = $self->prim;\n\
+         \x20   while ($self->{d}) {\n        my $rhs = $self->prim;\n\
+         \x20       $lhs = { type => 'expression', lhs => $lhs, rhs => $rhs };\n    }\n\
+         \x20   return $lhs;\n}\n1;\n",
+    );
+    let t = fa.sub_return_type_at_arity("expr", None).expect("typed");
+    assert_eq!(keys_of(&t), ["lhs", "of", "rhs", "type"], "{t:?}");
+    assert_eq!(t.key_value("type"), Some(Some(InferredType::String)));
+    // The node under `lhs` is the node itself, however far down it is read.
+    let mut node = t.clone();
+    for _ in 0..40 {
+        node = node.key_value("lhs").flatten().expect("held");
+        assert_eq!(node, t);
+    }
+    let shape = crate::model::file_analysis::format_type_shape(&t);
+    assert!(shape.starts_with("μT1. { lhs: T1, of: μT2. { "), "{shape}");
+    assert!(shape.len() < 400, "{shape}");
+    // What `prim` returns holds `expr`'s nodes and its own alike: they are
+    // one recursion, written under one binder.
+    let prim = fa.sub_return_type_at_arity("prim", None).expect("typed");
+    assert_eq!(
+        crate::model::file_analysis::format_type_shape(&prim),
+        "μT1. { lhs: T1, of: T1, rhs: T1, type: String }"
+    );
+    // `of` holds what `prim` returns, itself a recursion read as deep as asked.
+    let mut of = t.key_value("of").flatten().expect("held");
+    for _ in 0..40 {
+        assert_eq!(of.key_value("type"), Some(Some(InferredType::String)));
+        of = of.key_value("of").flatten().expect("held");
+    }
+}
+
+/// A sub that holds what it returns holds itself: the hold is a
+/// back-reference, a drill reads through it as far as the read goes, and a
+/// rendering writes the binder, never a level of it.
+#[test]
+fn a_sub_holding_its_own_return_is_a_recursion() {
+    let fa = build_fa(
+        "package L;\nsub new { bless {}, shift }\n\
+         sub list {\n    my $self = shift;\n\
+         \x20   return { head => 1, tail => $self->list } if $self->{more};\n\
+         \x20   return { head => 0 };\n}\n\
+         sub probe { my $self = shift; my $l = $self->list; return $l->{tail}{tail}{tail}{tail}{head}; }\n1;\n",
+    );
+    let t = fa.sub_return_type_at_arity("list", None).expect("typed");
+    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "μT1. { head: Numeric, tail: T1 }");
+    assert_eq!(fa.sub_return_type_at_arity("probe", None), Some(InferredType::Numeric));
+    // The wire carries the binder as it is.
+    let back: InferredType = bincode::deserialize(&bincode::serialize(&t).expect("serializes")).expect("deserializes");
+    assert_eq!(back, t);
+}
+
 /// A sub that writes what it returns under a key of what it returns holds
 /// itself: the hold is a back-reference, a drill reads through it as far as
 /// the read goes, and two subs that hold each other are one recursion.
@@ -1784,6 +1847,19 @@ fn a_chain_of_shapes_held_twice_is_shared() {
     let fa = build_fa(&src);
     let t = fa.sub_return_type_at_arity("f0", None).expect("typed");
     assert_chain_is_whole(&t, &["z", "a", "b"], &["z", "leaf"]);
+}
+
+/// The same chain spelled as literals, which are assembled at the read.
+#[test]
+fn a_chain_of_literal_shapes_held_twice_is_shared() {
+    let mut src = String::from("package C;\nsub new { bless {}, shift }\n");
+    for i in 0..28 {
+        src.push_str(&format!("sub f{i} {{ my $self = shift; return {{ a => $self->f{}, b => $self->f{} }} }}\n", i + 1, i + 1));
+    }
+    src.push_str("sub f28 { return { leaf => 1 } }\n1;\n");
+    let fa = build_fa(&src);
+    let t = fa.sub_return_type_at_arity("f0", None).expect("typed");
+    assert_chain_is_whole(&t, &["a", "b"], &["leaf"]);
 }
 
 /// `t` is 28 links of `link` keys down to a `leaf`, by either key, and its
