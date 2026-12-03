@@ -3367,3 +3367,31 @@ fn a_claimed_landing_keeps_the_feed_its_stripped_copy_replays() {
         "the project's stripped copy lost the handler bridge"
     );
 }
+
+/// A file read by type queries (owners unsettled) and by listings (owners
+/// settled) in turn is applied at most once each way: the settled copy
+/// covers the unsettled reader, so alternating readers never re-clone.
+#[test]
+fn a_settled_gated_copy_serves_unsettled_readers() {
+    use crate::index::module_index::gated_views::GatedViews;
+    use crate::model::file_analysis::{GateVerdict, ViewVerdicts};
+    let fa = Arc::new(build_fa("package Pkg;\n1;\n"));
+    let views = GatedViews::default();
+    let path = PathBuf::from("/fake/pkg.pm");
+    let unsettled = ViewVerdicts { gates: vec![GateVerdict::Fires], receivers: None };
+    let settled = ViewVerdicts { gates: vec![GateVerdict::Fires], receivers: Some(vec![Some("Mojo::UserAgent".into())]) };
+    let applies = std::cell::Cell::new(0);
+    for verdicts in [&unsettled, &settled, &unsettled, &settled, &unsettled] {
+        views.applied(&path, 1, &fa, verdicts.clone(), || {
+            applies.set(applies.get() + 1);
+            fa.clone()
+        });
+    }
+    assert_eq!(applies.get(), 2, "one unsettled apply, then one settled apply that serves both");
+    let other_gates = ViewVerdicts { gates: vec![GateVerdict::Held], receivers: None };
+    views.applied(&path, 1, &fa, other_gates, || {
+        applies.set(applies.get() + 1);
+        fa.clone()
+    });
+    assert_eq!(applies.get(), 3, "a different gate verdict is a different copy");
+}

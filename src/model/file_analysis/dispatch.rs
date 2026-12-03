@@ -1189,18 +1189,28 @@ impl GateVerdict {
 
 /// What a reader's copy of a file is applied under: each gated emission's
 /// verdict, and the class each receiver owner (`receiver_owners`) settles
-/// to. Two reads under equal verdicts see the same copy.
+/// to. `receivers` is `None` for a reader that reads no handler owner (a
+/// type query): its copy leaves them unsettled.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ViewVerdicts {
     pub gates: Vec<GateVerdict>,
-    pub receivers: Vec<Option<String>>,
+    pub receivers: Option<Vec<Option<String>>>,
 }
 
 impl ViewVerdicts {
     /// Whether the copy differs from the file as built: a gate fires, or a
     /// receiver owner names a class.
     pub fn changes_anything(&self) -> bool {
-        self.gates.iter().any(GateVerdict::fires) || self.receivers.iter().any(Option::is_some)
+        self.gates.iter().any(GateVerdict::fires) || self.receivers.iter().flatten().any(Option::is_some)
+    }
+
+    /// Whether a copy applied under `self` answers a reader asking under
+    /// `asked`: the same gates, and, when the reader reads handler owners,
+    /// the same settled owners. A copy with its owners settled differs
+    /// from an unsettled one only in what an unsettled reader never reads,
+    /// so it serves both.
+    pub fn covers(&self, asked: &ViewVerdicts) -> bool {
+        self.gates == asked.gates && asked.receivers.as_ref().is_none_or(|r| self.receivers.as_ref() == Some(r))
     }
 }
 
