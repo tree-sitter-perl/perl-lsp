@@ -346,12 +346,12 @@ impl ModuleIndex {
             } else {
                 self.bag_copy_for(cached, |fa| fa.gates_read_the_bag()).gate_verdicts(Some(self))
             },
-            receivers: if settle && !cached.analysis.plugin.receiver_owners.is_empty() {
-                self.gated_views.receivers.get_or_settle(&cached.path, generation, || self.enrichment_epoch(), || {
+            receivers: match (settle, cached.analysis.plugin.receiver_owners.is_empty()) {
+                (false, _) => None,
+                (true, true) => Some(Vec::new()),
+                (true, false) => Some(self.gated_views.receivers.get_or_settle(&cached.path, generation, || self.enrichment_epoch(), || {
                     self.bag_copy_for(cached, |_| true).receiver_owner_classes(Some(self))
-                })
-            } else {
-                Vec::new()
+                })),
             },
         };
         if !verdicts.changes_anything() {
@@ -395,9 +395,9 @@ impl ModuleIndex {
         let generation = self.registration_gen_of(&cached.path);
         crate::model::file_analysis::ViewVerdicts {
             gates: self.bag_copy_for(cached, |fa| fa.gates_read_the_bag()).gate_verdicts(Some(self)),
-            receivers: self.gated_views.receivers.get_or_settle(&cached.path, generation, || self.enrichment_epoch(), || {
+            receivers: Some(self.gated_views.receivers.get_or_settle(&cached.path, generation, || self.enrichment_epoch(), || {
                 self.bag_copy_for(cached, |_| true).receiver_owner_classes(Some(self))
-            }),
+            })),
         }
     }
 

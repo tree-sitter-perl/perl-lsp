@@ -3,10 +3,15 @@
 //! emissions fire gets the copy with them applied; this store keeps those
 //! copies so a repeat read is an `Arc` bump.
 //!
-//! An entry is valid for exactly the copy it was applied to and the verdicts
-//! it was applied under: re-registration replaces the cached copy (its
-//! generation and address move) and an ancestry change flips a verdict, so
-//! either one misses and re-applies. Nothing invalidates an entry.
+//! An entry is valid for exactly the copy it was applied to and for the
+//! readers its verdicts cover (`ViewVerdicts::covers`): re-registration
+//! replaces the cached copy (its generation and address move) and an
+//! ancestry change flips a verdict, so either one misses and re-applies.
+//! Nothing invalidates an entry. A copy with its receiver owners settled
+//! also serves the readers that settle none, so a file read both ways is
+//! applied once each way at most, not once per alternation: with typed
+//! receivers the two kinds of reader interleave across workers, and an
+//! exact-match key re-cloned the whole analysis on every switch.
 //!
 //! Byte-capped, oldest-touched out first: an applied copy is a whole
 //! analysis, and a DBIC schema is hundreds of gated classes.
@@ -54,7 +59,7 @@ impl GatedViews {
     ) -> Arc<FileAnalysis> {
         let source_id = Arc::as_ptr(registered) as usize;
         if let Some(e) = self.entries.get(path) {
-            if e.generation == generation && e.source == source_id && e.verdicts == verdicts {
+            if e.generation == generation && e.source == source_id && e.verdicts.covers(&verdicts) {
                 e.touched.store(self.tick(), Ordering::Relaxed);
                 crate::util::ghost_stats::count("gated_view.hit");
                 return e.analysis.clone();

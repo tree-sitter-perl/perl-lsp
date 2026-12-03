@@ -137,7 +137,7 @@ impl FileAnalysis {
     /// Both halves of a reader's copy under `module_index`: the gates, and
     /// the receiver owners settled.
     pub fn view_verdicts(&self, module_index: Option<&dyn CrossFileLookup>) -> ViewVerdicts {
-        ViewVerdicts { gates: self.gate_verdicts(module_index), receivers: self.receiver_owner_classes(module_index) }
+        ViewVerdicts { gates: self.gate_verdicts(module_index), receivers: Some(self.receiver_owner_classes(module_index)) }
     }
 
     /// Settle this file's receiver owners against `module_index`: what an
@@ -181,7 +181,7 @@ impl FileAnalysis {
     pub fn shown_gated_symbols(&self, verdicts: &ViewVerdicts) -> Vec<Symbol> {
         let mut symbols = self.mint_gated(|i| verdicts.gates.get(i).copied().unwrap_or(GateVerdict::Held)).symbols;
         let sites = &self.plugin.receiver_owners;
-        let class_of = |at: Span| verdicts.receivers.get(sites.iter().position(|s| *s == at)?).cloned().flatten();
+        let class_of = |at: Span| verdicts.receivers.as_ref()?.get(sites.iter().position(|s| *s == at)?).cloned().flatten();
         for s in &mut symbols {
             if let Some(owner) = s.detail.owning_handler_mut() {
                 owner.settle(&class_of);
@@ -227,7 +227,9 @@ impl FileAnalysis {
 
     fn apply_view_verdicts(&mut self, verdicts: &ViewVerdicts) {
         self.apply_gated_emissions(&verdicts.gates);
-        self.settle_receiver_owners(&verdicts.receivers);
+        if let Some(receivers) = &verdicts.receivers {
+            self.settle_receiver_owners(receivers);
+        }
     }
 
     fn apply_gated_emissions(&mut self, verdicts: &[GateVerdict]) {
