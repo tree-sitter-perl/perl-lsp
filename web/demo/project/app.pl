@@ -45,6 +45,9 @@ for my $kind (qw(shipping tax)) {
 my $order = Shop::Order->new( cart => $cart, customer => 'ada@example.com' );
 print $order->summary, "\n";
 
+# A key read straight off a call's value.
+printf "you saved %.2f\n", $cart->totals->{discount};
+
 # A typo in a method name, and a function nobody imported (it has a quick fix).
 $cart->totls;
 print round_cents(3.14159), "\n";
