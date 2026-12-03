@@ -131,7 +131,7 @@ impl<'a> Builder<'a> {
     /// The fold's passes, once each. Every pass publishes edges or reads
     /// the bag, and none feeds an earlier one, so the edge passes run first
     /// and the readers after them: arity unions, call `Invoke`s and the
-    /// member mirrors, then tag narrowing.
+    /// member mirrors.
     ///
     /// Each pass is clear-and-emit, so running it again over a settled
     /// bag lands the same witnesses (`build_with_plugins_extra_re_fold`).
@@ -140,7 +140,6 @@ impl<'a> Builder<'a> {
         timed("fold::arity", || self.emit_arity_return_witnesses());
         timed("fold::mc_edges", || self.emit_method_call_return_edges());
         timed("fold::writeback", || self.write_back_sub_return_types());
-        timed("fold::tag_narrowing", || self.emit_tag_narrowing_witnesses());
     }
 
     /// A list destructure of a resultset binds rows: `my ($a, $b) =

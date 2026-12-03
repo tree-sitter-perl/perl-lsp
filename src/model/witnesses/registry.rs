@@ -3616,7 +3616,11 @@ impl ReducerRegistry {
         // speaks for nothing on, reached, silences the join.
         // A `WhereIsa` witness holds only where its class isa its ancestor
         // in the reader's context; one with no context does not hold.
-        let gated = raw.iter().any(|w| matches!(w.payload, WitnessPayload::Gated { .. } | WitnessPayload::WhereIsa { .. }));
+        // A `TagGuard` holds only where its tag reads as the one its site
+        // computed.
+        let gated = raw.iter().any(|w| {
+            matches!(w.payload, WitnessPayload::Gated { .. } | WitnessPayload::WhereIsa { .. } | WitnessPayload::TagGuard(_))
+        });
         let mut opened: Vec<Option<Witness>> = Vec::with_capacity(if gated { raw.len() } else { 0 });
         let mut dropped = vec![false; if gated { raw.len() } else { 0 }];
         for (i, w) in raw.iter().enumerate().take_while(|_| gated) {
@@ -3630,6 +3634,14 @@ impl ReducerRegistry {
                 WitnessPayload::WhereIsa { class, ancestor, arm } => {
                     use crate::model::file_analysis::TypeOrder;
                     q.context.filter(|ctx| ctx.isa(class, ancestor)).map(|_| (**arm).clone())
+                }
+                WitnessPayload::TagGuard(g) => {
+                    let tag_q = q.derive(&g.tag).at(Some(ReadPoint::position(w.span.start))).with_arity(None).with_args(Vec::new());
+                    let read = state.in_opaque_frame(|state| match &*self.query_rec(bag, &tag_q, state) {
+                        ReducedValue::Type(t) => matches!(t, InferredType::RefTagOf { site, .. } if *site == g.site),
+                        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
+                    });
+                    read.then(|| WitnessPayload::InferredType(g.ty.clone()))
                 }
                 _ => {
                     opened.push(None);

@@ -954,42 +954,46 @@ impl<'a> Builder<'a> {
         });
     }
 
-    /// Re-emittable: tag guards. A guard `$ref eq 'LIT'` narrows the
-    /// variable `$ref`'s tag names, when `$ref` holds a `RefTagOf` computed
-    /// in the same sub and its subject is not rebound between the tag and
-    /// the guard. Clear-and-emit on tag `tag_narrowing`: what `$ref` holds
-    /// is a fold answer.
+    /// Tag guards. A guard `$ref eq 'LIT'` narrows the variable whose tag
+    /// `$ref` holds, when that tag was computed in the same sub and its
+    /// subject is not rebound between the tag and the guard. Which tag
+    /// `$ref` holds is a query, so each tag of the sub that comes before the
+    /// guard gets a `TagGuard` on its subject, and the read decides which one
+    /// holds.
     pub(super) fn emit_tag_narrowing_witnesses(&mut self) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        self.bag.remove_by_source_tag("tag_narrowing");
-        let mut emits: Vec<(String, ScopeId, InferredType, Span)> = Vec::new();
+        let mut sites = std::mem::take(&mut self.ref_tag_sites);
+        sites.sort_by_key(|(site, ..)| (site.start, site.end));
+        sites.dedup_by_key(|(site, ..)| *site);
+        let mut emits: Vec<Witness> = Vec::new();
         for g in &self.tag_narrowings {
-            let Some(InferredType::RefTagOf { subject: Some(subject), site, via, .. }) =
-                self.bag_query_place(&g.var, g.scope, g.region.start)
-            else {
-                continue;
-            };
-            if self.enclosing_sub_scope_at(site.start) != self.enclosing_sub_scope_at(g.region.start) {
-                continue;
-            }
-            let since_tag = Span { start: site.end, end: g.region.start };
-            let rebound = Place::variable(self.binding_of(&subject, g.region.start, g.scope).0);
-            if self.rebinds.earliest_in(&rebound, since_tag).is_some() {
-                continue;
-            }
-            let Some(ty) = tag_string_to_type(via, &g.lit) else { continue };
-            let cut = self.rebinds.earliest_in(&rebound, g.region);
-            if let Some(region) = crate::model::file_analysis::cut_region(g.region, [cut]) {
-                emits.push((subject, g.scope, ty, region));
+            let sub = self.enclosing_sub_scope_at(g.region.start);
+            for (site, subject, via) in &sites {
+                if site.end > g.region.start || self.enclosing_sub_scope_at(site.start) != sub {
+                    continue;
+                }
+                let since_tag = Span { start: site.end, end: g.region.start };
+                let rebound = Place::variable(self.binding_of(subject, g.region.start, g.scope).0);
+                if self.rebinds.earliest_in(&rebound, since_tag).is_some() {
+                    continue;
+                }
+                let Some(ty) = tag_string_to_type(*via, &g.lit) else { continue };
+                let cut = self.rebinds.earliest_in(&rebound, g.region);
+                let Some(region) = crate::model::file_analysis::cut_region(g.region, [cut]) else { continue };
+                emits.push(Witness {
+                    attachment: WitnessAttachment::Variable { name: subject.clone(), scope: g.scope },
+                    source: WitnessSource::Builder("tag_narrowing".into()),
+                    payload: WitnessPayload::TagGuard(Box::new(crate::model::witnesses::TagGuard {
+                        tag: WitnessAttachment::Place(Box::new(g.var.clone())),
+                        site: *site,
+                        ty,
+                    })),
+                    span: region,
+                });
             }
         }
-        for (name, scope, ty, region) in emits {
-            self.push_witness(Witness {
-                attachment: WitnessAttachment::Variable { name, scope },
-                source: WitnessSource::Builder("tag_narrowing".into()),
-                payload: WitnessPayload::InferredType(ty),
-                span: region,
-            });
+        for w in emits {
+            self.push_witness(w);
         }
     }
 
@@ -1092,6 +1096,7 @@ impl<'a> Builder<'a> {
             self.push_witness(w);
         }
         self.place_disturbances = places;
+        self.emit_tag_narrowing_witnesses();
     }
 
     /// Every FlowEdge target as a write of the whole variable it binds:

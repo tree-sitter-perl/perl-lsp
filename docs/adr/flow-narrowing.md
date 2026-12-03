@@ -439,9 +439,12 @@ strip below.
 
 So `ref($x) eq 'HASH'` and `$ref eq 'HASH'` are one guard, read two ways:
 an inline call is its own tag; a variable is whatever tag its value is.
-The variable form resolves in the fold (`emit_tag_narrowing_witnesses`,
-clear-and-emit on `tag_narrowing`), since `$ref`'s value is a fold
-answer. A tag guards its subject only while it is still true:
+The variable form is decided at the read, since which tag `$ref` holds
+is a query: `emit_tag_narrowing_witnesses` pairs the guard with every
+tag the sub computes before it and files a `TagGuard` on each tag's
+subject, and the registry keeps the one whose site `$ref`, read at the
+region's start, holds. A tag guards its subject only while it is still
+true:
 
 - **Same sub.** A tag returned from another sub names that sub's
   variable; the caller's namesake is a different binding.
