@@ -2312,3 +2312,47 @@ sub _log {
     assert_eq!(first_param_type(&fa, "$c", 5, 8), class("Mojolicious::Controller"));
     assert_eq!(first_param_type(&fa, "$c", 11, 8), class("Mojolicious::Controller"));
 }
+
+/// A handler held by a variable is the callable its one write passes: the
+/// constant fold reads `my $h = sub {...}` at the route, so the route
+/// takes the sub's params as if it were written in place. A later write the
+/// fold can't name leaves the variable holding no callable.
+#[test]
+fn plugin_mojo_lite_handler_held_by_a_variable() {
+    let src = r#"
+package main;
+use Mojolicious::Lite;
+
+my $login = sub {
+    my ($c, $user, $pw) = @_;
+};
+post '/login' => $login;
+
+my $other = sub { my ($c, $x) = @_ };
+$other = make_handler();
+post '/other' => $other;
+"#;
+    let fa = build_fa(src);
+    let params = |name: &str| {
+        fa.symbols()
+            .iter()
+            .find(|s| s.kind == SymKind::Handler && s.name == name)
+            .and_then(|s| match &s.detail {
+                SymbolDetail::Handler { params, .. } => Some(params.iter().map(|p| p.name.clone()).collect::<Vec<_>>()),
+                _ => None,
+            })
+    };
+    assert_eq!(params("/login"), Some(vec!["$c".to_string(), "$user".to_string(), "$pw".to_string()]));
+    assert_eq!(params("/other"), Some(vec![]), "a rewritten handler variable holds no callable the fold can name");
+}
+
+/// A Mojo::Base default that is a callable is a builder: the getter returns
+/// what the builder returns, whether the default is written in place, a
+/// `\&name`, or held by a variable.
+#[test]
+fn mojo_base_default_builder_by_reference_or_variable() {
+    let src = "package Foo;\nuse Mojo::Base -base;\nsub build_n { 42 }\nmy $mk = sub { 'text' };\nhas n => \\&build_n;\nhas s => $mk;\n1;\n";
+    let fa = build_fa(src);
+    assert_eq!(fa.sub_return_type_at_arity("n", Some(0)), Some(InferredType::Numeric));
+    assert_eq!(fa.sub_return_type_at_arity("s", Some(0)), Some(InferredType::String));
+}

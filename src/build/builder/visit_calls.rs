@@ -1433,12 +1433,8 @@ impl<'a> Builder<'a> {
     /// scalar holding a coderef)? The gate for glob-assign symbol synthesis.
     pub(super) fn glob_rhs_is_sub(&self, right: Node<'a>) -> bool {
         match right.kind_of() {
-            Kind::AnonymousSubroutineExpression => true,
-            // `\&name` / `\&$var` — a code ref. `refgen_expression > function`.
-            Kind::RefgenExpression => right
-                .named_child(0)
-                .map(|c| c.is(Kind::Function))
-                .unwrap_or(false),
+            // `sub {...}`, `\&name` / `\&$var`.
+            _ if crate::cst::is_written_callable(right) => true,
             // `*name = $coderef;` — a scalar presumed to hold a code ref. The
             // LHS-name gate keeps this from over-firing on truly-dynamic globs.
             Kind::Scalar => true,

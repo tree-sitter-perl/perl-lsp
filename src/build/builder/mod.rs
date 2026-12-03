@@ -405,7 +405,7 @@ struct Builder<'a> {
     framework_modes: std::collections::HashMap<String, FrameworkMode>,
     /// Known compile-time string values, accumulated during the walk and
     /// keyed by what each name resolves to (`consts.rs`).
-    consts: consts::ConstTable,
+    consts: consts::ConstTable<'a>,
     /// Subs a glob installs from a named sub (`*a = \&b`): the installed
     /// symbol and the `(package, name)` it reads, joined post-walk because
     /// the sub it names may be declared later in the file.

@@ -593,6 +593,15 @@ pub(crate) enum RefgenOperand {
     Other,
 }
 
+/// A callable as written: `sub {...}` or `\&name`.
+pub(crate) fn is_written_callable(node: Node) -> bool {
+    match node.kind_of() {
+        Kind::AnonymousSubroutineExpression => true,
+        Kind::RefgenExpression => matches!(refgen_operand(node), Some(RefgenOperand::Code)),
+        _ => false,
+    }
+}
+
 /// `\my @z` names the declared variable, not the declaration.
 pub(crate) fn refgen_operand(refgen: Node) -> Option<RefgenOperand> {
     let operand = refgen.elements().next()?;

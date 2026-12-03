@@ -1952,7 +1952,7 @@ fn positional_reads_skip_grammar_extras() {
         ("build/builder/frameworks.rs", 5, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/narrowing.rs", 1, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/visit_bless.rs", 2, "legacy: inside nodes that hold no extra, or kind-gated"),
-        ("build/builder/visit_calls.rs", 41, "legacy: inside nodes that hold no extra, or kind-gated"),
+        ("build/builder/visit_calls.rs", 40, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/visit_decl.rs", 16, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/visit_method.rs", 4, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/visit_use.rs", 16, "legacy: inside nodes that hold no extra, or kind-gated"),
@@ -1965,6 +1965,33 @@ fn positional_reads_skip_grammar_extras() {
         ("lsp/cursor_context.rs", 4, "the Perl cursor detector (rule #6): legacy"),
     ];
     let drift = allowlist_drift("positional reads (NodeExt::elements)", &seen, allow);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
+/// The callable a value passes is read through `Builder::passed_callable`
+/// (a `sub {...}` or `\&name` as written, or the one a constant-folded
+/// scalar holds), and "a callable as written" is `cst::is_written_callable`.
+/// A fresh anonymous-sub or code-refgen kind check in the builder answers
+/// for the written spelling only and misses the held one. The sites left
+/// are walk dispatch, scope and node-kind lists, and the producers of a
+/// callable's own witness. Shrink-only.
+#[test]
+fn callables_are_read_through_passed_callable() {
+    let files = layer_files(&[Layer::Build]);
+    let seen = count_lines(&files, &|l| {
+        l.contains("Kind::AnonymousSubroutineExpression") || l.contains("RefgenOperand::Code")
+    });
+    let allow: &[(&str, usize, &str)] = &[
+        ("build/builder/arity.rs", 1, "the arity branch a callable body opens: a node-kind list"),
+        ("build/builder/emit.rs", 2, "a written callable's own Expr witness (mints its symbol)"),
+        ("build/builder/extract.rs", 1, "a sub body's block: a node-kind list"),
+        ("build/builder/frameworks.rs", 1, "Sub::Exporter generator values to skip: a value-shape list"),
+        ("build/builder/infra.rs", 1, "`coderef_return_edge_for`, reached with the passed callable"),
+        ("build/builder/plugin_emit.rs", 1, "params of the callable `passed_callable` returned"),
+        ("build/builder/visit_calls.rs", 1, "Exporter::Declare pair-form signal: any reference value, not a callable read"),
+        ("build/builder/visit_decl.rs", 2, "walk dispatch and the scope-creator list"),
+    ];
+    let drift = allowlist_drift("callable kind checks (Builder::passed_callable)", &seen, allow);
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 

@@ -1,4 +1,5 @@
-//! The constant-fold table, keyed by what a name resolves to rather than
+//! The constant-fold table: the literals a name holds (strings, or one
+//! callable as written), keyed by what the name resolves to rather than
 //! how it is spelled: `my $m` in two subs, `our @ISA` in two packages, and
 //! `use constant M` in two packages are distinct entries. Reads are
 //! positional (the latest write reaching the read), so a post-walk
@@ -13,10 +14,19 @@ use crate::model::file_analysis::Binding;
 use crate::model::witnesses::ReadPoint;
 use crate::model::conventions::{name_match_key, split_qualified, split_qualified_var, PERL_SPELLINGS};
 
-struct Write {
+/// What a write folds to: the literal values written into the name.
+pub(super) enum Folded<'a> {
+    /// The strings the name may hold (one per iteration for a loop binding).
+    Strings(Vec<String>),
+    /// The one callable written into it, as written: `sub {...}` or
+    /// `\&name`. A reader takes it as if written at the read.
+    Callable(Node<'a>),
+}
+
+struct Write<'a> {
     at: Point,
     /// `None`: a write the fold can't name.
-    values: Option<Vec<String>>,
+    value: Option<Folded<'a>>,
     /// Rename provenance for a scalar bound to exactly one string literal
     /// (`my $m = 'process'`): the literal's content span, stamped as
     /// `Ref.folded_from` on calls folded through it (rule #9).
@@ -27,8 +37,8 @@ struct Write {
 }
 
 #[derive(Default)]
-pub(super) struct ConstTable {
-    writes: std::collections::HashMap<Binding, Vec<Write>>,
+pub(super) struct ConstTable<'a> {
+    writes: std::collections::HashMap<Binding, Vec<Write<'a>>>,
     /// Base spellings that ever held a value. A read of any other name
     /// answers `None` without resolving its key, which keeps the scope
     /// lookup off the common miss (`$self`, `$class`, …).
@@ -38,15 +48,15 @@ pub(super) struct ConstTable {
     pinned: Option<(Binding, String)>,
 }
 
-impl ConstTable {
+impl<'a> ConstTable<'a> {
     /// The write a read at `at` sees: the latest reaching it, ties to the
     /// later write.
-    fn visible(&self, key: &Binding, at: ReadPoint) -> Option<&Write> {
+    fn visible(&self, key: &Binding, at: ReadPoint) -> Option<&Write<'a>> {
         self.writes
             .get(key)?
             .iter()
             .filter(|w| at.reaches(w.at))
-            .fold(None, |best: Option<&Write>, w| match best {
+            .fold(None, |best: Option<&Write<'a>>, w| match best {
                 Some(b) if b.at > w.at => Some(b),
                 _ => Some(w),
             })
@@ -127,7 +137,7 @@ impl<'a> Builder<'a> {
 
     /// The write `read` sees: one reaching its site, which skips the
     /// statement a modifier's condition is evaluated before.
-    fn visible_constant(&self, name: &str, read: Node<'a>) -> Option<&Write> {
+    fn visible_constant(&self, name: &str, read: Node<'a>) -> Option<&Write<'a>> {
         if !self.consts.written.contains(&name_match_key(name, &PERL_SPELLINGS)) {
             return None;
         }
@@ -144,7 +154,19 @@ impl<'a> Builder<'a> {
                 return Some(vec![value.clone()]);
             }
         }
-        self.visible_constant(name, read)?.values.clone()
+        match self.visible_constant(name, read)?.value.as_ref()? {
+            Folded::Strings(values) => Some(values.clone()),
+            Folded::Callable(_) => None,
+        }
+    }
+
+    /// The callable `name` holds where `read` is, as it was written
+    /// (`my $h = sub {...}; get '/x' => $h` reads the `sub {...}`).
+    pub(super) fn resolve_constant_callable(&self, name: &str, read: Node<'a>) -> Option<Node<'a>> {
+        match self.visible_constant(name, read)?.value.as_ref()? {
+            Folded::Callable(node) => Some(*node),
+            Folded::Strings(_) => None,
+        }
     }
 
     /// `read` evaluated once per iteration of the innermost loop binding in
@@ -158,9 +180,12 @@ impl<'a> Builder<'a> {
             .writes
             .iter()
             .filter_map(|(key, _)| Some((key, self.consts.visible(key, point)?)))
-            .filter(|(_, w)| w.iterates && w.values.is_some())
-            .max_by_key(|(_, w)| w.at)
-            .map(|(key, w)| (key.clone(), w.values.clone().unwrap_or_default()));
+            .filter_map(|(key, w)| match &w.value {
+                Some(Folded::Strings(values)) if w.iterates => Some((key, w.at, values)),
+                _ => None,
+            })
+            .max_by_key(|(_, at, _)| *at)
+            .map(|(key, _, values)| (key.clone(), values.clone()));
         let Some((key, values)) = innermost else { return vec![read(self)] };
         let out = values
             .into_iter()
@@ -173,6 +198,18 @@ impl<'a> Builder<'a> {
         out
     }
 
+    /// The callable `value` passes, as written: `sub {...}` or `\&name`
+    /// itself, or the one a scalar holds by constant fold.
+    pub(super) fn passed_callable(&self, value: Node<'a>) -> Option<Node<'a>> {
+        if crate::cst::is_written_callable(value) {
+            return Some(value);
+        }
+        if value.is(Kind::Scalar) {
+            return self.resolve_constant_callable(value.utf8_text(self.source).ok()?, value);
+        }
+        None
+    }
+
     /// The source literal of a single-literal fold of `name` where `read` is.
     pub(super) fn constant_string_source(&self, name: &str, read: Node<'a>) -> Option<Span> {
         self.visible_constant(name, read)?.source
@@ -182,39 +219,44 @@ impl<'a> Builder<'a> {
     /// folds to `values`. `None` (or an empty list) is a write the fold
     /// can't name, which clears it.
     pub(super) fn write_constant(&mut self, name: &str, write: Node<'_>, values: Option<Vec<String>>) {
-        self.push_constant(name, write.end_position(), values, None, false);
+        self.push_constant(name, write.end_position(), values.map(Folded::Strings), None, false);
+    }
+
+    /// After `write`, `name` holds `callable` (an anonymous sub or `\&name`).
+    pub(super) fn write_constant_callable(&mut self, name: &str, write: Node<'_>, callable: Node<'a>) {
+        self.push_constant(name, write.end_position(), Some(Folded::Callable(callable)), None, false);
     }
 
     /// A loop's binding of `name`, one value per iteration, from the end of
     /// `write` (its list).
     pub(super) fn write_iteration(&mut self, name: &str, write: Node<'_>, values: Vec<String>) {
-        self.push_constant(name, write.end_position(), Some(values), None, true);
+        self.push_constant(name, write.end_position(), Some(Folded::Strings(values)), None, true);
     }
 
     /// `write_constant` for a scalar bound to exactly one string literal,
     /// keeping the literal's span for rename.
     pub(super) fn write_constant_literal(&mut self, name: &str, write: Node<'_>, value: String, source: Span) {
-        self.push_constant(name, write.end_position(), Some(vec![value]), Some(source), false);
+        self.push_constant(name, write.end_position(), Some(Folded::Strings(vec![value])), Some(source), false);
     }
 
     /// Bind the topic `$_` to `values` for the extent of `node`; the outer
     /// topic resumes at its end.
     pub(super) fn with_topic(&mut self, node: Node<'a>, values: Vec<String>) {
         let outer = self.resolve_constant_strings("$_", node);
-        self.push_constant("$_", node.start_position(), Some(values), None, true);
-        self.push_constant("$_", node.end_position(), outer, None, false);
+        self.push_constant("$_", node.start_position(), Some(Folded::Strings(values)), None, true);
+        self.push_constant("$_", node.end_position(), outer.map(Folded::Strings), None, false);
     }
 
-    fn push_constant(&mut self, name: &str, at: Point, values: Option<Vec<String>>, source: Option<Span>, iterates: bool) {
-        let values = values.filter(|v| !v.is_empty());
+    fn push_constant(&mut self, name: &str, at: Point, value: Option<Folded<'a>>, source: Option<Span>, iterates: bool) {
+        let value = value.filter(|v| !matches!(v, Folded::Strings(s) if s.is_empty()));
         let spelling = name_match_key(name, &PERL_SPELLINGS);
-        if values.is_some() {
+        if value.is_some() {
             self.consts.written.insert(spelling);
         } else if !self.consts.written.contains(&spelling) {
             // Clearing a name that never held a value changes no read.
             return;
         }
         let key = self.const_key(name, at);
-        self.consts.writes.entry(key).or_default().push(Write { at, values, source, iterates });
+        self.consts.writes.entry(key).or_default().push(Write { at, value, source, iterates });
     }
 }
