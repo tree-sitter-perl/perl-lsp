@@ -426,6 +426,7 @@ fn build_once(
         deferred_named_sub_param_types: Vec::new(),
         method_or_helper_subs: Vec::new(),
         arg_head_consumes: Vec::new(),
+        arg_window_seeds: Vec::new(),
         plain_called_subs: std::collections::HashSet::new(),
         fold_ranges: Vec::new(),
         unreadable,
@@ -985,19 +986,14 @@ impl<'a> Builder<'a> {
         )
     }
 
-    /// `@_` at every sub entry the walk did not seed: the argument window,
-    /// headed by the invocant when the sub is a `method` or a named sub of
-    /// a class package (`PackageFacts::is_class`, complete only after the
-    /// walk). `consume_arg_head`
-    /// advanced the window during the walk; a one-element window's tail is
-    /// empty either way, so the head can land here.
+    /// `@_` at every sub entry: the windows the walk saw a head for, and
+    /// at every other sub the window headed by the invocant when the sub is
+    /// a `method` or a named sub of a class package (`PackageFacts::is_class`,
+    /// complete only after the walk), each followed by its shifts.
     fn seed_arg_windows(&mut self) {
-        use crate::model::witnesses::WitnessAttachment;
         let facts = self.package_facts();
-        let seeded = |scope: &crate::model::file_analysis::Scope| {
-            let args = crate::model::file_analysis::Place::variable(crate::model::file_analysis::Binding::Arguments(scope.id));
-            self.bag.iter_attachment(&WitnessAttachment::Place(Box::new(args))).any(|w| w.span.start == scope.span.start)
-        };
+        let walk_seeds = std::mem::take(&mut self.arg_window_seeds);
+        let seeded = |scope: &crate::model::file_analysis::Scope| walk_seeds.iter().any(|(s, ..)| *s == scope.id);
         let method_names = self.method_call_names();
         let mut heads = Vec::new();
         for i in 0..self.scopes.len() {
@@ -1017,6 +1013,9 @@ impl<'a> Builder<'a> {
             // only ever calls it as a plain function.
             let convention = named.is_some_and(|n| !self.is_plain_helper(&pkg, n, &method_names));
             heads.push((scope.id, scope.span, (is_method || (class_pkg && convention)).then(|| InferredType::FirstParam { package: pkg })));
+        }
+        for (id, span, window) in walk_seeds {
+            self.seed_arg_window(id, span, window);
         }
         for (id, span, head) in heads {
             self.seed_arg_window(id, span, head.into_iter().collect());

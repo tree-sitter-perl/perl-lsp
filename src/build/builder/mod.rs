@@ -297,6 +297,10 @@ struct Builder<'a> {
     /// source order: `(sub scope, point after it, conditional)`, replayed
     /// by `seed_arg_window`.
     arg_head_consumes: Vec<(ScopeId, Point, bool)>,
+    /// The argument windows the walk saw a head for (a declared invocant):
+    /// `(sub scope, where the window opens, its values)`, laid with the
+    /// rest by `seed_arg_windows`.
+    arg_window_seeds: Vec<(ScopeId, Span, Vec<InferredType>)>,
     /// `(package, name)` of each sub the file calls as a plain function
     /// (`name(...)`; a `\&name` reference is not a call).
     plain_called_subs: std::collections::HashSet<(String, String)>,
