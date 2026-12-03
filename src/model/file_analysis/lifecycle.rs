@@ -245,10 +245,6 @@ impl FileAnalysis {
         // Each step is timed on its own (ScopedNs, per-file exclusive time):
         // finalize's cost doesn't track file size, and one aggregate tag
         // can't say which step it is.
-        {
-            let _g = crate::util::ghost_stats::ScopedNs::start("finalize::hash_key_owners");
-            self.stamp_call_bound_key_owners(None);
-        }
         // Stamp the build-time-resolved dispatch target on MethodCall
         // refs (local-only here; enrichment re-stamps with the index
         // for OPEN docs). Mutates existing refs in place, so it must run

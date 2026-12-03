@@ -628,9 +628,8 @@ impl FileAnalysis {
         }
 
         // No synthetic HashKeyDef is materialized for imported keys: the
-        // producer's real def is the single source, reached through the
-        // owner edge the stamp below sets now that the index is in hand.
-        self.stamp_call_bound_key_owners(module_index);
+        // producer's real def is the single source, reached at query time
+        // through `key_owner` with the index in hand.
 
         // Cross-file inheritance edges. Local writeback emits
         // `Member(child, m) → Edge(Member(parent, m))`

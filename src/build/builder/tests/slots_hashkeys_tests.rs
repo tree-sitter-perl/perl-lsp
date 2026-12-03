@@ -189,18 +189,8 @@ fn a_write_typed_elsewhere_still_writes_the_slot_edge() {
     // anyway, so the slot answers once the reader holds the index.
     let src = "package Foo;\nsub init {\n  my ($self, $app) = @_;\n  $self->{db} = $app->pg->db;\n}\n";
     let fa = build_fa(src);
-    let att = crate::model::witnesses::WitnessAttachment::holds_of(
-        "Foo".to_string(),
-        crate::model::conventions::PERL_CONVENTIONS.member_spaces.values,
-        "db".to_string(),
-    );
-    assert!(
-        fa.witnesses
-            .for_attachment(&att)
-            .iter()
-            .any(|w| matches!(w.payload, crate::model::witnesses::WitnessPayload::Edge(_))),
-        "the slot write's edge is in the bag"
-    );
+    // Without the index the write is still an arm: the slot is held, untyped.
+    assert_eq!(slot_type(&fa, "Foo", "db"), Some(InferredType::Unknown), "the slot write's edge is in the bag");
 }
 
 #[test]

@@ -1896,6 +1896,12 @@ pub enum SymbolDetail {
         /// What the declaration's `=` writes, as the builder saw it.
         #[serde(default)]
         initializer: Initializer,
+        /// The owner the syntax gives this lexical's keys (a parameter's
+        /// are the callable's input, a returned lexical's the sub's). It
+        /// answers only where the lexical's type, read at query time,
+        /// names no class (`FileAnalysis::key_owner`).
+        #[serde(default)]
+        keys_of: Option<Box<HashKeyOwner>>,
     },
     Sub {
         params: Vec<ParamInfo>,
@@ -2241,7 +2247,7 @@ pub struct Ref {
     /// written shape). `None` means honestly unresolved: no name-only
     /// fallback (that re-introduces the `->new` over-collect).
     /// Populated by the post-passes (`resolve_variable_refs`,
-    /// `resolve_hash_key_owners`, the PostFold method stamp,
+    /// `group_lexical_hash_keys`, the PostFold method stamp,
     /// `build_indices` sym linking, enrichment re-links) via the
     /// `bind_*`/`link_*` mutators; read via the projection accessors
     /// (`resolved_symbol`, `method_target`, `resolved_package`,

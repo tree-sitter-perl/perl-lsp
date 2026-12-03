@@ -544,38 +544,6 @@ impl FileAnalysis {
         let call = self.bound_call(var_text, key_ref.span.start)?;
         self.returned_keys_owner(self.refs.get(call.0 as usize)?, index)
     }
-
-    /// Stamp each key read off a call-bound variable with the owner of the
-    /// keys that call returns. Run in-file at finalize and again with the
-    /// index at enrichment; a stronger owner (a class, a call's input) is
-    /// kept.
-    pub(super) fn stamp_call_bound_key_owners(&mut self, index: Option<&dyn CrossFileLookup>) {
-        let mut memo: HashMap<u32, Option<HashKeyOwner>> = HashMap::new();
-        let mut stamps: Vec<(usize, HashKeyOwner)> = Vec::new();
-        for (i, r) in self.refs.iter().enumerate() {
-            let RefKind::HashKeyAccess { var_text, .. } = &r.kind else { continue };
-            if !matches!(r.hash_key_owner(), None | Some(HashKeyOwner::Variable { .. })) {
-                continue;
-            }
-            let Some(call) = self.bound_call(var_text, r.span.start) else { continue };
-            let owner = memo
-                .entry(call.0)
-                .or_insert_with(|| self.refs.get(call.0 as usize).and_then(|c| self.returned_keys_owner(c, index)))
-                .clone();
-            if let Some(o) = owner {
-                if r.hash_key_owner() != Some(&o) {
-                    stamps.push((i, o));
-                }
-            }
-        }
-        if stamps.is_empty() {
-            return;
-        }
-        for (i, o) in stamps {
-            self.refs[i].bind_hash_key_owner(o);
-        }
-        self.link_hash_key_defs();
-    }
 }
 
 fn callee_there(index: &dyn CrossFileLookup, module: Arc<CachedModule>, span: Span) -> Callee {

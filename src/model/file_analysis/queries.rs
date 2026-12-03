@@ -842,26 +842,16 @@ impl FileAnalysis {
     /// with both `has`-declared keys and keys observed as write
     /// targets across the class's methods.
     #[allow(dead_code)] // documented type-query entry point; CLAUDE.md
-    pub fn mutated_keys_on_class(&self, class: &str) -> Vec<String> {
-        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+    pub fn mutated_keys_on_class(&self, class: &str, module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for w in self.witnesses.all() {
-            if let WitnessAttachment::HashKey { owner, name } = &w.attachment {
-                let matches_class = match owner {
-                    HashKeyOwner::Class(c) if c == class => true,
-                    HashKeyOwner::Sub { package: Some(p), .. } if p == class => true,
-                    _ => false,
-                };
-                if !matches_class {
-                    continue;
-                }
-                if matches!(
-                    &w.payload,
-                    WitnessPayload::Fact { family, .. } if family == "mutation"
-                ) && !out.contains(name)
-                {
-                    out.push(name.clone());
-                }
+        for r in self.refs.iter().filter(|r| r.access.is_write() && matches!(r.kind, RefKind::HashKeyAccess { .. })) {
+            let matches_class = match self.key_owner(r, module_index) {
+                Some(HashKeyOwner::Class(c)) => c == class,
+                Some(HashKeyOwner::Sub { package: Some(p), .. }) => p == class,
+                _ => false,
+            };
+            if matches_class && !out.contains(&r.target_name) {
+                out.push(r.target_name.clone());
             }
         }
         out

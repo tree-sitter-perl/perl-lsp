@@ -116,7 +116,7 @@ impl<'a> Builder<'a> {
                         SymKind::Variable,
                         span,
                         span,
-                        SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque },
+                        SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
                         Namespace::Language,
                         Some(key.0.clone()),
                     );
@@ -246,38 +246,6 @@ impl<'a> Builder<'a> {
         let member = Some(crate::model::conventions::PERL_SPELLINGS.receiver);
         for (call, args) in pending {
             self.emit_call_arg_key_accesses(args, Gate::Deferred(call), member);
-        }
-    }
-
-    /// Post-fold owner upgrade for variable derefs: `$row->{name}` where
-    /// `$row`'s class only settles once the fold's edges are in (RowOf
-    /// projections). `resolve_hash_key_owners` ran
-    /// pre-fold and could only stamp the lexical `Variable` owner; this
-    /// re-asks the canonical bag and promotes to `Class(C)` when the
-    /// variable's type yields a class. Untyped variables keep their
-    /// lexical grouping — plain `%config` hashes are untouched.
-    pub(super) fn upgrade_variable_hash_key_owners(&mut self) {
-        let mut upgrades: Vec<(usize, HashKeyOwner)> = Vec::new();
-        for (i, r) in self.refs.iter().enumerate() {
-            let RefKind::HashKeyAccess { ref var_text, .. } = r.kind else {
-                continue;
-            };
-            if !matches!(r.hash_key_owner(), Some(HashKeyOwner::Variable { .. })) {
-                continue;
-            }
-            if !var_text.starts_with('$') {
-                continue;
-            }
-            let Some(t) = self.bag_query_variable(var_text, r.scope, r.read_point()) else {
-                continue;
-            };
-            // The key-access projection, as this pass's contract says:
-            // a row's class for a DBIC row, the dispatch class otherwise.
-            let Some(class) = t.hash_key_class() else { continue };
-            upgrades.push((i, HashKeyOwner::Class(class.to_string())));
-        }
-        for (i, o) in upgrades {
-            self.refs[i].bind_hash_key_owner(o);
         }
     }
 
@@ -1199,11 +1167,13 @@ impl<'a> Builder<'a> {
     /// A sub that returns a lexical's value (`return $conf`, or `$conf` as
     /// its last statement) returns that lexical's keys: the variable's key
     /// group becomes `Sub{pkg, sub}`, and each key's first site is its def —
-    /// the mirror of `bind_collected_keys` for a parameter. Runs after the
-    /// class upgrade, so a variable typed to a class keeps its class owner.
+    /// the mirror of `bind_collected_keys` for a parameter. Both give the
+    /// group an owner below its type: a lexical whose type names a class
+    /// answers that class at query time (`FileAnalysis::key_owner`).
     pub(super) fn bind_returned_keys(&mut self) {
         use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
         let mut returned: std::collections::HashMap<HashKeyOwner, HashKeyOwner> = std::collections::HashMap::new();
+        let mut groups: Vec<(SymbolId, HashKeyOwner)> = Vec::new();
         for w in self.bag.all() {
             let (WitnessAttachment::SymbolReturnArm(sub), WitnessPayload::Edge(arm @ WitnessAttachment::Expr(_))) =
                 (&w.attachment, &w.payload)
@@ -1220,7 +1190,12 @@ impl<'a> Builder<'a> {
             }) else {
                 continue;
             };
+            let var_id = var;
             let var = &self.symbols[var.0 as usize];
+            // A parameter's group is its callable's input already.
+            if matches!(&var.detail, SymbolDetail::Variable { keys_of: Some(_), .. }) {
+                continue;
+            }
             let (name, def_scope) = (var.name.clone(), var.scope);
             let sub = &self.symbols[sub.0 as usize];
             if crate::model::conventions::is_constructor_name(&sub.name) {
@@ -1228,22 +1203,27 @@ impl<'a> Builder<'a> {
             }
             let group = HashKeyOwner::Variable { name, def_scope };
             let owner = HashKeyOwner::Sub { package: sub.package.clone(), name: sub.name.clone() };
+            if !returned.contains_key(&group) {
+                groups.push((var_id, owner.clone()));
+            }
             returned.entry(group).or_insert(owner);
         }
         if returned.is_empty() {
             return;
         }
+        for (var, owner) in groups {
+            self.give_group_keys_owner(var, owner);
+        }
         let mut minted: Vec<(String, Span, ScopeId, HashKeyOwner)> = Vec::new();
         let mut declared: std::collections::HashSet<(HashKeyOwner, String)> = std::collections::HashSet::new();
-        for r in self.refs.iter_mut() {
+        for r in self.refs.iter() {
             if !matches!(r.kind, RefKind::HashKeyAccess { .. }) {
                 continue;
             }
             let Some(owner) = r.hash_key_owner().and_then(|g| returned.get(g).cloned()) else { continue };
             if declared.insert((owner.clone(), r.target_name.clone())) {
-                minted.push((r.target_name.clone(), r.span, r.scope, owner.clone()));
+                minted.push((r.target_name.clone(), r.span, r.scope, owner));
             }
-            r.bind_hash_key_owner(owner);
         }
         for (key, span, scope, owner) in minted {
             if self.has_hash_key_def(&key, &owner) {
@@ -1256,11 +1236,19 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Give a lexical's key group the owner the syntax names for it.
+    fn give_group_keys_owner(&mut self, var: SymbolId, owner: HashKeyOwner) {
+        if let SymbolDetail::Variable { keys_of, .. } = &mut self.symbols[var.0 as usize].detail {
+            *keys_of = Some(Box::new(owner));
+        }
+    }
+
     pub(super) fn bind_collected_keys(&mut self) {
         use crate::model::file_analysis::InputSlot;
         let mut declared: std::collections::HashSet<(HashKeyOwner, String)> = std::collections::HashSet::new();
         let mut minted: Vec<(String, Span, ScopeId, HashKeyOwner)> = Vec::new();
-        for r in self.refs.iter_mut() {
+        let mut groups: std::collections::HashMap<(String, ScopeId), HashKeyOwner> = std::collections::HashMap::new();
+        for r in self.refs.iter() {
             if !matches!(r.kind, RefKind::HashKeyAccess { .. }) {
                 continue;
             }
@@ -1281,7 +1269,13 @@ impl<'a> Builder<'a> {
             if declared.insert((owner.clone(), r.target_name.clone())) {
                 minted.push((r.target_name.clone(), r.span, r.scope, owner.clone()));
             }
-            r.bind_hash_key_owner(owner);
+            groups.entry((name.clone(), *def_scope)).or_insert(owner);
+        }
+        for ((name, scope), owner) in groups {
+            let var = self.symbols.iter().find(|s| s.scope == scope && s.name == name && matches!(s.kind, SymKind::Variable)).map(|s| s.id);
+            if let Some(var) = var {
+                self.give_group_keys_owner(var, owner);
+            }
         }
         for (key, span, scope, owner) in minted {
             if self.has_hash_key_def(&key, &owner) {
@@ -1325,7 +1319,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    pub(super) fn resolve_hash_key_owners(&mut self) {
+    pub(super) fn group_lexical_hash_keys(&mut self) {
         use crate::model::witnesses::WitnessAttachment;
         // Names the bag types at all — the measurement below separates a
         // known name the scope walk missed from an unattributable one.
@@ -1351,37 +1345,15 @@ impl<'a> Builder<'a> {
             }
         }
 
-        let owner_class: std::collections::HashMap<usize, String> = self
-            .refs
-            .iter()
-            .enumerate()
-            .filter_map(|(i, r)| {
-                let RefKind::HashKeyAccess { var_text, .. } = &r.kind else { return None };
-                if r.hash_key_owner().is_some() {
-                    return None;
-                }
-                // The producer names the container canonically (`$h{k}` is
-                // `%h`, `$h->{k}` is `$h`), so the name is the lookup.
-                let t = self.bag_query_variable(var_text, r.scope, r.read_point())?;
-                Some((i, t.hash_key_class()?.to_string()))
-            })
-            .collect();
-
-        for (i, r) in self.refs.iter_mut().enumerate() {
+        for r in self.refs.iter_mut() {
             if let RefKind::HashKeyAccess { ref var_text, .. } = r.kind {
                 if r.hash_key_owner().is_some() { continue; }
 
                 let vt = var_text.clone();
 
-                // The variable's type at the access, edges chased.
-                // `hash_key_class()` so a Parametric narrows to its row-class
-                // arg; for anything else it is the dispatch class.
-                if let Some(cn) = owner_class.get(&i) {
-                    r.bind_hash_key_owner(HashKeyOwner::Class(cn.clone()));
-                    continue;
-                }
-
-                // Fall back to variable identity
+                // The lexical the key's hash is. Whose keys they are — the
+                // class its type names — is read at query time, with the
+                // index (`FileAnalysis::key_owner`).
                 if let Some(defs) = var_defs.get(&vt) {
                     // Find the innermost declaration before this ref
                     for sid in crate::model::file_analysis::lookup_chain(&self.scopes, r.scope).scopes() {

@@ -733,7 +733,7 @@ impl<'a> Builder<'a> {
                     SymKind::Variable,
                     span,
                     span,
-                    SymbolDetail::Variable { sigil: '$', decl_kind: DeclKind::Param, initializer: crate::model::file_analysis::Initializer::Opaque },
+                    SymbolDetail::Variable { sigil: '$', decl_kind: DeclKind::Param, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
                 );
                 // The receiver `method` supplies: no binding site names it,
                 // so `flag_receiver_symbols` cannot reach it.
@@ -1239,7 +1239,7 @@ impl<'a> Builder<'a> {
                                     SymKind::Variable,
                                     node_to_span(var),
                                     node_to_span(var),
-                                    SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque },
+                                    SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
                                 );
                                 self.symbols[id.0 as usize].in_force = Some(param_node.end_position());
                                 if let (Some(bare), Some(owner)) = (p.key.clone(), &input) {
@@ -1508,7 +1508,7 @@ impl<'a> Builder<'a> {
                 let attributes = self.collect_attributes(node);
                 SymbolDetail::Field { sigil, attributes }
             } else {
-                SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque }
+                SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None }
             };
             let sym_id = self.add_symbol(
                 name.clone(),
@@ -1694,7 +1694,7 @@ impl<'a> Builder<'a> {
                     SymKind::Variable,
                     node_to_span(var_node),
                     node_to_span(var_node),
-                    SymbolDetail::Variable { sigil, decl_kind: DeclKind::ForVar, initializer: crate::model::file_analysis::Initializer::Opaque },
+                    SymbolDetail::Variable { sigil, decl_kind: DeclKind::ForVar, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
                 );
                 self.add_ref(
                     RefKind::Variable,

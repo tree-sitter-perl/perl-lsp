@@ -844,6 +844,22 @@ pub fn bake_in_context(
             }
         }
     }
+    // A write filed by key (`SlotWrites`) is a member of whichever class its
+    // object is, so it leaves no `Member` attachment of its own: each local
+    // class's member of that name is asked, or its absence here would say
+    // the class holds nothing.
+    let buckets: Vec<_> = bag
+        .attachments()
+        .filter_map(|att| match att {
+            WitnessAttachment::SlotWrites { space, name } => Some((*space, name.clone())),
+            _ => None,
+        })
+        .collect();
+    for (space, name) in buckets {
+        for class in local_packages {
+            enumerate(WitnessAttachment::holds_of(class.clone(), space, name.clone()), &mut map);
+        }
+    }
     // A class is closed when every ancestor, transitively, is declared here.
     // Transitively matters: a local parent with a foreign grandparent inherits
     // methods this file has never seen, so treating the child as closed would

@@ -1296,27 +1296,16 @@ pub(super) fn collect_from_analysis(
                             .is_some_and(|m| m.class() == base)
                     }
                 };
-                match r.hash_key_owner() {
-                    Some(o @ (HashKeyOwner::Sub { .. } | HashKeyOwner::Input { .. })) => owner_matches(o),
-                    // bound to its call (build gate blind) OR `Variable` (the var is
-                    // bound to an imported call enrichment didn't reach in this
-                    // unenriched workspace file) — re-derive cross-file, the same
-                    // lazy seam method dispatch + deferred owners use above. This
-                    // is what makes a producer-origin rename reach the consumer's
-                    // `$c->{key}` access without depending on open-doc enrichment.
-                    _ => analysis
-                        .deferred_hash_key_owner(r, module_index)
-                        .is_some_and(|o| owner_matches(&o)),
-                }
+                // Bound to its call, or a variable holding a call's value: the
+                // owner is read with the index, so a producer-origin rename
+                // reaches the consumer's `$c->{key}`.
+                analysis.key_owner(r, module_index).is_some_and(|o| owner_matches(&o))
             },
             (TargetKind::HashKeyOfHandler { owner, name, slot }, RefKind::HashKeyAccess { .. }) => {
                 // A handler's keys: the reads of its own parameter and the
                 // keys each dispatch to it passes, bound to that call.
                 let wanted = HashKeyOwner::Handler { owner: Box::new(owner.clone()), name: name.as_str().into(), slot: *slot };
-                match r.hash_key_owner() {
-                    Some(o) => *o == wanted,
-                    None => analysis.deferred_hash_key_owner(r, module_index).is_some_and(|o| o == wanted),
-                }
+                analysis.key_owner(r, module_index).is_some_and(|o| o == wanted)
             }
             (TargetKind::HashKeyOfBridged(wanted), RefKind::HashKeyAccess { .. }) => {
                 // A DBIC/Class::Accessor column. Its key uses are the
@@ -1325,12 +1314,7 @@ pub(super) fn collect_from_analysis(
                 // `Class` lookup and so never match here (a column isn't a hash
                 // slot). The call-bound case is the cross-file deferred arg key.
                 let target_owner = HashKeyOwner::Bridged { class: wanted.clone() };
-                match r.hash_key_owner() {
-                    Some(o) => o.found_by(&target_owner),
-                    None => analysis
-                        .deferred_hash_key_owner(r, module_index)
-                        .is_some_and(|o| o.found_by(&target_owner)),
-                }
+                analysis.key_owner(r, module_index).is_some_and(|o| o.found_by(&target_owner))
             }
             (TargetKind::InternalHashKey { class },
              RefKind::HashKeyAccess { .. }) => {
@@ -1340,9 +1324,9 @@ pub(super) fn collect_from_analysis(
                 // Widget's attr. Never `found_by` (Sub-owned arg keys stay
                 // out).
                 matches!(
-                    r.hash_key_owner(),
+                    analysis.key_owner(r, module_index),
                     Some(HashKeyOwner::Class(c))
-                        if c == class || analysis.class_isa(c, class, module_index)
+                        if c == *class || analysis.class_isa(&c, class, module_index)
                 )
             }
             (TargetKind::Handler { owner, name, qualifier },
