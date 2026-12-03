@@ -654,13 +654,6 @@ impl Drop for FoldMemoScope<'_> {
     }
 }
 
-/// True while a build's `FoldMemoScope` is open with the memo on. Build-time
-/// memos that live beside it ride the same scope, kill switch and equivalence
-/// net; a pass's scope is not a build's.
-pub(crate) fn fold_memo_open() -> bool {
-    FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| memo.owner.is_none()))
-}
-
 /// Answer `q` from the fold memo, or hand back the generations and key to
 /// store under once it is computed (`None` when no scope is open, or when the answer may depend
 /// on more than this file: a query that can reach the module index is never
@@ -3714,10 +3707,9 @@ impl ReducerRegistry {
                     }
                 }
                 WitnessPayload::Projected { base, step } => {
-                    // Materialize the base, then narrow through the step —
-                    // the value-side mirror of the build-time
-                    // `invocant_type_at_node` drill, run where the index is
-                    // in hand so imported structural types project too.
+                    // Materialize the base, then narrow through the step,
+                    // with the index in hand so imported structural types
+                    // project too.
                     // A Variable base resolves its binding like the Edge arm
                     // above (`$h{k}` projects off `%h`, whose witnesses live
                     // on the decl scope, not the access scope).

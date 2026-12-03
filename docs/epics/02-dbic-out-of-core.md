@@ -64,10 +64,9 @@ Pinned gaps this epic closes:
   (`docs/prompt-type-system-encoding.md` stays parked). Phase 1 proved
   the declarative-manifest route works; stay on it.
 - Do NOT port the plugin to Rhai-executed *fold* logic. Rhai hooks run
-  at parse time. Anything the worklist fold re-derives per iteration
-  must be DATA the plugin declares, consumed by a generic core pass. If
-  you want to call Rhai from `fold_to_fixed_point`, stop — declare
-  instead.
+  at parse time. Anything the fold derives must be DATA the plugin
+  declares, consumed by a generic core pass. If you want to call Rhai
+  from `run_fold_passes`, stop — declare instead.
 - Do NOT leave a name-keyed lookup table for DBIC methods in core
   (rule #10).
 - Do NOT touch `load_components` parent registration — generic mixin

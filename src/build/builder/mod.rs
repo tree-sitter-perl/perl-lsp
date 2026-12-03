@@ -84,7 +84,6 @@ pub use pipeline::*;
 mod arity;
 use arity::*;
 mod infra;
-mod chain;
 mod plugin_emit;
 pub(crate) mod walk;
 use walk::WalkTask;
@@ -307,8 +306,7 @@ struct Builder<'a> {
     /// Return values collected during the walk (explicit `return` + implicit last expr).
     return_infos: Vec<ReturnInfo>,
     /// Pending `push @arr, X, Y` contributions queued at walk time
-    /// and re-resolved in the worklist (phase 6) once method-call
-    /// return types are filled. Stored as
+    /// and emitted after the fold's passes. Stored as
     /// `(scope, arr_name, contribution_spans)` triples — re-emitted
     /// each iteration as `Variable{arr_name, scope} +
     /// InferredType(Sequence(...))` with the latest known per-arg
@@ -369,8 +367,6 @@ struct Builder<'a> {
     pod_texts: Vec<String>,
     /// Parent classes for each package (from use parent/base, @ISA, class :isa).
     package_parents: crate::model::file_analysis::PackageParents,
-    /// `invocant_type_at_node` answers by CST node; see `InvocantMemo`.
-    invocant_memo: std::cell::RefCell<chain::InvocantMemo>,
     /// Modules the current package has `use`d, in source order. Used by
     /// `PluginRegistry::applicable` for `Trigger::UsesModule` matching.
     package_uses: std::collections::HashMap<String, Vec<String>>,
@@ -494,7 +490,7 @@ struct Builder<'a> {
     /// call's value through a callee the walk had not reached.
     gate_calls: Vec<Node<'a>>,
     /// Per-package framework fact, computed from `framework_modes` once
-    /// the walk finishes. Available before `resolve_return_types` so
+    /// the walk finishes. Available before the fold's passes so
     /// the bag-aware return-arm fold can ask the framework-aware
     /// reducer with the right context.
     package_framework: std::collections::HashMap<String, crate::model::witnesses::FrameworkFact>,

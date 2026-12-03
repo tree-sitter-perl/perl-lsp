@@ -491,8 +491,7 @@ impl FileAnalysis {
         let ctx = self.bag_context(module_index);
         // Thread the receiver's resolved type so a receiver-relative
         // return (`Operator(RowOf(Receiver))` — DBIC `find`/`search`)
-        // projects at query time, exactly as the build-time chain typer
-        // threads `q.receiver`. The receiver lives at the call ref's
+        // projects at query time. The receiver lives at the call ref's
         // `invocant_span`; resolve it tree-free via `expr_type_at_span`
         // (recurses through inner chain hops). This is what lets a
         // chained-method-return invocant — `$rs->find(1)->name`, where

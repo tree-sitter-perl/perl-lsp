@@ -1266,10 +1266,8 @@ fn scopes_own_their_callable_and_params_carry_their_binding_site() {
     assert!(fa.enclosing_callable_at(Point { row: 1, column: 0 }).is_none(), "top-level code has no callable");
 }
 
-/// Chain typing recurses once per hop down an invocant chain. A 120-step
-/// fluent chain builds on a 256 KiB stack — about 50 debug-build hops of raw
-/// recursion — because the recursion grows its own stack. Base-verify by
-/// calling `invocant_type_at_node_on_stack` directly: this aborts.
+/// A 120-step fluent chain builds on a 256 KiB stack — about 50
+/// debug-build hops of raw recursion.
 #[test]
 fn a_fluent_chain_deeper_than_the_stack_builds() {
     let mut src = String::from(
@@ -1288,7 +1286,7 @@ fn a_fluent_chain_deeper_than_the_stack_builds() {
         })
         .expect("spawn")
         .join()
-        .expect("chain typing must not overflow the stack");
+        .expect("a deep chain must not overflow the stack");
     assert_eq!(steps, 120);
 }
 

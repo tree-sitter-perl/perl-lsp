@@ -724,7 +724,7 @@ impl<'a> Builder<'a> {
     /// package parents / uses that make more gates true, so rounds
     /// repeat until nothing new dispatches. Monotone gate inputs +
     /// per-(plugin, pattern, span) dedup ⇒ termination; the cap is a
-    /// debug-only net, mirroring the worklist fold's discipline.
+    /// debug-only net.
     pub(super) fn dispatch_pattern_plugins(&mut self) {
         if self.plugins.is_empty() {
             return;

@@ -182,8 +182,7 @@ impl<'a> Builder<'a> {
 
     /// Record a plugin's marks on the expression spanning `at`: every reader
     /// of an expression's value (a chained call's receiver, an assignment's
-    /// edge, the chain typer) enters at its `Expr`, whatever kind of
-    /// expression it is.
+    /// edge) enters at its `Expr`, whatever kind of expression it is.
     pub(super) fn push_brand_overlay(
         &mut self,
         plugin_id: String,

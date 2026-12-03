@@ -26,10 +26,9 @@ pub struct ReducerQuery<'a> {
     /// N additional args; `None` = unknown (reducer returns the default
     /// branch).
     arity_hint: Option<u32>,
-    /// Receiver type for `ReturnExpr::Receiver` substitution. Set by the
-    /// chain typer's coderef/dynamic-method-call arms and by
-    /// `Member{...}` chases originating from a method call with a
-    /// known invocant. `None` for build-time symbol probes — `Receiver`
+    /// Receiver type for `ReturnExpr::Receiver` substitution. Set by a
+    /// call's `Invoke` and by `Member{...}` chases originating from a
+    /// method call with a known invocant. `None` for build-time symbol probes — `Receiver`
     /// then evaluates to `None` rather than guessing.
     receiver: Option<InferredType>,
     /// Call-site argument types for `ReturnExpr::Arg(n)` substitution — the

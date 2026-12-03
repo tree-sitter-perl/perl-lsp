@@ -99,8 +99,7 @@ are thin sugar wrappers over the same call.
 `func0op_call_expression`) get their value from `emit_expr_witness` like any
 other expression: `__PACKAGE__` is `ClassName(current_package)`, `__SUB__` the
 `Symbol` of the callable it runs in, `__FILE__` a `String`, `__LINE__`
-`Numeric`. `invocant_type_at_node` reaches the same answer through the same
-witness, so every consumer (method dispatch, column-keyed args, goto-def,
+`Numeric`. Every consumer (method dispatch, column-keyed args, goto-def,
 references, rename, hover) reads a type and never spells a token
 (`conventions.rs` owns recognition; `Builder::token_class` projects the class).
 

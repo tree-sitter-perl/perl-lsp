@@ -1720,29 +1720,6 @@ impl<'a> Builder<'a> {
             || (name == bare && self.imports.binding(self.import_scope_at(at).parsed_before(at), bare).is_some())
     }
 
-    /// The bare name to look a call up by, for callers that resolve through a
-    /// name-keyed query rather than a symbol id — `None` when the call's
-    /// qualifier rules out every sub this file declares.
-    ///
-    /// The name-keyed queries can only be asked about a bare name, so the
-    /// qualifier has to be honoured *before* the question is put to them.
-    /// Same predicate as `find_callee_symbol`, so the two cannot drift into
-    /// disagreeing about whether `Foo::bar()` is local.
-    pub(super) fn local_callee_name<'n>(&self, name: &'n str) -> Option<&'n str> {
-        let (qualifier, bare) = crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS);
-        if qualifier.is_none() {
-            return Some(bare);
-        }
-        self.symbols
-            .iter()
-            .any(|s| {
-                s.name == bare
-                    && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                    && qualifier_admits_local_sub(qualifier, s.package.as_deref())
-            })
-            .then_some(bare)
-    }
-
     /// Locate the SymbolId for a Sub/Method named `name` whose body's
     /// inner scope is (an ancestor of) `body_scope`. Scans
     /// `self.symbols` for a matching Sub symbol.

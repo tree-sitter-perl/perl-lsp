@@ -1191,17 +1191,13 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Queue an array contribution for the worklist's re-emittable
-    /// pass. We can't resolve method-call return types at walk time
-    /// (phase 6 fills them); we just record the contribution shape
-    /// and let `emit_array_push_witnesses` re-emit each iteration.
+    /// Queue an array contribution for `emit_array_push_witnesses`,
+    /// which runs after the fold's passes.
     pub(super) fn emit_array_push_contribution(&mut self, arr_name: &str, args: &[Node<'a>]) {
         if args.is_empty() { return; }
         let scope = self.current_scope();
-        // Emit the Expr(span) witness for each arg now — the worklist
-        // will look them up by span later. Walk-time emission is the
-        // contract for "this expression's type is queryable from the
-        // bag once the worklist settles."
+        // Emit the Expr(span) witness for each arg now; the post-fold
+        // pass looks them up by span.
         let spans: Vec<Span> = args
             .iter()
             .map(|n| {
@@ -1215,10 +1211,9 @@ impl<'a> Builder<'a> {
 
     /// Post-fold pass: drain `pending_array_pushes`'s queued
     /// contributions into `Variable{arr_name, scope} +
-    /// InferredType(Sequence(...))` witnesses. Runs once after
-    /// `fold_to_fixed_point` (which fills `invocant_class`) +
-    /// `emit_method_call_return_edges` (which publishes
-    /// `Expression(refidx) → Edge(Member{...})`), so by
+    /// InferredType(Sequence(...))` witnesses. Runs once after the
+    /// fold's passes (`emit_method_call_return_edges` publishes
+    /// `Expression(refidx) → Invoke{..}`), so by
     /// the time we read each contribution's type, the method-call
     /// chain has resolved end-to-end. Each contribution's
     /// `Expr(span)` was queued by `emit_expr_witness` at walk time
