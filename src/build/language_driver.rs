@@ -1352,6 +1352,7 @@ fn remap_spans(
     let mut remap_att = |a: &mut WitnessAttachment| match a {
         WitnessAttachment::Expr(sp)
         | WitnessAttachment::BranchArm(sp)
+        | WitnessAttachment::KeyValue(sp)
         | WitnessAttachment::Join { of: sp, .. } => *sp = rspan(*sp),
         WitnessAttachment::Variable { .. }
         | WitnessAttachment::Expression(_)

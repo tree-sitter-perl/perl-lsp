@@ -2385,7 +2385,8 @@ impl Ref {
             | RefBinding::Method(_)
             | RefBinding::Receiver(_)
             | RefBinding::CallArgKey { .. }
-            | RefBinding::CallValueKey { .. } => None,
+            | RefBinding::CallValueKey { .. }
+            | RefBinding::ElementValueKey { .. } => None,
         }
     }
 
@@ -2409,6 +2410,14 @@ impl Ref {
     pub fn value_key_call(&self) -> Option<crate::model::witnesses::RefIdx> {
         match self.binding.as_ref()? {
             RefBinding::CallValueKey { call } => Some(*call),
+            _ => None,
+        }
+    }
+
+    /// The key whose stored value a deferred-owner `HashKeyAccess` reads.
+    pub fn value_key_element(&self) -> Option<crate::model::witnesses::RefIdx> {
+        match self.binding.as_ref()? {
+            RefBinding::ElementValueKey { element } => Some(*element),
             _ => None,
         }
     }
@@ -3030,6 +3039,12 @@ pub enum RefBinding {
     /// decided at query time (`FileAnalysis::deferred_hash_key_owner`).
     /// Kept at the END for bincode variant-index stability.
     CallValueKey { call: crate::model::witnesses::RefIdx },
+    /// `HashKeyAccess` on the value another key holds (`$n->{next}{job}`:
+    /// `job` is read off what `next` holds). `element` is that key's ref;
+    /// the owner is the keys of the value stored under it, decided at
+    /// query time (`FileAnalysis::deferred_hash_key_owner`). Kept at the
+    /// END for bincode variant-index stability.
+    ElementValueKey { element: crate::model::witnesses::RefIdx },
 }
 
 /// What kind of entity is being renamed — determines single-file vs cross-file scope.

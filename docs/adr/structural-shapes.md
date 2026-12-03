@@ -319,6 +319,40 @@ $self->f; return { below => $r, copy => $r->{below} }`) reads nothing of it,
 because a callable is chased once and a join's passes are what say what such
 a read adds. The answer is sound and one level short of the fixed point.
 
+### A label writes the keys; the whole shape is the dump's
+
+One renderer writes every type (`TypeRender`). A label — hover, inlay
+hints, signatures, completion detail, all through
+`FileAnalysis::render_type` — is one line beside code, so it writes a
+shape's first four keys with their value types and two levels of shapes
+inside one another, and `…` for what it left out: `{ name: String, limits:
+{ depth: Numeric, burst: {…} }, … }`. A value that holds itself keeps its
+binder (`μT1. { job: String, next: T1 }`); a recursion that would start
+past the label's room is elided with it. A shape with no key to write
+reads `HashRef`. `--dump-package`'s `bag_return_shape` writes the whole
+value, naming what it shares.
+
+### Whose keys a held value carries
+
+A key's identity is `(owner, name)`, and the owner is nominal: the sub
+that returns the hash, the class of the instance, the lexical's group. A
+key read off another key's value (`$n->{next}{job}`) is bound to that key
+(`RefBinding::ElementValueKey`), and its owner is the owner of the keys of
+the value stored there (`FileAnalysis::held_keys_owner`): every write of a
+key — a literal's pair, an element assignment — states its value
+(`WitnessAttachment::KeyValue`), and the value names the owner the way a
+first drill's container does. A literal written in place carries its
+holder's own keys (a returned literal's nested keys are the sub's, as the
+builder mints them), an instance its class's, a call the callee's, a
+variable that variable's, an element what its own key holds, a ternary
+what an arm of it does. A hash that
+holds itself therefore answers at any depth, and a value written only
+through the key being asked names none.
+
+Not followed: a value reached through an array element
+(`$n->{items}[0]{id}`), and a key of a lexical's own group has references
+and no definition, as at the first drill.
+
 ### Calibration is part of done
 
 Every change to the gate, the lattice, or the emission set re-runs

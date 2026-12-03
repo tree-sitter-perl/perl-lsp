@@ -608,6 +608,11 @@ impl<'a> Builder<'a> {
                             element_access,
                         );
                         key_ref = true;
+                        let minted = self.refs.len() - 1;
+                        self.element_key_refs.insert(node.id(), minted);
+                        if let Some(held) = crate::cst::nth_element(node, 0).filter(|c| c.is(Kind::HashElementExpression)) {
+                            self.element_value_keys.push((minted, held.id()));
+                        }
                     }
                 }
             }

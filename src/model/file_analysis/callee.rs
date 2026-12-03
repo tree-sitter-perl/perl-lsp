@@ -536,14 +536,6 @@ impl FileAnalysis {
             .find_map(|call| self.returned_keys_owner_at(call, index, depth))
             .or(Some(owner))
     }
-
-    /// The owner a key read off a variable takes from the call the
-    /// variable holds the value of.
-    pub fn call_bound_key_owner(&self, key_ref: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<HashKeyOwner> {
-        let RefKind::HashKeyAccess { var_text, .. } = &key_ref.kind else { return None };
-        let call = self.bound_call(var_text, key_ref.span.start)?;
-        self.returned_keys_owner(self.refs.get(call.0 as usize)?, index)
-    }
 }
 
 fn callee_there(index: &dyn CrossFileLookup, module: Arc<CachedModule>, span: Span) -> Callee {

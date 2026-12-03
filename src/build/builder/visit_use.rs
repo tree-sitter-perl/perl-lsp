@@ -1461,6 +1461,24 @@ impl<'a> Builder<'a> {
     fn assignment_after_rhs(&mut self, node: Node<'a>, left: Node<'a>, right: Node<'a>) {
         let op = crate::cst::assign_op(node);
         let at = crate::cst::assignment_write_point(node);
+        // A literal assigned to a hash or a hashref variable writes its keys:
+        // each is a key access on that variable, grouped with the `$h{k}` /
+        // `$h->{k}` reads. The valid RHS is sigil-keyed: `%h = (LIST)` (a
+        // `%h = {…}` is an uneven list) and `$h = {HASHREF}` (a `$h = (…)`
+        // is its last element). A `bless {…}` or a call is no bare literal:
+        // those keys are the class's or the callee's.
+        if op == Some(crate::cst::AssignOp::Plain) {
+            if let Some(name) = self.get_var_text_from_lhs(left) {
+                let literal = match name.chars().next() {
+                    Some('%') => matches!(right.kind_of(), Kind::ListExpression | Kind::ParenthesizedExpression),
+                    Some('$') => right.is(Kind::AnonymousHashExpression),
+                    _ => false,
+                };
+                if literal {
+                    self.emit_lexical_hash_literal_keys(&name, right);
+                }
+            }
+        }
         // Every write RESETS its targets — a declaration and a plain
         // assignment alike: the marker lands now, before the walk types
         // anything downstream of it, so a later `my $o = $x` folds against
@@ -1616,6 +1634,7 @@ impl<'a> Builder<'a> {
                     }
                 });
                 let site = super::SlotWriteSite { rhs: node_to_span(stored), receiver };
+                self.note_key_value(node_to_span(key_node), site.rhs);
                 self.slot_write_rhs_span.insert(node_to_span(key_node), site);
             }
         }

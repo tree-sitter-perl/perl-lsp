@@ -58,6 +58,7 @@ fn test_detect_hashkey_arrow() {
             owner_type: None,
             var_text: "$self".to_string(),
             source_sub: None,
+            held: None,
         }
     );
 }
@@ -72,6 +73,7 @@ fn test_detect_hashkey_arrow_midword() {
             owner_type: None,
             var_text: "$self".to_string(),
             source_sub: None,
+            held: None,
         }
     );
 }
@@ -86,6 +88,7 @@ fn test_detect_hashkey_direct_midword() {
             owner_type: None,
             var_text: "$hash".to_string(),
             source_sub: None,
+            held: None,
         }
     );
 }
@@ -100,6 +103,7 @@ fn test_detect_hashkey_direct() {
             owner_type: None,
             var_text: "$hash".to_string(),
             source_sub: None,
+            held: None,
         }
     );
 }

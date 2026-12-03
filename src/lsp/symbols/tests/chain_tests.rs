@@ -1720,3 +1720,39 @@ fn a_bridged_helper_returns_through_its_files_imports() {
         Some(InferredType::ClassName("Widget".into())),
     );
 }
+
+// ---- keys of the value another key holds ----
+
+/// The key labels completion offers at the end of `line`, a line of the
+/// body of a sub in a package whose `node` returns a hash that holds its
+/// own call and whose `chain` returns a list a loop builds.
+fn held_key_labels(line: &str) -> Vec<String> {
+    let src = format!(
+        "package Queue;\nsub new {{ bless {{}}, shift }}\n\
+         sub node {{ my $self = shift; return {{ job => 'x', next => $self->node }} }}\n\
+         sub chain {{ my $self = shift; my $n; for my $j (1 .. 3) {{ $n = {{ task => $j, rest => $n }} }} return $n }}\n\
+         sub probe {{ my $self = shift; my $n = $self->node; my $l = $self->chain;\n{line}\n}}\n1;\n"
+    );
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(&src, None).unwrap();
+    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let idx = ModuleIndex::new_for_test();
+    let pos = Position { line: 5, character: line.len() as u32 };
+    let mut labels: Vec<String> =
+        completion_items_for_test(&analysis, &tree, &src, pos, &idx, None).into_iter().map(|i| i.label).collect();
+    labels.sort();
+    labels
+}
+
+#[test]
+fn completion_offers_the_keys_a_held_value_carries() {
+    // Two and three drills into a hash that holds itself, with the next
+    // subscript just opened and with a key half typed.
+    assert_eq!(held_key_labels("$n->{next}{"), ["job", "next"]);
+    assert_eq!(held_key_labels("$n->{next}{next}{"), ["job", "next"]);
+    assert_eq!(held_key_labels("my $j = $n->{next}{next}{jo"), ["job", "next"]);
+    // The same through a list a loop builds.
+    assert_eq!(held_key_labels("$l->{rest}{"), ["rest", "task"]);
+    assert_eq!(held_key_labels("$l->{rest}{rest}{"), ["rest", "task"]);
+}

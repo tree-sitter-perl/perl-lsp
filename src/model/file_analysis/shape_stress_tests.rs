@@ -600,3 +600,27 @@ fn a_walk_is_as_deep_as_its_value_on_any_stack() {
         .join()
         .expect("no walk overflows the stack");
 }
+
+/// A label is one line beside code: it writes a shape's keys, the first
+/// four of them and two levels of shapes, and names what a value holds of
+/// itself. The whole shape is `format_type_shape`'s.
+#[test]
+fn a_label_writes_a_shapes_keys_and_elides_past_its_room() {
+    let fa = pkg(
+        "sub flat { return { host => 'h', port => 1 } }\n\
+         sub wide { return { a => 1, b => 2, c => 3, d => 4, e => 5, f => 6 } }\n\
+         sub deep { return { name => 'q', limits => { depth => 2, burst => { size => 3 } } } }\n\
+         sub node { my $self = shift; return { job => 'x', next => $self->node } }\n\
+         sub far { my $self = shift; return { a => { b => $self->node } } }\n\
+         sub none { return {} }",
+    );
+    let label = |sub: &str| ask(&fa, sub, 2_000).as_ref().map_or_else(|| "-".into(), |t| fa.render_type(t));
+    assert_eq!(label("flat"), "{ host: String, port: Numeric }");
+    assert_eq!(label("wide"), "{ a: Numeric, b: Numeric, c: Numeric, d: Numeric, … }");
+    assert_eq!(label("deep"), "{ name: String, limits: { depth: Numeric, burst: {…} } }");
+    assert_eq!(shape(&fa, "deep"), "{ name: String, limits: { depth: Numeric, burst: { size: Numeric } } }");
+    assert_eq!(label("node"), "μT1. { job: String, next: T1 }");
+    // A recursion that starts past the label's room is elided with it.
+    assert_eq!(label("far"), "{ a: { b: … } }");
+    assert_eq!(label("none"), "HashRef");
+}
