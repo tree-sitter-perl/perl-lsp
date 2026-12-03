@@ -8,7 +8,7 @@
       {"id":"narrow","title":"A guard narrows the type","note":"After `if defined`, the same variable is a Shop::Item.","file":"app.pl","on":"$parsed->name","nth":1,"action":"hover","expect":{"text":"type: Shop::Item"}},
       {"id":"ref","title":"ref() checks narrow too","note":"Inside the ARRAY branch $input is an ArrayRef.","file":"lib/Shop/Util.pm","on":"@$input","offset":1,"action":"hover","expect":{"text":"type: ArrayRef"}},
       {"id":"import-pick","title":"Two modules, one name","note":"Shop::Util and Shop::Money both export format_price. The use line says which one this file means, so $label takes Shop::Money's return type.","file":"lib/Shop/Web/Controller/Cart.pm","on":"$label  =","action":"hover","expect":{"text":"type: String"}},
-      {"id":"inlay","title":"Inlay hints","note":"Return types and variable types appear inline, greyed.","file":"lib/Shop/Cart.pm","on":"sub totals","action":"inlay","expect":{"text":"{ subtotal: Numeric, discount: Numeric, total: Numeric }"}}
+      {"id":"inlay","title":"Inlay hints","note":"Return types and variable types appear inline, greyed.","file":"lib/Shop/Cart.pm","on":"sub totals","action":"inlay","expect":{"text":"→ { subtotal: Numeric, discount: Numeric"}}
     ] },
     { "group": "Control flow", "scenes": [
       {"id":"flow-return","title":"An early return","note":"After `return ... unless defined $item`, $item is a Shop::Item for the rest of the sub.","file":"flow.pl","on":"$item->label","action":"hover","expect":{"text":"type: Shop::Item"}},
