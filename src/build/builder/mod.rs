@@ -680,6 +680,13 @@ struct Builder<'a> {
     /// call's refs. **Build-only**.
     call_refs: std::collections::HashMap<usize, Vec<usize>>,
 
+    /// Hash-element node id → the ref its static key minted, and each key
+    /// ref read off another element's value with that element's node id:
+    /// the walk reaches the outer element first, so the pair is bound once
+    /// both refs exist (`bind_element_value_keys`). **Build-only**.
+    element_key_refs: std::collections::HashMap<usize, usize>,
+    element_value_keys: Vec<(usize, usize)>,
+
     /// Each `MethodCall` ref's call site on the main tree, in mint order;
     /// they become `NodeFacts` when the walk ends. **Build-only**.
     call_sites: Vec<(crate::cst::NodeId, CallSite<'a>)>,

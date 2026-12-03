@@ -21,7 +21,14 @@ pub enum CursorContext {
     /// After `->` — method completion. Type is resolved when available.
     Method { invocant_type: Option<InferredType>, invocant_text: String },
     /// After `$var->{` or `$hash{` — hash key completion. Type is resolved when available.
-    HashKey { owner_type: Option<InferredType>, var_text: String, source_sub: Option<String> },
+    /// `held` is the owner of the keys the hash carries when it is the value
+    /// another key holds (`$n->{next}{`).
+    HashKey {
+        owner_type: Option<InferredType>,
+        var_text: String,
+        source_sub: Option<String>,
+        held: Option<crate::model::file_analysis::HashKeyOwner>,
+    },
     /// On a `use`/`require` line — completing module name or import list.
     UseStatement {
         /// Module name typed so far (e.g. "Mojo::Ba" or "" if just "use ")
@@ -211,6 +218,7 @@ pub fn detect_cursor_context(
                         owner_type,
                         var_text: var_text.to_string(),
                         source_sub: None,
+                        held: None,
                     };
                 }
             }
@@ -222,6 +230,7 @@ pub fn detect_cursor_context(
                     owner_type,
                     var_text: var_text.to_string(),
                     source_sub: None,
+                    held: None,
                 };
             }
         }
@@ -613,10 +622,7 @@ pub fn detect_cursor_context_tree_with_index(
                 // Check if cursor is inside the {key} part
                 if let Some(base) = current.named_child(0) {
                     if base.end_position() < point {
-                        let var_text = base.utf8_text(source).unwrap_or("").to_string();
-                        let owner_type = resolve_node_type(base, source, analysis, point, module_index);
-                        let source_sub = extract_call_name(base, source);
-                        return Some(CursorContext::HashKey { owner_type, var_text, source_sub });
+                        return Some(key_context_on(base, source, point, analysis, module_index));
                     }
                 }
             }
@@ -633,6 +639,7 @@ pub fn detect_cursor_context_tree_with_index(
                             owner_type: None,
                             var_text: String::new(),
                             source_sub: Some(call_name),
+                            held: None,
                         });
                     }
                 }
@@ -640,7 +647,7 @@ pub fn detect_cursor_context_tree_with_index(
             Kind::Error => {
                 // Incomplete expression: look for `expr->{` or `expr->` patterns
                 // in error recovery
-                if let Some(ctx) = detect_from_error_node(current, source, point, analysis, module_index) {
+                if let Some(ctx) = detect_from_error_node(tree.root_node(), current, source, point, analysis, module_index) {
                     return Some(ctx);
                 }
             }
@@ -716,6 +723,28 @@ fn resolve_node_type(
     }
 }
 
+/// The key slot on the hash `base` yields: its type, its text, the sub it
+/// calls, and, for an element, whose keys the value under its key carries.
+fn key_context_on(
+    base: Node,
+    source: &[u8],
+    point: Point,
+    analysis: &FileAnalysis,
+    module_index: Option<&dyn crate::model::file_analysis::CrossFileLookup>,
+) -> CursorContext {
+    let held = base
+        .is(Kind::HashElementExpression)
+        .then(|| base.field(Field::Key))
+        .flatten()
+        .and_then(|key| analysis.held_keys_owner_at(key.start_position(), module_index));
+    CursorContext::HashKey {
+        owner_type: resolve_node_type(base, source, analysis, point, module_index),
+        var_text: base.utf8_text(source).unwrap_or("").to_string(),
+        source_sub: extract_call_name(base, source),
+        held,
+    }
+}
+
 /// Try to detect expression context from an ERROR node.
 ///
 /// When typing `get_config()->` or `$obj->get_bar()->`, tree-sitter often
@@ -723,6 +752,7 @@ fn resolve_node_type(
 /// - `[call_expr] -> [method?]` → method completion on call expression
 /// - `[call_expr] -> {` → hash key completion on call expression
 fn detect_from_error_node(
+    root: Node,
     error: Node,
     source: &[u8],
     point: Point,
@@ -732,12 +762,16 @@ fn detect_from_error_node(
     let mut last_expr: Option<Node> = None;
     let mut saw_arrow = false;
     let mut saw_brace = false;
+    // Where the last child before the cursor opens, when it is a `{` no
+    // arrow leads to.
+    let mut opens: Option<Point> = None;
 
     for i in 0..error.child_count() {
         let child = error.child(i)?;
         if child.start_position() > point {
             break;
         }
+        opens = None;
 
         match child.kind() {
             "method_call_expression" | "function_call_expression"
@@ -754,23 +788,38 @@ fn detect_from_error_node(
             "{" if saw_arrow => {
                 saw_brace = true;
             }
+            "{" => opens = Some(child.start_position()),
             _ => {}
         }
     }
 
     if !saw_arrow {
-        return None;
+        // A `{` straight after a subscript opens the next one on that
+        // element's value (`$n->{next}{`): the arrow between subscripts is
+        // implicit, and the finished element sits before the error. The
+        // outermost element ending there is the one subscripted.
+        let opens = opens?;
+        let before = Point::new(opens.row, opens.column.checked_sub(1)?);
+        let mut within = root;
+        loop {
+            if matches!(within.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression)
+                && within.end_position() == opens
+            {
+                return Some(key_context_on(within, source, point, analysis, module_index));
+            }
+            within = (0..within.child_count())
+                .filter_map(|i| within.child(i))
+                .find(|c| c.start_position() <= before && before < c.end_position())?;
+        }
     }
 
     if let Some(expr) = last_expr {
+        if saw_brace {
+            return Some(key_context_on(expr, source, point, analysis, module_index));
+        }
         let text = expr.utf8_text(source).unwrap_or("").to_string();
         let resolved_type = resolve_node_type(expr, source, analysis, point, module_index);
-        if saw_brace {
-            let source_sub = extract_call_name(expr, source);
-            return Some(CursorContext::HashKey { owner_type: resolved_type, var_text: text, source_sub });
-        } else {
-            return Some(CursorContext::Method { invocant_type: resolved_type, invocant_text: text });
-        }
+        return Some(CursorContext::Method { invocant_type: resolved_type, invocant_text: text });
     }
 
     None

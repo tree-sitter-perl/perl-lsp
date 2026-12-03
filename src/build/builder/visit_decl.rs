@@ -1537,31 +1537,6 @@ impl<'a> Builder<'a> {
                 AccessKind::Declaration,
             );
 
-            // Connect a lexical hash/hashref's literal keys to its accesses so a
-            // key rename rewrites the def too (not just the `$h{k}`/`$h->{k}`
-            // reads, else the container keeps the old key and the renamed reads
-            // miss). The valid RHS is sigil-keyed: `%h = (LIST)` — a hashref
-            // `%h = {…}` is an uneven-list bug, never valid — and `$h = {HASHREF}`
-            // — a `$h = (…)` list is scalar-of-last, not a hashref. A `bless {…}`
-            // / `func()` RHS is a CALL, not a bare literal, so it's excluded here
-            // (those keys are owned elsewhere — bless `InternalKey`, return `Sub`).
-            let rhs_kinds: &[Kind] = match sigil {
-                '%' => &[Kind::ListExpression, Kind::ParenthesizedExpression],
-                '$' => &[Kind::AnonymousHashExpression],
-                _ => &[],
-            };
-            if !rhs_kinds.is_empty() {
-                if let Some(rhs) = self
-                    .syntax
-                    .parent(node)
-                    .filter(|p| p.is(Kind::AssignmentExpression))
-                    .and_then(|p| p.field(Field::Right))
-                    .filter(|r| rhs_kinds.contains(&r.kind_of()))
-                {
-                    self.emit_lexical_hash_literal_keys(name, rhs);
-                }
-            }
-
             // Synthesize accessor methods for `field $x :reader` / `:writer`
             if decl_kind == DeclKind::Field {
                 let bare_name = &name[1..]; // strip sigil

@@ -291,7 +291,7 @@ impl FileAnalysis {
     }
 
     /// Complete hash keys for a resolved owner.
-    fn complete_hash_keys_for_owner(
+    pub fn complete_hash_keys_for_owner(
         &self,
         owner: &HashKeyOwner,
         module_index: Option<&dyn CrossFileLookup>,
@@ -1280,22 +1280,29 @@ pub(crate) fn format_type_with(ty: &InferredType, vocab: TypeVocab) -> String {
     TypeRender::new(vocab, false).render(ty)
 }
 
-/// A type with the keys of its shapes written out: `{ type: String, of: T1 }`.
-/// What `--dump-package` prints beside the label, which reads every keyed
-/// shape as `HashRef`.
+/// A type with every key of every shape written out, however deep:
+/// `{ type: String, of: T1 }`. What `--dump-package` prints beside the
+/// label, which elides.
 pub(crate) fn format_type_shape(ty: &InferredType) -> String {
     TypeRender::new(&|_| None, true).render(ty)
 }
 
 /// One rendering of a type. A value that holds itself is written with its
-/// binder (`μT1. { head: Numeric, tail: T1 }`) and never unrolled, and a
-/// shape the value holds more than once is written once and named (`S1`,
-/// listed after `where`), so the text is linear in the value however it
-/// shares.
+/// binder (`μT1. { head: Numeric, tail: T1 }`) and never unrolled.
+///
+/// Written whole, a shape the value holds more than once is written once
+/// and named (`S1`, listed after `where`), so the text is linear in the
+/// value however it shares. A label is one line beside code, so it writes
+/// a shape's first `KEYS_SHOWN` keys and `SHAPES_NESTED` levels of shapes,
+/// and `…` for the rest: `{ name: String, limits: { depth: Numeric, burst: {…} }, … }`.
 struct TypeRender<'v> {
     vocab: TypeVocab<'v>,
-    /// Write a keyed shape's keys; the label surfaces read it as `HashRef`.
-    keys: bool,
+    /// Every key at every depth, against a label's elided reading.
+    whole: bool,
+    /// How many written shapes enclose the type being written.
+    depth: usize,
+    /// The shapes of a recursion being written, outermost first.
+    open: Vec<(usize, u32)>,
     /// How many times the rendering reaches each shared list, and each
     /// shape of a recursion (by its defs and its place in them).
     reached: std::collections::HashMap<(usize, u32), u32>,
@@ -1312,10 +1319,12 @@ struct TypeRender<'v> {
 const LIST: u32 = u32::MAX;
 
 impl<'v> TypeRender<'v> {
-    fn new(vocab: TypeVocab<'v>, keys: bool) -> Self {
+    fn new(vocab: TypeVocab<'v>, whole: bool) -> Self {
         TypeRender {
             vocab,
-            keys,
+            whole,
+            depth: 0,
+            open: Vec::new(),
             reached: Default::default(),
             names: Default::default(),
             defs: Vec::new(),
@@ -1354,9 +1363,13 @@ impl<'v> TypeRender<'v> {
 
     fn count_node(&mut self, ty: &InferredType) {
         match ty {
-            InferredType::HashWithKeys { keys, .. } if self.keys => {
-                if self.first_reach((keys.addr(), LIST)) {
-                    keys.iter().filter_map(|(_, v)| v.as_ref()).for_each(|t| self.count(t.term()));
+            // A label's shapes are bounded by its elision and never named,
+            // so each is gone through wherever it is written.
+            InferredType::HashWithKeys { keys, .. } => {
+                if !self.elided() && (!self.whole || self.first_reach((keys.addr(), LIST))) {
+                    self.depth += 1;
+                    keys.iter().take(self.keys_shown()).filter_map(|(_, v)| v.as_ref()).for_each(|t| self.count(t.term()));
+                    self.depth -= 1;
                 }
             }
             InferredType::Sequence(elems) => {
@@ -1379,11 +1392,27 @@ impl<'v> TypeRender<'v> {
     }
 
     fn count_def(&mut self, defs: super::types::Shared<InferredType>, i: u32) {
-        if self.first_reach((defs.addr(), i)) {
+        let key = (defs.addr(), i);
+        if self.elided() && !self.open.contains(&key) {
+            return;
+        }
+        if self.first_reach(key) {
             self.inside.push(defs.clone());
+            self.open.push(key);
             self.count(&defs[i as usize]);
+            self.open.pop();
             self.inside.pop();
         }
+    }
+
+    /// Whether a label has no room left for a shape here. A reference back
+    /// to a shape being written is its name, at any depth.
+    fn elided(&self) -> bool {
+        !self.whole && self.depth >= SHAPES_NESTED
+    }
+
+    fn keys_shown(&self) -> usize {
+        if self.whole { usize::MAX } else { KEYS_SHOWN }
     }
 
     /// A list's text: in place where the value holds it once, else its name.
@@ -1408,6 +1437,9 @@ impl<'v> TypeRender<'v> {
     /// once has no name to bind.
     fn fmt_def(&mut self, defs: super::types::Shared<InferredType>, i: u32) -> String {
         let key = (defs.addr(), i);
+        if self.elided() && !self.open.contains(&key) {
+            return "…".to_string();
+        }
         if let Some(name) = self.names.get(&key) {
             return name.clone();
         }
@@ -1419,7 +1451,9 @@ impl<'v> TypeRender<'v> {
             name
         });
         self.inside.push(defs.clone());
+        self.open.push(key);
         let body = self.fmt(&defs[i as usize]);
+        self.open.pop();
         self.inside.pop();
         match name {
             Some(name) => format!("μ{name}. {body}"),
@@ -1436,20 +1470,24 @@ impl<'v> TypeRender<'v> {
             InferredType::ClassName(name) => name.clone(),
             InferredType::FirstParam { package } => package.clone(),
             InferredType::HashRef => self.tag("HashRef"),
-            // Structurally-typed hashes read as plain HashRef on the wire —
-            // the per-key detail drives narrowing, not display (yet).
-            InferredType::HashWithKeys { .. } if !self.keys => self.tag("HashRef"),
+            // A label with no key to write names the kind of value.
+            InferredType::HashWithKeys { keys, .. } if !self.whole && keys.is_empty() => self.tag("HashRef"),
+            InferredType::HashWithKeys { .. } if self.elided() => "{…}".to_string(),
             InferredType::HashWithKeys { keys, open } => {
-                let nests = keys.iter().any(|(_, v)| v.as_ref().is_some_and(|t| holds_list(t.term())));
+                let nests = self.whole && keys.iter().any(|(_, v)| v.as_ref().is_some_and(|t| holds_list(t.term())));
                 self.shared(keys.addr(), nests, |r| {
+                    let shown = r.keys_shown();
+                    r.depth += 1;
                     let mut parts: Vec<String> = keys
                         .iter()
+                        .take(shown)
                         .map(|(k, v)| match v {
                             Some(t) => format!("{k}: {}", r.fmt(t.term())),
                             None => k.clone(),
                         })
                         .collect();
-                    if *open {
+                    r.depth -= 1;
+                    if *open || keys.len() > shown {
                         parts.push("…".to_string());
                     }
                     format!("{{ {} }}", parts.join(", "))
@@ -1509,6 +1547,11 @@ impl<'v> TypeRender<'v> {
 /// How many of a tuple's slots a rendering writes.
 const SEQUENCE_SHOWN: usize = 4;
 
+/// How many of a shape's keys a label writes, and how many levels of
+/// shapes inside one another.
+const KEYS_SHOWN: usize = 4;
+const SHAPES_NESTED: usize = 2;
+
 fn holds_list(t: &InferredType) -> bool {
     t.any_node(&mut |t| matches!(t, InferredType::HashWithKeys { .. } | InferredType::Sequence(_)))
 }
@@ -1526,6 +1569,8 @@ pub(crate) fn format_type_root(ty: &InferredType) -> String {
         InferredType::Parametric(ParametricType::Row { moniker, .. }) => moniker.clone(),
         InferredType::Branded { base, .. } => format_type_root(base),
         InferredType::Sequence(_) => "Sequence".to_string(),
+        InferredType::HashWithKeys { .. } => "HashRef".to_string(),
+        InferredType::Rec(r) => format_type_root(&r.defs()[r.root() as usize]),
         InferredType::TypeConstraintOf(_) => "TypeConstraint".to_string(),
         InferredType::Optional(_) => "Maybe".to_string(),
         other => format_inferred_type(other),

@@ -640,8 +640,20 @@ impl<'a> Builder<'a> {
     /// keyed by the hash variable (`var_text = %h`, `owner: None`). The post-walk
     /// owner fixup resolves them to `Variable{%h, def_scope}` — the same owner
     /// the `$h{k}` accesses get — so they group with the accesses for rename.
+    /// The key spelled at `key` is written with the value of the
+    /// expression at `value` (`WitnessAttachment::KeyValue`).
+    pub(super) fn note_key_value(&mut self, key: Span, value: Span) {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        self.push_witness(Witness {
+            attachment: WitnessAttachment::KeyValue(key),
+            source: WitnessSource::Builder("key_value".into()),
+            payload: WitnessPayload::Edge(WitnessAttachment::Expr(value)),
+            span: key,
+        });
+    }
+
     pub(super) fn emit_lexical_hash_literal_keys(&mut self, hash_name: &str, rhs: Node<'a>) {
-        for (key_node, _value) in crate::cst::pair_nodes(rhs) {
+        for (key_node, value) in crate::cst::pair_nodes(rhs) {
             if !matches!(
                 key_node.kind_of(),
                 Kind::Bareword | Kind::AutoquotedBareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral
@@ -657,6 +669,7 @@ impl<'a> Builder<'a> {
             } else {
                 node_to_span(key_node)
             };
+            self.note_key_value(span, node_to_span(value));
             self.refs.push(Ref {
                 kind: RefKind::HashKeyAccess { var_text: hash_name.to_string(), dies_on_undef: false },
                 span,
@@ -900,13 +913,14 @@ impl<'a> Builder<'a> {
     /// the shared node-level walker and take each key node.
     pub(super) fn collect_pair_keys(&mut self, node: Node<'a>, owner: &HashKeyOwner) -> Vec<String> {
         let mut defs: Vec<(String, Span)> = Vec::new();
-        for (k_node, _val) in crate::cst::pair_nodes(node) {
+        for (k_node, val) in crate::cst::pair_nodes(node) {
             if matches!(
                 k_node.kind_of(),
                 Kind::AutoquotedBareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral
             ) {
                 if let Some((key, is_dynamic)) = self.extract_key_text(k_node) {
                     if !is_dynamic {
+                        self.note_key_value(node_to_span(k_node), node_to_span(val));
                         defs.push((key, node_to_span(k_node)));
                     }
                 }

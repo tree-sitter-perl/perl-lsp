@@ -256,6 +256,20 @@ impl<'a> Builder<'a> {
     }
 
 
+    /// A key read off another element's value (`$n->{next}{job}`) is bound
+    /// to that element's key (`RefBinding::ElementValueKey`): whose keys the
+    /// stored value carries is read at query time, with the index in hand.
+    pub(super) fn bind_element_value_keys(&mut self) {
+        for (key, held) in std::mem::take(&mut self.element_value_keys) {
+            let Some(&element) = self.element_key_refs.get(&held) else { continue };
+            if self.refs[key].binding.is_none() {
+                self.refs[key].binding = Some(crate::model::file_analysis::RefBinding::ElementValueKey {
+                    element: RefIdx(element as u32),
+                });
+            }
+        }
+    }
+
     /// Re-emittable: every `MethodCall` ref's value is published as
     /// `Expression(refidx) → Invoke{..}` — the method on the receiver's
     /// full type, at the call's own args.

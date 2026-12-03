@@ -179,6 +179,13 @@ pub enum WitnessAttachment {
     /// object (`$self`) is read as if they were not there. Kept at the END
     /// for bincode variant-index stability.
     PlaceWrites(Box<crate::model::file_analysis::Place>),
+    /// The value written under the key spelled at this span: a literal's
+    /// pair (`{ next => $n }`), an element assignment (`$h->{next} = $n`).
+    /// One `Edge(Expr(value))` per site, so whose keys the stored value
+    /// carries is read off the value where the key's owner is asked
+    /// (`FileAnalysis::held_keys_owner`). Kept at the END for bincode
+    /// variant-index stability.
+    KeyValue(Span),
 }
 
 /// Which of a construct's meeting points a `Join` is.
