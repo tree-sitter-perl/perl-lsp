@@ -98,8 +98,8 @@ belongs on the value's TYPE, not in consumer-side suppression lists.
 `$v->{k} = …` is therefore not a trust break — the walk records a
 `KeyWrite` (var, key-or-dynamic, scope, span, RHS span, syntactic
 conditionality), and the mutation-extension pass
-(`witnesses::emit_mutation_extension_witnesses`) folds them into
-Variable shape witnesses:
+(`witnesses::emit_mutation_extension_witnesses`) turns them into deltas
+a read of the variable folds into its shape:
 
 - **Unconditional static-key write → EXTEND.** The key joins the
   closed shape, its value typed from the RHS expression; the read
@@ -155,22 +155,20 @@ joins the value it grew from, as the slot's other writes do. Snapshotting
 the grown shape per write instead held N²/2 keys for N writes to one
 hash (FHEM's `73_km200.pm`: 1,664 writes, 7.6 GB to dump one file's bag).
 
-The value's type is read when the pass emits, not when the place is
-read: Perl evaluates a right-hand side before it stores, and a lazy edge
-let `$s->{r} = $s` read its own write (the cycle guard then cut answers
-elsewhere in the file). The pass reads it with the earlier writes'
-deltas in the bag and its own not yet. A nested write through an
-object's slot is ROUTED to `Member{class, slot}` by the class the root
-holds; routing re-reads the root only where a value-binding witness of
-it moves, never once per write. Both read types the fold is still
-settling, so the pass is re-emittable in the worklist fold
-(clear-and-emit, tag `mutation_extension`) and append-only at
-enrichment — post-finalize removal would shift the sealed
-`base_witness_count`; an enrichment delta at the same site re-types what
-the build's said, and the next cycle truncates it. The BASE a delta
-grows is never baked: imported shapes under a place fold in at read
-time. `KeyWrite`s persist on `FileAnalysis` so enrichment can re-run the
-pass once imported types land.
+The pass reads nothing: a delta carries its right-hand side as an edge
+(`KeyExtension::value`, a `WrittenValue`), read where the delta is
+folded, with the index. The deltas sit beside the place, on
+`PlaceWrites(place)`, and a read lays them over the place's value only
+when that value may be a shape (`InferredType::may_be_shape`), so a
+place holding an object reads as if they were not there. Within the
+fold a delta grows only the shape standing at its own site. A
+right-hand side that reads the place it writes (`$s->{r} = $s`) is a
+cycle the registry's guard cuts, which leaves the base the delta grows
+as the shape before the write. A nested write through a hash key is
+also filed under the slot's `SlotWrites` bucket (`SlotValue::Extends`),
+so a root that reads as an object grows `Member{class, slot}`, decided
+at the read. Neither the base nor the value is baked: imported shapes
+and imported values fold in at read time.
 
 ### Escapes are open-switching writes
 
