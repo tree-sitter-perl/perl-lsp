@@ -105,4 +105,24 @@ sub combos {
     }
     return { stack => \@stack, top => $top, flags => $flags };
 }
+sub tree { return { children => {}, handler => undef } }
+
+sub grow_down {
+    my ($self, $path, $handler) = @_;
+    my $node = $self->tree;
+    for my $part (split m{/}, $path) {
+        $node = $node->{children}{$part} //= { children => {}, handler => undef, parent => $node };
+    }
+    $node->{handler} = $handler;
+    return $node;
+}
+
+sub find_down {
+    my ($self, $path) = @_;
+    my $node = $self->tree;
+    for my $part (split m{/}, $path) {
+        $node = $node->{children}{$part} || $node->{children}{'*'} || return;
+    }
+    return $node;
+}
 1;

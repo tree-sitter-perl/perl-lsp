@@ -472,6 +472,67 @@ fn recursion_through_the_index() {
     assert!(wire(&top) < n * 120, "{} bytes", wire(&top));
 }
 
+/// A router's walk down its own tree: each pass takes the node under a
+/// key no one wrote here, or leaves. The node is then whatever the tree
+/// holds there, so no read through it is of a key it lacks, whichever read
+/// is asked first and whatever the loop goes on to do.
+#[test]
+fn a_walk_down_a_tree_through_unknown_keys() {
+    use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
+    let walk = |tail: &str| {
+        format!(
+            "package S;
+sub new {{ bless {{ root => {{ children => {{}}, handler => undef }} }}, shift }}
+sub add {{
+    my ($self, $path, $handler) = @_;
+    my $node = $self->{{root}};
+    for my $part (split m{{/}}, $path) {{
+        $node = $node->{{children}}{{$part}} //= {{ children => {{}}, handler => undef, parent => $node }};
+    }}
+    $node->{{handler}} = $handler;
+    return $node;
+}}
+sub match {{
+    my ($self, $path) = @_;
+    my $node = $self->{{root}};
+    for my $part (split m{{/}}, $path) {{
+        $node = $node->{{children}}{{$part}} || $node->{{children}}{{'*'}} || return;
+{tail}    }}
+    return $node;
+}}
+1;
+"
+        )
+    };
+    for tail in ["", "        my $seen = $node;\n", "        my $kids = $node->{children};\n"] {
+        let fa = build(&walk(tail));
+        for scoped in [false, true] {
+            let _scope = scoped.then(crate::model::witnesses::FoldMemoScope::enter);
+            // Both reads of the node in `match`'s loop are of one value.
+            let reads: Vec<Option<InferredType>> = fa
+                .witnesses
+                .all()
+                .iter()
+                .filter_map(|w| match &w.payload {
+                    WitnessPayload::Projected { base: WitnessAttachment::Expr(base), step: ProjectionStep::HashKey(k) }
+                        if k == "children" && w.span.start.row == 15 =>
+                    {
+                        Some(fa.expr_type_at_span(*base, None))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(reads.len(), 2, "tail {tail:?}");
+            assert_eq!(reads[0], reads[1], "tail {tail:?}, one memo {scoped}");
+            let typos: Vec<String> = fa.projected_key_typos(None).into_iter().map(|t| t.key).collect();
+            assert!(typos.is_empty(), "tail {tail:?}, one memo {scoped}: reads {typos:?} as misspelt");
+            let got = ask(&fa, "match", 2_000).expect("the entering node is known");
+            assert!(got.closed_keys_lacking("*").is_none(), "tail {tail:?}: {}", format_type_shape(&got));
+            ask(&fa, "add", 2_000);
+        }
+    }
+}
+
 /// A stack that holds a few dozen levels of a derived walk, as
 /// `witnesses_tests::SMALL_STACK`: what runs on it and comes back grew its
 /// own stack.

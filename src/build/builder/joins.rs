@@ -5,7 +5,7 @@
 //! query time.
 
 use super::*;
-use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, ControlKind, JoinPlan, Place, Proofs, Reach};
+use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, ControlKind, JoinPlan, Place, Proofs, Reach, Written};
 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
 use std::collections::{HashMap, HashSet};
 
@@ -114,9 +114,9 @@ impl<'a> Builder<'a> {
             .collect();
         // Where each variable is written: the points a try's body may
         // unwind from.
-        let mut writes_of: HashMap<Binding, Vec<Point>> = HashMap::new();
-        for (_, _, _, at, _, binding, _) in &assignments {
-            writes_of.entry(binding.clone()).or_default().push(*at);
+        let mut writes_of: HashMap<Binding, Vec<Written>> = HashMap::new();
+        for (_, _, span, at, _, binding, _) in &assignments {
+            writes_of.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span });
         }
         for (node, var, span, at, sid, binding, home) in assignments {
             let reach = self.reach(sid, home);

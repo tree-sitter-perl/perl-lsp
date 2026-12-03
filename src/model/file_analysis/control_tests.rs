@@ -128,3 +128,43 @@ fn a_named_or_counted_jump_leaves_the_loop_it_names() {
     let inner_exits = joined(&plan, &view.constructs[1], JoinRole::Exit);
     assert_eq!(inner_exits, vec![Point::new(0, 30)], "none aims at the inner loop");
 }
+
+/// `for (…) { x = a || return }` against `for (…) { c or x = 1 }`: each
+/// branch ends where the body does and where the write lands. The first
+/// is the value written, so every path out of it runs past the write and
+/// the pass ends there; the second holds the write in an arm, so the path
+/// around that arm ends the pass as the test left it.
+#[test]
+fn a_write_past_the_branch_that_ends_a_body_ends_the_pass() {
+    let body = sp((0, 10), (0, 40));
+    let end = Point::new(0, 38);
+    let lp = Construct { span: sp((0, 0), (0, 40)), tail: end, kind: ControlKind::Loop { once: false }, cond: None, arms: vec![Arm { span: body, role: ArmRole::Body, tail: end }], label: None };
+    let view = |inner: Construct, leaves: Vec<Leave>| ControlView {
+        constructs: vec![lp.clone(), inner],
+        leaves,
+        labels: Vec::new(),
+        gates: Vec::new(),
+        bodies: Vec::new(),
+        returns: Vec::new(),
+        raises: Vec::new(),
+    };
+    let head = |v: &ControlView, tokens: Span| {
+        let plan = JoinPlan::new(v);
+        let joins = plan.loop_joins(&v.constructs[0], None, &[Written { at: end, tokens }]);
+        let arms = joins.into_iter().find(|j| j.role == JoinRole::Head).expect("a head").arms;
+        arms.into_iter().map(|a| a.at).collect::<Vec<_>>()
+    };
+    let entry = Point::new(0, 9);
+
+    let value = sp((0, 16), (0, 38));
+    let leaving = sp((0, 32), (0, 38));
+    let written = view(
+        branch(value, sp((0, 16), (0, 28)), &[(leaving, false)]),
+        vec![Leave { span: leaving, kind: LeaveKind::Return, target: LeaveTarget::Nearest }],
+    );
+    assert_eq!(head(&written, sp((0, 12), (0, 38))), vec![entry, end], "the pass ends at the write");
+
+    let assign = sp((0, 20), (0, 38));
+    let around = view(branch(sp((0, 12), (0, 38)), sp((0, 12), (0, 14)), &[(assign, false)]), Vec::new());
+    assert_eq!(head(&around, assign), vec![entry, Point::new(0, 14), end], "the test holding skips the write");
+}
