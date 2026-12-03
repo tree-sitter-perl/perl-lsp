@@ -4007,13 +4007,18 @@ impl ReducerRegistry {
                         // below, once the other arms say what the join holds.
                         // Closed above it (a read inside the loop asked first),
                         // it drops out of this pass rather than making the join
-                        // untyped; the frame it closed at is then asked again
-                        // round the loop (`pass_round_loop`), where it types.
+                        // untyped, while a frame above the join still waits to
+                        // be asked again round the loop (`pass_round_loop`):
+                        // the arm read nothing from it, and types there. Once
+                        // every such frame answers what it holds so far, an
+                        // arm still untyped is untyped, as it is where the
+                        // cycle closes at the join.
                         // One that came back typed (`$s = $s . 'x'`) says what
                         // it adds.
                         let untyped = matches!(resolved, None | Some(InferredType::Unknown));
                         let join = state.open_joins.last().copied().filter(|_| cut != Taint::TRUNCATED);
-                        if untyped && join.is_some_and(|join| cut < join) {
+                        let awaited = |join: u32| state.recurs_at.iter().any(|&at| at < join);
+                        if untyped && join.is_some_and(|join| cut < join && awaited(join)) {
                             crate::util::ghost_stats::count("join.recurrence_dropped");
                             continue;
                         }
