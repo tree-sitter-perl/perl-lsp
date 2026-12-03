@@ -2583,6 +2583,24 @@ fn ref_of_an_unblessed_value_stays_a_string() {
 }
 
 #[test]
+fn a_bless_into_a_string_that_names_no_class_builds_no_string() {
+    // `ref $obj` of a plain parameter spells a class no one has named yet:
+    // the blessed value is unknown, never the string. A string that does
+    // name one (`ref` of a value held here) still builds that class.
+    let fa = build_fa_from_source(
+        "package Cart;\nsub new { bless { items => [] }, shift }\npackage main;\n\
+         sub copy_of { my ($obj) = @_; return bless { %$obj }, ref $obj }\n\
+         sub kind_of { my ($obj, $kind) = @_; return bless {}, $kind }\n\
+         sub twin { my $c = Cart->new; return bless {}, ref $c }\n\
+         my $c2 = copy_of(Cart->new);\n1;\n",
+    );
+    assert_eq!(fa.sub_return_type_at_arity("copy_of", None), None);
+    assert_eq!(fa.sub_return_type_at_arity("kind_of", None), None);
+    assert_eq!(fa.sub_return_type_at_arity("twin", None), Some(InferredType::ClassName("Cart".into())));
+    assert_eq!(fa.inferred_type_via_bag_ctx("$c2", crate::model::witnesses::ReadPoint::position(Point { row: 7, column: 0 }), None), None);
+}
+
+#[test]
 fn loader_config_types_register_conf_cross_file() {
     // #25, framework-mediated: `plugin 'GenericCoApp', {...}` in the app
     // types `$conf` inside the plugin's register — callers enumerable

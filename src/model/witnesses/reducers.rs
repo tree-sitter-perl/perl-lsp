@@ -1515,8 +1515,11 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         // The registry resolves `Of` before reducing; one left here had no answer.
         ReturnExpr::Of(_) => None,
         ReturnExpr::ReceiverOr(fallback) => Some(q.receiver().clone().unwrap_or_else(|| fallback.clone())),
-        // A class's name stands for the class: `bless {}, ref $x` is `$x`'s class.
-        ReturnExpr::New(inner) => eval_return_expr(inner, q).map(|t| t.into_invocant().constructed()),
+        // A class's name stands for the class: `bless {}, ref $x` is `$x`'s
+        // class. A string that spells no class known here names no value.
+        ReturnExpr::New(inner) => {
+            eval_return_expr(inner, q).map(InferredType::into_invocant).filter(|t| !t.is_string()).map(InferredType::constructed)
+        }
         ReturnExpr::Defined(inner) => eval_return_expr(inner, q).filter(|t| !t.is_undef()),
         ReturnExpr::Constrained(inner) => eval_return_expr(inner, q).and_then(|t| t.constrained_inner().cloned()),
         ReturnExpr::Operator(op) => match op {
