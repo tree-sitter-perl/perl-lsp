@@ -1280,18 +1280,26 @@ impl FileAnalysis {
         }
     }
 
-    /// Provenance of a symbol's return type — `Inferred` by default,
-    /// `PluginOverride` for plugin-declared overrides. Always returns
-    /// a value (never `None`) so debug tooling can ask "where did this
-    /// come from?" without branching on missingness.
-    #[allow(dead_code)] // debug-introspection accessor; consumed by tests
-    pub fn return_type_provenance(&self, sym_id: SymbolId) -> TypeProvenance {
-        self.type_provenance
-            .get(&sym_id)
-            .cloned()
-            .unwrap_or(TypeProvenance::Inferred)
+    /// Provenance of a symbol's return type, for `--dump-package`: the
+    /// source the build recorded (a plugin override, a delegation, a
+    /// framework's synthesis), else the return arms' fold when they answer
+    /// (read with the index), else `Inferred`.
+    pub fn return_type_provenance(&self, sym_id: SymbolId, module_index: Option<&dyn CrossFileLookup>) -> TypeProvenance {
+        if let Some(p) = self.type_provenance.get(&sym_id) {
+            return p.clone();
+        }
+        match self.symbol_return_type_via_bag_ctx(sym_id, None, module_index) {
+            Some(t) => {
+                // An optional return names the `{T, undef}` join behind it.
+                let mut evidence = vec!["symbol_bag".to_string()];
+                if matches!(t, InferredType::Optional(_)) {
+                    evidence.push("optional_join".into());
+                }
+                TypeProvenance::ReducerFold { reducer: "return_arms".into(), evidence }
+            }
+            None => TypeProvenance::Inferred,
+        }
     }
-
 }
 
 /// Whether `hint` is on at `at` in `scope`: the latest switch of it on the

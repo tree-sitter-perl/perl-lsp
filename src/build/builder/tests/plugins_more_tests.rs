@@ -66,7 +66,7 @@ sub _route { my $self = shift; $self }
         .find(|s| s.name == "_route")
         .expect("_route present")
         .id;
-    match fa.return_type_provenance(route_id) {
+    match fa.return_type_provenance(route_id, None) {
         TypeProvenance::PluginOverride { plugin_id, reason } => {
             assert_eq!(plugin_id, "mojo-routes");
             assert!(
@@ -100,11 +100,11 @@ sub _route { my ($x) = @_; { id => $x } }
     // fold), but NOT PluginOverride.
     assert!(
         !matches!(
-            fa.return_type_provenance(id),
+            fa.return_type_provenance(id, None),
             TypeProvenance::PluginOverride { .. }
         ),
         "override must not bleed across packages; provenance: {:?}",
-        fa.return_type_provenance(id),
+        fa.return_type_provenance(id, None),
     );
 }
 
@@ -125,11 +125,11 @@ sub other_method { my $self = shift; { ok => 1 } }
         .id;
     assert!(
         !matches!(
-            fa.return_type_provenance(id),
+            fa.return_type_provenance(id, None),
             TypeProvenance::PluginOverride { .. }
         ),
         "override must not bleed across method names; got {:?}",
-        fa.return_type_provenance(id),
+        fa.return_type_provenance(id, None),
     );
 }
 

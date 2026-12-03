@@ -1056,8 +1056,8 @@ fn optional_return_provenance() {
     // --dump-package should explain an Optional return via the join.
     let fa = build_fa("package P;\nsub maybe { return undef unless 1; return Foo->new; }\n");
     let sid = fa.symbols().iter().find(|s| s.name == "maybe").unwrap().id;
-    match fa.type_provenance.get(&sid) {
-        Some(TypeProvenance::ReducerFold { evidence, .. }) => assert!(
+    match fa.return_type_provenance(sid, None) {
+        TypeProvenance::ReducerFold { evidence, .. } => assert!(
             evidence.iter().any(|e| e == "optional_join"),
             "evidence should record the optional join, got {evidence:?}",
         ),

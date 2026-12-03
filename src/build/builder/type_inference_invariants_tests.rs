@@ -135,7 +135,7 @@ fn plugin_override_survives_all_folds() {
                 && s.package.as_deref() == Some("Foo")
         })
         .expect("Foo::bar symbol must exist");
-    let prov = fa.return_type_provenance(bar_sym.id);
+    let prov = fa.return_type_provenance(bar_sym.id, None);
     match prov {
         TypeProvenance::PluginOverride { plugin_id, reason } => {
             assert_eq!(plugin_id, "test-override");
@@ -287,7 +287,7 @@ fn provenance_accessor_and_round_trip() {
 
     // Overridden sub: provenance is PluginOverride.
     let bar = find_sub("bar");
-    let bar_prov = fa.return_type_provenance(bar.id);
+    let bar_prov = fa.return_type_provenance(bar.id, None);
     assert!(
         matches!(bar_prov, TypeProvenance::PluginOverride { .. }),
         "Foo::bar should report PluginOverride, got {bar_prov:?}"
@@ -298,7 +298,7 @@ fn provenance_accessor_and_round_trip() {
     // (`ReducerFold` / `Delegation`); we only assert the negative —
     // an override leak here would be a regression.
     let baz = find_sub("baz");
-    let baz_prov = fa.return_type_provenance(baz.id);
+    let baz_prov = fa.return_type_provenance(baz.id, None);
     assert!(
         !matches!(baz_prov, TypeProvenance::PluginOverride { .. }),
         "Foo::baz must not carry PluginOverride provenance \
@@ -422,7 +422,7 @@ fn plugin_stated_ends_reach_the_callable_and_its_heirs() {
         .expect("Foo::fail");
     assert_eq!(fa.symbol_ends(fail.id), Ends::UNWINDS);
     assert!(
-        !matches!(fa.return_type_provenance(fail.id), TypeProvenance::PluginOverride { .. }),
+        !matches!(fa.return_type_provenance(fail.id, None), TypeProvenance::PluginOverride { .. }),
         "an ends-only override states no return type"
     );
     let ctx = fa.bag_context(None);

@@ -128,31 +128,15 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Sub/Method symbols by name, for the fold's seed pass. `symbols` is
-    /// stable across the fold, so this runs once.
-    pub(super) fn build_method_sym_by_name(&self) -> std::collections::HashMap<String, Vec<usize>> {
-        let mut sym_by_name: std::collections::HashMap<String, Vec<usize>> =
-            std::collections::HashMap::new();
-        for (i, s) in self.symbols.iter().enumerate() {
-            if matches!(s.kind, SymKind::Sub | SymKind::Method) {
-                sym_by_name.entry(s.name.clone()).or_default().push(i);
-            }
-        }
-        sym_by_name
-    }
-
     /// The fold's passes, once each. Every pass publishes edges or reads
     /// the bag, and none feeds an earlier one, so the edge passes run first
     /// and the readers after them: arity unions, call `Invoke`s and the
-    /// member mirrors, then tag narrowing and mutation extension, then the
-    /// return provenance `--dump-package` shows.
+    /// member mirrors, then tag narrowing and mutation extension.
     ///
     /// Each pass is clear-and-emit, so running it again over a settled
     /// bag lands the same witnesses (`build_with_plugins_extra_re_fold`).
     pub(super) fn run_fold_passes(&mut self) {
         use crate::util::ghost_stats::timed;
-        let method_sym_by_name = self.build_method_sym_by_name();
-        let reg = crate::model::witnesses::ReducerRegistry::with_defaults();
         timed("fold::arity", || self.emit_arity_return_witnesses());
         timed("fold::mc_edges", || self.emit_method_call_return_edges());
         timed("fold::writeback", || self.write_back_sub_return_types());
@@ -182,8 +166,6 @@ impl<'a> Builder<'a> {
                 &bindings,
             );
         });
-        let return_provenance = timed("fold::seed", || self.seed_return_types_from_bag(&reg, &method_sym_by_name));
-        self.record_return_provenance(&return_provenance);
     }
 
     /// A list destructure of a resultset binds rows: `my ($a, $b) =
@@ -389,8 +371,7 @@ impl<'a> Builder<'a> {
     }
 
     /// Single-attachment registry query for `Expr(span)`. Used by
-    /// `emit_arity_return_witnesses` (per-RI) and the implicit-last-
-    /// expression fallback in `seed_return_types_from_bag`. Threads the
+    /// `emit_arity_return_witnesses` (per-RI). Threads the
     /// file's scope topology + per-package framework as a `BagContext`
     /// so Edge chases through `Variable{...}` use scope-chain +
     /// framework-aware semantics.
@@ -581,8 +562,7 @@ impl<'a> Builder<'a> {
             // Pass 2: Default arm(s). Fold to a single fall-through branch
             // — multiple Default arms with disagreeing types lose
             // their disagreement signal here; the per-arm fold
-            // runs separately (`seed_return_types_from_bag`) and is
-            // what surfaces ambiguity in the writeback.
+            // (`SymbolReturnArmFold`) is what surfaces ambiguity.
             //
             // The fall-through fires only when NO earlier `unless`-guarded
             // arm returned. When an `AtMost(N)` early-return arm precedes it
@@ -655,134 +635,6 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The seed pass — pure read. For every Sub/Method scope, query
-    /// `Symbol(sub_id)` through the registry; the registry
-    /// materializes through whatever edge chain the bag carries
-    /// (`Edge(SymbolReturnArm(_))` for explicit returns,
-    /// `Edge(Expr(tail_span))` for implicit returns —
-    /// pushed by `populate_witness_bag`,
-    /// `ReturnExpr(UnionOnArgs{..})` for arity-discriminated subs,
-    /// `Plugin + InferredType` for plugin overrides). No bag
-    /// writes — the seed pass only records the per-sym provenance
-    /// entries for `--dump-package`.
-    ///
-    /// Provenance: records `ReducerFold { reducer: "return_arms" }`
-    /// unless `self.type_provenance` already carries a stronger entry
-    /// (`PluginOverride`, `Delegation`) — those are written upstream
-    /// (`apply_type_overrides`, synthesis sites) and must survive the
-    /// seed pass, otherwise `--dump-package` would lose the
-    /// "why did this come from a plugin?" story.
-    pub(super) fn seed_return_types_from_bag(
-        &mut self,
-        reg: &crate::model::witnesses::ReducerRegistry,
-        method_sym_by_name: &std::collections::HashMap<String, Vec<usize>>,
-    ) -> std::collections::HashMap<String, crate::model::file_analysis::TypeProvenance> {
-        use crate::model::witnesses::{
-            FrameworkFact, ReducedValue, ReducerQuery, WitnessAttachment,
-        };
-        let mut return_types: std::collections::HashMap<String, InferredType> =
-            std::collections::HashMap::new();
-        let mut return_provenance: std::collections::HashMap<
-            String,
-            crate::model::file_analysis::TypeProvenance,
-        > = std::collections::HashMap::new();
-
-        let ctx = self.bag_context();
-
-        let mut updates: Vec<(SymbolId, String, InferredType)> = Vec::new();
-
-        for scope in &self.scopes {
-            let sub_name = match &scope.kind {
-                ScopeKind::Sub { name } | ScopeKind::Method { name } => name.clone(),
-                _ => continue,
-            };
-
-            let sub_sym_id = method_sym_by_name
-                .get(&sub_name)
-                .and_then(|cands| {
-                    cands.iter().map(|&i| &self.symbols[i]).find(|s| {
-                        s.span.start <= scope.span.start && scope.span.end <= s.span.end
-                    })
-                })
-                .map(|s| s.id);
-
-            // Single source: registry query on `Symbol(sub_id)`.
-            // Materialization handles every edge:
-            //   - `Edge(SymbolReturnArm(_))` for explicit returns
-            //   - `Edge(Expr(tail_span))` for implicit returns
-            //     (pushed by `populate_witness_bag`)
-            //   - `ReturnExpr(UnionOnArgs{...})` for framework /
-            //     arity-discriminated subs
-            //   - `Plugin + InferredType` for plugin overrides
-            let resolved = sub_sym_id.and_then(|id| {
-                let att = WitnessAttachment::Symbol(id);
-                let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx));
-                match reg.query(&self.bag, &q) {
-                    ReducedValue::Type(t) => Some(t),
-                    ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
-                }
-            });
-
-            if let (Some(rt), Some(sid)) = (resolved, sub_sym_id) {
-                updates.push((sid, sub_name, rt));
-            }
-        }
-
-        for (sid, sub_name, rt) in updates {
-            return_types.insert(sub_name.clone(), rt);
-            // Don't overwrite a stronger upstream provenance —
-            // `PluginOverride` (from `apply_type_overrides`) and
-            // `Delegation` (from synthesis sites) record *why* a
-            // type came in by a path the reducer fold doesn't see.
-            // The bag's answer is the same value, but the
-            // provenance story would lose its source if we
-            // clobbered it with `ReducerFold { return_arms }`.
-            let preserve = matches!(
-                self.type_provenance.get(&sid),
-                Some(
-                    crate::model::file_analysis::TypeProvenance::PluginOverride { .. }
-                    | crate::model::file_analysis::TypeProvenance::Delegation { .. }
-                )
-            );
-            if !preserve {
-                // Tag an optional return so `--dump-package` explains the
-                // `{T, undef}` join that produced it.
-                let mut evidence = vec!["symbol_bag".to_string()];
-                if matches!(
-                    return_types.get(&sub_name),
-                    Some(InferredType::Optional(_))
-                ) {
-                    evidence.push("optional_join".into());
-                }
-                return_provenance.insert(
-                    sub_name,
-                    crate::model::file_analysis::TypeProvenance::ReducerFold {
-                        reducer: "return_arms".into(),
-                        evidence,
-                    },
-                );
-            }
-        }
-        return_provenance
-    }
-
-    /// Record what answered each sub's return, for `--dump-package`. An
-    /// upstream `PluginOverride` / `Delegation` provenance was never put in
-    /// the map, so it stays.
-    fn record_return_provenance(
-        &mut self,
-        return_provenance: &std::collections::HashMap<String, crate::model::file_analysis::TypeProvenance>,
-    ) {
-        for sym in &self.symbols {
-            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                continue;
-            }
-            if let Some(prov) = return_provenance.get(&sym.name) {
-                self.type_provenance.insert(sym.id, prov.clone());
-            }
-        }
-    }
-
     /// Step 7: writeback. Mirror per-sym answers onto
     /// `Member{owner, name}` for the primary sym of each
     /// `(class, name)` pair, plus plugin-namespace bridges and
@@ -803,11 +655,10 @@ impl<'a> Builder<'a> {
     /// module's `Symbol(cached_sid)`. Same registry, same rules; no
     /// local mirror needed.
     ///
-    /// Plugin overrides surface through the seed pass's registry
-    /// query (PluginOverrideReducer is registered first);
-    /// `seed_return_types_from_bag` preserves the existing
-    /// `PluginOverride` entry in `self.type_provenance` so the
-    /// plugin source story survives `--dump-package`.
+    /// Plugin overrides surface through the registry
+    /// (PluginOverrideReducer is registered first); their
+    /// `PluginOverride` entry in `self.type_provenance` is what
+    /// `--dump-package` shows.
     ///
     /// Idempotent across re-runs: `bag.remove_by_source_tag("local_return")`
     /// (and `"plugin_bridge"` / `"inheritance"`) at the start of every

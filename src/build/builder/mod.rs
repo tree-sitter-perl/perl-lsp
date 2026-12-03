@@ -173,8 +173,8 @@ enum ArityBranch {
 /// left in this struct is what consumers still need at a glance:
 /// which sub the return belongs to, where it is, the arity bucket it
 /// gates on (for `emit_arity_return_witnesses`), and the body span
-/// (the `Expr(span)` key both `emit_arity_return_witnesses` and
-/// `seed_return_types_from_bag` query inline via `bag_query_expr_span`).
+/// (the `Expr(span)` key `emit_arity_return_witnesses` queries inline via
+/// `bag_query_expr_span`).
 struct ReturnInfo {
     /// The scope (Sub/Method) this return belongs to.
     scope: ScopeId,

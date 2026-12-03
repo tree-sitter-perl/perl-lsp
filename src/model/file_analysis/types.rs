@@ -1517,7 +1517,7 @@ pub enum TypeProvenance {
     PluginOverride { plugin_id: String, reason: String },
     /// Produced by a witness-bag fold at type-resolution time.
     /// `reducer` names the rule that fired (currently only
-    /// `"return_arms"` is recorded — see `seed_return_types_from_bag`);
+    /// `"return_arms"` is answered — `FileAnalysis::return_type_provenance`);
     /// `evidence` is a short list of human-readable facts the fold
     /// leaned on. Read-only debugging aid surfaced by `--dump-package`.
     /// Empty `evidence` is fine — the reducer name alone often answers
