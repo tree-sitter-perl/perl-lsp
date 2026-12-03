@@ -921,6 +921,19 @@ fn bake_one(
     local_packages: &std::collections::HashSet<String>,
     ctx: Option<&super::reducers::BagContext<'_>>,
 ) -> Conclusion {
+    bake_one_from(bag, registry, att, local_packages, ctx, &mut Vec::new())
+}
+
+/// `bake_one`, inside the bakes of the `Of` leaves `baking` holds: a leaf
+/// that reads back into one of them is no constant of the file.
+fn bake_one_from(
+    bag: &WitnessBag,
+    registry: &ReducerRegistry,
+    att: &WitnessAttachment,
+    local_packages: &std::collections::HashSet<String>,
+    ctx: Option<&super::reducers::BagContext<'_>>,
+    baking: &mut Vec<WitnessAttachment>,
+) -> Conclusion {
     // A sole edge to a class this file does not declare is the cross-file
     // hop, and it residualizes rather than resolving. The bake runs with no
     // module index precisely so this case CANNOT accidentally materialize:
@@ -941,13 +954,37 @@ fn bake_one(
     // probe below, because evaluating one of these with no receiver yields
     // None and would bake as absent — a fluent accessor silently answering
     // "no type" to every caller.
-    // One that reads another attachment (`Of`) is not that syntax alone:
-    // its leaves are read under the caller's receiver and args, and the map
-    // holds no bag to read them in, so it is decoded like any other answer
-    // that moves with its binders.
-    if let Some(re) = sole_return_expr(bag, att).filter(|re| !re.reads_attachments()) {
-        crate::util::ghost_stats::count("bake.return_of");
-        return Conclusion::ReturnOf(re);
+    // One that reads another attachment (`Of`) stores each leaf the way the
+    // leaf itself bakes: a leaf that is this file's constant (`Value`: no
+    // binder read, no exit) answers the same under every caller's query, so
+    // it is written in place. A leaf that moves with its binders or leaves
+    // the file keeps the whole expression open — the map holds no bag to
+    // read it in, so it is decoded like any other binder-dependent answer.
+    if let Some(re) = sole_return_expr(bag, att) {
+        if !re.reads_attachments() {
+            crate::util::ghost_stats::count("bake.return_of");
+            return Conclusion::ReturnOf(re);
+        }
+        baking.push(att.clone());
+        let mut open = false;
+        let baked = re.map_of(&mut |leaf| {
+            if open || baking.contains(leaf) {
+                open = true;
+                return None;
+            }
+            match bake_one_from(bag, registry, leaf, local_packages, ctx, baking) {
+                Conclusion::Value(t) => Some(t),
+                _ => {
+                    open = true;
+                    None
+                }
+            }
+        });
+        baking.pop();
+        if !open {
+            crate::util::ghost_stats::count("bake.return_of_leaves_baked");
+            return Conclusion::ReturnOf(baked);
+        }
     }
 
     // One chase with no binders. Its effect says what the answer depends on
