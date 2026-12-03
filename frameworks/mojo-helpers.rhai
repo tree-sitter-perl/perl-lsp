@@ -151,14 +151,14 @@ fn on_match(pattern, m) {
         // Unfolded dynamics (`$_` that didn't fold, interpolations)
         // are honest misses, not helpers named "$_".
         if name.contains("$") { continue; }
-        out += helper_emissions(m, name, params, name_span, cb.callable_edge);
+        out += helper_emissions(m, name, params, name_span, cb);
     }
     return out;
 }
 
 // Everything one registered helper NAME emits — split out so a loop
 // registration fans out N times over the same callback/spans.
-fn helper_emissions(m, name, params, name_span, ret_edge) {
+fn helper_emissions(m, name, params, name_span, cb) {
     let out = [];
     // Split on '.' — single-segment names are the common case and
     // produce exactly one Method. Dotted names chain.
@@ -191,18 +191,13 @@ fn helper_emissions(m, name, params, name_span, ret_edge) {
 
     if segments.len() == 1 {
         // Simple helper: ONE Method on the canonical entry class.
-        // `return_via_edge` lifts the helper's return type from
-        // the callback body's last expression at query time. The
-        // body hasn't been walked when this hook fires, but
-        // `Expr(span)` carries the type by the time consumers
-        // query — the bag's edge-chase resolver follows the back-
-        // pointer. Lets `$c->name->method` chain on a helper that
-        // returns a Parametric ResultSet (DBIC), a Promise, etc.,
-        // without the plugin inspecting the body at parse time.
-        // `callable_return_edge` is bag-aware — it carries the
-        // body span whether the callback is a literal in the arg
-        // slot (`helper(name => sub { ... })`) or a rebound
-        // scalar (`my $sub = sub { ... }; helper(name => $sub)`).
+        // `return_via_call` lifts the helper's return from calling
+        // the callback value, read at query time — a literal in the
+        // arg slot (`helper(name => sub { ... })`), a rebound scalar
+        // (`my $sub = sub { ... }; helper(name => $sub)`) or `\&name`.
+        // Lets `$c->name->method` chain on a helper that returns a
+        // Parametric ResultSet (DBIC), a Promise, etc., without the
+        // plugin inspecting the body at parse time.
         out += #{
             Method: #{
                 name: name,
@@ -216,10 +211,10 @@ fn helper_emissions(m, name, params, name_span, ret_edge) {
                 params: params,
                 is_method: true,
                 return_type: (),
-                return_via_edge: ret_edge,
+                return_via_call: #{ Expr: cb.span },
                 // The helper IS its callback: a call of the helper passes
                 // the callback's keys.
-                callable: ret_edge,
+                callable: cb.callable_edge,
                 doc: (),
                 on_class: app_surface,
                 display: "Helper",
@@ -335,7 +330,7 @@ fn helper_emissions(m, name, params, name_span, ret_edge) {
             verb: m.captures.verb.text,
             hide_in_outline: false,
             outline_label: name,
-            callable: ret_edge,
+            callable: cb.callable_edge,
         }
     };
 

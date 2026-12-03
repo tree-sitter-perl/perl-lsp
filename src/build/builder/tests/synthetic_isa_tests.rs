@@ -538,6 +538,26 @@ fn moo_isa_via_constraint_variable_projects_inner() {
     );
 }
 
+/// A constructor's params fold from their spelling alone: a nested
+/// constructor folds through the vocabulary, while a variable param is not
+/// a spelling, so the constraint is opaque — still a constraint, never a
+/// class, and the build reads no value to decide it.
+#[test]
+fn constraint_params_fold_from_spelling_alone() {
+    let fa = build_fa(
+        "package T;\nuse Moo;\nuse Types::Standard qw/InstanceOf Maybe/;\nmy $t = InstanceOf['My::Thing'];\nmy $nested = Maybe[InstanceOf['My::Thing']];\nmy $held = Maybe[$t];\n1;\n",
+    );
+    let nested = fa.inferred_type_via_bag("$nested", Point::new(6, 0)).expect("$nested is a constraint");
+    assert!(
+        matches!(nested.constrained_inner(), Some(InferredType::Optional(inner))
+            if inner.class_name() == Some("My::Thing")),
+        "Maybe[InstanceOf[...]] folds its nested constructor, got {:?}",
+        nested,
+    );
+    let held = fa.inferred_type_via_bag("$held", Point::new(6, 0)).expect("$held is a constraint");
+    assert_eq!(held, InferredType::TypeConstraintOf(None), "a variable param leaves the constraint opaque");
+}
+
 // ---- isa coverage: the TypeConstraintOf path + the string/bareword split ----
 
 /// String/bareword isa (the Moose idiom + builtins) stays on the meaning-map,

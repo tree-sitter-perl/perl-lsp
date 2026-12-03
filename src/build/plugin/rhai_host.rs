@@ -223,13 +223,9 @@ pub fn make_engine() -> Engine {
                 );
                 m.insert("value_span".into(), arg_map_field(val_arg, "span"));
                 // A callback-valued pair is the common registration shape
-                // (`name => sub {…}`): the handler's signature and its return
-                // edge belong to the pair, not to a second lookup.
+                // (`name => sub {…}`): the handler's signature belongs to the
+                // pair, not to a second lookup.
                 m.insert("value_sub_params".into(), arg_map_field(val_arg, "sub_params"));
-                m.insert(
-                    "value_return_edge".into(),
-                    arg_map_field(val_arg, "callable_return_edge"),
-                );
                 out.push(Dynamic::from_map(m));
             }
             i += 2;
@@ -942,7 +938,6 @@ mod tests {
             string_value: None,
             string_values: Vec::new(),
             content_span: None,
-            inferred_type: None,
             value_shape: None,
             sub_params: Vec::new(),
             callable_return_edge: None,
@@ -1266,13 +1261,7 @@ mod tests {
         // plugin must decline (references still see it, rename skips it).
         let mut captures = std::collections::HashMap::new();
         captures.insert("verb".to_string(), one(mcap("on", sp(0, 7, 0, 9))));
-        captures.insert(
-            "recv".to_string(),
-            one(crate::build::plugin::CaptureData {
-                inferred_type: Some(InferredType::ClassName("Foo".into())),
-                ..mcap("$self", sp(0, 0, 0, 5))
-            }),
-        );
+        captures.insert("recv".to_string(), one(mcap("$self", sp(0, 0, 0, 5))));
         captures.insert("event".to_string(), one(mcap("$name", sp(0, 10, 0, 15))));
         captures.insert("callback".to_string(), one(mcap("sub {}", sp(0, 17, 0, 23))));
         let m = MatchContext {
@@ -1493,22 +1482,16 @@ mod tests {
     }
 
     /// Hand-built `context_call` MatchContext for the catalyst plugin:
-    /// verb + typed receiver + a folded target string.
+    /// verb + receiver + a folded target string. The receiver's class is
+    /// the gate's, settled at query time.
     fn catalyst_match(
         verb: &str,
-        receiver_class: &str,
         target: &str,
         target_span: Span,
     ) -> crate::build::plugin::MatchContext {
         let mut captures = std::collections::HashMap::new();
         captures.insert("verb".to_string(), one(mcap(verb, sp(0, 4, 0, 9))));
-        captures.insert(
-            "recv".to_string(),
-            one(crate::build::plugin::CaptureData {
-                inferred_type: Some(InferredType::ClassName(receiver_class.into())),
-                ..mcap("$c", sp(0, 0, 0, 2))
-            }),
-        );
+        captures.insert("recv".to_string(), one(mcap("$c", sp(0, 0, 0, 2))));
         captures.insert(
             "target".to_string(),
             one(crate::build::plugin::CaptureData {
@@ -1536,7 +1519,7 @@ mod tests {
             .find(|p| p.id() == "catalyst")
             .expect("catalyst is bundled");
 
-        let m = catalyst_match("model", "Catalyst", "Foo", sp(5, 20, 5, 23));
+        let m = catalyst_match("model", "Foo", sp(5, 20, 5, 23));
         let emissions = plugin.on_match("context_call", &m);
         // A MethodCallRef pointing at Foo::new (the component class).
         let has_ref = emissions.iter().any(|e| {
@@ -1556,7 +1539,7 @@ mod tests {
             .find(|p| p.id() == "catalyst")
             .expect("catalyst is bundled");
 
-        let m = catalyst_match("forward", "Catalyst", "/Root/index", sp(7, 20, 7, 38));
+        let m = catalyst_match("forward", "/Root/index", sp(7, 20, 7, 38));
         let emissions = plugin.on_match("context_call", &m);
         let has_dispatch = emissions.iter().any(|e| {
             matches!(e, EmitAction::DispatchCall { name, dispatcher, .. }
