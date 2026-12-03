@@ -29,3 +29,9 @@ my $shipping = Shop::Shipping->new( carrier => 'dhl', );
 
 # A list return types each variable it is unpacked into.
 my ( $price, $route ) = $shipping->quote( weight => 2, zone => 'US' );
+
+# A literal can hold a call to a sub declared further down.
+my $page = { title => 'Checkout', discount => welcome_discount() };
+print $page->{discount}->describe, "\n";
+
+sub welcome_discount { Shop::Discount::Percent->new( rate => 5 ) }
