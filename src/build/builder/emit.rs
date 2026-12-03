@@ -174,6 +174,9 @@ impl<'a> Builder<'a> {
         if let Some((via, operand)) = crate::cst::ref_tag_operand(node, self.source, |n| self.ref_tag_fn(n, at)) {
             let subject = self.ref_tag_call(node)
                 .and_then(|(_, operand)| crate::cst::canonical_var_name(operand, self.source));
+            if let Some(subject) = &subject {
+                self.ref_tag_sites.push((node_to_span(node), subject.clone(), via));
+            }
             let of = via.can_name_a_class().then(|| {
                 let att = WitnessAttachment::Expr(node_to_span(operand));
                 if self.bag.for_attachment(&att).is_empty() {

@@ -444,6 +444,7 @@ impl WitnessPayload {
             | WitnessPayload::Bound { .. }
             | WitnessPayload::Proof
             | WitnessPayload::SlotWrite { .. }
+            | WitnessPayload::TagGuard(_)
             | WitnessPayload::MayBe(_) => false,
             WitnessPayload::Gated { arm, .. } => arm.as_ref().is_some_and(|a| a.is_windowed()),
             WitnessPayload::WhereIsa { arm, .. } => arm.is_windowed(),
@@ -468,6 +469,10 @@ impl WitnessPayload {
                 value.for_each_attachment_mut(f);
             }
             WitnessPayload::MarksFrom { from, .. } => f(from),
+            WitnessPayload::TagGuard(g) => {
+                f(&mut g.tag);
+                g.ty.for_each_attachment_mut(f);
+            }
             WitnessPayload::Extend(x) => x.for_each_attachment_mut(f),
             WitnessPayload::Invoke { callee, receiver, args } => {
                 match callee {
@@ -514,6 +519,7 @@ impl WitnessPayload {
     pub fn for_each_span_mut(&mut self, f: &mut dyn FnMut(&mut crate::model::file_analysis::Span)) {
         match self {
             WitnessPayload::EvaluatedBefore(s) => f(s),
+            WitnessPayload::TagGuard(g) => f(&mut g.site),
             WitnessPayload::Gated { arm, .. } => {
                 if let Some(arm) = arm {
                     arm.for_each_span_mut(f)
@@ -812,6 +818,22 @@ pub enum WitnessPayload {
     /// reads them (`docs/adr/brands.md`). Kept at the END for bincode
     /// variant-index stability.
     MarksFrom { ns: String, on_class: String, from: WitnessAttachment },
+    /// `ty`, holding over this region only if the value at `tag`, read at
+    /// the region's start, is the tag `ref`/`blessed`/`reftype` computed at
+    /// `site` of this attachment's variable: a comparison of a tag to a
+    /// literal (`if ($t eq 'HASH')`) narrows the variable it was asked of,
+    /// and which tag the comparison reads is the reader's to decide, with
+    /// the index (`docs/adr/flow-narrowing.md`). Kept at the END for bincode
+    /// variant-index stability.
+    TagGuard(Box<TagGuard>),
+}
+
+/// A `WitnessPayload::TagGuard`'s condition and value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TagGuard {
+    pub tag: WitnessAttachment,
+    pub site: crate::model::file_analysis::Span,
+    pub ty: InferredType,
 }
 
 /// The type a bound states: a type, or an edge into the alias graph

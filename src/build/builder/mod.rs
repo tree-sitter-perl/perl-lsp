@@ -702,9 +702,12 @@ struct Builder<'a> {
     /// from being duplicated by that fold-phase re-run.
     method_call_ref_dedup: std::collections::HashSet<(Point, Point, String)>,
 
-    /// Recorded tag guards (`$ref eq 'ARRAY'`), re-derived each fold
-    /// iteration (`emit_tag_narrowing_witnesses`).
+    /// Recorded tag guards (`$ref eq 'ARRAY'`), paired with the tags that
+    /// may reach them by `emit_tag_narrowing_witnesses`.
     tag_narrowings: Vec<narrowing::TagNarrowing>,
+    /// Every tag computed of a variable (`ref $x`): its site, the variable
+    /// and the builtin. A guard may compare any of them.
+    ref_tag_sites: Vec<(Span, String, crate::model::file_analysis::RefTagFn)>,
     /// Recognized narrowings whose region cutoff resolves post-walk against the
     /// minted FlowEdges (`apply_narrowing_cutoffs`) — the edge-driven rebind
     /// truncation that replaced the `cst::rebinds_scalar` grammar scan.
