@@ -1295,23 +1295,11 @@ impl<'a> Builder<'a> {
             let detail = SymbolDetail::HashKeyDef { owner, is_dynamic: false };
             self.add_symbol_in_scope(scope, key, SymKind::HashKeyDef, span, span, detail, Namespace::Language, package);
         }
-        // A value call's keys are its callable's, where the operand's value
-        // names one in this file; else the call decides at query time.
+        // A value call's keys are the keys of whatever callable the operand
+        // holds, which is read at query time with the index in hand
+        // (`held_callee`): every key binds to the call.
         for (args, operand) in std::mem::take(&mut self.pending_value_call_keys) {
-            let r = &self.refs[operand];
-            let held = self.bag_query_variable(&r.target_name, r.scope, crate::model::witnesses::ReadPoint::position(r.span.start));
-            let call = crate::model::witnesses::RefIdx(operand as u32);
-            let gate = match held.as_ref().and_then(InferredType::held_callable) {
-                Some(crate::model::file_analysis::HeldCallable::Symbol(sid)) => {
-                    Gate::Strict(HashKeyOwner::input_of(&self.symbols[sid.0 as usize], &self.namespace_ranges))
-                }
-                Some(crate::model::file_analysis::HeldCallable::Named { package, name }) => {
-                    let owner = HashKeyOwner::named_input(Some(package.to_string()), name);
-                    if self.declares_input(&owner) { Gate::Strict(owner) } else { Gate::StrictOrDefer(owner, call) }
-                }
-                None => Gate::Deferred(call),
-            };
-            self.emit_call_arg_key_accesses(args, gate, None);
+            self.emit_call_arg_key_accesses(args, Gate::Deferred(crate::model::witnesses::RefIdx(operand as u32)), None);
         }
         for (args, call, name, here) in std::mem::take(&mut self.pending_call_arg_keys) {
             let pinned = self.refs[call].resolved_package().map(str::to_string);
