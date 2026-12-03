@@ -18,35 +18,19 @@ impl<'a> Builder<'a> {
     ///   resolved type. Registry materialization chases at query
     ///   time. Ternaries Edge to their own `Expr(span)` since the
     ///   per-arm witnesses live there.
-    /// Type a hash literal structurally: literal keys carry their
-    /// values' types (`{ host => 'x' }` →
-    /// `HashWithKeys{[("host", String)], closed}`). A spread element
-    /// (`%$other`, `%other`) or a dynamic key flips `open` — the key
-    /// set is no longer exhaustive, so consumers can't treat unknown
-    /// keys as misses. No literal keys at all → plain `HashRef`
-    /// (back-compat: `{}` and fully-dynamic hashes keep today's type).
-    /// `(e1, e2, …)` in ARRAY context → `Sequence([t1, t2, …])`, each element
-    /// typed via its own Expr witness, so `my ($x,$y) = @arr` can `element_at`.
-    /// `None` if ANY element is unresolved (a holey Sequence mis-projects).
-    pub(super) fn list_literal_type(&mut self, node: Node<'a>) -> Option<InferredType> {
-        let mut flat: Vec<Node<'a>> = Vec::new();
-        crate::cst::flatten_list(node, &mut flat);
-        let named: Vec<Node<'a>> = flat.into_iter().filter(|n| n.is_named()).collect();
-        let mut elems = Vec::with_capacity(named.len());
-        for child in named {
-            self.emit_expr_witness(child);
-            elems.push(self.bag_query_expr_span(node_to_span(child))?);
-        }
-        (!elems.is_empty()).then(|| InferredType::Sequence(elems.into()))
-    }
-
-    pub(super) fn hash_literal_type(&mut self, node: Node<'a>) -> InferredType {
+    /// A hash literal as its structure: literal keys carry edges to their
+    /// values (`{ host => 'x' }` reads `HashWithKeys{[("host", String)],
+    /// closed}`). A spread element (`%$other`, `%other`) or a dynamic key
+    /// opens it — the key set is no longer exhaustive, so consumers can't
+    /// treat unknown keys as misses.
+    pub(super) fn hash_literal_payload(&mut self, node: Node<'a>) -> crate::model::witnesses::WitnessPayload {
+        use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
         // A spread occupies ONE list slot but flattens to an even count
         // at runtime, so pairing skips it as a unit.
         let mut flat: Vec<Node<'a>> = Vec::new();
         crate::cst::flatten_list(crate::cst::literal_body(node), &mut flat);
 
-        let mut keys: Vec<(String, Option<crate::model::file_analysis::Held>)> = Vec::new();
+        let mut keys: Vec<(String, WitnessAttachment)> = Vec::new();
         let mut open = false;
         for item in crate::cst::pair_items(&flat, crate::cst::Spreads::AsUnits) {
             let (elem, v_node) = match item {
@@ -69,35 +53,48 @@ impl<'a> Builder<'a> {
                 continue;
             }
             self.emit_expr_witness(v_node);
-            let vt = self.bag_query_expr_span(node_to_span(v_node));
-            keys.push((key, vt.map(crate::model::file_analysis::Held::new)));
+            keys.push((key, WitnessAttachment::Expr(node_to_span(v_node))));
         }
-        InferredType::HashWithKeys { keys: crate::model::file_analysis::SharedKeys::new(keys), open }
+        WitnessPayload::Composite(Box::new(Composite::Hash { keys, open }))
     }
 
-    /// Type an array literal positionally: `[1, 'x']` →
-    /// `Sequence([Numeric, String])`, so `->[N]` projects per index
-    /// (tuple semantics — the homogeneous case is just every slot
-    /// agreeing). Degrades to plain `ArrayRef` when any element's type
-    /// is unknown or the literal is huge (`Sequence` is a type-per-slot
-    /// tuple, not a summary).
-    pub(super) fn array_literal_type(&mut self, node: Node<'a>) -> InferredType {
+    /// `(e1, e2, …)` in ARRAY context: a tuple of its elements' values, so
+    /// `my ($x,$y) = @arr` can `element_at`; nothing when any element has
+    /// no type (a holey `Sequence` mis-projects).
+    pub(super) fn list_literal_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        let mut flat: Vec<Node<'a>> = Vec::new();
+        crate::cst::flatten_list(node, &mut flat);
+        let named: Vec<Node<'a>> = flat.into_iter().filter(|n| n.is_named()).collect();
+        let mut elems = Vec::with_capacity(named.len());
+        for child in named {
+            self.emit_expr_witness(child);
+            elems.push(WitnessAttachment::Expr(node_to_span(child)));
+        }
+        (!elems.is_empty()).then_some(WitnessPayload::Tuple(elems))
+    }
+
+    /// An array literal positionally: `[1, 'x']` reads `Sequence([Numeric,
+    /// String])`, so `->[N]` projects per index. Plain `ArrayRef` when any
+    /// element has no type or the literal is huge (`Sequence` is a
+    /// type-per-slot tuple, not a summary).
+    pub(super) fn array_literal_payload(&mut self, node: Node<'a>) -> crate::model::witnesses::WitnessPayload {
+        use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
         const MAX_TUPLE: usize = 64;
         let mut flat: Vec<Node<'a>> = Vec::new();
         crate::cst::flatten_list(crate::cst::literal_body(node), &mut flat);
         let elems: Vec<Node<'a>> = flat.into_iter().filter(|n| n.is_named()).collect();
         if elems.is_empty() || elems.len() > MAX_TUPLE {
-            return InferredType::ArrayRef;
+            return WitnessPayload::InferredType(InferredType::ArrayRef);
         }
-        let mut types = Vec::with_capacity(elems.len());
-        for e in &elems {
-            self.emit_expr_witness(*e);
-            match self.bag_query_expr_span(node_to_span(*e)) {
-                Some(t) => types.push(t),
-                None => return InferredType::ArrayRef,
-            }
-        }
-        InferredType::Sequence(types.into())
+        let parts = elems
+            .iter()
+            .map(|e| {
+                self.emit_expr_witness(*e);
+                WitnessAttachment::Expr(node_to_span(*e))
+            })
+            .collect();
+        WitnessPayload::Composite(Box::new(Composite::Array(parts)))
     }
 
     /// Is this constraint-constructor name actually imported here?
@@ -199,7 +196,7 @@ impl<'a> Builder<'a> {
             }
             Kind::Number => Some(WitnessPayload::InferredType(InferredType::Numeric)),
             Kind::AnonymousHashExpression => {
-                Some(WitnessPayload::InferredType(self.hash_literal_type(node)))
+                Some(self.hash_literal_payload(node))
             }
             // Drill expressions edge to their base with a projection step,
             // so `$config->{db}` resolves at QUERY time through whatever the
@@ -245,7 +242,7 @@ impl<'a> Builder<'a> {
                 })
             }
             Kind::AnonymousArrayExpression => {
-                Some(WitnessPayload::InferredType(self.array_literal_type(node)))
+                Some(self.array_literal_payload(node))
             }
             // A paren list in value position (`return ($a, $b)`) is a
             // positional tuple — the list-assignment binder projects
@@ -253,7 +250,7 @@ impl<'a> Builder<'a> {
             // parens are their own node, so the same tuple arrives either
             // spelling; a group around ONE non-list value is transparent
             // and carries that value's type through an edge.
-            Kind::ListExpression => self.list_literal_type(node).map(WitnessPayload::InferredType),
+            Kind::ListExpression => self.list_literal_payload(node),
             Kind::ParenthesizedExpression => {
                 let named: Vec<Node<'a>> = crate::cst::NodeExt::named(&node).collect();
                 match named.as_slice() {
@@ -261,7 +258,7 @@ impl<'a> Builder<'a> {
                         self.emit_expr_witness(*only);
                         Some(WitnessPayload::Edge(WitnessAttachment::Expr(node_to_span(*only))))
                     }
-                    _ => self.list_literal_type(node).map(WitnessPayload::InferredType),
+                    _ => self.list_literal_payload(node),
                 }
             }
             Kind::QuotedRegexp => Some(WitnessPayload::InferredType(InferredType::Regexp)),
@@ -499,26 +496,14 @@ impl<'a> Builder<'a> {
                 crate::cst::AssignOp::Numeric => {
                     Some(WitnessPayload::InferredType(InferredType::Numeric))
                 }
-                // Two strings make a string Perl builds per character, which
-                // no caller wants typed; anything else is the number.
-                // TODO(bitwise-feature): under `use feature 'bitwise'` (the
-                // v5.28 bundle) these are always numeric and `|.=` & co. are
-                // the string ops. The feature is known before the code it
-                // governs (`use` precedes it, bundle plugins run `on_use`
-                // during the walk), so this can read a per-scope feature set
-                // once the builder records one.
                 crate::cst::AssignOp::Bitwise => {
-                    let is_string = |b: &mut Self, n: Node<'a>| {
-                        b.emit_expr_witness(n);
-                        b.bag_query_expr_span(node_to_span(n)).is_some_and(|t| t.is_string())
-                    };
-                    let left = node.field(Field::Left)?;
-                    let right = node.field(Field::Right)?;
-                    if is_string(self, left) && is_string(self, right) {
-                        None
-                    } else {
-                        Some(WitnessPayload::InferredType(InferredType::Numeric))
-                    }
+                    let (left, right) = (node.field(Field::Left)?, node.field(Field::Right)?);
+                    self.emit_expr_witness(left);
+                    self.emit_expr_witness(right);
+                    Some(WitnessPayload::Composite(Box::new(crate::model::witnesses::Composite::Bitwise {
+                        left: WitnessAttachment::Expr(node_to_span(left)),
+                        right: WitnessAttachment::Expr(node_to_span(right)),
+                    })))
                 }
                 crate::cst::AssignOp::Fallback => None,
             },

@@ -847,8 +847,7 @@ impl<'a> Builder<'a> {
             match stmt.kind_of() {
                 Kind::ExpressionStatement => {
                     let Some(expr) = crate::cst::nth_element(stmt, 0) else { continue };
-                    // `bag_query_expr_span` resolves the arm through these
-                    // witnesses; no-op for nodes whose payload doesn't bake.
+                    // The arm's edge resolves through these witnesses.
                     self.emit_expr_witness(expr);
                     // A `return` already minted its own arm. A postfix
                     // `return undef if $x` is a `postfix_conditional_expression`,

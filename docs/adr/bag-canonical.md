@@ -15,8 +15,8 @@ own answer as an `InferredType` "cache"). The single-source rule bans it.
 
 There is no second source. Walk-time synthesis emits witnesses (a
 source value the walker uniquely knows, or an edge to another
-attachment). Every type read goes through `bag_query_attachment` →
-`ReducerRegistry::query`. No helper returns a type without pushing
+attachment). Every type read goes through `ReducerRegistry::query`, at query time,
+with the asker's index. No helper returns a type without pushing
 the witness first; no consumer reads a type that isn't materialized
 through the registry.
 
@@ -27,9 +27,9 @@ walk time and from `resolve_forward_expr_witnesses` — its own
 post-walk pipeline phase that re-resolves queued forward-referenced
 expression nodes once the symbol table is final, under the same
 source tag and span so reducers can't tell the two emission sites
-apart. Callers that need the type at walk time do
-`emit_expr_witness(node); bag_query_expr_span(node_to_span(node))`
-— emit first, query after.
+apart. The build reads no type: a value built from other values (a
+literal over its elements, a bitwise operator over its operands) is a
+`Composite` payload the registry assembles at the read.
 
 ### Edges, not values
 
@@ -84,14 +84,10 @@ class-scoped both — the old `is_class_scoped` gate that relied on
 
 ### Single registry entry point
 
-`bag_query_attachment(att)` is the only "what's at this attachment"
-call. Build-time, query-time, writeback, `fold_state_snapshot` —
-all go through the registry. Termination protection (cycle visited
-set, cross-bag recursion guard) lives once in `query_rec`; nothing
-duplicates it.
-
-`bag_query_expr_span(span)` and `bag_query_named_sub(name, arity)`
-are thin sugar wrappers over the same call.
+`ReducerRegistry::query` is the only "what's at this attachment" call,
+and only queries make it: the build asks nothing. Termination
+protection (cycle visited set, cross-bag recursion guard) lives once in
+`query_rec`; nothing duplicates it.
 
 ### Compile-time tokens are expression witnesses
 

@@ -170,10 +170,10 @@ Every entry has the same bullets, in the same order.
 - **Second-copy signature:** a reducer that folds arms by equality or "latest wins" where it means a join.
 - **Known debt:** none.
 
-### Walk-time expression typing
+### Walk-time expression witnesses
 
-- **Decides:** the type of a closed-syntax expression at build time.
-- **Owner:** `build/builder/emit.rs::expr_payload` via `emit_expr_witness`, then `bag_query_expr_span`.
+- **Decides:** the witness each expression carries: a closed-syntax value, an edge, or a `Composite` the registry assembles at the read.
+- **Owner:** `build/builder/emit.rs::expr_payload` via `emit_expr_witness`.
 - **Tripwires:** none.
 - **Nets:** gold, L1.
 - **Second-copy signature:** a walk-time function returning an `InferredType` without emitting a witness first.

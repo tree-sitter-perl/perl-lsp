@@ -626,12 +626,7 @@ impl<'a> Builder<'a> {
         self.record_isa_write(arr_name, first, edit, values);
         if verb != "push" { return; }
         // Generic array contribution — `push @arr, X, Y` extends
-        // `@arr`'s `Sequence` shape. Walk-time projection: resolve
-        // each X / Y through `emit_expr_witness + bag_query_expr_span`,
-        // look up the running Sequence for `@arr` in scope, append.
-        // Latest-wins Variable witness keeps the running answer
-        // queryable at any later point. Tuple shape only — no
-        // homogeneous/heterogeneous classification yet.
+        // `@arr`'s `Sequence` shape, one slot per pushed value.
         self.emit_array_push_contribution(arr_name, &children[1..]);
 
         let is_export = arr_name.ends_with("@EXPORT") && !arr_name.ends_with("@EXPORT_OK");
