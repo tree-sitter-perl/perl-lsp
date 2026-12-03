@@ -29,6 +29,7 @@ fn a_baked_conclusion_agrees_with_the_live_chase() {
         ("literal returns", "package L;\nsub s { return 'x' }\nsub n { return 1 }\n1;\n"),
         ("inheritance", "package P;\nsub mk { my $c = shift; return bless {}, $c }\npackage C2;\nour @ISA = ('P');\n1;\n"),
         ("branch arms", "package B;\nsub pick { my $c = shift; if ($c) { return 'a' } else { return 'b' } }\n1;\n"),
+        ("getter defaults", "package G;\nuse Mojo::Base -base;\nhas ua => sub { 'x' };\nhas n => 5;\nhas o => sub { my $self = shift; $self->n };\n1;\n"),
     ];
 
     let registry = ReducerRegistry::with_defaults();
@@ -153,6 +154,32 @@ fn a_return_that_reads_the_bag_is_not_baked_as_syntax() {
         !matches!(baked, Outcome::None),
         "the map answered a proven None for the setter the live chase types: {:?}",
         map.get(&key),
+    );
+}
+
+/// A getter that returns its default's value (`Defined(Of(Expr(default)))`)
+/// stores the leaf the way the leaf bakes: a constant default is written in
+/// place and the getter is a `ReturnOf` the map evaluates; a default that
+/// reads `$self` keeps the getter a decode.
+#[test]
+fn a_return_s_constant_leaf_bakes_in_place() {
+    let fa = analyze(
+        "package G;\nuse Mojo::Base -base;\nhas ua => sub { 'x' };\nhas o => sub { my $self = shift; $self->ua };\n1;\n",
+    );
+    let registry = ReducerRegistry::with_defaults();
+    let map = bake(&fa.witnesses, &registry, &fa.packages.keys().cloned().collect());
+    let key = |name: &str| {
+        ConclusionKey::from_attachment(&WitnessAttachment::returns_of("G".to_string(), name.to_string())).expect("a member key")
+    };
+    assert!(
+        matches!(map.get(&key("ua")), Some(Conclusion::ReturnOf(_))),
+        "a constant default bakes the getter: {:?}",
+        map.get(&key("ua"))
+    );
+    assert!(
+        !matches!(map.get(&key("o")), Some(Conclusion::ReturnOf(_)) | Some(Conclusion::Value(_))),
+        "a default that reads its receiver stays open: {:?}",
+        map.get(&key("o"))
     );
 }
 
