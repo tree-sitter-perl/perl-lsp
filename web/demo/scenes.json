@@ -32,7 +32,10 @@
       {"id":"named-def","title":"A named argument to its reader","note":"weight => jumps to $opt{weight} inside quote().","file":"shapes.pl","on":"weight => 2","action":"definition","expect":{"lands":["lib/Shop/Shipping.pm","$opt{weight}"]}},
       {"id":"named-rename","title":"Rename a named argument","note":"Renaming carrier here renames the key new() reads.","file":"shapes.pl","on":"carrier => 'dhl'","action":"rename","expect":{"text":""}},
       {"id":"tuple","title":"A list return","note":"quote() returns (price, route); each variable gets its own type.","file":"shapes.pl","on":"$price,","action":"hover","expect":{"text":"type: Numeric"}},
-      {"id":"tuple-sub","title":"The list as a type","note":"The sub itself returns a sequence of a number and a string.","file":"shapes.pl","on":"->quote","offset":3,"action":"hover","expect":{"text":"returns: Sequence"}}
+      {"id":"tuple-sub","title":"The list as a type","note":"The sub itself returns a sequence of a number and a string.","file":"shapes.pl","on":"->quote","offset":3,"action":"hover","expect":{"text":"returns: Sequence"}},
+      {"id":"rec-shape","title":"A shape that holds itself","note":"entry() puts the next entry under next, so the list's type names itself: T1 is the whole shape again.","file":"lib/Shop/Backlog.pm","on":"$head = ","action":"hover","expect":{"text":"next: T1"}},
+      {"id":"rec-complete","title":"Keys, one entry along","note":"Past ->{next} the value is an entry again, and its keys complete.","file":"lib/Shop/Backlog.pm","on":"{attempts}++","action":"complete","expect":{"text":"order"}},
+      {"id":"rec-def","title":"A key, two entries along","note":"order is read two entries down the list and still goes to the key entry() wrote.","file":"lib/Shop/Backlog.pm","on":"{order};","action":"definition","expect":{"lands":["lib/Shop/Backlog.pm","order    => $self"]}}
     ] },
     { "group": "Navigation", "scenes": [
       {"id":"def","title":"Go to definition, across files","note":"From the call into lib/Shop/Util.pm.","file":"app.pl","on":"format_price(","action":"definition","expect":{"lands":["lib/Shop/Util.pm","sub format_price"]}},
