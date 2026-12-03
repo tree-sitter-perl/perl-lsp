@@ -690,41 +690,6 @@ impl FileAnalysis {
             }
         }
 
-        // Re-run the mutation-extension pass: a write's value typed by an
-        // imported sub, or a root typed by an imported class, only lands
-        // with the TCs pushed above. A place's deltas fold onto whatever
-        // value stands under them when read, so imported base shapes need
-        // nothing here. Append-only (`clear = false`) — post-finalize
-        // removal would shift `base_witness_count`; a later delta at the
-        // same site re-types what the build's said, and the next cycle
-        // truncates it.
-        {
-            let key_writes = std::mem::take(&mut self.key_writes);
-            let bindings: Vec<_> = key_writes
-                .iter()
-                .map(|w| self.variable_binding_of(&w.var_text, w.span.start, w.scope))
-                .collect();
-            let ctx = crate::model::witnesses::BagContext {
-                scopes: &self.scopes,
-                symbols: self.symbols.as_slice(),
-                package_framework: &self.packages,
-                index: crate::model::witnesses::IndexReads::new(module_index),
-                package_parents: &self.packages,
-                app_surface_consumers: &self.plugin.app_surface_consumers,
-                lattice: crate::model::conventions::lattice_for(&self.language),
-
-                member_spaces: crate::model::conventions::member_spaces_for(&self.language),
-            };
-            crate::model::witnesses::emit_mutation_extension_witnesses(
-                &mut self.witnesses,
-                &ctx,
-                &key_writes,
-                false,
-                &bindings,
-            );
-            self.key_writes = key_writes;
-        }
-
         // Re-stamp the receivers now that the bag carries enriched
         // cross-file invocant types: every receiver consumer reads this
         // freeze (`receiver_classes`), never re-derives at query time.

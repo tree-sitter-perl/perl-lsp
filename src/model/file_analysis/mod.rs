@@ -252,11 +252,6 @@ pub struct FileAnalysis {
     #[serde(default)]
     pub reassigned_vars: HashSet<SymbolId>,
 
-    /// Hash-key writes, in walk order. Input to the mutation-extension
-    /// pass — see [`KeyWrite`].
-    #[serde(default)]
-    pub key_writes: Vec<KeyWrite>,
-
     /// DBIC `__PACKAGE__->source_name('X')` override for this file's result
     /// class — the registered SOURCE moniker when it differs from the class
     /// basename. `None` = the moniker is the basename (the common case).
@@ -718,7 +713,6 @@ pub struct FileAnalysisParts {
     pub arrow_deref_sites: Vec<ArrowDerefSite>,
     pub attr_projections: Vec<AttrProjection>,
     pub reassigned_vars: HashSet<SymbolId>,
-    pub key_writes: Vec<KeyWrite>,
     pub dbic_source_name: Option<String>,
     pub column_keyed_verbs: HashSet<String>,
     pub dynamic_dispatch_sites: u32,

@@ -1365,6 +1365,7 @@ fn remap_spans(
         | WitnessAttachment::SymbolEffects(_)
         | WitnessAttachment::Param { .. }
         | WitnessAttachment::Place(_)
+        | WitnessAttachment::PlaceWrites(_)
         | WitnessAttachment::SlotWrites { .. } => {}
     };
     for (_, token, _, _) in decl_facts.iter_mut() {

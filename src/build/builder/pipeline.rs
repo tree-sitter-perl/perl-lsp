@@ -857,7 +857,6 @@ fn build_once(
         arrow_deref_sites: b.arrow_deref_sites,
         attr_projections: b.attr_projections,
         reassigned_vars,
-        key_writes: b.key_writes,
         dynamic_dispatch_sites: b.dynamic_dispatch_sites,
         dbic_source_name: b.dbic_source_name,
         column_keyed_verbs: b.plugins.column_keyed_verbs().map(|s| s.to_string()).collect(),
@@ -1072,6 +1071,14 @@ impl<'a> Builder<'a> {
         };
         self.seed_arg_windows();
         self.seed_glob_aliases();
+        let bindings: Vec<_> =
+            self.key_writes.iter().map(|w| self.binding_of(&w.var_text, w.span.start, w.scope)).collect();
+        crate::model::witnesses::emit_mutation_extension_witnesses(
+            &mut self.bag,
+            crate::model::conventions::PERL_CONVENTIONS.member_spaces.values,
+            &self.key_writes,
+            &bindings,
+        );
 
         // Hash-key writes as slot values. A write whose owner the walk
         // stamped with a CLASS (a plugin's) seeds `Member{class, key, Holds}
@@ -1119,7 +1126,7 @@ impl<'a> Builder<'a> {
                 source: WitnessSource::Builder("slot_write".into()),
                 payload: WitnessPayload::SlotWrite {
                     receiver,
-                    value: WitnessAttachment::Expr(rhs_span),
+                    value: crate::model::witnesses::SlotValue::Holds(WitnessAttachment::Expr(rhs_span)),
                 },
                 span,
             });

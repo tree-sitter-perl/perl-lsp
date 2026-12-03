@@ -116,7 +116,6 @@ impl FileAnalysis {
             call_bindings: _call_bindings,       // this file's call sites — the CONSUMER half of the edge; the provider names ride `imports`
             guard_sites: _guard_sites,           // own-file narrowing diagnostics
             arrow_deref_sites: _arrow_deref_sites, // own-file deref diagnostics
-            key_writes: _key_writes,             // own-file mutation-extension input; resulting shapes surface via `ret`
             reassigned_vars: _reassigned_vars, // own-file shape trust gate
             flow_edges: _flow_edges,             // own-file value provenance
             unrowed_attachment_names: _unrowed_attachment_names, // derived residency digest for the consult pre-filter; changes only when the bag/tables it derives from change, so it carries no Surface edge of its own
