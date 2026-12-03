@@ -4278,6 +4278,44 @@ impl ReducerRegistry {
                         });
                     }
                 }
+                WitnessPayload::Composite(c) => {
+                    // Opaque: the value is assembled here from its parts'
+                    // values, never one of them.
+                    let mut part = |att: &WitnessAttachment| {
+                        let sub_q = q.derive(att).with_arity(None);
+                        state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
+                            ReducedValue::Type(t) => Some(t.clone()),
+                            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                        })
+                    };
+                    let value = match &**c {
+                        super::Composite::Hash { keys, open } => Some(InferredType::HashWithKeys {
+                            keys: crate::model::file_analysis::SharedKeys::new(
+                                keys.iter().map(|(k, v)| (k.clone(), part(v).map(crate::model::file_analysis::Held::new))).collect(),
+                            ),
+                            open: *open,
+                        }),
+                        super::Composite::Array(elems) => Some(
+                            elems
+                                .iter()
+                                .map(&mut part)
+                                .collect::<Option<Vec<_>>>()
+                                .map_or(InferredType::ArrayRef, |v| InferredType::Sequence(v.into())),
+                        ),
+                        super::Composite::Bitwise { left, right } => {
+                            let strings = part(left).is_some_and(|t| t.is_string()) && part(right).is_some_and(|t| t.is_string());
+                            (!strings).then_some(InferredType::Numeric)
+                        }
+                    };
+                    if let Some(t) = value {
+                        out.push(Witness {
+                            attachment: w.attachment.clone(),
+                            source: w.source.clone(),
+                            payload: WitnessPayload::InferredType(t),
+                            span: w.span,
+                        });
+                    }
+                }
                 WitnessPayload::ReturnExpr(re) if re.reads_attachments() => {
                     // Opaque: each leaf is read under this query's receiver and
                     // args, and the answer is the expression around it.

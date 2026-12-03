@@ -407,7 +407,7 @@ impl WitnessPayload {
         match self {
             // A declared binding holds a value from its declaration on,
             // though the bound is not that value.
-            WitnessPayload::InferredType(_) | WitnessPayload::Bound { .. } => true,
+            WitnessPayload::InferredType(_) | WitnessPayload::Bound { .. } | WitnessPayload::Composite(_) => true,
             WitnessPayload::Observation(o) => matches!(o, TypeObservation::BlessTarget(_)),
             _ => false,
         }
@@ -440,6 +440,7 @@ impl WitnessPayload {
             | WitnessPayload::Reset
             | WitnessPayload::Unbind
             | WitnessPayload::InferredType(_)
+            | WitnessPayload::Composite(_)
             | WitnessPayload::Observation(_) => true,
             WitnessPayload::ReturnExpr(_)
             | WitnessPayload::Projected { .. }
@@ -487,6 +488,7 @@ impl WitnessPayload {
                 f(&mut g.tag);
                 g.ty.for_each_attachment_mut(f);
             }
+            WitnessPayload::Composite(c) => c.for_each_attachment_mut(f),
             WitnessPayload::Extend(x) => x.for_each_attachment_mut(f),
             WitnessPayload::Invoke { callee, receiver, args } => {
                 match callee {
@@ -560,6 +562,7 @@ impl WitnessPayload {
             | WitnessPayload::Proof
             | WitnessPayload::Effect(_)
             | WitnessPayload::SlotWrite { .. }
+            | WitnessPayload::Composite(_)
             | WitnessPayload::MayBe(_)
             | WitnessPayload::Unbind => {}
         }
@@ -840,6 +843,46 @@ pub enum WitnessPayload {
     /// the index (`docs/adr/flow-narrowing.md`). Kept at the END for bincode
     /// variant-index stability.
     TagGuard(Box<TagGuard>),
+    /// A value built by a closed rule from other expressions' values, read
+    /// at query time: a hash or array literal over its elements, a bitwise
+    /// operator over its operands. Stands where an `InferredType` would,
+    /// so it binds the value and windows like one. Kept at the END for
+    /// bincode variant-index stability.
+    Composite(Box<Composite>),
+}
+
+/// The closed rules a `WitnessPayload::Composite` builds a value by.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Composite {
+    /// `{ k => v, … }` / `my %h = (k => v, …)`: a `HashWithKeys` whose
+    /// keys carry their values' types (a value no type names leaves its
+    /// key untyped); `open` when a spread or a computed key means the
+    /// keys are not all known.
+    Hash { keys: Vec<(String, WitnessAttachment)>, open: bool },
+    /// `[e, …]`: a tuple of its elements' types, or `ArrayRef` when any
+    /// element has none (a tuple has no untyped slot).
+    Array(Vec<WitnessAttachment>),
+    /// `$a |= $b` and the other bitwise assignments: two strings make a
+    /// string Perl builds per character, which no caller wants typed;
+    /// anything else is the number.
+    // TODO(bitwise-feature): under `use feature 'bitwise'` (the v5.28
+    // bundle) these are always numeric and `|.=` & co. are the string ops.
+    // The feature is known before the code it governs, so this can read a
+    // per-scope feature set once the builder records one.
+    Bitwise { left: WitnessAttachment, right: WitnessAttachment },
+}
+
+impl Composite {
+    fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
+        match self {
+            Composite::Hash { keys, .. } => keys.iter_mut().for_each(|(_, v)| f(v)),
+            Composite::Array(elems) => elems.iter_mut().for_each(|e| f(e)),
+            Composite::Bitwise { left, right } => {
+                f(left);
+                f(right);
+            }
+        }
+    }
 }
 
 /// A `WitnessPayload::TagGuard`'s condition and value.

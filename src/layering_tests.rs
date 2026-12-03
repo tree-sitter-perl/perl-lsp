@@ -474,6 +474,71 @@ fn type_queries_take_the_askers_index() {
     assert_eq!(found, want, "a type query passes no index: hand it the asker's (`Some(idx)`), or add the site with the reason it reads one file alone");
 }
 
+/// The build reads no type: it records syntax, edges and witnesses, and a
+/// type is the registry's answer at the read, with the asker's index
+/// (`docs/adr/bag-canonical.md`). A build that asks the registry answers
+/// without the index and freezes the guess into what it records. This pins
+/// every type query reachable from `src/build/`, each with the reason it is
+/// there. Count-exact, shrink-only.
+#[test]
+fn the_build_reads_no_type() {
+    const ENTRIES: &[&str] = &[
+        "ReducerRegistry",
+        "ReducerQuery",
+        "query_variable_type",
+        "query_variable_place",
+        "query_place_type",
+        "query_sub_return_type",
+        "inferred_type_via_bag",
+        "inferred_type_via_bag_ctx",
+        "sub_return_type_at_arity",
+        "sub_return_type_at_arity_ctx",
+        "symbol_return_type_stated",
+        "symbol_return_type_via_bag_ctx",
+        "expr_type_at_span",
+        "method_call_return_type_via_bag",
+        "find_method_return_type",
+    ];
+    const SITES: &[(&str, usize, &str)] = &[
+        ("build/query_extract/skeleton.rs", 2, "a slot's owner is read from its receiver at extraction: TODO(slot-owner-deferred)"),
+        ("build/cursor_sentinel.rs", 1, "cursor time, not the build: it runs on a finished analysis with the asker's index"),
+    ];
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found: Vec<(String, usize)> = Vec::new();
+    for (path, _layer, stem) in source_files() {
+        let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        if !rel.starts_with("build/")
+            || stem.ends_with("_tests")
+            || stem.ends_with("_test")
+            || stem == "tests"
+            || rel.contains("/tests/")
+        {
+            continue;
+        }
+        let code = without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()));
+        let n: usize = ENTRIES
+            .iter()
+            .map(|entry| {
+                code.match_indices(entry)
+                    .filter(|(at, m)| {
+                        let before = code[..*at].chars().next_back();
+                        let after = code[at + m.len()..].chars().next();
+                        !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                            && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                    })
+                    .count()
+            })
+            .sum();
+        if n > 0 {
+            found.push((rel, n));
+        }
+    }
+    found.sort();
+    let mut want: Vec<(String, usize)> = SITES.iter().map(|(p, n, _)| (p.to_string(), *n)).collect();
+    want.sort();
+    assert_eq!(found, want, "the build asks for a type: record an edge or a witness the registry opens at the read, never the answer");
+}
+
 /// `Never` is a projection of the effect lane, made where the registry
 /// answers an expression or a call and nowhere else (`docs/adr/cfg-tier.md`
 /// §Effects, §Unbinding). A builtin row, a declared type, a plugin override or a

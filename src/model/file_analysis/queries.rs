@@ -567,8 +567,7 @@ impl FileAnalysis {
 
     /// Registry query against `Expr(span)` — the bag attachment the
     /// builder seeds at every meaningful expression node (literals,
-    /// variable reads, method-call invocants, ternaries). Mirror of the
-    /// build-time `Builder::bag_query_expr_span`. `module_index` lets a
+    /// variable reads, method-call invocants, ternaries). `module_index` lets a
     /// recorded `Edge` (e.g. a method-call invocant pointing at an
     /// `Expression(refidx)`) chase cross-file.
     fn bag_query_expr_span(

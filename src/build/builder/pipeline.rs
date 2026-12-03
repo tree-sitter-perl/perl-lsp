@@ -874,9 +874,7 @@ fn build_once(
 impl<'a> Builder<'a> {
     /// Push a `TypeConstraint` shape into the witness bag — Variable
     /// `InferredType` + class-assertion / FirstParam observation when
-    /// the type is a class identity. Walk-time and fold callers go
-    /// through here so `bag_query_variable` sees seeded types
-    /// immediately. Mirrors `FileAnalysis::push_type_constraint`'s
+    /// the type is a class identity. Mirrors `FileAnalysis::push_type_constraint`'s
     /// shape (the FA helper handles enrichment-time pushes after the
     /// builder's bag has been moved into the FA).
     pub(crate) fn push_type_constraint(&mut self, tc: TypeConstraint) {
@@ -970,6 +968,24 @@ impl<'a> Builder<'a> {
             source,
             payload: WitnessPayload::InferredType(ty),
             span: Span { start: span.start, end: span.start },
+        });
+    }
+
+    /// `push_type_constraint` for a value the registry builds at query time
+    /// (a literal's structure over its elements' edges).
+    pub(crate) fn push_value_witness(
+        &mut self,
+        variable: String,
+        scope: ScopeId,
+        at: Point,
+        payload: crate::model::witnesses::WitnessPayload,
+    ) {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessSource};
+        self.push_witness(Witness {
+            attachment: WitnessAttachment::Variable { name: variable, scope },
+            source: WitnessSource::Builder("type_constraint".into()),
+            payload,
+            span: Span { start: at, end: at },
         });
     }
 

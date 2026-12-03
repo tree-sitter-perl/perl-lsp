@@ -1512,9 +1512,9 @@ impl<'a> Builder<'a> {
             // is the empty closed shape.
             if let Some(vt) = self.get_var_text_from_lhs(left) {
                 if vt.starts_with('%') {
-                    inferred = Some(self.hash_literal_type(right));
+                    inferred = Some(self.hash_literal_payload(right));
                 } else if vt.starts_with('@') {
-                    inferred = self.list_literal_type(right);
+                    inferred = self.list_literal_payload(right);
                 }
             }
         }
@@ -1548,12 +1548,7 @@ impl<'a> Builder<'a> {
                 if op == Some(crate::cst::AssignOp::Plain) {
                     self.push_receiver_bless_witness(&vt, right);
                 }
-                self.push_type_constraint(TypeConstraint {
-                    variable: vt,
-                    scope: self.current_scope(),
-                    constraint_span: Span { start: at, end: node.end_position() },
-                    inferred_type: it,
-                });
+                self.push_value_witness(vt, self.current_scope(), at, it);
             }
         }
         // The unresolved single-var case (a cross-file chain that
