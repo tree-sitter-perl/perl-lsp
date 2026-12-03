@@ -31,7 +31,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::file_analysis::{
-    FileAnalysis, HashKeyOwner, InferredType, ParametricType, SymKind,
+    FileAnalysis, HashKeyOwner, InferredType, SymKind,
 };
 
 /// One package/class/namespace's cross-file-visible facts.
@@ -480,42 +480,17 @@ impl Surface {
 /// `Member` edge is both stable and cross-file-resolvable. Container
 /// variants recurse.
 fn despan(t: &InferredType) -> InferredType {
-    use crate::model::witnesses::WitnessAttachment;
-    match t {
-        InferredType::CodeRef { return_edge } => InferredType::CodeRef {
-            return_edge: match return_edge {
-                Some(WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }) => return_edge.clone(),
-                _ => None,
-            },
+    use crate::model::witnesses::{MemberAspect, WitnessAttachment};
+    let despanned = t.rewrite(
+        &mut |t| match t {
+            InferredType::CodeRef { return_edge: Some(WitnessAttachment::Member { aspect: MemberAspect::Returns, .. }) } => None,
+            InferredType::CodeRef { return_edge: Some(_) } => Some(InferredType::CodeRef { return_edge: None }),
+            InferredType::RefTagOf { .. } => Some(InferredType::String),
+            _ => None,
         },
-        InferredType::Sequence(items) => {
-            InferredType::Sequence(items.iter().map(despan).collect())
-        }
-        InferredType::TypeConstraintOf(inner) => {
-            InferredType::TypeConstraintOf(inner.as_deref().map(|i| Box::new(despan(i))))
-        }
-        InferredType::Optional(inner) => InferredType::Optional(Box::new(despan(inner))),
-        InferredType::Union(arms) => arms.map(despan),
-        InferredType::Branded { base, marks } => {
-            InferredType::Branded { base: Box::new(despan(base)), marks: marks.clone() }
-        }
-        InferredType::HashWithKeys { keys, open } => InferredType::HashWithKeys {
-            keys: keys
-                .iter()
-                .map(|(k, v)| (k.clone(), v.as_ref().map(|t| Box::new(despan(t)))))
-                .collect(),
-            open: *open,
-        },
-        InferredType::Parametric(p) => InferredType::Parametric(match p {
-            ParametricType::ResultSet { .. } | ParametricType::Row { .. } => p.clone(),
-            ParametricType::Instance { base, args } => ParametricType::Instance {
-                base: base.clone(),
-                args: args.iter().map(despan).collect(),
-            },
-        }),
-        InferredType::RefTagOf { .. } => InferredType::String,
-        other => other.clone(),
-    }
+        &mut |_| None,
+    );
+    despanned.unwrap_or_else(|| t.clone())
 }
 
 /// The verdict `FreshnessIndex::record` hands back — what a rebuild of one

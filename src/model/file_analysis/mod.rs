@@ -25,6 +25,8 @@ pub use pack_facts::*;
 mod plugin_facts;
 pub use plugin_facts::*;
 mod types;
+mod recursion;
+pub use recursion::{close_pass, DefIndex, Recursion};
 pub use types::*;
 mod dispatch;
 pub use dispatch::*;

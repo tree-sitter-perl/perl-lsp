@@ -8,7 +8,7 @@
 //! shape per write, which is N² keys for N writes to one hash.
 
 use super::*;
-use crate::model::file_analysis::{KeyWrite, WriteKey};
+use crate::model::file_analysis::{Held, KeyWrite, WriteKey};
 
 /// Push one `Extend` delta per `KeyWrite`, on the writes beside the place
 /// it goes through (`PlaceWrites`). For each:
@@ -126,17 +126,17 @@ pub(super) fn extend_in_place(
                 }
                 // An open shape may already hold the key, so what lies below
                 // it is not just this write's path.
-                keys.to_mut().push((k.to_string(), vivify(rest, vtype, *open).map(Box::new)));
+                keys.to_mut().push((k.to_string(), vivify(rest, vtype, *open).map(Held::new)));
                 return true;
             };
             if rest.is_empty() {
                 if widen {
                     return open_shape(open);
                 }
-                if (vtype.is_none() && !replaces) || keys[i].1.as_deref() == vtype {
+                if (vtype.is_none() && !replaces) || keys[i].1.as_ref().map(|held| held.open()).as_deref() == vtype {
                     return false;
                 }
-                keys.to_mut()[i].1 = vtype.cloned().map(Box::new);
+                keys.to_mut()[i].1 = vtype.cloned().map(Held::new);
                 return true;
             }
             if keys[i].1.is_none() {
@@ -144,8 +144,8 @@ pub(super) fn extend_in_place(
             }
             // Grown where it stands: a chain of writes under one key copies
             // the inner list once, not once per write.
-            let inner = keys.to_mut()[i].1.as_deref_mut().expect("checked above");
-            extend_in_place(inner, rest, vtype, replaces, widen)
+            let inner = keys.to_mut()[i].1.as_mut().expect("checked above");
+            inner.edit(|inner| extend_in_place(inner, rest, vtype, replaces, widen))
         }
         // A tuple slot: only the sound moves, retyping an in-bounds slot or
         // appending at exactly `len`. A write past `len` leaves holes, so the
@@ -163,24 +163,24 @@ pub(super) fn extend_in_place(
             }
             if !rest.is_empty() {
                 if i == elems.len() {
-                    elems.push(vivify(rest, vtype, false).unwrap_or(InferredType::Unknown));
+                    elems.to_mut().push(Held::new(vivify(rest, vtype, false).unwrap_or(InferredType::Unknown)));
                     return true;
                 }
-                return extend_in_place(&mut elems[i], rest, vtype, replaces, widen);
+                return elems.to_mut()[i].edit(|elem| extend_in_place(elem, rest, vtype, replaces, widen));
             }
             match (i.cmp(&elems.len()), vtype) {
-                (std::cmp::Ordering::Less, None) if !replaces || elems[i] == InferredType::Unknown => false,
+                (std::cmp::Ordering::Less, None) if !replaces || *elems[i].open() == InferredType::Unknown => false,
                 (std::cmp::Ordering::Less, None) => {
-                    elems[i] = InferredType::Unknown;
+                    elems.to_mut()[i] = Held::new(InferredType::Unknown);
                     true
                 }
-                (std::cmp::Ordering::Less, Some(vt)) if elems[i] == *vt => false,
+                (std::cmp::Ordering::Less, Some(vt)) if *elems[i].open() == *vt => false,
                 (std::cmp::Ordering::Less, Some(vt)) => {
-                    elems[i] = vt.clone();
+                    elems.to_mut()[i] = Held::new(vt.clone());
                     true
                 }
                 (_, vt) => {
-                    elems.push(vt.cloned().unwrap_or(InferredType::Unknown));
+                    elems.to_mut().push(Held::new(vt.cloned().unwrap_or(InferredType::Unknown)));
                     true
                 }
             }
@@ -208,11 +208,11 @@ pub(super) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
     let Some((first, rest)) = hops.split_first() else { return vtype.cloned() };
     match first {
         WriteKey::Hash(k) => Some(InferredType::HashWithKeys {
-            keys: SharedKeys::new(vec![(k.clone(), vivify(rest, vtype, open).map(Box::new))]),
+            keys: SharedKeys::new(vec![(k.clone(), vivify(rest, vtype, open).map(Held::new))]),
             open,
         }),
         WriteKey::Index(0) => {
-            Some(InferredType::Sequence(vec![vivify(rest, vtype, open).unwrap_or(InferredType::Unknown)]))
+            Some(InferredType::Sequence(vec![vivify(rest, vtype, open).unwrap_or(InferredType::Unknown)].into()))
         }
         WriteKey::Index(i) if *i > 0 => Some(InferredType::ArrayRef),
         // A computed key still names the container it writes into.

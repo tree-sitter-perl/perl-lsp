@@ -37,7 +37,7 @@ impl<'a> Builder<'a> {
             self.emit_expr_witness(child);
             elems.push(self.bag_query_expr_span(node_to_span(child))?);
         }
-        (!elems.is_empty()).then(|| InferredType::Sequence(elems))
+        (!elems.is_empty()).then(|| InferredType::Sequence(elems.into()))
     }
 
     pub(super) fn hash_literal_type(&mut self, node: Node<'a>) -> InferredType {
@@ -46,7 +46,7 @@ impl<'a> Builder<'a> {
         let mut flat: Vec<Node<'a>> = Vec::new();
         crate::cst::flatten_list(crate::cst::literal_body(node), &mut flat);
 
-        let mut keys: Vec<(String, Option<Box<InferredType>>)> = Vec::new();
+        let mut keys: Vec<(String, Option<crate::model::file_analysis::Held>)> = Vec::new();
         let mut open = false;
         for item in crate::cst::pair_items(&flat, crate::cst::Spreads::AsUnits) {
             let (elem, v_node) = match item {
@@ -70,7 +70,7 @@ impl<'a> Builder<'a> {
             }
             self.emit_expr_witness(v_node);
             let vt = self.bag_query_expr_span(node_to_span(v_node));
-            keys.push((key, vt.map(Box::new)));
+            keys.push((key, vt.map(crate::model::file_analysis::Held::new)));
         }
         InferredType::HashWithKeys { keys: crate::model::file_analysis::SharedKeys::new(keys), open }
     }
@@ -97,7 +97,7 @@ impl<'a> Builder<'a> {
                 None => return InferredType::ArrayRef,
             }
         }
-        InferredType::Sequence(types)
+        InferredType::Sequence(types.into())
     }
 
     /// Is this constraint-constructor name actually imported here?

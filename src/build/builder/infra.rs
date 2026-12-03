@@ -107,7 +107,7 @@ impl<'a> Builder<'a> {
             variable: "@_".into(),
             scope,
             constraint_span: span,
-            inferred_type: InferredType::Sequence(window),
+            inferred_type: InferredType::Sequence(window.into()),
         });
     }
 

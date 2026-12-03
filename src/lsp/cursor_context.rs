@@ -378,7 +378,7 @@ module_index: Option<&dyn CrossFileLookup>,
             let idx: i32 = idx_node.utf8_text(source).ok()?.parse().ok()?;
             let arr_var = format!("@{}", name);
             analysis.inferred_type_via_bag_ctx(&arr_var, crate::model::witnesses::ReadPoint::position(point), module_index)
-                .and_then(|t| t.element_at(idx).cloned())
+                .and_then(|t| t.element(idx))
         }
         Kind::MethodCallExpression => {
             let invocant_node = node.field(Field::Invocant)?;
