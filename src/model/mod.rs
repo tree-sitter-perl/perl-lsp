@@ -6,5 +6,6 @@ pub mod builtins;
 pub mod conventions;
 pub mod file_analysis;
 pub mod graph;
+pub(crate) mod stack;
 pub mod surface;
 pub mod witnesses;

@@ -297,6 +297,10 @@ pub(super) fn join_slots(
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening),
 ) -> Held {
+    crate::model::stack::with_stack_headroom(|| join_held(x, y, order, trace))
+}
+
+fn join_held(x: &Held, y: &Held, order: &dyn TypeOrder, trace: &mut dyn FnMut(&dyn Fn() -> Widening)) -> Held {
     if x == y {
         return x.clone();
     }
@@ -487,6 +491,10 @@ impl<'o, 't> Graph<'o, 't> {
 
     /// Does `v` hold a recursion, or a pass being closed over, at any depth?
     fn is_recursive(&mut self, v: &InferredType) -> bool {
+        crate::model::stack::with_stack_headroom(|| self.holds_a_recursion(v))
+    }
+
+    fn holds_a_recursion(&mut self, v: &InferredType) -> bool {
         use InferredType as T;
         match v {
             T::Rec(_) | T::RecVar(_) => true,
@@ -602,6 +610,10 @@ impl<'o, 't> Graph<'o, 't> {
         if self.nodes[id].skel.is_some() || self.nodes[id].expanding {
             return;
         }
+        crate::model::stack::with_stack_headroom(|| self.expand_node(id))
+    }
+
+    fn expand_node(&mut self, id: usize) {
         self.nodes[id].expanding = true;
         let source = match self.nodes[id].source.clone() {
             Source::Def(defs, i) => Source::Term(defs[i as usize].clone(), Some(defs)),
@@ -832,14 +844,16 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
         if let Some(t) = &self.terms[class as usize] {
             return t.clone();
         }
-        let t = if self.is_atom(class) {
-            self.skel(class).clone()
-        } else if self.cyclic[class as usize] {
-            let (defs, at) = self.recursion(self.scc[class as usize]);
-            InferredType::Rec(Recursion { defs, root: at[&class] })
-        } else {
-            self.filled(class, &mut |r, kid| r.term(kid))
-        };
+        let t = crate::model::stack::with_stack_headroom(|| {
+            if self.is_atom(class) {
+                self.skel(class).clone()
+            } else if self.cyclic[class as usize] {
+                let (defs, at) = self.recursion(self.scc[class as usize]);
+                InferredType::Rec(Recursion { defs, root: at[&class] })
+            } else {
+                self.filled(class, &mut |r, kid| r.term(kid))
+            }
+        });
         self.terms[class as usize] = Some(t.clone());
         t
     }
