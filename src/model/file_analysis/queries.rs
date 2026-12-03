@@ -468,7 +468,7 @@ impl FileAnalysis {
         let Some(guard) = ResolveGuard::enter(node) else {
             return None;
         };
-        let result = crate::model::witnesses::with_stack_headroom(|| {
+        let result = crate::model::stack::with_stack_headroom(|| {
             self.method_call_return_type_via_bag_uncached(ref_idx, module_index)
         });
         guard.store(result.clone());
@@ -641,7 +641,7 @@ impl FileAnalysis {
         let Some(guard) = ResolveGuard::enter(node) else {
             return None;
         };
-        let result = crate::model::witnesses::with_stack_headroom(|| {
+        let result = crate::model::stack::with_stack_headroom(|| {
             self.expr_type_at_span_uncached(span, module_index)
         });
         guard.store(result.clone());
