@@ -465,7 +465,7 @@ fn a_postfix_condition_key_is_owned_by_the_value_it_reads() {
         .refs()
         .iter()
         .find(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }) && r.target_name == "loaded")
-        .and_then(|r| r.hash_key_owner().cloned());
+        .and_then(|r| fa.key_owner(r, None));
     assert_eq!(owner, Some(HashKeyOwner::Class("Foo".into())));
 }
 

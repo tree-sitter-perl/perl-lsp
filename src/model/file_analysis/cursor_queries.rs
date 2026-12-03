@@ -61,13 +61,17 @@ impl FileAnalysis {
         self.scope_at(point).and_then(|sc| self.scope(sc).runs_on)
     }
 
-    /// The build-time-resolved owner of the hash key under the cursor —
-    /// from the access ref (`$cfg->{key}`) or the key's def symbol (Moo
-    /// `has`, return-shape keys). `None` = the key is lexical/unowned and
-    /// cross-file queries have nothing to pin on.
-    pub fn hash_key_owner_at(&self, point: Point) -> Option<HashKeyOwner> {
-        if let Some(o) = self.ref_at(point).and_then(|r| r.hash_key_owner()) {
-            return Some(o.clone());
+    /// The owner of the hash key under the cursor — from the access ref
+    /// (`$cfg->{key}`, `key_owner`) or the key's def symbol (Moo `has`,
+    /// return-shape keys). `None` = the key is unowned and cross-file
+    /// queries have nothing to pin on.
+    pub fn hash_key_owner_at(&self, point: Point, module_index: Option<&dyn CrossFileLookup>) -> Option<HashKeyOwner> {
+        if let Some(o) = self
+            .ref_at(point)
+            .filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }))
+            .and_then(|r| self.key_owner(r, module_index))
+        {
+            return Some(o);
         }
         match self.symbol_at(point).map(|s| &s.detail) {
             Some(SymbolDetail::HashKeyDef { owner, .. }) => Some(owner.clone()),
@@ -244,7 +248,7 @@ impl FileAnalysis {
         // Group spans are bare-name tokens with no recorded access shape.
         if let Some(g) = self.field_group_at(point) {
             return self
-                .field_group_spans(&g)
+                .field_group_spans(&g, module_index)
                 .into_iter()
                 .map(|s| (s, AccessKind::Read))
                 .collect();
@@ -253,7 +257,7 @@ impl FileAnalysis {
         // access on the same `my %h` — keyed by the variable's `def_scope`, so a
         // shadowing `%h` in an inner block stays its own set — is one renameable
         // unit, single-file (no owner reaches another file).
-        if let Some(pairs) = self.lexical_hash_key_refs(point) {
+        if let Some(pairs) = self.lexical_hash_key_refs(point, module_index) {
             return pairs;
         }
         if let Some((target_id, include_decl)) = self.resolve_target_at(point, module_index) {
@@ -273,12 +277,12 @@ impl FileAnalysis {
     /// Matched on the owner's `def_scope` (the `%h` declaration) so an unrelated
     /// or shadowing same-named hash never bleeds in. Single-file by nature — a
     /// `my` lexical is unreachable from another file.
-    fn lexical_hash_key_refs(&self, point: Point) -> Option<Vec<(Span, AccessKind)>> {
+    fn lexical_hash_key_refs(&self, point: Point, module_index: Option<&dyn CrossFileLookup>) -> Option<Vec<(Span, AccessKind)>> {
         let r = self.ref_at(point)?;
         if !matches!(r.kind, RefKind::HashKeyAccess { .. }) {
             return None;
         }
-        let HashKeyOwner::Variable { name: var, def_scope } = self.hash_key_owner_at(point)? else {
+        let HashKeyOwner::Variable { name: var, def_scope } = self.hash_key_owner_at(point, module_index)? else {
             return None;
         };
         // The owner identifies the variable by (bare name, def_scope): the
@@ -295,9 +299,9 @@ impl FileAnalysis {
                 o.target_name == key
                     && matches!(o.kind, RefKind::HashKeyAccess { .. })
                     && matches!(
-                        o.hash_key_owner(),
+                        self.key_owner(o, module_index),
                         Some(HashKeyOwner::Variable { name: on, def_scope: ds })
-                            if *ds == def_scope && bare(on) == want
+                            if ds == def_scope && bare(&on) == want
                     )
             })
             .map(|o| (o.span, o.access))
@@ -864,7 +868,7 @@ impl FileAnalysis {
     fn rename_field_group(&self, g: &FieldGroup, new_name: &str) -> Vec<(Span, String)> {
         let bare_new = new_name.trim_start_matches(['$', '@', '%']);
         let bare: Vec<(Span, String)> = self
-            .field_group_spans_bare(g)
+            .field_group_spans_bare(g, None)
             .into_iter()
             .map(|s| (s, bare_new.to_string()))
             .collect();
@@ -927,8 +931,8 @@ impl FileAnalysis {
     /// survives a bare-text rewrite), constructor keys at call sites,
     /// reader calls. Sorted, deduped — the uniform currency for both
     /// rename (write the new bare name at each) and references.
-    fn field_group_spans(&self, g: &FieldGroup) -> Vec<Span> {
-        let mut spans = self.field_group_spans_bare(g);
+    fn field_group_spans(&self, g: &FieldGroup, module_index: Option<&dyn CrossFileLookup>) -> Vec<Span> {
+        let mut spans = self.field_group_spans_bare(g, module_index);
         for a in self
             .class_projections(g)
         {
@@ -944,7 +948,7 @@ impl FileAnalysis {
     /// The bare-name spellings only (variable, decl token, ctor keys,
     /// reader calls) — the set a rename writes the plain new name at.
     /// Name-mapped members re-derive their own names instead.
-    fn field_group_spans_bare(&self, g: &FieldGroup) -> Vec<Span> {
+    fn field_group_spans_bare(&self, g: &FieldGroup, module_index: Option<&dyn CrossFileLookup>) -> Vec<Span> {
         let mut spans: Vec<Span> = Vec::new();
         // The field variable: decl + every body use. Moo attrs have no
         // variable side; their decl token contributes directly.
@@ -958,7 +962,7 @@ impl FileAnalysis {
         }
         // Constructor keys at call sites.
         if let Some(owner) = &g.input {
-            spans.extend(self.input_key_sites(owner, &g.bare));
+            spans.extend(self.input_key_sites(owner, &g.bare, module_index));
         }
         // Reader calls (`$p->x`) and reads (`obj.count`) dispatching to
         // this class.
@@ -979,11 +983,9 @@ impl FileAnalysis {
         // STRICT Class-owner equality: `found_by` broadening would leak
         // other subs' same-named arg keys into the group.
         if self.class_projections(g).any(|a| matches!(a.kind, AttrProjectionKind::InternalKey)) {
-            for r in self.refs() {
-                if let Some(HashKeyOwner::Class(c)) = r.hash_key_owner() {
-                    if c == &g.class && r.target_name == g.bare {
-                        spans.push(r.span);
-                    }
+            for r in self.refs().iter().filter(|r| r.target_name == g.bare && matches!(r.kind, RefKind::HashKeyAccess { .. })) {
+                if matches!(self.key_owner(r, module_index), Some(HashKeyOwner::Class(c)) if c == g.class) {
+                    spans.push(r.span);
                 }
             }
         }
@@ -993,25 +995,22 @@ impl FileAnalysis {
     }
 
     /// The keys this file's calls pass `owner`'s callable by the name `bare`.
-    fn input_key_sites(&self, owner: &HashKeyOwner, bare: &str) -> Vec<Span> {
+    fn input_key_sites(&self, owner: &HashKeyOwner, bare: &str, module_index: Option<&dyn CrossFileLookup>) -> Vec<Span> {
         let mut spans = Vec::new();
-        for r in self.refs().iter().filter(|r| r.target_name == bare) {
-            let o = match r.hash_key_owner() {
-                Some(o) => Some(o.clone()),
-                None if r.arg_key_call().is_some() => self.deferred_hash_key_owner(r, None),
-                None => None,
-            };
-            let Some(o) = o else { continue };
-            if o.found_by(owner) || self.declaring_input(&o, None).as_ref() == Some(owner) {
+        for r in self.refs().iter().filter(|r| r.target_name == bare && matches!(r.kind, RefKind::HashKeyAccess { .. })) {
+            let Some(o) = self.key_owner(r, module_index) else { continue };
+            if o.found_by(owner) || self.declaring_input(&o, module_index).as_ref() == Some(owner) {
                 spans.push(r.span);
             }
         }
         spans
     }
 
-    /// A key ref's owner: the one the build or enrichment stamped, else the
-    /// one only the index can say (a call's key, a key read off a variable
-    /// holding a call's value), else the variable's own grouping.
+    /// A key ref's owner: the one the walk stamped (a plugin's, a pack's),
+    /// else the one read with the index (a call's key, the class a
+    /// variable's value is an instance of, the owner the syntax gives a
+    /// lexical's group, the keys of the call a variable holds), else the
+    /// variable's own grouping.
     pub fn key_owner(&self, r: &Ref, module_index: Option<&dyn CrossFileLookup>) -> Option<HashKeyOwner> {
         match r.hash_key_owner() {
             Some(o) if !matches!(o, HashKeyOwner::Variable { .. }) => Some(o.clone()),
@@ -1110,9 +1109,40 @@ impl FileAnalysis {
         if let Some(enclosing) = enclosing_call {
             return self.callee_of(enclosing, module_index).map(|c| c.input_at(self, module_index, key_ref.arg_key_place()));
         }
-        // A variable holding a call's value: the keys that call returns,
-        // found with the index for a file enrichment never stamped.
+        // A key of a variable whose value is an instance: its class's (a
+        // row's are its result class's).
+        if let Some(class) = self.container_key_class(key_ref, module_index) {
+            return Some(HashKeyOwner::Class(class));
+        }
+        // A lexical the syntax gives an owner: a parameter's keys are the
+        // callable's input, a returned lexical's the sub's.
+        if let Some(owner) = self.group_keys_owner(key_ref) {
+            return Some(owner.clone());
+        }
+        // A variable holding a call's value: the keys that call returns.
         self.call_bound_key_owner(key_ref, module_index)
+    }
+
+    /// The owner the syntax gives the key group of the lexical `key_ref`
+    /// reads (`SymbolDetail::Variable::keys_of`).
+    fn group_keys_owner(&self, key_ref: &Ref) -> Option<&HashKeyOwner> {
+        let Some(HashKeyOwner::Variable { name, def_scope }) = key_ref.hash_key_owner() else { return None };
+        self.symbols.named(name).iter().map(|&id| self.symbol(id)).find_map(|s| match &s.detail {
+            SymbolDetail::Variable { keys_of: Some(o), .. } if s.scope == *def_scope => Some(&**o),
+            _ => None,
+        })
+    }
+
+    /// The class whose keys a `$v->{k}` reads: what `$v` holds at the
+    /// read, projected through `hash_key_class`.
+    fn container_key_class(&self, key_ref: &Ref, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
+        let RefKind::HashKeyAccess { var_text, .. } = &key_ref.kind else { return None };
+        if var_text.is_empty() {
+            return None;
+        }
+        let read = key_ref.read_point();
+        let place = Place::variable(self.variable_binding_of(var_text, read.at, key_ref.scope).0);
+        self.subject_type_at(&place, read, module_index)?.hash_key_class().map(str::to_string)
     }
 
     /// Resolve the package a walk-time-unresolved bare call
@@ -1187,7 +1217,7 @@ impl FileAnalysis {
         // An anonymous callable's keys are reached only from this file: no
         // cross-file member carries them, so its call sites are spellings.
         if let Some(owner @ HashKeyOwner::AnonInput { .. }) = &g.input {
-            variable_spans.extend(self.input_key_sites(owner, &g.bare));
+            variable_spans.extend(self.input_key_sites(owner, &g.bare, None));
         }
         let mut decl_spans: Vec<Span> = g
             .spelling_sym

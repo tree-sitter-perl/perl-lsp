@@ -156,7 +156,6 @@ pub fn resolve_symbol_scoped(
         use crate::model::file_analysis::HashKeyOwner;
         match &r.kind {
             RefKind::HashKeyAccess { .. } => {
-                let owner = r.hash_key_owner();
                 // Reach the owning class's group from a consumer-side cursor. The
                 // `bool` is `require_internal`: a `$obj->{attr}` deref carries a
                 // generic `Class` lookup and is a real reference ONLY to an
@@ -164,12 +163,7 @@ pub fn resolve_symbol_scoped(
                 // (DBIC column) isn't a hash slot, so a deref onto one resolves to
                 // nothing. A bridged condition-arg (`search({col})`) resolves to
                 // the column group with no slot requirement.
-                let owner = match owner {
-                    Some(o @ (HashKeyOwner::Bridged { .. } | HashKeyOwner::Class(_) | HashKeyOwner::Input { .. })) => {
-                        Some(o.clone())
-                    }
-                    _ => analysis.deferred_hash_key_owner(r, module_index),
-                };
+                let owner = analysis.key_owner(r, module_index);
                 let target: Option<(String, bool)> = match owner {
                     Some(o @ HashKeyOwner::Input { .. }) => {
                         if let Some(g) = input_group_of_callee(&o, &r.target_name, analysis, idx) {
@@ -395,7 +389,7 @@ pub fn resolve_symbol_scoped(
     }
     Some(match analysis.rename_kind_at(point, module_index)? {
         RenameKind::Variable => ResolvedTarget::Local,
-        RenameKind::HashKey(name) => match analysis.hash_key_owner_at(point) {
+        RenameKind::HashKey(name) => match analysis.hash_key_owner_at(point, module_index) {
             Some(HashKeyOwner::Sub { package, name: sub_name }) => ResolvedTarget::Target(
                 TargetRef::new(name, TargetKind::HashKeyOfSub { package, name: sub_name }, analysis),
             ),

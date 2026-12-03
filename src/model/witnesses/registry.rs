@@ -2125,7 +2125,10 @@ impl ReducerRegistry {
             // reached from the expression reads the member it writes) did not
             // finish, so it settles nothing: the member's value is the rest of
             // that cycle, which the frame it started from folds.
-            if !ladder.untyped_settles && !bag.for_attachment(q.attachment).is_empty() {
+            // A write filed by key whose object is this class's is held
+            // here too (`owned_slot_writes`).
+            let held = !bag.for_attachment(q.attachment).is_empty() || !self.owned_slot_writes(bag, q, state).is_empty();
+            if !ladder.untyped_settles && held {
                 let complete = state.low_cut >= pos;
                 // What the local fold knew of it stands (`X | …`).
                 let open = matches!(v, ReducedValue::Type(InferredType::Open(_)));

@@ -597,7 +597,7 @@ impl<'a> Builder<'a> {
             if let Some(key_node) = node.field(Field::Key) {
                 if let Some((key_text, is_dynamic)) = self.extract_key_text(key_node) {
                     if !is_dynamic {
-                        // Owner resolved in post-pass (`resolve_hash_key_owners`).
+                        // Grouped in post-pass (`group_lexical_hash_keys`); owned at query (`key_owner`).
                         self.add_ref(
                             RefKind::HashKeyAccess {
                                 var_text: var_text.clone().unwrap_or_default(),

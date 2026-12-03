@@ -2308,9 +2308,8 @@ fn owning_callable(
 /// receiver typed by another file, a parent declared in another file — is
 /// still decided here without it, so the declare rule sees the file's own
 /// classes alone. The target is Perl's shape: the write is a ref whose
-/// owner is a late binding (`fold.rs` `resolve_hash_key_owners` /
-/// `fixup_call_bound_hash_key_owners`, `cursor_queries.rs`
-/// `deferred_hash_key_owner`), and "declared" becomes the first write
+/// owner is a late binding (`cursor_queries.rs` `key_owner`, which reads
+/// the lexical's type with the index), and "declared" becomes the first write
 /// whose decided owner is the class, possibly on the query-delayed-facts
 /// deferred carrier.
 ///

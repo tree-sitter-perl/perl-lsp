@@ -189,7 +189,7 @@ fn test_hash_key_def_in_return_gets_sub_owner() {
     );
     if matches!(host_refs[0].kind, RefKind::HashKeyAccess { .. }) {
         assert_eq!(
-            host_refs[0].hash_key_owner().cloned(),
+            fa.key_owner(host_refs[0], None),
             Some(HashKeyOwner::Sub {
                 package: Some("main".to_string()),
                 name: "get_config".to_string()

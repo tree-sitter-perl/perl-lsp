@@ -862,15 +862,10 @@ impl FileAnalysis {
                 (class, r.unqualified_target_name(self.names()).to_string())
             }
             RefKind::HashKeyAccess { .. } => {
-                let class = match r.hash_key_owner() {
-                    Some(HashKeyOwner::Class(c)) | Some(HashKeyOwner::Bridged { class: c }) => {
-                        c.clone()
-                    }
-                    _ => match self.deferred_hash_key_owner(r, module_index)? {
-                        HashKeyOwner::Class(c) | HashKeyOwner::Bridged { class: c } => c,
-                        o @ HashKeyOwner::Input { .. } => o.constructor_class()?.to_string(),
-                        _ => return None,
-                    },
+                let class = match self.key_owner(r, module_index)? {
+                    HashKeyOwner::Class(c) | HashKeyOwner::Bridged { class: c } => c,
+                    o @ HashKeyOwner::Input { .. } => o.constructor_class()?.to_string(),
+                    _ => return None,
                 };
                 (class, r.target_name.clone())
             }

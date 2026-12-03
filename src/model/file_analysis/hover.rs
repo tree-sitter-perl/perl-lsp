@@ -276,8 +276,8 @@ impl FileAnalysis {
                 // package answer through the one resolution goto-def reads.
                 RefKind::PackageRef => {}
                 RefKind::HashKeyAccess { .. } => {
-                    if let Some(owner) = r.hash_key_owner() {
-                        let defs = self.hash_key_defs_for_owner(owner);
+                    if let Some(owner) = self.key_owner(r, module_index) {
+                        let defs = self.hash_key_defs_for_owner(&owner);
                         let matching: Vec<_> = defs.iter()
                             .filter(|d| d.name == r.target_name)
                             .collect();

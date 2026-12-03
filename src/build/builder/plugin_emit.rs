@@ -981,6 +981,14 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+        let mut group_moves = Vec::new();
+        for s in &self.symbols {
+            if let SymbolDetail::Variable { keys_of: Some(owner), .. } = &s.detail {
+                if let Some(to) = adopted(owner) {
+                    group_moves.push((s.id, to));
+                }
+            }
+        }
         let mut ref_moves = Vec::new();
         for (i, r) in self.refs.iter().enumerate() {
             if let Some(crate::model::file_analysis::RefBinding::HashKey { owner, .. }) = &r.binding {
@@ -1003,6 +1011,11 @@ impl<'a> Builder<'a> {
         for (i, to) in ref_moves {
             if let Some(crate::model::file_analysis::RefBinding::HashKey { owner, .. }) = &mut self.refs[i].binding {
                 *owner = to;
+            }
+        }
+        for (sid, to) in group_moves {
+            if let SymbolDetail::Variable { keys_of, .. } = &mut self.symbols[sid.0 as usize].detail {
+                *keys_of = Some(Box::new(to));
             }
         }
     }

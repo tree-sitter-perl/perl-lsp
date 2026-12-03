@@ -341,7 +341,7 @@ impl FileAnalysis {
         let written = self.refs.iter().filter(|r| {
             r.access.is_write()
                 && matches!(r.kind, RefKind::HashKeyAccess { .. })
-                && r.hash_key_owner().is_some_and(|o| o.found_by(owner))
+                && self.key_owner(r, module_index).is_some_and(|o| o.found_by(owner))
         });
         for r in written {
             if !seen.insert(r.target_name.clone()) {

@@ -696,8 +696,8 @@ fn build_once(
     // like backward calls (the walk-time pin only saw subs declared earlier).
     b.pin_unresolved_call_packages();
 
-    // Post-pass 2: resolve hash key owners from type constraints
-    b.resolve_hash_key_owners();
+    // Post-pass 2: each key on a lexical's hash joins that lexical's group.
+    b.group_lexical_hash_keys();
     b.bind_collected_keys();
     b.install_input_keys();
 
@@ -765,14 +765,6 @@ fn build_once(
     // Post-pass: chained hashref-key accesses (`$obj->get_config->{host}`),
     // each bound to its call; the owner is read at query time.
     bphase!("emit_chained_hk_refs", b.emit_chained_hash_key_refs());
-
-    // Post-pass: upgrade Variable-owned hash-key derefs whose variable's
-    // type settled to a class DURING the fold (`my $row = $rs->find(1);
-    // $row->{name}` — the RowOf projection lands mid-fold, after
-    // resolve_hash_key_owners ran). A Class owner routes the key to the
-    // class's defs (DBIC columns, Moo slots); variables without a class
-    // type keep their lexical grouping.
-    bphase!("upgrade_var_hk_owners", b.upgrade_variable_hash_key_owners());
 
     // A returned lexical's keys are the sub's returned keys.
     bphase!("bind_returned_keys", b.bind_returned_keys());
@@ -1081,20 +1073,13 @@ impl<'a> Builder<'a> {
         self.seed_arg_windows();
         self.seed_glob_aliases();
 
-        // Invocant mutations on hash keys.
-        //
-        // Two seeds per typed-owner write: the untyped `mutation` Fact
-        // (key-name completion via `mutated_keys_on_class`) and — when
-        // the owner resolves to a CLASS and the RHS has a recorded span —
-        // a `Member{class, key, Holds} → Edge(Expr(rhs_span))`, the slot's
-        // value as any language's member write states it. The edge routes
-        // through the same canonical chase as implicit-return chains;
-        // `FieldValueReducer` agrees the per-write arms. A `Sub` owner is
-        // not a class and seeds no slot. A write
-        // through an object the build cannot type yet is filed under
-        // `SlotWrites{key}` with its receiver instead: the build has no
-        // index, so the owner is the reader's to decide.
-        let mut mutations: Vec<(HashKeyOwner, String, Span)> = Vec::new();
+        // Hash-key writes as slot values. A write whose owner the walk
+        // stamped with a CLASS (a plugin's) seeds `Member{class, key, Holds}
+        // → Edge(Expr(rhs_span))`, the slot's value as any language's member
+        // write states it; `FieldValueReducer` agrees the per-write arms.
+        // Every other write is filed under `SlotWrites{key}` with its
+        // receiver: whose object it writes is the reader's to decide, with
+        // the index.
         let mut slot_writes: Vec<(String, String, Span, Span)> = Vec::new();
         let mut unowned_writes: Vec<(String, Span, Span, WitnessAttachment)> = Vec::new();
         for r in &self.refs {
@@ -1102,36 +1087,18 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let site = self.slot_write_rhs_span.get(&r.span).cloned();
-            match r.hash_key_owner() {
-                Some(o @ (HashKeyOwner::Class(_) | HashKeyOwner::Sub { .. })) => {
-                    if let (HashKeyOwner::Class(class), Some(site)) = (o, site) {
-                        slot_writes.push((class.clone(), r.target_name.clone(), r.span, site.rhs));
-                    }
-                    mutations.push((o.clone(), r.target_name.clone(), r.span));
+            match (r.hash_key_owner(), site) {
+                (Some(HashKeyOwner::Class(class)), Some(site)) => {
+                    slot_writes.push((class.clone(), r.target_name.clone(), r.span, site.rhs));
                 }
-                // The object written through is not typed yet — its value may
-                // come from a constructor in another file — so the write is
-                // filed by key, and the read decides whose it is.
-                _ => {
-                    if let Some(SlotWriteSite { rhs, receiver: Some(receiver) }) = site {
-                        unowned_writes.push((r.target_name.clone(), r.span, rhs, receiver));
-                    }
+                (Some(HashKeyOwner::Class(_) | HashKeyOwner::Sub { .. }), _) => {}
+                (_, Some(SlotWriteSite { rhs, receiver: Some(receiver) })) => {
+                    unowned_writes.push((r.target_name.clone(), r.span, rhs, receiver));
                 }
+                _ => {}
             }
         }
         unowned_writes.extend(std::mem::take(&mut self.literal_slot_writes));
-        for (owner, key, span) in mutations {
-            self.bag.push(Witness {
-                attachment: WitnessAttachment::HashKey { owner, name: key.clone() },
-                source: WitnessSource::Builder("invocant_mutation".into()),
-                payload: WitnessPayload::Fact {
-                    family: "mutation".into(),
-                    key: "written_at".into(),
-                    value: crate::model::witnesses::FactValue::Str(key),
-                },
-                span,
-            });
-        }
         // Every write is an arm of the slot, typed or not: the build cannot
         // tell `= shift` from `= $app->pg->db` (typed in another file), so
         // the edge is written and the read folds what it reaches.

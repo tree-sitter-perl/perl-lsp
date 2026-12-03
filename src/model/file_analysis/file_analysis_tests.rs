@@ -709,7 +709,7 @@ fn test_phase5_dynamic_method_call_via_constant_folding() {
         })
         .expect("HashKeyDef host owned by get_config");
 
-    let indexed = fa.refs_to_symbol(def.id);
+    let indexed = key_access_refs(&fa, def.id);
     assert!(
         !indexed.is_empty(),
         "dynamic method call via $method='get_config' should link $c->{{host}} back to the def",
@@ -718,8 +718,8 @@ fn test_phase5_dynamic_method_call_via_constant_folding() {
 
 /// Cross-file consumer-side resolution (the phase-5 follow-up, unified).
 /// Consumer has `my $c = Imported::get_config(); $c->{host}`. At build
-/// time we don't know get_config returns HashRef. Enrichment stamps the
-/// access owner with the PRODUCER's package — no consumer-side synthetic
+/// time we don't know get_config returns HashRef. The access's owner,
+/// read with the index, is the PRODUCER's package — no consumer-side synthetic
 /// stub is materialized; the producer's real HashKeyDef is the single
 /// source. rename / references / goto-def all route cross-file through
 /// that owner edge.
@@ -773,7 +773,7 @@ sub get_config { return { host => 'h', port => 1, name => 'n' }; }
         "no consumer-side synthetic HashKeyDef should be injected (producer def is the source)",
     );
 
-    // Enrichment stamps the access owner with the producer's package, so the
+    // The access's owner, read with the index, is the producer's, so the
     // `$c->{host}` access reaches the producer's `host` def cross-file. This
     // owner edge is what rename / references / goto-def walk.
     let hka = fa
@@ -783,7 +783,7 @@ sub get_config { return { host => 'h', port => 1, name => 'n' }; }
         .expect("HashKeyAccess host");
     assert!(
         matches!(
-            hka.hash_key_owner(),
+            fa.key_owner(hka, Some(&idx)),
             Some(HashKeyOwner::Sub { package: Some(p), name })
                 if p == "TestExporter" && name == "get_config"
         ),
@@ -923,12 +923,12 @@ sub get_other  { return { secret => 's', token => 't' }; }
         .expect("HashKeyAccess host");
     assert!(
         matches!(
-            hka.hash_key_owner(),
+            fa.key_owner(hka, Some(&idx)),
             Some(HashKeyOwner::Sub { package: Some(p), name })
                 if p == "Cfg" && name == "get_config"
         ),
-        "called import keeps its enrichment owner stamp, got {:?}",
-        hka.hash_key_owner(),
+        "called import's keys are its producer's, got {:?}",
+        fa.key_owner(hka, Some(&idx)),
     );
     // ...and hash-key completion for its receiver still answers cross-file.
     let keys: std::collections::HashSet<String> = fa
@@ -990,7 +990,7 @@ fn test_phase5_demo_file_shape_resolves_all_access_sites() {
         })
         .expect("Demo::phase5::get_config's HashKeyDef `host`");
 
-    let indexed = fa.refs_to_symbol(def_host.id);
+    let indexed = key_access_refs(&fa, def_host.id);
     // Two $c->{host} accesses — both should resolve to the same def.
     assert_eq!(
         indexed.len(),
@@ -1012,7 +1012,7 @@ fn test_phase5_demo_file_shape_resolves_all_access_sites() {
                 } if name == "get_config")
         })
         .expect("HashKeyDef port");
-    let port_refs = fa.refs_to_symbol(def_port.id);
+    let port_refs = key_access_refs(&fa, def_port.id);
     assert_eq!(
         port_refs.len(),
         1,
@@ -1048,7 +1048,7 @@ fn test_phase5_qualified_sub_call_links_hash_key_access() {
         })
         .expect("HashKeyDef host owned by Sub{Some(Demo::phase5), get_config}");
 
-    let indexed = fa.refs_to_symbol(def.id);
+    let indexed = key_access_refs(&fa, def.id);
     assert!(
             !indexed.is_empty(),
             "qualified call `Demo::phase5::get_config()` should link $c->{{host}} to the def via refs_by_target",
@@ -1087,7 +1087,7 @@ fn test_phase5_hash_key_owner_flows_through_intermediate_sub() {
 
     // The access $c->{host} must link to this def, even though $c was
     // bound to chain_helper() (the intermediate sub with no keys).
-    let indexed = fa.refs_to_symbol(def.id);
+    let indexed = key_access_refs(&fa, def.id);
     assert!(
         !indexed.is_empty(),
         "chain_helper → get_config delegation should flow $c->{{host}} to get_config's HashKeyDef",
@@ -1123,7 +1123,7 @@ fn test_phase5_hash_key_access_links_to_def_symbol() {
     let def_id = def.unwrap().id;
 
     // The `$cfg->{host}` access should be indexed under this symbol.
-    let indexed = fa.refs_to_symbol(def_id);
+    let indexed = key_access_refs(&fa, def_id);
     assert!(
         !indexed.is_empty(),
         "refs_by_target should index $cfg->{{host}} access under the HashKeyDef, got empty"
@@ -1563,27 +1563,10 @@ sub boot {
         "#,
     );
 
-    let mut keys = fa.mutated_keys_on_class("Mojolicious::Routes::Route");
+    let mut keys = fa.mutated_keys_on_class("Mojolicious::Routes::Route", None);
     keys.sort();
-    // Depending on how owners resolve (Class vs Sub), we expect at
-    // least two of the three writes to surface. Exact set is a
-    // function of HashKeyOwner resolution, which isn't in scope
-    // for this spike — just assert the helper plumbs through and
-    // something lands.
-    assert!(
-        !keys.is_empty(),
-        "expected some mutated keys for Mojolicious::Routes::Route, got {:?} \
-             (hash-key witnesses in bag: {})",
-        keys,
-        fa.witnesses
-            .all()
-            .iter()
-            .filter(|w| matches!(
-                &w.attachment,
-                crate::model::witnesses::WitnessAttachment::HashKey { .. }
-            ))
-            .count(),
-    );
+    // `$self` is the class's instance, so every write is the class's.
+    assert_eq!(keys, ["counter", "custom", "name"]);
 }
 
 /// Fluent chain through `resolve_expression_type` public path:
@@ -4007,4 +3990,17 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     assert_eq!(scope.flush_epoch(), 7);
     assert!(!scope.class_is_bridged_to("Shop::Cart"));
     assert_eq!(scope.complete_module_names("Shop"), vec![("Shop::Cart".to_string(), true)]);
+}
+
+/// The key accesses a `HashKeyDef`'s occurrences reach (its references,
+/// owner read at query time).
+fn key_access_refs(fa: &FileAnalysis, def: SymbolId) -> Vec<usize> {
+    let at = fa.symbol(def).selection_span.start;
+    let spans: std::collections::HashSet<Span> = fa.find_occurrences(at, None).into_iter().map(|(s, _)| s).collect();
+    fa.refs()
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches!(r.kind, RefKind::HashKeyAccess { .. }) && spans.contains(&r.span))
+        .map(|(i, _)| i)
+        .collect()
 }
