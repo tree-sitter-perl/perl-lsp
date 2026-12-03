@@ -900,7 +900,7 @@ has 'logger' => (is => 'ro', isa => \"InstanceOf['Log::Any']\", handles => { log
         .collect();
     assert_eq!(log_sym.len(), 1, "handles delegation synthesizes method");
     // Provenance confirms this came from framework synthesis
-    match fa.return_type_provenance(log_sym[0].id) {
+    match fa.return_type_provenance(log_sym[0].id, None) {
         TypeProvenance::FrameworkSynthesis { framework, reason } => {
             assert!(
                 framework == "Moo" || framework == "Moose",

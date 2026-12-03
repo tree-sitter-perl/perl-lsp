@@ -773,8 +773,8 @@ impl<'a> Builder<'a> {
     /// Walk an `anonymous_subroutine_expression` (a `sub { ... }`
     /// arg literal). Ensures a Symbol of kind `Sub` exists with the
     /// conventional name `(anon)` so the per-scope arity / return
-    /// machinery (`emit_arity_return_witnesses`,
-    /// `seed_return_types_from_bag`, plugin-priority writeback) finds
+    /// machinery (`emit_arity_return_witnesses`, plugin-priority
+    /// writeback) finds
     /// the sub uniformly with named subs — no special-case for "this
     /// is an anonymous body." The Symbol's `span` matches the scope's
     /// span exactly so `find_sub_symbol_for_scope` resolves by

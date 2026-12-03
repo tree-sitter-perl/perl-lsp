@@ -1487,7 +1487,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
         // contributed. Critical debugging aid when inference grows
         // complex enough that "the LSP says X" needs to come with
         // "because Y" — without re-running the build.
-        let provenance = match analysis.return_type_provenance(sym.id) {
+        let provenance = match analysis.return_type_provenance(sym.id, Some(&module_index)) {
             file_analysis::TypeProvenance::Inferred => None,
             file_analysis::TypeProvenance::PluginOverride { plugin_id, reason } => {
                 Some(serde_json::json!({

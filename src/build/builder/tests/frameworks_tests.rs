@@ -409,7 +409,7 @@ has app;               # no default; getter has no return type
 
     // Provenance: each accessor flushes a FrameworkSynthesis entry, not
     // PluginOverride (Mojo::Base synthesis is core, not a plugin).
-    match fa.return_type_provenance(writer.id) {
+    match fa.return_type_provenance(writer.id, None) {
         TypeProvenance::FrameworkSynthesis { framework, reason } => {
             assert_eq!(framework, "Mojo::Base");
             assert!(reason.contains("level"), "reason names the attribute");
@@ -420,7 +420,7 @@ has app;               # no default; getter has no return type
         }
         other => panic!("writer provenance must be FrameworkSynthesis, got {other:?}"),
     }
-    match fa.return_type_provenance(getter.id) {
+    match fa.return_type_provenance(getter.id, None) {
         TypeProvenance::FrameworkSynthesis { framework, .. } => {
             assert_eq!(framework, "Mojo::Base");
         }
@@ -628,7 +628,7 @@ has size => (is => 'rw', isa => 'Int');
         .iter()
         .find(|s| s.name == "size" && matches!(&s.detail, SymbolDetail::Sub { params, .. } if params.len() == 1))
         .expect("writer symbol");
-    match fa.return_type_provenance(writer.id) {
+    match fa.return_type_provenance(writer.id, None) {
         TypeProvenance::FrameworkSynthesis { framework, .. } => {
             assert_eq!(framework, "Moo");
         }
