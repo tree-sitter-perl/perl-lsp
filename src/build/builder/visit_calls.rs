@@ -1209,17 +1209,9 @@ impl<'a> Builder<'a> {
             .push((scope, arr_name.to_string(), spans));
     }
 
-    /// Post-fold pass: drain `pending_array_pushes`'s queued
-    /// contributions into `Variable{arr_name, scope} +
-    /// InferredType(Sequence(...))` witnesses. Runs once after the
-    /// fold's passes (`emit_method_call_return_edges` publishes
-    /// `Expression(refidx) → Invoke{..}`), so by
-    /// the time we read each contribution's type, the method-call
-    /// chain has resolved end-to-end. Each contribution's
-    /// `Expr(span)` was queued by `emit_expr_witness` at walk time
-    /// and resolved by `resolve_forward_expr_witnesses` post-walk,
-    /// so `bag_query_expr_span` chases through to the materialized
-    /// type — no per-pass backfill needed here.
+    /// Drain `pending_array_pushes`'s queued contributions into one
+    /// `Variable{arr_name, scope} → Tuple(Expr(arg)…)` witness per array:
+    /// the pushed values, each read at query time, a slot per value.
     pub(super) fn emit_array_push_witnesses(&mut self) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         self.bag.remove_by_source_tag("array_push");
@@ -1241,11 +1233,6 @@ impl<'a> Builder<'a> {
         for key in order {
             let spans = grouped.remove(&key).expect("keyed on insert");
             let (scope, name) = key;
-            let resolved: Vec<InferredType> = spans
-                .iter()
-                .filter_map(|sp| self.bag_query_expr_span(*sp))
-                .collect();
-            if resolved.is_empty() { continue; }
             // Zero-span "applies forever after this point" — matches
             // the chain-assignment / TC-mirror convention. A
             // non-zero scoped span would get filtered out by
@@ -1256,7 +1243,7 @@ impl<'a> Builder<'a> {
             self.push_witness(Witness {
                 attachment: WitnessAttachment::Variable { name, scope },
                 source: WitnessSource::Builder("array_push".into()),
-                payload: WitnessPayload::InferredType(InferredType::Sequence(resolved)),
+                payload: WitnessPayload::Tuple(spans.iter().map(|sp| WitnessAttachment::Expr(*sp)).collect()),
                 span: zero,
             });
         }

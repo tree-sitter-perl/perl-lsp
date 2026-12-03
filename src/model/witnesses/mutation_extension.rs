@@ -2,7 +2,7 @@
 //! shape it lands in (`docs/adr/structural-shapes.md`).
 //!
 //! A write is a DELTA (`WitnessPayload::Extend`): the key it adds and the
-//! type of the value it writes. The shape a read sees is the value standing
+//! value it writes. The shape a read sees is the value standing
 //! at each write with that write's delta laid over it, folded when the place
 //! is read (`ReducerRegistry::lower_extensions`) — never a copy of the grown
 //! shape per write, which is N² keys for N writes to one hash.
@@ -10,8 +10,8 @@
 use super::*;
 use crate::model::file_analysis::{KeyWrite, WriteKey};
 
-/// Push one `Extend` delta per `KeyWrite` that lands in a shape (a hash or
-/// tuple standing at the write, or an object slot's value). For each:
+/// Push one `Extend` delta per `KeyWrite`, on the writes beside the place
+/// it goes through (`PlaceWrites`). For each:
 ///
 /// - unconditional static-key write → the key joins the shape it lands in,
 ///   its value the RHS expression (a write to an already-known key retypes
@@ -20,150 +20,49 @@ use crate::model::file_analysis::{KeyWrite, WriteKey};
 ///   chain crosses a boundary before reaching the binding's scope (nested
 ///   block / closure — execution unknowable) → `widen`: the shape opens.
 ///
-/// A nested write through an object's slot (`$self->{s}{k} = …`) lands in
-/// the slot's value, which every method shares, so its delta goes on
-/// `Member{class, s, Holds}`; every other delta goes on the variable's place, with
-/// a zero-width span at the write — invisible to reads before it.
+/// Nothing here reads the bag: whether a shape stands at the write, and what
+/// the value is, are the read's to ask, with the index. A nested write
+/// through a hash key (`$self->{s}{k} = …`) is also filed under the slot's
+/// `SlotWrites`, since the place may hold an object whose slot `s` every
+/// method shares; the read of `Member{class, s, Holds}` takes it when the
+/// place turns out to be a `class`.
 ///
-/// `bindings[i]` is `key_writes[i]`'s variable binding and its home scope,
-/// resolved by the caller's binder before the bag is borrowed.
-///
-/// Re-emittable: the fold passes `clear = true` (clear-and-emit per
-/// iteration, tag `mutation_extension`) since a write's value and its
-/// object-slot route read types the fold is still settling. Enrichment
-/// passes `false` — post-finalize the bag is append-only — so values and
-/// routes that imported types sharpen land as later deltas at the same
-/// sites, which re-type what the build's deltas said.
+/// `bindings[i]` is `key_writes[i]`'s variable binding and its home scope.
 pub(crate) fn emit_mutation_extension_witnesses(
     bag: &mut WitnessBag,
-    ctx: &BagContext,
+    values: crate::model::file_analysis::NamespaceId,
     key_writes: &[KeyWrite],
-    clear: bool,
     bindings: &[(crate::model::file_analysis::Binding, ScopeId)],
 ) {
     debug_assert_eq!(bindings.len(), key_writes.len());
-    if clear {
-        bag.remove_by_source_tag("mutation_extension");
-    }
-    // Per-var doc order: each write's value is read with the earlier
-    // writes' deltas already in the bag and its own not yet, as Perl
-    // evaluates a right-hand side before it stores.
-    let mut writes: Vec<(&KeyWrite, &(crate::model::file_analysis::Binding, ScopeId))> =
-        key_writes.iter().zip(bindings).collect();
-    writes.sort_by_key(|(w, _)| (&w.var_text, w.span.start));
-    let mut routes = SlotRoutes::default();
-    for (w, (binding, home)) in writes {
+    for (w, (binding, home)) in key_writes.iter().zip(bindings) {
         let place = crate::model::file_analysis::Place::variable(binding.clone());
-        // A delta only grows a shape, so a write where none stands — an
-        // object's own slot, a scalar, a value nothing types — has nothing
-        // to say to the place, and its delta would be dead weight in every
-        // bag that carries it. A nested write through an object's slot
-        // lands in the slot instead.
-        let owner = match (routes.standing_at(bag, ctx, &place, w.span.start), &w.key) {
-            (Standing::Shape, _) => None,
-            (Standing::Object(class), WriteKey::Hash(_)) if !w.path.is_empty() => Some(class),
-            _ => continue,
-        };
-        // Attach where the value the write extends is bound — the scope a
-        // read takes it from — never where the write merely uses it (a
-        // block's own `$v->{k}` access would hide the shape from every read
-        // after the block). Climbing past the write's own scope means the
-        // write may not have run by read time.
+        // Climbing past the write's own scope means the write may not have
+        // run by read time.
         let widen = w.conditional || *home != w.scope;
-        let value = w.rhs_span.and_then(|s| rhs_type(bag, ctx, s)).and_then(|t| match w.rhs_slot {
-            Some(n) => t.element_at(n).cloned(),
-            None => Some(t),
-        });
-        let (attachment, hops) = match (owner, &w.key) {
-            (Some(owner), WriteKey::Hash(slot)) => {
-                (WitnessAttachment::holds_of(owner, ctx.member_spaces.values, slot.clone()), w.path.clone())
-            }
-            _ => (
-                WitnessAttachment::Place(Box::new(place)),
-                std::iter::once(w.key.clone()).chain(w.path.iter().cloned()).collect(),
-            ),
-        };
+        let value = w.rhs_span.map(|s| WrittenValue { expr: WitnessAttachment::Expr(s), slot: w.rhs_slot });
+        let source = WitnessSource::Builder("mutation_extension".into());
+        // Zero-width at the write: invisible to reads before it.
+        let span = Span { start: w.span.start, end: w.span.start };
+        if let (WriteKey::Hash(slot), false) = (&w.key, w.path.is_empty()) {
+            let ext = KeyExtension { hops: w.path.clone(), value: value.clone(), replaces: w.replaces, widen };
+            bag.push(Witness {
+                attachment: WitnessAttachment::SlotWrites { space: values, name: slot.clone() },
+                source: source.clone(),
+                payload: WitnessPayload::SlotWrite {
+                    receiver: WitnessAttachment::Place(Box::new(place.clone())),
+                    value: SlotValue::Extends(ext),
+                },
+                span,
+            });
+        }
+        let hops = std::iter::once(w.key.clone()).chain(w.path.iter().cloned()).collect();
         bag.push(Witness {
-            attachment,
-            source: WitnessSource::Builder("mutation_extension".into()),
+            attachment: WitnessAttachment::PlaceWrites(Box::new(place)),
+            source,
             payload: WitnessPayload::Extend(KeyExtension { hops, value, replaces: w.replaces, widen }),
-            span: Span { start: w.span.start, end: w.span.start },
+            span,
         });
-    }
-}
-
-fn rhs_type(bag: &WitnessBag, ctx: &BagContext, s: Span) -> Option<InferredType> {
-    let reg = ReducerRegistry::with_defaults();
-    let att = WitnessAttachment::Expr(s);
-    let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(ctx));
-    match reg.query(bag, &q) {
-        ReducedValue::Type(t) => Some(t),
-        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
-    }
-}
-
-/// What stands at a write: a shape the write grows, an object whose slot a
-/// nested write lands in, or neither. A delta never changes which (it grows
-/// a shape or does nothing), so the answer moves only where some other
-/// witness of the place does — the place is re-read at a segment boundary
-/// (`SpanIndex::boundary`), never once per write.
-#[derive(Clone)]
-enum Standing {
-    Shape,
-    Object(String),
-    Neither,
-}
-
-impl Standing {
-    fn of(t: Option<InferredType>) -> Standing {
-        match t {
-            Some(InferredType::HashWithKeys { .. } | InferredType::Sequence(_)) => Standing::Shape,
-            Some(t) => t.class_name().map_or(Standing::Neither, |c| Standing::Object(c.to_string())),
-            None => Standing::Neither,
-        }
-    }
-}
-
-#[derive(Default)]
-struct SlotRoutes {
-    current: Option<RouteSegment>,
-}
-
-struct RouteSegment {
-    place: crate::model::file_analysis::Place,
-    others: SpanIndex,
-    at: Point,
-    standing: Standing,
-}
-
-impl SlotRoutes {
-    fn standing_at(
-        &mut self,
-        bag: &WitnessBag,
-        ctx: &BagContext,
-        place: &crate::model::file_analysis::Place,
-        at: Point,
-    ) -> Standing {
-        let same_place = self.current.as_ref().is_some_and(|seg| seg.place == *place);
-        if !same_place {
-            let att = WitnessAttachment::Place(Box::new(place.clone()));
-            // A use's observation (a deref, a numeric context) says how the
-            // value is used, never which class it is, so only a witness that
-            // can bind a value moves the route.
-            let others = SpanIndex::of(bag.iter_attachment_indexed(&att).map(|(_, w)| w).filter(|w| match &w.payload {
-                WitnessPayload::Extend(_) => false,
-                WitnessPayload::Observation(_) => w.payload.binds_value(),
-                _ => true,
-            }));
-            let standing = Standing::of(query_variable_place(bag, ctx, place, ReadPoint::position(at)));
-            self.current = Some(RouteSegment { place: place.clone(), others, at, standing });
-        }
-        let seg = self.current.as_mut().expect("set above");
-        if same_place && seg.others.boundary(seg.at, at) {
-            seg.standing = Standing::of(query_variable_place(bag, ctx, place, ReadPoint::position(at)));
-        }
-        seg.at = at;
-        seg.standing.clone()
     }
 }
 

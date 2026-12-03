@@ -172,6 +172,13 @@ pub enum WitnessAttachment {
     /// back (`docs/adr/cfg-tier.md` §Effects). Kept at the END for bincode
     /// variant-index stability.
     SymbolEffects(SymbolId),
+    /// The writes through `place` (`$v->{k} = …`), as `Extend` deltas. Kept
+    /// beside the place rather than on it: a write grows only a shape, so a
+    /// read of the place lays them over its value only when that value is
+    /// one (`ReducerRegistry::materialize`), and a place that holds an
+    /// object (`$self`) is read as if they were not there. Kept at the END
+    /// for bincode variant-index stability.
+    PlaceWrites(Box<crate::model::file_analysis::Place>),
 }
 
 /// Which of a construct's meeting points a `Join` is.
@@ -458,10 +465,10 @@ impl WitnessPayload {
             WitnessPayload::Tuple(ts) => ts.iter_mut().for_each(|t| f(t)),
             WitnessPayload::SlotWrite { receiver, value } => {
                 f(receiver);
-                f(value);
+                value.for_each_attachment_mut(f);
             }
             WitnessPayload::MarksFrom { from, .. } => f(from),
-            WitnessPayload::Extend(x) => x.value.iter_mut().for_each(|t| t.for_each_attachment_mut(f)),
+            WitnessPayload::Extend(x) => x.for_each_attachment_mut(f),
             WitnessPayload::Invoke { callee, receiver, args } => {
                 match callee {
                     Callee::Value(t) => f(t),
@@ -757,10 +764,11 @@ pub enum WitnessPayload {
     /// the END for bincode variant-index stability.
     Proof,
     /// One write on a `SlotWrites` bucket: the value at `receiver` is the
-    /// object written, `value` what was stored. No reducer claims it; the
-    /// `Member` read that adopts it chases `value`. Kept at the END for
-    /// bincode variant-index stability (bump `EXTRACT_VERSION`).
-    SlotWrite { receiver: WitnessAttachment, value: WitnessAttachment },
+    /// object written, `value` what the write does to the slot. No reducer
+    /// claims it; the `Member` read that adopts it takes `value` as the
+    /// member's own witness. Kept at the END for bincode variant-index
+    /// stability (bump `EXTRACT_VERSION`).
+    SlotWrite { receiver: WitnessAttachment, value: SlotValue },
     /// An effect of evaluating the thing at my attachment: a leaving
     /// expression's own (`Expr(span)`), or one arm of how a callable ends
     /// (`SymbolEffects`, `Member{.., Effects}`). `EffectFold` joins them.
@@ -936,11 +944,11 @@ pub struct KeyExtension {
     /// The keys the write goes through, outermost first (`$v->{a}{b}` is
     /// `[a, b]`).
     pub hops: Vec<crate::model::file_analysis::WriteKey>,
-    /// The written value's type, read BEFORE the write as Perl evaluates
-    /// it: a right-hand side that reads the place it writes
-    /// (`$s->{self} = $s`) sees the shape without this key. A list
-    /// assignment's slot is already taken.
-    pub value: Option<InferredType>,
+    /// The written value, read where the write is folded. A right-hand
+    /// side that reads the place it writes (`$s->{self} = $s`) reads it
+    /// before the statement, as Perl evaluates it, so it sees the shape
+    /// without this key.
+    pub value: Option<WrittenValue>,
     /// The write stores `value` whatever it is (`KeyWrite::replaces`): an
     /// unknown one leaves the key untyped rather than as it was.
     #[serde(default)]
@@ -948,6 +956,48 @@ pub struct KeyExtension {
     /// The write may not have run (conditional, or reached across a scope
     /// boundary): it opens the shape instead of growing it.
     pub widen: bool,
+}
+
+/// The value a write stores: the right-hand side, or one element of it for
+/// a list assignment's slot (`($v->{k}, $x) = f()`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WrittenValue {
+    pub expr: WitnessAttachment,
+    pub slot: Option<i32>,
+}
+
+/// What one `SlotWrite` does to the slot it lands in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SlotValue {
+    /// The slot now holds this value (`$self->{s} = …`).
+    Holds(WitnessAttachment),
+    /// The write lands inside the slot's value (`$self->{s}{k} = …`).
+    Extends(KeyExtension),
+}
+
+impl SlotValue {
+    /// The witness the write is on the member it lands in.
+    pub fn member_payload(&self) -> WitnessPayload {
+        match self {
+            SlotValue::Holds(v) => WitnessPayload::Edge(v.clone()),
+            SlotValue::Extends(x) => WitnessPayload::Extend(x.clone()),
+        }
+    }
+
+    fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
+        match self {
+            SlotValue::Holds(v) => f(v),
+            SlotValue::Extends(x) => x.for_each_attachment_mut(f),
+        }
+    }
+}
+
+impl KeyExtension {
+    fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
+        if let Some(v) = &mut self.value {
+            f(&mut v.expr);
+        }
+    }
 }
 
 /// What an `Invoke` calls.

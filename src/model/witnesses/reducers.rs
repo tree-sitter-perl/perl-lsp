@@ -369,6 +369,13 @@ pub enum ReducedValue {
     Effects(super::types::Ends),
 }
 
+impl ReducedValue {
+    /// A type a write may grow (`InferredType::may_be_shape`).
+    pub fn may_be_shape(&self) -> bool {
+        matches!(self, ReducedValue::Type(t) if t.may_be_shape())
+    }
+}
+
 pub trait WitnessReducer: Send + Sync {
     #[allow(dead_code)] // identity for tracing/debug; see module-level note
     fn name(&self) -> &str;

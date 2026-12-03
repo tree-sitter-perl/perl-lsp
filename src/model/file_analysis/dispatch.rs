@@ -976,12 +976,11 @@ pub enum CallHolder {
 
 /// One `$var->{key} = …` write observed at walk time. The mutation-
 /// extension pass (`witnesses::emit_mutation_extension_witnesses`)
-/// folds these into the variable's structural shape: an unconditional
-/// static-key write extends a closed `HashWithKeys` (the key joins the
-/// shape, its value typed from `rhs_span`); a dynamic key or a
-/// conditionally-executed write switches the shape open
-/// (docs/adr/structural-shapes.md). Persisted so cross-file
-/// enrichment can re-run the pass once imported shapes land.
+/// turns these into deltas a read of the variable folds into its
+/// structural shape: an unconditional static-key write extends a closed
+/// `HashWithKeys` (the key joins the shape, its value read from
+/// `rhs_span`); a dynamic key or a conditionally-executed write switches
+/// the shape open (docs/adr/structural-shapes.md).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KeyWrite {
     pub var_text: String,

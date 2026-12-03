@@ -81,7 +81,6 @@ impl FileAnalysis {
             arrow_deref_sites,
             attr_projections,
             reassigned_vars,
-            key_writes,
             dbic_source_name,
             column_keyed_verbs,
             dynamic_dispatch_sites,
@@ -118,7 +117,6 @@ impl FileAnalysis {
             arrow_deref_sites,
             attr_projections,
             reassigned_vars,
-            key_writes,
             dbic_source_name,
             column_keyed_verbs,
             dynamic_dispatch_sites,
@@ -1351,7 +1349,6 @@ impl FileAnalysis {
             + vcap(&self.guard_sites)
             + vcap(&self.arrow_deref_sites)
             + vcap(&self.attr_projections)
-            + vcap(&self.key_writes)
             + vcap(&self.flow_edges)
             + vcap(&self.loader_config_params)
             + vcap(&self.namespace_ranges);

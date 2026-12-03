@@ -1414,8 +1414,8 @@ impl<'a> Builder<'a> {
             inferred_type: head.clone(),
         });
         // `@_`'s argument window for this scope, headed by the same
-        // invocant (`seed_arg_windows` covers the scopes without one).
-        self.seed_arg_window(scope, span, vec![head]);
+        // invocant, laid after the walk with the scopes that have none.
+        self.arg_window_seeds.push((scope, span, vec![head]));
     }
 
     /// Whether the file calls `pkg`'s sub `name` as a plain function and

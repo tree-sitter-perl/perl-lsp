@@ -426,6 +426,7 @@ fn build_once(
         deferred_named_sub_param_types: Vec::new(),
         method_or_helper_subs: Vec::new(),
         arg_head_consumes: Vec::new(),
+        arg_window_seeds: Vec::new(),
         plain_called_subs: std::collections::HashSet::new(),
         fold_ranges: Vec::new(),
         unreadable,
@@ -857,7 +858,6 @@ fn build_once(
         arrow_deref_sites: b.arrow_deref_sites,
         attr_projections: b.attr_projections,
         reassigned_vars,
-        key_writes: b.key_writes,
         dynamic_dispatch_sites: b.dynamic_dispatch_sites,
         dbic_source_name: b.dbic_source_name,
         column_keyed_verbs: b.plugins.column_keyed_verbs().map(|s| s.to_string()).collect(),
@@ -986,19 +986,14 @@ impl<'a> Builder<'a> {
         )
     }
 
-    /// `@_` at every sub entry the walk did not seed: the argument window,
-    /// headed by the invocant when the sub is a `method` or a named sub of
-    /// a class package (`PackageFacts::is_class`, complete only after the
-    /// walk). `consume_arg_head`
-    /// advanced the window during the walk; a one-element window's tail is
-    /// empty either way, so the head can land here.
+    /// `@_` at every sub entry: the windows the walk saw a head for, and
+    /// at every other sub the window headed by the invocant when the sub is
+    /// a `method` or a named sub of a class package (`PackageFacts::is_class`,
+    /// complete only after the walk), each followed by its shifts.
     fn seed_arg_windows(&mut self) {
-        use crate::model::witnesses::WitnessAttachment;
         let facts = self.package_facts();
-        let seeded = |scope: &crate::model::file_analysis::Scope| {
-            let args = crate::model::file_analysis::Place::variable(crate::model::file_analysis::Binding::Arguments(scope.id));
-            self.bag.iter_attachment(&WitnessAttachment::Place(Box::new(args))).any(|w| w.span.start == scope.span.start)
-        };
+        let walk_seeds = std::mem::take(&mut self.arg_window_seeds);
+        let seeded = |scope: &crate::model::file_analysis::Scope| walk_seeds.iter().any(|(s, ..)| *s == scope.id);
         let method_names = self.method_call_names();
         let mut heads = Vec::new();
         for i in 0..self.scopes.len() {
@@ -1018,6 +1013,9 @@ impl<'a> Builder<'a> {
             // only ever calls it as a plain function.
             let convention = named.is_some_and(|n| !self.is_plain_helper(&pkg, n, &method_names));
             heads.push((scope.id, scope.span, (is_method || (class_pkg && convention)).then(|| InferredType::FirstParam { package: pkg })));
+        }
+        for (id, span, window) in walk_seeds {
+            self.seed_arg_window(id, span, window);
         }
         for (id, span, head) in heads {
             self.seed_arg_window(id, span, head.into_iter().collect());
@@ -1072,6 +1070,14 @@ impl<'a> Builder<'a> {
         };
         self.seed_arg_windows();
         self.seed_glob_aliases();
+        let bindings: Vec<_> =
+            self.key_writes.iter().map(|w| self.binding_of(&w.var_text, w.span.start, w.scope)).collect();
+        crate::model::witnesses::emit_mutation_extension_witnesses(
+            &mut self.bag,
+            crate::model::conventions::PERL_CONVENTIONS.member_spaces.values,
+            &self.key_writes,
+            &bindings,
+        );
 
         // Hash-key writes as slot values. A write whose owner the walk
         // stamped with a CLASS (a plugin's) seeds `Member{class, key, Holds}
@@ -1119,7 +1125,7 @@ impl<'a> Builder<'a> {
                 source: WitnessSource::Builder("slot_write".into()),
                 payload: WitnessPayload::SlotWrite {
                     receiver,
-                    value: WitnessAttachment::Expr(rhs_span),
+                    value: crate::model::witnesses::SlotValue::Holds(WitnessAttachment::Expr(rhs_span)),
                 },
                 span,
             });

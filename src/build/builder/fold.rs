@@ -131,7 +131,7 @@ impl<'a> Builder<'a> {
     /// The fold's passes, once each. Every pass publishes edges or reads
     /// the bag, and none feeds an earlier one, so the edge passes run first
     /// and the readers after them: arity unions, call `Invoke`s and the
-    /// member mirrors, then tag narrowing and mutation extension.
+    /// member mirrors, then tag narrowing.
     ///
     /// Each pass is clear-and-emit, so running it again over a settled
     /// bag lands the same witnesses (`build_with_plugins_extra_re_fold`).
@@ -141,31 +141,6 @@ impl<'a> Builder<'a> {
         timed("fold::mc_edges", || self.emit_method_call_return_edges());
         timed("fold::writeback", || self.write_back_sub_return_types());
         timed("fold::tag_narrowing", || self.emit_tag_narrowing_witnesses());
-        timed("fold::mutation_ext", || {
-            let bindings: Vec<_> = self
-                .key_writes
-                .iter()
-                .map(|w| self.binding_of(&w.var_text, w.span.start, w.scope))
-                .collect();
-            let ctx = crate::model::witnesses::BagContext {
-                scopes: &self.scopes,
-                symbols: &self.symbols,
-                package_framework: &self.package_framework,
-                index: crate::model::witnesses::IndexReads::new(None),
-                package_parents: &self.package_parents,
-                app_surface_consumers: &self.app_surface_consumers,
-                lattice: crate::model::conventions::lattice_for(crate::model::conventions::PERL_LANGUAGE),
-
-                member_spaces: crate::model::conventions::member_spaces_for(crate::model::conventions::PERL_LANGUAGE),
-            };
-            crate::model::witnesses::emit_mutation_extension_witnesses(
-                &mut self.bag,
-                &ctx,
-                &self.key_writes,
-                true,
-                &bindings,
-            );
-        });
     }
 
     /// A list destructure of a resultset binds rows: `my ($a, $b) =

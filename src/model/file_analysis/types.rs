@@ -1104,6 +1104,19 @@ impl InferredType {
         ListValues::Exactly(1)
     }
 
+    /// A structure a write can grow: a keyed hash or a tuple
+    /// (`docs/adr/structural-shapes.md`).
+    pub fn is_shape(&self) -> bool {
+        matches!(self, InferredType::HashWithKeys { .. } | InferredType::Sequence(_))
+    }
+
+    /// Some value this may be is a shape: the arms of its defined part
+    /// (`receiver_arms`). A guard can narrow such a value to the shape, so a
+    /// write under the guard may still grow it.
+    pub fn may_be_shape(&self) -> bool {
+        self.receiver_arms().iter().any(InferredType::is_shape)
+    }
+
     /// Array-shaped rep, regardless of element knowledge — the
     /// `is_hash_shaped` twin for `== ArrayRef` gates.
     pub fn is_array_shaped(&self) -> bool {

@@ -70,26 +70,20 @@ impl<'a> Builder<'a> {
     }
 
     /// A bare `shift` consumes `@_`'s head: from the call's end the window
-    /// is the tail, latest-wins like any rebind. Only a shift that certainly
-    /// ran, in no arm of its sub (`control::arm_around`), keeps the window
-    /// known; any other opens it, so later reads answer unknown.
+    /// is the tail. Recorded here and laid by `seed_arg_window`, which
+    /// knows the window it opened. Only a shift that certainly ran, in no
+    /// arm of its sub (`control::arm_around`), keeps the window known; any
+    /// other opens it, so later reads answer unknown.
     pub(super) fn consume_arg_head(&mut self, node: Node<'a>) {
         let Some(scope) = self.enclosing_sub_scope() else { return };
         let conditional = super::control::arm_around(self.syntax, self.source, node, super::control::ArmBound::Sub).is_some();
-        let tail = match self.arg_window_at(node) {
-            Some(InferredType::Sequence(v)) if !conditional => v.into_iter().skip(1).collect(),
-            _ => Vec::new(),
-        };
-        let at = node.end_position();
-        self.arg_head_consumes.push((scope, at, conditional));
-        self.push_arg_window(scope, Span { start: at, end: at }, tail);
+        self.arg_head_consumes.push((scope, node.end_position(), conditional));
     }
 
-    /// Seed `scope`'s argument window at `span` with `window`. A seed laid
-    /// after the walk follows the walk's shifts in the bag, and the
-    /// variable fold is latest-wins in bag order, so the scope's shifts
-    /// are replayed after it: each consumes the head of the window it
-    /// follows, as `consume_arg_head` did at its own point.
+    /// Seed `scope`'s argument window at `span` with `window`, then the
+    /// window after each of the scope's shifts: each consumes the head of
+    /// the window it follows. The window's values are the builder's own,
+    /// so its tails are computed here, never read back from the bag.
     // TODO(source-order-fold): evaluate making the variable fold latest-wins
     // by source position (on the whole-program branch, design/whole-program-residuals.md);
     // a late seed would then lose to the shifts below it and this replay goes.
@@ -163,13 +157,6 @@ impl<'a> Builder<'a> {
     /// Where a read of `node` asks.
     pub(super) fn read_point_of(&self, node: Node<'a>) -> crate::model::witnesses::ReadPoint {
         crate::model::witnesses::ReadPoint { at: node.start_position(), skips: self.runs_before(node) }
-    }
-
-    /// `@_`'s argument window at `node`'s own point: the sub-entry shape
-    /// with every earlier straight-line `shift` consumed. `None` outside a
-    /// sub, or after a shift that may not have run.
-    pub(super) fn arg_window_at(&self, node: Node<'a>) -> Option<InferredType> {
-        self.bag_query_variable("@_", self.scope_at_point(node.start_position()), self.read_point_of(node))
     }
 
     /// Innermost scope containing `point`: `innermost_scope_at` over the

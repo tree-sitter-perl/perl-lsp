@@ -3088,6 +3088,36 @@ impl ReducerRegistry {
         // A variable written N times would otherwise cost N on every read of
         // it, and a chain of `$x = $x->m` reads it once per write.
         let point = (q.attachment.is_temporal() && !live_window_disabled()).then(|| q.point()).flatten();
+        let plain = self.materialize_plain(bag, q, state, point);
+        // A write grows only a shape: a place that can read as nothing else
+        // (an object, a scalar, nothing) reads as if its writes were not
+        // there, and only a shape pays for laying them over it. A value that
+        // may be one (`Maybe<{..}>`) still lays them, since a guard around a
+        // write may have narrowed it to the shape there.
+        let writes = match q.attachment {
+            WitnessAttachment::Place(place) => bag.for_attachment(&WitnessAttachment::PlaceWrites(place.clone())),
+            _ => Vec::new(),
+        };
+        if writes.is_empty() || !self.reduce_materialized(&plain, q).may_be_shape() {
+            return plain;
+        }
+        let adopted = self.owned_slot_writes(bag, q, state);
+        let mut raw = bag.for_attachment(q.attachment);
+        raw.extend(adopted.iter());
+        raw.extend(writes);
+        let grown = self.lower_extensions(bag, q, state, &raw);
+        let grown = Self::grown_witnesses(q.attachment, &raw, &grown);
+        self.materialize_reaching(bag, q, state, Self::splice_grown(&raw, &grown))
+    }
+
+    /// `materialize` without the place's own writes.
+    fn materialize_plain(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        point: Option<ReadPoint>,
+    ) -> Vec<Witness> {
         // The index orders by position alone; a read that skips a statement
         // takes the full list, so the window sees which facts it skips.
         if let Some(live) = point.filter(|p| p.skips.is_none()).and_then(|p| bag.live_at(q.attachment, p.at)) {
@@ -3098,7 +3128,7 @@ impl ReducerRegistry {
         raw.extend(adopted.iter());
         if raw.iter().any(|w| matches!(w.payload, WitnessPayload::Extend(_))) {
             let grown = self.lower_extensions(bag, q, state, &raw);
-            let grown = Self::grown_witnesses(&raw, &grown);
+            let grown = Self::grown_witnesses(q.attachment, &raw, &grown);
             return self.materialize_reaching(bag, q, state, Self::splice_grown(&raw, &grown));
         }
         self.materialize_reaching(bag, q, state, raw)
@@ -3182,6 +3212,7 @@ impl ReducerRegistry {
         let truncations_before = QUERY_REC_TRUNCATIONS.with(|c| c.get());
         for w in bag.for_attachment(bucket_att) {
             let WitnessPayload::SlotWrite { receiver, value } = &w.payload else { continue };
+            let write = value.member_payload();
             let probe = Witness { attachment: bucket_att.clone(), source: w.source.clone(), payload: WitnessPayload::Edge(receiver.clone()), span: w.span };
             let object = self.materialize_raw(bag, &bucket_q, &mut state, vec![&probe], true);
             let mut classes: Vec<&str> = object
@@ -3199,7 +3230,7 @@ impl ReducerRegistry {
                 index.by_class.entry(class.to_string()).or_default().push(Witness {
                     attachment: bucket_att.clone(),
                     source: w.source.clone(),
-                    payload: WitnessPayload::Edge(value.clone()),
+                    payload: write.clone(),
                     span: w.span,
                 });
             }
@@ -3236,7 +3267,7 @@ impl ReducerRegistry {
                 owned.then(|| Witness {
                     attachment: q.attachment.clone(),
                     source: w.source.clone(),
-                    payload: WitnessPayload::Edge(value.clone()),
+                    payload: value.member_payload(),
                     span: w.span,
                 })
             })
@@ -3312,23 +3343,29 @@ impl ReducerRegistry {
                 current = self.extension_base(bag, q, state, raw, &grown, at);
             }
             prev = Some(at);
+            // A place's write grows the shape standing under it and nothing
+            // else; a slot's may create the slot's value.
+            if temporal && !current.as_ref().is_some_and(InferredType::is_shape) {
+                continue;
+            }
+            let value = x.value.as_ref().and_then(|v| self.written_value(bag, q, state, v));
             let Some(base) = current.as_mut() else {
                 // Nothing stands under the write, so it creates the container
                 // its first hop names (Perl autovivifies `$o->{s}{$k} = …`),
                 // open because other writes may fill it too.
-                current = super::vivify(&x.hops, x.value.as_ref(), true);
+                current = super::vivify(&x.hops, value.as_ref(), true);
                 if current.is_some() {
                     last_effective = Some(i);
                 }
                 continue;
             };
             let changed = if temporal {
-                super::extend_in_place(base, &x.hops, x.value.as_ref(), x.replaces, x.widen)
+                super::extend_in_place(base, &x.hops, value.as_ref(), x.replaces, x.widen)
             } else {
                 let mut next = base.clone();
                 // A slot's writes are arms of one value: an arm no type names says
                 // nothing about the others.
-                super::extend_in_place(&mut next, &x.hops, x.value.as_ref(), false, x.widen) && {
+                super::extend_in_place(&mut next, &x.hops, value.as_ref(), false, x.widen) && {
                     *base = crate::model::file_analysis::join(base, &next, class_order(q));
                     true
                 }
@@ -3343,15 +3380,37 @@ impl ReducerRegistry {
         grown
     }
 
-    /// Each grown shape as the witness standing at its delta, in source
-    /// order.
-    fn grown_witnesses(raw: &[&Witness], grown: &[(usize, InferredType)]) -> Vec<(usize, Witness)> {
+    /// The value a write stores, read where the write is folded. The
+    /// right-hand side is an expression, so it reads every place in it at its
+    /// own point: one that reads the place it writes reads it before the
+    /// statement, without this write.
+    fn written_value(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        v: &super::WrittenValue,
+    ) -> Option<InferredType> {
+        let t = self.operand_type(bag, q, state, Point::default(), &v.expr)?;
+        match v.slot {
+            Some(n) => t.element_at(n).cloned(),
+            None => Some(t),
+        }
+    }
+
+    /// Each grown shape as the witness standing at its delta, on the place
+    /// read, in source order.
+    fn grown_witnesses(
+        att: &WitnessAttachment,
+        raw: &[&Witness],
+        grown: &[(usize, InferredType)],
+    ) -> Vec<(usize, Witness)> {
         let mut out: Vec<(usize, Witness)> = grown
             .iter()
             .map(|(i, t)| {
                 let w = raw[*i];
                 let grown = Witness {
-                    attachment: w.attachment.clone(),
+                    attachment: att.clone(),
                     source: w.source.clone(),
                     payload: WitnessPayload::InferredType(t.clone()),
                     span: w.span,
@@ -3393,7 +3452,7 @@ impl ReducerRegistry {
         grown: &[(usize, InferredType)],
         at: Point,
     ) -> Option<InferredType> {
-        let grown = Self::grown_witnesses(raw, grown);
+        let grown = Self::grown_witnesses(q.attachment, raw, grown);
         let base_q = q.derive(q.attachment).with_arity(None).with_receiver(None).with_args(Vec::new());
         let base_q = match q.attachment.is_temporal() {
             true => base_q.at(Some(ReadPoint { at, skips: q.point().and_then(|p| p.skips) })),
