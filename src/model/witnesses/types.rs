@@ -350,6 +350,20 @@ impl WitnessAttachment {
         )
     }
 
+    /// Does this attachment answer what a callable returns? Its cycle on
+    /// itself is the callable calling itself, whose value is a
+    /// back-reference to the answer (a parser's `prim` holding the `prim`
+    /// below it). A storage location's cycle is a read of what it held
+    /// before, which its fold reads as an absence.
+    pub fn answers_a_return(&self) -> bool {
+        matches!(
+            self,
+            WitnessAttachment::Symbol(_)
+                | WitnessAttachment::SymbolReturnArm(_)
+                | WitnessAttachment::Member { aspect: MemberAspect::Returns, .. }
+        )
+    }
+
     /// The binding whose whole value this attachment states facts about.
     pub fn variable_binding(&self) -> Option<&crate::model::file_analysis::Binding> {
         match self {

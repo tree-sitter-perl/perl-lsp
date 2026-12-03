@@ -249,6 +249,74 @@ reducer semantics (folds legitimately differ by query point) make naive
 memoization wrong; bounding this is an open design question, not an
 oversight.
 
+**Shapes that share, shapes that recur.** A shape is assembled from other
+answers, and an answer read twice is held twice (`{ a => $x, b => $x }`; a
+sub returning `{ l => $self->f, r => $self->f }`). Both holds are ONE list
+(`Shared`, the allocation behind `HashWithKeys` and `Sequence`), so a chain
+of such reads is a DAG as long as the chain, and no walk unfolds it into the
+tree: equality, ordering, `Debug` and serde remember the allocations they
+have been through, a rewrite memoizes by allocation
+(`InferredType::rewrite` / `any_node`, which every whole-value walker is
+written on), the join remembers the pairs of lists it has joined, and the
+wire form writes a list once and refers to it after. A rendering names a
+list it reaches twice (`{ a: S1, b: S1 } where S1 = …`).
+
+A shape that holds itself (`$n = { prev => $n }` round a loop, a parser's
+node holding the node below it, two subs returning each other's shapes) is a
+recursive type: `μT1. { lhs: T1, rhs: … }`. It is stored as the equations of
+its cycle, `Rec(Recursion { defs, root })`: one shape a def, each referring
+to the others by `RecVar(index)`, the value being `defs[root]`. Every
+recursion is closed (an index is into the nearest enclosing recursion's
+defs), so one moves or compares without its context.
+
+Three rules keep it one value however it was reached
+(`model/file_analysis/recursion.rs`):
+
+- **It is settled as a graph.** Closing a cycle (`close_pass`) and joining
+  through one (`join_slots`) build the graph of the shapes involved, merge
+  the nodes no read can tell apart (partition refinement), and read the
+  cycles back as equations in an order that depends on the graph alone. So
+  equal recursions are equal values with the fewest binders, whichever sub
+  was asked first: a ring of forty subs returning the same shape is `μT1. {
+  next: T1, v: Numeric }`, and `==` on types stays structural. A join never
+  recurses through a recursion; it adds nodes to a finite graph, which is
+  what ends it.
+- **Only a slot holds one.** A value at large is never a `Rec` at its head:
+  it is a shape whose slots (`Held`) hold recursions, so every reader of a
+  head (`match`, the reducers, the lattice) reads it as before. `Held::new`
+  is the one way in, and folds a value that IS a recursion it holds, opened
+  one level, back into that recursion. `Held::open` is the one way out, and
+  it opens: a drill (`key_value`, `element`) answers the value one level
+  down, with its own slots holding the recursion again. The unopened term
+  is visible only inside `model/file_analysis` (`Held::term`), and
+  `Recursion`'s fields are private, so a consumer cannot read a
+  back-reference as a value or forget to open one: there is nothing else to
+  call. Reading deeper than the source text spells is a step per read, so
+  no reader unrolls.
+- **A cycle being solved has a name, never a value.** A callable reached
+  again on its own path, a loop's join reached from its own arm, and a
+  cross-file fan-out reached from one of its files answer
+  `Pending { pass }`: a registry-only value, the name of the frame's answer.
+  What holds it holds the name; what reads into it reads the frame's answer
+  so far (`so_far`, the seed of a fixpoint pass). When the frame answers it
+  closes the name (`QueryState::close_pass`) over its own answer and over
+  every remembered answer that holds it (the memo tables record their
+  holders by name), so no name outlives its frame: `QueryState::leaving`
+  asserts it in every checked build and counts
+  `lattice.pass_name_outlived_pass` in a measured one. A candidate file's
+  answer is remembered across queries (the session memo, a sweep's
+  verdicts) only once it names nothing.
+
+There is no size or depth bound on an answer. What bounds one chase is the
+depth of the chase itself (`QUERY_REC_DEPTH_CAP`): a chain of subs longer
+than it, asked from the top with nothing remembered, is answered as far as
+the chase went.
+
+Known limit: a callable that reads INTO its own answer (`my $r =
+$self->f; return { below => $r, copy => $r->{below} }`) reads nothing of it,
+because a callable is chased once and a join's passes are what say what such
+a read adds. The answer is sound and one level short of the fixed point.
+
 ### Calibration is part of done
 
 Every change to the gate, the lattice, or the emission set re-runs

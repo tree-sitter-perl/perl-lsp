@@ -385,7 +385,7 @@ fn join_lifts_a_plain_arm_into_an_optional() {
 #[test]
 fn join_of_keyed_hashes_is_commutative_and_sorted() {
     let hash = |ks: &[(&str, Option<InferredType>)]| InferredType::HashWithKeys {
-        keys: ks.iter().map(|(k, v)| (k.to_string(), v.clone().map(Box::new))).collect(),
+        keys: ks.iter().map(|(k, v)| (k.to_string(), v.clone().map(Held::new))).collect(),
         open: false,
     };
     let a = hash(&[("port", Some(InferredType::Numeric)), ("host", Some(InferredType::String))]);

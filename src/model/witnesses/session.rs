@@ -474,6 +474,28 @@ pub(super) fn remember_candidate_answer(
     });
 }
 
+/// `remember_candidate_answer` for an answer made earlier in the query,
+/// under the point-free key its sweep verdict has.
+pub(super) fn remember_candidate_verdict(
+    idx: &dyn CrossFileLookup,
+    path: &Path,
+    key: &ConsultVerdictKey,
+    value: &Arc<ReducedValue>,
+) {
+    with_session(idx, |st| {
+        let key = CandidateKey {
+            path: st.intern(path),
+            attachment: key.attachment.clone(),
+            receiver: key.receiver.clone(),
+            arity: key.arity,
+            point: None,
+            framework: key.framework,
+        };
+        st.memo.insert(key, Arc::clone(value));
+        crate::util::ghost_stats::count("session.memo_store");
+    });
+}
+
 fn candidate_key(path: u32, q: &ReducerQuery) -> CandidateKey {
     CandidateKey {
         path,

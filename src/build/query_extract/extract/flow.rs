@@ -449,7 +449,7 @@ pub(super) fn emit_keyed_shapes(st: &mut ExtractState) {
             .collect();
         key_ixs.sort_unstable();
         key_ixs.dedup();
-        let mut keys: Vec<(String, Option<Box<InferredType>>)> =
+        let mut keys: Vec<(String, Option<crate::model::file_analysis::Held>)> =
             key_ixs.iter().map(|&k| (ad.events()[k].text.clone(), None)).collect();
         keys.dedup_by(|a, b| a.0 == b.0);
         let span = e.span();

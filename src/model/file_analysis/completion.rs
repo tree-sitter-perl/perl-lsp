@@ -1277,55 +1277,232 @@ pub(crate) fn format_inferred_type(ty: &InferredType) -> String {
 }
 
 pub(crate) fn format_type_with(ty: &InferredType, vocab: TypeVocab) -> String {
-    let tag = |t: &str| vocab(t).unwrap_or_else(|| t.to_string());
-    match ty {
-        InferredType::ClassName(name) => name.clone(),
-        InferredType::FirstParam { package } => package.clone(),
-        InferredType::HashRef => tag("HashRef"),
-        // Structurally-typed hashes read as plain HashRef on the wire —
-        // the per-key detail drives narrowing, not display (yet).
-        InferredType::HashWithKeys { .. } => tag("HashRef"),
-        InferredType::ArrayRef => tag("ArrayRef"),
-        InferredType::CodeRef { .. } => tag("CodeRef"),
-        InferredType::Regexp => tag("Regexp"),
-        InferredType::Numeric => tag("Numeric"),
-        InferredType::String | InferredType::RefTagOf { .. } => tag("String"),
-        InferredType::Parametric(p) => format_parametric_with(p, vocab),
-        InferredType::Sequence(elems) => {
-            // Angle brackets, not `[...]` — markdown renderers treat
-            // bracketed text as link syntax and either swallow it
-            // or render it as a broken link. Matches the
-            // `Parametric<T1, T2>` style.
-            // Elide long tuples — a 64-slot literal's hover shouldn't be
-            // a wall of element types.
-            let mut parts: Vec<String> =
-                elems.iter().take(4).map(|e| format_type_with(e, vocab)).collect();
-            if elems.len() > 4 {
-                parts.push("…".to_string());
-            }
-            format!("{}<{}>", tag("Sequence"), parts.join(", "))
+    TypeRender::new(vocab, false).render(ty)
+}
+
+/// A type with the keys of its shapes written out: `{ type: String, of: T1 }`.
+/// What `--dump-package` prints beside the label, which reads every keyed
+/// shape as `HashRef`.
+pub(crate) fn format_type_shape(ty: &InferredType) -> String {
+    TypeRender::new(&|_| None, true).render(ty)
+}
+
+/// One rendering of a type. A value that holds itself is written with its
+/// binder (`μT1. { head: Numeric, tail: T1 }`) and never unrolled, and a
+/// shape the value holds more than once is written once and named (`S1`,
+/// listed after `where`), so the text is linear in the value however it
+/// shares.
+struct TypeRender<'v> {
+    vocab: TypeVocab<'v>,
+    /// Write a keyed shape's keys; the label surfaces read it as `HashRef`.
+    keys: bool,
+    /// How many times the rendering reaches each shared list, and each
+    /// shape of a recursion (by its defs and its place in them).
+    reached: std::collections::HashMap<(usize, u32), u32>,
+    /// The name of each one reached more than once, once it has one.
+    names: std::collections::HashMap<(usize, u32), String>,
+    defs: Vec<(String, String)>,
+    /// The recursions the rendering is inside, innermost last: what a
+    /// back-reference refers into.
+    inside: Vec<super::types::Shared<InferredType>>,
+    recursions: usize,
+}
+
+/// A shared list's key in the tables: no recursion has this many shapes.
+const LIST: u32 = u32::MAX;
+
+impl<'v> TypeRender<'v> {
+    fn new(vocab: TypeVocab<'v>, keys: bool) -> Self {
+        TypeRender {
+            vocab,
+            keys,
+            reached: Default::default(),
+            names: Default::default(),
+            defs: Vec::new(),
+            inside: Vec::new(),
+            recursions: 0,
         }
-        InferredType::TypeConstraintOf(inner) => match inner {
-            Some(i) => format!("{}<{}>", tag("TypeConstraint"), format_type_with(i, vocab)),
-            None => tag("TypeConstraint"),
-        },
-        InferredType::Branded { base, marks } => {
-            let marks: Vec<String> = marks.iter().map(|m| format!("{}={}", m.key, m.value)).collect();
-            format!("{}<{}>", format_type_with(base, vocab), marks.join(", "))
-        }
-        // A language with its own word for the null value writes an
-        // optional as a union with it (php `?string` reads `string|null`).
-        InferredType::Optional(inner) => match vocab("Undef") {
-            Some(null) => format!("{}|{}", format_type_with(inner, vocab), null),
-            None => format!("{}<{}>", tag("Maybe"), format_type_with(inner, vocab)),
-        },
-        InferredType::Undef => tag("Undef"),
-        InferredType::Bool => tag("Bool"),
-        InferredType::Unknown => tag("unknown"),
-        InferredType::Never => tag("never"),
-        InferredType::Union(arms) => arms.iter().map(|a| format_type_with(a, vocab)).collect::<Vec<_>>().join("|"),
-        InferredType::Open(known) => format!("{}|…", format_type_with(known, vocab)),
     }
+
+    fn render(mut self, ty: &InferredType) -> String {
+        // A value that is a recursion read one level out is written as the
+        // recursion.
+        let held = super::types::Held::new(ty.clone());
+        self.count(held.term());
+        let mut out = self.fmt(held.term());
+        if !self.defs.is_empty() {
+            let defs: Vec<String> = self.defs.iter().map(|(n, d)| format!("{n} = {d}")).collect();
+            out = format!("{} where {}", out, defs.join("; "));
+        }
+        out
+    }
+
+    fn tag(&self, t: &str) -> String {
+        (self.vocab)(t).unwrap_or_else(|| t.to_string())
+    }
+
+    fn first_reach(&mut self, key: (usize, u32)) -> bool {
+        let n = self.reached.entry(key).or_insert(0);
+        *n += 1;
+        *n == 1
+    }
+
+    /// Count what the rendering will go through, each one's parts once.
+    fn count(&mut self, ty: &InferredType) {
+        match ty {
+            InferredType::HashWithKeys { keys, .. } if self.keys => {
+                if self.first_reach((keys.addr(), LIST)) {
+                    keys.iter().filter_map(|(_, v)| v.as_ref()).for_each(|t| self.count(t.term()));
+                }
+            }
+            InferredType::Sequence(elems) => {
+                if self.first_reach((elems.addr(), LIST)) {
+                    elems.iter().take(SEQUENCE_SHOWN).for_each(|t| self.count(t.term()));
+                }
+            }
+            InferredType::Parametric(ParametricType::Instance { args, .. }) => args.iter().for_each(|t| self.count(t)),
+            InferredType::Union(arms) => arms.iter().for_each(|t| self.count(t)),
+            InferredType::TypeConstraintOf(Some(t)) | InferredType::Optional(t) | InferredType::Open(t) => self.count(t),
+            InferredType::Branded { base, .. } => self.count(base),
+            InferredType::Rec(r) => self.count_def(r.defs().clone(), r.root()),
+            InferredType::RecVar(i) => {
+                if let Some(defs) = self.inside.last().cloned() {
+                    self.count_def(defs, i.get());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn count_def(&mut self, defs: super::types::Shared<InferredType>, i: u32) {
+        if self.first_reach((defs.addr(), i)) {
+            self.inside.push(defs.clone());
+            self.count(&defs[i as usize]);
+            self.inside.pop();
+        }
+    }
+
+    /// A list's text: in place where the value holds it once, else its name.
+    fn shared(&mut self, addr: usize, nests: bool, text: impl FnOnce(&mut Self) -> String) -> String {
+        if !nests || self.reached.get(&(addr, LIST)).copied().unwrap_or(0) < 2 {
+            return text(self);
+        }
+        if let Some(name) = self.names.get(&(addr, LIST)) {
+            return name.clone();
+        }
+        let name = format!("S{}", self.defs.len() + 1);
+        self.names.insert((addr, LIST), name.clone());
+        // Listed in the order the names are first written, outermost first.
+        let at = self.defs.len();
+        self.defs.push((name.clone(), String::new()));
+        self.defs[at].1 = text(self);
+        name
+    }
+
+    /// A shape of a recursion: written out under its binder where the text
+    /// first reaches it, by the binder's name after. One the text reaches
+    /// once has no name to bind.
+    fn fmt_def(&mut self, defs: super::types::Shared<InferredType>, i: u32) -> String {
+        let key = (defs.addr(), i);
+        if let Some(name) = self.names.get(&key) {
+            return name.clone();
+        }
+        let named = self.reached.get(&key).copied().unwrap_or(0) > 1;
+        let name = named.then(|| {
+            self.recursions += 1;
+            let name = format!("T{}", self.recursions);
+            self.names.insert(key, name.clone());
+            name
+        });
+        self.inside.push(defs.clone());
+        let body = self.fmt(&defs[i as usize]);
+        self.inside.pop();
+        match name {
+            Some(name) => format!("μ{name}. {body}"),
+            None => body,
+        }
+    }
+
+    fn fmt(&mut self, ty: &InferredType) -> String {
+        match ty {
+            InferredType::ClassName(name) => name.clone(),
+            InferredType::FirstParam { package } => package.clone(),
+            InferredType::HashRef => self.tag("HashRef"),
+            // Structurally-typed hashes read as plain HashRef on the wire —
+            // the per-key detail drives narrowing, not display (yet).
+            InferredType::HashWithKeys { .. } if !self.keys => self.tag("HashRef"),
+            InferredType::HashWithKeys { keys, open } => {
+                let nests = keys.iter().any(|(_, v)| v.as_ref().is_some_and(|t| holds_list(t.term())));
+                self.shared(keys.addr(), nests, |r| {
+                    let mut parts: Vec<String> = keys
+                        .iter()
+                        .map(|(k, v)| match v {
+                            Some(t) => format!("{k}: {}", r.fmt(t.term())),
+                            None => k.clone(),
+                        })
+                        .collect();
+                    if *open {
+                        parts.push("…".to_string());
+                    }
+                    format!("{{ {} }}", parts.join(", "))
+                })
+            }
+            InferredType::ArrayRef => self.tag("ArrayRef"),
+            InferredType::CodeRef { .. } => self.tag("CodeRef"),
+            InferredType::Regexp => self.tag("Regexp"),
+            InferredType::Numeric => self.tag("Numeric"),
+            InferredType::String | InferredType::RefTagOf { .. } => self.tag("String"),
+            InferredType::Parametric(p) => format_parametric_with(p, self.vocab),
+            InferredType::Sequence(elems) => {
+                // Angle brackets, not `[...]` — markdown renderers treat
+                // bracketed text as link syntax and either swallow it
+                // or render it as a broken link. Matches the
+                // `Parametric<T1, T2>` style.
+                // Elide long tuples — a 64-slot literal's hover shouldn't be
+                // a wall of element types.
+                let nests = elems.iter().take(SEQUENCE_SHOWN).any(|t| holds_list(t.term()));
+                self.shared(elems.addr(), nests, |r| {
+                    let mut parts: Vec<String> = elems.iter().take(SEQUENCE_SHOWN).map(|e| r.fmt(e.term())).collect();
+                    if elems.len() > SEQUENCE_SHOWN {
+                        parts.push("…".to_string());
+                    }
+                    format!("{}<{}>", r.tag("Sequence"), parts.join(", "))
+                })
+            }
+            InferredType::TypeConstraintOf(inner) => match inner {
+                Some(i) => format!("{}<{}>", self.tag("TypeConstraint"), self.fmt(i)),
+                None => self.tag("TypeConstraint"),
+            },
+            InferredType::Branded { base, marks } => {
+                let marks: Vec<String> = marks.iter().map(|m| format!("{}={}", m.key, m.value)).collect();
+                format!("{}<{}>", self.fmt(base), marks.join(", "))
+            }
+            // A language with its own word for the null value writes an
+            // optional as a union with it (php `?string` reads `string|null`).
+            InferredType::Optional(inner) => match (self.vocab)("Undef") {
+                Some(null) => format!("{}|{}", self.fmt(inner), null),
+                None => format!("{}<{}>", self.tag("Maybe"), self.fmt(inner)),
+            },
+            InferredType::Undef => self.tag("Undef"),
+            InferredType::Bool => self.tag("Bool"),
+            InferredType::Unknown | InferredType::Pending { .. } => self.tag("unknown"),
+            InferredType::Never => self.tag("never"),
+            InferredType::Union(arms) => arms.iter().map(|a| self.fmt(a)).collect::<Vec<_>>().join("|"),
+            InferredType::Open(known) => format!("{}|…", self.fmt(known)),
+            InferredType::Rec(r) => self.fmt_def(r.defs().clone(), r.root()),
+            InferredType::RecVar(i) => match self.inside.last().cloned() {
+                Some(defs) => self.fmt_def(defs, i.get()),
+                None => self.tag("unknown"),
+            },
+        }
+    }
+}
+
+/// How many of a tuple's slots a rendering writes.
+const SEQUENCE_SHOWN: usize = 4;
+
+fn holds_list(t: &InferredType) -> bool {
+    t.any_node(&mut |t| matches!(t, InferredType::HashWithKeys { .. } | InferredType::Sequence(_)))
 }
 
 /// The outermost constructor of a type's rendering — the class for a

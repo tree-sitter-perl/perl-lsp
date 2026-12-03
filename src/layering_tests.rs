@@ -411,6 +411,25 @@ fn inferred_type_has_no_production_caller() {
     );
 }
 
+/// A recursion is read by opening it (`Held::open`, the drills): its
+/// equations and back-references mean nothing outside the recursion that
+/// binds them, so nothing outside the type's own module names them. The
+/// compiler holds the reads (`Held::term` and `Recursion`'s accessors are
+/// module-private); this holds the patterns
+/// (`docs/adr/structural-shapes.md`).
+#[test]
+fn a_recursion_is_named_only_by_the_type_module() {
+    let files: Vec<(String, String)> = source_files()
+        .into_iter()
+        .map(|(path, _, _)| (path.to_string_lossy().to_string(), fs::read_to_string(&path).unwrap()))
+        .filter(|(rel, _)| !rel.contains("model/file_analysis/") && !rel.ends_with("layering_tests.rs"))
+        .collect();
+    let seen = count_lines(&files, &|l| {
+        ["::Rec(", "::RecVar(", "RecVar(", "DefIndex", "Recursion {"].iter().any(|n| l.contains(n))
+    });
+    assert!(seen.is_empty(), "a recursion's internals named outside model/file_analysis: {seen:?}");
+}
+
 /// A type query is answered with the index the asker holds: a chain
 /// through another file resolves only there, so an asker that passes
 /// `None` gets an in-file guess and stores or shows it as the answer. The
@@ -1839,9 +1858,10 @@ fn the_chase_reads_the_index_through_its_handle() {
     let seen = count_lines(&files, &|l| l.contains("CrossFileLookup"));
     let allow: &[(&str, usize, &str)] = &[
         ("model/witnesses/index_reads.rs", 7, "the handle itself"),
-        ("model/witnesses/registry.rs", 8, "a memo scope keyed by the index it was opened on (identity only), \
-          and consult helpers handed the handle's own `lookup()`"),
-        ("model/witnesses/session.rs", 14, "resolution sessions keyed by the index's identity; the consult \
+        ("model/witnesses/registry.rs", 10, "a memo scope keyed by the index it was opened on (identity only), \
+          and consult helpers handed the handle's own `lookup()`, among them the two that remember a \
+          candidate's answer once its passes have closed"),
+        ("model/witnesses/session.rs", 15, "resolution sessions keyed by the index's identity; the consult \
           passes the handle's `lookup()`"),
         ("model/witnesses/closedness.rs", 5, "certificates built and checked by the consult, from the handle"),
     ];

@@ -149,7 +149,7 @@ pub fn query_variable_place(
     let reg = ReducerRegistry::with_defaults();
     let mut state = QueryState::new();
     reg.query_variable_place(bag, ctx, place, Some(point), None, &mut state)
-        .map(|t| super::registry::settle_invocant(t, &None, Some(ctx)))
+        .map(|t| super::registry::settle_invocant(state.leaving(t), &None, Some(ctx)))
 }
 
 /// Walk the scope chain from `scope` upward, folding every Variable
@@ -170,5 +170,5 @@ pub fn query_variable_type(
     let reg = ReducerRegistry::with_defaults();
     let mut state = QueryState::new();
     reg.query_variable_with_visited(bag, ctx, var, scope, point, None, &mut state)
-        .map(|t| super::registry::settle_invocant(t, &None, Some(ctx)))
+        .map(|t| super::registry::settle_invocant(state.leaving(t), &None, Some(ctx)))
 }
