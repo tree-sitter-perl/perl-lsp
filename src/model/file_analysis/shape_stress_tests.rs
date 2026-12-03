@@ -6,9 +6,11 @@
 use super::*;
 use std::time::{Duration, Instant};
 
-/// Generous for a release build on a loaded box; a case that is wrong takes
-/// minutes or does not return.
-const WALL: Duration = Duration::from_secs(5);
+/// A hang guard, not a cost bound: `work` (attachments reduced) is the
+/// deterministic budget. Generous for a loaded box in either profile; CI
+/// runs these unoptimized, where the same work takes several times longer.
+/// A case that is wrong takes minutes or does not return.
+const WALL: Duration = Duration::from_secs(if cfg!(debug_assertions) { 60 } else { 5 });
 
 fn build(source: &str) -> FileAnalysis {
     let mut parser = tree_sitter::Parser::new();
