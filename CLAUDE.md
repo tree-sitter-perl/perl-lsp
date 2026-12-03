@@ -15,6 +15,8 @@ gold-corpus/run.pl                      # gold harness (needs release build + in
                                         # not failures. Check `lang-skip 0` in the summary.
 perl-lsp --dump-package <root> <pkg>    # debug type inference for a package
 scripts/equiv/run.sh [<base>]           # whole-analysis equivalence vs base (refactor PRs)
+stress/shapes/run.sh                    # shapes that grow, share and recur, through --check and
+                                        # --heatmap under a wall and a memory bound (needs release build)
 ```
 
 A test that runs a pack-language file through the driver

@@ -1116,6 +1116,8 @@ mod use_map_tests;
 #[cfg(test)]
 mod query_pass_tests;
 #[cfg(test)]
+mod shape_stress_tests;
+#[cfg(test)]
 mod dispatch_tests;
 
 #[cfg(test)]

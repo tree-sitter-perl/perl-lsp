@@ -310,7 +310,9 @@ Three rules keep it one value however it was reached
 There is no size or depth bound on an answer. What bounds one chase is the
 depth of the chase itself (`QUERY_REC_DEPTH_CAP`): a chain of subs longer
 than it, asked from the top with nothing remembered, is answered as far as
-the chase went.
+the chase went. `stress/shapes/` and `shape_stress_tests.rs` hold the
+adversarial cases (chains, diamonds, rings, growing loops, recursion through
+the index) to a wall, a work and a size bound.
 
 Known limit: a callable that reads INTO its own answer (`my $r =
 $self->f; return { below => $r, copy => $r->{below} }`) reads nothing of it,
