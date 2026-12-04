@@ -167,16 +167,72 @@ impl KeyOwners {
 /// One key-owner question's walk: the held values, expressions and sub
 /// returns it is inside, so a value that leads back to one of them names
 /// no owner there. Constructed only by the public entries below.
+#[derive(Clone)]
 pub(crate) struct KeyChase {
     held: Vec<(HashKeyOwner, String)>,
     /// Expressions by file (the analysis' address) and span.
     through: Vec<(usize, Span)>,
     returns: Vec<HashKeyOwner>,
+    /// Every guard the walk has checked, in order: what a remembered
+    /// answer's walk would check again (`KeyOwnersEntry`).
+    visits: Vec<Visit>,
 }
 
 impl KeyChase {
     fn new() -> Self {
-        KeyChase { held: Vec::new(), through: Vec::new(), returns: Vec::new() }
+        KeyChase { held: Vec::new(), through: Vec::new(), returns: Vec::new(), visits: Vec::new() }
+    }
+
+    /// Whether a walk that checked `visits` met none of the guards this
+    /// chase is inside, `base` sub returns deep: then it is the walk a fresh
+    /// question asks, and its answer the same wherever it is asked.
+    /// An expression is matched by span alone, in any file: a walk that
+    /// could have met one is walked again.
+    fn clear_of(&self, visits: &[Visit], base: usize) -> bool {
+        visits.iter().all(|v| match v {
+            Visit::Through(span) => !self.through.iter().any(|(_, s)| s == span),
+            Visit::Held(owner, key) => !self.held.iter().any(|(o, k)| o == owner && k == key),
+            Visit::Return { owner, depth } => base + depth < RETURN_CHAIN_DEPTH && !self.returns.contains(owner),
+        })
+    }
+}
+
+/// A guard a key-owner walk checked: an expression, a held key, a sub
+/// return `depth` returns below the frame that remembers it.
+#[derive(Clone, PartialEq)]
+enum Visit {
+    Through(Span),
+    Held(HashKeyOwner, String),
+    Return { owner: HashKeyOwner, depth: usize },
+}
+
+/// A key-owner question asked of another file: the answer memo holds its
+/// answer for every reader of one request (`docs/adr/answer-memo.md`).
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) enum KeyOwnersQuestion {
+    /// The owners of the keys of what `sub` in `file` returns.
+    Returned { file: CanonicalPath, sub: SymbolId },
+    /// The owners of the keys of the values `file` writes under `owner`'s `key`.
+    Written { file: CanonicalPath, owner: HashKeyOwner, key: String },
+}
+
+/// A remembered answer and the guards its walk checked, sub-return depths
+/// counted from the question. A walk that met a guard of the chase it was
+/// asked in was cut by its path and is not remembered; a remembered one is
+/// served only where it would meet none again (`KeyChase::clear_of`).
+pub(crate) struct KeyOwnersEntry {
+    owners: KeyOwners,
+    visits: Vec<Visit>,
+}
+
+/// A walk that checked more guards than this is not remembered: replaying
+/// it is checking each against the chase.
+const REMEMBERED_VISITS: usize = 512;
+
+impl KeyOwnersEntry {
+    /// How many owners and guards it holds, for the memo's byte cap.
+    pub(crate) fn weight(&self) -> usize {
+        self.owners.len() + self.visits.len()
     }
 }
 
@@ -438,6 +494,7 @@ impl FileAnalysis {
     ) -> KeyOwners {
         use crate::model::witnesses::{Callee, Composite, ProjectionStep, WitnessAttachment, WitnessPayload};
         let at = (self as *const FileAnalysis as usize, value);
+        chase.visits.push(Visit::Through(value));
         if chase.through.contains(&at) {
             return KeyOwners::none();
         }
@@ -538,7 +595,9 @@ impl FileAnalysis {
                     return own;
                 }
                 let sid = sub.id;
-                idx.whole_present(&module).sub_returned_key_owners(sid, index, chase).homed(&module.path)
+                let question = KeyOwnersQuestion::Returned { file: module.path.clone(), sub: sid };
+                shared(question, idx, chase, |chase| idx.whole_present(&module).sub_returned_key_owners(sid, index, chase))
+                    .homed(&module.path)
             }
         }
     }
@@ -574,6 +633,7 @@ impl FileAnalysis {
         use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
         let sub = self.symbol(sid);
         let owner = HashKeyOwner::Sub { package: sub.package.clone(), name: sub.name.clone() };
+        chase.visits.push(Visit::Return { owner: owner.clone(), depth: chase.returns.len() });
         if chase.returns.contains(&owner) || chase.returns.len() >= RETURN_CHAIN_DEPTH {
             return KeyOwners::none();
         }
@@ -603,6 +663,7 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
         chase: &mut KeyChase,
     ) -> KeyOwners {
+        chase.visits.push(Visit::Held(owner.clone(), key.to_string()));
         if chase.held.iter().any(|(o, k)| o == owner && k == key) {
             return KeyOwners::none();
         }
@@ -625,7 +686,9 @@ impl FileAnalysis {
             for m in &homes {
                 let fa = idx.whole_present(m);
                 if !std::ptr::eq(&*fa, self) {
-                    out.union(fa.written_key_owners(owner, key, module_index, chase).homed(&m.path));
+                    let question = KeyOwnersQuestion::Written { file: m.path.clone(), owner: owner.clone(), key: key.to_string() };
+                    let here = shared(question, idx, chase, |chase| fa.written_key_owners(owner, key, module_index, chase));
+                    out.union(here.homed(&m.path));
                 }
             }
             out
@@ -676,6 +739,77 @@ impl FileAnalysis {
             out.union(self.value_key_owners(value, &holder, module_index, chase));
         }
         out
+    }
+}
+
+/// `question`'s answer from the open answer memo, else `walk`'s, remembered
+/// when the walk met no guard of the chase it was asked in. Every reader of
+/// one request asks the same producers again (each site of a key re-walks
+/// the sub that returns the hash), so a request answers each once.
+fn shared(
+    question: KeyOwnersQuestion,
+    idx: &dyn CrossFileLookup,
+    chase: &mut KeyChase,
+    walk: impl FnOnce(&mut KeyChase) -> KeyOwners,
+) -> KeyOwners {
+    use crate::model::witnesses::{key_owners_lookup, key_owners_remember, KeyOwnersLookup};
+    let base = chase.returns.len();
+    let slot = match key_owners_lookup(idx, &question) {
+        KeyOwnersLookup::Hit(entry) if chase.clear_of(&entry.visits, base) => {
+            crate::util::ghost_stats::count("key_owners.memo.hit");
+            if crate::model::witnesses::fold_memo_equiv_enabled() {
+                let fresh = crate::model::witnesses::without_fold_memo(|| walk(&mut chase.clone()));
+                let agree = fresh == entry.owners;
+                crate::util::ghost_stats::count(if agree { "key_owners.memo.equiv.agree" } else { "key_owners.memo.equiv.differ" });
+                if !agree {
+                    log::error!("key-owner memo: {} answered {:?}, a fresh walk {:?}", question_name(&question), entry.owners, fresh);
+                    #[cfg(test)]
+                    panic!("key-owner memo: a remembered answer differs from a fresh walk");
+                }
+            }
+            chase.visits.extend(entry.visits.iter().map(|v| match v {
+                Visit::Return { owner, depth } => Visit::Return { owner: owner.clone(), depth: base + depth },
+                other => other.clone(),
+            }));
+            return entry.owners.clone();
+        }
+        KeyOwnersLookup::Hit(_) => {
+            crate::util::ghost_stats::count("key_owners.memo.path_bound");
+            None
+        }
+        KeyOwnersLookup::Miss(slot) => Some(slot),
+        KeyOwnersLookup::Unshared => None,
+    };
+    let start = chase.visits.len();
+    let owners = walk(chase);
+    if let Some(slot) = slot {
+        let walked = &chase.visits[start..];
+        if walked.len() > REMEMBERED_VISITS {
+            crate::util::ghost_stats::count("key_owners.memo.long_walk");
+        } else if chase.clear_of(walked, base) {
+            let mut visits: Vec<Visit> = Vec::with_capacity(walked.len());
+            for v in walked {
+                let v = match v {
+                    Visit::Return { owner, depth } => Visit::Return { owner: owner.clone(), depth: depth - base },
+                    other => other.clone(),
+                };
+                if !visits.contains(&v) {
+                    visits.push(v);
+                }
+            }
+            crate::util::ghost_stats::count("key_owners.memo.store");
+            key_owners_remember(idx, slot, KeyOwnersEntry { owners: owners.clone(), visits });
+        } else {
+            crate::util::ghost_stats::count("key_owners.memo.cut");
+        }
+    }
+    owners
+}
+
+fn question_name(q: &KeyOwnersQuestion) -> String {
+    match q {
+        KeyOwnersQuestion::Returned { file, sub } => format!("returned keys of sub {} in {}", sub.0, file.display()),
+        KeyOwnersQuestion::Written { file, owner, key } => format!("{owner:?}'s `{key}` written in {}", file.display()),
     }
 }
 

@@ -63,6 +63,7 @@ mod callee;
 pub use callee::*;
 mod key_owners;
 pub use key_owners::KeyOwners;
+pub(crate) use key_owners::{KeyOwnersEntry, KeyOwnersQuestion};
 pub use completion::*;
 mod equiv_dump;
 

@@ -17,6 +17,10 @@ A memo exists only while a `FoldMemoScope` is open, one per thread:
   (the receiver stamp, diagnostics): exactly one bag under exactly one
   lookup, pinned for the scope's life.
 
+- `FoldMemoScope::for_request(index)` — one request: a verb's blocking hop
+  (`Backend::run_query`) and a CLI query (`run_one`). Pins the lookup and no
+  bag, so it admits no registry query, only key-owner questions (Key owners).
+
 `PERL_LSP_NO_FOLD_MEMO=1` leaves every scope closed: the A/B control.
 
 ## Key and validity
@@ -82,6 +86,29 @@ with no index and no scope open opens one for its own duration, so a slot
 read answers by the index wherever it is asked. A `Reentered` read is the
 one answer that still depends on what is in flight above it, which `Taint`
 does not see.
+
+## Key owners
+
+A key-owner question asked of another file — the keys of what a sub there
+returns, the values it writes under an owner's key — is the same question
+for every site that reads the key, and without the memo each site's chase walks it
+again (BMO's `Bugzilla->params->{maintainer}`: 62 sites re-walking
+`params` → `params_as_hash`, 74% of it re-typing the same return arms).
+It is filed as a `MemoAnswer::KeyOwners` entry keyed by the file's path and
+the question, and holds for one resolution epoch of the pinned lookup; a
+lookup the scope does not pin (an origin's `ScopedLookup`) is not shared.
+
+A key-owner walk is cut by its own guards (`KeyChase`: expressions, held
+keys, sub returns, the return-depth cap), not by the registry's frames, so
+an entry carries the guards its walk checked instead of an `Effect`. A walk
+that met a guard of the chase it was asked in was cut by its path and is
+not stored; an entry is served only to a chase whose guards it would meet
+none of, depths counted from where it is asked, and its guards are added
+to that chase's, so an enclosing walk is judged by them too. A served
+answer is therefore the one a fresh walk gives there. Walks that checked
+more than 512 guards are not stored. Under `PERL_LSP_FOLD_MEMO_EQUIV=1`
+every hit is walked again with the memo off and compared
+(`key_owners.memo.equiv.agree` / `differ`).
 
 ## What stays separate
 

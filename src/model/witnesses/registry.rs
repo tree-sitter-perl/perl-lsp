@@ -439,7 +439,7 @@ struct FoldMemo {
     /// query that can reach an index. `Some`: a pass's, which admits exactly
     /// one bag under exactly one lookup (`FoldMemoScope::for_pass`).
     owner: Option<PassOwner>,
-    answers: super::QueryMap<FoldMemoKey, (MemoAnswer, std::sync::Arc<ChaseTrace>)>,
+    answers: super::QueryMap<MemoKey, (MemoAnswer, std::sync::Arc<ChaseTrace>)>,
     /// Estimated bytes `answers` holds (`fold_memo_entry_bytes`).
     bytes: usize,
     /// Keys whose root query is being computed beneath the current one: a
@@ -447,35 +447,53 @@ struct FoldMemo {
     in_flight: Vec<FoldMemoKey>,
 }
 
-/// What one memo entry holds: an attachment's answer, or a `SlotWrites`
-/// bucket's writes grouped by owner (`owned_slot_writes`).
+/// What one memo entry holds: an attachment's answer, a `SlotWrites`
+/// bucket's writes grouped by owner (`owned_slot_writes`), or a key-owner
+/// question asked of another file (`KeyOwnersQuestion`).
 #[derive(Clone)]
 enum MemoAnswer {
     Reduced(std::sync::Arc<ReducedValue>),
     SlotOwners(std::sync::Arc<SlotOwnerIndex>),
+    KeyOwners(std::sync::Arc<crate::model::file_analysis::KeyOwnersEntry>),
+}
+
+/// What an entry is filed under: a registry query, or a key-owner question,
+/// which names its file by path and holds for one resolution epoch of the
+/// lookup the scope pins.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum MemoKey {
+    Fold(FoldMemoKey),
+    KeyOwners(crate::model::file_analysis::KeyOwnersQuestion),
 }
 
 /// A rough charge for one fold-memo entry: the table's slot, the shared
 /// value, and the effect's rungs. The cap bounds the order of magnitude, not
 /// the byte.
-fn fold_memo_entry_bytes(fk: &FoldMemoKey, answer: &MemoAnswer, effect: &ChaseTrace) -> usize {
-    const SLOT: usize = std::mem::size_of::<FoldMemoKey>() + 2 * std::mem::size_of::<usize>();
+fn fold_memo_entry_bytes(key: &MemoKey, answer: &MemoAnswer, effect: &ChaseTrace) -> usize {
+    const SLOT: usize = std::mem::size_of::<MemoKey>() + 2 * std::mem::size_of::<usize>();
     const VALUE: usize = 128;
     const RUNG: usize = 96;
     let value = match answer {
         MemoAnswer::Reduced(_) => VALUE,
         MemoAnswer::SlotOwners(index) => index.by_class.values().map(|ws| VALUE * (ws.len() + 1)).sum(),
+        MemoAnswer::KeyOwners(entry) => VALUE * (entry.weight() + 1),
     };
-    SLOT + value + fk.2.as_ref().map_or(0, |a| a.len()) + effect.rungs.len() * RUNG
+    let args = match key {
+        MemoKey::Fold(fk) => fk.2.as_ref().map_or(0, |a| a.len()),
+        MemoKey::KeyOwners(_) => 0,
+    };
+    SLOT + value + args + effect.rungs.len() * RUNG
 }
 
 /// What a pass-scoped memo may answer for. Addresses, not ids: the scope
 /// borrows both for its whole life, so neither can be freed and reused under
 /// it. Every other bag a cross-file chase reaches (a candidate file, an
 /// enriched overlay copy) can be, which is why only this one is admitted.
+/// A request's scope pins no bag (`FoldMemoScope::for_request`): it admits
+/// no registry query, only the key-owner questions asked under its lookup.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PassOwner {
-    bag: usize,
+    bag: Option<usize>,
     index: Option<usize>,
 }
 
@@ -487,8 +505,18 @@ impl FoldMemo {
     fn admits(&self, bag: &WitnessBag, index: Option<&dyn crate::model::file_analysis::CrossFileLookup>) -> bool {
         match self.owner {
             None => index.is_none(),
-            Some(o) => o.bag == bag as *const _ as usize && o.index == index.map(lookup_addr),
+            Some(o) => o.bag == Some(bag as *const _ as usize) && o.index == index.map(lookup_addr),
         }
+    }
+
+    /// Whether key-owner questions asked under `idx` may be shared here.
+    fn admits_lookup(&self, idx: &dyn crate::model::file_analysis::CrossFileLookup) -> bool {
+        self.owner.is_some_and(|o| o.index == Some(lookup_addr(idx)))
+    }
+
+    /// A request's memo, which no registry query reads.
+    fn pins_no_bag(&self) -> bool {
+        self.owner.is_some_and(|o| o.bag.is_none())
     }
 }
 
@@ -539,9 +567,17 @@ impl<'a> FoldMemoScope<'a> {
         module_index: Option<&'a dyn crate::model::file_analysis::CrossFileLookup>,
     ) -> Self {
         Self::open(Some(PassOwner {
-            bag: bag as *const _ as usize,
+            bag: Some(bag as *const _ as usize),
             index: module_index.map(lookup_addr),
         }))
+    }
+
+    /// A scope for one request (a verb's answer, a `--batch` query) under
+    /// `module_index`, held unchanged for the scope's life: the key-owner
+    /// questions its readers ask of other files are answered once for all of
+    /// them. A moved `resolution_epoch` empties it.
+    pub(crate) fn for_request(module_index: &'a dyn crate::model::file_analysis::CrossFileLookup) -> Self {
+        Self::open(Some(PassOwner { bag: None, index: Some(lookup_addr(module_index)) }))
     }
 
     fn open(owner: Option<PassOwner>) -> Self {
@@ -675,7 +711,7 @@ fn fold_memo_probe(
     let mut bagless = key.clone();
     bagless.0 = 0;
     let fk = fold_memo_key(bagless, q);
-    let hit = with_current_memo(&stamp, |memo| memo.answers.get(&fk).cloned()).flatten();
+    let hit = with_current_memo(&stamp, |memo| memo.answers.get(&MemoKey::Fold(fk.clone())).cloned()).flatten();
     let Some((MemoAnswer::Reduced(cached), effect)) = hit else {
         return Err(Some(Box::new((stamp, fk))));
     };
@@ -698,7 +734,7 @@ fn fold_memo_stamp(bag: &WitnessBag, q: &ReducerQuery) -> Option<FoldMemoStamp> 
         return None;
     }
     Some(FoldMemoStamp {
-        generation: bag.generation(),
+        generation: Some(bag.generation()),
         parents_generation: q.context.map(|ctx| ctx.package_parents.generation()),
         epoch: index.map(|idx| idx.resolution_epoch()),
     })
@@ -720,7 +756,9 @@ fn with_current_memo<T>(stamp: &FoldMemoStamp, f: impl FnOnce(&mut FoldMemo) -> 
         if !stamp.matches(memo) {
             memo.answers.clear();
             memo.bytes = 0;
-            memo.generation = stamp.generation;
+            if let Some(generation) = stamp.generation {
+                memo.generation = generation;
+            }
             if let Some(parents_generation) = stamp.parents_generation {
                 memo.parents_generation = parents_generation;
             }
@@ -734,17 +772,18 @@ fn with_current_memo<T>(stamp: &FoldMemoStamp, f: impl FnOnce(&mut FoldMemo) -> 
 
 /// The generations a probe saw. A query without a context reads no parent
 /// graph, so it leaves the memo's parent generation alone; one without an
-/// index reads no other file, so it leaves the epoch alone.
+/// index reads no other file, so it leaves the epoch alone; a key-owner
+/// question reads no bag of the scope's, so it leaves the generation alone.
 #[derive(Clone, Copy)]
 struct FoldMemoStamp {
-    generation: u64,
+    generation: Option<u64>,
     parents_generation: Option<u64>,
     epoch: Option<u64>,
 }
 
 impl FoldMemoStamp {
     fn matches(&self, memo: &FoldMemo) -> bool {
-        memo.generation == self.generation
+        self.generation.map_or(true, |g| g == memo.generation)
             && self.parents_generation.map_or(true, |p| p == memo.parents_generation)
             && self.epoch.map_or(true, |e| e == memo.epoch)
     }
@@ -768,10 +807,10 @@ fn fold_memo_store(
         return;
     }
     let (stamp, fk) = *fk;
-    fold_memo_insert(&stamp, fk, MemoAnswer::Reduced(std::sync::Arc::clone(result)), effect);
+    fold_memo_insert(&stamp, MemoKey::Fold(fk), MemoAnswer::Reduced(std::sync::Arc::clone(result)), effect);
 }
 
-fn fold_memo_insert(stamp: &FoldMemoStamp, fk: FoldMemoKey, answer: MemoAnswer, effect: &std::sync::Arc<ChaseTrace>) {
+fn fold_memo_insert(stamp: &FoldMemoStamp, fk: MemoKey, answer: MemoAnswer, effect: &std::sync::Arc<ChaseTrace>) {
     FOLD_MEMO.with(|m| {
         if let Some(memo) = m.borrow_mut().as_mut().filter(|memo| stamp.matches(memo)) {
             let charge = fold_memo_entry_bytes(&fk, &answer, effect);
@@ -819,7 +858,7 @@ fn slot_owners_lookup(bag: &WitnessBag, q: &ReducerQuery, bucket: &WitnessAttach
         if memo.in_flight.contains(&fk) {
             return SlotOwnersLookup::Reentered;
         }
-        match memo.answers.get(&fk) {
+        match memo.answers.get(&MemoKey::Fold(fk.clone())) {
             Some((MemoAnswer::SlotOwners(index), effect)) => {
                 SlotOwnersLookup::Hit(std::sync::Arc::clone(index), std::sync::Arc::clone(effect))
             }
@@ -848,6 +887,53 @@ fn slot_owners_building<T>(fk: &FoldMemoKey, build: impl FnOnce() -> T) -> T {
     FOLD_MEMO.with(|m| m.borrow_mut().as_mut().map(|memo| memo.in_flight.push(fk.clone())));
     let _landed = Landed(fk);
     build()
+}
+
+/// How a key-owner question finds its answer in the open memo.
+pub(crate) enum KeyOwnersLookup {
+    Hit(std::sync::Arc<crate::model::file_analysis::KeyOwnersEntry>),
+    /// Not held yet: compute it and file it with `key_owners_remember`.
+    Miss(KeyOwnersSlot),
+    /// No memo may hold it.
+    Unshared,
+}
+
+/// Where a computed key-owner answer is filed, and the epoch it was asked at.
+pub(crate) struct KeyOwnersSlot {
+    stamp: FoldMemoStamp,
+    key: MemoKey,
+}
+
+/// A key-owner question asked of another file under `idx`: answered from a
+/// request's or a pass's memo when one pinning `idx` is open.
+pub(crate) fn key_owners_lookup(
+    idx: &dyn crate::model::file_analysis::CrossFileLookup,
+    question: &crate::model::file_analysis::KeyOwnersQuestion,
+) -> KeyOwnersLookup {
+    if !FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| memo.admits_lookup(idx))) {
+        return KeyOwnersLookup::Unshared;
+    }
+    let stamp = FoldMemoStamp { generation: None, parents_generation: None, epoch: Some(idx.resolution_epoch()) };
+    let key = MemoKey::KeyOwners(question.clone());
+    with_current_memo(&stamp, |memo| match memo.answers.get(&key) {
+        Some((MemoAnswer::KeyOwners(entry), _)) => KeyOwnersLookup::Hit(std::sync::Arc::clone(entry)),
+        _ => KeyOwnersLookup::Miss(KeyOwnersSlot { stamp, key }),
+    })
+    .unwrap_or(KeyOwnersLookup::Unshared)
+}
+
+/// File `entry` where `slot` says, unless the index moved while it was
+/// computed: an answer read across a mutation is no epoch's.
+pub(crate) fn key_owners_remember(
+    idx: &dyn crate::model::file_analysis::CrossFileLookup,
+    slot: KeyOwnersSlot,
+    entry: crate::model::file_analysis::KeyOwnersEntry,
+) {
+    if slot.stamp.epoch != Some(idx.resolution_epoch()) {
+        return;
+    }
+    let no_effect = std::sync::Arc::new(ChaseTrace::default());
+    fold_memo_insert(&slot.stamp, slot.key, MemoAnswer::KeyOwners(std::sync::Arc::new(entry)), &no_effect);
 }
 
 /// A frame's computed subtree (`QueryState::frame`).
@@ -1961,7 +2047,7 @@ impl ReducerRegistry {
         // slot read resolves the bucket's owners by the same index a scoped
         // query does: an index-free answer does not depend on where it is asked.
         let _own_scope = (q.context.and_then(|ctx| ctx.index.answering()).is_none()
-            && FOLD_MEMO.with(|m| m.borrow().is_none())
+            && FOLD_MEMO.with(|m| m.borrow().as_ref().is_none_or(FoldMemo::pins_no_bag))
             && !build_memos_disabled())
         .then(FoldMemoScope::enter);
         let mut state = QueryState::for_query(q);
@@ -3428,7 +3514,7 @@ impl ReducerRegistry {
                 let (owners, effect, settled) = slot_owners_building(&fk, || self.slot_owners(bag, q, &bucket_att));
                 let settled = settled && QUERY_REC_TRUNCATIONS.with(|c| c.get()) == truncations_before;
                 if settled {
-                    fold_memo_insert(&stamp, fk, MemoAnswer::SlotOwners(std::sync::Arc::clone(&owners)), &effect);
+                    fold_memo_insert(&stamp, MemoKey::Fold(fk), MemoAnswer::SlotOwners(std::sync::Arc::clone(&owners)), &effect);
                 } else {
                     crate::util::ghost_stats::count("slot_owners.unsettled");
                 }
