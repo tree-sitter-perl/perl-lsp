@@ -172,8 +172,8 @@ fn a_held_value_is_followed_through_a_ternary() {
     let read = fa.refs().iter().rfind(|r| r.target_name == "order").unwrap();
     assert_eq!(read.span.start.row, 3);
     assert_eq!(
-        fa.key_owner(read, None),
-        Some(HashKeyOwner::Sub { package: Some("B".into()), name: "entries".into() })
+        fa.key_owner(read, None).single(),
+        Some(&HashKeyOwner::Sub { package: Some("B".into()), name: "entries".into() })
     );
 }
 
@@ -184,7 +184,302 @@ fn a_value_written_through_its_own_key_names_no_owner() {
     let src = "package L;\nsub walk { my $n = { job => 1, next => undef }; $n->{next} = $n->{next}{next}; return $n->{next}{job} }\n1;\n";
     let fa = parse(src);
     let read = fa.refs().iter().rfind(|r| r.target_name == "job").unwrap();
-    assert_eq!(fa.key_owner(read, None), None);
+    assert!(fa.key_owner(read, None).is_empty());
     let first = fa.refs().iter().rfind(|r| r.target_name == "next").unwrap();
-    assert!(matches!(fa.key_owner(first, None), Some(HashKeyOwner::Variable { .. })));
+    assert!(matches!(fa.key_owner(first, None).single(), Some(HashKeyOwner::Variable { .. })));
+}
+
+// ---- A value several holders hold: the key's owners are a set ----
+
+/// Index `files` as workspace modules.
+fn indexed(files: &[(&str, &str)]) -> (OpenDocs, ModuleIndex) {
+    let idx = ModuleIndex::new_for_test();
+    for (p, src) in files {
+        idx.register_workspace_module(PathBuf::from(p), Arc::new(parse(src)));
+        idx.insert_workspace_for_test(PathBuf::from(p), parse(src));
+    }
+    (OpenDocs::new(), idx)
+}
+
+/// The set at the `nth` `token` on `row` of the file at `path`.
+fn set_at<'a>(
+    store: &'a OpenDocs,
+    idx: &'a ModuleIndex,
+    fa: &'a FileAnalysis,
+    path: &str,
+    src: &str,
+    row: usize,
+    token: &str,
+    nth: usize,
+) -> CandidateSet<'a> {
+    resolve(
+        store,
+        fa,
+        FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(PathBuf::from(path))),
+        tree_sitter::Point { row, column: col(src, row, token, nth) },
+        Some(idx),
+        OverrideScope::default(),
+    )
+}
+
+/// The read of `key` off the variable `var`.
+fn read_on<'a>(fa: &'a FileAnalysis, key: &str, var: &str) -> &'a crate::model::file_analysis::Ref {
+    fa.refs()
+        .iter()
+        .find(|r| r.target_name == key && matches!(&r.kind, RefKind::HashKeyAccess { var_text, .. } if var_text == var))
+        .unwrap_or_else(|| panic!("no read of {key} off {var}"))
+}
+
+fn renamed(set: &CandidateSet<'_>, to: &str, path: &str) -> Vec<(usize, usize)> {
+    let edits: Vec<RefLocation> = set.rename_edits(to).expect("renames").into_iter().map(|(l, _)| l).collect();
+    sites(&edits, Path::new(path))
+}
+
+const CONF: &str = "package Conf;\n\
+sub get_config { return { host => 'h', port => 1 } }\n\
+sub wrap { my $c = get_config(); print $c->{host}; $c->{extra} = 1; return $c }\n\
+sub wrap2 { my $d = wrap(); print $d->{host}; return $d }\n\
+sub user { my $w = wrap(); print $w->{host}, $w->{extra}; my $v = wrap2(); print $v->{port} }\n\
+sub alias { my $a = get_config(); my $b = $a; print $b->{port} }\n\
+sub with_defaults { my ($o) = @_; $o->{depth} //= 2; return $o }\n\
+sub defaults_user { my $r = with_defaults({ depth => 1 }); print $r->{depth} }\n\
+sub spin { my ($a, $b) = ({ k => 1 }, { k => 2 }); for my $i (1 .. 3) { $a = $b; $b = $a } return $a->{k} }\n\
+1;\n";
+
+const CLIENT: &str = "package Client;\nuse Conf;\n\
+sub run { my $w = Conf::wrap(); print $w->{host}; return $w->{extra} }\n1;\n";
+
+const CONF_PM: &str = "/tmp/hko_conf.pm";
+const CLIENT_PM: &str = "/tmp/hko_client.pm";
+
+fn conf() -> (OpenDocs, ModuleIndex) {
+    indexed(&[(CONF_PM, CONF), (CLIENT_PM, CLIENT)])
+}
+
+#[test]
+fn a_wrapper_reads_its_producers_keys() {
+    let (store, idx) = conf();
+    let fa = idx.workspace_file_for_test(Path::new(CONF_PM)).unwrap();
+    let host = (1, col(CONF, 1, "host", 0));
+    let wrap_host = (2, col(CONF, 2, "host", 0));
+    // The wrapper's own read and its caller's land on the producer's
+    // literal first; the wrapper declares `host` too.
+    for (row, nth) in [(2, 0), (4, 0)] {
+        let defs = set_at(&store, &idx, &fa, CONF_PM, CONF, row, "host", nth).definitions();
+        let got = sites(&defs, Path::new(CONF_PM));
+        assert!(got.contains(&host), "row {row}: {defs:?}");
+        assert_eq!(defs.first().map(|l| (l.span.start.row, l.span.start.column)), Some(host), "producer first, row {row}: {defs:?}");
+        if row == 4 {
+            assert!(got.contains(&wrap_host), "the wrapper declares it too: {defs:?}");
+        }
+    }
+    // References and rename from the producer and from the caller alike.
+    let all = vec![host, wrap_host, (3, col(CONF, 3, "host", 0)), (4, col(CONF, 4, "host", 0))];
+    for (row, nth) in [(1, 0), (4, 0)] {
+        let set = set_at(&store, &idx, &fa, CONF_PM, CONF, row, "host", nth);
+        assert_eq!(sites(&set.references(), Path::new(CONF_PM)), all, "references from row {row}");
+        assert_eq!(sites(&set.references(), Path::new(CLIENT_PM)), vec![(2, col(CLIENT, 2, "host", 0))], "references from row {row}");
+        assert_eq!(renamed(&set, "server", CONF_PM), all, "rename from row {row}");
+        assert_eq!(renamed(&set, "server", CLIENT_PM), vec![(2, col(CLIENT, 2, "host", 0))], "rename from row {row}");
+    }
+    // From the caller in the other file.
+    let client = idx.workspace_file_for_test(Path::new(CLIENT_PM)).unwrap();
+    let set = set_at(&store, &idx, &client, CLIENT_PM, CLIENT, 2, "host", 0);
+    assert_eq!(sites(&set.definitions(), Path::new(CONF_PM)).first(), Some(&host));
+    assert_eq!(sites(&set.references(), Path::new(CONF_PM)), all);
+    assert_eq!(renamed(&set, "server", CONF_PM), all);
+}
+
+#[test]
+fn a_key_only_the_wrapper_writes_is_the_wrappers() {
+    let (store, idx) = conf();
+    let fa = idx.workspace_file_for_test(Path::new(CONF_PM)).unwrap();
+    let extra = (2, col(CONF, 2, "extra", 0));
+    let defs = set_at(&store, &idx, &fa, CONF_PM, CONF, 4, "extra", 0).definitions();
+    assert_eq!(sites(&defs, Path::new(CONF_PM)), vec![extra], "{defs:?}");
+    let client = idx.workspace_file_for_test(Path::new(CLIENT_PM)).unwrap();
+    let set = set_at(&store, &idx, &client, CLIENT_PM, CLIENT, 2, "extra", 0);
+    assert_eq!(sites(&set.definitions(), Path::new(CONF_PM)), vec![extra]);
+    let want = vec![extra, (4, col(CONF, 4, "extra", 0))];
+    assert_eq!(sites(&set.references(), Path::new(CONF_PM)), want);
+    assert_eq!(renamed(&set, "more", CONF_PM), want);
+    let from_wrap = set_at(&store, &idx, &fa, CONF_PM, CONF, 2, "extra", 0);
+    assert_eq!(sites(&from_wrap.references(), Path::new(CLIENT_PM)), vec![(2, col(CLIENT, 2, "extra", 0))]);
+    assert_eq!(renamed(&from_wrap, "more", CONF_PM), want);
+}
+
+#[test]
+fn a_wrapper_of_a_wrapper_keeps_its_owners_in_order() {
+    let (_store, idx) = conf();
+    let fa = idx.workspace_file_for_test(Path::new(CONF_PM)).unwrap();
+    let port = fa.refs().iter().find(|r| r.target_name == "port" && r.span.start.row == 4).unwrap();
+    let owners: Vec<String> = fa.key_owner(port, Some(&idx)).iter().map(|o| o.display_name()).collect();
+    assert_eq!(&owners[..3], ["get_config", "wrap", "wrap2"], "{owners:?}");
+    let (store, _) = (OpenDocs::new(), ());
+    let set = set_at(&store, &idx, &fa, CONF_PM, CONF, 4, "port", 0);
+    assert_eq!(sites(&set.definitions(), Path::new(CONF_PM)), vec![(1, col(CONF, 1, "port", 0))]);
+    let all = vec![(1, col(CONF, 1, "port", 0)), (4, col(CONF, 4, "port", 0)), (5, col(CONF, 5, "port", 0))];
+    assert_eq!(sites(&set.references(), Path::new(CONF_PM)), all);
+    let from_producer = set_at(&store, &idx, &fa, CONF_PM, CONF, 1, "port", 0);
+    assert_eq!(renamed(&from_producer, "p", CONF_PM), all);
+    assert_eq!(renamed(&set, "p", CONF_PM), all);
+}
+
+#[test]
+fn an_alias_reads_what_it_was_given() {
+    let (store, idx) = conf();
+    let fa = idx.workspace_file_for_test(Path::new(CONF_PM)).unwrap();
+    let set = set_at(&store, &idx, &fa, CONF_PM, CONF, 5, "port", 0);
+    assert_eq!(sites(&set.definitions(), Path::new(CONF_PM)), vec![(1, col(CONF, 1, "port", 0))]);
+    assert!(sites(&set.references(), Path::new(CONF_PM)).contains(&(1, col(CONF, 1, "port", 0))));
+    let from_producer = set_at(&store, &idx, &fa, CONF_PM, CONF, 1, "port", 0);
+    assert!(renamed(&from_producer, "p", CONF_PM).contains(&(5, col(CONF, 5, "port", 0))));
+}
+
+#[test]
+fn a_returned_parameter_is_its_input_and_its_result() {
+    let (store, idx) = conf();
+    let fa = idx.workspace_file_for_test(Path::new(CONF_PM)).unwrap();
+    // The argument key, the parameter's key and the caller's read: one group.
+    let all = vec![(6, col(CONF, 6, "depth", 0)), (7, col(CONF, 7, "depth", 0)), (7, col(CONF, 7, "depth", 1))];
+    for (row, nth) in [(6, 0), (7, 0), (7, 1)] {
+        let set = set_at(&store, &idx, &fa, CONF_PM, CONF, row, "depth", nth);
+        assert_eq!(sites(&set.references(), Path::new(CONF_PM)), all, "from {row}/{nth}");
+        assert_eq!(renamed(&set, "level", CONF_PM), all, "from {row}/{nth}");
+        assert_eq!(sites(&set.definitions(), Path::new(CONF_PM)), vec![(6, col(CONF, 6, "depth", 0))], "from {row}/{nth}");
+    }
+    let owners = fa.key_owner(read_on(&fa, "depth", "$r"), Some(&idx));
+    assert!(matches!(owners.iter().next(), Some(HashKeyOwner::Input { .. })), "input first: {owners:?}");
+    assert!(owners.any(|o| matches!(o, HashKeyOwner::Sub { name, .. } if name == "with_defaults")), "{owners:?}");
+}
+
+#[test]
+fn variables_written_from_each_other_in_a_loop_end() {
+    let (store, idx) = conf();
+    let fa = idx.workspace_file_for_test(Path::new(CONF_PM)).unwrap();
+    let read = fa.refs().iter().rfind(|r| r.target_name == "k").unwrap();
+    assert!(!fa.key_owner(read, Some(&idx)).is_empty());
+    let _ = set_at(&store, &idx, &fa, CONF_PM, CONF, 8, "k", 2).references();
+}
+
+#[test]
+fn a_class_instance_answers_its_class_alone() {
+    let src = "package Pt;\nsub new { my ($c, %a) = @_; bless { x => $a{x} }, $c }\n\
+               package main;\nsub get { my $p = Pt->new(x => 1); return $p }\nmy $q = get(); print $q->{x};\n";
+    let fa = parse(src);
+    assert_eq!(fa.key_owner(read_on(&fa, "x", "$q"), None).single(), Some(&HashKeyOwner::Class("Pt".into())));
+}
+
+#[test]
+fn completion_on_a_wrappers_value_offers_every_owners_keys() {
+    let (_store, idx) = conf();
+    let fa = idx.workspace_file_for_test(Path::new(CONF_PM)).unwrap();
+    let labels: Vec<String> = fa
+        .complete_hash_keys_for_sub("wrap", tree_sitter::Point { row: 4, column: 0 }, Some(&idx))
+        .into_iter()
+        .map(|c| c.label)
+        .collect();
+    for k in ["host", "port", "extra"] {
+        assert!(labels.iter().any(|l| l == k), "{k}: {labels:?}");
+    }
+}
+
+#[test]
+fn a_sub_returning_its_own_literal_answers_without_its_bag() {
+    let whole = parse(CONF);
+    let sub = |fa: &FileAnalysis, name: &str| fa.symbols().iter().find(|s| s.name == name && matches!(s.kind, crate::model::file_analysis::SymKind::Sub)).unwrap().id;
+    let own = |fa: &FileAnalysis, name: &str| matches!(fa.symbol(sub(fa, name)).detail, crate::model::file_analysis::SymbolDetail::Sub { returns_own_keys: true, .. });
+    assert!(own(&whole, "get_config"));
+    assert!(!own(&whole, "wrap"), "a wrapper's keys are another sub's too");
+    let walked = whole.walked_returned_keys_owner(sub(&whole, "get_config"));
+    assert_eq!(walked.single(), Some(&HashKeyOwner::Sub { package: Some("Conf".into()), name: "get_config".into() }));
+    let mut stripped = parse(CONF);
+    stripped.evict_to(crate::model::file_analysis::Residency::RowsOnly);
+    assert_eq!(stripped.sub_returned_keys_owner(sub(&stripped, "get_config"), None), walked);
+}
+
+const FORK: &str = "package Fork;\n\
+sub build { return { job => 'a', bler => 1 } }\n\
+sub other { return { job => 'c', sner => 2 } }\n\
+sub both { my $x = shift; my $t = $x ? build() : other(); print $t->{job}, $t->{bler} }\n\
+sub pick { my $x = shift; return $x ? build() : other() }\n\
+sub picked { print pick(1)->{job} }\n\
+1;\n";
+const FORK_PM: &str = "/tmp/hko_fork.pm";
+
+#[test]
+fn goto_def_offers_every_owner_that_declares_the_key() {
+    let (store, idx) = indexed(&[(FORK_PM, FORK)]);
+    let fa = idx.workspace_file_for_test(Path::new(FORK_PM)).unwrap();
+    let defs = set_at(&store, &idx, &fa, FORK_PM, FORK, 3, "job", 0).definitions();
+    let got: Vec<(usize, usize)> = defs.iter().map(|l| (l.span.start.row, l.span.start.column)).collect();
+    assert_eq!(got, vec![(1, col(FORK, 1, "job", 0)), (2, col(FORK, 2, "job", 0))], "in owner order: {defs:?}");
+}
+
+#[test]
+fn rename_from_one_producer_refuses_a_value_another_produces_too() {
+    let (store, idx) = indexed(&[(FORK_PM, FORK)]);
+    let fa = idx.workspace_file_for_test(Path::new(FORK_PM)).unwrap();
+    let picked = fa.refs().iter().find(|r| r.target_name == "job" && r.span.start.row == 5).unwrap();
+    let owners: Vec<String> = fa.key_owner(picked, Some(&idx)).iter().map(|o| o.display_name()).collect();
+    assert_eq!(owners, ["build", "other", "pick"], "{picked:?}");
+    let set = set_at(&store, &idx, &fa, FORK_PM, FORK, 1, "job", 0);
+    // References still show every site the value reaches.
+    let refs = sites(&set.references(), Path::new(FORK_PM));
+    assert!(refs.contains(&(3, col(FORK, 3, "job", 0))) && refs.contains(&(5, col(FORK, 5, "job", 0))), "{refs:?}");
+    let err = set.rename_edits("task").expect_err("refuses");
+    assert!(err.contains("other") && err.contains("hko_fork.pm:"), "{err}");
+    assert!(set.renameable().is_err(), "prepareRename answers the refusal");
+    // From a site that holds both, every producer renames together.
+    let from_both = set_at(&store, &idx, &fa, FORK_PM, FORK, 5, "job", 0);
+    let all = renamed(&from_both, "task", FORK_PM);
+    for want in [(1, col(FORK, 1, "job", 0)), (2, col(FORK, 2, "job", 0)), (3, col(FORK, 3, "job", 0)), (5, col(FORK, 5, "job", 0))] {
+        assert!(all.contains(&want), "{want:?} in {all:?}");
+    }
+}
+
+#[test]
+fn rename_refuses_a_name_an_owner_already_has() {
+    let (store, idx) = indexed(&[(FORK_PM, FORK)]);
+    let fa = idx.workspace_file_for_test(Path::new(FORK_PM)).unwrap();
+    // `$t` holds `build`'s and `other`'s hash; `other`'s has a `sner`.
+    let set = set_at(&store, &idx, &fa, FORK_PM, FORK, 3, "bler", 0);
+    let err = set.rename_edits("sner").expect_err("refuses");
+    assert!(err.contains("sner") && err.contains("other"), "{err}");
+    assert!(set.rename_edits("snarl").is_ok());
+    assert!(set.renameable().is_ok(), "the probe name is no collision");
+}
+
+const QSRC: &str = "package Q;\n\
+sub build { my $n = { job => 'a', next => undef }; $n = { job => 'b', next => $n }; return $n }\n\
+sub no_return { my $n = build(); my $second = $n->{next}; print $second->{job} }\n\
+sub returns_it { my $n = build(); my $second = $n->{next}; print $second->{job}; return $second }\n\
+sub reader { print returns_it()->{job} }\n\
+1;\n";
+const Q_PM: &str = "/tmp/hko_q.pm";
+
+#[test]
+fn a_held_node_read_through_a_lexical_is_its_producers() {
+    let (store, idx) = indexed(&[(Q_PM, QSRC)]);
+    let fa = idx.workspace_file_for_test(Path::new(Q_PM)).unwrap();
+    let literals = [(1, col(QSRC, 1, "job", 0)), (1, col(QSRC, 1, "job", 1))];
+    let reads = [(2, col(QSRC, 2, "job", 0)), (3, col(QSRC, 3, "job", 0)), (4, col(QSRC, 4, "job", 0))];
+    for (row, nth) in [(2, 0), (3, 0), (4, 0)] {
+        let set = set_at(&store, &idx, &fa, Q_PM, QSRC, row, "job", nth);
+        let defs = sites(&set.definitions(), Path::new(Q_PM));
+        assert!(literals.iter().any(|l| defs.first() == Some(l)), "row {row}: {defs:?}");
+        let refs = sites(&set.references(), Path::new(Q_PM));
+        for want in literals.iter().chain(&reads) {
+            assert!(refs.contains(want), "row {row}: {want:?} in {refs:?}");
+        }
+        let edits = renamed(&set, "task", Q_PM);
+        for want in literals.iter().chain(&reads) {
+            assert!(edits.contains(want), "rename row {row}: {want:?} in {edits:?}");
+        }
+    }
+    let from_literal = set_at(&store, &idx, &fa, Q_PM, QSRC, 1, "job", 0);
+    let edits = renamed(&from_literal, "task", Q_PM);
+    for want in reads {
+        assert!(edits.contains(&want), "from the literal: {want:?} in {edits:?}");
+    }
 }

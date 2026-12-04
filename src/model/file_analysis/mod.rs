@@ -61,6 +61,8 @@ mod sym_index;
 mod completion;
 mod callee;
 pub use callee::*;
+mod key_owners;
+pub use key_owners::KeyOwners;
 pub use completion::*;
 mod equiv_dump;
 

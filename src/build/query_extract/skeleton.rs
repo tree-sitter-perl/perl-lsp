@@ -2507,6 +2507,7 @@ fn skel_symbol(i: usize, s: &SkelSymbol) -> crate::model::file_analysis::Symbol 
                 opaque_return: false,
                 is_constant: false,
                 lexical: false,
+                returns_own_keys: false,
             },
             _ => SymbolDetail::None,
         },

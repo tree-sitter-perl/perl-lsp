@@ -1897,6 +1897,24 @@ impl InView {
     }
 }
 
+/// The owners the syntax names for a lexical's key group, one per role.
+/// A returned parameter carries both: its keys are the callable's input
+/// and the sub's result, one hash.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeysOf {
+    /// The input slot a parameter binds.
+    pub input: Option<HashKeyOwner>,
+    /// The sub that returns the lexical.
+    pub returned: Option<HashKeyOwner>,
+}
+
+impl KeysOf {
+    /// The roles in order: what arrives, then what leaves.
+    pub fn owners(&self) -> impl Iterator<Item = &HashKeyOwner> {
+        self.input.iter().chain(self.returned.iter())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(dead_code)]
 pub enum SymbolDetail {
@@ -1906,12 +1924,12 @@ pub enum SymbolDetail {
         /// What the declaration's `=` writes, as the builder saw it.
         #[serde(default)]
         initializer: Initializer,
-        /// The owner the syntax gives this lexical's keys (a parameter's
-        /// are the callable's input, a returned lexical's the sub's). It
-        /// answers only where the lexical's type, read at query time,
-        /// names no class (`FileAnalysis::key_owner`).
+        /// The owners the syntax gives this lexical's keys, by role: a
+        /// parameter's are the callable's input, a returned lexical's the
+        /// sub's, a returned parameter's both. They hold whatever values
+        /// reach the lexical (`FileAnalysis::key_owner`).
         #[serde(default)]
-        keys_of: Option<Box<HashKeyOwner>>,
+        keys_of: Option<Box<KeysOf>>,
     },
     Sub {
         params: Vec<ParamInfo>,
@@ -1939,6 +1957,13 @@ pub enum SymbolDetail {
         /// does not (it's not a workspace-addressable entity).
         #[serde(default)]
         lexical: bool,
+        /// Every value this sub returns is a hash literal, or a lexical
+        /// only hash literals write: the keys of what it returns are its
+        /// own (`[Sub S]`), stated so a caller in another file answers
+        /// without the sub's bag. A cache of the walk's answer, never a
+        /// different one (`FileAnalysis::returned_keys_owner`).
+        #[serde(default)]
+        returns_own_keys: bool,
     },
     Class {
         parent: Option<String>,

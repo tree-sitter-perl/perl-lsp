@@ -528,8 +528,8 @@ fn completion_items_native(
             let class_name = owner.owner_type.as_ref().and_then(|t| t.class_name());
             let candidates = if let Some(cn) = class_name {
                 analysis.complete_hash_keys_for_class(cn, point, Some(module_index))
-            } else if let Some(ref held) = owner.held {
-                analysis.complete_hash_keys_for_owner(held, Some(module_index))
+            } else if !owner.held.is_empty() {
+                analysis.complete_hash_keys_for_owners(&owner.held, Some(module_index))
             } else if let Some(ref sub_name) = owner.source_sub {
                 // Routes to HashKeyOwner::Sub { name } — catches both
                 // plugin-emitted HashKeyDefs (minion enqueue options)

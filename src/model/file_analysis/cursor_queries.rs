@@ -3,10 +3,6 @@
 
 use super::*;
 
-/// The `(owner, key)` pairs a held-value question is being answered under:
-/// a value that leads back to one of them names no owner.
-type HeldAsked = Vec<(HashKeyOwner, String)>;
-
 impl FileAnalysis {
     // ---- Cursor lookup methods ----
 
@@ -65,22 +61,36 @@ impl FileAnalysis {
         self.scope_at(point).and_then(|sc| self.scope(sc).runs_on)
     }
 
-    /// The owner of the hash key under the cursor — from the access ref
+    /// The owners of the hash key under the cursor — from the access ref
     /// (`$cfg->{key}`, `key_owner`) or the key's def symbol (Moo `has`,
-    /// return-shape keys). `None` = the key is unowned and cross-file
+    /// return-shape keys). Empty = the key is unowned and cross-file
     /// queries have nothing to pin on.
-    pub fn hash_key_owner_at(&self, point: Point, module_index: Option<&dyn CrossFileLookup>) -> Option<HashKeyOwner> {
-        if let Some(o) = self
-            .ref_at(point)
-            .filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }))
-            .and_then(|r| self.key_owner(r, module_index))
-        {
-            return Some(o);
+    pub fn hash_key_owner_at(&self, point: Point, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
+        if let Some(r) = self.ref_at(point).filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. })) {
+            let owners = self.key_owner(r, module_index);
+            if !owners.is_empty() {
+                return owners;
+            }
         }
         match self.symbol_at(point).map(|s| &s.detail) {
-            Some(SymbolDetail::HashKeyDef { owner, .. }) => Some(owner.clone()),
-            _ => None,
+            Some(SymbolDetail::HashKeyDef { owner, .. }) => KeyOwners::of(owner.clone()),
+            _ => KeyOwners::none(),
         }
+    }
+
+    /// The def of `key` under the first of `owners` that declares it here:
+    /// what goto-def and hover land on in this file.
+    pub fn first_declaring_key_def(&self, key: &str, owners: &KeyOwners, module_index: Option<&dyn CrossFileLookup>) -> Option<&Symbol> {
+        owners.iter().find_map(|o| self.key_def_of(key, o, module_index))
+    }
+
+    /// The def of `key` this file holds under `owner`, or under the class
+    /// that declares an inherited constructor's input.
+    pub fn key_def_of(&self, key: &str, owner: &HashKeyOwner, module_index: Option<&dyn CrossFileLookup>) -> Option<&Symbol> {
+        let declared = self.declaring_input(owner, module_index);
+        std::iter::once(owner)
+            .chain(declared.as_ref())
+            .find_map(|o| self.hash_key_defs_for_owner(o).into_iter().find(|d| d.name == key))
     }
 
     // ---- High-level queries ----
@@ -178,16 +188,9 @@ impl FileAnalysis {
                     }) {
                         return Some(def.1.selection_span);
                     }
-                    let owner = self.key_owner(r, module_index);
-                    if let Some(owner) = owner {
-                        let declared = self.declaring_input(&owner, module_index);
-                        for owner in std::iter::once(&owner).chain(declared.as_ref()) {
-                            for def in self.hash_key_defs_for_owner(owner) {
-                                if def.name == r.target_name {
-                                    return Some(def.selection_span);
-                                }
-                            }
-                        }
+                    let owners = self.key_owner(r, module_index);
+                    if let Some(def) = self.first_declaring_key_def(&r.target_name, &owners, module_index) {
+                        return Some(def.selection_span);
                     }
                 }
                 RefKind::ContainerAccess => {
@@ -286,9 +289,11 @@ impl FileAnalysis {
         if !matches!(r.kind, RefKind::HashKeyAccess { .. }) {
             return None;
         }
-        let HashKeyOwner::Variable { name: var, def_scope } = self.hash_key_owner_at(point, module_index)? else {
+        let owners = self.hash_key_owner_at(point, module_index);
+        let Some(HashKeyOwner::Variable { name: var, def_scope }) = owners.single() else {
             return None;
         };
+        let (var, def_scope) = (var.clone(), *def_scope);
         // The owner identifies the variable by (bare name, def_scope): the
         // sigil-stripped name distinguishes two hashes declared in the SAME
         // scope (`my %a` vs `my %b`), and `def_scope` distinguishes a shadowing
@@ -302,11 +307,9 @@ impl FileAnalysis {
             .filter(|o| {
                 o.target_name == key
                     && matches!(o.kind, RefKind::HashKeyAccess { .. })
-                    && matches!(
-                        self.key_owner(o, module_index),
-                        Some(HashKeyOwner::Variable { name: on, def_scope: ds })
-                            if ds == def_scope && bare(&on) == want
-                    )
+                    && self.key_owner(o, module_index).any(|ko| {
+                        matches!(ko, HashKeyOwner::Variable { name: on, def_scope: ds } if *ds == def_scope && bare(on) == want)
+                    })
             })
             .map(|o| (o.span, o.access))
             .collect();
@@ -417,7 +420,7 @@ impl FileAnalysis {
                     }
                     // A call's key is its callee's, whichever callable
                     // the call reaches.
-                    let matches = self.key_owner(r, module_index).is_some_and(|ro| owner.found_by(&ro));
+                    let matches = self.key_owner(r, module_index).any(|ro| owner.found_by(ro));
                     if matches {
                         results.push((r.span, r.access));
                     }
@@ -498,7 +501,8 @@ impl FileAnalysis {
         }
         // Cursor on a call's key whose callee is a parameter group here.
         if let Some(r) = self.ref_at(point).filter(|r| r.hash_key_owner().is_none() && r.arg_key_call().is_some()) {
-            if let Some(g) = self.deferred_hash_key_owner(r, None).and_then(|o| self.input_group_named(&r.target_name, &o)) {
+            // A call's key has its callee's input alone.
+            if let Some(g) = self.deferred_hash_key_owner(r, None).single().and_then(|o| self.input_group_named(&r.target_name, o)) {
                 return Some(g);
             }
         }
@@ -565,14 +569,13 @@ impl FileAnalysis {
         }
         // Cursor on a constructor key (access at a call site, or the
         // synthesized def) owned by `Sub { class, new }`.
-        let (key, owner) = match self
-            .ref_at(point)
-            .map(|r| (r, self.key_owner(r, None)))
-        {
-            // A call's key binds to its call; its owner is the callee's.
-            Some((r, Some(o))) if matches!(r.kind, RefKind::HashKeyAccess { .. }) => {
-                (r.target_name.clone(), o)
-            }
+        let key_ref = self.ref_at(point).filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }));
+        let owners = key_ref.map(|r| self.key_owner(r, None)).unwrap_or_default();
+        // A call's key binds to its call; its owner is the callee's. A field
+        // group's keys are one owner's: a key several reach is a hash's.
+        let (key, owner) = match (key_ref, owners.single()) {
+            (Some(r), Some(o)) => (r.target_name.clone(), o.clone()),
+            (Some(_), None) if !owners.is_empty() => return None,
             _ => match self.symbol_at(point) {
                 Some(s) if matches!(s.kind, SymKind::HashKeyDef) => match &s.detail {
                     SymbolDetail::HashKeyDef { owner, .. } => (s.name.clone(), owner.clone()),
@@ -988,7 +991,7 @@ impl FileAnalysis {
         // other subs' same-named arg keys into the group.
         if self.class_projections(g).any(|a| matches!(a.kind, AttrProjectionKind::InternalKey)) {
             for r in self.refs().iter().filter(|r| r.target_name == g.bare && matches!(r.kind, RefKind::HashKeyAccess { .. })) {
-                if matches!(self.key_owner(r, module_index), Some(HashKeyOwner::Class(c)) if c == g.class) {
+                if self.key_owner(r, module_index).single().is_some_and(|o| matches!(o, HashKeyOwner::Class(c) if *c == g.class)) {
                     spans.push(r.span);
                 }
             }
@@ -1002,348 +1005,11 @@ impl FileAnalysis {
     fn input_key_sites(&self, owner: &HashKeyOwner, bare: &str, module_index: Option<&dyn CrossFileLookup>) -> Vec<Span> {
         let mut spans = Vec::new();
         for r in self.refs().iter().filter(|r| r.target_name == bare && matches!(r.kind, RefKind::HashKeyAccess { .. })) {
-            let Some(o) = self.key_owner(r, module_index) else { continue };
-            if o.found_by(owner) || self.declaring_input(&o, module_index).as_ref() == Some(owner) {
+            if self.key_owner(r, module_index).any(|o| o.found_by(owner) || self.declaring_input(o, module_index).as_ref() == Some(owner)) {
                 spans.push(r.span);
             }
         }
         spans
-    }
-
-    /// A key ref's owner: the one the walk stamped (a plugin's, a pack's),
-    /// else the one read with the index (a call's key, the class a
-    /// variable's value is an instance of, the owner the syntax gives a
-    /// lexical's group, the keys of the call a variable holds), else the
-    /// variable's own grouping.
-    pub fn key_owner(&self, r: &Ref, module_index: Option<&dyn CrossFileLookup>) -> Option<HashKeyOwner> {
-        self.key_owner_past(r, module_index, &mut Vec::new())
-    }
-
-    /// `key_owner`, below the held values in `asked`.
-    fn key_owner_past(&self, r: &Ref, module_index: Option<&dyn CrossFileLookup>, asked: &mut HeldAsked) -> Option<HashKeyOwner> {
-        match r.hash_key_owner() {
-            Some(o) if !matches!(o, HashKeyOwner::Variable { .. }) => Some(o.clone()),
-            lexical => self.deferred_owner_past(r, module_index, asked).or_else(|| lexical.cloned()),
-        }
-    }
-
-    /// The owner of the keys of the value `owner` holds under `key`
-    /// (`$n->{next}` holds a node, so its keys are a node's): read off each
-    /// value written there, the first that names an owner. A value written
-    /// through the key being asked (`next => $n->{next}`) names none.
-    pub fn held_keys_owner(
-        &self,
-        owner: &HashKeyOwner,
-        key: &str,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> Option<HashKeyOwner> {
-        self.held_keys_owner_past(owner, key, module_index, &mut Vec::new())
-    }
-
-    /// `held_keys_owner` of the key spelled at `point`: whose keys a
-    /// subscript on that element reads.
-    pub fn held_keys_owner_at(&self, point: Point, module_index: Option<&dyn CrossFileLookup>) -> Option<HashKeyOwner> {
-        let r = self.ref_at(point).filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }))?;
-        let of = self.key_owner(r, module_index)?;
-        self.held_keys_owner(&of, &r.target_name, module_index)
-    }
-
-    fn held_keys_owner_past(
-        &self,
-        owner: &HashKeyOwner,
-        key: &str,
-        module_index: Option<&dyn CrossFileLookup>,
-        asked: &mut HeldAsked,
-    ) -> Option<HashKeyOwner> {
-        if asked.iter().any(|(o, k)| o == owner && k == key) {
-            return None;
-        }
-        asked.push((owner.clone(), key.to_string()));
-        let held = crate::model::stack::with_stack_headroom(|| {
-            self.written_keys_owner(owner, key, module_index, asked).or_else(|| {
-                // Written in the file that declares the owner.
-                let idx = module_index?;
-                let homes = match owner {
-                    HashKeyOwner::Sub { package: Some(package), name } => idx
-                        .defining_module_cached(package, name)
-                        .or_else(|| idx.candidate_defining_sub(package, name))
-                        .into_iter()
-                        .collect(),
-                    HashKeyOwner::Class(class) => idx.visible_def_candidates(class),
-                    _ => Vec::new(),
-                };
-                homes.iter().map(|m| idx.whole_present(m)).filter(|fa| !std::ptr::eq(&**fa, self)).find_map(|fa| {
-                    fa.written_keys_owner(owner, key, module_index, asked)
-                })
-            })
-        });
-        asked.pop();
-        held
-    }
-
-    /// `held_keys_owner` over the writes this file makes.
-    fn written_keys_owner(
-        &self,
-        owner: &HashKeyOwner,
-        key: &str,
-        module_index: Option<&dyn CrossFileLookup>,
-        asked: &mut HeldAsked,
-    ) -> Option<HashKeyOwner> {
-        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
-        let value_at = |site: Span| {
-            self.witnesses.iter_attachment(&WitnessAttachment::KeyValue(site)).find_map(|w| match &w.payload {
-                WitnessPayload::Edge(WitnessAttachment::Expr(value)) => Some(*value),
-                _ => None,
-            })
-        };
-        let declared = self.symbols.named(key).iter().map(|&id| self.symbol(id)).filter_map(|s| match &s.detail {
-            SymbolDetail::HashKeyDef { owner: o, .. } if o.found_by(owner) => value_at(s.selection_span),
-            _ => None,
-        });
-        for value in declared.collect::<Vec<_>>() {
-            if let Some(held) = self.value_keys_owner(value, owner, module_index, asked) {
-                return Some(held);
-            }
-        }
-        for &i in self.refs.by_key(key) {
-            let r = &self.refs[i];
-            if !matches!(r.kind, RefKind::HashKeyAccess { .. }) || !r.access.is_write() {
-                continue;
-            }
-            let Some(value) = value_at(r.span) else { continue };
-            if !self.key_owner_past(r, module_index, asked).is_some_and(|o| o.found_by(owner)) {
-                continue;
-            }
-            if let Some(held) = self.value_keys_owner(value, owner, module_index, asked) {
-                return Some(held);
-            }
-        }
-        None
-    }
-
-    /// The owner of the keys of the hash the expression at `value` yields,
-    /// written under a key of `holder`: a literal's keys are the holder's
-    /// own, an instance's its class's, a call's the callee's, a variable's
-    /// that variable's, an element's the ones its key holds, a ternary's
-    /// those of an arm.
-    fn value_keys_owner(
-        &self,
-        value: Span,
-        holder: &HashKeyOwner,
-        module_index: Option<&dyn CrossFileLookup>,
-        asked: &mut HeldAsked,
-    ) -> Option<HashKeyOwner> {
-        self.value_keys_owner_past(value, holder, module_index, asked, &mut Vec::new())
-    }
-
-    /// `value_keys_owner`, below the expressions in `through`: an
-    /// expression whose value is its own names no owner.
-    fn value_keys_owner_past(
-        &self,
-        value: Span,
-        holder: &HashKeyOwner,
-        module_index: Option<&dyn CrossFileLookup>,
-        asked: &mut HeldAsked,
-        through: &mut Vec<Span>,
-    ) -> Option<HashKeyOwner> {
-        use crate::model::witnesses::{Callee, Composite, ProjectionStep, WitnessAttachment, WitnessPayload};
-        if through.contains(&value) {
-            return None;
-        }
-        let stated: Vec<&WitnessPayload> =
-            self.witnesses.iter_attachment(&WitnessAttachment::Expr(value)).map(|w| &w.payload).collect();
-        if stated.iter().any(|p| matches!(p, WitnessPayload::Composite(c) if matches!(**c, Composite::Hash { .. }))) {
-            return Some(holder.clone());
-        }
-        if let Some(class) = self.expr_type_at_span(value, module_index).and_then(|t| self.key_class_of(&t, module_index)) {
-            return Some(HashKeyOwner::Class(class));
-        }
-        through.push(value);
-        let owner = crate::model::stack::with_stack_headroom(|| {
-            stated.into_iter().find_map(|payload| match payload {
-                WitnessPayload::Edge(WitnessAttachment::Expr(inner)) => {
-                    self.value_keys_owner_past(*inner, holder, module_index, asked, through)
-                }
-                // One of a ternary's arms: the first that names an owner.
-                WitnessPayload::Edge(arms @ WitnessAttachment::BranchArm(_)) => {
-                    let arms: Vec<Span> = self
-                        .witnesses
-                        .iter_attachment(arms)
-                        .filter_map(|w| match &w.payload {
-                            WitnessPayload::Edge(WitnessAttachment::Expr(arm)) => Some(*arm),
-                            _ => None,
-                        })
-                        .collect();
-                    arms.into_iter().find_map(|arm| self.value_keys_owner_past(arm, holder, module_index, asked, through))
-                }
-                WitnessPayload::Edge(WitnessAttachment::Expression(call)) => {
-                    self.returned_keys_owner(self.refs.get(call.0 as usize)?, module_index)
-                }
-                WitnessPayload::Invoke { callee: Callee::Function { .. } | Callee::Package { .. }, .. } => {
-                    let call = self.ref_at(value.start).filter(|r| matches!(r.kind, RefKind::FunctionCall))?;
-                    self.returned_keys_owner(call, module_index)
-                }
-                WitnessPayload::Edge(WitnessAttachment::Place(place)) if place.is_variable() => {
-                    let Binding::Lexical(sid) = place.root else { return None };
-                    let var = self.symbol(sid);
-                    let group = HashKeyOwner::Variable { name: var.name.clone(), def_scope: var.scope };
-                    let read = self.read_at(value).unwrap_or(crate::model::witnesses::ReadPoint::position(value.start));
-                    self.variable_keys_owner(&var.name, read, self.scope_at(value.start)?, Some(&group), module_index).or(Some(group))
-                }
-                WitnessPayload::Projected { base: WitnessAttachment::Expr(base), step: ProjectionStep::HashKey(key) } => {
-                    let of = self.value_keys_owner_past(*base, holder, module_index, asked, through)?;
-                    self.held_keys_owner_past(&of, key, module_index, asked)
-                }
-                _ => None,
-            })
-        });
-        through.pop();
-        owner
-    }
-
-    /// Whose keys the variable `var_text` holds at `read`, below its own
-    /// group: its value's class (a row's are its result class's), the owner
-    /// the syntax gives its group (a parameter's keys are the callable's
-    /// input, a returned lexical's the sub's), the keys of the call it
-    /// holds the value of.
-    fn variable_keys_owner(
-        &self,
-        var_text: &str,
-        read: crate::model::witnesses::ReadPoint,
-        scope: ScopeId,
-        group: Option<&HashKeyOwner>,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> Option<HashKeyOwner> {
-        if !var_text.is_empty() {
-            let place = Place::variable(self.variable_binding_of(var_text, read.at, scope).0);
-            if let Some(class) = self.subject_type_at(&place, read, module_index).and_then(|t| self.key_class_of(&t, module_index)) {
-                return Some(HashKeyOwner::Class(class));
-            }
-        }
-        if let Some(HashKeyOwner::Variable { name, def_scope }) = group {
-            let given = self.symbols.named(name).iter().map(|&id| self.symbol(id)).find_map(|s| match &s.detail {
-                SymbolDetail::Variable { keys_of: Some(o), .. } if s.scope == *def_scope => Some(&**o),
-                _ => None,
-            });
-            if let Some(owner) = given {
-                return Some(owner.clone());
-            }
-        }
-        let call = self.bound_call(var_text, read.at)?;
-        self.returned_keys_owner(self.refs.get(call.0 as usize)?, module_index)
-    }
-
-    /// Query-time owner for a hash-key access the build couldn't own: a key
-    /// bound to its call (`RefBinding::CallArgKey`) derives `Sub { invocant
-    /// class, method }` (or the column owner) from that call with the index
-    /// in hand; a key read off a call's value (`RefBinding::CallValueKey`)
-    /// takes the owner of what that call returns; an unowned `$v->{k}` whose variable holds a call's value
-    /// takes the owner of the keys that call returns.
-    pub fn deferred_hash_key_owner(
-        &self,
-        key_ref: &Ref,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> Option<HashKeyOwner> {
-        self.deferred_owner_past(key_ref, module_index, &mut Vec::new())
-    }
-
-    fn deferred_owner_past(
-        &self,
-        key_ref: &Ref,
-        module_index: Option<&dyn CrossFileLookup>,
-        asked: &mut HeldAsked,
-    ) -> Option<HashKeyOwner> {
-        let enclosing_call = match key_ref.arg_key_call() {
-            Some(_) => Some(self.passed_key_call(key_ref, module_index)?),
-            None => None,
-        };
-
-        // A receiver whose type keys its verbs' arguments by a row's
-        // columns (`ParametricType::column_row`: a ResultSet's `search`
-        // takes its row's columns): the type is the gate, the plugin names
-        // the verbs, and the row class is the one the index resolves.
-        // Both read only the column hash, which is POSITIONALLY the first
-        // argument (`search(\%cond, \%attrs)`): the trailing `\%attrs` keys
-        // (`order_by`, `rows`) are the verb's own.
-        let column_place = matches!(key_ref.arg_key_place(), None | Some(0));
-        if let Some(enclosing) = enclosing_call.filter(|c| column_place && matches!(c.kind, RefKind::MethodCall { .. })) {
-            let verb = enclosing.unqualified_target_name(self.names());
-            if let Some(owner) = self
-                .method_call_invocant_type(enclosing, module_index)
-                .filter(|t| self.is_column_keyed_verb(verb) && t.as_parametric().and_then(ParametricType::column_row).is_some())
-                .and_then(|t| self.key_class_of(&t, module_index))
-                .map(|class| HashKeyOwner::Bridged { class })
-            {
-                return Some(owner);
-            }
-        }
-
-        // Column-keyed call arg (`$rs->search({ name => … })`, columns
-        // cross-file): the key is a COLUMN of the invocant class, not a key of
-        // the call's return — mint the column owner so it joins the column group.
-        // Checked before the return-deref case below, which would otherwise
-        // claim the same span as `Sub{class, verb}`. Gated on the key actually
-        // being a column of the class (so `order_by` etc. fall through).
-        if let Some(enclosing) = enclosing_call.filter(|_| column_place) {
-            let verb = enclosing.unqualified_target_name(self.names());
-            if self.is_column_keyed_verb(verb) {
-                for class in self.receiver_classes(enclosing, module_index, ReceiverPolicy::Edge) {
-                    // The class's files as a SET, this one first: a shadow in
-                    // ANY overrides DBIC's verb; the column may be minted by any.
-                    let mut files: Vec<std::sync::Arc<FileAnalysis>> = Vec::new();
-                    if let Some(idx) = module_index {
-                        files.extend(idx.visible_def_candidates(&class).iter().map(|c| idx.whole_present(c)));
-                    }
-                    let here = std::iter::once(self).chain(files.iter().map(|f| &**f));
-                    let shadows = here.clone().any(|fa| {
-                        fa.symbols.iter().any(|s| {
-                            matches!(s.kind, SymKind::Sub | SymKind::Method)
-                                && s.name == verb
-                                && s.package.as_deref() == Some(class.as_str())
-                        })
-                    });
-                    let is_column = !shadows
-                        && here.clone().any(|fa| {
-                            fa.field_projections_named(&key_ref.target_name, &class)
-                                // ONLY a real `Class`-owned column (DBIC /
-                                // Class::Accessor). A Moo/Corinna attr is also a
-                                // field projection but its ctor key is
-                                // `Sub{class,new}`-owned — leave it to the
-                                // return-deref case below, which mints that.
-                                .is_some_and(|p| p.has_class_key)
-                        });
-                    if is_column {
-                        return Some(HashKeyOwner::Bridged { class });
-                    }
-                }
-            }
-        }
-
-        // A key read off a call's value: a class instance's keys are its
-        // class's (a row's are its result class's), else the keys the
-        // callee returns.
-        if let Some(call) = key_ref.value_key_call() {
-            let class = self
-                .method_call_return_type_via_bag(call.0 as usize, module_index)
-                .and_then(|t| self.key_class_of(&t, module_index));
-            return match class {
-                Some(class) => Some(HashKeyOwner::Class(class)),
-                None => self.refs.get(call.0 as usize).and_then(|c| self.returned_keys_owner(c, module_index)),
-            };
-        }
-
-        // A key of the call's arguments: the callee's named input.
-        if let Some(enclosing) = enclosing_call {
-            return self.callee_of(enclosing, module_index).map(|c| c.input_at(self, module_index, key_ref.arg_key_place()));
-        }
-        // A key read off another key's value: the keys that value carries.
-        if let Some(element) = key_ref.value_key_element() {
-            let element = self.refs.get(element.0 as usize)?;
-            let of = self.key_owner_past(element, module_index, asked)?;
-            return self.held_keys_owner_past(&of, &element.target_name, module_index, asked);
-        }
-        let RefKind::HashKeyAccess { var_text, .. } = &key_ref.kind else { return None };
-        self.variable_keys_owner(var_text, key_ref.read_point(), key_ref.scope, key_ref.hash_key_owner(), module_index)
     }
 
     /// Resolve the package a walk-time-unresolved bare call

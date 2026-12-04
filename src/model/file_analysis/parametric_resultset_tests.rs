@@ -247,7 +247,7 @@ $rs->SUPER::search({{ name => 'X' }});
     let (fa, _tree) = parse_with_tree(&src);
     let key = point_at(&src, "name => 'X'");
     let r = fa.ref_at(key).expect("name key ref");
-    let owner = fa.key_owner(r, None);
+    let owner = fa.key_owner(r, None).single().cloned();
     assert!(
         matches!(
             &owner,

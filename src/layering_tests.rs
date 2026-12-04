@@ -1448,6 +1448,35 @@ fn the_bake_gate_has_one_reader() {
     );
 }
 
+/// A key's owners are a set read at query time (`KeyOwners`,
+/// `docs/adr/structural-shapes.md` §Whose keys a held value carries): a
+/// lexical's group stamped on its ref is one member of that set, never the
+/// answer. A reader that takes the stamp as the owner answers with the
+/// holder alone and drops the value it holds, so outside the build and the
+/// ladder the stamp is read only verbatim (a link to a def minted under the
+/// same stamp) or for its absence. `bound_call`, the one-call shortcut the
+/// set replaced, has no reader.
+#[test]
+fn key_owner_stamps_are_read_through_the_ladder() {
+    let files = layer_files(&[Layer::Model, Layer::Index, Layer::Lsp]);
+    let seen = count_lines(&files, &|l| l.contains(".hash_key_owner()"));
+    let drift = allowlist_drift(
+        "key-owner stamp read outside the ladder",
+        &seen,
+        &[
+            ("model/file_analysis/key_owners.rs", 2, "the ladder: a stamp other than a group is exclusive; a group closes the set"),
+            ("model/file_analysis/core_types.rs", 2, "the bake gate (a group is unbaked) and the row seed's owner column"),
+            ("model/file_analysis/cursor_queries.rs", 1, "absence of a stamp: an unbound call-argument key"),
+            ("model/file_analysis/lifecycle.rs", 1, "verbatim: links a ref to the def minted under the same stamp"),
+            ("model/file_analysis/sym_index.rs", 1, "verbatim: the refs stamped with one owner"),
+        ],
+    );
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+    let all = layer_files(&[Layer::Util, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp]);
+    let bound = count_lines(&all, &|l| l.contains("bound_call(") || l.contains("fn bound_call"));
+    assert!(bound.is_empty(), "`bound_call` is retired; read the owners with `key_owner`: {bound:?}");
+}
+
 /// Rule: the process leaves through `ghost_stats::exit_flushed`, never bare
 /// `process::exit`. A bare exit skips destructors, which silently discards
 /// everything the run measured — and the failure rots, because the next exit
@@ -1569,7 +1598,7 @@ fn language_spellings_have_one_home() {
         ("index/module_cache/sql.rs", 1, "the LIKE statement's `ESCAPE` clause — SQL syntax, not a language spelling"),
         ("model/conventions.rs", 7, "Perl's home: `PERL_SPELLINGS`, `Sigil::char` and the sigil sites, plus the test's php-shaped fixture spellings and its use-map assertion"),
         ("model/file_analysis/class_queries.rs", 1, "Perl sigil trim on a Corinna field (legacy)"),
-        ("model/file_analysis/completion.rs", 10, "Perl sigils re-derived outside conventions.rs — legacy, shrink-only"),
+        ("model/file_analysis/completion.rs", 7, "Perl sigils re-derived outside conventions.rs — legacy, shrink-only"),
         ("model/file_analysis/cursor_queries.rs", 3, "Perl sigil sites (legacy)"),
         ("model/file_analysis/enrichment.rs", 1, "Perl sigil on a hash-key access (legacy)"),
         ("model/file_analysis/invocants.rs", 3, "Perl sigil sites (legacy)"),

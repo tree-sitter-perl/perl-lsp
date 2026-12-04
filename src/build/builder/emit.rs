@@ -1131,18 +1131,6 @@ impl<'a> Builder<'a> {
         } else if let Some(body) = body {
             self.emit_expr_witness(body);
             self.push_return_value_arm(sym_id, arm_span);
-            // `return other()`: the sub returns what the call returns, keys
-            // included.
-            if let Some(calls) = self.call_refs.get(&body.id()).cloned() {
-                for call in calls {
-                    self.call_bindings.push(CallBinding {
-                        holder: crate::model::file_analysis::CallHolder::Return(sym_id),
-                        call: RefIdx(call as u32),
-                        scope,
-                        span: node_to_span(return_node),
-                    });
-                }
-            }
         }
     }
 

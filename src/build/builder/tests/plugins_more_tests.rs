@@ -713,7 +713,7 @@ my $m = MooApp->new(name => 'alice');
         !name_access.is_empty(),
         "no HashKeyAccess emitted for `name` in MooApp->new(name => 'alice')",
     );
-    let Some(owner) = fa.key_owner(name_access[0], None) else {
+    let Some(owner) = fa.key_owner(name_access[0], None).single().cloned() else {
         panic!("HashKeyAccess emitted with no owner");
     };
     assert_eq!(
@@ -736,7 +736,7 @@ my $p = Plain->run(count => 1);
         .refs()
         .iter()
         .filter(|r| r.target_name == "count" && matches!(r.kind, RefKind::HashKeyAccess { .. }))
-        .map(|r| fa2.key_owner(r, None))
+        .map(|r| fa2.key_owner(r, None).single().cloned())
         .collect();
     assert_eq!(count, vec![Some(HashKeyOwner::named_input(Some("Plain".to_string()), "run"))]);
 }
@@ -768,7 +768,7 @@ sub run { my ($self) = @_; $self->exception('msg', caller => 1, got => 2) }
             .iter()
             .find(|r| r.target_name == name && r.span.start.row == 3 && matches!(r.kind, RefKind::HashKeyAccess { .. }))
             .unwrap_or_else(|| panic!("a candidate for `{name}`"));
-        fa.key_owner(r, None)
+        fa.key_owner(r, None).single().cloned()
     };
     assert_eq!(owner_of("msg"), None, "the callee takes `msg` by place");
     let input = |o: Option<HashKeyOwner>| matches!(o, Some(HashKeyOwner::Input { ref name, .. }) if &**name == "exception");
@@ -815,15 +815,15 @@ sub run {
     // A hash spreads an even count: `name` sits at place 3, the second place
     // past where `opts` starts taking names (1).
     let spread = at("name", 6);
-    assert!(input(fa.key_owner(spread, None)), "after a hash: {:?}", fa.key_owner(spread, None));
+    assert!(input(fa.key_owner(spread, None).single().cloned()), "after a hash: {:?}", fa.key_owner(spread, None).single().cloned());
     assert!(painted(spread));
     // A list of unknown length: counted from the end, `name` is a key.
     let tail = at("name", 7);
-    assert!(input(fa.key_owner(tail, None)), "after a list: {:?}", fa.key_owner(tail, None));
+    assert!(input(fa.key_owner(tail, None).single().cloned()), "after a list: {:?}", fa.key_owner(tail, None).single().cloned());
     assert!(painted(tail));
     // A callee whose stated parameters are all positional takes no keys.
     let x = at("x", 8);
-    assert_eq!(fa.key_owner(x, None), None);
+    assert_eq!(fa.key_owner(x, None).single().cloned(), None);
     assert!(!painted(x), "`x` is a positional argument");
 }
 
@@ -842,7 +842,7 @@ sub cond { my ($c, %p) = @_; opts(1, ($c ? (a => 1) : ()), %p, name => 3) }
         .refs()
         .iter()
         .filter(|r| r.target_name == "name" && (2..=3).contains(&r.span.start.row))
-        .map(|r| fa.key_owner(r, None))
+        .map(|r| fa.key_owner(r, None).single().cloned())
         .collect();
     // A ternary of `(a => 1)` and `()` adds an even count.
     assert_eq!(names.len(), 3, "{names:?}");
@@ -931,7 +931,7 @@ my $a = MooApp->new('name', 'alice');
              `=>` is autoquoting sugar, not a structural marker",
     );
 
-    let owner_of = |fa: &FileAnalysis, r: &Ref| match fa.key_owner(r, None) {
+    let owner_of = |fa: &FileAnalysis, r: &Ref| match fa.key_owner(r, None).single().cloned() {
         Some(o) => o,
         _ => panic!("expected HashKeyAccess with owner"),
     };
@@ -948,7 +948,7 @@ my $a = MooApp->new('name', 'alice');
     for fa in [&fa_fat, &fa_bare] {
         for r in fa.refs().iter().filter(|r| r.target_name == "alice" && matches!(r.kind, RefKind::HashKeyAccess { .. })) {
             assert!(fa.passed_key_call(r, None).is_none(), "value-position arg must never pass a key");
-            assert_eq!(fa.key_owner(r, None), None, "value-position arg must never be owned");
+            assert_eq!(fa.key_owner(r, None).single().cloned(), None, "value-position arg must never be owned");
         }
     }
 

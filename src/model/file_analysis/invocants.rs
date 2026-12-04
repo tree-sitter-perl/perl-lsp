@@ -100,13 +100,9 @@ impl FileAnalysis {
                     }
                 }
                 RefKind::HashKeyAccess { .. } => {
-                    let owner = self.key_owner(r, module_index);
-                    if let Some(owner) = &owner {
-                        for def in self.hash_key_defs_for_owner(owner) {
-                            if def.name == r.target_name {
-                                return Some((def.id, true));
-                            }
-                        }
+                    let owners = self.key_owner(r, module_index);
+                    if let Some(def) = self.first_declaring_key_def(&r.target_name, &owners, module_index) {
+                        return Some((def.id, true));
                     }
                 }
                 RefKind::DispatchCall { .. } if r.handler_owner().is_some() => {

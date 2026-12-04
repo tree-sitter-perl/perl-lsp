@@ -1297,15 +1297,15 @@ pub(super) fn collect_from_analysis(
                     }
                 };
                 // Bound to its call, or a variable holding a call's value: the
-                // owner is read with the index, so a producer-origin rename
+                // owners are read with the index, so a producer-origin rename
                 // reaches the consumer's `$c->{key}`.
-                analysis.key_owner(r, module_index).is_some_and(|o| owner_matches(&o))
+                key_site_matches(&analysis.key_owner(r, module_index), owner_matches, &mut also_on)
             },
             (TargetKind::HashKeyOfHandler { owner, name, slot }, RefKind::HashKeyAccess { .. }) => {
                 // A handler's keys: the reads of its own parameter and the
                 // keys each dispatch to it passes, bound to that call.
                 let wanted = HashKeyOwner::Handler { owner: Box::new(owner.clone()), name: name.as_str().into(), slot: *slot };
-                analysis.key_owner(r, module_index).is_some_and(|o| o == wanted)
+                key_site_matches(&analysis.key_owner(r, module_index), |o| *o == wanted, &mut also_on)
             }
             (TargetKind::HashKeyOfBridged(wanted), RefKind::HashKeyAccess { .. }) => {
                 // A DBIC/Class::Accessor column. Its key uses are the
@@ -1314,7 +1314,7 @@ pub(super) fn collect_from_analysis(
                 // `Class` lookup and so never match here (a column isn't a hash
                 // slot). The call-bound case is the cross-file deferred arg key.
                 let target_owner = HashKeyOwner::Bridged { class: wanted.clone() };
-                analysis.key_owner(r, module_index).is_some_and(|o| o.found_by(&target_owner))
+                key_site_matches(&analysis.key_owner(r, module_index), |o| o.found_by(&target_owner), &mut also_on)
             }
             (TargetKind::InternalHashKey { class },
              RefKind::HashKeyAccess { .. }) => {
@@ -1323,10 +1323,10 @@ pub(super) fn collect_from_analysis(
                 // the access as ITS class — `Gadget isa Widget` ties it to
                 // Widget's attr. Never `found_by` (Sub-owned arg keys stay
                 // out).
-                matches!(
-                    analysis.key_owner(r, module_index),
-                    Some(HashKeyOwner::Class(c))
-                        if c == *class || analysis.class_isa(&c, class, module_index)
+                key_site_matches(
+                    &analysis.key_owner(r, module_index),
+                    |o| matches!(o, HashKeyOwner::Class(c) if c == class || analysis.class_isa(c, class.as_str(), module_index)),
+                    &mut also_on,
                 )
             }
             (TargetKind::Handler { owner, name, qualifier },
@@ -1375,4 +1375,22 @@ pub(super) fn collect_from_analysis(
             }
         }
     }
+}
+
+/// Whether a key site whose value `owners` hold is one of the target's
+/// (`matches` says which owner is), and, when it is, the other sources of
+/// that value into `also_on`: hashes the rename would not reach, which a
+/// rename of this key from the target alone would leave behind
+/// (`SiteRewrite::Shared`). A holder of the target's value is reached
+/// through it, so only sources are listed.
+fn key_site_matches(
+    owners: &crate::model::file_analysis::KeyOwners,
+    mut matches: impl FnMut(&crate::model::file_analysis::HashKeyOwner) -> bool,
+    also_on: &mut Vec<String>,
+) -> bool {
+    if !owners.any(&mut matches) {
+        return false;
+    }
+    *also_on = owners.sources().filter(|o| !matches(o)).map(|o| o.display_name()).collect();
+    true
 }

@@ -341,7 +341,7 @@ impl FileAnalysis {
         let written = self.refs.iter().filter(|r| {
             r.access.is_write()
                 && matches!(r.kind, RefKind::HashKeyAccess { .. })
-                && self.key_owner(r, module_index).is_some_and(|o| o.found_by(owner))
+                && self.key_owner(r, module_index).any(|o| o.found_by(owner))
         });
         for r in written {
             if !seen.insert(r.target_name.clone()) {
@@ -394,10 +394,27 @@ impl FileAnalysis {
         point: Point,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<CompletionCandidate> {
-        match self.resolve_hash_key_owner(var_text, point, module_index) {
-            Some(owner) => self.complete_hash_keys_for_owner(&owner, module_index),
-            None => Vec::new(),
+        let mut owners = self.variable_keys_owner_at(var_text, point, module_index);
+        if owners.is_empty() {
+            if let Some(group) = self.key_group_spelled(var_text) {
+                owners = KeyOwners::of(group);
+            }
         }
+        self.complete_hash_keys_for_owners(&owners, module_index)
+    }
+
+    /// The keys of every owner, in order, each label once.
+    pub fn complete_hash_keys_for_owners(
+        &self,
+        owners: &KeyOwners,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Vec<CompletionCandidate> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for owner in owners.iter() {
+            out.extend(self.complete_hash_keys_for_owner(owner, module_index).into_iter().filter(|c| seen.insert(c.label.clone())));
+        }
+        out
     }
 
     /// Complete hash keys for a known class name (from expression type resolution).
@@ -433,8 +450,8 @@ impl FileAnalysis {
         };
         for sym in &self.symbols {
             if (sym.kind == SymKind::Sub || sym.kind == SymKind::Method) && sym.name == sub_name {
-                let owner = HashKeyOwner::Sub { package: sym.package.clone(), name: sub_name.to_string() };
-                push_unique(self.complete_hash_keys_for_owner(&owner, module_index), &mut out, &mut seen);
+                let owners = self.sub_returned_keys_owner(sym.id, module_index);
+                push_unique(self.complete_hash_keys_for_owners(&owners, module_index), &mut out, &mut seen);
             }
         }
         let imported_owner = HashKeyOwner::Sub { package: None, name: sub_name.to_string() };
@@ -923,73 +940,18 @@ impl FileAnalysis {
         Vec::new()
     }
 
-    /// Resolve a variable text to a HashKeyOwner for hash key completion.
-    fn resolve_hash_key_owner(&self, var_text: &str, point: Point, module_index: Option<&dyn CrossFileLookup>) -> Option<HashKeyOwner> {
-        let bare_name = if var_text.starts_with('$') || var_text.starts_with('@') || var_text.starts_with('%') {
-            &var_text[1..]
-        } else {
-            var_text
-        };
-
-        // The class the value's keys belong to (`key_class_of`: a row's
-        // result class, through the index for a moniker).
-        if let Some(it) = self.inferred_type_via_bag_ctx(var_text, crate::model::witnesses::ReadPoint::position(point), module_index) {
-            if let Some(cn) = self.key_class_of(&it, module_index) {
-                return Some(HashKeyOwner::Class(cn));
+    /// The key group a def names by the variable's bare spelling, for a
+    /// variable no declaration in view resolves.
+    fn key_group_spelled(&self, var_text: &str) -> Option<HashKeyOwner> {
+        let bare_name = self.names().strip_sigils(var_text);
+        self.symbols.iter().find_map(|sym| match &sym.detail {
+            SymbolDetail::HashKeyDef { owner: owner @ HashKeyOwner::Variable { name, .. }, .. }
+                if self.names().strip_sigils(name) == bare_name =>
+            {
+                Some(owner.clone())
             }
-        }
-
-        // A variable holding a call's value: the keys that call returns.
-        if let Some(owner) = self
-            .bound_call(var_text, point)
-            .and_then(|c| self.refs().get(c.0 as usize))
-            .and_then(|c| self.returned_keys_owner(c, module_index))
-        {
-            return Some(owner);
-        }
-
-        // Try resolving the variable declaration → Variable owner
-        // For $hash{}, try %hash first
-        let try_names: Vec<String> = if var_text.starts_with('$') {
-            vec![format!("%{}", bare_name), var_text.to_string()]
-        } else {
-            vec![var_text.to_string()]
-        };
-
-        for name in &try_names {
-            if let Some(sym) = self.resolve_variable(name, point) {
-                return Some(HashKeyOwner::Variable {
-                    name: name.clone(),
-                    def_scope: sym.scope,
-                });
-            }
-        }
-
-        // Check if any existing hash key refs/defs use this bare_name
-        for sym in &self.symbols {
-            if let SymbolDetail::HashKeyDef { ref owner, .. } = sym.detail {
-                match owner {
-                    HashKeyOwner::Variable { name, .. } => {
-                        let owner_bare = if name.starts_with('$') || name.starts_with('@') || name.starts_with('%') {
-                            &name[1..]
-                        } else {
-                            name
-                        };
-                        if owner_bare == bare_name {
-                            return Some(owner.clone());
-                        }
-                    }
-                    HashKeyOwner::Class(_)
-                    | HashKeyOwner::Bridged { .. }
-                    | HashKeyOwner::Sub { .. }
-                    | HashKeyOwner::Input { .. }
-                    | HashKeyOwner::AnonInput { .. }
-                    | HashKeyOwner::Handler { .. } => {}
-                }
-            }
-        }
-
-        None
+            _ => None,
+        })
     }
 
     /// Collect :param field names from a core class as keyval completions.

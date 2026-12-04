@@ -1075,7 +1075,7 @@ $s =~ s/x/$obj->get_config->{host}/e;
         .iter()
         .filter(|r| r.target_name == "host" && r.span.start.row == 8)
         .filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }))
-        .map(|r| fa.key_owner(r, None))
+        .map(|r| fa.key_owner(r, None).single().cloned())
         .collect();
     assert_eq!(owners, [Some(HashKeyOwner::Class("Config".to_string()))]);
 }
@@ -1108,7 +1108,7 @@ $obj->get_config->{host};
     );
     let owner = host_refs
         .iter()
-        .find_map(|r| fa.key_owner(r, None))
+        .find_map(|r| fa.key_owner(r, None).single().cloned())
         .expect("chained hash-key ref should resolve an owner");
     assert_eq!(
         owner,
@@ -1177,7 +1177,7 @@ $obj->totally_unknown_method->{host};
         .collect();
     assert_eq!(host_refs.len(), 1, "the key is recorded, got {:?}", host_refs);
     assert!(host_refs[0].value_key_call().is_some(), "bound to its call");
-    assert_eq!(fa.key_owner(host_refs[0], None), None, "untyped chain answers no owner");
+    assert_eq!(fa.key_owner(host_refs[0], None).single().cloned(), None, "untyped chain answers no owner");
 }
 
 /// CG-3b cross-package glob attribution: `*{ 'DateTime::' . $sub } = …`
@@ -1241,7 +1241,7 @@ $obj->me->me->get_config->{host};
 ";
     let tree = parse(src);
     let fa = build(&tree, src.as_bytes());
-    let owners: Vec<_> = fa.refs().iter().filter_map(|r| match fa.key_owner(r, None) {
+    let owners: Vec<_> = fa.refs().iter().filter_map(|r| match fa.key_owner(r, None).single().cloned() {
         Some(o) if r.target_name == "host" => Some(o),
         _ => None,
     }).collect();
@@ -1272,7 +1272,7 @@ $obj->get_config->deep->cfg->{host};
 ";
     let tree = parse(src);
     let fa = build(&tree, src.as_bytes());
-    let owners: Vec<_> = fa.refs().iter().filter_map(|r| match fa.key_owner(r, None) {
+    let owners: Vec<_> = fa.refs().iter().filter_map(|r| match fa.key_owner(r, None).single().cloned() {
         Some(o) if r.target_name == "host" => Some(o),
         _ => None,
     }).collect();
@@ -1305,7 +1305,7 @@ $obj->mystery->mystery->{host};
             .iter()
             .find(|r| r.target_name == "host" && r.span.start.row == row && matches!(r.kind, RefKind::HashKeyAccess { .. }))
             .expect("a key ref on the row");
-        fa.key_owner(r, None)
+        fa.key_owner(r, None).iter().next().cloned()
     };
     let mystery = Some(HashKeyOwner::Sub { package: Some("Foo".to_string()), name: "mystery".to_string() });
     assert_eq!(owner_on_row(5), mystery);
