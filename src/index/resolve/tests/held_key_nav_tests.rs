@@ -511,3 +511,47 @@ fn a_source_with_no_site_of_the_key_does_not_block_rename() {
     let from_b = set_at(&store, &idx, &b, BZ_B_PM, BZ_B, 2, "maintainer", 0);
     assert!(from_b.rename_edits("zz").is_ok());
 }
+
+const RING_A: &str = "package RingA;\nuse RingB;\n\
+sub f { my $x = RingB::g(); $x->{from_f} = 1; return $x }\n\
+sub read { my $r = f(); return $r->{from_g} + $r->{from_f} }\n1;\n";
+const RING_B: &str = "package RingB;\nuse RingA;\n\
+sub g { my $y = RingA::f(); $y->{from_g} = 2; return $y }\n\
+sub read { my $s = g(); return $s->{from_f} }\n1;\n";
+const RING_A_PM: &str = "/tmp/hko_ring/RingA.pm";
+const RING_B_PM: &str = "/tmp/hko_ring/RingB.pm";
+
+/// Every key read's owners in every file, asked one after another as the
+/// readers of one request ask them.
+fn every_key_owner(idx: &ModuleIndex, paths: &[&str]) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    for p in paths {
+        let fa = idx.workspace_file_for_test(Path::new(p)).unwrap();
+        for r in fa.refs().iter().filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. })) {
+            out.push(fa.key_owner(r, Some(idx)).iter().map(|o| format!("{o:?}")).collect());
+        }
+    }
+    out
+}
+
+/// A request's answer memo serves a producer's keys to every site that
+/// reads them, and changes no answer: not on the first pass, which fills it,
+/// nor on the second, which it answers; not where a cycle through another
+/// file cuts a walk, which a remembered answer must not carry elsewhere.
+#[test]
+fn a_requests_memo_changes_no_key_owner() {
+    let fixtures: [&[(&str, &str)]; 3] = [
+        &[(CONF_PM, CONF), (CLIENT_PM, CLIENT)],
+        &[(BZ_PM, BZ), (BZ_A_PM, BZ_A), (BZ_B_PM, BZ_B)],
+        &[(RING_A_PM, RING_A), (RING_B_PM, RING_B)],
+    ];
+    for files in fixtures {
+        let (_store, idx) = indexed(files);
+        let paths: Vec<&str> = files.iter().map(|(p, _)| *p).collect();
+        let fresh = crate::model::witnesses::without_fold_memo(|| every_key_owner(&idx, &paths));
+        let lookup: &dyn crate::model::file_analysis::CrossFileLookup = &idx;
+        let _request = crate::model::witnesses::FoldMemoScope::for_request(lookup);
+        assert_eq!(every_key_owner(&idx, &paths), fresh, "first pass over {paths:?}");
+        assert_eq!(every_key_owner(&idx, &paths), fresh, "remembered pass over {paths:?}");
+    }
+}
