@@ -4632,14 +4632,13 @@ impl ReducerRegistry {
                                         && s.name == name
                                 })
                             };
-                            let class = crate::model::file_analysis::dbic_source_class(
+                            crate::model::file_analysis::dbic_row_class(
                                 moniker.clone(),
                                 schema.as_deref(),
                                 &crate::model::conventions::PERL_SPELLINGS,
                                 &declared_here,
-                                Some(mi),
-                            );
-                            (declared_here(&class) || mi.get_cached(&class).is_some()).then_some(class)
+                                mi,
+                            )
                         })
                         .into_iter()
                         .collect(),

@@ -164,6 +164,18 @@ impl FileAnalysis {
         self.dispatch_of(t, module_index).map(|(class, _)| class)
     }
 
+    /// The class whose keys a value's `->{key}` reads and whose columns
+    /// its verb arguments name: a ResultSet's row class, a row's result
+    /// class (a moniker through the index, never its bare spelling), else
+    /// the class the value names.
+    pub fn key_class_of(&self, t: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
+        match t.as_parametric() {
+            Some(p @ ParametricType::ResultSet { .. }) => self.dispatch_class_of(&p.column_row()?.row_type(), module_index),
+            Some(ParametricType::Row { .. }) => self.dispatch_class_of(t, module_index),
+            _ => t.class_name().map(str::to_string),
+        }
+    }
+
     /// `dispatch_class_of` plus the EFFECTIVE RECEIVER member queries on
     /// that class should carry: for the exact/primary rungs the value
     /// itself; for a partial-spec match, the value REBOUND into the spec's
@@ -195,10 +207,7 @@ impl FileAnalysis {
         // A source moniker names a class only through the index: the
         // result class that registers it, scoped to the schema when known.
         if let Some(ParametricType::Row { moniker, schema }) = t.as_parametric() {
-            let class = self.resolve_dbic_source_moniker(moniker.clone(), schema.as_deref(), module_index);
-            if module_index.is_some() && self.class_exists(&class, module_index) {
-                out.push((class, t.clone()));
-            }
+            out.extend(self.resolve_dbic_source_moniker(moniker.clone(), schema.as_deref(), module_index).map(|class| (class, t.clone())));
             return out;
         }
         if let Some(p) = t.as_parametric() {
@@ -554,8 +563,8 @@ impl FileAnalysis {
         cn: String,
         schema_hint: Option<&str>,
         module_index: Option<&dyn CrossFileLookup>,
-    ) -> String {
-        dbic_source_class(cn, schema_hint, self.names(), &|name| self.class_exists(name, None), module_index)
+    ) -> Option<String> {
+        dbic_row_class(cn, schema_hint, self.names(), &|name| self.class_exists(name, None), module_index?)
     }
 
     /// Is `class` a DBIC result class — transitively `isa DBIx::Class`
@@ -1584,21 +1593,32 @@ impl FileAnalysis {
 
 }
 
-/// The result class a DBIC source moniker names (`FileAnalysis::
-/// resolve_dbic_source_moniker`), for a reader holding only the file's
-/// spellings and what it declares: the dispatch ladder and the registry's
-/// receiver lookup ask the same question and get the same class.
-pub(crate) fn dbic_source_class(
+/// The result class a DBIC source moniker names, when the file or the
+/// index holds it (`FileAnalysis::resolve_dbic_source_moniker`), for a
+/// reader holding only the file's spellings and what it declares: the
+/// dispatch ladder and the registry's receiver lookup ask the same
+/// question and get the same class.
+pub(crate) fn dbic_row_class(
     cn: String,
     schema_hint: Option<&str>,
     names: &NameSpellings,
     declared_here: &dyn Fn(&str) -> bool,
-    module_index: Option<&dyn CrossFileLookup>,
+    mi: &dyn CrossFileLookup,
+) -> Option<String> {
+    let class = dbic_source_spelling(cn, schema_hint, names, declared_here, mi);
+    (declared_here(&class) || mi.get_cached(&class).is_some()).then_some(class)
+}
+
+fn dbic_source_spelling(
+    cn: String,
+    schema_hint: Option<&str>,
+    names: &NameSpellings,
+    declared_here: &dyn Fn(&str) -> bool,
+    mi: &dyn CrossFileLookup,
 ) -> String {
     if split_qualified(&cn, names).0.is_some() {
         return cn;
     }
-    let Some(mi) = module_index else { return cn };
     if declared_here(&cn) || mi.get_cached(&cn).is_some() {
         return cn;
     }

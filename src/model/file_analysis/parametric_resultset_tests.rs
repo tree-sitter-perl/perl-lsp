@@ -230,7 +230,7 @@ $schema->resultset('Schema::Result::Users')->find({{ name => 'X' }});
 /// exactly like the bare `->search` spelling. Pins the invocant
 /// ladder's two projections: `method_call_invocant_type` is
 /// token-blind (the Parametric flavor survives a `SUPER::` qualifier,
-/// and `method_arg_owner` is asked with the bare method name), while
+/// and the column-keyed verb is asked by its bare name), while
 /// the dispatch projection honors the token (no resolvable parent here
 /// → honest None, never the receiver's own class).
 #[test]

@@ -52,7 +52,7 @@ mod enrichment;
 mod class_queries;
 mod cursor_queries;
 mod invocants;
-pub(crate) use invocants::dbic_source_class;
+pub(crate) use invocants::dbic_row_class;
 mod hover;
 mod type_hints;
 pub use type_hints::ReturnRelation;

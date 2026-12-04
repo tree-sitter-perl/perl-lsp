@@ -459,8 +459,7 @@ pub enum InferredType {
     /// Parametric type — a sealed enum where each variant carries
     /// its own data shape (concrete flavors) or wraps an operand
     /// for type-level projections. Per-axis methods on
-    /// `ParametricType` (`class_name`, `hash_key_class`,
-    /// `method_arg_owner`) carry per-flavor policy. **Match
+    /// `ParametricType` (`class_name`, `column_row`) carry per-flavor policy. **Match
     /// invariant: never `_ => …`** — compiler exhaustiveness is
     /// the safety net for the future `Plugin` escape hatch variant.
     /// See `docs/adr/parametric-types.md`.
@@ -676,7 +675,7 @@ impl UnionArms {
 /// Concrete parametric flavors + type-level operators. Each
 /// concrete flavor carries the data its semantics need; operators
 /// (`RowOf`) wrap a sub-`InferredType` and project via the
-/// value-side accessors (`class_name` / `hash_key_class`), or in
+/// value-side accessors (`class_name` / `column_row`), or in
 /// symbol-declarative form via `ReturnExprReducer`'s `Operator(RowOf)`
 /// arm.
 ///
@@ -760,22 +759,15 @@ impl RowSource {
         }
     }
 
-    /// The name column-key owners key on. A moniker keys on its spelling:
-    /// a single-segment name the file doesn't declare may still be a class
-    /// another file declares, and a hash-key owner is minted at build time
-    /// with no index to tell the two apart (TODO(dbic-key-owner): an owner
-    /// that resolves the moniker at query time, like the `Row` arm does).
-    pub fn key_owner_name(&self) -> &str {
-        match self {
-            RowSource::Class(c) => c,
-            RowSource::Moniker { moniker, .. } => moniker,
-        }
-    }
 }
 
+/// The source as written: a label shows the moniker the code spelled.
 impl std::fmt::Display for RowSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.key_owner_name())
+        match self {
+            RowSource::Class(c) => f.write_str(c),
+            RowSource::Moniker { moniker, .. } => f.write_str(moniker),
+        }
     }
 }
 
@@ -791,45 +783,16 @@ impl ParametricType {
         }
     }
 
-    /// Class to consult for direct `recv->{key}` hash-key access
-    /// on this value. ResultSet returns `row` (the column-keyed
-    /// class — used today only by the cleanup-pass HashKeyAccess
-    /// owner-resolution paths; HRI shape isn't supported but the
-    /// field is the right one when it lands).
-    pub fn hash_key_class(&self) -> Option<&str> {
+    /// The row whose columns key this value's verb arguments
+    /// (`$rs->search({ col => … })`): a ResultSet's. Which verbs take
+    /// column keys is the plugin's (`column_keyed_verbs()`); which class
+    /// the row is, the index's (`FileAnalysis::key_class_of`).
+    pub fn column_row(&self) -> Option<&RowSource> {
         match self {
-            ParametricType::ResultSet { row, .. } => Some(row.key_owner_name()),
-            // No key/value duality on a template instance — hash-key
-            // access (if it ever occurs) reads the same class methods do.
-            ParametricType::Instance { base, .. } => Some(base.as_str()),
-            // Keys on the spelling, as `RowSource::key_owner_name` does.
-            ParametricType::Row { moniker, .. } => Some(moniker.as_str()),
-        }
-    }
-
-    /// Owner for hash-key args of `recv->method({KEY => ...})`.
-    /// `Some(owner)` means "this flavor claims this method's args
-    /// — emit the HashKeyAccess unconditionally with this owner;
-    /// the type IS the gate." `None` means "this flavor doesn't
-    /// claim, fall through to the strict-eq local-symbol path."
-    ///
-    /// ResultSet claims the row-keyed methods (search, search_rs,
-    /// find, find_or_new, find_or_create, update_or_create, create,
-    /// update, populate, new_result). Methods that take filters or no
-    /// args (count, exists, delete, all without args) return None.
-    pub fn method_arg_owner(&self, method: &str) -> Option<HashKeyOwner> {
-        match self {
-            ParametricType::ResultSet { row, .. } => match method {
-                "search" | "search_rs" | "find" | "find_or_new" | "find_or_create"
-                | "update_or_create" | "create" | "update" | "populate" | "new_result" => {
-                    Some(HashKeyOwner::Bridged { class: row.key_owner_name().to_string() })
-                }
-                _ => None,
-            },
+            ParametricType::ResultSet { row, .. } => Some(row),
             ParametricType::Instance { .. } | ParametricType::Row { .. } => None,
         }
     }
-
 
     /// What `method` returns on a value of this flavor, when the flavor
     /// itself says: a ResultSet's row-taking verbs answer its row. Read at
@@ -1247,9 +1210,8 @@ impl InferredType {
 
     /// Extract the class name if this is an object type
     /// (ClassName, FirstParam, or Parametric — the latter
-    /// delegates to the flavor's `class_name()`). For the row-
-    /// class / hash-key-arg dimension on a Parametric, see
-    /// `hash_key_class`.
+    /// delegates to the flavor's `class_name()`). For the row
+    /// class a value's keys belong to, see `FileAnalysis::key_class_of`.
     pub fn class_name(&self) -> Option<&str> {
         match self {
             InferredType::ClassName(name) => Some(name.as_str()),
@@ -1548,20 +1510,9 @@ impl InferredType {
         self.class_name().is_some()
     }
 
-    /// Class to consult for direct `recv->{key}` hash-key access
-    /// on this value. For Parametric, delegates to the flavor; for
-    /// other variants, falls back to `class_name()` (constructor
-    /// keys etc. on `bless { } 'Foo'`-shaped values).
-    pub fn hash_key_class(&self) -> Option<&str> {
-        match self {
-            InferredType::Parametric(p) => p.hash_key_class(),
-            _ => self.class_name(),
-        }
-    }
-
     /// Direct accessor to the parametric flavor, when this type
     /// is `Parametric(_)`. Lets consumers route to flavor-specific
-    /// methods (`method_arg_owner`, etc.) without re-matching.
+    /// methods (`column_row`, etc.) without re-matching.
     pub fn as_parametric(&self) -> Option<&ParametricType> {
         match self {
             InferredType::Parametric(p) => Some(p),

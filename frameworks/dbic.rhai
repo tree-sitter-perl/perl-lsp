@@ -70,7 +70,8 @@ fn patterns() {
 // Owning the verb list here (not in core) keeps core from hardcoding DBIC's API.
 fn column_keyed_verbs() {
     ["search", "search_rs", "find", "find_or_create", "find_or_new",
-     "update", "update_or_create", "create", "new", "count", "single"]
+     "update", "update_or_create", "create", "new", "new_result", "populate",
+     "count", "single"]
 }
 
 // Methods every DBIC class answers by inheriting `DBIx::Class::Core` and

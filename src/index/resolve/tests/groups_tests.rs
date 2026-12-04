@@ -2493,3 +2493,71 @@ fn a_method_call_key_on_a_subclass_reaches_the_inherited_parameter() {
     assert!(edits.iter().filter(|(f, r, _)| *f == canon(&lib) && *r == 3).count() == 2, "param + read: {edits:?}");
     assert!(edits.iter().any(|(f, r, _)| *f == canon(&app) && *r == 4), "the call key: {edits:?}");
 }
+
+/// A source MONIKER (`resultset('Product')`, as `load_namespaces` schemas
+/// spell it) keys its verbs' arguments by the result class the index
+/// resolves, exactly as the class spelling does: a column rename reaches
+/// the consumer's `search` and `find` keys, the `\%attrs` keys stay out,
+/// and the key's owner names the real class — never the bare moniker.
+#[test]
+fn dbic_moniker_search_keys_join_the_result_class_columns() {
+    use crate::index::module_index::ModuleIndex;
+    use std::sync::Arc;
+    let store = OpenDocs::new();
+    let lib = PathBuf::from("/tmp/dbic_moniker/MyApp/Schema/Result/Product.pm");
+    let app = PathBuf::from("/tmp/dbic_moniker/app.pl");
+    let lib_src = "package MyApp::Schema::Result::Product;\nuse base 'DBIx::Class::Core';\n__PACKAGE__->add_columns(qw/id name price/);\n1;\n";
+    let app_src = "my $schema;\n\
+my $rs = $schema->resultset('Product')->search({ price => 1 }, { order_by => 'name' });\n\
+my $one = $schema->resultset('Product')->find({ price => 2 });\n";
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(lib.clone(), Arc::new(parse(lib_src)));
+    idx.insert_workspace_for_test(lib.clone(), parse(lib_src));
+    idx.insert_workspace_for_test(app.clone(), parse(app_src));
+
+    let app_fa = idx.workspace_file_for_test(&app).unwrap();
+    let owner_of = |row: usize, word: &str| {
+        let col = app_src.lines().nth(row).unwrap().find(word).unwrap();
+        let r = app_fa
+            .refs()
+            .iter()
+            .find(|r| r.span.start.row == row && r.span.start.column == col && r.target_name == word)
+            .unwrap_or_else(|| panic!("a `{word}` key ref on row {row}"));
+        app_fa.deferred_hash_key_owner(r, Some(&idx))
+    };
+    let column = Some(crate::model::file_analysis::HashKeyOwner::Bridged { class: "MyApp::Schema::Result::Product".into() });
+    assert_eq!(owner_of(1, "price"), column, "the search key is the result class's column");
+    assert_eq!(owner_of(2, "price"), column, "the find key is the result class's column");
+    assert_ne!(owner_of(1, "order_by"), column, "the attrs hash is not column-keyed");
+
+    let lib_fa = idx.workspace_file_for_test(&lib).unwrap();
+    let col = lib_src.lines().nth(2).unwrap().find("price").unwrap();
+    let ResolvedTarget::Group { local_spans, pinned_spans, members, .. } =
+        resolve_symbol(&lib_fa, tree_sitter::Point { row: 2, column: col }, Some(&idx)).expect("column resolves")
+    else {
+        panic!("expected a column attr Group")
+    };
+    let edits = group_rename_edits(
+        &store, Some(&idx), &FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(lib.clone())), &local_spans, &pinned_spans, &members, "cost",
+        RoleMask::EDITABLE,
+    )
+    .expect("no union sites");
+    let app_key = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(&app));
+    let app_rows: std::collections::BTreeSet<usize> =
+        edits.iter().filter(|(l, _)| matches!((&l.key, &app_key), (FileKey::Path(a), FileKey::Path(b)) if a == b)).map(|(l, _)| l.span.start.row).collect();
+    assert_eq!(app_rows, [1, 2].into_iter().collect(), "the rename reaches both moniker verb keys: {edits:?}");
+}
+
+/// Without the index a moniker names no class, so its verb keys take no
+/// column owner (the bare spelling `Product` is not a class).
+#[test]
+fn dbic_moniker_key_without_index_names_no_column() {
+    let src = "my $schema;\nmy $rs = $schema->resultset('Product')->search({ price => 1 });\n";
+    let fa = parse(src);
+    let r = fa.refs().iter().find(|r| r.target_name == "price").expect("the key ref");
+    assert_ne!(
+        fa.deferred_hash_key_owner(r, None),
+        Some(crate::model::file_analysis::HashKeyOwner::Bridged { class: "Product".into() }),
+        "a moniker's bare spelling never poses as the row class",
+    );
+}
