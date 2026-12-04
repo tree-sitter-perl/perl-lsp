@@ -96,9 +96,8 @@ doc explains why it over-broadens.
    `on_completion` inside `->hook('|')` returns the hook-name table;
    `on_signature_help` returns the per-hook param shape. The owner
    doc's table is complete — encode it as plugin DATA.
-2. The handler sub's params get typed via the existing
-   `NamedSubParamType`/`VarType` emission the helpers plugin already
-   uses.
+2. The handler sub's params get typed by a `callback_contracts()`
+   entry per hook name, as the helpers plugin's are.
 3. **Acceptance:** completion + sig-help rows for two hooks with
    different shapes (`before_dispatch` vs `around_dispatch`).
 

@@ -2207,13 +2207,13 @@ $minion->add_task(send_email => sub {
 "#;
     let fa = build_fa(src);
 
-    // `$job` should be typed Minion::Job inside the callback —
-    // plugin-declared ClassName, not builder's FirstParam.
+    // `$job` is typed Minion::Job inside the callback: the plugin's
+    // contract, not the builder's FirstParam.
     let ty = fa
-        .inferred_type("$job", tree_sitter::Point::new(8, 0))
+        .inferred_type_via_bag("$job", tree_sitter::Point::new(7, 8))
         .expect("$job must carry a type inside add_task callback");
     assert!(
-        matches!(ty, InferredType::ClassName(c) if c == "Minion::Job"),
+        matches!(&ty, InferredType::ClassName(c) if c == "Minion::Job"),
         "type should be plugin-declared ClassName(Minion::Job), got {:?}",
         ty,
     );
@@ -2355,4 +2355,240 @@ fn mojo_base_default_builder_by_reference_or_variable() {
     let fa = build_fa(src);
     assert_eq!(fa.sub_return_type_at_arity("n", Some(0)), Some(InferredType::Numeric));
     assert_eq!(fa.sub_return_type_at_arity("s", Some(0)), Some(InferredType::String));
+}
+
+// ---- callback contracts: a callable that reaches a slot, however it got there ----
+
+/// The class of the receiver of the `->method` call on `line`, as
+/// completion and goto-def read it.
+fn receiver_class_on(fa: &FileAnalysis, line: usize, method: &str) -> Option<String> {
+    let call = fa
+        .refs()
+        .iter()
+        .find(|r| r.span.start.row == line && r.target_name == method && matches!(r.kind, RefKind::MethodCall { .. }))?;
+    fa.receiver_classes(call, None, ReceiverPolicy::Navigate).single().map(str::to_string)
+}
+
+fn class(name: &str) -> Option<InferredType> {
+    Some(InferredType::ClassName(name.into()))
+}
+
+/// A Lite route whose handler is held by a variable types the handler's
+/// first parameter, in the sub the variable holds; a variable no route
+/// takes types nothing.
+#[test]
+fn contract_types_a_lite_handler_held_by_a_variable() {
+    let src = r#"
+use Mojolicious::Lite;
+
+my $login = sub ($c) {
+    $c->render(text => 'in');
+};
+my $spare = sub ($c) {
+    $c->render(text => 'no');
+};
+post '/login' => $login;
+"#;
+    let fa = build_fa(src);
+    assert_eq!(first_param_type(&fa, "$c", 4, 4), class("Mojolicious::Controller"));
+    assert_eq!(receiver_class_on(&fa, 4, "render").as_deref(), Some("Mojolicious::Controller"));
+    assert_eq!(first_param_type(&fa, "$c", 7, 4), None, "a callable no route is handed");
+}
+
+/// The handler may sit anywhere among a route verb's arguments, and may
+/// have passed through another variable on its way.
+#[test]
+fn contract_types_a_lite_handler_wherever_it_is_written() {
+    let src = r#"
+use Mojolicious::Lite;
+
+my $show = sub {
+    my $c = shift;
+    $c->render(text => 'x');
+};
+my $handler = $show;
+get '/show' => [format => 0] => $handler => 'show';
+get '/home' => sub ($c) {
+    $c->render(text => 'home');
+};
+del '/thing' => sub ($c) {
+    $c->render(text => 'gone');
+};
+"#;
+    let fa = build_fa(src);
+    assert_eq!(first_param_type(&fa, "$c", 5, 4), class("Mojolicious::Controller"), "held, then rebound");
+    assert_eq!(first_param_type(&fa, "$c", 10, 4), class("Mojolicious::Controller"), "written in place");
+    assert_eq!(first_param_type(&fa, "$c", 13, 4), class("Mojolicious::Controller"), "`del` is the route's `delete`");
+}
+
+/// A Minion task held by a variable, or named by `\&name`, has its job
+/// typed; so does a task registered on a Minion subclass. A receiver that
+/// is no Minion makes `add_task` some other method.
+#[test]
+fn contract_types_a_held_minion_task() {
+    let src = r#"
+package MyApp::Queue;
+use parent 'Minion';
+
+package MyApp;
+use Minion;
+
+my $minion = Minion->new;
+my $mail_cb = sub ($job, $to) {
+    $job->finish;
+};
+$minion->add_task(mail => $mail_cb);
+$minion->add_task(sms => \&_sms);
+sub _sms {
+    my ($job, $to) = @_;
+    $job->finish;
+}
+
+my $queue = MyApp::Queue->new;
+$queue->add_task(push => sub ($job) {
+    $job->finish;
+});
+
+my $other = Other::Thing->new;
+$other->add_task(nope => sub ($job) {
+    $job->finish;
+});
+"#;
+    let fa = build_fa(src);
+    assert_eq!(first_param_type(&fa, "$job", 9, 4), class("Minion::Job"), "held by a variable");
+    assert_eq!(receiver_class_on(&fa, 9, "finish").as_deref(), Some("Minion::Job"));
+    assert_eq!(first_param_type(&fa, "$to", 9, 4), None, "a position the contract states no type at");
+    assert_eq!(first_param_type(&fa, "$job", 15, 4), class("Minion::Job"), "named by reference");
+    assert_eq!(first_param_type(&fa, "$job", 20, 4), class("Minion::Job"), "a subclass inherits the slot");
+    assert_eq!(first_param_type(&fa, "$job", 25, 4), None, "another class's `add_task`");
+}
+
+/// A hook's contract is chosen by the name the call writes: a held
+/// callback under `before_dispatch` gets the controller, the same callable
+/// shape under a name Mojolicious does not emit gets nothing.
+#[test]
+fn contract_types_a_held_hook_by_its_name() {
+    let src = r#"
+package MyApp;
+use Mojo::Base 'Mojolicious';
+
+sub startup ($self) {
+    my $before = sub ($c) {
+        $c->req;
+    };
+    my $mine = sub ($c) {
+        $c->req;
+    };
+    my $around = sub ($next, $c) {
+        $c->req;
+    };
+    $self->hook(before_dispatch => $before);
+    $self->hook(my_own_hook => $mine);
+    $self->hook(around_dispatch => $around);
+}
+"#;
+    let fa = build_fa(src);
+    assert_eq!(first_param_type(&fa, "$c", 6, 8), class("Mojolicious::Controller"));
+    assert_eq!(first_param_type(&fa, "$c", 9, 8), None, "a hook name with no contract");
+    assert_eq!(first_param_type(&fa, "$c", 12, 8), class("Mojolicious::Controller"), "the second value `around_dispatch` passes");
+    assert_eq!(first_param_type(&fa, "$next", 12, 8), None);
+}
+
+/// A helper's callback held by a variable or named by reference is typed
+/// like one written in place, through the method and through the Lite verb.
+#[test]
+fn contract_types_a_held_helper() {
+    let src = r#"
+use Mojolicious::Lite;
+
+my $who = sub ($c) {
+    $c->req;
+};
+helper who => $who;
+app->helper(current_user => \&current_user);
+sub current_user {
+    my $c = shift;
+    $c->req;
+}
+helper inline => sub ($c) {
+    $c->req;
+};
+"#;
+    let fa = build_fa(src);
+    assert_eq!(first_param_type(&fa, "$c", 4, 4), class("Mojolicious::Controller"), "held, Lite verb");
+    assert_eq!(first_param_type(&fa, "$c", 10, 4), class("Mojolicious::Controller"), "named by reference, method");
+    assert_eq!(first_param_type(&fa, "$c", 13, 4), class("Mojolicious::Controller"), "written in place");
+}
+
+/// One callable handed to two slots holds what either passes.
+#[test]
+fn contract_joins_what_two_slots_pass() {
+    let src = r#"
+package MyApp;
+use Mojo::Base 'Mojolicious';
+
+sub startup ($self) {
+    my $cb = sub ($x) {
+        $x;
+    };
+    $self->hook(before_dispatch => $cb);
+    $self->hook(before_command => $cb);
+}
+"#;
+    let fa = build_fa(src);
+    let ty = first_param_type(&fa, "$x", 6, 8).expect("typed by both hooks");
+    let mut arms: Vec<&str> = ty.receiver_arms().iter().filter_map(|t| t.class_name()).collect();
+    arms.sort_unstable();
+    assert_eq!(arms, ["Mojolicious::Command", "Mojolicious::Controller"], "got {ty:?}");
+}
+
+/// A free sub that merely shares a contract's name is not its target: the
+/// call binds to this file's `helper`, declared in no Mojolicious package.
+#[test]
+fn contract_addresses_the_callee_not_the_name() {
+    let src = r#"
+package Plain;
+
+sub helper { }
+helper(thing => sub ($c) {
+    $c;
+});
+"#;
+    let fa = build_fa(src);
+    assert_eq!(first_param_type(&fa, "$c", 5, 4), None);
+}
+
+/// A `when` literal written as a plain-comma string reads as the
+/// fat-comma key does.
+#[test]
+fn contract_reads_plain_comma_arguments() {
+    let src = r#"
+package MyApp;
+use Mojo::Base 'Mojolicious';
+
+sub startup ($self) {
+    my $cb = sub ($c) { $c->req };
+    $self->hook('after_dispatch', $cb);
+}
+"#;
+    let fa = build_fa(src);
+    assert_eq!(first_param_type(&fa, "$c", 5, 28), class("Mojolicious::Controller"));
+}
+
+/// A member call binds only where its receiver is known to be the
+/// contract's class: a receiver with no type is not assumed to be one.
+#[test]
+fn contract_needs_a_typed_receiver() {
+    let src = r#"
+package MyApp::Tasks;
+
+sub setup {
+    my $queue = shift;
+    $queue->add_task(mail => sub ($job) {
+        $job->finish;
+    });
+}
+"#;
+    let fa = build_fa(src);
+    assert_eq!(first_param_type(&fa, "$job", 6, 8), None);
 }

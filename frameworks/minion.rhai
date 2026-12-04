@@ -14,9 +14,9 @@
 //   * `->enqueue` / `->enqueue_p` / `->perform_jobs` / `->perform_jobs_in_foreground`
 //     / `->foreground` emit a DispatchCall ref only.
 //   * The task callback's first positional is `$job: Minion::Job` —
-//     `as_invocant_params` drops it from sig help; `VarType` types
-//     it inside the callback body so `$job->finish`/`->fail`/`->note`
-//     complete against Minion::Job methods.
+//     `as_invocant_params` drops it from sig help; `callback_contracts()`
+//     types it so `$job->finish`/`->fail`/`->note` complete against
+//     Minion::Job methods.
 //
 // One wart for a later pass (core-side work — deferred here):
 //   * Sig help on the ARRAY argument in position 2 of `enqueue`
@@ -38,7 +38,18 @@ fn input_keys() {
     for opt in enqueue_options() {
         keys += #{ name: opt[0], doc: opt[1] };
     }
-    [ #{ target: #{ Method: #{ class: "Minion", name: "enqueue" } }, place: 2, keys: keys } ]
+    [ #{ slot: #{ target: #{ Method: #{ class: "Minion", name: "enqueue" } }, place: #{ from_start: 2 } },
+         keys: keys } ]
+}
+
+// Minion runs a task with the job first, then the enqueue array's
+// elements: whatever callable reaches `add_task`'s second argument has its
+// first parameter typed, so `$job->finish` / `->fail` / `->note` complete
+// in a task written in place, held in a variable or named by `\&name`.
+fn callback_contracts() {
+    [ #{ slot: #{ target: #{ Method: #{ class: "Minion", name: "add_task" } }, place: #{ from_start: 1 } },
+         passes: [ #{ ClassName: "Minion::Job" } ],
+         when: () } ]
 }
 
 fn enqueue_options() {
@@ -234,18 +245,6 @@ fn on_match(pattern, m) {
             }
         };
 
-        // Type the callback's `$job` (or whatever the user named it)
-        // as Minion::Job so `$job->fail`, `->finish`, `->note`,
-        // `->retry` complete inside the task body.
-        if params.len() >= 1 && cb != () {
-            out += #{
-                VarType: #{
-                    variable: params[0].name,
-                    at: cb.span,
-                    inferred_type: #{ ClassName: "Minion::Job" },
-                }
-            };
-        }
     }
 
     out

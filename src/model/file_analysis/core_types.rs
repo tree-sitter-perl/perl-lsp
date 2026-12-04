@@ -2131,6 +2131,42 @@ pub struct ArgPlace {
     pub as_one: Box<[CountedCall]>,
 }
 
+/// Which argument of a call a plugin's slot names, counted as an
+/// [`ArgPlace`] counts and with the receiver left out. One key in a
+/// manifest: `#{ from_start: 1 }`, `#{ from_end: 0 }`, `#{ any: true }`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotPlace {
+    /// The argument with this many values before it.
+    FromStart(u32),
+    /// The argument with this many values after it.
+    FromEnd(u32),
+    /// Every argument: the callee takes the value wherever it is written
+    /// (a route verb's action sits before or after its name and defaults).
+    Any(bool),
+}
+
+impl SlotPlace {
+    /// Whether the argument at `arg` is the one this place names.
+    pub fn admits(&self, arg: &ArgPlace) -> bool {
+        match *self {
+            SlotPlace::FromStart(n) => arg.from_start == Some(n),
+            SlotPlace::FromEnd(n) => arg.from_end == Some(n),
+            SlotPlace::Any(any) => any,
+        }
+    }
+
+    /// Whether what the calls `arg` counted as one value really give
+    /// (`ArgPlace::as_read`) can move it into or out of this place.
+    pub fn reads_counted_calls(&self, arg: &ArgPlace) -> bool {
+        match self {
+            SlotPlace::FromStart(_) => arg.as_one.iter().any(|c| c.before),
+            SlotPlace::FromEnd(_) => arg.as_one.iter().any(|c| !c.before),
+            SlotPlace::Any(_) => false,
+        }
+    }
+}
+
 /// An argument call an [`ArgPlace`] counted as one value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CountedCall {

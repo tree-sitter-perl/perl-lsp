@@ -1788,56 +1788,6 @@ impl<'a> Builder<'a> {
         }
         None
     }
-
-    /// Resolve plugin-queued `NamedSubParamType` requests once the whole CST
-    /// is walked. For each `(sub_name, package, param_index)` find the
-    /// matching local Sub/Method symbol, read its `param_index`-th positional
-    /// variable name, locate that sub's scope, and push the requested TC —
-    /// the same `push_type_constraint` path the inline `VarType` form uses,
-    /// just keyed by name instead of an anchor span. Forward-declared subs
-    /// resolve because every symbol + scope exists by now.
-    pub(super) fn flush_deferred_named_sub_param_types(&mut self) {
-        let deferred = std::mem::take(&mut self.deferred_named_sub_param_types);
-        for d in deferred {
-            // Pick the sub symbol matching name + (when known) package, so a
-            // qualified `\&Foo::bar` only types a sub that actually lives in
-            // `Foo`. A bare name resolved to a package at emit time (the
-            // registration's enclosing package); match that too.
-            let target = self.symbols.iter().find(|sym| {
-                sym.name == d.sub_name
-                    && matches!(sym.kind, SymKind::Sub | SymKind::Method)
-                    && match &d.package {
-                        Some(pkg) => sym.package.as_deref() == Some(pkg.as_str()),
-                        None => true,
-                    }
-            });
-            let target = match target {
-                Some(t) => t,
-                None => continue,
-            };
-            let params = match &target.detail {
-                SymbolDetail::Sub { params, .. } => params,
-                _ => continue,
-            };
-            let (var_name, binding_site) = match params.get(d.param_index) {
-                Some(p) if p.name.starts_with('$') => (p.name.clone(), p.binding_site),
-                _ => continue,
-            };
-            let sub_span = target.span;
-            let Some(&scope) = self.owner_scope.get(&target.id) else { continue };
-            // Anchored at the parameter's binding site, else the sub.
-            let at = binding_site.map(|p| Span { start: p, end: p }).unwrap_or(sub_span);
-            self.push_plugin_type_constraint(
-                TypeConstraint {
-                    variable: var_name,
-                    scope,
-                    constraint_span: at,
-                    inferred_type: d.inferred_type.clone(),
-                },
-                d.plugin_id.clone(),
-            );
-        }
-    }
 }
 
 /// Whether a call written with `qualifier` may bind to a sub this file

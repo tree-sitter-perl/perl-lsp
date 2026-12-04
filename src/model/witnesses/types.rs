@@ -186,6 +186,14 @@ pub enum WitnessAttachment {
     /// (`FileAnalysis::held_keys_owner`). Kept at the END for bincode
     /// variant-index stability.
     KeyValue(Span),
+    /// The arguments this file's calls pass in a slot a plugin's callback
+    /// contract names, each a `PassedIn` payload. Filed under the callable
+    /// an argument is where it is written as one (`sub {...}`), else under
+    /// `None`: what a variable or a `\&name` holds is the value's to say,
+    /// asked where a parameter is read (`ReducerRegistry::received`). The
+    /// key only narrows the read; every site is checked the same way. Kept
+    /// at the END for bincode variant-index stability.
+    CallableArgs { callable: Option<SymbolId> },
 }
 
 /// Which of a construct's meeting points a `Join` is.
@@ -467,6 +475,8 @@ impl WitnessPayload {
             | WitnessPayload::Proof
             | WitnessPayload::SlotWrite { .. }
             | WitnessPayload::TagGuard(_)
+            | WitnessPayload::PassedIn(_)
+            | WitnessPayload::Receives { .. }
             | WitnessPayload::MayBe(_) => false,
             WitnessPayload::Gated { arm, .. } => arm.as_ref().is_some_and(|a| a.is_windowed()),
             WitnessPayload::WhereIsa { arm, .. } => arm.is_windowed(),
@@ -519,7 +529,15 @@ impl WitnessPayload {
                 }
             }
             WitnessPayload::WhereIsa { arm, .. } => arm.for_each_attachment_mut(f),
+            WitnessPayload::PassedIn(p) => {
+                f(&mut p.value);
+                if let Some((receiver, _)) = &mut p.receiver {
+                    f(receiver);
+                }
+                p.passes.iter_mut().flatten().for_each(|t| t.for_each_attachment_mut(f));
+            }
             WitnessPayload::Observation(_)
+            | WitnessPayload::Receives { .. }
             | WitnessPayload::Fact { .. }
             | WitnessPayload::Derivation
             | WitnessPayload::Custom { .. }
@@ -549,7 +567,9 @@ impl WitnessPayload {
                 }
             }
             WitnessPayload::WhereIsa { arm, .. } => arm.for_each_span_mut(f),
-            WitnessPayload::InferredType(_)
+            WitnessPayload::PassedIn(p) => p.place.as_one.iter_mut().for_each(|c| f(&mut c.span)),
+            WitnessPayload::Receives { .. }
+            | WitnessPayload::InferredType(_)
             | WitnessPayload::Observation(_)
             | WitnessPayload::Edge(_)
             | WitnessPayload::ReturnExpr(_)
@@ -856,6 +876,38 @@ pub enum WitnessPayload {
     /// so it binds the value and windows like one. Kept at the END for
     /// bincode variant-index stability.
     Composite(Box<Composite>),
+    /// One argument on a `CallableArgs` bucket: what its call passes to
+    /// the callable the argument holds. No reducer claims it; a parameter's
+    /// `Receives` reads it. Kept at the END for bincode variant-index
+    /// stability.
+    PassedIn(Box<PassedIn>),
+    /// The attachment's variable is parameter `index` of `callable` (0 the
+    /// first value the callable receives), so it holds what a call that
+    /// passes the callable in a contract's slot passes there. The registry
+    /// opens it per read against the file's `CallableArgs`, and it is no
+    /// witness at all where no site answers. Kept at the END for bincode
+    /// variant-index stability.
+    Receives { callable: SymbolId, index: u32 },
+}
+
+/// A `WitnessPayload::PassedIn`: one argument of a call a callback
+/// contract may bind, with what the contract says the callee passes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PassedIn {
+    /// The argument: the callable is whatever this value holds.
+    pub value: WitnessAttachment,
+    /// For a member call, the receiver and the class the contract's method
+    /// is declared on: the call is the contract's only where the receiver
+    /// is an instance of it, which the reader's index decides. `None` for
+    /// a free call, which the build bound to the contract's package.
+    pub receiver: Option<(WitnessAttachment, String)>,
+    /// The slot the contract names and where the argument sits. Read
+    /// again only where a call counted as one value could move it
+    /// (`SlotPlace::reads_counted_calls`).
+    pub slot: crate::model::file_analysis::SlotPlace,
+    pub place: crate::model::file_analysis::ArgPlace,
+    /// What the callee passes, by the callable's parameter position.
+    pub passes: Vec<Option<InferredType>>,
 }
 
 /// The closed rules a `WitnessPayload::Composite` builds a value by.

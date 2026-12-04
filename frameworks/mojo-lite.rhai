@@ -177,6 +177,23 @@ fn on_use(ctx) {
     out
 }
 
+// A route verb calls its action with the controller. The action sits
+// anywhere among the arguments (`get '/x' => sub {…} => 'name'`,
+// `get '/x' => [format => 0] => sub {…}`), so every argument holding a
+// callable is one. The target is the Route method `on_use` binds each
+// verb to: `del` is `delete` there.
+fn callback_contracts() {
+    let out = [];
+    for verb in ["get", "post", "put", "patch", "options", "any", "under", "websocket", "delete"] {
+        out += #{
+            slot: #{ target: #{ Sub: #{ "package": "Mojolicious::Routes::Route", name: verb } }, place: #{ any: true } },
+            passes: [ #{ ClassName: "Mojolicious::Controller" } ],
+            when: (),
+        };
+    }
+    out
+}
+
 fn patterns() {
     [
         // `plugin 'Thing'` — goto-def on the name lands on the plugin
@@ -381,19 +398,6 @@ fn route_decl_emissions(m) {
             decl_span: path_cap.span,
         }
     };
-
-    // Type the route-handler's first positional as Mojolicious::Controller
-    // so `$c->...` inside `get '/path' => sub { my $c = shift; $c->... }`
-    // resolves to controller methods + helpers.
-    if params.len() >= 1 && handler != () {
-        out += #{
-            VarType: #{
-                variable: params[0].name,
-                at: handler.span,
-                inferred_type: #{ ClassName: "Mojolicious::Controller" },
-            }
-        };
-    }
 
     out
 }

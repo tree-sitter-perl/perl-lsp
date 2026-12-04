@@ -8,7 +8,7 @@
 //! through the same `apply_emit_action` path as the emit hooks.
 //!
 //! Runs post-walk (scopes, package ranges, constant folds complete) but
-//! BEFORE the deferred `VarType` / named-sub-param flushes, so pattern
+//! BEFORE the deferred `VarHolds` flush, so pattern
 //! emissions land in the same downstream machinery as hook emissions.
 
 use std::collections::{HashMap, HashSet};

@@ -300,11 +300,11 @@ impl From<EmittedParam> for ParamInfo {
 /// They round-trip through bincode and survive the module boundary.
 /// Adding one of these is purely additive — no builder coupling.
 ///
-/// **Builder side-effects** (`FrameworkImport`, `VarType`) reach INTO
+/// **Builder side-effects** (`FrameworkImport`, `VarHolds`) reach INTO
 /// the builder's in-progress state (`framework_imports`,
-/// `deferred_var_types`). They're pragmatic: the Perl-semantic data
+/// `deferred_var_holds`). They're pragmatic: the Perl-semantic data
 /// they carry doesn't fit the plain Symbol/Ref vocabulary (the callback
-/// body's scope doesn't exist yet when `VarType` is emitted), but they
+/// body's scope doesn't exist yet when `VarHolds` is emitted), but they
 /// ARE the exceptions — prefer a data emission when you can express the
 /// same thing that way. New side-effect variants need explicit sign-off.
 /// See [`FrameworkPlugin::topic_route_dsl`].
@@ -765,25 +765,11 @@ pub enum EmitAction {
     /// is the same switch for `strict 'vars'`.
     Hint { hint: crate::model::file_analysis::LexicalHint, on: bool, span: Span },
 
-    /// Declare a type for a variable inside a scope. Plugins use this
-    /// when they know a framework-provided variable's type that the
-    /// builder can't infer — the classic case being callback arguments:
-    /// `$app->helper(NAME => sub { my ($c) = @_; ... })` — the plugin
-    /// knows `$c` is a Mojolicious controller, the core doesn't.
-    /// `at` names any point inside the scope the constraint should
-    /// apply to (typically the callback body's span); the builder
-    /// resolves it to an actual scope via `scope_at(at)`. Side-effect:
-    /// queues a deferred scope resolution into
-    /// `Builder.deferred_var_types`.
-    VarType {
-        variable: String,
-        at: Span,
-        inferred_type: InferredType,
-    },
-
-    /// `variable` (in the scope at `at`, like `VarType`) holds the value
+    /// `variable`, in the innermost scope holding `at`, holds the value
     /// of the expression at `value`: an edge, so the variable has whatever
     /// type that expression has where it is asked, with the index in hand.
+    /// What a callee passes its callback is a `callback_contracts()` entry,
+    /// never this: `at` names a scope only for a callback written in place.
     /// Mojo's emitter passes itself to every handler:
     /// `$app->minion->on(worker => sub ($minion, $worker) {…})` makes
     /// `$minion` hold `$app->minion`.
@@ -791,24 +777,6 @@ pub enum EmitAction {
         variable: String,
         at: Span,
         value: Span,
-    },
-
-    /// Type the `param_index`-th positional of a *named* sub by name.
-    /// The named-sub analogue of `VarType`: `->helper(name => \&_greet)`
-    /// types `_greet`'s first positional as `Mojolicious::Controller`,
-    /// just as the inline `->helper(name => sub ($c) {...})` form types
-    /// the closure's first positional. The plugin can't anchor a
-    /// `VarType` at the sub's body — a `\&name` arg carries no body span,
-    /// and the sub may be a forward reference not yet walked. The builder
-    /// defers resolution to end-of-build (`deferred_named_sub_param_types`):
-    /// it finds the sub's scope + the named param's variable, then pushes
-    /// the TC. Independent of the sub's name allowlist — driven purely by
-    /// the registration shape (rule #10). `class` matches via the
-    /// enclosing package (bare names) or qualifier (`Foo::bar`).
-    NamedSubParamType {
-        sub_name: String,
-        param_index: usize,
-        inferred_type: InferredType,
     },
 
     /// Inject a `use` statement as if it appeared in source at `span`.
@@ -1333,9 +1301,10 @@ pub struct ConstraintParam {
 /// walk (the one place that sees a sub's params, rule #1), pushing a Variable
 /// type constraint for the param — the same mechanism `detect_first_param_type`
 /// uses for `$self`. See `docs/adr/plugin-system.md` (`param_types()`).
-/// (Callback-arg param
-/// typing — `$job` in a Minion task — stays in the per-plugin `VarType` emit;
-/// this manifest is the *declaration*-site selector that has no hook.)
+/// `param` counts as a contract's `passes` does: 0 is the first value the
+/// sub receives, its invocant included. What a callee passes a callback
+/// (`$job` in a Minion task) is a [`CallbackContract`]; this manifest is
+/// the selector for a sub the framework calls because a class declares it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParamType {
     /// Method name to match. `None` matches every method in the class —
@@ -1378,15 +1347,48 @@ pub struct ParamType {
     pub from_loader_config: bool,
 }
 
-/// Keys a framework method reads from the hash passed at `place`, with
+/// One argument of one callable: the address `input_keys()` and
+/// `callback_contracts()` share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Slot {
+    /// The callable. A sub a module's `use` binds is `Sub` with the package
+    /// the import names; a `Method` is the slot for every class that
+    /// inherits it, decided where the call's receiver is typed.
+    pub target: OverrideTarget,
+    /// Which argument, the receiver left out.
+    pub place: crate::model::file_analysis::SlotPlace,
+}
+
+/// Keys a framework method reads from the hash passed in `slot`, with
 /// their docs (`input_keys()` manifest).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InputKeys {
-    /// The method whose argument the keys belong to.
-    pub target: OverrideTarget,
-    /// The written argument (0-based, receiver excluded) holding the hash.
-    pub place: u32,
+    pub slot: Slot,
     pub keys: Vec<InputKey>,
+}
+
+/// What a callable passes to the callable it is handed in `slot`
+/// (`callback_contracts()` manifest). Core binds every value holding a
+/// callable that reaches the slot (`sub {...}`, `\&name`, a variable) and
+/// types that callable's parameters, where they are read.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CallbackContract {
+    pub slot: Slot,
+    /// The type at each position of the callback's parameters, 0 the first
+    /// value it receives; `()` for a position the callee passes no known
+    /// type at.
+    pub passes: Vec<Option<InferredType>>,
+    /// The contract holds only for a call that writes this literal at this
+    /// place (`hook(before_dispatch => …)`).
+    #[serde(default)]
+    pub when: Option<SlotLiteral>,
+}
+
+/// A literal a call writes at a place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotLiteral {
+    pub place: crate::model::file_analysis::SlotPlace,
+    pub is: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1546,6 +1548,11 @@ pub trait FrameworkPlugin: Send + Sync {
     /// with their docs — installed in the file that declares the method.
     /// Default empty.
     fn input_keys(&self) -> &[InputKeys] {
+        &[]
+    }
+
+    /// What a callable passes to a callback it is handed. Default empty.
+    fn callback_contracts(&self) -> &[CallbackContract] {
         &[]
     }
 
@@ -2100,6 +2107,11 @@ impl PluginRegistry {
     /// first hashref arg is keyed by the receiver class's columns.
     pub fn input_keys<'a>(&'a self) -> impl Iterator<Item = &'a InputKeys> + 'a {
         self.plugins.iter().flat_map(|p| p.input_keys().iter())
+    }
+
+    /// Every plugin's callback contracts, each with the plugin stating it.
+    pub fn callback_contracts<'a>(&'a self) -> impl Iterator<Item = (&'a str, &'a CallbackContract)> + 'a {
+        self.plugins.iter().flat_map(|p| p.callback_contracts().iter().map(move |c| (p.id(), c)))
     }
 
     pub fn column_keyed_verbs<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {
