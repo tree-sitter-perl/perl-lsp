@@ -87,7 +87,7 @@ impl FileAnalysis {
         if spelled || sym.sigil_states(&ty) {
             return None;
         }
-        Some(format!(": {}", self.display_type_of(sym, &ty)))
+        Some(format!(": {}", self.display_type_brief_of(sym, &ty)))
     }
 
     fn return_hint(
@@ -113,7 +113,7 @@ impl FileAnalysis {
         Some(match self.return_relation_with(sym, &rt, module_index) {
             Some(ReturnRelation::Receiver(receiver)) => format!("→ {receiver}"),
             Some(ReturnRelation::ReceiversClass) => "→ Self".to_string(),
-            None => format!("→ {}", self.render_type(&rt)),
+            None => format!("→ {}", self.render_type_brief(&rt)),
         })
     }
 

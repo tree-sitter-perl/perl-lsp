@@ -261,7 +261,7 @@ t.test("inlay hint: $db_config shows its keyed shape", function()
   local found = false
   for _, h in ipairs(hints) do
     local label = type(h.label) == "string" and h.label or (h.label[1] and h.label[1].value or "")
-    if label:find("{ host: String, port: Numeric, name: String }", 1, true) then found = true; break end
+    if label:find("{ host, port, name }", 1, true) then found = true; break end
   end
   if t.ok(N, found, "no hint spelling the shape") then t.pass(N) end
 end)
@@ -275,7 +275,7 @@ t.test("inlay hint: sub get_config shows → its keyed shape", function()
   local found = false
   for _, h in ipairs(hints) do
     local label = type(h.label) == "string" and h.label or (h.label[1] and h.label[1].value or "")
-    if label:find("{ host: String, port: Numeric, name: String }", 1, true) then found = true; break end
+    if label:find("{ host, port, name }", 1, true) then found = true; break end
   end
   if t.ok(N, found, "no return type hint for get_config") then t.pass(N) end
 end)

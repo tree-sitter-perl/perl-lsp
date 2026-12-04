@@ -1274,14 +1274,33 @@ pub(crate) fn format_inferred_type(ty: &InferredType) -> String {
 }
 
 pub(crate) fn format_type_with(ty: &InferredType, vocab: TypeVocab) -> String {
-    TypeRender::new(vocab, false).render(ty)
+    format_type_in(ty, vocab, TypeDetail::Label)
+}
+
+pub(crate) fn format_type_in(ty: &InferredType, vocab: TypeVocab, detail: TypeDetail) -> String {
+    TypeRender::new(vocab, detail).render(ty)
+}
+
+/// How much of a shape a rendering writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TypeDetail {
+    /// Every key at every depth (`--dump-package`).
+    Whole,
+    /// A label beside code (hover, signatures, completion detail): a
+    /// shape's first `KEYS_SHOWN` keys with their values, `SHAPES_NESTED`
+    /// levels deep.
+    Label,
+    /// A hint inside the line (inlay): a shape's keys without their
+    /// values, so it fits the width an editor gives a hint. Hover on the
+    /// same name carries the values.
+    Brief,
 }
 
 /// A type with every key of every shape written out, however deep:
 /// `{ type: String, of: T1 }`. What `--dump-package` prints beside the
 /// label, which elides.
 pub(crate) fn format_type_shape(ty: &InferredType) -> String {
-    TypeRender::new(&|_| None, true).render(ty)
+    TypeRender::new(&|_| None, TypeDetail::Whole).render(ty)
 }
 
 /// One rendering of a type. A value that holds itself is written with its
@@ -1294,8 +1313,7 @@ pub(crate) fn format_type_shape(ty: &InferredType) -> String {
 /// and `…` for the rest: `{ name: String, limits: { depth: Numeric, burst: {…} }, … }`.
 struct TypeRender<'v> {
     vocab: TypeVocab<'v>,
-    /// Every key at every depth, against a label's elided reading.
-    whole: bool,
+    detail: TypeDetail,
     /// How many written shapes enclose the type being written.
     depth: usize,
     /// The shapes of a recursion being written, outermost first.
@@ -1316,10 +1334,10 @@ struct TypeRender<'v> {
 const LIST: u32 = u32::MAX;
 
 impl<'v> TypeRender<'v> {
-    fn new(vocab: TypeVocab<'v>, whole: bool) -> Self {
+    fn new(vocab: TypeVocab<'v>, detail: TypeDetail) -> Self {
         TypeRender {
             vocab,
-            whole,
+            detail,
             depth: 0,
             open: Vec::new(),
             reached: Default::default(),
@@ -1363,7 +1381,7 @@ impl<'v> TypeRender<'v> {
             // A label's shapes are bounded by its elision and never named,
             // so each is gone through wherever it is written.
             InferredType::HashWithKeys { keys, .. } => {
-                if !self.elided() && (!self.whole || self.first_reach((keys.addr(), LIST))) {
+                if self.writes_values() && !self.elided() && (!self.whole() || self.first_reach((keys.addr(), LIST))) {
                     self.depth += 1;
                     keys.iter().take(self.keys_shown()).filter_map(|(_, v)| v.as_ref()).for_each(|t| self.count(t.term()));
                     self.depth -= 1;
@@ -1405,11 +1423,19 @@ impl<'v> TypeRender<'v> {
     /// Whether a label has no room left for a shape here. A reference back
     /// to a shape being written is its name, at any depth.
     fn elided(&self) -> bool {
-        !self.whole && self.depth >= SHAPES_NESTED
+        !self.whole() && self.depth >= SHAPES_NESTED
+    }
+
+    fn whole(&self) -> bool {
+        self.detail == TypeDetail::Whole
+    }
+
+    fn writes_values(&self) -> bool {
+        self.detail != TypeDetail::Brief
     }
 
     fn keys_shown(&self) -> usize {
-        if self.whole { usize::MAX } else { KEYS_SHOWN }
+        if self.whole() { usize::MAX } else { KEYS_SHOWN }
     }
 
     /// A list's text: in place where the value holds it once, else its name.
@@ -1468,10 +1494,10 @@ impl<'v> TypeRender<'v> {
             InferredType::FirstParam { package } => package.clone(),
             InferredType::HashRef => self.tag("HashRef"),
             // A label with no key to write names the kind of value.
-            InferredType::HashWithKeys { keys, .. } if !self.whole && keys.is_empty() => self.tag("HashRef"),
+            InferredType::HashWithKeys { keys, .. } if !self.whole() && keys.is_empty() => self.tag("HashRef"),
             InferredType::HashWithKeys { .. } if self.elided() => "{…}".to_string(),
             InferredType::HashWithKeys { keys, open } => {
-                let nests = self.whole && keys.iter().any(|(_, v)| v.as_ref().is_some_and(|t| holds_list(t.term())));
+                let nests = self.whole() && keys.iter().any(|(_, v)| v.as_ref().is_some_and(|t| holds_list(t.term())));
                 self.shared(keys.addr(), nests, |r| {
                     let shown = r.keys_shown();
                     r.depth += 1;
@@ -1479,8 +1505,8 @@ impl<'v> TypeRender<'v> {
                         .iter()
                         .take(shown)
                         .map(|(k, v)| match v {
-                            Some(t) => format!("{k}: {}", r.fmt(t.term())),
-                            None => k.clone(),
+                            Some(t) if r.writes_values() => format!("{k}: {}", r.fmt(t.term())),
+                            _ => k.clone(),
                         })
                         .collect();
                     r.depth -= 1;

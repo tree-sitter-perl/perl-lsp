@@ -77,7 +77,7 @@ end)
 -- ── 2. Inlay hints show imported return types ────────────────────────
 
 t.test("inlay hint: $cfg shows its keyed shape", function()
-  hint_has("inlay hint: $cfg shows its keyed shape", "my %$cfg = get_config", "{ host: String, port: Numeric, name: String }")
+  hint_has("inlay hint: $cfg shows its keyed shape", "my %$cfg = get_config", "{ host, port, name }")
 end)
 
 t.test("inlay hint: $items shows the tuple type", function()
