@@ -3739,6 +3739,28 @@ fn render_type_hints(src: &str) -> Vec<String> {
     fa.type_hints(Point { row: 0, column: 0 }..=Point { row: usize::MAX, column: usize::MAX }, None).into_iter().map(|h| format!("{}: {}", h.at.row + 1, h.label)).collect()
 }
 
+/// A hint writes a shape as its keys alone: an editor cuts a hint at a
+/// few dozen characters, and hover on the same name carries the values.
+#[test]
+fn type_hints_write_shapes_as_their_keys() {
+    let src = "\
+package main;
+sub totals { my $s = 1; return { subtotal => $s, discount => 0, total => $s } }
+sub chain { my $n = { job => 'a', next => undef }; $n = { job => 'b', next => $n }; return $n }
+sub wide { return { a => 1, b => 2, c => 3, d => 4, e => 5 } }
+my $t = totals();
+";
+    assert_eq!(
+        render_type_hints(src),
+        vec![
+            "2: → { subtotal, discount, total }",
+            "3: → { job, next }",
+            "4: → { a, b, c, d, … }",
+            "5: : { subtotal, discount, total }",
+        ],
+    );
+}
+
 /// A hint shows only what the declaration doesn't already spell
 /// (docs/adr/inlay-hints.md).
 #[test]

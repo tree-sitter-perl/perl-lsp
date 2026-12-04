@@ -1517,6 +1517,16 @@ impl Symbol {
     /// `display_type` through a language's type vocabulary
     /// (`FileAnalysis::display_type_of` supplies the file's).
     pub fn display_type_with(&self, ty: &InferredType, vocab: super::completion::TypeVocab) -> String {
+        self.display_type_in(ty, vocab, super::completion::TypeDetail::Label)
+    }
+
+    /// `display_type_with` writing a shape at `detail`.
+    pub fn display_type_in(
+        &self,
+        ty: &InferredType,
+        vocab: super::completion::TypeVocab,
+        detail: super::completion::TypeDetail,
+    ) -> String {
         // A template instance displays its full spelling (`Box<Widget>`)
         // — presentation keeps the args even though dispatch keys the
         // base. Other flavors keep the dispatch-class display.
@@ -1525,7 +1535,7 @@ impl Symbol {
             _ => ty
                 .class_name()
                 .map(String::from)
-                .unwrap_or_else(|| super::completion::format_type_with(ty, vocab)),
+                .unwrap_or_else(|| super::completion::format_type_in(ty, vocab, detail)),
         };
         let stars: String = self.deref_stack.iter().map(|s| s.render()).collect();
         format!("{}{}", base, stars)

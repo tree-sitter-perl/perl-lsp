@@ -59,6 +59,18 @@ impl FileAnalysis {
         format_type_with(ty, &self.type_vocab())
     }
 
+    /// The type an inlay hint writes: shapes as their keys alone
+    /// (`TypeDetail::Brief`), since an editor cuts a hint at a few dozen
+    /// characters and hover carries the rest.
+    pub fn render_type_brief(&self, ty: &InferredType) -> String {
+        super::completion::format_type_in(ty, &self.type_vocab(), super::completion::TypeDetail::Brief)
+    }
+
+    /// `display_type_of` at `TypeDetail::Brief`, for an inlay hint.
+    pub fn display_type_brief_of(&self, sym: &Symbol, ty: &InferredType) -> String {
+        sym.display_type_in(ty, &self.type_vocab(), super::completion::TypeDetail::Brief)
+    }
+
     /// `Symbol::display_type` (class/deref-aware) through the same
     /// vocabulary.
     pub fn display_type_of(&self, sym: &Symbol, ty: &InferredType) -> String {

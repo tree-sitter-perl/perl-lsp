@@ -142,7 +142,7 @@ t.test("completion: $db->{} offers hash keys from return type", function()
 end)
 
 t.test("hint: sub get_db_config shows → its keyed shape", function()
-  hint_has("hint: sub get_db_config shows → its keyed shape", "^sub get_db_config", "{ host: String, port: Numeric }")
+  hint_has("hint: sub get_db_config shows → its keyed shape", "^sub get_db_config", "{ host, port }")
 end)
 
 t.test("hint: sub get_tags shows → ArrayRef", function()
