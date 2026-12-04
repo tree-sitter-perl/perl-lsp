@@ -1155,7 +1155,7 @@ impl FileAnalysis {
         if stated.iter().any(|p| matches!(p, WitnessPayload::Composite(c) if matches!(**c, Composite::Hash { .. }))) {
             return Some(holder.clone());
         }
-        if let Some(class) = self.expr_type_at_span(value, module_index).and_then(|t| t.hash_key_class().map(str::to_string)) {
+        if let Some(class) = self.expr_type_at_span(value, module_index).and_then(|t| self.key_class_of(&t, module_index)) {
             return Some(HashKeyOwner::Class(class));
         }
         through.push(value);
@@ -1216,7 +1216,7 @@ impl FileAnalysis {
     ) -> Option<HashKeyOwner> {
         if !var_text.is_empty() {
             let place = Place::variable(self.variable_binding_of(var_text, read.at, scope).0);
-            if let Some(class) = self.subject_type_at(&place, read, module_index).and_then(|t| t.hash_key_class().map(str::to_string)) {
+            if let Some(class) = self.subject_type_at(&place, read, module_index).and_then(|t| self.key_class_of(&t, module_index)) {
                 return Some(HashKeyOwner::Class(class));
             }
         }
@@ -1258,9 +1258,10 @@ impl FileAnalysis {
             None => None,
         };
 
-        // A receiver whose type claims the method's argument keys
-        // (`ParametricType::method_arg_owner`: a ResultSet's `search`
-        // takes its row's columns): the type is the gate.
+        // A receiver whose type keys its verbs' arguments by a row's
+        // columns (`ParametricType::column_row`: a ResultSet's `search`
+        // takes its row's columns): the type is the gate, the plugin names
+        // the verbs, and the row class is the one the index resolves.
         // Both read only the column hash, which is POSITIONALLY the first
         // argument (`search(\%cond, \%attrs)`): the trailing `\%attrs` keys
         // (`order_by`, `rows`) are the verb's own.
@@ -1269,7 +1270,9 @@ impl FileAnalysis {
             let verb = enclosing.unqualified_target_name(self.names());
             if let Some(owner) = self
                 .method_call_invocant_type(enclosing, module_index)
-                .and_then(|t| t.as_parametric().and_then(|p| p.method_arg_owner(verb)))
+                .filter(|t| self.is_column_keyed_verb(verb) && t.as_parametric().and_then(ParametricType::column_row).is_some())
+                .and_then(|t| self.key_class_of(&t, module_index))
+                .map(|class| HashKeyOwner::Bridged { class })
             {
                 return Some(owner);
             }
@@ -1322,7 +1325,7 @@ impl FileAnalysis {
         if let Some(call) = key_ref.value_key_call() {
             let class = self
                 .method_call_return_type_via_bag(call.0 as usize, module_index)
-                .and_then(|t| t.hash_key_class().map(str::to_string));
+                .and_then(|t| self.key_class_of(&t, module_index));
             return match class {
                 Some(class) => Some(HashKeyOwner::Class(class)),
                 None => self.refs.get(call.0 as usize).and_then(|c| self.returned_keys_owner(c, module_index)),

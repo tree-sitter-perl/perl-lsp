@@ -1221,7 +1221,7 @@ pub enum ReturnExpr {
     ReceiverOr(InferredType),
     /// Apply a parametric operator with `ReturnExpr`-valued sub-positions.
     /// Substitution recurses, evaluates, and re-wraps as `ParametricType`
-    /// so the value-side accessors (`class_name`, `hash_key_class`, …)
+    /// so the value-side accessors (`class_name`, `column_row`, …)
     /// handle consumption downstream.
     Operator(ParametricOp),
     /// Union over arg-shape. Each branch is `(guard, expr)`; for a

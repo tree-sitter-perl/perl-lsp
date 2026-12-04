@@ -931,14 +931,11 @@ impl FileAnalysis {
             var_text
         };
 
-        // Try type inference → class owner (bag-routed). Hash-
-        // key context: read `hash_key_class()` so Parametric
-        // values narrow to their row-class arg (DBIC `$row->{name}`
-        // after `find` etc.). For non-Parametric this is
-        // equivalent to `class_name()`. CLAUDE.md invariant #10.
+        // The class the value's keys belong to (`key_class_of`: a row's
+        // result class, through the index for a moniker).
         if let Some(it) = self.inferred_type_via_bag_ctx(var_text, crate::model::witnesses::ReadPoint::position(point), module_index) {
-            if let Some(cn) = it.hash_key_class() {
-                return Some(HashKeyOwner::Class(cn.to_string()));
+            if let Some(cn) = self.key_class_of(&it, module_index) {
+                return Some(HashKeyOwner::Class(cn));
             }
         }
 
