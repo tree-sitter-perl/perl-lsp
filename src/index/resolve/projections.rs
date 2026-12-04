@@ -323,7 +323,8 @@ impl<'a> CandidateSet<'a> {
             .unwrap_or(RoleMask::EDITABLE);
         Ok(match self.resolution() {
             Some(ResolvedTarget::Target(t)) if t.supports_cross_file_rename() => {
-                let locations = refs_to(self.files, self.module_index, t, editable);
+                let mut locations = refs_to(self.files, self.module_index, t, editable);
+                release_reached_sources(self.files, self.module_index, &t.name, &t.names, &mut locations, |l| l, editable);
                 let bare_new = self.bare_new_name(new_name);
                 settle_rename_sites(&t.name, locations, |l| l)?
                     .into_iter()

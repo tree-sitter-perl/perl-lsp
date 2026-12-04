@@ -450,8 +450,13 @@ pub fn resolve_symbol_scoped(
 /// bridged column's. A lexical's group and a deref onto a class's slot are
 /// this file's alone.
 pub(super) fn key_target(name: &str, owner: &crate::model::file_analysis::HashKeyOwner, analysis: &FileAnalysis) -> Option<TargetRef> {
+    key_target_kind(owner).map(|kind| TargetRef::new(name.to_string(), kind, analysis))
+}
+
+/// `key_target`'s kind: the owners another file can reach.
+pub(super) fn key_target_kind(owner: &crate::model::file_analysis::HashKeyOwner) -> Option<TargetKind> {
     use crate::model::file_analysis::HashKeyOwner;
-    let kind = match owner.clone() {
+    Some(match owner.clone() {
         HashKeyOwner::Sub { package, name: sub_name } => TargetKind::HashKeyOfSub { package, name: sub_name },
         HashKeyOwner::Input { package, name: sub_name, slot } => {
             TargetKind::HashKeyOfInput { package: package.map(String::from), name: sub_name.into(), slot }
@@ -461,8 +466,7 @@ pub(super) fn key_target(name: &str, owner: &crate::model::file_analysis::HashKe
         // when no field-group path caught it (e.g. single-file, no index).
         HashKeyOwner::Bridged { class } => TargetKind::HashKeyOfBridged(class),
         HashKeyOwner::Class(_) | HashKeyOwner::Variable { .. } | HashKeyOwner::AnonInput { .. } => return None,
-    };
-    Some(TargetRef::new(name.to_string(), kind, analysis))
+    })
 }
 
 /// The bare-constant verdict for class member `class::name`, as the origin

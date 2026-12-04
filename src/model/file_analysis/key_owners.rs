@@ -30,7 +30,24 @@ enum OwnerRole {
 /// is no conversion to a lone owner; a reader says which reading it wants.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct KeyOwners {
-    owners: Vec<(HashKeyOwner, OwnerRole)>,
+    owners: Vec<Held>,
+}
+
+/// One owner of a value's keys. `home` is the file a lexical's group or an
+/// anonymous sub's input was minted in when that is not the asking file:
+/// such an owner names a scope or symbol only its own file can read.
+#[derive(Debug, Clone, PartialEq)]
+struct Held {
+    owner: HashKeyOwner,
+    role: OwnerRole,
+    home: Option<CanonicalPath>,
+}
+
+use crate::util::canonical_path::CanonicalPath;
+
+/// Whether `owner` names something only the file that minted it can read.
+fn file_local(owner: &HashKeyOwner) -> bool {
+    matches!(owner, HashKeyOwner::Variable { .. } | HashKeyOwner::AnonInput { .. })
 }
 
 impl KeyOwners {
@@ -41,20 +58,20 @@ impl KeyOwners {
 
     /// One owner, the source of the value's keys.
     pub fn of(owner: HashKeyOwner) -> Self {
-        KeyOwners { owners: vec![(owner, OwnerRole::Source)] }
+        KeyOwners { owners: vec![Held { owner, role: OwnerRole::Source, home: None }] }
     }
 
     /// The owner, when there is exactly one.
     pub fn single(&self) -> Option<&HashKeyOwner> {
         match self.owners.as_slice() {
-            [(o, _)] => Some(o),
+            [h] => Some(&h.owner),
             _ => None,
         }
     }
 
     /// Every owner, held first, holder last.
     pub fn iter(&self) -> impl Iterator<Item = &HashKeyOwner> {
-        self.owners.iter().map(|(o, _)| o)
+        self.owners.iter().map(|h| &h.owner)
     }
 
     pub fn any(&self, f: impl FnMut(&HashKeyOwner) -> bool) -> bool {
@@ -76,7 +93,31 @@ impl KeyOwners {
     /// The owners the value's keys came into being under: a literal's
     /// holder, a class, a stamped owner, a holder nothing reaches.
     pub fn sources(&self) -> impl Iterator<Item = &HashKeyOwner> {
-        self.owners.iter().filter(|(_, r)| *r == OwnerRole::Source).map(|(o, _)| o)
+        self.owners.iter().filter(|h| h.role == OwnerRole::Source).map(|h| &h.owner)
+    }
+
+    /// The sources, each with the file it was minted in when that is not
+    /// the asking file (`None`: the asker's own, or an owner every file
+    /// names alike).
+    pub fn sources_homed(&self) -> impl Iterator<Item = (&HashKeyOwner, Option<&CanonicalPath>)> {
+        self.owners.iter().filter(|h| h.role == OwnerRole::Source).map(|h| (&h.owner, h.home.as_ref()))
+    }
+
+    /// The owners this file can read: a lexical's group minted in another
+    /// file names a scope of that file.
+    fn readable_here(&self) -> impl Iterator<Item = &HashKeyOwner> {
+        self.owners.iter().filter(|h| h.home.is_none()).map(|h| &h.owner)
+    }
+
+    /// These owners as another file reads them: a file-local owner this
+    /// answer minted is `home`'s.
+    fn homed(mut self, home: &CanonicalPath) -> Self {
+        for h in &mut self.owners {
+            if h.home.is_none() && file_local(&h.owner) {
+                h.home = Some(home.clone());
+            }
+        }
+        self
     }
 
     /// The owners, in order, that `declares` says declare the key.
@@ -87,15 +128,15 @@ impl KeyOwners {
     /// Add `other`'s owners after these, an owner both hold keeping the
     /// first place and a source's role.
     fn union(&mut self, other: KeyOwners) {
-        for (o, role) in other.owners {
+        for held in other.owners {
             let full = self.owners.len() >= OWNER_CAP;
-            match self.owners.iter_mut().find(|(have, _)| *have == o) {
-                Some((_, r)) => {
-                    if role == OwnerRole::Source {
-                        *r = OwnerRole::Source;
+            match self.owners.iter_mut().find(|have| have.owner == held.owner && have.home == held.home) {
+                Some(have) => {
+                    if held.role == OwnerRole::Source {
+                        have.role = OwnerRole::Source;
                     }
                 }
-                None if !full => self.owners.push((o, role)),
+                None if !full => self.owners.push(held),
                 None => {}
             }
         }
@@ -109,9 +150,8 @@ impl KeyOwners {
         for o in group {
             let role = if sourced { OwnerRole::Holder } else { OwnerRole::Source };
             sourced = true;
-            match self.owners.iter_mut().find(|(have, _)| have == o) {
-                Some(_) => {}
-                None => self.owners.push((o.clone(), role)),
+            if !self.owners.iter().any(|have| have.owner == *o && have.home.is_none()) {
+                self.owners.push(Held { owner: o.clone(), role, home: None });
             }
         }
     }
@@ -176,7 +216,7 @@ impl FileAnalysis {
         let mut chase = KeyChase::new();
         let of = self.key_owner_in(r, module_index, &mut chase);
         let mut out = KeyOwners::none();
-        for o in of.iter() {
+        for o in of.readable_here() {
             out.union(self.held_key_owners(o, &r.target_name, module_index, &mut chase));
         }
         out
@@ -325,7 +365,7 @@ impl FileAnalysis {
             let Some(element) = self.refs.get(element.0 as usize) else { return KeyOwners::none() };
             let of = self.key_owner_in(element, module_index, chase);
             let mut out = KeyOwners::none();
-            for o in of.iter() {
+            for o in of.readable_here() {
                 out.union(self.held_key_owners(o, &element.target_name, module_index, chase));
             }
             return out;
@@ -465,7 +505,7 @@ impl FileAnalysis {
                     WitnessPayload::Projected { base: WitnessAttachment::Expr(base), step: ProjectionStep::HashKey(key) } => {
                         let of = self.value_key_owners(*base, holder, module_index, chase);
                         let mut each = KeyOwners::none();
-                        for o in of.iter() {
+                        for o in of.readable_here() {
                             each.union(self.held_key_owners(o, key, module_index, chase));
                         }
                         each
@@ -498,7 +538,7 @@ impl FileAnalysis {
                     return own;
                 }
                 let sid = sub.id;
-                idx.whole_present(&module).sub_returned_key_owners(sid, index, chase)
+                idx.whole_present(&module).sub_returned_key_owners(sid, index, chase).homed(&module.path)
             }
         }
     }
@@ -582,9 +622,10 @@ impl FileAnalysis {
                 _ => Vec::new(),
             };
             let mut out = KeyOwners::none();
-            for fa in homes.iter().map(|m| idx.whole_present(m)) {
+            for m in &homes {
+                let fa = idx.whole_present(m);
                 if !std::ptr::eq(&*fa, self) {
-                    out.union(fa.written_key_owners(owner, key, module_index, chase));
+                    out.union(fa.written_key_owners(owner, key, module_index, chase).homed(&m.path));
                 }
             }
             out

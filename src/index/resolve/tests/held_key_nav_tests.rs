@@ -428,7 +428,8 @@ fn rename_from_one_producer_refuses_a_value_another_produces_too() {
     let refs = sites(&set.references(), Path::new(FORK_PM));
     assert!(refs.contains(&(3, col(FORK, 3, "job", 0))) && refs.contains(&(5, col(FORK, 5, "job", 0))), "{refs:?}");
     let err = set.rename_edits("task").expect_err("refuses");
-    assert!(err.contains("other") && err.contains("hko_fork.pm:"), "{err}");
+    // It names the site the rename would miss: `other`'s own literal.
+    assert!(err.contains("other") && err.contains("hko_fork.pm:3 this rename would miss"), "{err}");
     assert!(set.renameable().is_err(), "prepareRename answers the refusal");
     // From a site that holds both, every producer renames together.
     let from_both = set_at(&store, &idx, &fa, FORK_PM, FORK, 5, "job", 0);
@@ -482,4 +483,31 @@ fn a_held_node_read_through_a_lexical_is_its_producers() {
     for want in reads {
         assert!(edits.contains(&want), "from the literal: {want:?} in {edits:?}");
     }
+}
+
+const BZ: &str = "package Bz;\n\
+sub new { bless {}, shift }\n\
+sub params { my $self = shift; return $self->{params} }\n\
+sub update_params { my ($self, $params) = @_; $params ||= $self->{params}; $self->{params} = $params; return 1 }\n\
+1;\n";
+const BZ_A: &str = "package BzA;\nuse Bz;\nsub run { print Bz->params->{maintainer} }\n1;\n";
+const BZ_B: &str = "package BzB;\nuse Bz;\nsub go { my $m = Bz->params->{maintainer}; return $m }\n1;\n";
+const BZ_PM: &str = "/tmp/hko_bz/Bz.pm";
+const BZ_A_PM: &str = "/tmp/hko_bz/BzA.pm";
+const BZ_B_PM: &str = "/tmp/hko_bz/BzB.pm";
+
+/// A slot also written from a parameter (`$params ||= $self->{params};
+/// $self->{params} = $params`) adds a source with no site of the key: the
+/// rename leaves nothing of it behind, so every read renames.
+#[test]
+fn a_source_with_no_site_of_the_key_does_not_block_rename() {
+    let (store, idx) = indexed(&[(BZ_PM, BZ), (BZ_A_PM, BZ_A), (BZ_B_PM, BZ_B)]);
+    let a = idx.workspace_file_for_test(Path::new(BZ_A_PM)).unwrap();
+    let set = set_at(&store, &idx, &a, BZ_A_PM, BZ_A, 2, "maintainer", 0);
+    let edits: Vec<RefLocation> = set.rename_edits("zz").expect("renames").into_iter().map(|(l, _)| l).collect();
+    assert_eq!(sites(&edits, Path::new(BZ_A_PM)), vec![(2, col(BZ_A, 2, "maintainer", 0))], "{edits:?}");
+    assert_eq!(sites(&edits, Path::new(BZ_B_PM)), vec![(2, col(BZ_B, 2, "maintainer", 0))], "{edits:?}");
+    let b = idx.workspace_file_for_test(Path::new(BZ_B_PM)).unwrap();
+    let from_b = set_at(&store, &idx, &b, BZ_B_PM, BZ_B, 2, "maintainer", 0);
+    assert!(from_b.rename_edits("zz").is_ok());
 }

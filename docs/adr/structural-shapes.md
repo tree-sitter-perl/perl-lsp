@@ -371,14 +371,20 @@ a value made elsewhere. The projections read the set:
 - goto-def answers every owner that declares the key, in order: `my $t =
   $x ? build() : other(); $t->{job}` offers both literals.
 - references reach every key ref whose owners meet the target's.
-- rename reaches the same sites, and refuses when a matched site has a
-  source the target does not reach. `pick()->{job}` holds `other`'s hash
-  too, so renaming `job` from `build` would split one runtime hash; the
-  refusal names the site and the other owner, and from a site holding
-  both the rename takes them together. It refuses too when an owner the
-  cursor's key reaches already has a key by the new name. The refusal is
-  the shared-site rule (`SiteRewrite::Shared`), not a closure of the set:
-  a rename never widens past the sites the target matches.
+- rename reaches the same sites, and refuses when a matched site holds a
+  source the target is not and that source has a site of the key the
+  rename misses. `pick()->{job}` holds `other`'s hash too, and `other`'s
+  literal `job =>` is outside a rename from `build`, so renaming there
+  would split one runtime hash; the refusal names that literal, the site
+  to rename from, and from a site holding both the rename takes them
+  together. A source with no site of the key outside the image leaves
+  nothing behind (a slot also written from a parameter that never reads
+  the key), and the site renames. The sources are settled against the
+  image (`refs::release_reached_sources`), each one's sites read once per
+  rename, so a rename never widens past the sites the target matches. A
+  lexical's group from another file is carried with its file, the only
+  place it can be read. It refuses too when an owner the cursor's key
+  reaches already has a key by the new name.
 - completion offers every owner's keys.
 
 A callee in another file answers from its symbols when

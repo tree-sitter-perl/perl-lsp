@@ -1073,6 +1073,7 @@ pub(super) fn collect_from_analysis(
         // or method shape — per the "same callable, two shapes"
         // invariant. Filter is a single scope comparison.
         let mut also_on: Vec<String> = Vec::new();
+        let mut key_sources: Vec<KeySource> = Vec::new();
         let matches_kind = alias_matched || match (&target.kind, &r.kind) {
             (TargetKind::Method { class }, RefKind::FunctionCall) if call_constructs.is_some() => {
                 call_constructs.as_deref().is_some_and(|cn| reaches_target(cn, MemberKey::Constructor, class))
@@ -1299,13 +1300,13 @@ pub(super) fn collect_from_analysis(
                 // Bound to its call, or a variable holding a call's value: the
                 // owners are read with the index, so a producer-origin rename
                 // reaches the consumer's `$c->{key}`.
-                key_site_matches(&analysis.key_owner(r, module_index), owner_matches, &mut also_on)
+                key_site_matches(&analysis.key_owner(r, module_index), owner_matches, key, &mut key_sources)
             },
             (TargetKind::HashKeyOfHandler { owner, name, slot }, RefKind::HashKeyAccess { .. }) => {
                 // A handler's keys: the reads of its own parameter and the
                 // keys each dispatch to it passes, bound to that call.
                 let wanted = HashKeyOwner::Handler { owner: Box::new(owner.clone()), name: name.as_str().into(), slot: *slot };
-                key_site_matches(&analysis.key_owner(r, module_index), |o| *o == wanted, &mut also_on)
+                key_site_matches(&analysis.key_owner(r, module_index), |o| *o == wanted, key, &mut key_sources)
             }
             (TargetKind::HashKeyOfBridged(wanted), RefKind::HashKeyAccess { .. }) => {
                 // A DBIC/Class::Accessor column. Its key uses are the
@@ -1314,7 +1315,7 @@ pub(super) fn collect_from_analysis(
                 // `Class` lookup and so never match here (a column isn't a hash
                 // slot). The call-bound case is the cross-file deferred arg key.
                 let target_owner = HashKeyOwner::Bridged { class: wanted.clone() };
-                key_site_matches(&analysis.key_owner(r, module_index), |o| o.found_by(&target_owner), &mut also_on)
+                key_site_matches(&analysis.key_owner(r, module_index), |o| o.found_by(&target_owner), key, &mut key_sources)
             }
             (TargetKind::InternalHashKey { class },
              RefKind::HashKeyAccess { .. }) => {
@@ -1326,7 +1327,8 @@ pub(super) fn collect_from_analysis(
                 key_site_matches(
                     &analysis.key_owner(r, module_index),
                     |o| matches!(o, HashKeyOwner::Class(c) if c == class || analysis.class_isa(c, class.as_str(), module_index)),
-                    &mut also_on,
+                    key,
+                    &mut key_sources,
                 )
             }
             (TargetKind::Handler { owner, name, qualifier },
@@ -1347,6 +1349,8 @@ pub(super) fn collect_from_analysis(
                 SiteRewrite::Construction
             } else if !also_on.is_empty() {
                 SiteRewrite::Shared { also_on: std::mem::take(&mut also_on) }
+            } else if !key_sources.is_empty() {
+                SiteRewrite::KeyShared { sources: std::mem::take(&mut key_sources) }
             } else {
                 SiteRewrite::literal_if(rewritable_at(span))
             };
@@ -1379,18 +1383,32 @@ pub(super) fn collect_from_analysis(
 
 /// Whether a key site whose value `owners` hold is one of the target's
 /// (`matches` says which owner is), and, when it is, the other sources of
-/// that value into `also_on`: hashes the rename would not reach, which a
-/// rename of this key from the target alone would leave behind
-/// (`SiteRewrite::Shared`). A holder of the target's value is reached
-/// through it, so only sources are listed.
+/// that value into `sources`: hashes the target is not, whose own sites of
+/// the key a rename from the target alone may leave behind
+/// (`SiteRewrite::KeyShared`). A holder of the target's value is reached
+/// through it, so only sources are listed. `site` is the file the site is
+/// in, the home of a lexical's group the value names there.
 fn key_site_matches(
     owners: &crate::model::file_analysis::KeyOwners,
     mut matches: impl FnMut(&crate::model::file_analysis::HashKeyOwner) -> bool,
-    also_on: &mut Vec<String>,
+    site: &FileKey,
+    sources: &mut Vec<KeySource>,
 ) -> bool {
+    use crate::model::file_analysis::HashKeyOwner;
     if !owners.any(&mut matches) {
         return false;
     }
-    *also_on = owners.sources().filter(|o| !matches(o)).map(|o| o.display_name()).collect();
+    *sources = owners
+        .sources_homed()
+        .filter(|(o, _)| !matches(o))
+        .map(|(o, home)| KeySource {
+            owner: o.clone(),
+            home: match o {
+                HashKeyOwner::Variable { .. } | HashKeyOwner::AnonInput { .. } => home.or(site.canonical_path()).cloned(),
+                _ => None,
+            },
+            left: None,
+        })
+        .collect();
     true
 }
