@@ -1011,10 +1011,7 @@ impl<'a> Builder<'a> {
                 return crate::model::builtins::builtin_return_type(&called)
                     .map(crate::model::witnesses::WitnessPayload::InferredType);
             }
-            None => self
-                .imports
-                .binding(self.import_scope_at(node.start_position()), &called)
-                .map(|(import, sym)| (import.module_name.clone(), sym.remote().to_string())),
+            None => self.import_bound_callee(node, &called),
         };
         match package {
             Some((package, name)) => {
@@ -1027,6 +1024,14 @@ impl<'a> Builder<'a> {
             }
             None => Some(self.call_invoke(node, called, None)),
         }
+    }
+
+    /// The module a `use` in scope at `call` binds `called` to, and the
+    /// name the module declares it under.
+    pub(super) fn import_bound_callee(&self, call: Node<'a>, called: &str) -> Option<(String, String)> {
+        self.imports
+            .binding(self.import_scope_at(call.start_position()), called)
+            .map(|(import, sym)| (import.module_name.clone(), sym.remote().to_string()))
     }
 
     /// Callee name for an expression node whose `expr_payload` arm mints a

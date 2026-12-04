@@ -177,15 +177,30 @@ Members today:
   that `use`s the module, a parenless call of a listed name parses by the
   prototype unless the file declares a sub of that name
   (`docs/adr/reparse-stratification.md`).
-- **`param_types()` → `[ParamType]`** — type a sub's parameter by selector. The
-  callback-arg case (`$job` in a Minion task, `$c` in a helper) and the
-  role-contract case (`$app` in `sub run_upgrade ($self, $app)` for a doer of
-  `GenericCo::Upgrade::OneTime`) are the same statement — *parameter N of a sub has
-  type T, determined by the sub's context* — differing only in the selector that
-  identifies the sub. A manifest (not an `on_sub` hook) because a plugin can't
-  walk nodes (rule #1) and the selector is pure data; the core does the single
-  sub-declaration observation and applies every plugin's rules at the
-  declaration walk.
+- **`param_types()` → `[ParamType]`** — type the parameter of a sub the
+  framework calls because a class declares it (`$app` in `sub run_upgrade
+  ($self, $app)` for a doer of `GenericCo::Upgrade::OneTime`). A manifest (not
+  an `on_sub` hook) because a plugin can't walk nodes (rule #1) and the
+  selector is pure data; the core does the single sub-declaration observation
+  and applies every plugin's rules at the declaration walk. `param` counts as
+  a contract's `passes` does: 0 is the first value the sub receives.
+- **`callback_contracts()` → `[CallbackContract]`** — what a callable passes
+  to a callback it is handed: `#{ slot: #{ target, place }, passes: [...],
+  when }`. The plugin names the callee's argument, never a variable, a site
+  or a sub. The build records each argument a call writes in the slot
+  (`WitnessAttachment::CallableArgs`, a `PassedIn` payload) and each callable
+  parameter's position (`WitnessPayload::Receives`), and types nothing; a
+  read of a parameter opens `Receives` against the file's sites
+  (`ReducerRegistry::received`): the argument's value holds this callable
+  (`sub {...}`, `\&name`, a variable, through any number of copies), and a
+  member call's receiver is an instance of the target's class, both asked
+  with the reader's index; a receiver with no type binds nothing. A free
+  call is the target's where the build binds its name to the target's
+  package: a qualifier, this file's sub, or the `use` that names it. `slot.place` is `from_start` / `from_end` as an
+  `ArgPlace` counts, or `any` for a callee that takes its callback wherever
+  it is written (Lite route verbs). `when` narrows a contract to calls that
+  write a literal at a place (one contract per hook name). `input_keys()`
+  addresses its hash by the same `slot`.
 - **`app_surface_consumers()` → `[String]`** — the receiver classes that compose
   the fictional app surface (`file_analysis::APP_SURFACE_CLASS`). Mojo helpers
   conceptually belong to the *app*, reachable from a set of receivers

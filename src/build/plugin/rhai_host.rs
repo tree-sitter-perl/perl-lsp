@@ -288,6 +288,7 @@ pub struct RhaiPlugin {
     constraint_libraries: Vec<String>,
     column_keyed_verbs: Vec<String>,
     input_keys: Vec<crate::build::plugin::InputKeys>,
+    callback_contracts: Vec<crate::build::plugin::CallbackContract>,
     fluent_verbs: Vec<String>,
     list_fluent_verbs: Vec<String>,
     meta_methods: Vec<String>,
@@ -388,6 +389,8 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "column_keyed_verbs");
         let input_keys: Vec<crate::build::plugin::InputKeys> =
             read_manifest_list(&engine, &ast, &signatures, &id, "input_keys");
+        let callback_contracts: Vec<crate::build::plugin::CallbackContract> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "callback_contracts");
         let fluent_verbs: Vec<String> =
             read_manifest_list(&engine, &ast, &signatures, &id, "fluent_verbs");
         let list_fluent_verbs: Vec<String> =
@@ -434,6 +437,7 @@ impl RhaiPlugin {
             constraint_libraries,
             column_keyed_verbs,
             input_keys,
+            callback_contracts,
             fluent_verbs,
             list_fluent_verbs,
             meta_methods,
@@ -577,6 +581,10 @@ impl FrameworkPlugin for RhaiPlugin {
 
     fn input_keys(&self) -> &[crate::build::plugin::InputKeys] {
         &self.input_keys
+    }
+
+    fn callback_contracts(&self) -> &[crate::build::plugin::CallbackContract] {
+        &self.callback_contracts
     }
 
     fn fluent_verbs(&self) -> &[String] {

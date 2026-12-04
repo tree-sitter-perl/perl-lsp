@@ -45,6 +45,20 @@ fn app_surface_consumers() {
     ["Mojolicious::Controller", "Mojolicious"]
 }
 
+// Mojolicious calls a helper with the controller first, however the
+// callback reached the registration: written in place, held in a
+// variable, or `\&name`. The Lite verb is the same method, bound as a
+// function by mojo-lite's import.
+fn callback_contracts() {
+    let passes = [ #{ ClassName: "Mojolicious::Controller" } ];
+    [
+        #{ slot: #{ target: #{ Method: #{ class: "Mojolicious", name: "helper" } }, place: #{ from_start: 1 } },
+           passes: passes, when: () },
+        #{ slot: #{ target: #{ Sub: #{ "package": "Mojolicious", name: "helper" } }, place: #{ from_start: 1 } },
+           passes: passes, when: () },
+    ]
+}
+
 // Helpers live on multiple classes in Mojolicious: the application
 // instance (`$app`) AND every controller (`$c`). Users call them on
 // both — `$app->current_user` from a hook, `$c->current_user` from an
@@ -76,7 +90,7 @@ fn patterns() {
             bind_args: #{ of: "args", names: ["name", "callback"] },
             projections: #{
                 name: ["str", "strs"],
-                callback: ["sub_params", "callable_edge", "ref_sub_name"],
+                callback: ["sub_params", "callable_edge"],
             },
             expect: [
                 #{ src: "$app->helper(current_user => sub { my ($c) = @_; });", matches: 1,
@@ -115,37 +129,6 @@ fn on_match(pattern, m) {
     // it so sig help / hover / outline don't show `$c` at call sites.
     let params = as_invocant_params(cb.sub_params);
     let name_span = name_cap.span;
-
-    // Type the first positional inside the callback body as
-    // Mojolicious::Controller — lets `$c->...` inside the callback
-    // complete against controller methods + helpers. Anchor the
-    // constraint to the sub's span; the builder resolves to the
-    // callback's actual scope after the walk.
-    if params.len() >= 1 {
-        out += #{
-            VarType: #{
-                variable: params[0].name,
-                at: cb.span,
-                inferred_type: #{ ClassName: "Mojolicious::Controller" },
-            }
-        };
-    }
-
-    // Named-sub registration: `$app->helper(greet => \&_greet)`. The
-    // callback's body lives in a separate named sub, so there's no
-    // `sub_params` / body span on the arg — `ref_sub_name` carries the
-    // sub name and the builder types that sub's first positional the same
-    // way (deferred, so a forward-declared `_greet` resolves too). Same
-    // first-param-is-the-controller rule, just keyed by name.
-    if cb.ref_sub_name != () {
-        out += #{
-            NamedSubParamType: #{
-                sub_name: cb.ref_sub_name,
-                param_index: 0,
-                inferred_type: #{ ClassName: "Mojolicious::Controller" },
-            }
-        };
-    }
 
     for name in names {
         // Unfolded dynamics (`$_` that didn't fold, interpolations)

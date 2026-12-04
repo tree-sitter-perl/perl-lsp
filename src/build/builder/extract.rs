@@ -1012,7 +1012,7 @@ impl ElementWrite {
 }
 
 /// Where each of a call's arguments sits among the values it passes.
-fn arg_places(elements: &[Node]) -> Vec<crate::model::file_analysis::ArgPlace> {
+pub(super) fn arg_places(elements: &[Node]) -> Vec<crate::model::file_analysis::ArgPlace> {
     use crate::cst::ListCount;
     use crate::model::file_analysis::{ArgPlace, CountedCall};
     let counts: Vec<ListCount> = elements.iter().map(|el| crate::cst::list_count(*el)).collect();

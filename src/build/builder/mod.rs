@@ -85,6 +85,7 @@ mod arity;
 use arity::*;
 mod infra;
 mod plugin_emit;
+mod callback_contracts;
 pub(crate) mod walk;
 use walk::WalkTask;
 mod visit_decl;
@@ -189,22 +190,14 @@ struct ReturnInfo {
 }
 
 
-struct DeferredVarType {
+/// A plugin's `VarHolds`: `variable`, in the innermost scope holding `at`,
+/// holds the value of the expression at `value`. Resolved once every scope
+/// exists (plugin dispatch runs before a call's arguments are walked).
+struct DeferredVarHolds {
     variable: String,
     at: Span,
-    holds: DeferredHolds,
-    /// Emitting plugin id — the flushed TC rides a `Plugin`-priority
-    /// witness so the plugin's explicit knowledge (`$c` is a controller)
-    /// dominates builder heuristics (`my $c = shift` typing `$c` as the
-    /// enclosing class).
+    value: Span,
     plugin_id: String,
-}
-
-/// What a plugin says a variable holds: a type, or the value of an
-/// expression (an edge to it).
-enum DeferredHolds {
-    Type(InferredType),
-    ValueOf(Span),
 }
 
 /// A named sub of a package that may be a class, whose first parameter is
@@ -215,22 +208,6 @@ struct MethodOrHelperSub {
     scope: ScopeId,
     span: Span,
     package: String,
-}
-
-/// Plugin-emitted `NamedSubParamType` request, resolved at end-of-build.
-/// Keyed by sub name + positional index rather than a span: a `\&name`
-/// registration arg carries no callback body span, and the named sub may
-/// be a forward reference not yet walked when the plugin fires.
-struct DeferredNamedSubParamType {
-    sub_name: String,
-    /// `None` for a bare `\&name` (current package), `Some(pkg)` for a
-    /// qualified `\&Foo::bar`. The resolver matches the sub's enclosing
-    /// package against this.
-    package: Option<String>,
-    param_index: usize,
-    inferred_type: InferredType,
-    /// Emitting plugin id — see `DeferredVarType::plugin_id`.
-    plugin_id: String,
 }
 
 /// What `use MODULE` grants a package under a `framework_mode_makers()`
@@ -282,15 +259,10 @@ struct Builder<'a> {
     /// inverse), recorded where the Sub/Method scope is pushed.
     owner_scope: std::collections::HashMap<SymbolId, ScopeId>,
     refs: Vec<Ref>,
-    /// Plugin-emitted `VarType` constraints, resolved to scopes only
-    /// after the whole CST has been walked (plugin dispatch runs
-    /// before we recurse into call args, so at emit-time the target
-    /// scope usually doesn't exist yet).
-    deferred_var_types: Vec<DeferredVarType>,
-    /// Plugin-emitted `NamedSubParamType` requests (`->helper(_ => \&sub)`),
-    /// resolved by sub name + index at end-of-build alongside
-    /// `deferred_var_types`.
-    deferred_named_sub_param_types: Vec<DeferredNamedSubParamType>,
+    deferred_var_holds: Vec<DeferredVarHolds>,
+    /// Plugin `callback_contracts()`, by the name of the callable each
+    /// addresses, with the plugin stating it.
+    callback_contracts: std::collections::HashMap<String, Vec<(String, plugin::CallbackContract)>>,
     method_or_helper_subs: Vec<MethodOrHelperSub>,
     /// Each straight-line or conditional `shift` of `@_` the walk saw, in
     /// source order: `(sub scope, point after it, conditional)`, replayed

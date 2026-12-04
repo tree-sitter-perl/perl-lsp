@@ -880,7 +880,7 @@ impl<'a> Builder<'a> {
         declares
     }
 
-    /// The keys a plugin says a method reads from the hash at a place
+    /// The keys a plugin says a method reads from the hash in a slot
     /// (`input_keys()`), minted with their docs in the file that declares
     /// the method, at its name. The owner is the method's input at that
     /// place, by the parameter mapping a call's keys take (`slot_at_place`),
@@ -890,7 +890,7 @@ impl<'a> Builder<'a> {
         use crate::build::plugin::OverrideTarget;
         let entries: Vec<crate::build::plugin::InputKeys> = self.plugins.input_keys().cloned().collect();
         for entry in entries {
-            let (package, name, receiver) = match &entry.target {
+            let (package, name, receiver) = match &entry.slot.target {
                 OverrideTarget::Method { class, name } => {
                     (Some(class.as_str()), name.as_str(), Some(crate::model::conventions::PERL_SPELLINGS.receiver))
                 }
@@ -902,7 +902,14 @@ impl<'a> Builder<'a> {
                 continue;
             };
             let SymbolDetail::Sub { params, .. } = &sub.detail else { continue };
-            let slot = crate::model::file_analysis::slot_at_place(params, receiver, entry.place);
+            // A place counted from the end, or any place, names no one
+            // parameter: its keys are the callee's names.
+            let slot = match entry.slot.place {
+                crate::model::file_analysis::SlotPlace::FromStart(place) => {
+                    crate::model::file_analysis::slot_at_place(params, receiver, place)
+                }
+                _ => crate::model::file_analysis::InputSlot::Named,
+            };
             let owner = HashKeyOwner::input_of(sub, &self.namespace_ranges).with_slot(slot);
             let (at, scope, pkg) = (sub.selection_span, sub.scope, sub.package.clone());
             for key in entry.keys {

@@ -3858,6 +3858,80 @@ impl ReducerRegistry {
         }
     }
 
+    /// What the calls of this file pass to parameter `index` of `callable`:
+    /// every `CallableArgs` site whose argument holds the callable and
+    /// whose call is its contract's, joined, with the source of the first.
+    /// The callable's own bucket and the unkeyed one are read alike.
+    fn received(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        callable: crate::model::file_analysis::SymbolId,
+        index: u32,
+    ) -> Option<(InferredType, super::types::WitnessSource)> {
+        let mut found: Option<(InferredType, super::types::WitnessSource)> = None;
+        for bucket in [Some(callable), None] {
+            for site in bag.for_attachment(&WitnessAttachment::CallableArgs { callable: bucket }) {
+                let WitnessPayload::PassedIn(passed) = &site.payload else { continue };
+                let Some(Some(ty)) = passed.passes.get(index as usize) else { continue };
+                if !self.passes_to(bag, q, state, site, passed, callable) {
+                    continue;
+                }
+                found = Some(match found {
+                    None => (ty.clone(), site.source.clone()),
+                    Some((have, source)) => (crate::model::file_analysis::join(&have, ty, class_order(q)), source),
+                });
+            }
+        }
+        found
+    }
+
+    /// Whether the argument at `site` hands `callable` to the callee its
+    /// contract names: the value holds that callable, a member call's
+    /// receiver is an instance of the contract's class, and the argument
+    /// sits in the slot once each call before it is counted at what it
+    /// gives.
+    fn passes_to(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        site: &Witness,
+        passed: &super::types::PassedIn,
+        callable: crate::model::file_analysis::SymbolId,
+    ) -> bool {
+        use crate::model::file_analysis::{HeldCallable, ListValues};
+        let at = site.span.start;
+        let Some(value) = self.operand_type(bag, q, state, at, &passed.value) else { return false };
+        let holds = match value.held_callable() {
+            Some(HeldCallable::Symbol(sid)) => sid == callable,
+            Some(HeldCallable::Named { package, name }) => q
+                .context
+                .and_then(|ctx| ctx.symbols.get(callable.0 as usize))
+                .is_some_and(|s| s.name == name && s.package.as_deref() == Some(package)),
+            None => false,
+        };
+        if !holds {
+            return false;
+        }
+        if let Some((receiver, class)) = &passed.receiver {
+            let Some(object) = self.operand_type(bag, q, state, at, receiver) else { return false };
+            let order = class_order(q);
+            if !object.receiver_arms().iter().filter_map(|arm| arm.class_name()).any(|c| order.isa(c, class)) {
+                return false;
+            }
+        }
+        if passed.slot.reads_counted_calls(&passed.place) {
+            let place = passed.place.as_read(|span| {
+                self.operand_type(bag, q, state, at, &WitnessAttachment::Expr(span))
+                    .map_or(ListValues::Exactly(1), |t| t.list_values())
+            });
+            return passed.slot.admits(&place);
+        }
+        true
+    }
+
     /// `sole_witness`: is this attachment's value a pass-through of ONE
     /// sub-chase, or a fold over several? With siblings present, whatever a
     /// sub-chase answers is combined with them before this frame returns, so
@@ -3883,8 +3957,16 @@ impl ReducerRegistry {
         // in the reader's context; one with no context does not hold.
         // A `TagGuard` holds only where its tag reads as the one its site
         // computed.
+        // A `Receives` witness is what the calls passing its callable pass
+        // to the parameter, and no witness where none does.
         let gated = raw.iter().any(|w| {
-            matches!(w.payload, WitnessPayload::Gated { .. } | WitnessPayload::WhereIsa { .. } | WitnessPayload::TagGuard(_))
+            matches!(
+                w.payload,
+                WitnessPayload::Gated { .. }
+                    | WitnessPayload::WhereIsa { .. }
+                    | WitnessPayload::TagGuard(_)
+                    | WitnessPayload::Receives { .. }
+            )
         });
         let mut opened: Vec<Option<Witness>> = Vec::with_capacity(if gated { raw.len() } else { 0 });
         let mut dropped = vec![false; if gated { raw.len() } else { 0 }];
@@ -3907,6 +3989,19 @@ impl ReducerRegistry {
                         ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
                     });
                     read.then(|| WitnessPayload::InferredType(g.ty.clone()))
+                }
+                // The contract's plugin states the type, so the opened
+                // witness carries its source, not the parameter's.
+                WitnessPayload::Receives { callable, index } => {
+                    let received = self.received(bag, q, state, *callable, *index);
+                    dropped[i] = received.is_none();
+                    opened.push(received.map(|(ty, source)| Witness {
+                        attachment: w.attachment.clone(),
+                        source,
+                        payload: WitnessPayload::InferredType(ty),
+                        span: w.span,
+                    }));
+                    continue;
                 }
                 _ => {
                     opened.push(None);

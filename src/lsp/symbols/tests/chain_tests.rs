@@ -1756,3 +1756,19 @@ fn completion_offers_the_keys_a_held_value_carries() {
     assert_eq!(held_key_labels("$l->{rest}{"), ["rest", "task"]);
     assert_eq!(held_key_labels("$l->{rest}{rest}{"), ["rest", "task"]);
 }
+
+/// Member completion inside a callback a Lite route holds by a variable:
+/// the contract types `$c`, so the app's own helper is offered on it.
+#[test]
+fn held_lite_handler_completes_controller_members() {
+    let source = "use Mojolicious::Lite;\n\nhelper current_user => sub ($c) { 1 };\n\nmy $login = sub ($c) {\n    $c->\n};\npost '/login' => $login;\n";
+    let analysis = parse_analysis(source);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(source, None).unwrap();
+    let pos = Position { line: 5, character: 8 };
+    let items = completion_items_for_test(&analysis, &tree, source, pos, &module_index, None);
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert!(labels.contains(&"current_user"), "the helper is a controller member; got {labels:?}");
+}

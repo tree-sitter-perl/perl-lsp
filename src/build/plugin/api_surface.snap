@@ -225,20 +225,10 @@ span: Span,
 PackageVariable { name: String, span: Span },
 RequireDeclaration { required: bool, span: Span },
 Hint { hint: crate::model::file_analysis::LexicalHint, on: bool, span: Span },
-VarType {
-variable: String,
-at: Span,
-inferred_type: InferredType,
-},
 VarHolds {
 variable: String,
 at: Span,
 value: Span,
-},
-NamedSubParamType {
-sub_name: String,
-param_index: usize,
-inferred_type: InferredType,
 },
 SyntheticUse {
 module: String,
@@ -437,10 +427,26 @@ pub implicit_action_names: Vec<String>,
 pub from_loader_config: bool,
 }
 
-pub struct InputKeys {
+pub struct Slot {
 pub target: OverrideTarget,
-pub place: u32,
+pub place: crate::model::file_analysis::SlotPlace,
+}
+
+pub struct InputKeys {
+pub slot: Slot,
 pub keys: Vec<InputKey>,
+}
+
+pub struct CallbackContract {
+pub slot: Slot,
+pub passes: Vec<Option<InferredType>>,
+#[serde(default)]
+pub when: Option<SlotLiteral>,
+}
+
+pub struct SlotLiteral {
+pub place: crate::model::file_analysis::SlotPlace,
+pub is: String,
 }
 
 pub struct InputKey {

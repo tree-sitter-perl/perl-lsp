@@ -422,8 +422,8 @@ fn build_once(
         symbols: Vec::new(),
         owner_scope: std::collections::HashMap::new(),
         refs: Vec::new(),
-        deferred_var_types: Vec::new(),
-        deferred_named_sub_param_types: Vec::new(),
+        deferred_var_holds: Vec::new(),
+        callback_contracts: std::collections::HashMap::new(),
         method_or_helper_subs: Vec::new(),
         arg_head_consumes: Vec::new(),
         arg_window_seeds: Vec::new(),
@@ -594,6 +594,10 @@ fn build_once(
             None => b.param_type_wildcards.push(pt.clone()),
         }
     }
+    for (plugin_id, contract) in b.plugins.callback_contracts() {
+        let (plugin::OverrideTarget::Method { name, .. } | plugin::OverrideTarget::Sub { name, .. }) = &contract.slot.target;
+        b.callback_contracts.entry(name.clone()).or_default().push((plugin_id.to_string(), contract.clone()));
+    }
     b.any_requires_action_attr = b
         .param_type_manifest
         .values()
@@ -617,9 +621,9 @@ fn build_once(
     // Query-declared plugin capture (SPIKE): dispatch plugin patterns
     // against the finished tree. Post-walk so package ranges, uses,
     // and constant folds are complete; still inside the file scope
-    // (emissions need an open scope stack) and BEFORE the VarType /
-    // named-sub flushes below so pattern emissions ride the same
-    // machinery as walk-interleaved hook emissions.
+    // (emissions need an open scope stack) and BEFORE the `VarHolds`
+    // flush below so pattern emissions ride the same machinery as
+    // walk-interleaved hook emissions.
     bphase!("pattern_dispatch", b.dispatch_pattern_plugins());
     b.link_topic_route_bases();
     // After every walk- and pattern-time parent, so the framework base
@@ -630,12 +634,10 @@ fn build_once(
     let _ = file_scope;
     b.bind_walk_witnesses();
 
-    // Flush plugin-emitted VarType constraints now that every scope
-    // has been pushed. Each uses scope_at on the declared anchor point
-    // so a `$app->helper(... sub { my ($c) = @_; ... })` emission
-    // lands inside the callback body rather than the outer file scope.
-    let deferred = std::mem::take(&mut b.deferred_var_types);
-    for d in deferred {
+    // Plugin `VarHolds` edges, now that every scope has been pushed: the
+    // innermost one holding the anchor is the callback's body.
+    for d in std::mem::take(&mut b.deferred_var_holds) {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let scope = b
             .scopes
             .iter()
@@ -645,28 +647,15 @@ fn build_once(
             .unwrap_or(ScopeId(0));
         // Anchored at the variable's binding site: a write marker at the
         // declaration must not retire the plugin's claim about it.
-        let at = b.binding_site_of(&d.variable, scope).map(|p| Span { start: p, end: p }).unwrap_or(d.at);
-        match d.holds {
-            DeferredHolds::Type(inferred_type) => b.push_plugin_type_constraint(
-                TypeConstraint { variable: d.variable, scope, constraint_span: at, inferred_type },
-                d.plugin_id,
-            ),
-            DeferredHolds::ValueOf(value) => {
-                use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-                b.push_witness(Witness {
-                    attachment: WitnessAttachment::Variable { name: d.variable, scope },
-                    source: WitnessSource::Plugin(d.plugin_id),
-                    payload: WitnessPayload::Edge(WitnessAttachment::Expr(value)),
-                    span: Span { start: at.start, end: at.start },
-                });
-            }
-        }
+        let at = b.binding_site_of(&d.variable, scope).unwrap_or(d.at.start);
+        b.push_witness(Witness {
+            attachment: WitnessAttachment::Variable { name: d.variable, scope },
+            source: WitnessSource::Plugin(d.plugin_id),
+            payload: WitnessPayload::Edge(WitnessAttachment::Expr(d.value)),
+            span: Span { start: at, end: at },
+        });
     }
-
-    // Named-sub param typing (`->helper(_ => \&sub)`): same flush window —
-    // every sub scope + its params now exist, including forward-declared
-    // ones.
-    b.flush_deferred_named_sub_param_types();
+    b.bind_callback_contracts();
     b.mark_method_invocants();
     b.flag_receiver_symbols();
 

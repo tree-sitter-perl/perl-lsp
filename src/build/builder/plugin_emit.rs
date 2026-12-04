@@ -644,44 +644,8 @@ impl<'a> Builder<'a> {
             plugin::EmitAction::Hint { hint, on, span } => {
                 self.switch_hint(span, hint, on);
             }
-            plugin::EmitAction::VarType { variable, at, inferred_type } => {
-                // Scope resolution is deferred to the end of the build —
-                // plugin dispatch runs BEFORE we recurse into call
-                // arguments, so the callback body's scope doesn't exist
-                // yet. Queue the request and apply it once every scope
-                // has been pushed.
-                self.deferred_var_types.push(DeferredVarType {
-                    variable,
-                    at,
-                    holds: DeferredHolds::Type(inferred_type),
-                    plugin_id: plugin_id.clone(),
-                });
-            }
             plugin::EmitAction::VarHolds { variable, at, value } => {
-                self.deferred_var_types.push(DeferredVarType {
-                    variable,
-                    at,
-                    holds: DeferredHolds::ValueOf(value),
-                    plugin_id: plugin_id.clone(),
-                });
-            }
-            plugin::EmitAction::NamedSubParamType { sub_name, param_index, inferred_type } => {
-                // `->helper(_ => \&sub)` — type the named sub's positional.
-                // A qualifier (`Foo::bar`) pins the enclosing package; a bare
-                // name defaults to the package the registration sits in (the
-                // sub is local to it). Resolution is deferred so a forward-
-                // declared sub still resolves.
-                let (package, sub_name) = match crate::model::file_analysis::split_qualified(&sub_name, &crate::model::conventions::PERL_SPELLINGS) {
-                    (Some(pkg), n) => (Some(pkg.to_string()), n.to_string()),
-                    (None, _) => (self.current_package.clone(), sub_name),
-                };
-                self.deferred_named_sub_param_types.push(DeferredNamedSubParamType {
-                    sub_name,
-                    package,
-                    param_index,
-                    inferred_type,
-                    plugin_id: plugin_id.clone(),
-                });
+                self.deferred_var_holds.push(DeferredVarHolds { variable, at, value, plugin_id: plugin_id.clone() });
             }
             plugin::EmitAction::SyntheticUse { module, args, imports, span } => {
                 // Route through the same worker `visit_use` uses. Plugin
@@ -761,6 +725,35 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The string an argument passes where the build can name it, with the
+    /// span of a literal's content: a literal, a fat-comma key, or a
+    /// bareword or variable the constant table folds.
+    pub(super) fn arg_string_value(&self, arg: Node<'a>) -> (Option<String>, Option<Span>) {
+        let text = arg.utf8_text(self.source).unwrap_or("");
+        match arg.kind_of() {
+            Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
+                // An empty literal has no content: its value is "" and it
+                // has no span.
+                let value = crate::cst::string_value(arg, self.source);
+                let content_span = value.as_ref().map(|(_, span)| *span);
+                (Some(value.map(|(text, _)| text).unwrap_or_default()), content_span)
+            }
+            // A fat-comma key's text IS the value, never const-folded (a
+            // key that happens to match a constant name is still that key).
+            Kind::AutoquotedBareword => (Some(text.to_string()), None),
+            // A positional bareword may be a constant (`$app->plugin(EXTRA)`
+            // where `use constant EXTRA => 'Gizmos'`), else its own token.
+            Kind::Bareword => {
+                let folded = self.resolve_constant_strings(text, arg).and_then(|f| f.into_iter().next());
+                (folded.or_else(|| Some(text.to_string())), None)
+            }
+            Kind::Scalar | Kind::Array | Kind::Hash => {
+                (self.resolve_constant_strings(text, arg).and_then(|f| f.into_iter().next()), None)
+            }
+            _ => (None, None),
+        }
+    }
+
     /// Build an `ArgInfo` for a plugin. Constant-folds literals, barewords,
     /// and `$var` references that accumulate in the constant table. When the
     /// arg is an anonymous sub, also extracts its param list so plugins
@@ -772,33 +765,7 @@ impl<'a> Builder<'a> {
     /// to read.
     pub(super) fn arg_info_for(&mut self, arg: Node<'a>) -> plugin::ArgInfo {
         let text = arg.utf8_text(self.source).unwrap_or("").to_string();
-        let mut content_span: Option<Span> = None;
-        let string_value = match arg.kind_of() {
-            Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
-                // The content span lets plugins address positions inside the
-                // string without hardcoding quote-length offsets. An empty
-                // literal has no content: its value is "" and it has no span.
-                let value = crate::cst::string_value(arg, self.source);
-                content_span = value.as_ref().map(|(_, span)| *span);
-                Some(value.map(|(text, _)| text).unwrap_or_default())
-            }
-            // `autoquoted_bareword` is a fat-comma key (`key => value`)
-            // — its text IS the value, never const-folded (a key that
-            // happens to match a constant name is still that key).
-            Kind::AutoquotedBareword => Some(text.clone()),
-            // A positional `bareword` arg may be a constant — fold it
-            // through the constant table (`$app->plugin(EXTRA)` where
-            // `use constant EXTRA => 'Gizmos'`). Falls back to the raw
-            // token when it names no constant.
-            Kind::Bareword => self
-                .resolve_constant_strings(&text, arg)
-                .and_then(|f| f.into_iter().next())
-                .or_else(|| Some(text.clone())),
-            Kind::Scalar | Kind::Array | Kind::Hash => {
-                self.resolve_constant_strings(&text, arg).and_then(|f| f.into_iter().next())
-            }
-            _ => None,
-        };
+        let (string_value, content_span) = self.arg_string_value(arg);
         // `string_values` is the multi-value channel: a loop registration
         // (`$app->helper("get_$name" => …) for my $name (qw(a b))`) folds to
         // every candidate. The general enumeration owns literal / interpolated
