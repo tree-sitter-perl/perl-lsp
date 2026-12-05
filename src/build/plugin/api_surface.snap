@@ -380,8 +380,18 @@ Exits,
 }
 
 pub enum OverrideReturn {
+ByDemand(DemandArms),
+#[serde(untagged)]
 Type(InferredType),
+#[serde(untagged)]
 Expr(crate::model::witnesses::ReturnExpr),
+}
+
+pub struct DemandArms {
+#[serde(default)]
+pub list: Option<crate::model::witnesses::ReturnExpr>,
+#[serde(default)]
+pub scalar: Option<crate::model::witnesses::ReturnExpr>,
 }
 
 pub struct DispatchVerb {

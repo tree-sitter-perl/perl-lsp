@@ -36,3 +36,15 @@ pub(crate) fn with_mojo_stubs() -> ModuleIndex {
     idx
 }
 
+
+/// `DBIx::Class::ResultSet` as a bodiless stub: what its verbs return comes
+/// from the dbic plugin's facts, which live in the class's own file.
+pub(crate) fn with_dbic_stubs() -> ModuleIndex {
+    let idx = ModuleIndex::new_for_test();
+    insert_source(
+        &idx,
+        "DBIx::Class::ResultSet",
+        "package DBIx::Class::ResultSet;\nsub search {}\nsub search_rs {}\nsub all {}\nsub populate {}\n1;\n",
+    );
+    idx
+}

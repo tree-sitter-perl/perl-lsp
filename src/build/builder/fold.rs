@@ -142,41 +142,58 @@ impl<'a> Builder<'a> {
         timed("fold::writeback", || self.write_back_sub_return_types());
     }
 
-    /// A list destructure of a resultset binds rows: `my ($a, $b) =
-    /// $rs->search(...)` evaluates the resultset in list context, so each
-    /// scalar slot holds `RowOf` the source's value. The source is the RHS,
-    /// or a list-fluent call's invocant (`$rs->all`; the verbs are the
-    /// plugins'). Written as an edge whatever the RHS types to: `RowOf`
-    /// answers only over a resultset, at query time.
-    pub(super) fn emit_list_row_edges(&mut self) {
-        use crate::model::witnesses::{ParametricOp, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+    /// A list destructure of a method call reads one value of the list the
+    /// call yields in list demand (`my ($a, $b) = $rs->all`): each scalar
+    /// slot's value is the call's `Invoke` asking the member it finds for
+    /// its `ListElement`, so the answer comes through the receiver's class
+    /// and its MRO, never the method's name. Written only for a call whose
+    /// name some plugin's list arm declares (`PluginRegistry::demand_arms`):
+    /// no other member states a list element yet.
+    pub(super) fn emit_list_element_reads(&mut self) {
+        use crate::build::plugin::Demand;
+        use crate::model::witnesses::{MemberAspect, Witness, WitnessAttachment, WitnessSource};
+        let listed: std::collections::HashSet<&str> = self
+            .plugins
+            .demand_arms()
+            .iter()
+            .filter(|a| a.demand == Demand::ListElement)
+            .map(|a| a.name.as_str())
+            .collect();
+        if listed.is_empty() {
+            return;
+        }
         let assignments: Vec<Node<'a>> =
             self.syntax.file_nodes_of_kind(&[Kind::AssignmentExpression]).into_iter().map(|n| n.ts()).collect();
+        let mut pending: Vec<Witness> = Vec::new();
         for node in assignments {
             let (Some(left), Some(right)) = (node.field(Field::Left), node.field(Field::Right)) else { continue };
+            // One call: a `$o->$m` folded to several names has no one list.
+            let Some(&[call]) = self.call_refs.get(&right.id()).map(Vec::as_slice) else { continue };
+            if !matches!(self.refs[call].kind, RefKind::MethodCall { .. }) {
+                continue;
+            }
+            let name = crate::model::conventions::MethodToken::parse(&self.refs[call].target_name).name().to_string();
+            if !listed.contains(name.as_str()) {
+                continue;
+            }
             let list_scalars = self.paren_list_scalars(left);
             if list_scalars.is_empty() {
                 continue;
             }
-            let list_source = match right.field(Field::Invocant) {
-                Some(invocant) if self.is_list_fluent_verb_call(right) => invocant,
-                _ => right,
-            };
-            self.emit_expr_witness(list_source);
+            let Some(payload) = self.method_call_invoke(call, MemberAspect::ListElement) else { continue };
             let at = crate::cst::assignment_write_point(node);
             let sid = self.innermost_scope_id_at(node.start_position());
-            let rows = ReturnExpr::Operator(ParametricOp::RowOf(Box::new(ReturnExpr::Of(WitnessAttachment::Expr(
-                node_to_span(list_source),
-            )))));
             for name in list_scalars {
-                let w = self.bound_witness(Witness {
+                pending.push(self.bound_witness(Witness {
                     attachment: WitnessAttachment::Variable { name, scope: sid },
-                    source: WitnessSource::Builder("list_rows".into()),
-                    payload: WitnessPayload::ReturnExpr(rows.clone()),
+                    source: WitnessSource::Builder("list_element".into()),
+                    payload: payload.clone(),
                     span: Span { start: at, end: at },
-                });
-                self.bag.push(w);
+                }));
             }
+        }
+        for w in pending {
+            self.bag.push(w);
         }
     }
 
@@ -329,53 +346,54 @@ impl<'a> Builder<'a> {
             if self.parametric_emitted_refs.contains(&i) {
                 continue;
             }
-            // The call's value is its `Invoke`: the method looked up from the
-            // receiver's class (or the token's explicit start), with the
-            // receiver's full type substituted. A plugin-emitted ref has no
-            // walked invocant; its declared class is the lookup and receiver.
-            use crate::model::conventions::MethodToken;
-            use crate::model::witnesses::{Callee, Lookup};
-            let token = MethodToken::parse(&r.target_name);
-            let walked = self.method_call_args.get(&i);
-            let lookup = match token {
-                MethodToken::Super(_) => {
-                    let Some(writer) = self.package_at_pos(r.span.start) else { continue };
-                    Lookup::Super { writer: writer.to_string() }
-                }
-                MethodToken::Bare(_) if walked.is_some() => Lookup::Receiver,
-                MethodToken::Bare(_) => {
-                    let Some(class) = self.method_call_invocant.get(&i) else { continue };
-                    Lookup::Named(class.clone())
-                }
-                t => match t.literal_package() {
-                    Some(p) => Lookup::Named(p.to_string()),
-                    None => continue,
-                },
-            };
-            let receiver = match (&r.kind, walked) {
-                (RefKind::MethodCall { invocant_span: Some(sp), .. }, Some(_)) => {
-                    Some(WitnessAttachment::Expr(*sp))
-                }
-                _ => None,
-            };
+            let Some(payload) = self.method_call_invoke(i, crate::model::witnesses::MemberAspect::Returns) else { continue };
             edges.push(Witness {
                 attachment: WitnessAttachment::Expression(crate::model::witnesses::RefIdx(i as u32)),
                 source: WitnessSource::Builder("method_call_return".into()),
-                payload: WitnessPayload::Invoke {
-                    callee: Callee::Method {
-                        name: token.name().to_string(),
-                        lookup,
-                        constructs: crate::model::conventions::is_constructor_name(token.name()),
-                    },
-                    receiver,
-                    args: walked.cloned(),
-                },
+                payload,
                 span: r.span,
             });
         }
         for w in edges {
             self.push_witness(w);
         }
+    }
+
+    /// A method call's `Invoke`, asking the member it finds `aspect`: the
+    /// method looked up from the receiver's class (or the token's explicit
+    /// start), with the receiver's full type substituted. A plugin-emitted
+    /// ref has no walked invocant; its declared class is the lookup and
+    /// receiver.
+    fn method_call_invoke(
+        &self,
+        i: usize,
+        aspect: crate::model::witnesses::MemberAspect,
+    ) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::conventions::MethodToken;
+        use crate::model::witnesses::{Callee, Lookup, WitnessAttachment, WitnessPayload};
+        let r = &self.refs[i];
+        let token = MethodToken::parse(&r.target_name);
+        let walked = self.method_call_args.get(&i);
+        let lookup = match token {
+            MethodToken::Super(_) => Lookup::Super { writer: self.package_at_pos(r.span.start)?.to_string() },
+            MethodToken::Bare(_) if walked.is_some() => Lookup::Receiver,
+            MethodToken::Bare(_) => Lookup::Named(self.method_call_invocant.get(&i)?.clone()),
+            t => Lookup::Named(t.literal_package()?.to_string()),
+        };
+        let receiver = match (&r.kind, walked) {
+            (RefKind::MethodCall { invocant_span: Some(sp), .. }, Some(_)) => Some(WitnessAttachment::Expr(*sp)),
+            _ => None,
+        };
+        Some(WitnessPayload::Invoke {
+            callee: Callee::Method {
+                name: token.name().to_string(),
+                lookup,
+                constructs: crate::model::conventions::is_constructor_name(token.name()),
+                aspect,
+            },
+            receiver,
+            args: walked.cloned(),
+        })
     }
 
     /// Step 2: emit a `UnionOnArgs` `ReturnExpr` per arity-
@@ -772,6 +790,7 @@ impl<'a> Builder<'a> {
             .overrides()
             .map(|(id, o)| (id.to_string(), o.clone()))
             .collect();
+        self.install_demand_arms();
         if pairs.is_empty() {
             return;
         }
@@ -786,10 +805,7 @@ impl<'a> Builder<'a> {
             // reaches it through the cross-file `Member` walk. It covers a
             // method the class answers without declaring (generated,
             // `AUTOLOAD`); a declared one is answered by its symbol below.
-            let payload = ov.return_type.as_ref().map(|r| match r {
-                plugin::OverrideReturn::Type(t) => WitnessPayload::InferredType(t.clone()),
-                plugin::OverrideReturn::Expr(e) => WitnessPayload::ReturnExpr(e.clone()),
-            });
+            let payload = ov.return_type.as_ref().and_then(plugin::OverrideReturn::payload);
             let effect = ov.ends.as_deref().map(|e| {
                 WitnessPayload::Effect(crate::model::witnesses::Effect::Ends(plugin::OverrideEnds::set(e)))
             });
@@ -865,6 +881,36 @@ impl<'a> Builder<'a> {
                     },
                 );
             }
+        }
+    }
+
+    /// A plugin's demand arms, each where its class lives like any `Method`
+    /// override's return: the member's value in scalar demand (`Returns`),
+    /// and one value of its list in list demand (`ListElement`). A call
+    /// reaches them through its receiver's class and its MRO.
+    fn install_demand_arms(&mut self) {
+        use crate::build::plugin::Demand;
+        use crate::model::witnesses::{MemberAspect, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let mut pending: Vec<Witness> = Vec::new();
+        for arm in self.plugins.demand_arms() {
+            let Some(home) = self.namespace_ranges.iter().find(|r| r.namespace == arm.class) else { continue };
+            pending.push(Witness {
+                attachment: WitnessAttachment::Member {
+                    owner: arm.class.clone(),
+                    space: crate::model::file_analysis::NamespaceId::CALLABLES,
+                    name: arm.name.clone(),
+                    aspect: match arm.demand {
+                        Demand::Scalar => MemberAspect::Returns,
+                        Demand::ListElement => MemberAspect::ListElement,
+                    },
+                },
+                source: WitnessSource::Plugin(arm.plugin.clone()),
+                payload: WitnessPayload::ReturnExpr(arm.expr.clone()),
+                span: Span { start: home.span.start, end: home.span.start },
+            });
+        }
+        for w in pending {
+            self.push_witness(w);
         }
     }
 

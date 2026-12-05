@@ -1361,6 +1361,7 @@ impl SkeletonAnalysis {
                         name: name.clone(),
                         lookup: crate::model::witnesses::Lookup::Named(class),
                         constructs: false,
+                        aspect: crate::model::witnesses::MemberAspect::Returns,
                     };
                     bag.push(mk(WA::Expr(*span), WP::Invoke { callee, receiver: Some(place), args }, *span));
                     continue;
@@ -1373,7 +1374,7 @@ impl SkeletonAnalysis {
                         let lookup = crate::model::witnesses::Lookup::Receiver;
                         let callee = match site.constructs {
                             true => crate::model::witnesses::Callee::Construct { lookup },
-                            false => crate::model::witnesses::Callee::Method { name: name.clone(), lookup, constructs: false },
+                            false => crate::model::witnesses::Callee::Method { name: name.clone(), lookup, constructs: false, aspect: crate::model::witnesses::MemberAspect::Returns },
                         };
                         (callee, Some(WA::Expr(recv)))
                     }

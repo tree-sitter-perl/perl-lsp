@@ -327,31 +327,6 @@ impl<'a> Builder<'a> {
                         },
                         span: r_span,
                     });
-
-                } else if self.is_fluent_verb_call(node) {
-                    // A fluent verb (`$rs->search`) returns its invocant's type
-                    // UNCHANGED. Edge the call's type to the invocant's rather
-                    // than minting one — any invocant type flows through, no
-                    // re-mint (edges-not-values). Skip the standard Member
-                    // edge: `search` has no return-type def to resolve through.
-                    if let RefKind::MethodCall { invocant_span: Some(inv_span), .. } =
-                        self.refs[idx].kind
-                    {
-                        self.parametric_emitted_refs.insert(idx);
-                        let r_span = self.refs[idx].span;
-                        self.push_witness(crate::model::witnesses::Witness {
-                            attachment: crate::model::witnesses::WitnessAttachment::Expression(
-                                crate::model::witnesses::RefIdx(idx as u32),
-                            ),
-                            source: crate::model::witnesses::WitnessSource::Builder(
-                                "fluent_passthrough".into(),
-                            ),
-                            payload: crate::model::witnesses::WitnessPayload::Edge(
-                                crate::model::witnesses::WitnessAttachment::Expr(inv_span),
-                            ),
-                            span: r_span,
-                        });
-                    }
                 }
             }
         }
@@ -772,29 +747,6 @@ impl<'a> Builder<'a> {
             }));
         }
         None
-    }
-
-    /// Is this call a plugin-declared FLUENT verb (`$rs->search`)? A fluent verb
-    /// returns its invocant's type UNCHANGED — whatever it is — so the call site
-    /// edges the call's type to the invocant's rather than minting one (DBIC's
-    /// `search`/`search_rs` keep a resultset a resultset; this stays generic).
-    /// The verb list is the plugin's (#10/#8).
-    pub(super) fn is_fluent_verb_call(&self, node: Node<'a>) -> bool {
-        self.method_call_verb(node).is_some_and(|m| self.plugins.fluent_verbs().any(|v| v == m))
-    }
-
-    /// Is this call a plugin-declared LIST-fluent verb (`$rs->all`), whose
-    /// list-context value is its invocant's list?
-    pub(super) fn is_list_fluent_verb_call(&self, node: Node<'a>) -> bool {
-        self.method_call_verb(node).is_some_and(|m| self.plugins.list_fluent_verbs().any(|v| v == m))
-    }
-
-    /// The method a method call names, as written.
-    fn method_call_verb(&self, node: Node<'a>) -> Option<&'a str> {
-        if !node.is(Kind::MethodCallExpression) {
-            return None;
-        }
-        node.field(Field::Method)?.utf8_text(self.source).ok()
     }
 
     /// Like `first_string_literal_arg` but additionally const-folds

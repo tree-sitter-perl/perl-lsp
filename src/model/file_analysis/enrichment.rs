@@ -325,6 +325,7 @@ impl FileAnalysis {
                         payload: WitnessPayload::Invoke {
                             callee: crate::model::witnesses::Callee::Method {
                                 constructs: crate::model::conventions::is_constructor_name(&name),
+                                aspect: crate::model::witnesses::MemberAspect::Returns,
                                 name,
                                 lookup: crate::model::witnesses::Lookup::Named(class.clone()),
                             },

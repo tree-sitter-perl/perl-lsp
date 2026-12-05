@@ -289,8 +289,6 @@ pub struct RhaiPlugin {
     column_keyed_verbs: Vec<String>,
     input_keys: Vec<crate::build::plugin::InputKeys>,
     callback_contracts: Vec<crate::build::plugin::CallbackContract>,
-    fluent_verbs: Vec<String>,
-    list_fluent_verbs: Vec<String>,
     meta_methods: Vec<String>,
     topic_route_dsl: Option<crate::build::plugin::TopicRouteDsl>,
     patterns: Vec<crate::build::plugin::PatternSpec>,
@@ -391,10 +389,6 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "input_keys");
         let callback_contracts: Vec<crate::build::plugin::CallbackContract> =
             read_manifest_list(&engine, &ast, &signatures, &id, "callback_contracts");
-        let fluent_verbs: Vec<String> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "fluent_verbs");
-        let list_fluent_verbs: Vec<String> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "list_fluent_verbs");
         let meta_methods: Vec<String> =
             read_manifest_list(&engine, &ast, &signatures, &id, "meta_methods");
         let patterns: Vec<crate::build::plugin::PatternSpec> =
@@ -438,8 +432,6 @@ impl RhaiPlugin {
             column_keyed_verbs,
             input_keys,
             callback_contracts,
-            fluent_verbs,
-            list_fluent_verbs,
             meta_methods,
             topic_route_dsl,
             patterns,
@@ -587,13 +579,6 @@ impl FrameworkPlugin for RhaiPlugin {
         &self.callback_contracts
     }
 
-    fn fluent_verbs(&self) -> &[String] {
-        &self.fluent_verbs
-    }
-
-    fn list_fluent_verbs(&self) -> &[String] {
-        &self.list_fluent_verbs
-    }
 
     fn meta_methods(&self) -> &[String] {
         &self.meta_methods
