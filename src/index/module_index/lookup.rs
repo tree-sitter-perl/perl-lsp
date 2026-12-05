@@ -241,9 +241,10 @@ impl ModuleIndex {
 
     /// The name-only sibling of `candidate_may_declare`, for walks whose
     /// member test is container-blind (bridged entities live under the
-    /// plugin's home package). Same guards, same skip license: only a
-    /// covered store's proven absence skips.
-    fn candidate_may_name(&self, cached: &Arc<CachedModule>, name: &str) -> bool {
+    /// plugin's home package, a sub's defining file is asked by name).
+    /// Same guards, same skip license: only a covered store's proven
+    /// absence skips.
+    pub(super) fn candidate_may_name(&self, cached: &Arc<CachedModule>, name: &str) -> bool {
         if !cached.analysis.symbols_are_evicted() {
             return true;
         }
