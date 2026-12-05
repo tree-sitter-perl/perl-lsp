@@ -214,7 +214,18 @@ pub(crate) enum KeyOwnersQuestion {
     Returned { file: CanonicalPath, sub: SymbolId },
     /// The owners of the keys of the values `file` writes under `owner`'s `key`.
     Written { file: CanonicalPath, owner: HashKeyOwner, key: String },
+    /// The same three questions of the asking analysis itself, named by its
+    /// content (`FileAnalysis::content_generation`) rather than a path: two
+    /// copies of one file (a clone being enriched, an overlay) share a path
+    /// and differ in what they answer.
+    ReturnedHere { content: Content, sub: SymbolId },
+    WrittenHere { content: Content, owner: HashKeyOwner, key: String },
+    /// The owners of the keys of the value at `value`, held by `holder`.
+    ValueHere { content: Content, value: Span, holder: Vec<HashKeyOwner> },
 }
+
+/// The generations of an analysis' bag, refs and symbols.
+pub(crate) type Content = (u64, u64, u64);
 
 /// A remembered answer and the guards its walk checked, sub-return depths
 /// counted from the question. A walk that met a guard of the chase it was
@@ -492,6 +503,22 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
         chase: &mut KeyChase,
     ) -> KeyOwners {
+        match (module_index, self.content_generation()) {
+            (Some(idx), Some(content)) => {
+                let question = KeyOwnersQuestion::ValueHere { content, value, holder: holder.to_vec() };
+                shared(question, idx, chase, |chase| self.walk_value_key_owners(value, holder, module_index, chase))
+            }
+            _ => self.walk_value_key_owners(value, holder, module_index, chase),
+        }
+    }
+
+    fn walk_value_key_owners(
+        &self,
+        value: Span,
+        holder: &[HashKeyOwner],
+        module_index: Option<&dyn CrossFileLookup>,
+        chase: &mut KeyChase,
+    ) -> KeyOwners {
         use crate::model::witnesses::{Callee, Composite, ProjectionStep, WitnessAttachment, WitnessPayload};
         let at = (self as *const FileAnalysis as usize, value);
         chase.visits.push(Visit::Through(value));
@@ -582,7 +609,14 @@ impl FileAnalysis {
     fn returned_key_owners(&self, call: &Ref, index: Option<&dyn CrossFileLookup>, chase: &mut KeyChase) -> KeyOwners {
         let Some(at) = self.callee_of(call, index).and_then(|c| c.at) else { return KeyOwners::none() };
         match at {
-            CalleeAt::Here(sid) => self.sub_returned_key_owners(sid, index, chase),
+            CalleeAt::Here(sid) => match (index, self.content_generation()) {
+                (Some(idx), Some(content)) => {
+                    shared(KeyOwnersQuestion::ReturnedHere { content, sub: sid }, idx, chase, |chase| {
+                        self.sub_returned_key_owners(sid, index, chase)
+                    })
+                }
+                _ => self.sub_returned_key_owners(sid, index, chase),
+            },
             CalleeAt::There { module, span } => {
                 let Some(idx) = index else { return KeyOwners::none() };
                 let fa = idx.refs_present(&module);
@@ -669,7 +703,13 @@ impl FileAnalysis {
         }
         chase.held.push((owner.clone(), key.to_string()));
         let held = crate::model::stack::with_stack_headroom(|| {
-            let here = self.written_key_owners(owner, key, module_index, chase);
+            let here = match (module_index, self.content_generation()) {
+                (Some(idx), Some(content)) => {
+                    let question = KeyOwnersQuestion::WrittenHere { content, owner: owner.clone(), key: key.to_string() };
+                    shared(question, idx, chase, |chase| self.written_key_owners(owner, key, module_index, chase))
+                }
+                _ => self.written_key_owners(owner, key, module_index, chase),
+            };
             if !here.is_empty() {
                 return here;
             }
@@ -806,10 +846,23 @@ fn shared(
     owners
 }
 
+impl FileAnalysis {
+    /// What names this analysis' content for the answer memo: its bag's,
+    /// refs' and symbols' generations, every one moved by any mutation of
+    /// its lane. `None` while any is 0, a lane no mutation has named.
+    pub(crate) fn content_generation(&self) -> Option<Content> {
+        let g = (self.witnesses.generation(), self.refs.generation(), self.symbols.generation());
+        (g.0 != 0 && g.1 != 0 && g.2 != 0).then_some(g)
+    }
+}
+
 fn question_name(q: &KeyOwnersQuestion) -> String {
     match q {
         KeyOwnersQuestion::Returned { file, sub } => format!("returned keys of sub {} in {}", sub.0, file.display()),
         KeyOwnersQuestion::Written { file, owner, key } => format!("{owner:?}'s `{key}` written in {}", file.display()),
+        KeyOwnersQuestion::ReturnedHere { content, sub } => format!("returned keys of sub {} in content {content:?}", sub.0),
+        KeyOwnersQuestion::WrittenHere { content, owner, key } => format!("{owner:?}'s `{key}` written in content {content:?}"),
+        KeyOwnersQuestion::ValueHere { content, value, .. } => format!("the value at {value:?} in content {content:?}"),
     }
 }
 

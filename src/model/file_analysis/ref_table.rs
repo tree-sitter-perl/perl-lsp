@@ -29,6 +29,13 @@ pub struct RefTable {
     #[serde(skip, default)]
     evicted: bool,
 
+    /// Names this table's content, as `WitnessBag::generation` names the
+    /// bag's: every `&mut` access draws a fresh value, so an answer memo
+    /// keyed by it cannot serve a table that changed under it. 0 is a
+    /// table no mutation has named yet, never shared.
+    #[serde(skip, default)]
+    generation: u64,
+
     /// Refs bucketed by `Ref::match_key` — the SAME key the relational
     /// `refs` rows carry, so an in-file probe narrows exactly as the
     /// cross-file retrieval does: every matcher arm compares either the
@@ -125,6 +132,15 @@ impl RefDelegates {
 }
 
 impl RefTable {
+    fn touched(&mut self) {
+        self.generation = crate::model::witnesses::next_generation();
+    }
+
+    /// The content's generation (`touched`).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Adopt a builder's walk-time ref vec. Indices are built by
     /// `rebuild_indices`, which the owning `FileAnalysis` runs.
     pub fn from_vec(refs: Vec<Ref>) -> Self {
@@ -141,6 +157,7 @@ impl RefTable {
     }
 
     pub fn as_mut_slice(&mut self) -> &mut [Ref] {
+        self.touched();
         &mut self.refs
     }
 
@@ -149,6 +166,7 @@ impl RefTable {
     }
 
     pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, Ref> {
+        self.touched();
         self.refs.iter_mut()
     }
 
@@ -167,12 +185,14 @@ impl RefTable {
     /// Append a ref. Callers that append post-build (enrichment, gated
     /// emissions) refresh the indices afterwards.
     pub fn push(&mut self, r: Ref) {
+        self.touched();
         self.refs.push(r);
     }
 
     /// Re-key ref `i` to `target_name`, moving it between `by_key` buckets
     /// so the lookups stay what a rebuild would make them.
     pub fn rekey(&mut self, i: usize, target_name: String, names: &NameSpellings) {
+        self.touched();
         let old = self.refs[i].match_key(names);
         self.refs[i].target_name = target_name;
         let new = self.refs[i].match_key(names);
@@ -195,6 +215,7 @@ impl RefTable {
     /// Link key ref `i` to the def it names, indexing it under that def
     /// as a rebuild would.
     pub fn link_owned_symbol(&mut self, i: usize, sym_id: SymbolId) {
+        self.touched();
         self.refs[i].link_owned_symbol(sym_id);
         let bucket = self.by_target.entry(sym_id).or_default();
         if let Err(at) = bucket.binary_search(&i) {
@@ -281,17 +302,20 @@ impl RefTable {
 
     /// Seal the enrichment baseline at the current length.
     pub fn seal_baseline(&mut self) {
+        self.touched();
         self.base_count = self.refs.len();
     }
 
     /// Drop everything enrichment appended, restoring the build-time prefix.
     pub fn truncate_to_baseline(&mut self) {
+        self.touched();
         self.refs.truncate(self.base_count);
     }
 
     /// Rebuild every index from the current refs. Both the name/target
     /// lookups and the call index.
     pub fn rebuild_indices(&mut self, names: &NameSpellings) {
+        self.touched();
         self.by_key.clear();
         self.by_target.clear();
         self.calls_by_span.clear();
@@ -329,6 +353,7 @@ impl RefTable {
     /// costs no sort. A view's applied emission can append calls there (a
     /// plugin's method-call ref held on its receiver).
     pub fn refresh_name_target_indices(&mut self, names: &NameSpellings) {
+        self.touched();
         self.by_key.clear();
         self.by_target.clear();
         for i in 0..self.refs.len() {
@@ -372,6 +397,7 @@ impl RefTable {
     /// and the backward walk retrieves candidates from the relational
     /// index and rehydrates through `whole_present`. Idempotent.
     pub fn evict(&mut self) {
+        self.touched();
         self.refs = Vec::new();
         self.by_key = HashMap::new();
         self.by_target = HashMap::new();
@@ -438,6 +464,7 @@ impl std::ops::Index<usize> for RefTable {
 
 impl std::ops::IndexMut<usize> for RefTable {
     fn index_mut(&mut self, i: usize) -> &mut Ref {
+        self.touched();
         &mut self.refs[i]
     }
 }

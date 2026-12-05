@@ -29,6 +29,13 @@ pub struct SymbolTable {
     #[serde(skip, default)]
     evicted: bool,
 
+    /// Names this table's content, as `WitnessBag::generation` names the
+    /// bag's: every `&mut` access draws a fresh value, so an answer memo
+    /// keyed by it cannot serve a table that changed under it. 0 is a
+    /// table no mutation has named yet, never shared.
+    #[serde(skip, default)]
+    generation: u64,
+
     #[serde(skip, default)]
     by_name: HashMap<String, Vec<SymbolId>>,
 
@@ -37,6 +44,15 @@ pub struct SymbolTable {
 }
 
 impl SymbolTable {
+    fn touched(&mut self) {
+        self.generation = crate::model::witnesses::next_generation();
+    }
+
+    /// The content's generation (`touched`).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Adopt a builder's walk-time symbol vec. Indices are built by
     /// `rebuild_indices`, which the owning `FileAnalysis` runs.
     pub fn from_vec(symbols: Vec<Symbol>) -> Self {
@@ -48,6 +64,7 @@ impl SymbolTable {
     }
 
     pub fn as_mut_slice(&mut self) -> &mut [Symbol] {
+        self.touched();
         &mut self.symbols
     }
 
@@ -70,6 +87,7 @@ impl SymbolTable {
     /// Append a symbol. Callers that append post-build (enrichment, gated
     /// emissions) refresh the indices afterwards.
     pub fn push(&mut self, s: Symbol) {
+        self.touched();
         self.symbols.push(s);
     }
 
@@ -125,16 +143,19 @@ impl SymbolTable {
 
     /// Seal the enrichment baseline at the current length.
     pub fn seal_baseline(&mut self) {
+        self.touched();
         self.base_count = self.symbols.len();
     }
 
     /// Drop everything enrichment appended, restoring the build-time prefix.
     pub fn truncate_to_baseline(&mut self) {
+        self.touched();
         self.symbols.truncate(self.base_count);
     }
 
     /// Rebuild the name and scope lookups from the current symbols.
     pub fn rebuild_indices(&mut self) {
+        self.touched();
         self.by_name.clear();
         self.by_scope.clear();
         for sym in &self.symbols {
@@ -148,6 +169,7 @@ impl SymbolTable {
     /// enumeration (workspace/symbol) answers from the `syms` rows, and
     /// detail reads rehydrate through `whole_present`. Idempotent.
     pub fn evict(&mut self) {
+        self.touched();
         self.symbols = Vec::new();
         self.by_name = HashMap::new();
         self.by_scope = HashMap::new();
@@ -200,6 +222,7 @@ impl std::ops::Index<usize> for SymbolTable {
 
 impl std::ops::IndexMut<usize> for SymbolTable {
     fn index_mut(&mut self, i: usize) -> &mut Symbol {
+        self.touched();
         &mut self.symbols[i]
     }
 }

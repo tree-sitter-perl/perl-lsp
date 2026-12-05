@@ -98,6 +98,16 @@ It is filed as a `MemoAnswer::KeyOwners` entry keyed by the file's path and
 the question, and holds for one resolution epoch of the pinned lookup; a
 lookup the scope does not pin (an origin's `ScopedLookup`) is not shared.
 
+The same questions asked of the analysis walking them (a sub's return arms,
+a value's owners, the writes under a key) are filed by its content instead
+of a path, since two copies of one file (a clone being enriched, an overlay)
+share a path and answer differently: `FileAnalysis::content_generation`,
+the generations of its bag, its refs and its symbols. `RefTable` and
+`SymbolTable` draw a fresh one on every `&mut` access, as the bag does on
+every push, so an enrichment that re-stamps refs and pushes no witness
+still moves the key (`layering_tests::lane_mutators_move_their_generation`
+pins the bump). A lane at 0 names nothing and is never shared.
+
 A key-owner walk is cut by its own guards (`KeyChase`: expressions, held
 keys, sub returns, the return-depth cap), not by the registry's frames, so
 an entry carries the guards its walk checked instead of an `Effect`. A walk
