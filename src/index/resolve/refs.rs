@@ -811,7 +811,10 @@ fn walk_refs(
     // path-spelling gaps under warm-stub registration — observed on curl:
     // server-warm references 4 sites vs the sweep's 155) and an unresolved
     // candidate falls through to the whole-view sweeps for coverage.
-    // Empty candidate retrieval leaves narrowing off entirely.
+    // An empty candidate set is an answer, not an outage: a name no row
+    // carries narrows every shredded file away (a rename's collision probe
+    // asks for exactly such a name). An unavailable store answers an empty
+    // `rows_indexed`, which skips nothing.
     let mut rows_indexed: std::sync::Arc<std::collections::HashSet<CanonicalPath>> = Default::default();
     let mut candidate_set: std::collections::HashSet<CanonicalPath> = Default::default();
 
@@ -864,7 +867,7 @@ fn walk_refs(
                     narrow_enabled
                 );
             }
-            if narrow_enabled && !candidate_paths.is_empty() {
+            if narrow_enabled {
                 rows_indexed = crate::util::ghost_stats::timed("refs.retrieval.indexed_paths", || retrieve_indexed(idx));
                 candidate_set = candidate_paths.iter().cloned().collect();
             }
