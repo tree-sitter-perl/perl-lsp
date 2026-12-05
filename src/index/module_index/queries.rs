@@ -371,6 +371,13 @@ impl ModuleIndex {
         let mut found = None;
         self.for_each_reexport_module(std::iter::once(entry.to_string()), |cached| {
             use crate::model::file_analysis::CrossFileLookup;
+            // A name every package shares (`main`) has hundreds of
+            // candidates, and rehydrating each to ask evicts the LRU's
+            // working set: the rows rule a file out without a decode.
+            if !self.candidate_may_name(cached, name) {
+                crate::util::ghost_stats::count("defining.candidate_prefiltered");
+                return ControlFlow::Continue(());
+            }
             // Existence probe over symbols only — the caller takes the
             // CachedModule and chooses its own view for detail reads.
             if self.symbols_present(cached).sub_info_view(name).is_some() {
