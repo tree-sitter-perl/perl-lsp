@@ -2800,3 +2800,44 @@ fn recursive_bag_walks_grow_their_own_stack() {
     }
     assert!(unguarded.is_empty(), "recursive bag walks without their own guard: {unguarded:?}");
 }
+
+/// The answer memo names an analysis' content by its lanes' generations
+/// (`FileAnalysis::content_generation`), so every `&mut` access to the ref
+/// and symbol tables must draw a fresh one: a mutator that skips the bump
+/// lets a remembered key-owner answer be served for content it never saw.
+/// Each `&mut self` fn in the two lane files opens with `self.touched();`
+/// or is allowlisted with why it needs none.
+#[test]
+fn lane_mutators_move_their_generation() {
+    let allow: &[(&str, &str, &str)] = &[
+        ("ref_table.rs", "touched", "the bump itself"),
+        ("ref_table.rs", "index_keys", "private, reached only from `push` / `rekey`, which bump"),
+        ("ref_table.rs", "adopt_text_refs", "on `FileAnalysis`: mutates through `RefTable::push`"),
+        ("symbol_table.rs", "touched", "the bump itself"),
+        ("symbol_table.rs", "adopt_path_symbols", "on `FileAnalysis`: mutates through `SymbolTable::push`"),
+        ("symbol_table.rs", "symbols_mut", "on `FileAnalysis`: hands out `SymbolTable::as_mut_slice`"),
+    ];
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/model/file_analysis");
+    let mut bad = Vec::new();
+    let mut allowed_seen = 0;
+    for file in ["ref_table.rs", "symbol_table.rs"] {
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        for (i, l) in lines.iter().enumerate() {
+            let Some(at) = l.find("fn ") else { continue };
+            if !l.contains("(&mut self") {
+                continue;
+            }
+            let name: String = l[at + 3..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            if allow.iter().any(|(f, n, _)| *f == file && *n == name) {
+                allowed_seen += 1;
+                continue;
+            }
+            if lines.get(i + 1).map(|n| n.trim()) != Some("self.touched();") {
+                bad.push(format!("{file}:{} `{name}` takes &mut self without `self.touched();` first", i + 1));
+            }
+        }
+    }
+    assert_eq!(allowed_seen, allow.len(), "an allowlisted mutator is gone: shrink the list");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
