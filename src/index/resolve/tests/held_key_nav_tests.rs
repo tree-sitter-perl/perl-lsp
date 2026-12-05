@@ -535,13 +535,18 @@ fn every_key_owner(idx: &ModuleIndex, paths: &[&str]) -> Vec<Vec<String>> {
 }
 
 /// A request's answer memo serves a producer's keys to every site that
-/// reads them, and changes no answer: not on the first pass, which fills it,
+/// reads them, in its own file or another, and changes no answer: not on the first pass, which fills it,
 /// nor on the second, which it answers; not where a cycle through another
 /// file cuts a walk, which a remembered answer must not carry elsewhere.
 #[test]
 fn a_requests_memo_changes_no_key_owner() {
-    let fixtures: [&[(&str, &str)]; 3] = [
+    // The in-file questions (a sub's returns, a value, a slot's writes in
+    // the asking file) are asked across every fixture; `QSRC` and `QUEUE`
+    // hold values that drill into themselves.
+    let fixtures: [&[(&str, &str)]; 5] = [
         &[(CONF_PM, CONF), (CLIENT_PM, CLIENT)],
+        &[(Q_PM, QSRC)],
+        &[("/tmp/hko_queue.pm", QUEUE), ("/tmp/hko_worker.pm", WORKER)],
         &[(BZ_PM, BZ), (BZ_A_PM, BZ_A), (BZ_B_PM, BZ_B)],
         &[(RING_A_PM, RING_A), (RING_B_PM, RING_B)],
     ];
@@ -554,4 +559,34 @@ fn a_requests_memo_changes_no_key_owner() {
         assert_eq!(every_key_owner(&idx, &paths), fresh, "first pass over {paths:?}");
         assert_eq!(every_key_owner(&idx, &paths), fresh, "remembered pass over {paths:?}");
     }
+}
+
+/// An enrichment that pushes no witness still re-stamps and re-indexes the
+/// refs, so the analysis' content key moves with them: an in-file answer
+/// remembered before it is not served after it, and the answer after it is
+/// a fresh walk's.
+#[test]
+fn an_enrichment_that_pushes_no_witness_moves_the_content_key() {
+    let (_store, idx) = conf();
+    let fa = idx.workspace_file_for_test(Path::new(CONF_PM)).unwrap();
+    let mut copy = (*fa).clone();
+    let before = copy.content_generation().expect("a built analysis names its content");
+    assert_eq!(before, fa.content_generation().unwrap(), "a clone is the same content");
+    let lookup: &dyn crate::model::file_analysis::CrossFileLookup = &idx;
+    let _request = crate::model::witnesses::FoldMemoScope::for_request(lookup);
+    let owners = |fa: &FileAnalysis| -> Vec<Vec<String>> {
+        fa.refs()
+            .iter()
+            .filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }))
+            .map(|r| fa.key_owner(r, Some(&idx)).iter().map(|o| format!("{o:?}")).collect())
+            .collect()
+    };
+    let remembered = owners(&copy);
+    copy.enrich_imported_types_with_keys(Some(&idx));
+    let after = copy.content_generation().unwrap();
+    assert_eq!(after.0, before.0, "fixture: the enrichment pushes no witness");
+    assert_ne!(after, before, "rebinding refs left the content key where it was");
+    let fresh = crate::model::witnesses::without_fold_memo(|| owners(&copy));
+    assert_eq!(owners(&copy), fresh, "an answer after the enrichment is a fresh walk's");
+    assert_eq!(remembered.len(), fresh.len());
 }
