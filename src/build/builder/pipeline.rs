@@ -1247,6 +1247,7 @@ impl<'a> Builder<'a> {
                     opaque_return: false,
                     is_constant: false,
                     lexical: false,
+                    returns_own_keys: false,
                 },
             );
             synth_names.insert(name.to_string());

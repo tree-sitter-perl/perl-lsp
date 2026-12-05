@@ -155,7 +155,7 @@ fn delegated_return_after_a_comment() {
         .find(|r| r.target_name == "host" && matches!(r.kind, RefKind::HashKeyAccess { .. }) && r.span.start.row == 4)
         .expect("access");
     assert!(
-        matches!(fa.key_owner(access, None), Some(HashKeyOwner::Sub { name, .. }) if name == "inner"),
+        matches!(fa.key_owner(access, None).iter().next().cloned(), Some(HashKeyOwner::Sub { name, .. }) if name == "inner"),
         "{access:?}"
     );
 }

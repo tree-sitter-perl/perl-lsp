@@ -844,11 +844,11 @@ impl FileAnalysis {
     pub fn mutated_keys_on_class(&self, class: &str, module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for r in self.refs.iter().filter(|r| r.access.is_write() && matches!(r.kind, RefKind::HashKeyAccess { .. })) {
-            let matches_class = match self.key_owner(r, module_index) {
-                Some(HashKeyOwner::Class(c)) => c == class,
-                Some(HashKeyOwner::Sub { package: Some(p), .. }) => p == class,
+            let matches_class = self.key_owner(r, module_index).any(|o| match o {
+                HashKeyOwner::Class(c) => c == class,
+                HashKeyOwner::Sub { package: Some(p), .. } => p == class,
                 _ => false,
-            };
+            });
             if matches_class && !out.contains(&r.target_name) {
                 out.push(r.target_name.clone());
             }

@@ -193,13 +193,18 @@ impl TargetRef {
     /// `origin` is the file the cursor sits in: its spellings key the
     /// target's name in every store the walk consults.
     pub fn new(name: String, kind: TargetKind, origin: &FileAnalysis) -> Self {
+        Self::spelled(name, kind, origin.names())
+    }
+
+    /// `new`, with the spellings of the language the name is in.
+    pub fn spelled(name: String, kind: TargetKind, names: &crate::model::file_analysis::NameSpellings) -> Self {
         debug_assert!(
             !matches!(kind, TargetKind::Method { .. }),
             "use TargetRef::method so the rename chain is populated"
         );
         TargetRef {
             name,
-            names: origin.names().clone(),
+            names: names.clone(),
             kind,
             method_classes: Vec::new(),
             scope: OverrideScope::default(),
@@ -472,6 +477,23 @@ pub enum SiteRewrite {
     /// Bird): renaming one class's member here breaks the call for the
     /// classes listed, which the rename would not touch.
     Shared { also_on: Vec<String> },
+    /// A key site whose value also came from hashes the target is not
+    /// (`pick()->{job}`, `pick` returning `build()` or `other()`): the
+    /// rename splits one runtime hash if a source has a site of the key
+    /// the rename misses. Settled against the image before it refuses
+    /// (`refs::release_reached_sources`).
+    KeyShared { sources: Vec<KeySource> },
+}
+
+/// A source of a key site's value: its owner, and for an owner only its
+/// own file can read (a lexical's group), that file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeySource {
+    pub owner: crate::model::file_analysis::HashKeyOwner,
+    pub home: Option<CanonicalPath>,
+    /// A site of the key in this source the rename would not rewrite —
+    /// where to rename from — once the image is settled.
+    pub left: Option<(PathBuf, Span)>,
 }
 
 impl SiteRewrite {

@@ -2523,7 +2523,7 @@ my $one = $schema->resultset('Product')->find({ price => 2 });\n";
             .iter()
             .find(|r| r.span.start.row == row && r.span.start.column == col && r.target_name == word)
             .unwrap_or_else(|| panic!("a `{word}` key ref on row {row}"));
-        app_fa.deferred_hash_key_owner(r, Some(&idx))
+        app_fa.deferred_hash_key_owner(r, Some(&idx)).single().cloned()
     };
     let column = Some(crate::model::file_analysis::HashKeyOwner::Bridged { class: "MyApp::Schema::Result::Product".into() });
     assert_eq!(owner_of(1, "price"), column, "the search key is the result class's column");
@@ -2556,7 +2556,7 @@ fn dbic_moniker_key_without_index_names_no_column() {
     let fa = parse(src);
     let r = fa.refs().iter().find(|r| r.target_name == "price").expect("the key ref");
     assert_ne!(
-        fa.deferred_hash_key_owner(r, None),
+        fa.deferred_hash_key_owner(r, None).single().cloned(),
         Some(crate::model::file_analysis::HashKeyOwner::Bridged { class: "Product".into() }),
         "a moniker's bare spelling never poses as the row class",
     );

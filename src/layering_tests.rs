@@ -1448,6 +1448,35 @@ fn the_bake_gate_has_one_reader() {
     );
 }
 
+/// A key's owners are a set read at query time (`KeyOwners`,
+/// `docs/adr/structural-shapes.md` §Whose keys a held value carries): a
+/// lexical's group stamped on its ref is one member of that set, never the
+/// answer. A reader that takes the stamp as the owner answers with the
+/// holder alone and drops the value it holds, so outside the build and the
+/// ladder the stamp is read only verbatim (a link to a def minted under the
+/// same stamp) or for its absence. `bound_call`, the one-call shortcut the
+/// set replaced, has no reader.
+#[test]
+fn key_owner_stamps_are_read_through_the_ladder() {
+    let files = layer_files(&[Layer::Model, Layer::Index, Layer::Lsp]);
+    let seen = count_lines(&files, &|l| l.contains(".hash_key_owner()"));
+    let drift = allowlist_drift(
+        "key-owner stamp read outside the ladder",
+        &seen,
+        &[
+            ("model/file_analysis/key_owners.rs", 2, "the ladder: a stamp other than a group is exclusive; a group closes the set"),
+            ("model/file_analysis/core_types.rs", 2, "the bake gate (a group is unbaked) and the row seed's owner column"),
+            ("model/file_analysis/cursor_queries.rs", 1, "absence of a stamp: an unbound call-argument key"),
+            ("model/file_analysis/lifecycle.rs", 1, "verbatim: links a ref to the def minted under the same stamp"),
+            ("model/file_analysis/sym_index.rs", 1, "verbatim: the refs stamped with one owner"),
+        ],
+    );
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+    let all = layer_files(&[Layer::Util, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp]);
+    let bound = count_lines(&all, &|l| l.contains("bound_call(") || l.contains("fn bound_call"));
+    assert!(bound.is_empty(), "`bound_call` is retired; read the owners with `key_owner`: {bound:?}");
+}
+
 /// Rule: the process leaves through `ghost_stats::exit_flushed`, never bare
 /// `process::exit`. A bare exit skips destructors, which silently discards
 /// everything the run measured — and the failure rots, because the next exit
@@ -1569,7 +1598,7 @@ fn language_spellings_have_one_home() {
         ("index/module_cache/sql.rs", 1, "the LIKE statement's `ESCAPE` clause — SQL syntax, not a language spelling"),
         ("model/conventions.rs", 7, "Perl's home: `PERL_SPELLINGS`, `Sigil::char` and the sigil sites, plus the test's php-shaped fixture spellings and its use-map assertion"),
         ("model/file_analysis/class_queries.rs", 1, "Perl sigil trim on a Corinna field (legacy)"),
-        ("model/file_analysis/completion.rs", 10, "Perl sigils re-derived outside conventions.rs — legacy, shrink-only"),
+        ("model/file_analysis/completion.rs", 7, "Perl sigils re-derived outside conventions.rs — legacy, shrink-only"),
         ("model/file_analysis/cursor_queries.rs", 3, "Perl sigil sites (legacy)"),
         ("model/file_analysis/enrichment.rs", 1, "Perl sigil on a hash-key access (legacy)"),
         ("model/file_analysis/invocants.rs", 3, "Perl sigil sites (legacy)"),
@@ -1923,9 +1952,11 @@ fn the_chase_reads_the_index_through_its_handle() {
     let seen = count_lines(&files, &|l| l.contains("CrossFileLookup"));
     let allow: &[(&str, usize, &str)] = &[
         ("model/witnesses/index_reads.rs", 7, "the handle itself"),
-        ("model/witnesses/registry.rs", 10, "a memo scope keyed by the index it was opened on (identity only), \
-          and consult helpers handed the handle's own `lookup()`, among them the two that remember a \
-          candidate's answer once its passes have closed"),
+        ("model/witnesses/registry.rs", 14, "a memo scope keyed by the index it was opened on (identity only), \
+          a request's scope and the key-owner entries it admits (the pinned index's identity and \
+          resolution epoch, read to file an answer, never to answer one), and consult helpers handed the \
+          handle's own `lookup()`, among them the two that remember a candidate's answer once its \
+          passes have closed"),
         ("model/witnesses/session.rs", 15, "resolution sessions keyed by the index's identity; the consult \
           passes the handle's `lookup()`"),
         ("model/witnesses/closedness.rs", 5, "certificates built and checked by the consult, from the handle"),
@@ -2768,4 +2799,45 @@ fn recursive_bag_walks_grow_their_own_stack() {
         }
     }
     assert!(unguarded.is_empty(), "recursive bag walks without their own guard: {unguarded:?}");
+}
+
+/// The answer memo names an analysis' content by its lanes' generations
+/// (`FileAnalysis::content_generation`), so every `&mut` access to the ref
+/// and symbol tables must draw a fresh one: a mutator that skips the bump
+/// lets a remembered key-owner answer be served for content it never saw.
+/// Each `&mut self` fn in the two lane files opens with `self.touched();`
+/// or is allowlisted with why it needs none.
+#[test]
+fn lane_mutators_move_their_generation() {
+    let allow: &[(&str, &str, &str)] = &[
+        ("ref_table.rs", "touched", "the bump itself"),
+        ("ref_table.rs", "index_keys", "private, reached only from `push` / `rekey`, which bump"),
+        ("ref_table.rs", "adopt_text_refs", "on `FileAnalysis`: mutates through `RefTable::push`"),
+        ("symbol_table.rs", "touched", "the bump itself"),
+        ("symbol_table.rs", "adopt_path_symbols", "on `FileAnalysis`: mutates through `SymbolTable::push`"),
+        ("symbol_table.rs", "symbols_mut", "on `FileAnalysis`: hands out `SymbolTable::as_mut_slice`"),
+    ];
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/model/file_analysis");
+    let mut bad = Vec::new();
+    let mut allowed_seen = 0;
+    for file in ["ref_table.rs", "symbol_table.rs"] {
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        for (i, l) in lines.iter().enumerate() {
+            let Some(at) = l.find("fn ") else { continue };
+            if !l.contains("(&mut self") {
+                continue;
+            }
+            let name: String = l[at + 3..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            if allow.iter().any(|(f, n, _)| *f == file && *n == name) {
+                allowed_seen += 1;
+                continue;
+            }
+            if lines.get(i + 1).map(|n| n.trim()) != Some("self.touched();") {
+                bad.push(format!("{file}:{} `{name}` takes &mut self without `self.touched();` first", i + 1));
+            }
+        }
+    }
+    assert_eq!(allowed_seen, allow.len(), "an allowlisted mutator is gone: shrink the list");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

@@ -21,13 +21,13 @@ pub enum CursorContext {
     /// After `->` — method completion. Type is resolved when available.
     Method { invocant_type: Option<InferredType>, invocant_text: String },
     /// After `$var->{` or `$hash{` — hash key completion. Type is resolved when available.
-    /// `held` is the owner of the keys the hash carries when it is the value
-    /// another key holds (`$n->{next}{`).
+    /// `held` is the owners of the keys the hash carries when it is the
+    /// value another key holds (`$n->{next}{`).
     HashKey {
         owner_type: Option<InferredType>,
         var_text: String,
         source_sub: Option<String>,
-        held: Option<crate::model::file_analysis::HashKeyOwner>,
+        held: crate::model::file_analysis::KeyOwners,
     },
     /// On a `use`/`require` line — completing module name or import list.
     UseStatement {
@@ -218,7 +218,7 @@ pub fn detect_cursor_context(
                         owner_type,
                         var_text: var_text.to_string(),
                         source_sub: None,
-                        held: None,
+                        held: Default::default(),
                     };
                 }
             }
@@ -230,7 +230,7 @@ pub fn detect_cursor_context(
                     owner_type,
                     var_text: var_text.to_string(),
                     source_sub: None,
-                    held: None,
+                    held: Default::default(),
                 };
             }
         }
@@ -639,7 +639,7 @@ pub fn detect_cursor_context_tree_with_index(
                             owner_type: None,
                             var_text: String::new(),
                             source_sub: Some(call_name),
-                            held: None,
+                            held: Default::default(),
                         });
                     }
                 }
@@ -736,7 +736,8 @@ fn key_context_on(
         .is(Kind::HashElementExpression)
         .then(|| base.field(Field::Key))
         .flatten()
-        .and_then(|key| analysis.held_keys_owner_at(key.start_position(), module_index));
+        .map(|key| analysis.held_keys_owner_at(key.start_position(), module_index))
+        .unwrap_or_default();
     CursorContext::HashKey {
         owner_type: resolve_node_type(base, source, analysis, point, module_index),
         var_text: base.utf8_text(source).unwrap_or("").to_string(),

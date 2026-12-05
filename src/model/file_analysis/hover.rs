@@ -288,7 +288,10 @@ impl FileAnalysis {
                 // package answer through the one resolution goto-def reads.
                 RefKind::PackageRef => {}
                 RefKind::HashKeyAccess { .. } => {
-                    if let Some(owner) = self.key_owner(r, module_index) {
+                    // The defs of the first owner that declares the key.
+                    let owners = self.key_owner(r, module_index);
+                    let first = owners.declaring(|o| self.hash_key_defs_for_owner(o).iter().any(|d| d.name == r.target_name)).next().cloned();
+                    if let Some(owner) = first {
                         let defs = self.hash_key_defs_for_owner(&owner);
                         let matching: Vec<_> = defs.iter()
                             .filter(|d| d.name == r.target_name)

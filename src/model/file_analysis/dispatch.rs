@@ -922,6 +922,17 @@ impl HashKeyOwner {
         }
     }
 
+    /// The name a person knows the owner by: the callable, class or
+    /// variable whose keys these are.
+    pub fn display_name(&self) -> String {
+        match self {
+            HashKeyOwner::Class(c) | HashKeyOwner::Bridged { class: c } => c.clone(),
+            HashKeyOwner::Variable { name, .. } | HashKeyOwner::Sub { name, .. } => name.clone(),
+            HashKeyOwner::Input { name, .. } | HashKeyOwner::Handler { name, .. } => name.to_string(),
+            HashKeyOwner::AnonInput { .. } => "an anonymous sub".to_string(),
+        }
+    }
+
     /// Directional match: would a lookup with `lookup` owner reach a
     /// def with `self` owner? Strict equality, plus the broadening
     /// rule that a `Class(C)` lookup picks up `Sub{Some(C), _}` and
@@ -947,11 +958,10 @@ impl HashKeyOwner {
 
 // ---- Call binding ----
 
-/// A value that is what one call returns: `my $cfg = get_config()`,
-/// `my $t = $cart->totals`, or a sub's `return other()`. The holder's
-/// VALUE is its flow edge; this is the key-ownership relation — the
-/// holder's keys are the ones the call's callee returns
-/// (`FileAnalysis::returned_keys_owner`).
+/// A variable that holds what one call returns: `my $cfg = get_config()`,
+/// `my $t = $cart->totals`. The holder's VALUE is its flow edge; this is
+/// the relation the imported-return propagation reads
+/// (`FileAnalysis::variable_function_calls`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallBinding {
     pub holder: CallHolder,
@@ -970,8 +980,6 @@ pub struct CallBinding {
 pub enum CallHolder {
     /// A variable, by its canonical spelling (`$cfg`, `%h`).
     Variable(String),
-    /// A sub whose `return` is the call.
-    Return(SymbolId),
 }
 
 /// One `$var->{key} = …` write observed at walk time. The mutation-

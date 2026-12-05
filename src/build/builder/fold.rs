@@ -237,6 +237,26 @@ impl<'a> Builder<'a> {
                 self.evaluated_before(key_node),
             ));
         }
+        // A function call's value (`pick(1)->{job}`): the walk minted the
+        // key's ref, since a call the walk cannot bind (a builtin's) still
+        // reads a key; one that is a single call's is bound to it here.
+        let called: Vec<(usize, usize)> = self
+            .syntax
+            .file_nodes_of_kind(&[Kind::HashElementExpression])
+            .into_iter()
+            .map(|n| n.ts())
+            .filter_map(|n| {
+                let container = crate::cst::nth_element(n, 0)
+                    .filter(|c| matches!(c.kind_of(), Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression))?;
+                let &[call] = self.call_refs.get(&container.id())?.as_slice() else { return None };
+                Some((*self.element_key_refs.get(&n.id())?, call))
+            })
+            .collect();
+        for (key, call) in called {
+            if self.refs[key].binding.is_none() && matches!(self.refs[call].kind, RefKind::FunctionCall) {
+                self.refs[key].binding = Some(crate::model::file_analysis::RefBinding::CallValueKey { call: RefIdx(call as u32) });
+            }
+        }
         for (span, key_text, access, call, evaluated_before) in pending {
             self.refs.push(Ref {
                 kind: RefKind::HashKeyAccess {
@@ -924,54 +944,94 @@ impl<'a> Builder<'a> {
     }
 
     /// A sub that returns a lexical's value (`return $conf`, or `$conf` as
-    /// its last statement) returns that lexical's keys: the variable's key
-    /// group becomes `Sub{pkg, sub}`, and each key's first site is its def —
-    /// the mirror of `bind_collected_keys` for a parameter. Both give the
-    /// group an owner below its type: a lexical whose type names a class
-    /// answers that class at query time (`FileAnalysis::key_owner`).
+    /// its last statement) returns that lexical's keys: the lexical's group
+    /// takes the `returned` role `Sub{pkg, sub}`, and each key's first site
+    /// is its def — the mirror of `bind_collected_keys` for a parameter. A
+    /// returned parameter keeps its input role too and mints no second def:
+    /// its keys are declared once, as the input's.
+    ///
+    /// A sub whose every returned value is a hash literal, or a lexical only
+    /// hash literals write, is marked `returns_own_keys`: the answer the key
+    /// chase would walk its bag for (`FileAnalysis::returned_keys_owner`).
     pub(super) fn bind_returned_keys(&mut self) {
-        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        use crate::model::witnesses::{Composite, TypeObservation, WitnessAttachment, WitnessPayload};
         let mut returned: std::collections::HashMap<HashKeyOwner, HashKeyOwner> = std::collections::HashMap::new();
         let mut groups: Vec<(SymbolId, HashKeyOwner)> = Vec::new();
+        // Per sub: whether every value arm seen so far is its own literal.
+        let mut own: std::collections::HashMap<SymbolId, bool> = std::collections::HashMap::new();
+        let is_literal = |bag: &crate::model::witnesses::WitnessBag, value: &WitnessAttachment| {
+            bag.iter_attachment(value)
+                .any(|w| matches!(&w.payload, WitnessPayload::Composite(c) if matches!(**c, Composite::Hash { .. })))
+        };
         for w in self.bag.all() {
             let (WitnessAttachment::SymbolReturnArm(sub), WitnessPayload::Edge(arm @ WitnessAttachment::Expr(_))) =
                 (&w.attachment, &w.payload)
             else {
                 continue;
             };
+            if is_literal(&self.bag, arm) {
+                own.entry(*sub).or_insert(true);
+                continue;
+            }
             // The arm is the value of a lexical: its place, whole.
-            let Some(var) = self.bag.iter_attachment(arm).find_map(|v| match &v.payload {
+            let place = self.bag.iter_attachment(arm).find_map(|v| match &v.payload {
                 WitnessPayload::Edge(WitnessAttachment::Place(p)) if p.path.is_empty() => match p.root {
-                    crate::model::file_analysis::Binding::Lexical(sid) => Some(sid),
+                    crate::model::file_analysis::Binding::Lexical(sid) => Some((sid, p.clone())),
                     _ => None,
                 },
                 _ => None,
-            }) else {
+            });
+            let Some((var_id, place)) = place else {
+                own.insert(*sub, false);
                 continue;
             };
-            let var_id = var;
-            let var = &self.symbols[var.0 as usize];
-            // A parameter's group is its callable's input already.
-            if matches!(&var.detail, SymbolDetail::Variable { keys_of: Some(_), .. }) {
+            let var = &self.symbols[var_id.0 as usize];
+            let sub_sym = &self.symbols[sub.0 as usize];
+            if crate::model::conventions::is_constructor_name(&sub_sym.name) {
                 continue;
             }
-            let (name, def_scope) = (var.name.clone(), var.scope);
-            let sub = &self.symbols[sub.0 as usize];
-            if crate::model::conventions::is_constructor_name(&sub.name) {
-                continue;
-            }
-            let group = HashKeyOwner::Variable { name, def_scope };
-            let owner = HashKeyOwner::Sub { package: sub.package.clone(), name: sub.name.clone() };
-            if !returned.contains_key(&group) {
+            let owner = HashKeyOwner::Sub { package: sub_sym.package.clone(), name: sub_sym.name.clone() };
+            let group = HashKeyOwner::Variable { name: var.name.clone(), def_scope: var.scope };
+            let first = !returned.contains_key(&group);
+            if first {
                 groups.push((var_id, owner.clone()));
             }
-            returned.entry(group).or_insert(owner);
+            let holds = returned.entry(group).or_insert_with(|| owner.clone()).clone();
+            // Only hash literals write the lexical, and its keys are this
+            // sub's alone.
+            let parameter = matches!(&var.detail, SymbolDetail::Variable { keys_of: Some(k), .. } if k.input.is_some());
+            let written_by_literals = {
+                let mut writes = self.bag.iter_attachment(&WitnessAttachment::Place(place)).peekable();
+                let mut any = false;
+                let all = writes.all(|v| match &v.payload {
+                    WitnessPayload::Edge(value @ WitnessAttachment::Expr(_)) => {
+                        any = true;
+                        is_literal(&self.bag, value)
+                    }
+                    WitnessPayload::Reset | WitnessPayload::Observation(TypeObservation::HashRefAccess) => true,
+                    _ => false,
+                });
+                all && any
+            };
+            let mine = holds == owner && !parameter && written_by_literals;
+            let e = own.entry(*sub).or_insert(true);
+            *e = *e && mine;
+        }
+        for (sub, mine) in own {
+            if let SymbolDetail::Sub { returns_own_keys, .. } = &mut self.symbols[sub.0 as usize].detail {
+                *returns_own_keys = mine;
+            }
         }
         if returned.is_empty() {
             return;
         }
+        let mut parameters: std::collections::HashSet<HashKeyOwner> = std::collections::HashSet::new();
         for (var, owner) in groups {
-            self.give_group_keys_owner(var, owner);
+            let v = &self.symbols[var.0 as usize];
+            if matches!(&v.detail, SymbolDetail::Variable { keys_of: Some(k), .. } if k.input.is_some()) {
+                parameters.insert(HashKeyOwner::Variable { name: v.name.clone(), def_scope: v.scope });
+            }
+            self.give_group_role(var, |k| k.returned = Some(owner));
         }
         let mut minted: Vec<(String, Span, ScopeId, HashKeyOwner)> = Vec::new();
         let mut declared: std::collections::HashSet<(HashKeyOwner, String)> = std::collections::HashSet::new();
@@ -979,7 +1039,8 @@ impl<'a> Builder<'a> {
             if !matches!(r.kind, RefKind::HashKeyAccess { .. }) {
                 continue;
             }
-            let Some(owner) = r.hash_key_owner().and_then(|g| returned.get(g).cloned()) else { continue };
+            let Some(group) = r.hash_key_owner().filter(|g| !parameters.contains(*g)) else { continue };
+            let Some(owner) = returned.get(group).cloned() else { continue };
             if declared.insert((owner.clone(), r.target_name.clone())) {
                 minted.push((r.target_name.clone(), r.span, r.scope, owner));
             }
@@ -995,10 +1056,10 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Give a lexical's key group the owner the syntax names for it.
-    fn give_group_keys_owner(&mut self, var: SymbolId, owner: HashKeyOwner) {
+    /// Give a lexical's key group a role the syntax names for it.
+    fn give_group_role(&mut self, var: SymbolId, set: impl FnOnce(&mut crate::model::file_analysis::KeysOf)) {
         if let SymbolDetail::Variable { keys_of, .. } = &mut self.symbols[var.0 as usize].detail {
-            *keys_of = Some(Box::new(owner));
+            set(keys_of.get_or_insert_with(Default::default));
         }
     }
 
@@ -1033,7 +1094,7 @@ impl<'a> Builder<'a> {
         for ((name, scope), owner) in groups {
             let var = self.symbols.iter().find(|s| s.scope == scope && s.name == name && matches!(s.kind, SymKind::Variable)).map(|s| s.id);
             if let Some(var) = var {
-                self.give_group_keys_owner(var, owner);
+                self.give_group_role(var, |k| k.input = Some(owner));
             }
         }
         for (key, span, scope, owner) in minted {

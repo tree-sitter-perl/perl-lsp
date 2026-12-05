@@ -313,6 +313,8 @@ fn run_one(
     let pos = Position { line: req.line as u32, character: req.col as u32 };
 
     // Graceful miss instead of process exit — a bad path must not kill --batch.
+    // The request's answer memo, as `Backend::run_query` opens one.
+    let _answers = crate::model::witnesses::FoldMemoScope::for_request(idx);
     let needs_file = !matches!(req.q.as_str(), "workspace-symbol" | "diagnostics");
     if needs_file && (file.is_empty() || !std::path::Path::new(file).exists()) {
         return Err(format!("file not found: {}", file));

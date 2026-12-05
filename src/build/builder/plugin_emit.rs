@@ -313,6 +313,7 @@ impl<'a> Builder<'a> {
                     opaque_return,
                     is_constant: false,
                     lexical: false,
+                    returns_own_keys: false,
                 };
                 let target_pkg = on_class.clone().or_else(|| self.current_package.clone());
                 // Projection-group enrollment: the plugin declared which
@@ -950,9 +951,14 @@ impl<'a> Builder<'a> {
         }
         let mut group_moves = Vec::new();
         for s in &self.symbols {
-            if let SymbolDetail::Variable { keys_of: Some(owner), .. } = &s.detail {
-                if let Some(to) = adopted(owner) {
-                    group_moves.push((s.id, to));
+            if let SymbolDetail::Variable { keys_of: Some(roles), .. } = &s.detail {
+                let crate::model::file_analysis::KeysOf { input, returned } = &**roles;
+                let moved = crate::model::file_analysis::KeysOf {
+                    input: input.as_ref().map(|o| adopted(o).unwrap_or_else(|| o.clone())),
+                    returned: returned.as_ref().map(|o| adopted(o).unwrap_or_else(|| o.clone())),
+                };
+                if moved != **roles {
+                    group_moves.push((s.id, moved));
                 }
             }
         }

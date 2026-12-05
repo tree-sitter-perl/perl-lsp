@@ -189,7 +189,7 @@ fn test_hash_key_def_in_return_gets_sub_owner() {
     );
     if matches!(host_refs[0].kind, RefKind::HashKeyAccess { .. }) {
         assert_eq!(
-            fa.key_owner(host_refs[0], None),
+            fa.key_owner(host_refs[0], None).iter().next().cloned(),
             Some(HashKeyOwner::Sub {
                 package: Some("main".to_string()),
                 name: "get_config".to_string()
@@ -246,7 +246,7 @@ $calc->get_self->get_config->{host};
     let owner = fa
         .refs()
         .iter()
-        .find_map(|r| match fa.key_owner(r, None) {
+        .find_map(|r| match fa.key_owner(r, None).single().cloned() {
             Some(o) if r.target_name == "host" => Some(o),
             _ => None,
         })

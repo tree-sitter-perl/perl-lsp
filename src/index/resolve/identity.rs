@@ -163,16 +163,18 @@ pub fn resolve_symbol_scoped(
                 // (DBIC column) isn't a hash slot, so a deref onto one resolves to
                 // nothing. A bridged condition-arg (`search({col})`) resolves to
                 // the column group with no slot requirement.
-                let owner = analysis.key_owner(r, module_index);
-                let target: Option<(String, bool)> = match owner {
+                // An attr's keys are one owner's: a key several reach is a
+                // hash's, never a field's.
+                let owners = analysis.key_owner(r, module_index);
+                let target: Option<(String, bool)> = match owners.single() {
                     Some(o @ HashKeyOwner::Input { .. }) => {
-                        if let Some(g) = input_group_of_callee(&o, &r.target_name, analysis, idx) {
+                        if let Some(g) = input_group_of_callee(o, &r.target_name, analysis, idx) {
                             return Some(g);
                         }
                         o.constructor_class().map(|c| (c.to_string(), false))
                     }
-                    Some(HashKeyOwner::Bridged { class: c }) => Some((c, false)),
-                    Some(HashKeyOwner::Class(c)) => Some((c, true)),
+                    Some(HashKeyOwner::Bridged { class: c }) => Some((c.clone(), false)),
+                    Some(HashKeyOwner::Class(c)) => Some((c.clone(), true)),
                     _ => None,
                 };
                 if let Some((class, require_internal)) = target {
@@ -389,28 +391,47 @@ pub fn resolve_symbol_scoped(
     }
     Some(match analysis.rename_kind_at(point, module_index)? {
         RenameKind::Variable => ResolvedTarget::Local,
-        RenameKind::HashKey(name) => match analysis.hash_key_owner_at(point, module_index) {
-            Some(HashKeyOwner::Sub { package, name: sub_name }) => ResolvedTarget::Target(
-                TargetRef::new(name, TargetKind::HashKeyOfSub { package, name: sub_name }, analysis),
-            ),
-            Some(HashKeyOwner::Input { package, name: sub_name, slot }) => ResolvedTarget::Target(
-                TargetRef::new(name, TargetKind::HashKeyOfInput { package: package.map(String::from), name: sub_name.into(), slot }, analysis),
-            ),
-            Some(HashKeyOwner::Handler { owner, name: handler, slot }) => ResolvedTarget::Target(
-                TargetRef::new(name, TargetKind::HashKeyOfHandler { owner: *owner, name: handler.into(), slot }, analysis),
-            ),
-            // A bridged key (DBIC column condition-arg / accessor): the fallback
-            // when no field-group path caught it (e.g. single-file, no index).
-            Some(HashKeyOwner::Bridged { class }) => {
-                ResolvedTarget::Target(TargetRef::new(name, TargetKind::HashKeyOfBridged(class), analysis))
+        RenameKind::HashKey(name) => {
+            let owners = analysis.hash_key_owner_at(point, module_index);
+            match owners.single() {
+                Some(owner) => match key_target(&name, owner, analysis) {
+                    Some(t) => ResolvedTarget::Target(t),
+                    // `Class` here is a `$obj->{key}` deref onto a real hash
+                    // slot. If a field group (Moo/bless `InternalKey`) didn't
+                    // already claim it, it's a plain deref — single-file. A
+                    // bridged key is NEVER a `Class` owner, so a deref can't
+                    // reach one. Variable-owned (lexical `my %h`) falls here
+                    // too; the `Local` path handles both.
+                    None => ResolvedTarget::Local,
+                },
+                None if owners.is_empty() => ResolvedTarget::Local,
+                // A value several owners hold: one member per owner another
+                // file can reach, and this file's sites of the owners only
+                // it can (a lexical's group, a deref onto a class's slot).
+                None => {
+                    let members: Vec<GroupMember> = owners
+                        .iter()
+                        .filter_map(|o| key_target(&name, o, analysis))
+                        .map(|target| GroupMember { target, rename: MemberRename::Bare })
+                        .collect();
+                    let local: Vec<&HashKeyOwner> = owners.iter().filter(|o| key_target(&name, o, analysis).is_none()).collect();
+                    let mut local_spans: Vec<Span> = if local.is_empty() {
+                        Vec::new()
+                    } else {
+                        analysis
+                            .refs()
+                            .iter()
+                            .filter(|r| r.target_name == name && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+                            .filter(|r| analysis.key_owner(r, module_index).any(|o| local.contains(&o)))
+                            .map(|r| r.span)
+                            .collect()
+                    };
+                    local_spans.sort_by_key(|s| (s.start.row, s.start.column));
+                    local_spans.dedup();
+                    ResolvedTarget::Group { local_spans, pinned_spans: Vec::new(), decl_spans: Vec::new(), members }
+                }
             }
-            // `Class` here is a `$obj->{key}` deref onto a real hash slot. If a
-            // field group (Moo/bless `InternalKey`) didn't already claim it, it's
-            // a plain deref — single-file. A bridged key is NEVER a `Class` owner,
-            // so a deref can't reach one. Variable-owned (lexical `my %h`) and
-            // unresolved fall here too; the `Local` path handles all three.
-            _ => ResolvedTarget::Local,
-        },
+        }
         kind => {
             // A kind that doesn't map to a target (malformed input reaching a
             // rename kind the constructor doesn't cover) has no resolution here.
@@ -421,6 +442,30 @@ pub fn resolve_symbol_scoped(
             stamp_class_content(&mut t, analysis, module_index);
             ResolvedTarget::Target(t)
         }
+    })
+}
+
+/// The target a key named `name` of `owner` is, when another file can
+/// reach the owner: a callable's returned or taken keys, a handler's, a
+/// bridged column's. A lexical's group and a deref onto a class's slot are
+/// this file's alone.
+pub(super) fn key_target(name: &str, owner: &crate::model::file_analysis::HashKeyOwner, analysis: &FileAnalysis) -> Option<TargetRef> {
+    key_target_kind(owner).map(|kind| TargetRef::new(name.to_string(), kind, analysis))
+}
+
+/// `key_target`'s kind: the owners another file can reach.
+pub(super) fn key_target_kind(owner: &crate::model::file_analysis::HashKeyOwner) -> Option<TargetKind> {
+    use crate::model::file_analysis::HashKeyOwner;
+    Some(match owner.clone() {
+        HashKeyOwner::Sub { package, name: sub_name } => TargetKind::HashKeyOfSub { package, name: sub_name },
+        HashKeyOwner::Input { package, name: sub_name, slot } => {
+            TargetKind::HashKeyOfInput { package: package.map(String::from), name: sub_name.into(), slot }
+        }
+        HashKeyOwner::Handler { owner, name: handler, slot } => TargetKind::HashKeyOfHandler { owner: *owner, name: handler.into(), slot },
+        // A bridged key (DBIC column condition-arg / accessor): the fallback
+        // when no field-group path caught it (e.g. single-file, no index).
+        HashKeyOwner::Bridged { class } => TargetKind::HashKeyOfBridged(class),
+        HashKeyOwner::Class(_) | HashKeyOwner::Variable { .. } | HashKeyOwner::AnonInput { .. } => return None,
     })
 }
 

@@ -32,6 +32,7 @@ impl<'a> Builder<'a> {
                     opaque_return: false,
                     is_constant: false,
                     lexical: false,
+                    returns_own_keys: false,
                 },
             );
             self.symbols[sid.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::CONTRACT;
@@ -386,6 +387,7 @@ impl<'a> Builder<'a> {
                     opaque_return: false,
                     is_constant: false,
                     lexical: false,
+                    returns_own_keys: false,
                         },
                     );
                     accessor_ids.push((name.clone(), getter_id));
@@ -426,6 +428,7 @@ impl<'a> Builder<'a> {
                     opaque_return: false,
                     is_constant: false,
                     lexical: false,
+                    returns_own_keys: false,
                             },
                         );
                         // Same name+span as the getter — hide so the outline
@@ -466,6 +469,7 @@ impl<'a> Builder<'a> {
                     opaque_return: false,
                     is_constant: false,
                     lexical: false,
+                    returns_own_keys: false,
                             },
                         );
                         let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::AtLeast(1), t));
@@ -537,6 +541,7 @@ impl<'a> Builder<'a> {
                     opaque_return: false,
                     is_constant: false,
                     lexical: false,
+                    returns_own_keys: false,
                         },
                     );
                     accessor_ids.push((name.clone(), getter_id));
@@ -567,6 +572,7 @@ impl<'a> Builder<'a> {
                     opaque_return: false,
                     is_constant: false,
                     lexical: false,
+                    returns_own_keys: false,
                         },
                     );
                     // Same name+span as the getter — hide so the outline

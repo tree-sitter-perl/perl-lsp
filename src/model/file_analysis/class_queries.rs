@@ -862,8 +862,10 @@ impl FileAnalysis {
                 (class, r.unqualified_target_name(self.names()).to_string())
             }
             RefKind::HashKeyAccess { .. } => {
-                let class = match self.key_owner(r, module_index)? {
-                    HashKeyOwner::Class(c) | HashKeyOwner::Bridged { class: c } => c,
+                // A subject is one owner's slot; a held value reads several.
+                let owners = self.key_owner(r, module_index);
+                let class = match owners.single()? {
+                    HashKeyOwner::Class(c) | HashKeyOwner::Bridged { class: c } => c.clone(),
                     o @ HashKeyOwner::Input { .. } => o.constructor_class()?.to_string(),
                     _ => return None,
                 };

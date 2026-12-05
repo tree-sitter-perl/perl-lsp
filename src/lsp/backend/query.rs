@@ -37,7 +37,12 @@ impl Backend {
             open_docs: Arc::clone(&self.open_docs),
             module_index: Arc::clone(&self.module_index),
         };
-        tokio::task::spawn_blocking(move || f(&cx))
+        tokio::task::spawn_blocking(move || {
+            // One answer memo per request: every reader the verb runs asks
+            // the same cross-file key owners (`docs/adr/answer-memo.md`).
+            let _answers = crate::model::witnesses::FoldMemoScope::for_request(cx.lookup());
+            f(&cx)
+        })
             .await
             .map_err(|_| tower_lsp::jsonrpc::Error::internal_error())
     }

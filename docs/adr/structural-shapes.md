@@ -336,18 +336,74 @@ value, naming what it shares.
 
 A key's identity is `(owner, name)`, and the owner is nominal: the sub
 that returns the hash, the class of the instance, the lexical's group. A
-key read off another key's value (`$n->{next}{job}`) is bound to that key
-(`RefBinding::ElementValueKey`), and its owner is the owner of the keys of
-the value stored there (`FileAnalysis::held_keys_owner`): every write of a
-key — a literal's pair, an element assignment — states its value
-(`WitnessAttachment::KeyValue`), and the value names the owner the way a
-first drill's container does. A literal written in place carries its
-holder's own keys (a returned literal's nested keys are the sub's, as the
-builder mints them), an instance its class's, a call the callee's, a
-variable that variable's, an element what its own key holds, a ternary
-what an arm of it does. A hash that
-holds itself therefore answers at any depth, and a value written only
-through the key being asked names none.
+value that passes through a second holder has more than one: `sub wrap {
+my $c = get_config(); $c->{extra} = 1; return $c }` hands its caller a
+hash whose keys are `get_config`'s and `wrap`'s. So the key-owner query
+(`FileAnalysis::key_owner`, `model/file_analysis/key_owners.rs`) answers
+`KeyOwners`, an ordered, deduplicated set, held first and holder last. It
+is a query answer only, never stored, and has no conversion to a lone
+owner: each reader says which reading it wants (`single`, `iter`, `any`,
+`declaring`).
+
+One rule builds the set. A value's owners: a literal's keys are its
+holder's own, an instance's its class's alone, a call's what the callee
+returns, a variable's what reaches it, an element's what its key holds, a
+ternary's the union of its arms'. A variable's: its class alone when its
+type names one, otherwise the union over the writes that reach the read
+(`WitnessBag::reaching_writes`, the flow the type reads), then its group.
+A call's: the union over the callee's return arms, each held by the sub,
+then the sub. A lexical's group is what the syntax names it: the two roles
+of `keys_of`, the input slot of a parameter and the sub that returns it,
+else its `Variable` group. A returned parameter carries both roles, so the
+argument key, the parameter's own key and the caller's read are one group.
+
+A stamped owner other than a lexical's group (a plugin's, a pack's), a
+call-argument key, a `Bridged` column and a class-typed value stay
+exclusive. A union stops adding at four owners; the holder that closes a
+set is always added. One `KeyChase` per question carries the cycle guards
+(held values, expressions, sub returns), so `$a = $b; $b = $a` in a loop
+ends.
+
+Each owner is a source (where the keys came into being: a literal's
+holder, a class, a stamped owner, a holder nothing reaches) or a holder of
+a value made elsewhere. The projections read the set:
+
+- goto-def answers every owner that declares the key, in order: `my $t =
+  $x ? build() : other(); $t->{job}` offers both literals.
+- references reach every key ref whose owners meet the target's.
+- rename reaches the same sites, and refuses when a matched site holds a
+  source the target is not and that source has a site of the key the
+  rename misses. `pick()->{job}` holds `other`'s hash too, and `other`'s
+  literal `job =>` is outside a rename from `build`, so renaming there
+  would split one runtime hash; the refusal names that literal, the site
+  to rename from, and from a site holding both the rename takes them
+  together. A source with no site of the key outside the image leaves
+  nothing behind (a slot also written from a parameter that never reads
+  the key), and the site renames. The sources are settled against the
+  image (`refs::release_reached_sources`), each one's sites read once per
+  rename, so a rename never widens past the sites the target matches. A
+  lexical's group from another file is carried with its file, the only
+  place it can be read. It refuses too when an owner the cursor's key
+  reaches already has a key by the new name.
+- completion offers every owner's keys.
+
+A callee in another file answers from its symbols when
+`bind_returned_keys` marked it `returns_own_keys`: every return arm is a
+hash literal, or a lexical only hash literals write. That answer is
+`[Sub S]`, the walk's own, and the suite asserts the two agree. Any other
+callee decodes its file whole to walk its return arms.
+
+A key read off another key's value (`$n->{next}{job}`) is bound to that
+key (`RefBinding::ElementValueKey`), and its owners are the owners of the
+keys of the values stored there (`FileAnalysis::held_keys_owner`): every
+write of a key — a literal's pair, an element assignment — states its
+value (`WitnessAttachment::KeyValue`), and the value names its owners by
+the rule above. A literal written in place carries its holder's own keys
+(a returned literal's nested keys are the sub's, as the builder mints
+them). A hash that holds itself therefore answers at any depth, and a
+value written only through the key being asked names none. A key read off
+a call's value (`pick(1)->{job}`, `$o->conf->{k}`) is bound to that call
+(`RefBinding::CallValueKey`).
 
 Not followed: a value reached through an array element
 (`$n->{items}[0]{id}`), and a key of a lexical's own group has references

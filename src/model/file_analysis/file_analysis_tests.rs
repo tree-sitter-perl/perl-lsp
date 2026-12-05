@@ -164,6 +164,7 @@ fn test_resolve_sub_return_type() {
                 opaque_return: false,
                 is_constant: false,
                 lexical: false,
+                returns_own_keys: false,
             },
             namespace: Namespace::Language,
             presentation: Default::default(),
@@ -783,7 +784,7 @@ sub get_config { return { host => 'h', port => 1, name => 'n' }; }
         .expect("HashKeyAccess host");
     assert!(
         matches!(
-            fa.key_owner(hka, Some(&idx)),
+            fa.key_owner(hka, Some(&idx)).iter().next().cloned(),
             Some(HashKeyOwner::Sub { package: Some(p), name })
                 if p == "TestExporter" && name == "get_config"
         ),
@@ -923,12 +924,12 @@ sub get_other  { return { secret => 's', token => 't' }; }
         .expect("HashKeyAccess host");
     assert!(
         matches!(
-            fa.key_owner(hka, Some(&idx)),
+            fa.key_owner(hka, Some(&idx)).iter().next().cloned(),
             Some(HashKeyOwner::Sub { package: Some(p), name })
                 if p == "Cfg" && name == "get_config"
         ),
         "called import's keys are its producer's, got {:?}",
-        fa.key_owner(hka, Some(&idx)),
+        fa.key_owner(hka, Some(&idx)).iter().next().cloned(),
     );
     // ...and hash-key completion for its receiver still answers cross-file.
     let keys: std::collections::HashSet<String> = fa
@@ -3588,11 +3589,11 @@ fn call_arg_key_owner_comes_from_its_call_and_a_nested_deref_stays_out() {
     let (arg, deref): (Vec<&Ref>, Vec<&Ref>) = keys.into_iter().partition(|r| r.arg_key_call().is_some());
     assert_eq!((arg.len(), deref.len()), (1, 1), "one call-bound arg key, one deref");
     assert_eq!(
-        fa.deferred_hash_key_owner(arg[0], None),
+        fa.deferred_hash_key_owner(arg[0], None).single().cloned(),
         Some(HashKeyOwner::named_input(Some("Foo".into()), "new")),
     );
     // The deref only sits inside the call's arguments; it is `$h`'s key.
-    assert_eq!(fa.deferred_hash_key_owner(deref[0], None), None);
+    assert_eq!(fa.deferred_hash_key_owner(deref[0], None).single().cloned(), Some(HashKeyOwner::Variable { name: "$h".into(), def_scope: ScopeId(0) }));
 }
 
 // ---- Named arguments: a call's keys are what the callee takes ----
@@ -3857,7 +3858,7 @@ fn key_owner_of(fa: &FileAnalysis, key: &str, row: usize, idx: Option<&dyn Cross
         .iter()
         .find(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }) && r.target_name == key && r.span.start.row == row)
         .unwrap_or_else(|| panic!("no access to key {key} on row {row}"));
-    fa.key_owner(r, idx)
+    fa.key_owner(r, idx).iter().next().cloned()
 }
 
 fn sub_owner(package: &str, name: &str) -> Option<HashKeyOwner> {
