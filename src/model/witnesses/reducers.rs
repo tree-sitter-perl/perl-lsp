@@ -1437,6 +1437,7 @@ impl WitnessReducer for ReturnExprReducer {
                 | WitnessAttachment::Variable { .. }
                 | WitnessAttachment::Place(_)
                 | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Holds, .. }
+                | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::ListElement, .. }
         ) && matches!(w.payload, WitnessPayload::ReturnExpr(_))
     }
 
@@ -1564,6 +1565,8 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                     row: crate::model::file_analysis::RowSource::Moniker { moniker: moniker.clone(), schema },
                 }))
             }
+            // No type is a values list yet, so a bare list states nothing.
+            ParametricOp::ListOf(_) => None,
         },
         ReturnExpr::UnionOnArgs { branches } => {
             // An arity no branch guards reads the `Unguarded` branch, and

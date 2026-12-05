@@ -137,6 +137,29 @@ Application semantics:
   `--dump-package`. The free-form `reason` is how a future reader answers
   "why does the LSP think `_route` returns X?" without re-running the build.
 
+### Demand arms
+
+An override's return may state one arm per caller demand —
+`#{ ByDemand: #{ list: <ReturnExpr>, scalar: <ReturnExpr> } }` — for a method
+whose value depends on whether its caller wants a list (DBIC's `all`: the rows
+in list demand, their count in scalar). An absent arm is no claim; the demand
+set is closed and the manifest is refused at load on any other key. `list`
+states the values as `#{ Operator: #{ ListOf: T } }`, a values list and never
+an array ref.
+
+`ByDemand` is the plugin's spelling only. The registry lowers it when the
+plugin registers (`PluginRegistry::demand_arms`), and core reads the lowered
+arms, never the manifest: each is a class-keyed member fact installed where
+the class lives, like any `Method` override's return. The scalar arm is the
+member's `Returns`, read by the call's own `Invoke`; the list arm's element is
+its `ListElement`, read by a list destructure of the call (`my ($a, $b) =
+$rs->all`), whose slots `Invoke` the member asking for that aspect. Both come
+through the receiver's class and its MRO, so another class's `all` answers for
+itself and a resultset subclass that redefines `search` states its own. A
+`ListOf` evaluated anywhere but that element read answers nothing until values
+lists are types; a list arm that is not a `ListOf`, and a free sub's arms, are
+not read.
+
 ### Declarative manifests (the `overrides()` family)
 
 `overrides()` is the first of a family of **static, trigger-independent

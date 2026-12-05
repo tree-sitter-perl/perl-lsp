@@ -13,9 +13,10 @@
 Move the last DBIC-specific machinery out of the builder and into the
 plugin layer, so `frameworks/dbic.rhai` (plus generic core seams) owns
 everything DBIC-shaped. Phase 1 landed: accessor/relationship
-synthesis, arg-name verbs, column-keyed verbs and fluent verbs live in
-the plugin (`frameworks/dbic.rhai` declares `column_keyed_verbs`,
-`fluent_verbs`, `column_actions`, `relationship_method`). What remains
+synthesis, arg-name verbs, column-keyed verbs and the resultset verbs'
+demand arms live in the plugin (`frameworks/dbic.rhai` declares
+`column_keyed_verbs`, `overrides` with `ByDemand` returns, `column_actions`,
+`relationship_method`). What remains
 in core is the **meta-method suppression list**, the **parametric
 ResultSet minting**, and the **hardcoded semantics of
 `DBIx::Class::ResultSet`** — plus two pinned user-facing gaps that only
@@ -45,7 +46,7 @@ make sense to fix on the plugin side of the move.
 | Its re-emittable dedup set | `src/build/builder/` | `grep -rn 'parametric_emitted_refs' src/build/` (struct field + clear-and-emit doc + insert sites) |
 | Hardcoded DBIC class names in the model | `src/model/file_analysis/invocants.rs` | `grep -n 'DBIx::Class' src/model/file_analysis/invocants.rs` — the result-class predicate encodes `DBIx::Class::Core` / `::Row` / `::Schema` / `::ResultSet` |
 | Parametric semantics read side | `src/model/file_analysis/types.rs` | `grep -n 'fn hash_key_class\|fn dispatch_class\|fn element_type' src/model/file_analysis/` — these accessors ENCODE DBIC's semantics ("type_args[0] is the row class") in core |
-| Plugin as it stands | `frameworks/dbic.rhai` | `column_keyed_verbs`, `fluent_verbs`, `list_fluent_verbs`, `column_actions`, `relationship_method`, `on_match` |
+| Plugin as it stands | `frameworks/dbic.rhai` | `column_keyed_verbs`, `overrides` (`search`/`search_rs`/`all`/`populate`), `column_actions`, `relationship_method`, `on_match` |
 | Manifest plumbing template | `src/build/plugin/mod.rs` + `rhai_host.rs` | pick the freshest landed manifest family and copy its five touch points: trait default → registry iterator → rhai read → struct init → `FrameworkPlugin for RhaiPlugin` impl |
 | Where a baked table lands | `src/model/file_analysis/plugin_facts.rs` | the plugin lane — a new baked manifest union goes IN here, never beside it |
 
@@ -158,7 +159,8 @@ mean" comes from the plugin, not from `ParametricType`'s accessors.
 
 ### Phase D — per-method projection completes
 
-`search`/`search_rs` preserve via `fluent_verbs`; the `find` family
+`search`/`search_rs`/`all`/`populate` state their returns by demand in
+`overrides()` (`ByDemand`, read through the receiver's class); the `find` family
 projects via the `RowOf` `ReturnExpr` operator. Missing: `all`/`slice`
 (ArrayRef-of-row — plain `ArrayRef` is acceptable; note the honest
 loss), `count`/`exists`/`update`/`delete` (Numeric).

@@ -1192,15 +1192,97 @@ impl OverrideEnds {
     }
 }
 
-/// What an override says a call returns: a type, or a `ReturnExpr` that the
+/// What an override says a call returns: a type, a `ReturnExpr` that the
 /// call site substitutes into (`#{ ReceiverOr: #{ ClassName: "X" } }` returns
-/// the receiver itself, marks and all). Untagged, so a manifest spells a
-/// plain type bare; the two enums' variant names are disjoint.
+/// the receiver itself, marks and all), or one arm per caller demand. A type
+/// and an expression are untagged, so a manifest spells a plain type bare;
+/// the two enums' variant names are disjoint.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
 pub enum OverrideReturn {
+    /// One arm per caller demand: `#{ ByDemand: #{ list: …, scalar: … } }`.
+    ByDemand(DemandArms),
+    #[serde(untagged)]
     Type(InferredType),
+    #[serde(untagged)]
     Expr(crate::model::witnesses::ReturnExpr),
+}
+
+impl OverrideReturn {
+    /// The witness a call's value is stated by, for the returns a call
+    /// reads whatever its demand. Demand arms are read where the demand
+    /// is known (`PluginRegistry::demand_arms`), so they state none here.
+    pub fn payload(&self) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::WitnessPayload;
+        match self {
+            OverrideReturn::Type(t) => Some(WitnessPayload::InferredType(t.clone())),
+            OverrideReturn::Expr(e) => Some(WitnessPayload::ReturnExpr(e.clone())),
+            OverrideReturn::ByDemand(_) => None,
+        }
+    }
+}
+
+/// What a method returns under each demand its caller puts on it. An absent
+/// arm is no claim: inference answers that demand. The demand set is closed;
+/// a manifest naming another is refused at load.
+///
+/// `list` states the values (`#{ Operator: #{ ListOf: T } }`, each one a
+/// `T`); `scalar` the one value. A call whose demand is not known reads
+/// neither as a default.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DemandArms {
+    #[serde(default)]
+    pub list: Option<crate::model::witnesses::ReturnExpr>,
+    #[serde(default)]
+    pub scalar: Option<crate::model::witnesses::ReturnExpr>,
+}
+
+/// The demand a caller puts on a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Demand {
+    /// The call's one value (`my $x = $rs->all`, a chain's receiver).
+    Scalar,
+    /// One value of the list the call yields (`my ($a, $b) = $rs->all`).
+    ListElement,
+}
+
+/// A demand arm as core reads it: the class-keyed member it answers for,
+/// and what that member yields under `demand`. Lowered from an override's
+/// `DemandArms` when the plugin registers, so core never reads the
+/// manifest spelling (`docs/adr/plugin-system.md` §Demand arms).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DemandArm {
+    pub plugin: String,
+    pub class: String,
+    pub name: String,
+    pub demand: Demand,
+    pub expr: crate::model::witnesses::ReturnExpr,
+}
+
+impl DemandArm {
+    /// The arms an override declares, as core reads them. A list arm
+    /// states its element: one that is not a `ListOf` makes no claim until
+    /// values lists are types. Only a method's arms are read: a free sub's
+    /// call has no class to key them by.
+    fn lowered(plugin: &str, ov: &TypeOverride) -> Vec<DemandArm> {
+        use crate::model::witnesses::{ParametricOp, ReturnExpr};
+        let (Some(OverrideReturn::ByDemand(arms)), OverrideTarget::Method { class, name }) = (&ov.return_type, &ov.target)
+        else {
+            return Vec::new();
+        };
+        let arm = |demand, expr: ReturnExpr| DemandArm {
+            plugin: plugin.to_string(),
+            class: class.clone(),
+            name: name.clone(),
+            demand,
+            expr,
+        };
+        let list = arms.list.as_ref().and_then(|l| match l {
+            ReturnExpr::Operator(ParametricOp::ListOf(element)) => Some(arm(Demand::ListElement, (**element).clone())),
+            _ => None,
+        });
+        arms.scalar.iter().map(|e| arm(Demand::Scalar, e.clone())).chain(list).collect()
+    }
 }
 
 /// A plugin-declared "this method dispatches a named handler when its
@@ -1556,24 +1638,6 @@ pub trait FrameworkPlugin: Send + Sync {
         &[]
     }
 
-    /// Fluent verbs — a call that returns the invocant's type unchanged (DBIC
-    /// `search`/`search_rs` on a resultset → a same-row resultset). Only fires on
-    /// an actual resultset invocant; the chain composes through the existing
-    /// `RowOf`/`find` projections (`$rs->find` → row → `$row->col`). The plugin
-    /// owns its verb list. Default empty.
-    fn fluent_verbs(&self) -> &[String] {
-        &[]
-    }
-
-    /// List-fluent verbs — a call whose value in LIST context is its
-    /// invocant's list (DBIC `$rs->all` / `$rs->populate` → the resultset's
-    /// rows). A list destructure of such a call reads its invocant's elements
-    /// (`my ($a, $b) = $rs->all`). Scalar context is not covered: `all` in
-    /// scalar context is a count. Default empty.
-    fn list_fluent_verbs(&self) -> &[String] {
-        &[]
-    }
-
     /// A topic-scoped route DSL this plugin owns (the
     /// Mojolicious::Lite shape): file-level route verbs whose implicit
     /// base a [`EmitAction::SetRouteBase`] emission sets and a scope
@@ -1855,6 +1919,8 @@ pub struct PluginRegistry {
     /// reason). Kept with the registry so the server can show them: a
     /// refused plugin otherwise only reaches the log.
     refused: Vec<String>,
+    /// The registered overrides' demand arms, as core reads them.
+    demand_arms: Vec<DemandArm>,
 }
 
 impl std::fmt::Debug for PluginRegistry {
@@ -1899,6 +1965,7 @@ impl PluginRegistry {
     }
 
     pub fn register(&mut self, plugin: Box<dyn FrameworkPlugin>) {
+        self.demand_arms.extend(plugin.overrides().iter().flat_map(|o| DemandArm::lowered(plugin.id(), o)));
         self.plugins.push(plugin);
         self.type_checks = Default::default();
     }
@@ -2120,19 +2187,10 @@ impl PluginRegistry {
             .flat_map(|p| p.column_keyed_verbs().iter().map(|s| s.as_str()))
     }
 
-    /// Union of fluent verbs (call type follows the invocant) across the registry.
-    pub fn fluent_verbs<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {
-        self.plugins
-            .iter()
-            .flat_map(|p| p.fluent_verbs().iter().map(|s| s.as_str()))
-    }
-
-    /// Union of list-fluent verbs (list value follows the invocant) across
-    /// the registry.
-    pub fn list_fluent_verbs<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {
-        self.plugins
-            .iter()
-            .flat_map(|p| p.list_fluent_verbs().iter().map(|s| s.as_str()))
+    /// Every demand arm across the registry, lowered when its plugin
+    /// registered. Trigger-independent, like `overrides`.
+    pub fn demand_arms(&self) -> &[DemandArm] {
+        &self.demand_arms
     }
 
     /// Fold a constraint constructor → its inner type, asking the plugin(s)

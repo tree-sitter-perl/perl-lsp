@@ -143,7 +143,7 @@ impl<'a> ClassLadder<'a> {
     fn of(att: &'a WitnessAttachment) -> Option<ClassLadder<'a>> {
         Some(match att {
             WitnessAttachment::Member { owner, name, aspect, .. } => {
-                let returns = *aspect == MemberAspect::Returns;
+                let returns = matches!(aspect, MemberAspect::Returns | MemberAspect::ListElement);
                 // How a member ends is a callable's question too, and a
                 // call dispatches to the nearest definition whatever it
                 // states, so it walks like `Returns`.
@@ -167,11 +167,13 @@ impl<'a> ClassLadder<'a> {
                         MemberAspect::Returns => "moc_primary",
                         MemberAspect::Holds => "field",
                         MemberAspect::Effects => "effects",
+                        MemberAspect::ListElement => "list_element",
                     },
                     fetch_tag: match aspect {
                         MemberAspect::Returns => "mocsite.primary",
                         MemberAspect::Holds => "mocsite.field",
                         MemberAspect::Effects => "mocsite.effects",
+                        MemberAspect::ListElement => "mocsite.list_element",
                     },
                 }
             }
@@ -4852,7 +4854,7 @@ impl ReducerRegistry {
                 };
                 return Some(InferredType::branded(InferredType::ClassName(class), marks));
             }
-            Callee::Method { name, lookup, .. } => {
+            Callee::Method { name, lookup, aspect, .. } => {
                 let classes = lookup_classes(lookup, &recv);
                 // A call with no typed receiver still blesses into the class
                 // it dispatched on (`Foo->new`, a plugin-declared class).
@@ -4863,7 +4865,12 @@ impl ReducerRegistry {
                 }
                 classes
                     .into_iter()
-                    .map(|package| WitnessAttachment::returns_of(package, name.clone()))
+                    .map(|package| WitnessAttachment::Member {
+                        owner: package,
+                        space: crate::model::file_analysis::NamespaceId::CALLABLES,
+                        name: name.clone(),
+                        aspect: *aspect,
+                    })
                     .collect()
             }
             Callee::Function { name, local: None, constructs, fallback, .. } => {
@@ -4907,7 +4914,7 @@ impl ReducerRegistry {
             })
         });
         let found = found.or_else(|| recv.as_ref()?.as_parametric()?.method_returns(&flavor_method?));
-        let constructs = matches!(callee, Callee::Method { constructs: true, .. });
+        let constructs = matches!(callee, Callee::Method { constructs: true, aspect: crate::model::witnesses::MemberAspect::Returns, .. });
         // An invocant leaves its method as the object this call passed.
         let found = found.map(|t| settle_invocant(t, &recv, q.context));
         found.or_else(|| {

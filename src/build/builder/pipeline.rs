@@ -724,7 +724,7 @@ fn build_once(
     // (branch arms, arity gating) are already in `b.bag` — pushed
     // live during the walk.
     bphase!("populate_witness_bag", b.populate_witness_bag());
-    bphase!("list_row_edges", b.emit_list_row_edges());
+    bphase!("list_element_reads", b.emit_list_element_reads());
     // From here the scopes and frameworks are settled, so the fold's queries
     // can share answers until the build returns.
     let _fold_memo = crate::model::witnesses::FoldMemoScope::enter();

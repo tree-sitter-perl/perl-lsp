@@ -228,6 +228,10 @@ pub enum MemberAspect {
     /// How calling it ends (`Ends`): the class-keyed twin of
     /// `SymbolEffects`. Kept at the END for bincode variant-index stability.
     Effects,
+    /// What one value of the list calling it yields in list demand
+    /// (`my ($a, $b) = $rs->all`). Kept at the END for bincode
+    /// variant-index stability.
+    ListElement,
 }
 
 bitflags::bitflags! {
@@ -608,6 +612,7 @@ impl ReturnExpr {
                 args.iter_mut().for_each(|r| r.for_each_attachment_mut(f))
             }
             ReturnExpr::Operator(ParametricOp::MonikerRows { schema, .. }) => schema.for_each_attachment_mut(f),
+            ReturnExpr::Operator(ParametricOp::ListOf(r)) => r.for_each_attachment_mut(f),
             ReturnExpr::UnionOnArgs { branches } => {
                 branches.iter_mut().for_each(|(_, r)| r.for_each_attachment_mut(f))
             }
@@ -633,6 +638,7 @@ impl ReturnExpr {
                 f(base);
                 schema.for_each_class_name(f);
             }
+            ReturnExpr::Operator(ParametricOp::ListOf(r)) => r.for_each_class_name(f),
             ReturnExpr::UnionOnArgs { branches } => branches.iter().for_each(|(_, r)| r.for_each_class_name(f)),
             ReturnExpr::New(inner) | ReturnExpr::Defined(inner) | ReturnExpr::Constrained(inner) => inner.for_each_class_name(f),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::Of(_) => {}
@@ -1144,7 +1150,10 @@ pub enum Callee {
     /// A named method, looked up per `Lookup`. `constructs`: the name is a
     /// constructor by convention, so when no lookup answers (a parent this
     /// file can't see) the call is still an instance of the receiver's class.
-    Method { name: String, lookup: Lookup, constructs: bool },
+    /// `aspect`: the question the call asks of the member it finds — its
+    /// value (`Returns`), or one value of its list in list demand
+    /// (`ListElement`).
+    Method { name: String, lookup: Lookup, constructs: bool, aspect: MemberAspect },
     /// Whatever callable this attachment holds (`$cb->(…)`, `$obj->$cb(…)`):
     /// its `CodeRef` return edge is the call's value.
     Value(WitnessAttachment),
@@ -1350,6 +1359,7 @@ impl ReturnExpr {
                     moniker: moniker.clone(),
                     schema: Box::new(schema.map_of(f)),
                 },
+                ParametricOp::ListOf(inner) => ParametricOp::ListOf(Box::new(inner.map_of(f))),
             }),
             ReturnExpr::Concrete(_) | ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::ReceiverOr(_) => {
                 self.clone()
@@ -1367,6 +1377,7 @@ impl ReturnExpr {
             ReturnExpr::Operator(ParametricOp::RowOf(r) | ParametricOp::ParamOf { of: r, .. }) => r.reads_attachments(),
             ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().any(ReturnExpr::reads_attachments),
             ReturnExpr::Operator(ParametricOp::MonikerRows { schema, .. }) => schema.reads_attachments(),
+            ReturnExpr::Operator(ParametricOp::ListOf(r)) => r.reads_attachments(),
             ReturnExpr::Concrete(_) | ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::ReceiverOr(_) => false,
         }
     }
@@ -1408,6 +1419,18 @@ pub enum ParametricOp {
     ///
     /// Kept at the END for bincode variant-index stability.
     MonikerRows { base: String, moniker: String, schema: Box<ReturnExpr> },
+    /// The values a call yields in list demand, each one a `T`: what
+    /// `my ($a, $b) = ...` and `for (...)` read. A values-list, never an
+    /// array ref.
+    ///
+    /// Until values lists are types, only an element read answers one:
+    /// the paren-list reader takes `T` when a plugin's list arm is lowered
+    /// (`PluginRegistry::demand_arms`). Evaluated anywhere else (a hover, a
+    /// scalar read) it answers NOTHING, since the value would otherwise
+    /// pass for an array ref.
+    ///
+    /// Kept at the END for bincode variant-index stability.
+    ListOf(Box<ReturnExpr>),
 }
 
 /// Guard for `ReturnExpr::UnionOnArgs` branches, matched against
