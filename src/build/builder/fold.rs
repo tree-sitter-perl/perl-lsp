@@ -328,7 +328,7 @@ impl<'a> Builder<'a> {
                     framework: FrameworkFact::Plain,
                     arity_hint: None,
                     receiver: None,
-                    args: Vec::new(),
+                    args: Default::default(),
                     context: Some(&ctx),
                 };
                 let resolved = match reg.query(&self.bag, &q) {
@@ -972,7 +972,7 @@ impl<'a> Builder<'a> {
             framework: FrameworkFact::Plain,
             arity_hint,
             receiver,
-            args: Vec::new(),
+            args: Default::default(),
             context: Some(&ctx),
         };
         match reg.query(&self.bag, &q) {
@@ -1077,7 +1077,7 @@ impl<'a> Builder<'a> {
             framework: FrameworkFact::Plain,
             arity_hint,
             receiver,
-            args: Vec::new(),
+            args: Default::default(),
             context: Some(&ctx),
         };
         match reg.query(&self.bag, &q) {
@@ -1360,7 +1360,7 @@ impl<'a> Builder<'a> {
                     framework: FrameworkFact::Plain,
                     arity_hint: None,
                     receiver: None,
-                    args: Vec::new(),
+                    args: Default::default(),
                     context: Some(&ctx),
                 };
                 match reg.query(&self.bag, &q) {
