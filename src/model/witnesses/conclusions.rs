@@ -22,7 +22,7 @@
 //! payload, a truncated chase.
 
 use super::registry::ReducerRegistry;
-use super::reducers::{ReducedValue, ReducerQuery};
+use super::reducers::{CallArgs, ReducedValue, ReducerQuery};
 use super::types::{FrameworkFact, ReturnExpr, WitnessAttachment};
 use super::WitnessBag;
 use crate::model::file_analysis::InferredType;
@@ -365,7 +365,7 @@ impl ConclusionMap {
                 let q = ReducerQuery::new(&att, FrameworkFact::Plain, None)
                     .with_arity(arity)
                     .with_receiver(receiver.cloned())
-                    .with_args(args.to_vec());
+                    .with_args(CallArgs::passed(args.to_vec()));
                 match super::reducers::eval_return_expr(re, &q) {
                     Some(t) => Outcome::Answer(t),
                     // `Receiver` with no receiver is a legitimate None (the
@@ -1079,7 +1079,8 @@ fn bake_one_from(
 
     // A call inside chose its method by the invocant's class, or the chase
     // read a binder a caller supplies: the answer is one caller's.
-    if effect.through_invocant || !effect.reads.from_callers().is_empty() {
+    let callers = effect.reads.from_callers();
+    if effect.through_invocant || (!callers.is_empty() && !(callers == super::Binders::ARGS && args_leave_answer(registry, bag, att, ctx, &t))) {
         crate::util::ghost_stats::count("bake.binder_dependent");
         return Conclusion::OpenNone(OpenReason::BinderDependent);
     }
@@ -1092,6 +1093,28 @@ fn bake_one_from(
     }
     crate::util::ghost_stats::count("bake.value");
     Conclusion::Value(t)
+}
+
+/// Does `t`, read with the call's arguments bound, still answer `att`? An
+/// argument window is read whole, so a slot of it that only a receiver
+/// fills (`my $self = shift; return $self`) reads the arguments too. Asked
+/// under a receiver and an argument the file cannot have produced: the same
+/// answer, settled for that receiver, moves with neither.
+fn args_leave_answer(
+    registry: &ReducerRegistry,
+    bag: &WitnessBag,
+    att: &WitnessAttachment,
+    ctx: Option<&super::reducers::BagContext<'_>>,
+    t: &InferredType,
+) -> bool {
+    let probe_class = InferredType::ClassName("Perl::LSP::ConclusionProbe".to_string());
+    let receiver = Some(probe_class.clone());
+    let q = ReducerQuery::new(att, FrameworkFact::Plain, ctx)
+        .with_arity(Some(1))
+        .with_receiver(receiver.clone())
+        .with_args(CallArgs::passed(vec![probe_class]));
+    let settled = super::registry::settle_invocant(t.clone(), &receiver, ctx);
+    matches!(registry.query(bag, &q), ReducedValue::Type(t2) if t2 == settled)
 }
 
 /// Shape breakdown of the self-only population, one hop: does the attachment
