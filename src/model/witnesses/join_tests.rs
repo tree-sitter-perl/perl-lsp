@@ -77,7 +77,7 @@ fn read(bag: &WitnessBag, point: Point) -> ReducedValue {
         framework: FrameworkFact::Plain,
         arity_hint: None,
         receiver: None,
-        args: Vec::new(),
+        args: Default::default(),
         context: Some(&ctx),
     };
     ReducerRegistry::with_defaults().query(bag, &q)

@@ -49,7 +49,7 @@ fn a_baked_conclusion_agrees_with_the_live_chase() {
                     framework: FrameworkFact::Plain,
                     arity_hint: None,
                     receiver: None,
-                    args: Vec::new(),
+                    args: Default::default(),
                     context: None,
                 },
             );
@@ -157,7 +157,7 @@ fn a_return_that_reads_the_bag_is_not_baked_as_syntax() {
             framework: FrameworkFact::Plain,
             arity_hint: Some(1),
             receiver: Some(receiver.clone()),
-            args: Vec::new(),
+            args: Default::default(),
             context: None,
         },
     );
@@ -483,7 +483,7 @@ fn residuals_for(fa: &FileAnalysis, class: &str, name: &str) -> Option<Vec<Concl
                 framework: FrameworkFact::Plain,
                 arity_hint: None,
                 receiver: None,
-                args: Vec::new(),
+                args: Default::default(),
                 context: Some(&ctx),
             },
         )
@@ -818,7 +818,7 @@ fn returns_under(fa: &FileAnalysis, class: &str, name: &str, receiver: &str) -> 
             framework: FrameworkFact::Plain,
             arity_hint: None,
             receiver: Some(crate::model::file_analysis::InferredType::ClassName(receiver.to_string())),
-            args: Vec::new(),
+            args: Default::default(),
             context: Some(&ctx),
         },
     )

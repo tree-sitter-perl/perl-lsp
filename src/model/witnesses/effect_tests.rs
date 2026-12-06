@@ -67,7 +67,7 @@ fn an_expression_effect_never_answers_its_type() {
         framework: FrameworkFact::Plain,
         arity_hint: None,
         receiver: None,
-        args: Vec::new(),
+        args: Default::default(),
         context: None,
     };
     assert_eq!(ReducerRegistry::with_defaults().query(&bag, &q(&may)), ReducedValue::None);

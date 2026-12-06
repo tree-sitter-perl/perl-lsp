@@ -22,7 +22,7 @@
 //! payload, a truncated chase.
 
 use super::registry::ReducerRegistry;
-use super::reducers::{ReducedValue, ReducerQuery};
+use super::reducers::{CallArgs, ReducedValue, ReducerQuery};
 use super::types::{FrameworkFact, ReturnExpr, WitnessAttachment};
 use super::WitnessBag;
 use crate::model::file_analysis::InferredType;
@@ -334,7 +334,7 @@ impl ConclusionMap {
                     framework: FrameworkFact::Plain,
                     arity_hint: arity,
                     receiver: receiver.cloned(),
-                    args: args.to_vec(),
+                    args: CallArgs::passed(args.to_vec()),
                     context: None,
                 };
                 match super::reducers::eval_return_expr(re, &q) {
@@ -924,7 +924,8 @@ fn bake_one(
     // Constant probe. Two queries differing only in their binders must agree
     // before a `Value` is licensed: an answer that moves with the receiver is
     // exactly what `Value` may not represent.
-    let probe = |receiver: Option<InferredType>, arity: Option<u32>| {
+    let probe = |receiver: Option<InferredType>, args: Vec<InferredType>| {
+        let arity = (!args.is_empty()).then_some(args.len() as u32);
         registry.query_traced(
             bag,
             &ReducerQuery {
@@ -933,7 +934,7 @@ fn bake_one(
                 framework: FrameworkFact::Plain,
                 arity_hint: arity,
                 receiver,
-                args: Vec::new(),
+                args: CallArgs::passed(args),
                 // The file's own context, with `module_index: None` — see
                 // `bake_in_context`. The index stays withheld by design; the
                 // rest is what lets a local parent chain resolve at all.
@@ -942,7 +943,7 @@ fn bake_one(
         )
     };
 
-    let (bare, bare_residuals, through_invocant) = probe(None, None);
+    let (bare, bare_residuals, through_invocant) = probe(None, Vec::new());
     crate::util::ghost_stats::count("bake.attempted");
     let ReducedValue::Type(t) = bare else {
         crate::util::ghost_stats::count("bake.no_bare_answer");
@@ -1033,12 +1034,12 @@ fn bake_one(
         crate::util::ghost_stats::count("bake.through_invocant");
         return Conclusion::OpenNone(OpenReason::BinderDependent);
     }
-    // A receiver the file cannot have produced. If the answer moves, the
-    // conclusion is binder-dependent and must not be a constant.
-    let probe_receiver = Some(InferredType::ClassName(
-        "Perl::LSP::ConclusionProbe".to_string(),
-    ));
-    let (probed, _, _) = probe(probe_receiver.clone(), Some(1));
+    // A receiver and an argument the file cannot have produced. If the
+    // answer moves, the conclusion is binder-dependent and must not be a
+    // constant: a parameter read answers the call's argument.
+    let probe_class = InferredType::ClassName("Perl::LSP::ConclusionProbe".to_string());
+    let probe_receiver = Some(probe_class.clone());
+    let (probed, _, _) = probe(probe_receiver.clone(), vec![probe_class]);
     // An invocant in the answer says how it moves with the receiver, so it
     // is compared as that receiver settles it.
     let t_settled = super::registry::settle_invocant(t.clone(), &probe_receiver, ctx);
