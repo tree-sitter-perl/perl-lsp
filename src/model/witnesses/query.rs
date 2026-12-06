@@ -53,13 +53,21 @@ pub fn query_sub_return_type(
             // matching what `$obj->writer()` would produce. A supplied
             // receiver passes through.
             let att = WitnessAttachment::returns_of(class.clone(), sub_name.to_string());
+            //
+            // The default stands in for a receiver; no call passed it, so it
+            // binds no argument window (`$obj` of a plain `sub` is no
+            // `ClassName(class)` for being asked about by name).
+            let args = match receiver {
+                Some(_) => crate::model::witnesses::CallArgs::passed(Vec::new()),
+                None => crate::model::witnesses::CallArgs::default(),
+            };
             let effective_receiver = receiver
                 .clone()
                 .or_else(|| Some(InferredType::ClassName(class.clone())));
             let q = ReducerQuery::new(&att, FrameworkFact::Plain, context)
                 .with_arity(arity_hint)
                 .with_receiver(effective_receiver)
-                .with_args(crate::model::witnesses::CallArgs::passed(Vec::new()));
+                .with_args(args);
             match reg.query(bag, &q) {
                 ReducedValue::Type(t) => return Some(t),
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
