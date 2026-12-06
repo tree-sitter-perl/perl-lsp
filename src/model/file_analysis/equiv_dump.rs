@@ -85,7 +85,7 @@ impl FileAnalysis {
                     framework: FrameworkFact::Plain,
                     arity_hint: None,
                     receiver: None,
-                    args: Vec::new(),
+                    args: Default::default(),
                     context: Some(&ctx),
                 };
                 let answer = match reg.query(&self.witnesses, &q) {

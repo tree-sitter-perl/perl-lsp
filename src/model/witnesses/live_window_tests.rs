@@ -84,7 +84,7 @@ fn a_read_answers_the_same_through_the_window() {
                     framework: FrameworkFact::Plain,
                     arity_hint: None,
                     receiver: None,
-                    args: Vec::new(),
+                    args: Default::default(),
                     context: None,
                 };
                 let through = reg.query(&bag, &q);
@@ -232,7 +232,7 @@ fn read(bag: &WitnessBag, p: Point) -> ReducedValue {
             framework: FrameworkFact::Plain,
             arity_hint: None,
             receiver: None,
-            args: Vec::new(),
+            args: Default::default(),
             context: None,
         },
     )
@@ -274,7 +274,7 @@ fn read_anywhere(bag: &WitnessBag) -> ReducedValue {
             framework: FrameworkFact::Plain,
             arity_hint: None,
             receiver: None,
-            args: Vec::new(),
+            args: Default::default(),
             context: None,
         },
     )

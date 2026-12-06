@@ -817,6 +817,27 @@ fn defined_strips_an_optional_only_the_index_types() {
     );
 }
 
+/// A parameter read in another file's sub answers the call's argument: the
+/// imported function's chase and the method's class-ladder chase each enter
+/// the callee with the call's arguments bound.
+#[test]
+fn a_parameter_read_across_files_answers_the_calls_argument() {
+    use crate::index::module_index::ModuleIndex;
+    use std::sync::Arc;
+    let util = "package Util;\nuse Exporter 'import';\nour @EXPORT = ('ident', 'copy_of');\nsub ident { my ($o) = @_; $o }\nsub copy_of { my ($obj) = @_; return bless { %$obj }, ref $obj }\n1;\n";
+    let boxed = "package Box;\nsub new { my $class = shift; return bless {}, $class }\nsub named { my ($self, $x) = @_; $x }\n1;\n";
+    let consumer = "package C;\nuse Util;\nuse Box;\nsub u {\n    my $a = ident(Cart->new);\n    my $b = copy_of(Cart->new);\n    my $d = Box->new->named(Cart->new);\n    return;\n}\n";
+    let fa = build_fa_from_source(consumer);
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(std::path::PathBuf::from("/tmp/Util.pm"), Arc::new(build_fa_from_source(util)));
+    idx.register_workspace_module(std::path::PathBuf::from("/tmp/Box.pm"), Arc::new(build_fa_from_source(boxed)));
+    let cart = Some(InferredType::ClassName("Cart".into()));
+    for var in ["$a", "$b", "$d"] {
+        let at = crate::model::witnesses::ReadPoint::position(Point::new(7, 4));
+        assert_eq!(fa.inferred_type_via_bag_ctx(var, at, Some(&idx)), cart, "{var}");
+    }
+}
+
 /// Cross-file hash-key completion reads the producer's real keys through the
 /// index — no consumer-side stub. `$c = get_config(); $c->{<TAB>` offers the
 /// producer's `host`/`port`, resolved by `complete_hash_keys_for_owner`'s
@@ -1872,7 +1893,7 @@ sub mix {
 
     let att_p = WitnessAttachment::Symbol(pick_sym.id);
     let q_p = ReducerQuery {
-        args: Vec::new(),        attachment: &att_p,
+        args: Default::default(),        attachment: &att_p,
         point: None,
         framework: FrameworkFact::Plain,
         arity_hint: None, receiver: None, context: None,
@@ -1885,7 +1906,7 @@ sub mix {
 
     let att_m = WitnessAttachment::Symbol(mix_sym.id);
     let q_m = ReducerQuery {
-        args: Vec::new(),        attachment: &att_m,
+        args: Default::default(),        attachment: &att_m,
         point: None,
         framework: FrameworkFact::Plain,
         arity_hint: None, receiver: None, context: None,
