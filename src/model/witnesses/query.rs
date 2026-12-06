@@ -40,7 +40,7 @@ pub fn query_sub_return_type(
             framework: FrameworkFact::Plain,
             arity_hint,
             receiver: receiver.clone(),
-            args: Default::default(),
+            args: crate::model::witnesses::CallArgs::passed(Vec::new()),
             context,
         };
         match reg.query(bag, &q) {
@@ -67,7 +67,7 @@ pub fn query_sub_return_type(
                 framework: FrameworkFact::Plain,
                 arity_hint,
                 receiver: effective_receiver,
-                args: Default::default(),
+                args: crate::model::witnesses::CallArgs::passed(Vec::new()),
                 context,
             };
             match reg.query(bag, &q) {

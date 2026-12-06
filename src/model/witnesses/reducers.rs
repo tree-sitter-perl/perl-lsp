@@ -27,8 +27,8 @@ pub struct ReducerQuery<'a> {
     /// positional mirror of `receiver`. `Arg(n)` evaluates to `args[n]`,
     /// `None` when empty (build-time symbol probe / no call site), exactly
     /// as `Receiver` returns `None` without a receiver. Threaded through
-    /// edge chases like `receiver`, and bound to the callable the chase
-    /// enters with them (`CallArgs::binds`).
+    /// edge chases like `receiver`, and bound to the callee the call
+    /// reaches (`CallArgs::entering`).
     pub args: CallArgs,
     /// Optional scope topology + per-package framework. Lets the
     /// registry chase `Edge(Variable{...})` with `query_variable_type`
@@ -38,66 +38,118 @@ pub struct ReducerQuery<'a> {
     pub context: Option<&'a BagContext<'a>>,
 }
 
-/// `CallArgs::key`: the binding, and the types spelled.
-pub(super) type CallArgsKey = (Option<(usize, crate::model::file_analysis::SymbolId)>, String);
+/// A call's argument types, shared: a memo key holding them costs a
+/// refcount, and they key by value (`Hash`/`Eq` on `InferredType`), never by
+/// a rendering.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ArgTypes(std::sync::Arc<[InferredType]>);
 
-/// The argument types a call passes, and the callable they were passed to.
+impl ArgTypes {
+    /// The bytes a memo entry holding these accounts for.
+    pub(super) fn heap_bytes(&self) -> usize {
+        self.0.len() * std::mem::size_of::<InferredType>()
+    }
+}
+
+/// `(bag address, callable)`: a `SymbolId` names a callable only in its own
+/// file's bag.
+type CallableAt = (usize, crate::model::file_analysis::SymbolId);
+
+/// `CallArgs::key`: the types and the callable they are bound to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct CallArgsKey {
+    types: ArgTypes,
+    bound: Option<CallableAt>,
+}
+
+impl CallArgsKey {
+    pub(super) fn heap_bytes(&self) -> usize {
+        self.types.heap_bytes()
+    }
+}
+
+/// The argument types a call passes, and where the chase stands with them.
 ///
-/// An `Invoke` hands its callee fresh, unbound args; the chase binds them to
-/// the callable it enters with them (`ReducerRegistry::query_rec`: a
-/// `Symbol` is only ever reached as the callee of the call being chased), so
-/// a read of that callable's argument window answers them and a read of any
-/// other window (a closure's outer parameter, a slot another method wrote)
-/// does not. Every other hop threads them unchanged.
+/// Only a call mints them (`CallArgs::passed`): they are `Passed` to the
+/// callee and bound to the first callable the chase enters with them
+/// (`entering`), whose argument window then reads them. Entering any other
+/// callable after that — an alias, a default's closure, a bridge into a
+/// sub nobody called — binds nothing, so a window reads only the arguments
+/// of the call that reached it.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct CallArgs {
-    types: Vec<InferredType>,
-    /// `(bag address, callable)`: a `SymbolId` names a callable only in its
-    /// own file's bag.
-    bound: Option<(usize, crate::model::file_analysis::SymbolId)>,
+pub struct CallArgs(Frame);
+
+#[derive(Debug, Clone, Default, PartialEq)]
+enum Frame {
+    /// No call: the question is about what the body states.
+    #[default]
+    None,
+    /// Passed by a call, on the way to its callee.
+    Passed(ArgTypes),
+    /// Bound to the callee the call reached.
+    Bound(ArgTypes, CallableAt),
 }
 
 impl CallArgs {
-    /// The arguments of a call the chase has not entered a callable for.
-    pub fn new(types: Vec<InferredType>) -> Self {
-        CallArgs { types, bound: None }
+    /// The arguments a call passes to its callee.
+    pub fn passed(types: Vec<InferredType>) -> Self {
+        CallArgs(Frame::Passed(ArgTypes(types.into())))
     }
 
-    /// The same arguments, for the callable `sid` of `bag`; `None` when they
-    /// already are.
-    pub(super) fn entering(&self, bag: &WitnessBag, sid: crate::model::file_analysis::SymbolId) -> Option<CallArgs> {
-        let bound = Some((bag as *const _ as usize, sid));
-        (self.bound != bound).then(|| CallArgs { types: self.types.clone(), bound })
+    /// The frame the chase carries into the callable `sid` of `bag`; `None`
+    /// when it carries this one unchanged. Arguments still on their way bind
+    /// here when the call passed anything (a receiver counts); arguments
+    /// already bound to another callable do not follow the chase in.
+    pub(super) fn entering(
+        &self,
+        bag: &WitnessBag,
+        sid: crate::model::file_analysis::SymbolId,
+        has_receiver: bool,
+    ) -> Option<CallArgs> {
+        let at = (bag as *const _ as usize, sid);
+        match &self.0 {
+            Frame::None => None,
+            Frame::Passed(types) if types.0.is_empty() && !has_receiver => Some(CallArgs::default()),
+            Frame::Passed(types) => Some(CallArgs(Frame::Bound(types.clone(), at))),
+            Frame::Bound(_, bound) if *bound == at => None,
+            Frame::Bound(..) => Some(CallArgs::default()),
+        }
     }
 
     /// Were these passed to the callable `sid` of `bag`?
     pub(super) fn binds(&self, bag: &WitnessBag, sid: crate::model::file_analysis::SymbolId) -> bool {
-        self.bound == Some((bag as *const _ as usize, sid))
+        matches!(&self.0, Frame::Bound(_, at) if *at == (bag as *const _ as usize, sid))
     }
 
-    /// The memo spelling: `None` for no arguments to no callable. The types
-    /// are spelled only when there are some, so a receiver-only call costs
-    /// no allocation.
-    pub(super) fn key(&self) -> Option<CallArgsKey> {
-        if self.types.is_empty() && self.bound.is_none() {
-            return None;
+    fn types(&self) -> Option<&ArgTypes> {
+        match &self.0 {
+            Frame::None => None,
+            Frame::Passed(t) | Frame::Bound(t, _) => Some(t),
         }
-        let types = if self.types.is_empty() { String::new() } else { format!("{:?}", self.types) };
-        Some((self.bound, types))
     }
 
-    /// The memo spelling of a question asked of another file: the types
-    /// alone. That file's callables bind them afresh as the chase enters
-    /// them, and no window there answers a binding made here.
-    pub(super) fn types_key(&self) -> Option<String> {
-        (!self.types.is_empty()).then(|| format!("{:?}", self.types))
+    /// The memo key: `None` for no arguments bound to no callable.
+    pub(super) fn key(&self) -> Option<CallArgsKey> {
+        let bound = match &self.0 {
+            Frame::Bound(_, at) => Some(*at),
+            _ => None,
+        };
+        let types = self.types().cloned().unwrap_or_default();
+        (!types.0.is_empty() || bound.is_some()).then_some(CallArgsKey { types, bound })
+    }
+
+    /// The memo key of a question asked of another file: the types alone.
+    /// That file's callables bind them as the chase enters them, and no
+    /// window there answers a binding made here.
+    pub(super) fn types_key(&self) -> Option<ArgTypes> {
+        self.types().filter(|t| !t.0.is_empty()).cloned()
     }
 }
 
 impl std::ops::Deref for CallArgs {
     type Target = [InferredType];
     fn deref(&self) -> &[InferredType] {
-        &self.types
+        self.types().map_or(&[], |t| &t.0)
     }
 }
 

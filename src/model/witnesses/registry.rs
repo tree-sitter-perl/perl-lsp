@@ -410,7 +410,7 @@ fn fold_memo_entry_bytes(fk: &FoldMemoKey, answer: &MemoAnswer, effect: &ChaseTr
         MemoAnswer::Reduced(_) => VALUE,
         MemoAnswer::SlotOwners(index) => index.by_class.values().map(|ws| VALUE * (ws.len() + 1)).sum(),
     };
-    SLOT + value + fk.2.as_ref().map_or(0, |a| a.1.len()) + effect.rungs.len() * RUNG
+    SLOT + value + fk.2.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes) + effect.rungs.len() * RUNG
 }
 
 /// What a pass-scoped memo may answer for. Addresses, not ids: the scope
@@ -821,7 +821,7 @@ struct Framed<T> {
 /// (`QueryState::set_aside_answers_through`).
 struct PathAnswers {
     memo: Vec<(MemoKey, MemoEntry)>,
-    fan_outs: Vec<((FanOutKey, Option<String>), MemoEntry)>,
+    fan_outs: Vec<((FanOutKey, Option<super::reducers::ArgTypes>), MemoEntry)>,
 }
 
 /// One step of `expr_ends`'s walk. `OnlyCycle` is an expression whose every
@@ -854,7 +854,7 @@ pub(super) struct QueryState {
     /// already walked this query (`fan_out_node`). The bag-free twins of
     /// `visited` and `memo`.
     fan_outs: super::QueryMap<FanOutKey, u32>,
-    fan_out_memo: super::QueryMap<(FanOutKey, Option<String>), (std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>, u32)>,
+    fan_out_memo: super::QueryMap<(FanOutKey, Option<super::reducers::ArgTypes>), (std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>, u32)>,
     /// Enriched copies consulted during this query — pinned so memo
     /// entries keyed on their bag ADDRESSES stay valid even if the
     /// overlay's eviction drops its own reference mid-query.
@@ -1679,14 +1679,12 @@ impl ReducerRegistry {
         q: &ReducerQuery,
         state: &mut QueryState,
     ) -> std::sync::Arc<ReducedValue> {
-        // A call's arguments belong to the first callable the chase enters
-        // with them: that callable's argument window reads them.
+        // A call's arguments belong to the callable the call reaches
+        // (`CallArgs::entering`).
         if let WitnessAttachment::Symbol(sid) = q.attachment {
-            if !q.args.is_empty() || q.receiver.is_some() {
-                if let Some(args) = q.args.entering(bag, *sid) {
-                    let q = ReducerQuery { args, ..q.clone() };
-                    return with_stack_headroom(|| self.query_rec_on_stack(bag, &q, state));
-                }
+            if let Some(args) = q.args.entering(bag, *sid, q.receiver.is_some()) {
+                let q = ReducerQuery { args, ..q.clone() };
+                return with_stack_headroom(|| self.query_rec_on_stack(bag, &q, state));
             }
         }
         with_stack_headroom(|| self.query_rec_on_stack(bag, q, state))
@@ -4209,7 +4207,7 @@ impl ReducerRegistry {
                 framework: q.framework,
                 arity_hint: exact.then_some(arg_types.len() as u32),
                 receiver: Some(InferredType::ClassName(class.clone())),
-                args: CallArgs::new(arg_types.clone()),
+                args: CallArgs::passed(arg_types.clone()),
                 context: q.context,
             };
             let member = state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
@@ -4352,7 +4350,7 @@ impl ReducerRegistry {
                 framework: q.framework,
                 arity_hint: arity,
                 receiver: recv.clone(),
-                args: CallArgs::new(arg_types.clone()),
+                args: CallArgs::passed(arg_types.clone()),
                 context: q.context,
             };
             state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
@@ -4426,7 +4424,7 @@ impl ReducerRegistry {
             receiver_key(&receiver),
             arity_hint,
         );
-        let v = state.fan_out_node(key, &CallArgs::new(args.to_vec()), |state| {
+        let v = state.fan_out_node(key, &CallArgs::passed(args.to_vec()), |state| {
             names.iter().enumerate().find_map(|(i, name)| {
                 self.free_name_fan_out(idx, name, ask, i == 0, arity_hint, receiver.clone(), args, state)
             })
@@ -4495,7 +4493,7 @@ impl ReducerRegistry {
                 framework,
                 arity_hint,
                 receiver: receiver.clone(),
-                args: CallArgs::new(args.to_vec()),
+                args: CallArgs::passed(args.to_vec()),
                 context: Some(&cached_ctx),
             };
             match &*self.query_rec(&full.witnesses, &q, state) {

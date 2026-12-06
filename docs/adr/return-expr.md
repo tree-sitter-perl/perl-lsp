@@ -205,15 +205,18 @@ states, exactly as before.
   `Projected` edge to its `@_` slot (`visit_decl.rs::push_param_slot`;
   a `method` signature starts at slot 1), so every binding spelling —
   list assign, `shift`, `$_[N]`, signature — reads the one window.
-- **The query substitutes.** `ReducerQuery::args` is a `CallArgs`: the
-  call's argument types and the callable they bind to. Entering a
-  `Symbol(sid)` with arguments or a receiver binds them to that sid
-  (only writeback and call edges point at a `Symbol`, so entering one IS
-  entering the callee of the current call), and every later entry
-  rebinds. The registry materializes `Passed` against the bound call
-  (`registry.rs::passed_window`) only when the window's scope is owned by
-  the bound callable; otherwise it stays unresolved and the stated
-  `Sequence` answers.
+- **The query substitutes.** `ReducerQuery::args` is a `CallArgs`, a
+  typed call frame: only a call mints one (`CallArgs::passed` — an
+  `Invoke`, a free-name ask, or a question that is itself a call, like a
+  method's return on a receiver). The frame is `Passed` until the chase
+  enters a `Symbol`, which binds it (`CallArgs::entering`); entering any
+  other `Symbol` after that — a glob alias, a default's closure, a bridge
+  into a sub nobody called — carries no frame in. So which edges point at
+  a `Symbol` decides nothing: a window reads only the arguments of the
+  call that reached it. The registry materializes `Passed` against the
+  bound call (`registry.rs::passed_window`) only when the window's scope
+  is owned by the bound callable; otherwise it stays unresolved and the
+  stated `Sequence` answers.
 - **Method index rule.** A call passes `[receiver?] ++ args`. Under a
   receiver, the window's stated head (`known`: the `FirstParam` a method
   is minted with) stands for slot 0 — receiver handling is unchanged —
@@ -226,7 +229,8 @@ states, exactly as before.
   callable (`call_binds_site`) and is nothing otherwise, so no build pass
   reads a type to decide it.
 - **Cost.** Arguments are in the answer-memo keys (in-query, fold memo,
-  fan-out, session, sweep) but not in the cycle keys, so a recursive call
+  fan-out, session, sweep) by value — `ArgTypes`, shared, hashed as the
+  types themselves, never a rendering — but not in the cycle keys, so a recursive call
   with new argument types still terminates on the frame. Calls passing
   different argument types no longer share an answer. The conclusion bake
   probes the binder with one argument too, so an argument-dependent

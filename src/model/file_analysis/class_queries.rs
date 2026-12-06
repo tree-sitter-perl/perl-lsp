@@ -175,7 +175,7 @@ impl FileAnalysis {
             framework,
             arity_hint: arg_count.map(|n| n as u32),
             receiver: Some(receiver.clone()),
-            args: Default::default(),
+            args: crate::model::witnesses::CallArgs::passed(Vec::new()),
             context: Some(&ctx),
         };
         let reg = ReducerRegistry::with_defaults();

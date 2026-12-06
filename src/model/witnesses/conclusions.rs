@@ -334,7 +334,7 @@ impl ConclusionMap {
                     framework: FrameworkFact::Plain,
                     arity_hint: arity,
                     receiver: receiver.cloned(),
-                    args: CallArgs::new(args.to_vec()),
+                    args: CallArgs::passed(args.to_vec()),
                     context: None,
                 };
                 match super::reducers::eval_return_expr(re, &q) {
@@ -934,7 +934,7 @@ fn bake_one(
                 framework: FrameworkFact::Plain,
                 arity_hint: arity,
                 receiver,
-                args: CallArgs::new(args),
+                args: CallArgs::passed(args),
                 // The file's own context, with `module_index: None` — see
                 // `bake_in_context`. The index stays withheld by design; the
                 // rest is what lets a local parent chain resolve at all.

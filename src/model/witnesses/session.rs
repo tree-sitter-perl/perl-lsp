@@ -53,7 +53,7 @@ struct CandidateKey {
     receiver: Option<String>,
     arity: Option<u32>,
     /// `CallArgs::types_key`.
-    args: Option<String>,
+    args: Option<super::reducers::ArgTypes>,
     point: Option<ReadPoint>,
     framework: FrameworkFact,
 }
@@ -71,7 +71,7 @@ pub struct ConsultVerdictKey {
     pub receiver: Option<String>,
     pub arity: Option<u32>,
     /// `CallArgs::types_key`.
-    pub args: Option<String>,
+    pub args: Option<super::reducers::ArgTypes>,
     pub framework: FrameworkFact,
 }
 
