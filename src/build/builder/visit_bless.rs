@@ -178,4 +178,30 @@ impl<'a> Builder<'a> {
             crate::model::witnesses::WitnessAttachment::Expr(node_to_span(class_node)),
         )))
     }
+
+    /// A `bless` whose class argument is a value, not a spelling (`bless
+    /// {…}, ref $obj`): under a call into the sub around it, the class that
+    /// value names, read from the bag with the call's arguments bound
+    /// (`ReturnExpr::Called`). The build-time reading stays as the answer
+    /// outside a call.
+    pub(super) fn push_bless_class_read(&mut self, bless_node: Node<'a>, class_node: Node<'a>) {
+        use crate::model::witnesses::{ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        if self.bless_class_spelled(class_node).is_some() {
+            return;
+        }
+        let class_node = crate::cst::peel_groups(class_node);
+        self.emit_expr_witness(class_node);
+        let span = node_to_span(bless_node);
+        let w = Witness {
+            attachment: WitnessAttachment::Expr(span),
+            source: WitnessSource::Builder("bless_class".into()),
+            payload: WitnessPayload::ReturnExpr(ReturnExpr::Called(Box::new(ReturnExpr::New(Box::new(
+                ReturnExpr::Of(WitnessAttachment::Expr(node_to_span(class_node))),
+            ))))),
+            span,
+        };
+        if !self.bag.for_attachment(&w.attachment).iter().any(|o| o.payload == w.payload) {
+            self.push_witness(w);
+        }
+    }
 }

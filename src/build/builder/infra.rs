@@ -88,7 +88,7 @@ impl<'a> Builder<'a> {
     // by source position (on the whole-program branch, design/whole-program-residuals.md);
     // a late seed would then lose to the shifts below it and this replay goes.
     pub(super) fn seed_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<InferredType>) {
-        self.push_arg_window(scope, span, window.clone());
+        self.push_arg_window(scope, span, window.clone(), Some(0));
         let consumes: Vec<(Point, bool)> = self
             .arg_head_consumes
             .iter()
@@ -96,18 +96,36 @@ impl<'a> Builder<'a> {
             .map(|(_, at, conditional)| (*at, *conditional))
             .collect();
         let mut window = window;
+        let mut from = Some(0u32);
         for (at, conditional) in consumes {
             window = if conditional { Vec::new() } else { window.into_iter().skip(1).collect() };
-            self.push_arg_window(scope, Span { start: at, end: at }, window.clone());
+            from = from.filter(|_| !conditional).map(|k| k + 1);
+            self.push_arg_window(scope, Span { start: at, end: at }, window.clone(), from);
         }
     }
 
-    fn push_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<InferredType>) {
+    /// `@_` at `span` is `window` as the sub states it, and — where `from`
+    /// knows its position — what a call passes from slot `from` on past it
+    /// (`ReturnExpr::Passed`, resolved only under a call). Every parameter
+    /// binding reads `@_` positionally, so this one fact is each parameter's.
+    // TODO(arg-window-writes): a write to `@_` itself (`@_ = (…)`, `local
+    // @_`) retires the TC window but not the `Passed` one standing before it,
+    // so a call still reads its own arguments past such a write. Owner rule:
+    // the write mints a `Passed { from: None }` at its site, as a `shift`
+    // that may not have run does.
+    fn push_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<InferredType>, from: Option<u32>) {
+        use crate::model::witnesses::{ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         self.push_type_constraint(TypeConstraint {
             variable: "@_".into(),
             scope,
             constraint_span: span,
-            inferred_type: InferredType::Sequence(window.into()),
+            inferred_type: InferredType::Sequence(window.clone().into()),
+        });
+        self.push_witness(Witness {
+            attachment: WitnessAttachment::Variable { name: "@_".into(), scope },
+            source: WitnessSource::Builder("arg_window".into()),
+            payload: WitnessPayload::ReturnExpr(ReturnExpr::Passed { from, known: window }),
+            span: Span { start: span.start, end: span.start },
         });
     }
 
