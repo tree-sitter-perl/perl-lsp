@@ -513,20 +513,16 @@ impl<'a> Builder<'a> {
             }
         }
         // A topic-route DSL's scope function (`group { … }` in lite)
-        // brackets the implicit base. The span is recorded so the
-        // fold-phase pattern dispatch replays the topic-route base
-        // stack in document order. The function's NAME comes from the
+        // brackets the implicit base, and its verbs read the base in
+        // force (`link_topic_route_bases`). The names come from the
         // plugin manifest.
-        let lite_group = self
-            .active_topic_dsl()
-            .map(|d| d.group_fn.clone())
-            .is_some_and(|g| {
-                node.field(Field::Function)
-                    .and_then(|f| f.utf8_text(self.source).ok())
-                    == Some(g.as_str())
-            });
-        if lite_group {
-            self.topic_group_spans.push(node_to_span(node));
+        if let Some(dsl) = self.active_topic_dsl() {
+            let called = node.field(Field::Function).and_then(|f| f.utf8_text(self.source).ok());
+            if called == Some(dsl.group_fn.as_str()) {
+                self.topic_group_spans.push(node_to_span(node));
+            } else if called.is_some_and(|c| dsl.verbs.iter().any(|v| v == c)) {
+                self.topic_verb_calls.push(node_to_span(node));
+            }
         }
         // If `modifier_invocant_pos` wasn't consumed by a nested `visit_anonymous_sub`
         // (malformed or modifier-without-sub-body code), clear it so it doesn't leak
@@ -630,12 +626,7 @@ impl<'a> Builder<'a> {
         self.record_isa_write(arr_name, first, edit, values);
         if verb != "push" { return; }
         // Generic array contribution — `push @arr, X, Y` extends
-        // `@arr`'s `Sequence` shape. Walk-time projection: resolve
-        // each X / Y through `emit_expr_witness + bag_query_expr_span`,
-        // look up the running Sequence for `@arr` in scope, append.
-        // Latest-wins Variable witness keeps the running answer
-        // queryable at any later point. Tuple shape only — no
-        // homogeneous/heterogeneous classification yet.
+        // `@arr`'s `Sequence` shape, one slot per pushed value.
         self.emit_array_push_contribution(arr_name, &children[1..]);
 
         let is_export = arr_name.ends_with("@EXPORT") && !arr_name.ends_with("@EXPORT_OK");
@@ -1195,17 +1186,13 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Queue an array contribution for the worklist's re-emittable
-    /// pass. We can't resolve method-call return types at walk time
-    /// (phase 6 fills them); we just record the contribution shape
-    /// and let `emit_array_push_witnesses` re-emit each iteration.
+    /// Queue an array contribution for `emit_array_push_witnesses`,
+    /// which runs after the fold's passes.
     pub(super) fn emit_array_push_contribution(&mut self, arr_name: &str, args: &[Node<'a>]) {
         if args.is_empty() { return; }
         let scope = self.current_scope();
-        // Emit the Expr(span) witness for each arg now — the worklist
-        // will look them up by span later. Walk-time emission is the
-        // contract for "this expression's type is queryable from the
-        // bag once the worklist settles."
+        // Emit the Expr(span) witness for each arg now; the post-fold
+        // pass looks them up by span.
         let spans: Vec<Span> = args
             .iter()
             .map(|n| {
@@ -1217,18 +1204,9 @@ impl<'a> Builder<'a> {
             .push((scope, arr_name.to_string(), spans));
     }
 
-    /// Post-fold pass: drain `pending_array_pushes`'s queued
-    /// contributions into `Variable{arr_name, scope} +
-    /// InferredType(Sequence(...))` witnesses. Runs once after
-    /// `fold_to_fixed_point` (which fills `invocant_class`) +
-    /// `emit_method_call_return_edges` (which publishes
-    /// `Expression(refidx) → Edge(Member{...})`), so by
-    /// the time we read each contribution's type, the method-call
-    /// chain has resolved end-to-end. Each contribution's
-    /// `Expr(span)` was queued by `emit_expr_witness` at walk time
-    /// and resolved by `resolve_forward_expr_witnesses` post-walk,
-    /// so `bag_query_expr_span` chases through to the materialized
-    /// type — no per-pass backfill needed here.
+    /// Drain `pending_array_pushes`'s queued contributions into one
+    /// `Variable{arr_name, scope} → Tuple(Expr(arg)…)` witness per array:
+    /// the pushed values, each read at query time, a slot per value.
     pub(super) fn emit_array_push_witnesses(&mut self) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         self.bag.remove_by_source_tag("array_push");
@@ -1250,11 +1228,6 @@ impl<'a> Builder<'a> {
         for key in order {
             let spans = grouped.remove(&key).expect("keyed on insert");
             let (scope, name) = key;
-            let resolved: Vec<InferredType> = spans
-                .iter()
-                .filter_map(|sp| self.bag_query_expr_span(*sp))
-                .collect();
-            if resolved.is_empty() { continue; }
             // Zero-span "applies forever after this point" — matches
             // the chain-assignment / TC-mirror convention. A
             // non-zero scoped span would get filtered out by
@@ -1265,7 +1238,7 @@ impl<'a> Builder<'a> {
             self.push_witness(Witness {
                 attachment: WitnessAttachment::Variable { name, scope },
                 source: WitnessSource::Builder("array_push".into()),
-                payload: WitnessPayload::InferredType(InferredType::Sequence(resolved)),
+                payload: WitnessPayload::Tuple(spans.iter().map(|sp| WitnessAttachment::Expr(*sp)).collect()),
                 span: zero,
             });
         }
@@ -1356,6 +1329,7 @@ impl<'a> Builder<'a> {
                     opaque_return: false,
                     is_constant: false,
                     lexical: false,
+                    returns_own_keys: false,
                 },
                 Namespace::Language,
                 target_pkg,
@@ -1429,6 +1403,7 @@ impl<'a> Builder<'a> {
                             opaque_return: false,
                             is_constant: false,
                             lexical: false,
+                            returns_own_keys: false,
                         },
                         Namespace::Language,
                         Some(dst_pkg),
@@ -1442,12 +1417,8 @@ impl<'a> Builder<'a> {
     /// scalar holding a coderef)? The gate for glob-assign symbol synthesis.
     pub(super) fn glob_rhs_is_sub(&self, right: Node<'a>) -> bool {
         match right.kind_of() {
-            Kind::AnonymousSubroutineExpression => true,
-            // `\&name` / `\&$var` — a code ref. `refgen_expression > function`.
-            Kind::RefgenExpression => right
-                .named_child(0)
-                .map(|c| c.is(Kind::Function))
-                .unwrap_or(false),
+            // `sub {...}`, `\&name` / `\&$var`.
+            _ if crate::cst::is_written_callable(right) => true,
             // `*name = $coderef;` — a scalar presumed to hold a code ref. The
             // LHS-name gate keeps this from over-firing on truly-dynamic globs.
             Kind::Scalar => true,

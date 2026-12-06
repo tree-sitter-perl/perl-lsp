@@ -411,6 +411,134 @@ fn inferred_type_has_no_production_caller() {
     );
 }
 
+/// A recursion is read by opening it (`Held::open`, the drills): its
+/// equations and back-references mean nothing outside the recursion that
+/// binds them, so nothing outside the type's own module names them. The
+/// compiler holds the reads (`Held::term` and `Recursion`'s accessors are
+/// module-private); this holds the patterns
+/// (`docs/adr/structural-shapes.md`).
+#[test]
+fn a_recursion_is_named_only_by_the_type_module() {
+    let files: Vec<(String, String)> = source_files()
+        .into_iter()
+        .map(|(path, _, _)| (path.to_string_lossy().to_string(), fs::read_to_string(&path).unwrap()))
+        .filter(|(rel, _)| !rel.contains("model/file_analysis/") && !rel.ends_with("layering_tests.rs"))
+        .collect();
+    let seen = count_lines(&files, &|l| {
+        ["::Rec(", "::RecVar(", "RecVar(", "DefIndex", "Recursion {"].iter().any(|n| l.contains(n))
+    });
+    assert!(seen.is_empty(), "a recursion's internals named outside model/file_analysis: {seen:?}");
+}
+
+/// A type query is answered with the index the asker holds: a chain
+/// through another file resolves only there, so an asker that passes
+/// `None` gets an in-file guess and stores or shows it as the answer. The
+/// index-less wrappers are `#[cfg(test)]`; this pins the production calls
+/// that still pass `None`, each with the reason it reads one file alone.
+/// Count-exact, shrink-only.
+#[test]
+fn type_queries_take_the_askers_index() {
+    const ENTRIES: &[&str] = &["inferred_type_via_bag_ctx", "sub_return_type_at_arity_ctx", "symbol_return_type_via_bag_ctx"];
+    const SITES: &[(&str, usize, &str)] = &[
+        ("model/file_analysis/queries.rs", 2, "the `#[cfg(test)]` wrappers `inferred_type_via_bag` and `sub_return_type_at_arity`"),
+        ("model/file_analysis/class_queries.rs", 1, "`symbol_return_type_stated`: what the file states, for the Surface, descent and the cross-file chase"),
+        ("build/query_extract/skeleton.rs", 1, "a build has no index: the slot owner is TODO(slot-owner-deferred)"),
+    ];
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found: Vec<(String, usize)> = Vec::new();
+    for (path, _layer, stem) in source_files() {
+        let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        if stem.ends_with("_tests") || stem.ends_with("_test") || stem == "tests" || rel.contains("/tests/") {
+            continue;
+        }
+        let code = without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()));
+        let mut n = 0;
+        for entry in ENTRIES {
+            let needle = format!("{entry}(");
+            for (at, _) in code.match_indices(&needle) {
+                if code[..at].ends_with("fn ") {
+                    continue;
+                }
+                if call_args(&code, at + needle.len() - 1).last().is_some_and(|a| a == "None") {
+                    n += 1;
+                }
+            }
+        }
+        if n > 0 {
+            found.push((rel, n));
+        }
+    }
+    found.sort();
+    let mut want: Vec<(String, usize)> = SITES.iter().map(|(p, n, _)| (p.to_string(), *n)).collect();
+    want.sort();
+    assert_eq!(found, want, "a type query passes no index: hand it the asker's (`Some(idx)`), or add the site with the reason it reads one file alone");
+}
+
+/// The build reads no type: it records syntax, edges and witnesses, and a
+/// type is the registry's answer at the read, with the asker's index
+/// (`docs/adr/bag-canonical.md`). A build that asks the registry answers
+/// without the index and freezes the guess into what it records. This pins
+/// every type query reachable from `src/build/`, each with the reason it is
+/// there. Count-exact, shrink-only.
+#[test]
+fn the_build_reads_no_type() {
+    const ENTRIES: &[&str] = &[
+        "ReducerRegistry",
+        "ReducerQuery",
+        "query_variable_type",
+        "query_variable_place",
+        "query_place_type",
+        "query_sub_return_type",
+        "inferred_type_via_bag",
+        "inferred_type_via_bag_ctx",
+        "sub_return_type_at_arity",
+        "sub_return_type_at_arity_ctx",
+        "symbol_return_type_stated",
+        "symbol_return_type_via_bag_ctx",
+        "expr_type_at_span",
+        "method_call_return_type_via_bag",
+        "find_method_return_type",
+    ];
+    const SITES: &[(&str, usize, &str)] = &[
+        ("build/query_extract/skeleton.rs", 2, "a slot's owner is read from its receiver at extraction: TODO(slot-owner-deferred)"),
+        ("build/cursor_sentinel.rs", 1, "cursor time, not the build: it runs on a finished analysis with the asker's index"),
+    ];
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found: Vec<(String, usize)> = Vec::new();
+    for (path, _layer, stem) in source_files() {
+        let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        if !rel.starts_with("build/")
+            || stem.ends_with("_tests")
+            || stem.ends_with("_test")
+            || stem == "tests"
+            || rel.contains("/tests/")
+        {
+            continue;
+        }
+        let code = without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()));
+        let n: usize = ENTRIES
+            .iter()
+            .map(|entry| {
+                code.match_indices(entry)
+                    .filter(|(at, m)| {
+                        let before = code[..*at].chars().next_back();
+                        let after = code[at + m.len()..].chars().next();
+                        !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                            && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                    })
+                    .count()
+            })
+            .sum();
+        if n > 0 {
+            found.push((rel, n));
+        }
+    }
+    found.sort();
+    let mut want: Vec<(String, usize)> = SITES.iter().map(|(p, n, _)| (p.to_string(), *n)).collect();
+    want.sort();
+    assert_eq!(found, want, "the build asks for a type: record an edge or a witness the registry opens at the read, never the answer");
+}
+
 /// `Never` is a projection of the effect lane, made where the registry
 /// answers an expression or a call and nowhere else (`docs/adr/cfg-tier.md`
 /// §Effects, §Unbinding). A builtin row, a declared type, a plugin override or a
@@ -1320,6 +1448,35 @@ fn the_bake_gate_has_one_reader() {
     );
 }
 
+/// A key's owners are a set read at query time (`KeyOwners`,
+/// `docs/adr/structural-shapes.md` §Whose keys a held value carries): a
+/// lexical's group stamped on its ref is one member of that set, never the
+/// answer. A reader that takes the stamp as the owner answers with the
+/// holder alone and drops the value it holds, so outside the build and the
+/// ladder the stamp is read only verbatim (a link to a def minted under the
+/// same stamp) or for its absence. `bound_call`, the one-call shortcut the
+/// set replaced, has no reader.
+#[test]
+fn key_owner_stamps_are_read_through_the_ladder() {
+    let files = layer_files(&[Layer::Model, Layer::Index, Layer::Lsp]);
+    let seen = count_lines(&files, &|l| l.contains(".hash_key_owner()"));
+    let drift = allowlist_drift(
+        "key-owner stamp read outside the ladder",
+        &seen,
+        &[
+            ("model/file_analysis/key_owners.rs", 2, "the ladder: a stamp other than a group is exclusive; a group closes the set"),
+            ("model/file_analysis/core_types.rs", 2, "the bake gate (a group is unbaked) and the row seed's owner column"),
+            ("model/file_analysis/cursor_queries.rs", 1, "absence of a stamp: an unbound call-argument key"),
+            ("model/file_analysis/lifecycle.rs", 1, "verbatim: links a ref to the def minted under the same stamp"),
+            ("model/file_analysis/sym_index.rs", 1, "verbatim: the refs stamped with one owner"),
+        ],
+    );
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+    let all = layer_files(&[Layer::Util, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp]);
+    let bound = count_lines(&all, &|l| l.contains("bound_call(") || l.contains("fn bound_call"));
+    assert!(bound.is_empty(), "`bound_call` is retired; read the owners with `key_owner`: {bound:?}");
+}
+
 /// Rule: the process leaves through `ghost_stats::exit_flushed`, never bare
 /// `process::exit`. A bare exit skips destructors, which silently discards
 /// everything the run measured — and the failure rots, because the next exit
@@ -1441,7 +1598,7 @@ fn language_spellings_have_one_home() {
         ("index/module_cache/sql.rs", 1, "the LIKE statement's `ESCAPE` clause — SQL syntax, not a language spelling"),
         ("model/conventions.rs", 7, "Perl's home: `PERL_SPELLINGS`, `Sigil::char` and the sigil sites, plus the test's php-shaped fixture spellings and its use-map assertion"),
         ("model/file_analysis/class_queries.rs", 1, "Perl sigil trim on a Corinna field (legacy)"),
-        ("model/file_analysis/completion.rs", 10, "Perl sigils re-derived outside conventions.rs — legacy, shrink-only"),
+        ("model/file_analysis/completion.rs", 7, "Perl sigils re-derived outside conventions.rs — legacy, shrink-only"),
         ("model/file_analysis/cursor_queries.rs", 3, "Perl sigil sites (legacy)"),
         ("model/file_analysis/enrichment.rs", 1, "Perl sigil on a hash-key access (legacy)"),
         ("model/file_analysis/invocants.rs", 3, "Perl sigil sites (legacy)"),
@@ -1760,6 +1917,7 @@ fn file_roles_are_read_from_the_record() {
         ("index/module_index/file_records.rs", 1, "the accessor"),
         ("index/module_index/lookup.rs", 1, "`CrossFileLookup::file_role` for the index"),
         ("model/file_analysis/cross_file.rs", 1, "`ScopedLookup` delegates to the index it scopes"),
+        ("model/witnesses/index_reads.rs", 1, "`IndexReads` delegates to the index it reads through"),
         ("index/module_index/index_core.rs", 3, "the name slot ranks a workspace candidate first (`derive_slot`, \
           a landing's shadow check) and the tier never lands a file the project registered (`tier_providers`)"),
         ("index/module_index/registration.rs", 2, "`for_each_registered_file` is the workspace sweep; \
@@ -1778,6 +1936,32 @@ fn file_roles_are_read_from_the_record() {
         ("index/module_index/lookup.rs", 1, "`for_each_cached_file`: every held file, every role"),
     ];
     drift.extend(allowlist_drift("sweep over the path home", &seen, allow));
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
+/// A chase reaches the index only through `IndexReads`, which records each
+/// question as an exit: `BagContext` carries the handle, never the index.
+/// A raw `CrossFileLookup` in the witnesses module is a way around it, so
+/// every mention is allowlisted with what it receives.
+#[test]
+fn the_chase_reads_the_index_through_its_handle() {
+    let files: Vec<(String, String)> = layer_files(&[Layer::Model])
+        .into_iter()
+        .filter(|(rel, _)| rel.starts_with("model/witnesses/"))
+        .collect();
+    let seen = count_lines(&files, &|l| l.contains("CrossFileLookup"));
+    let allow: &[(&str, usize, &str)] = &[
+        ("model/witnesses/index_reads.rs", 7, "the handle itself"),
+        ("model/witnesses/registry.rs", 14, "a memo scope keyed by the index it was opened on (identity only), \
+          a request's scope and the key-owner entries it admits (the pinned index's identity and \
+          resolution epoch, read to file an answer, never to answer one), and consult helpers handed the \
+          handle's own `lookup()`, among them the two that remember a candidate's answer once its \
+          passes have closed"),
+        ("model/witnesses/session.rs", 15, "resolution sessions keyed by the index's identity; the consult \
+          passes the handle's `lookup()`"),
+        ("model/witnesses/closedness.rs", 5, "certificates built and checked by the consult, from the handle"),
+    ];
+    let drift = allowlist_drift("raw index in the witnesses module", &seen, allow);
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 
@@ -1879,14 +2063,12 @@ fn positional_reads_skip_grammar_extras() {
     });
     let allow: &[(&str, usize, &str)] = &[
         ("build/builder/arity.rs", 9, "legacy: inside nodes that hold no extra, or kind-gated"),
-        ("build/builder/chain.rs", 4, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/emit.rs", 10, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/extract.rs", 6, "legacy: inside nodes that hold no extra, or kind-gated"),
-        ("build/builder/fold.rs", 1, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/frameworks.rs", 5, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/narrowing.rs", 1, "legacy: inside nodes that hold no extra, or kind-gated"),
-        ("build/builder/visit_bless.rs", 3, "legacy: inside nodes that hold no extra, or kind-gated"),
-        ("build/builder/visit_calls.rs", 41, "legacy: inside nodes that hold no extra, or kind-gated"),
+        ("build/builder/visit_bless.rs", 2, "legacy: inside nodes that hold no extra, or kind-gated"),
+        ("build/builder/visit_calls.rs", 40, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/visit_decl.rs", 16, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/visit_method.rs", 4, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/visit_use.rs", 16, "legacy: inside nodes that hold no extra, or kind-gated"),
@@ -1899,6 +2081,33 @@ fn positional_reads_skip_grammar_extras() {
         ("lsp/cursor_context.rs", 4, "the Perl cursor detector (rule #6): legacy"),
     ];
     let drift = allowlist_drift("positional reads (NodeExt::elements)", &seen, allow);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
+/// The callable a value passes is read through `Builder::passed_callable`
+/// (a `sub {...}` or `\&name` as written, or the one a constant-folded
+/// scalar holds), and "a callable as written" is `cst::is_written_callable`.
+/// A fresh anonymous-sub or code-refgen kind check in the builder answers
+/// for the written spelling only and misses the held one. The sites left
+/// are walk dispatch, scope and node-kind lists, and the producers of a
+/// callable's own witness. Shrink-only.
+#[test]
+fn callables_are_read_through_passed_callable() {
+    let files = layer_files(&[Layer::Build]);
+    let seen = count_lines(&files, &|l| {
+        l.contains("Kind::AnonymousSubroutineExpression") || l.contains("RefgenOperand::Code")
+    });
+    let allow: &[(&str, usize, &str)] = &[
+        ("build/builder/arity.rs", 1, "the arity branch a callable body opens: a node-kind list"),
+        ("build/builder/emit.rs", 2, "a written callable's own Expr witness (mints its symbol)"),
+        ("build/builder/extract.rs", 1, "a sub body's block: a node-kind list"),
+        ("build/builder/frameworks.rs", 1, "Sub::Exporter generator values to skip: a value-shape list"),
+        ("build/builder/infra.rs", 1, "`coderef_return_edge_for`, reached with the passed callable"),
+        ("build/builder/plugin_emit.rs", 1, "params of the callable `passed_callable` returned"),
+        ("build/builder/visit_calls.rs", 1, "Exporter::Declare pair-form signal: any reference value, not a callable read"),
+        ("build/builder/visit_decl.rs", 2, "walk dispatch and the scope-creator list"),
+    ];
+    let drift = allowlist_drift("callable kind checks (Builder::passed_callable)", &seen, allow);
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 
@@ -1970,10 +2179,9 @@ fn build_facts_are_not_keyed_by_position() {
         }
     }
     let allow: &[(&str, usize, &str)] = &[
-        ("build/builder/fold.rs", 1, "a per-pass index over the bag's typed-variable witnesses, by the point each lands at: a witness is model data with a span and no node"),
         ("build/builder/joins.rs", 2, "a join minted once per place, construct and role, by the `Join` attachment's own key: the construct's span is the region the query tier reads a join by (`join_may_be`, `loop_carries`), and the model's planner names a construct by it"),
         ("build/builder/mod.rs", 5, "a slot write's stored value by the key's span, read back from the write's ref, which holds a span and no node (TODO(ref-site-links)); `use`, dispatch and method-call emissions deduplicated by the span the emission names, a plugin's own data with no node behind it; the arms a test narrows a place over, by the arm's span, as the model's join planner names an arm"),
-        ("build/builder/pattern_dispatch.rs", 3, "a match seen again in a later round, by the union of its captures' spans, which is no one node (walk and fold); a pattern's owner by pattern index, not a position"),
+        ("build/builder/pattern_dispatch.rs", 2, "a match seen again in a later round, by the union of its captures' spans, which is no one node; a pattern's owner by pattern index, not a position"),
         ("build/cpp_reparse/defs.rs", 1, "a sorted keyword table, not a position"),
         ("build/cpp_reparse/mod.rs", 1, "the splice map: a transformed byte offset to the source's, a map between two texts"),
         ("build/dependency_map.rs", 1, "a dependency map's name table, searched by name, not a position"),
@@ -2591,4 +2799,45 @@ fn recursive_bag_walks_grow_their_own_stack() {
         }
     }
     assert!(unguarded.is_empty(), "recursive bag walks without their own guard: {unguarded:?}");
+}
+
+/// The answer memo names an analysis' content by its lanes' generations
+/// (`FileAnalysis::content_generation`), so every `&mut` access to the ref
+/// and symbol tables must draw a fresh one: a mutator that skips the bump
+/// lets a remembered key-owner answer be served for content it never saw.
+/// Each `&mut self` fn in the two lane files opens with `self.touched();`
+/// or is allowlisted with why it needs none.
+#[test]
+fn lane_mutators_move_their_generation() {
+    let allow: &[(&str, &str, &str)] = &[
+        ("ref_table.rs", "touched", "the bump itself"),
+        ("ref_table.rs", "index_keys", "private, reached only from `push` / `rekey`, which bump"),
+        ("ref_table.rs", "adopt_text_refs", "on `FileAnalysis`: mutates through `RefTable::push`"),
+        ("symbol_table.rs", "touched", "the bump itself"),
+        ("symbol_table.rs", "adopt_path_symbols", "on `FileAnalysis`: mutates through `SymbolTable::push`"),
+        ("symbol_table.rs", "symbols_mut", "on `FileAnalysis`: hands out `SymbolTable::as_mut_slice`"),
+    ];
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/model/file_analysis");
+    let mut bad = Vec::new();
+    let mut allowed_seen = 0;
+    for file in ["ref_table.rs", "symbol_table.rs"] {
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        for (i, l) in lines.iter().enumerate() {
+            let Some(at) = l.find("fn ") else { continue };
+            if !l.contains("(&mut self") {
+                continue;
+            }
+            let name: String = l[at + 3..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            if allow.iter().any(|(f, n, _)| *f == file && *n == name) {
+                allowed_seen += 1;
+                continue;
+            }
+            if lines.get(i + 1).map(|n| n.trim()) != Some("self.touched();") {
+                bad.push(format!("{file}:{} `{name}` takes &mut self without `self.touched();` first", i + 1));
+            }
+        }
+    }
+    assert_eq!(allowed_seen, allow.len(), "an allowlisted mutator is gone: shrink the list");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

@@ -29,6 +29,7 @@ fn a_baked_conclusion_agrees_with_the_live_chase() {
         ("literal returns", "package L;\nsub s { return 'x' }\nsub n { return 1 }\n1;\n"),
         ("inheritance", "package P;\nsub mk { my $c = shift; return bless {}, $c }\npackage C2;\nour @ISA = ('P');\n1;\n"),
         ("branch arms", "package B;\nsub pick { my $c = shift; if ($c) { return 'a' } else { return 'b' } }\n1;\n"),
+        ("getter defaults", "package G;\nuse Mojo::Base -base;\nhas ua => sub { 'x' };\nhas n => 5;\nhas o => sub { my $self = shift; $self->n };\n1;\n"),
     ];
 
     let registry = ReducerRegistry::with_defaults();
@@ -43,15 +44,7 @@ fn a_baked_conclusion_agrees_with_the_live_chase() {
             };
             let live = registry.query(
                 &fa.witnesses,
-                &ReducerQuery {
-                    attachment: att,
-                    point: None,
-                    framework: FrameworkFact::Plain,
-                    arity_hint: None,
-                    receiver: None,
-                    args: Default::default(),
-                    context: None,
-                },
+                &ReducerQuery::new(att, FrameworkFact::Plain, None),
             );
             let live = match live {
                 ReducedValue::Type(t) => Some(t),
@@ -151,15 +144,9 @@ fn a_return_that_reads_the_bag_is_not_baked_as_syntax() {
     let receiver = crate::model::file_analysis::InferredType::ClassName("Z".to_string());
     let live = registry.query(
         &fa.witnesses,
-        &ReducerQuery {
-            attachment: &att,
-            point: None,
-            framework: FrameworkFact::Plain,
-            arity_hint: Some(1),
-            receiver: Some(receiver.clone()),
-            args: Default::default(),
-            context: None,
-        },
+        &ReducerQuery::new(&att, FrameworkFact::Plain, None)
+            .with_arity(Some(1))
+            .with_receiver(Some(receiver.clone())),
     );
     assert!(matches!(live, ReducedValue::Type(_)), "the live chase types the setter: {live:?}");
     let baked = map.evaluate(&key, Some(&receiver), Some(1), &[]);
@@ -167,6 +154,32 @@ fn a_return_that_reads_the_bag_is_not_baked_as_syntax() {
         !matches!(baked, Outcome::None),
         "the map answered a proven None for the setter the live chase types: {:?}",
         map.get(&key),
+    );
+}
+
+/// A getter that returns its default's value (`Defined(Of(Expr(default)))`)
+/// stores the leaf the way the leaf bakes: a constant default is written in
+/// place and the getter is a `ReturnOf` the map evaluates; a default that
+/// reads `$self` keeps the getter a decode.
+#[test]
+fn a_return_s_constant_leaf_bakes_in_place() {
+    let fa = analyze(
+        "package G;\nuse Mojo::Base -base;\nhas ua => sub { 'x' };\nhas o => sub { my $self = shift; $self->ua };\n1;\n",
+    );
+    let registry = ReducerRegistry::with_defaults();
+    let map = bake(&fa.witnesses, &registry, &fa.packages.keys().cloned().collect());
+    let key = |name: &str| {
+        ConclusionKey::from_attachment(&WitnessAttachment::returns_of("G".to_string(), name.to_string())).expect("a member key")
+    };
+    assert!(
+        matches!(map.get(&key("ua")), Some(Conclusion::ReturnOf(_))),
+        "a constant default bakes the getter: {:?}",
+        map.get(&key("ua"))
+    );
+    assert!(
+        !matches!(map.get(&key("o")), Some(Conclusion::ReturnOf(_)) | Some(Conclusion::Value(_))),
+        "a default that reads its receiver stays open: {:?}",
+        map.get(&key("o"))
     );
 }
 
@@ -465,7 +478,7 @@ fn residuals_for(fa: &FileAnalysis, class: &str, name: &str) -> Option<Vec<Concl
         package_framework: &fa.packages,
         // Withheld: this is what makes the chase EXIT rather than answer, and
         // the exit is the thing being recorded.
-        module_index: None,
+        index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &fa.packages,
         app_surface_consumers: &fa.plugin.app_surface_consumers,
         lattice: crate::model::conventions::lattice_for(&fa.language),
@@ -477,15 +490,7 @@ fn residuals_for(fa: &FileAnalysis, class: &str, name: &str) -> Option<Vec<Concl
     registry
         .query_with_residuals(
             &fa.witnesses,
-            &ReducerQuery {
-                attachment: &att,
-                point: None,
-                framework: FrameworkFact::Plain,
-                arity_hint: None,
-                receiver: None,
-                args: Default::default(),
-                context: Some(&ctx),
-            },
+            &ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx)),
         )
         .1
 }
@@ -803,7 +808,7 @@ fn returns_under(fa: &FileAnalysis, class: &str, name: &str, receiver: &str) -> 
         scopes: &fa.scopes,
         symbols: fa.symbols(),
         package_framework: &fa.packages,
-        module_index: None,
+        index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &fa.packages,
         app_surface_consumers: &fa.plugin.app_surface_consumers,
         lattice: crate::model::conventions::lattice_for(&fa.language),
@@ -812,15 +817,8 @@ fn returns_under(fa: &FileAnalysis, class: &str, name: &str, receiver: &str) -> 
     let att = WitnessAttachment::returns_of(class.to_string(), name.to_string());
     registry.query(
         &fa.witnesses,
-        &ReducerQuery {
-            attachment: &att,
-            point: None,
-            framework: FrameworkFact::Plain,
-            arity_hint: None,
-            receiver: Some(crate::model::file_analysis::InferredType::ClassName(receiver.to_string())),
-            args: Default::default(),
-            context: Some(&ctx),
-        },
+        &ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx))
+            .with_receiver(Some(crate::model::file_analysis::InferredType::ClassName(receiver.to_string()))),
     )
 }
 
@@ -844,3 +842,4 @@ fn a_memo_answer_stays_its_own_receivers() {
         }
     }
 }
+

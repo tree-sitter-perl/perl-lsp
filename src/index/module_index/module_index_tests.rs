@@ -853,6 +853,58 @@ fn enrichment_cycle_terminates_and_declines_deterministically() {
 fn enriched_present_default_is_the_raw_bag() {
     struct Bare(Arc<CachedModule>);
     impl crate::model::file_analysis::CrossFileLookup for Bare {
+        crate::model::file_analysis::lookup_defaults!(
+            identity,
+            resolution_epoch,
+            restamp_owed,
+            flush_epoch,
+            class_is_bridged_to,
+            surface_fingerprint_of,
+            closedness_certificate,
+            store_closedness_certificate,
+            conclusions_for,
+            callable_ends,
+            member_ends,
+            get_cached_scoped,
+            def_candidates,
+            leaf_def_candidates,
+            module_member_target,
+            visible_def_candidates,
+            visible_def_candidates_widening,
+            candidate_defining_sub,
+            candidate_defining_sub_in_package,
+            bag_present,
+            enriched_present,
+            serves_enriched,
+            whole_present,
+            symbols_present,
+            sweep_consult_answer,
+            remember_sweep_consult,
+            candidate_may_declare,
+            candidate_bag_may_answer,
+            refs_present,
+            ref_candidate_paths,
+            ref_indexed_paths,
+            prefetch_refs,
+            cached_by_path,
+            module_has_symbol,
+            search_roots,
+            file_role,
+            workspace_root_path,
+            module_path_cached,
+            is_scoped,
+            visibility_scope,
+            flat_scope,
+            for_each_cached_file,
+            for_each_workspace_file,
+            for_each_entity_bridged_to_named,
+            for_each_handler_bridged_to,
+            direct_specializations_of,
+            includers_of,
+            complete_module_names,
+            visible_defs_with_prefix,
+            defs_with_prefix,
+        );
         fn get_cached(&self, _m: &str) -> Option<Arc<CachedModule>> {
             Some(Arc::clone(&self.0))
         }
@@ -3314,4 +3366,86 @@ fn a_claimed_landing_keeps_the_feed_its_stripped_copy_replays() {
         bridges(&idx.core.edges).iter().any(|k| k == RECEIVER_OWNED),
         "the project's stripped copy lost the handler bridge"
     );
+}
+
+/// A file read by type queries (owners unsettled) and by listings (owners
+/// settled) in turn is applied at most once each way: the settled copy
+/// covers the unsettled reader, so alternating readers never re-clone.
+#[test]
+fn a_settled_gated_copy_serves_unsettled_readers() {
+    use crate::index::module_index::gated_views::GatedViews;
+    use crate::model::file_analysis::{GateVerdict, ViewVerdicts};
+    let fa = Arc::new(build_fa("package Pkg;\n1;\n"));
+    let views = GatedViews::default();
+    let path = PathBuf::from("/fake/pkg.pm");
+    let unsettled = ViewVerdicts { gates: vec![GateVerdict::Fires], receivers: None };
+    let settled = ViewVerdicts { gates: vec![GateVerdict::Fires], receivers: Some(vec![Some("Mojo::UserAgent".into())]) };
+    let applies = std::cell::Cell::new(0);
+    for verdicts in [&unsettled, &settled, &unsettled, &settled, &unsettled] {
+        views.applied(&path, 1, &fa, verdicts.clone(), || {
+            applies.set(applies.get() + 1);
+            fa.clone()
+        });
+    }
+    assert_eq!(applies.get(), 2, "one unsettled apply, then one settled apply that serves both");
+    let other_gates = ViewVerdicts { gates: vec![GateVerdict::Held], receivers: None };
+    views.applied(&path, 1, &fa, other_gates, || {
+        applies.set(applies.get() + 1);
+        fa.clone()
+    });
+    assert_eq!(applies.get(), 3, "a different gate verdict is a different copy");
+}
+
+/// `defining_module_cached` over a name many files declare (`main`): a
+/// stripped candidate whose rows prove it declares no sub of the name is
+/// not rehydrated, and the answer is the one a store-less walk gives.
+#[test]
+fn defining_module_skips_candidates_whose_rows_prove_absence() {
+    use crate::index::pack_bag_cache::PackBagCache;
+    use crate::model::file_analysis::Residency;
+    let other = "/fake/defprefilter/A.pm";
+    let wanted = "/fake/defprefilter/B.pm";
+    let sources = [(other, "package main;\nsub elsewhere { 1 }\n1;\n"), (wanted, "package main;\nsub hw_mapping { return { a => 1 } }\n1;\n")];
+    let db = std::env::temp_dir().join(format!("defprefilter-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&db);
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        crate::index::module_cache::init_schema(&conn).unwrap();
+        for (p, src) in sources {
+            let canon = crate::util::canonical_path::CanonicalPath::resolve(PathBuf::from(p));
+            crate::index::module_cache::shred_derived_rows(&conn, &canon.to_string_lossy(), "workspace", &build_fa(src).row_seeds())
+                .unwrap();
+        }
+    }
+    let answer = |idx: &ModuleIndex| idx.defining_module_cached("main", "hw_mapping").map(|m| m.path.to_string_lossy().into_owned());
+
+    // A fresh index per arm, so neither reads the other's decoded copies.
+    let index = |rows: Option<PathBuf>| {
+        let rehydrated: Arc<std::sync::Mutex<Vec<PathBuf>>> = Arc::default();
+        let seen = Arc::clone(&rehydrated);
+        let cache = Arc::new(PackBagCache::new(8 * 1024 * 1024, move |p: &std::path::Path, _want_bag: bool| {
+            seen.lock().unwrap().push(p.to_path_buf());
+            let src = sources.iter().find(|(s, _)| p.ends_with(s.trim_start_matches('/'))).map(|(_, src)| *src).unwrap();
+            Ok(build_fa(src))
+        }));
+        let idx = ModuleIndex::new_for_test().with_bag_cache(cache);
+        for (p, src) in sources {
+            let _ = idx.register_workspace_stripping(PathBuf::from(p), build_fa(src), Residency::Skeleton, None);
+        }
+        if let Some(db) = rows {
+            idx.set_ref_rows_opener(Arc::new(move || rusqlite::Connection::open(&db).ok()));
+        }
+        (idx, rehydrated)
+    };
+    let (control_idx, control_decoded) = index(None);
+    assert_eq!(control_idx.def_candidates("main").len(), 2, "fixture: both files declare main");
+    let control = answer(&control_idx);
+    assert!(control.as_deref().is_some_and(|p| p.ends_with("B.pm")), "{control:?}");
+    assert!(control_decoded.lock().unwrap().iter().any(|p| p.ends_with("A.pm")), "fixture: without rows A is read");
+
+    let (idx, decoded) = index(Some(db.clone()));
+    assert_eq!(answer(&idx), control, "the rows change no answer");
+    let decoded = decoded.lock().unwrap().clone();
+    assert!(!decoded.iter().any(|p| p.ends_with("A.pm")), "a candidate the rows rule out was rehydrated: {decoded:?}");
+    let _ = std::fs::remove_file(&db);
 }

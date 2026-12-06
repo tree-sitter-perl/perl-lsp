@@ -29,11 +29,12 @@ fn rank_candidates_by_expected_type(
     expected: &InferredType,
     analysis: &FileAnalysis,
     point: Point,
+    module_index: Option<&dyn CrossFileLookup>,
 ) {
     let is_match = |c: &CompletionCandidate| -> bool {
         matches!(c.kind, FaSymKind::Variable)
             && analysis
-                .inferred_type_via_bag(&c.label, point)
+                .inferred_type_via_bag_ctx(&c.label, crate::model::witnesses::ReadPoint::position(point), module_index)
                 .is_some_and(|t| inferred_type_matches(expected, &t))
     };
     let mut tagged: Vec<(bool, CompletionCandidate)> =
@@ -287,7 +288,7 @@ pub fn completion_items(
     // contribute items and optionally claim exclusivity for the slot
     // (e.g. Minion's arg-0 task-name completion: pure tasks, no
     // Minion instance-method firehose).
-    if let Some(qctx) = cursor_context::build_plugin_query_context(analysis, tree, source.as_bytes(), point) {
+    if let Some(qctx) = cursor_context::build_plugin_query_context(analysis, tree, source.as_bytes(), point, Some(module_index)) {
         let registry = crate::build::plugin::default_plugin_registry();
         let (uses, parents) = analysis.trigger_view_at(point);
         let query = crate::build::plugin::TriggerQuery {
@@ -392,8 +393,9 @@ fn completion_items_native(
     ) {
         for r in &refs {
             if let RefKind::MethodCall { invocant, .. } = &r.kind {
+                let Some(token) = analysis.invocant_token(invocant, Some(module_index)) else { continue };
                 let early = mid_string_methodref_completions(
-                    analysis, module_index, invocant.text(), source, point, r.span,
+                    analysis, module_index, &token, source, point, r.span,
                 );
                 if !early.is_empty() {
                     return (early, false);
@@ -418,7 +420,7 @@ fn completion_items_native(
     let mut suppress_firehose = false;
     if let Some(call_ctx) = cursor_context::find_call_context(tree, source.as_bytes(), point) {
         if call_ctx.is_method {
-            let dispatch_class = analysis.invocant_text_classes(call_ctx.invocant.as_deref(), point);
+            let dispatch_class = analysis.invocant_text_classes(call_ctx.invocant.as_deref(), point, Some(module_index));
             let has_any_handlers = dispatch_class.iter().any(|c|
                 class_has_dispatch_handlers(analysis, module_index, c, &call_ctx.name)
             );
@@ -526,6 +528,8 @@ fn completion_items_native(
             let class_name = owner.owner_type.as_ref().and_then(|t| t.class_name());
             let candidates = if let Some(cn) = class_name {
                 analysis.complete_hash_keys_for_class(cn, point, Some(module_index))
+            } else if !owner.held.is_empty() {
+                analysis.complete_hash_keys_for_owners(&owner.held, Some(module_index))
             } else if let Some(ref sub_name) = owner.source_sub {
                 // Routes to HashKeyOwner::Sub { name } — catches both
                 // plugin-emitted HashKeyDefs (minion enqueue options)
@@ -660,7 +664,7 @@ fn completion_items_native(
     if let Some(expected) = crate::lsp::cursor_slot::detect_call_slot(tree, source.as_bytes(), point)
         .and_then(|s| s.slot.expected_type(analysis, point, Some(module_index)))
     {
-        rank_candidates_by_expected_type(&mut candidates, &expected, analysis, point);
+        rank_candidates_by_expected_type(&mut candidates, &expected, analysis, point, Some(module_index));
     }
 
     let mut items: Vec<CompletionItem> = candidates
@@ -999,7 +1003,15 @@ fn call_arg_labels(
             // A handler region holds the handler's names from its first
             // element, as the builder pair-walks it: what the dispatcher
             // passes ahead of them is no place in the region.
-            let offset = if in_region { 0 } else { callee.named_offset(analysis, Some(module_index)) };
+            let offset = if in_region {
+                0
+            } else {
+                match callee.names_start(analysis, Some(module_index)) {
+                    Some(None) => return None,
+                    Some(Some(k)) => k,
+                    None => 0,
+                }
+            };
             let (at_key, used) = site.named_key_after(offset);
             (at_key, used, None)
         }

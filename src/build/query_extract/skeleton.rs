@@ -1361,6 +1361,7 @@ impl SkeletonAnalysis {
                         name: name.clone(),
                         lookup: crate::model::witnesses::Lookup::Named(class),
                         constructs: false,
+                        aspect: crate::model::witnesses::MemberAspect::Returns,
                     };
                     bag.push(mk(WA::Expr(*span), WP::Invoke { callee, receiver: Some(place), args }, *span));
                     continue;
@@ -1373,7 +1374,7 @@ impl SkeletonAnalysis {
                         let lookup = crate::model::witnesses::Lookup::Receiver;
                         let callee = match site.constructs {
                             true => crate::model::witnesses::Callee::Construct { lookup },
-                            false => crate::model::witnesses::Callee::Method { name: name.clone(), lookup, constructs: false },
+                            false => crate::model::witnesses::Callee::Method { name: name.clone(), lookup, constructs: false, aspect: crate::model::witnesses::MemberAspect::Returns },
                         };
                         (callee, Some(WA::Expr(recv)))
                     }
@@ -1816,7 +1817,7 @@ impl SkeletonAnalysis {
                     scope: r.scope,
                     target_name: name.clone(),
                     access: crate::model::file_analysis::AccessKind::Read,
-                    binding: Some(crate::model::file_analysis::RefBinding::CallArgKey { call: at, place: None }),
+                    binding: Some(crate::model::file_analysis::RefBinding::CallArgKey { call: at, place: None, arg: None }),
                     folded_from: None,
                     arg_count: None,
                     evaluated_before: None,
@@ -1888,7 +1889,7 @@ impl SkeletonAnalysis {
                     scope,
                     target_name: name.clone(),
                     access: crate::model::file_analysis::AccessKind::Read,
-                    binding: Some(crate::model::file_analysis::RefBinding::CallArgKey { call, place: None }),
+                    binding: Some(crate::model::file_analysis::RefBinding::CallArgKey { call, place: None, arg: None }),
                     folded_from: None,
                     arg_count: None,
                     evaluated_before: None,
@@ -2308,9 +2309,8 @@ fn owning_callable(
 /// receiver typed by another file, a parent declared in another file — is
 /// still decided here without it, so the declare rule sees the file's own
 /// classes alone. The target is Perl's shape: the write is a ref whose
-/// owner is a late binding (`fold.rs` `resolve_hash_key_owners` /
-/// `fixup_call_bound_hash_key_owners`, `cursor_queries.rs`
-/// `deferred_hash_key_owner`), and "declared" becomes the first write
+/// owner is a late binding (`cursor_queries.rs` `key_owner`, which reads
+/// the lexical's type with the index), and "declared" becomes the first write
 /// whose decided owner is the class, possibly on the query-delayed-facts
 /// deferred carrier.
 ///
@@ -2332,7 +2332,7 @@ fn declare_slots(
     let owners: Vec<Option<String>> = writes
         .iter()
         .map(|w| {
-            fa.inferred_type_via_bag(&w.receiver, w.symbol.start)
+            fa.inferred_type_via_bag_ctx(&w.receiver, crate::model::witnesses::ReadPoint::position(w.symbol.start), None)
                 .and_then(|t| t.class_name().map(str::to_string))
         })
         .collect();
@@ -2508,6 +2508,7 @@ fn skel_symbol(i: usize, s: &SkelSymbol) -> crate::model::file_analysis::Symbol 
                 opaque_return: false,
                 is_constant: false,
                 lexical: false,
+                returns_own_keys: false,
             },
             _ => SymbolDetail::None,
         },

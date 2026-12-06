@@ -88,8 +88,12 @@ impl FileAnalysis {
             .gated_emissions
             .iter()
             .map(|em| {
-                let receiver = em.receiver.and_then(|span| self.receiver_class_at(span, module_index));
-                let fires = ask(em.question_of(&em.package)) || receiver.as_deref().is_some_and(|c| ask(em.question_of(c)));
+                let trigger_holds = em.trigger.as_ref().is_none_or(|t| {
+                    let receiver = t.receiver.and_then(|span| self.receiver_class_at(span, module_index));
+                    ask(t.question_of(&em.package)) || receiver.as_deref().is_some_and(|c| ask(t.question_of(c)))
+                });
+                let fires = trigger_holds
+                    && em.receiver_isa.as_ref().is_none_or(|r| self.receiver_isa(r, module_index));
                 if fires { GateVerdict::Fires } else { GateVerdict::Held }
             })
             .collect()
@@ -101,6 +105,31 @@ impl FileAnalysis {
         self.plugin.receiver_owners.iter().map(|&at| self.receiver_class_at(at, module_index)).collect()
     }
 
+    /// Whether the value at `gate.at` isa `gate.class` under `module_index`:
+    /// any arm of its type passing does. An untyped value does not.
+    pub fn receiver_isa(&self, gate: &ReceiverIsa, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        let Some(t) = self.expr_type_at_span(gate.at, module_index) else { return false };
+        self.dispatch_classes_of(&t, module_index)
+            .iter()
+            .any(|c| !c.is_empty() && self.class_isa(c, &gate.class, module_index))
+    }
+
+    /// This file's plugin loads under `module_index`: each whose receiver
+    /// isa its loader's class (an untyped receiver holds), with the config
+    /// value it passes typed. The load facts themselves are candidates
+    /// (demand, Surface); a reader that acts on a load asks here.
+    pub fn settled_loads(&self, module_index: Option<&dyn CrossFileLookup>) -> Vec<SettledLoad> {
+        self.plugin
+            .loads
+            .iter()
+            .filter(|l| l.receiver.as_ref().is_none_or(|r| self.receiver_isa(r, module_index)))
+            .map(|l| SettledLoad {
+                name: l.name.clone(),
+                config: l.config_span.and_then(|at| self.expr_type_at_span(at, module_index)),
+            })
+            .collect()
+    }
+
     fn receiver_class_at(&self, span: Span, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
         self.expr_type_at_span(span, module_index).and_then(|t| t.class_name_lenient().map(str::to_string))
     }
@@ -108,7 +137,7 @@ impl FileAnalysis {
     /// Both halves of a reader's copy under `module_index`: the gates, and
     /// the receiver owners settled.
     pub fn view_verdicts(&self, module_index: Option<&dyn CrossFileLookup>) -> ViewVerdicts {
-        ViewVerdicts { gates: self.gate_verdicts(module_index), receivers: self.receiver_owner_classes(module_index) }
+        ViewVerdicts { gates: self.gate_verdicts(module_index), receivers: Some(self.receiver_owner_classes(module_index)) }
     }
 
     /// Settle this file's receiver owners against `module_index`: what an
@@ -131,7 +160,10 @@ impl FileAnalysis {
     /// Whether deciding this file's gates reads the witness bag: an
     /// emission that names its receiver types that expression.
     pub fn gates_read_the_bag(&self) -> bool {
-        self.plugin.gated_emissions.iter().any(|em| em.receiver.is_some())
+        self.plugin
+            .gated_emissions
+            .iter()
+            .any(|em| em.receiver_isa.is_some() || em.trigger.as_ref().is_some_and(|t| t.receiver.is_some()))
     }
 
     /// Every gated emission's content as if each gate fired. The producer
@@ -149,7 +181,7 @@ impl FileAnalysis {
     pub fn shown_gated_symbols(&self, verdicts: &ViewVerdicts) -> Vec<Symbol> {
         let mut symbols = self.mint_gated(|i| verdicts.gates.get(i).copied().unwrap_or(GateVerdict::Held)).symbols;
         let sites = &self.plugin.receiver_owners;
-        let class_of = |at: Span| verdicts.receivers.get(sites.iter().position(|s| *s == at)?).cloned().flatten();
+        let class_of = |at: Span| verdicts.receivers.as_ref()?.get(sites.iter().position(|s| *s == at)?).cloned().flatten();
         for s in &mut symbols {
             if let Some(owner) = s.detail.owning_handler_mut() {
                 owner.settle(&class_of);
@@ -195,7 +227,9 @@ impl FileAnalysis {
 
     fn apply_view_verdicts(&mut self, verdicts: &ViewVerdicts) {
         self.apply_gated_emissions(&verdicts.gates);
-        self.settle_receiver_owners(&verdicts.receivers);
+        if let Some(receivers) = &verdicts.receivers {
+            self.settle_receiver_owners(receivers);
+        }
     }
 
     fn apply_gated_emissions(&mut self, verdicts: &[GateVerdict]) {
@@ -279,6 +313,28 @@ impl FileAnalysis {
                 }
             }
             for gr in refs {
+                // The edge the build's fold gives a plugin call it applies
+                // directly (`emit_method_call_return_edges`): the call is
+                // looked up on its declared class, never on its receiver.
+                if let (Some(class), RefKind::MethodCall { .. }) = (&gr.declared_class, &gr.kind) {
+                    let at = self.refs.len() + mint.refs.len();
+                    let name = crate::model::conventions::MethodToken::parse(&gr.target_name).name().to_string();
+                    mint.witnesses.push(Witness {
+                        attachment: WitnessAttachment::Expression(crate::model::witnesses::RefIdx(at as u32)),
+                        source: WitnessSource::Builder("method_call_return".into()),
+                        payload: WitnessPayload::Invoke {
+                            callee: crate::model::witnesses::Callee::Method {
+                                constructs: crate::model::conventions::is_constructor_name(&name),
+                                aspect: crate::model::witnesses::MemberAspect::Returns,
+                                name,
+                                lookup: crate::model::witnesses::Lookup::Named(class.clone()),
+                            },
+                            receiver: None,
+                            args: None,
+                        },
+                        span: gr.span,
+                    });
+                }
                 mint.refs.push(Ref {
                     kind: gr.kind.clone(),
                     span: gr.span,
@@ -522,8 +578,8 @@ impl FileAnalysis {
                     if matches!(sym.detail, SymbolDetail::Sub { .. }) {
                         crate::util::ghost_stats::count("chase.return_query");
                         let mut ty = crate::util::ghost_stats::timed(
-                            "chase.symbol_return_type_via_bag",
-                            || whole.symbol_return_type_via_bag(sym.id, None),
+                            "chase.symbol_return_type_stated",
+                            || whole.symbol_return_type_stated(sym.id, None),
                         );
                         if ty.is_none() {
                             crate::util::ghost_stats::count("chase.return_miss");
@@ -536,7 +592,7 @@ impl FileAnalysis {
                                     )
                                 });
                                 if !std::sync::Arc::ptr_eq(en, &whole) {
-                                    ty = en.symbol_return_type_via_bag(sym.id, None);
+                                    ty = en.symbol_return_type_stated(sym.id, None);
                                 }
                             }
                         }
@@ -550,8 +606,8 @@ impl FileAnalysis {
         }
 
         // Push call-binding TCs for imports whose return type the
-        // cross-file scan resolved. Same shape the local-sub path
-        // produces (`propagate_call_bindings_to_constraints`).
+        // cross-file scan resolved. A local sub's value reaches the
+        // variable through its flow edge to the call instead.
         let mut to_push: Vec<TypeConstraint> = Vec::new();
         for (variable, func, binding) in self.variable_function_calls() {
             if self.sub_return_type_local(func).is_some()
@@ -573,18 +629,8 @@ impl FileAnalysis {
         }
 
         // No synthetic HashKeyDef is materialized for imported keys: the
-        // producer's real def is the single source, reached through the
-        // owner edge the stamp below sets now that the index is in hand.
-        self.stamp_call_bound_key_owners(module_index);
-
-        // Deferred HashKeyAccess owner fix for chain-receiver
-        // method calls — see `fix_chain_receiver_hash_key_owners`.
-        // Enrichment runs it with module_index so cross-file
-        // receiver types resolve; the same routine runs from
-        // `finalize_post_walk` with module_index=None for the
-        // in-file-resolvable case (chain recursion through
-        // `RefTable::call_spanning` doesn't need module_index).
-        self.fix_chain_receiver_hash_key_owners(module_index);
+        // producer's real def is the single source, reached at query time
+        // through `key_owner` with the index in hand.
 
         // Cross-file inheritance edges. Local writeback emits
         // `Member(child, m) → Edge(Member(parent, m))`
@@ -643,41 +689,6 @@ impl FileAnalysis {
                     }
                 }
             }
-        }
-
-        // Re-run the mutation-extension pass: a write's value typed by an
-        // imported sub, or a root typed by an imported class, only lands
-        // with the TCs pushed above. A place's deltas fold onto whatever
-        // value stands under them when read, so imported base shapes need
-        // nothing here. Append-only (`clear = false`) — post-finalize
-        // removal would shift `base_witness_count`; a later delta at the
-        // same site re-types what the build's said, and the next cycle
-        // truncates it.
-        {
-            let key_writes = std::mem::take(&mut self.key_writes);
-            let bindings: Vec<_> = key_writes
-                .iter()
-                .map(|w| self.variable_binding_of(&w.var_text, w.span.start, w.scope))
-                .collect();
-            let ctx = crate::model::witnesses::BagContext {
-                scopes: &self.scopes,
-                symbols: self.symbols.as_slice(),
-                package_framework: &self.packages,
-                module_index,
-                package_parents: &self.packages,
-                app_surface_consumers: &self.plugin.app_surface_consumers,
-                lattice: crate::model::conventions::lattice_for(&self.language),
-
-                member_spaces: crate::model::conventions::member_spaces_for(&self.language),
-            };
-            crate::model::witnesses::emit_mutation_extension_witnesses(
-                &mut self.witnesses,
-                &ctx,
-                &key_writes,
-                false,
-                &bindings,
-            );
-            self.key_writes = key_writes;
         }
 
         // Re-stamp the receivers now that the bag carries enriched
@@ -754,17 +765,20 @@ impl FileAnalysis {
         out
     }
 
-    /// Resolve the receiver classes for a gated dispatch candidate: the
-    /// build-time hint, else the call's invocant via the MethodCall ref at
-    /// `call_span` (cross-file aware through the bag). Uses only the gate-input
-    /// accessors, never the gated handler payload.
+    /// Resolve the receiver classes for a gated dispatch candidate: its
+    /// receiver expression's value, else the call's invocant via the
+    /// MethodCall ref at `call_span`, both read with the asker's index. Uses
+    /// only the gate-input accessors, never the gated handler payload.
     fn dispatch_receiver_classes(
         &self,
         gated: &ProvisionalDispatch,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> ReceiverClasses {
-        if let Some(hint) = gated.receiver_hint() {
-            return [hint.clone()].into_iter().collect();
+        if let Some(span) = gated.receiver() {
+            return self
+                .expr_type_at_span(span, module_index)
+                .map(|t| self.dispatch_classes_of(&t, module_index))
+                .unwrap_or_default();
         }
         let call_span = gated.call_span();
         let dispatcher = gated.dispatcher();
@@ -812,6 +826,7 @@ impl FileAnalysis {
                     name: c.name.clone(),
                     span: c.span,
                     owner: HandlerOwner::Class(c.owner_class.clone()),
+                    qualifier: c.qualifier.clone(),
                 });
             }
         }
@@ -847,6 +862,7 @@ impl FileAnalysis {
                     name: c.name.clone(),
                     span: c.span,
                     owner: HandlerOwner::Class(c.owner_class.clone()),
+                    qualifier: c.qualifier.clone(),
                 });
             }
         }
@@ -1182,6 +1198,57 @@ mod restamp_gate_tests {
     }
 
     impl CrossFileLookup for Marks {
+        crate::model::file_analysis::lookup_defaults!(
+            identity,
+            resolution_epoch,
+            class_is_bridged_to,
+            surface_fingerprint_of,
+            closedness_certificate,
+            store_closedness_certificate,
+            conclusions_for,
+            callable_ends,
+            member_ends,
+            get_cached_scoped,
+            def_candidates,
+            leaf_def_candidates,
+            module_member_target,
+            visible_def_candidates,
+            visible_def_candidates_widening,
+            candidate_defining_sub,
+            candidate_defining_sub_in_package,
+            bag_present,
+            enriched_present,
+            serves_enriched,
+            whole_present,
+            symbols_present,
+            sweep_consult_answer,
+            remember_sweep_consult,
+            candidate_may_declare,
+            candidate_bag_may_answer,
+            refs_present,
+            ref_candidate_paths,
+            ref_indexed_paths,
+            prefetch_refs,
+            cached_by_path,
+            parents_cached,
+            module_has_symbol,
+            search_roots,
+            file_role,
+            workspace_root_path,
+            module_path_cached,
+            is_scoped,
+            visibility_scope,
+            flat_scope,
+            for_each_cached_file,
+            for_each_workspace_file,
+            for_each_entity_bridged_to_named,
+            for_each_handler_bridged_to,
+            direct_specializations_of,
+            includers_of,
+            complete_module_names,
+            visible_defs_with_prefix,
+            defs_with_prefix,
+        );
         inert_lookup!();
         fn flush_epoch(&self) -> u64 {
             self.epoch
@@ -1273,6 +1340,59 @@ mod restamp_gate_tests {
     fn the_trait_default_re_stamps() {
         struct Bare;
         impl CrossFileLookup for Bare {
+            crate::model::file_analysis::lookup_defaults!(
+                identity,
+                resolution_epoch,
+                restamp_owed,
+                flush_epoch,
+                class_is_bridged_to,
+                surface_fingerprint_of,
+                closedness_certificate,
+                store_closedness_certificate,
+                conclusions_for,
+                callable_ends,
+                member_ends,
+                get_cached_scoped,
+                def_candidates,
+                leaf_def_candidates,
+                module_member_target,
+                visible_def_candidates,
+                visible_def_candidates_widening,
+                candidate_defining_sub,
+                candidate_defining_sub_in_package,
+                bag_present,
+                enriched_present,
+                serves_enriched,
+                whole_present,
+                symbols_present,
+                sweep_consult_answer,
+                remember_sweep_consult,
+                candidate_may_declare,
+                candidate_bag_may_answer,
+                refs_present,
+                ref_candidate_paths,
+                ref_indexed_paths,
+                prefetch_refs,
+                cached_by_path,
+                parents_cached,
+                module_has_symbol,
+                search_roots,
+                file_role,
+                workspace_root_path,
+                module_path_cached,
+                is_scoped,
+                visibility_scope,
+                flat_scope,
+                for_each_cached_file,
+                for_each_workspace_file,
+                for_each_entity_bridged_to_named,
+                for_each_handler_bridged_to,
+                direct_specializations_of,
+                includers_of,
+                complete_module_names,
+                visible_defs_with_prefix,
+                defs_with_prefix,
+            );
             inert_lookup!();
         }
         assert!(Bare.restamp_owed(&p("/A.pm"), Some(42)));

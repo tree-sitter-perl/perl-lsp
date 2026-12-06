@@ -75,7 +75,7 @@ would silently surface as a type the analyzer can't name.
 
 ### `Receiver` is a placeholder, evaluated at the consumer
 
-The chain typer threads each call's invocant as `q.receiver`.
+A call's `Invoke` threads its invocant as `q.receiver`.
 `Receiver` evaluates to whatever the caller asks about — and the
 same declaration answers the direct call (`$rs->find(...)`),
 the coderef-of-method (`\&MyRS::find; $cb->($rs, ...)`), and the
@@ -103,7 +103,7 @@ writer pairs). Without this, a writer's per-Symbol UnionOnArgs
 would be unmatched at a `None` hint and the query would silently
 return None — sym introspection would lose its answer.
 
-`symbol_return_type_via_bag` further defaults `arity_hint` from
+`symbol_return_type_stated` further defaults `arity_hint` from
 `params.len()` when the caller doesn't pin one, so a writer at
 its native arity finds its own arm.
 

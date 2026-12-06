@@ -2,6 +2,7 @@
 //! `ParametricType` + template matching, `TypeProvenance`, return-arm joins.
 
 use super::*;
+use crate::model::stack::with_stack_headroom;
 
 // ---- Type constraints ----
 
@@ -13,7 +14,9 @@ pub struct TypeConstraint {
     pub inferred_type: InferredType,
 }
 
-/// Shared key list for [`InferredType::HashWithKeys`]. Clone is a refcount.
+/// A shared list of a shape's parts: [`SharedKeys`] for
+/// [`InferredType::HashWithKeys`], [`SharedSeq`] for
+/// [`InferredType::Sequence`]. Clone is a refcount.
 ///
 /// The by-value spelling cost Znuny 33s and 7.3GB: rule #10's rich-type
 /// returns are the right contract, but every consumer that queried a
@@ -21,77 +24,383 @@ pub struct TypeConstraint {
 /// whole key list — N sites x O(S), in three separate consumers. Sharing
 /// deletes the product; what remains is O(S) once, linear in the input.
 ///
-/// `PartialEq` takes the pointer fast path first: all sites of one literal
-/// share one allocation, so the common comparison is O(1).
+/// A shape held twice (`{ a => $x, b => $x }`) is ONE allocation referenced
+/// twice, so a chain of such holds is a DAG linear in its source, and every
+/// walker here is linear in the DAG, never in the tree it unfolds to:
+/// equality, ordering, `Debug` and serde remember the allocations they have
+/// been through (`shared_walk`), and a rewrite memoizes by allocation
+/// (`InferredType::rewrite`). The wire form names an allocation the first
+/// time it is written and refers to it after.
 ///
-/// Serializes EXACTLY as the inner `Vec` (delegating impls, not a newtype
-/// wrapper), so cache blobs are byte-identical and `EXTRACT_VERSION` does
-/// not move.
-#[derive(Debug, Clone, Eq)]
-pub struct SharedKeys(std::sync::Arc<Vec<(String, Option<Box<InferredType>>)>>);
+/// A chain of holds is as deep as its source is long, and every walker
+/// passes through a list at each level: the ones written here (comparison,
+/// `Debug`, serde, `Drop`) are where the derived walks re-enter, so each
+/// grows the stack there (`with_stack_headroom`).
+#[derive(Clone)]
+pub struct Shared<T>(std::mem::ManuallyDrop<std::sync::Arc<Vec<T>>>);
 
-impl SharedKeys {
-    pub fn new(v: Vec<(String, Option<Box<InferredType>>)>) -> Self {
-        SharedKeys(std::sync::Arc::new(v))
+impl<T> Drop for Shared<T> {
+    fn drop(&mut self) {
+        // SAFETY: the one drop of the field, which nothing reads after.
+        with_stack_headroom(|| unsafe { std::mem::ManuallyDrop::drop(&mut self.0) })
+    }
+}
+
+pub type SharedKeys = Shared<(String, Option<Held>)>;
+pub type SharedSeq = Shared<Held>;
+
+/// What a shape holds at a key or an index. A slot on a cycle holds the
+/// cycle as a recursion, and the one way to the value is [`Held::open`],
+/// which reads it one level out: a reader cannot take a recursion for a
+/// value of its own, because it is never handed one. [`Held::new`] is the
+/// one way in, and holds a value that is a recursion read one level out as
+/// that recursion, so a shape is spelled one way however it was reached.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Held(Box<InferredType>);
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl Held {
+    pub fn new(value: InferredType) -> Held {
+        super::recursion::fold(value)
     }
 
+    /// A slot over exactly `term`: for the walkers that carry a recursion
+    /// as it is written.
+    pub(super) fn raw(term: InferredType) -> Held {
+        Held(Box::new(term))
+    }
+
+    /// What the slot holds as it is written, a recursion unopened: for the
+    /// walkers that carry one (rendering, the graph), never for a read.
+    pub(super) fn term(&self) -> &InferredType {
+        &self.0
+    }
+
+    /// The value the slot holds.
+    pub fn open(&self) -> std::borrow::Cow<'_, InferredType> {
+        match &*self.0 {
+            InferredType::Rec(r) => std::borrow::Cow::Owned(r.open()),
+            t => std::borrow::Cow::Borrowed(t),
+        }
+    }
+
+    /// [`Self::open`], owned.
+    pub fn into_open(self) -> InferredType {
+        match *self.0 {
+            InferredType::Rec(r) => r.open(),
+            t => t,
+        }
+    }
+
+    /// Change the value the slot holds in place.
+    pub fn edit<R>(&mut self, f: impl FnOnce(&mut InferredType) -> R) -> R {
+        let mut value = std::mem::replace(self, Held::raw(InferredType::Unknown)).into_open();
+        let out = f(&mut value);
+        *self = Held::new(value);
+        out
+    }
+}
+
+impl From<InferredType> for Held {
+    fn from(value: InferredType) -> Held {
+        Held::new(value)
+    }
+}
+
+impl<T> Shared<T> {
+    pub fn new(v: Vec<T>) -> Self {
+        Shared::of(std::sync::Arc::new(v))
+    }
+
+    fn of(list: std::sync::Arc<Vec<T>>) -> Self {
+        Shared(std::mem::ManuallyDrop::new(list))
+    }
+
+    pub fn as_slice(&self) -> &[T] {
+        &self.0
+    }
+
+    /// The allocation's identity, what a walker memoizes by.
+    pub fn addr(&self) -> usize {
+        std::sync::Arc::as_ptr(&self.0) as usize
+    }
+}
+
+impl<T: Clone> Shared<T> {
     /// Copy-on-write access for the one mutation path (shape extension).
-    /// Clones the key list only when the allocation is shared.
-    pub fn to_mut(&mut self) -> &mut Vec<(String, Option<Box<InferredType>>)> {
+    /// Clones the list only when the allocation is shared.
+    pub fn to_mut(&mut self) -> &mut Vec<T> {
         std::sync::Arc::make_mut(&mut self.0)
     }
 }
 
-impl std::ops::Deref for SharedKeys {
-    type Target = [(String, Option<Box<InferredType>>)];
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = [T];
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 
-impl PartialOrd for SharedKeys {
+impl<T> From<Vec<T>> for Shared<T> {
+    fn from(v: Vec<T>) -> Self {
+        Shared::new(v)
+    }
+}
+
+impl<T> FromIterator<T> for Shared<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(i: I) -> Self {
+        Shared::new(i.into_iter().collect())
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Shared<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+/// What the structural walks over shared lists remember within one
+/// outermost walk, per thread: a comparison of two DAGs meets the same pair
+/// of allocations once per path to it, and a write of one meets the same
+/// allocation likewise. Each table lives from the outermost entry to its
+/// exit (`Walk`), so an address in it is of an allocation the walk holds.
+mod shared_walk {
+    use std::cell::{Cell, RefCell};
+    use std::collections::{HashMap, HashSet};
+
+    #[derive(Default)]
+    pub(super) struct Tables {
+        depth: Cell<u32>,
+        /// Pairs found equal.
+        pub equal: RefCell<HashSet<(usize, usize), ahash::RandomState>>,
+        /// Allocations written, by the number the wire form names them.
+        pub written: RefCell<HashMap<usize, u32, ahash::RandomState>>,
+        /// Allocations read back, by that number.
+        pub read: RefCell<Vec<std::sync::Arc<dyn std::any::Any + Send + Sync>>>,
+        /// Allocations printed.
+        pub printed: RefCell<HashSet<usize, ahash::RandomState>>,
+    }
+
+    thread_local! {
+        static EQ: Tables = Tables::default();
+        static SER: Tables = Tables::default();
+        static DE: Tables = Tables::default();
+        static FMT: Tables = Tables::default();
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) enum Kind {
+        Eq,
+        Ser,
+        De,
+        Fmt,
+    }
+
+    /// Run `f` inside the walk of `kind`, clearing its tables when the
+    /// outermost one ends (an unwind included: a table outliving its walk
+    /// would name freed allocations).
+    pub(super) fn within<R>(kind: Kind, f: impl FnOnce(&Tables) -> R) -> R {
+        let key = match kind {
+            Kind::Eq => &EQ,
+            Kind::Ser => &SER,
+            Kind::De => &DE,
+            Kind::Fmt => &FMT,
+        };
+        key.with(|t| {
+            struct Leave<'a>(&'a Tables);
+            impl Drop for Leave<'_> {
+                fn drop(&mut self) {
+                    let d = self.0.depth.get() - 1;
+                    self.0.depth.set(d);
+                    if d == 0 {
+                        self.0.equal.borrow_mut().clear();
+                        self.0.written.borrow_mut().clear();
+                        self.0.read.borrow_mut().clear();
+                        self.0.printed.borrow_mut().clear();
+                    }
+                }
+            }
+            t.depth.set(t.depth.get() + 1);
+            let _leave = Leave(t);
+            f(t)
+        })
+    }
+}
+
+/// Whether a list's parts can themselves be shared lists: only then can a
+/// walk meet it more than once per path, and only then is it remembered.
+pub trait HoldsShared {
+    fn holds_shared(&self) -> bool;
+}
+
+impl HoldsShared for InferredType {
+    fn holds_shared(&self) -> bool {
+        !matches!(
+            self,
+            InferredType::ClassName(_)
+                | InferredType::FirstParam { .. }
+                | InferredType::HashRef
+                | InferredType::ArrayRef
+                | InferredType::CodeRef { .. }
+                | InferredType::Regexp
+                | InferredType::Numeric
+                | InferredType::String
+                | InferredType::Undef
+                | InferredType::Bool
+                | InferredType::Unknown
+                | InferredType::Never
+                | InferredType::RecVar(_)
+                | InferredType::Pending { so_far: None, .. }
+        )
+    }
+}
+
+impl HoldsShared for Held {
+    fn holds_shared(&self) -> bool {
+        self.0.holds_shared()
+    }
+}
+
+impl HoldsShared for (String, Option<Held>) {
+    fn holds_shared(&self) -> bool {
+        self.1.as_ref().is_some_and(HoldsShared::holds_shared)
+    }
+}
+
+impl<T: HoldsShared> Shared<T> {
+    fn nests(&self) -> bool {
+        self.0.iter().any(HoldsShared::holds_shared)
+    }
+}
+
+impl<T: Ord + HoldsShared> PartialOrd for Shared<T> {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl Ord for SharedKeys {
+impl<T: Ord + HoldsShared> Ord for Shared<T> {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         if std::sync::Arc::ptr_eq(&self.0, &other.0) {
             return std::cmp::Ordering::Equal;
         }
-        self.0.cmp(&other.0)
+        if !self.nests() && !other.nests() {
+            return self.0.cmp(&other.0);
+        }
+        let pair = (self.addr(), other.addr());
+        shared_walk::within(shared_walk::Kind::Eq, |t| {
+            if t.equal.borrow().contains(&pair) {
+                return std::cmp::Ordering::Equal;
+            }
+            let ord = with_stack_headroom(|| self.0.cmp(&other.0));
+            if ord.is_eq() {
+                t.equal.borrow_mut().insert(pair);
+            }
+            ord
+        })
     }
 }
 
-/// By content, as `PartialEq` compares.
-impl std::hash::Hash for SharedKeys {
+/// Consistent with `PartialEq`: by content, except that a list nesting
+/// shared lists hashes only its length, since hashing through shared parts
+/// would walk a shape once per path to it.
+impl<T: std::hash::Hash + HoldsShared> std::hash::Hash for Shared<T> {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
-        self.0.hash(h)
+        self.0.len().hash(h);
+        if !self.nests() {
+            self.0.hash(h)
+        }
     }
 }
 
-impl PartialEq for SharedKeys {
+impl<T: PartialEq + HoldsShared> PartialEq for Shared<T> {
     fn eq(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+        if std::sync::Arc::ptr_eq(&self.0, &other.0) {
+            return true;
+        }
+        if self.0.len() != other.0.len() {
+            return false;
+        }
+        if !self.nests() && !other.nests() {
+            return **self.0 == **other.0;
+        }
+        let pair = (self.addr(), other.addr());
+        shared_walk::within(shared_walk::Kind::Eq, |t| {
+            if t.equal.borrow().contains(&pair) {
+                return true;
+            }
+            let eq = with_stack_headroom(|| **self.0 == **other.0);
+            if eq {
+                t.equal.borrow_mut().insert(pair);
+            }
+            eq
+        })
     }
 }
 
-impl Serialize for SharedKeys {
+impl<T: Eq + HoldsShared> Eq for Shared<T> {}
+
+impl<T: std::fmt::Debug + HoldsShared> std::fmt::Debug for Shared<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if !self.nests() {
+            return self.0.fmt(f);
+        }
+        shared_walk::within(shared_walk::Kind::Fmt, |t| {
+            if !t.printed.borrow_mut().insert(self.addr()) {
+                return f.write_str("<shared>");
+            }
+            with_stack_headroom(|| self.0.fmt(f))
+        })
+    }
+}
+
+/// The wire form: a list in full the first time a value holds it, its
+/// number after.
+#[derive(Deserialize)]
+enum SharedWire<T> {
+    Def(Vec<T>),
+    Ref(u32),
+}
+
+impl<T: Serialize + HoldsShared> Serialize for Shared<T> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(s)
+        shared_walk::within(shared_walk::Kind::Ser, |t| {
+            if let Some(n) = t.written.borrow().get(&self.addr()) {
+                return s.serialize_newtype_variant("SharedWire", 1, "Ref", n);
+            }
+            let out = with_stack_headroom(|| s.serialize_newtype_variant("SharedWire", 0, "Def", &**self.0))?;
+            let mut written = t.written.borrow_mut();
+            let n = written.len() as u32;
+            written.insert(self.addr(), n);
+            Ok(out)
+        })
     }
 }
 
-impl<'de> serde::Deserialize<'de> for SharedKeys {
+impl<'de, T: serde::Deserialize<'de> + Send + Sync + 'static> serde::Deserialize<'de> for Shared<T> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Vec::deserialize(d).map(|v| SharedKeys(std::sync::Arc::new(v)))
-    }
-}
-
-impl FromIterator<(String, Option<Box<InferredType>>)> for SharedKeys {
-    fn from_iter<I: IntoIterator<Item = (String, Option<Box<InferredType>>)>>(i: I) -> Self {
-        SharedKeys::new(i.into_iter().collect())
+        shared_walk::within(shared_walk::Kind::De, |t| match with_stack_headroom(|| SharedWire::<T>::deserialize(d))? {
+            SharedWire::Def(v) => {
+                let arc = std::sync::Arc::new(v);
+                t.read.borrow_mut().push(arc.clone());
+                Ok(Shared::of(arc))
+            }
+            SharedWire::Ref(n) => t
+                .read
+                .borrow()
+                .get(n as usize)
+                .and_then(|a| a.clone().downcast::<Vec<T>>().ok())
+                .map(Shared::of)
+                .ok_or_else(|| serde::de::Error::custom("a shared list referred to before it was written")),
+        })
     }
 }
 
@@ -162,8 +471,7 @@ pub enum InferredType {
     /// Parametric type — a sealed enum where each variant carries
     /// its own data shape (concrete flavors) or wraps an operand
     /// for type-level projections. Per-axis methods on
-    /// `ParametricType` (`class_name`, `hash_key_class`,
-    /// `method_arg_owner`) carry per-flavor policy. **Match
+    /// `ParametricType` (`class_name`, `column_row`) carry per-flavor policy. **Match
     /// invariant: never `_ => …`** — compiler exhaustiveness is
     /// the safety net for the future `Plugin` escape hatch variant.
     /// See `docs/adr/parametric-types.md`.
@@ -177,7 +485,7 @@ pub enum InferredType {
     /// blobs keep their existing variant indices stable. Inserting
     /// new variants in the middle would shift every subsequent
     /// variant's wire-format index and silently misread old blobs.
-    Sequence(Vec<InferredType>),
+    Sequence(SharedSeq),
     /// A Type::Tiny / Types::Standard constraint *object* —
     /// `InstanceOf['Foo']`, `ArrayRef[Int]`, … — carrying the type it
     /// constrains values to. The constraint is a value in its own right:
@@ -309,6 +617,22 @@ pub enum InferredType {
     /// provably undef, never a decided misfit (`docs/adr/union-types.md`
     /// §Open unions). Kept at the END for bincode variant-index stability.
     Open(Box<InferredType>),
+    /// A value that holds itself (a parser node holding the node below it,
+    /// a list's tail): the shapes of its cycle, read from one of them. Only
+    /// ever what a [`Held`] holds, so nothing reads one without opening it,
+    /// and built only by the settlement in `recursion`, so equal recursions
+    /// are equal values. `docs/adr/structural-shapes.md`. Kept at the END
+    /// for bincode variant-index stability.
+    Rec(Recursion),
+    /// Inside a [`Recursion`]'s shape, the slot that holds another shape of
+    /// the same recursion.
+    RecVar(DefIndex),
+    /// The value of a fixpoint pass the registry is still solving, by the
+    /// pass's name: `so_far` is the pass's answer up to now, which a read
+    /// into it reads (`so_far`), and a slot holds it by the name alone. The
+    /// pass closes over every hold when it ends, so no answer that leaves a
+    /// query has one.
+    Pending { pass: u32, so_far: Option<Box<InferredType>> },
 }
 
 /// Which builtin minted a [`InferredType::RefTagOf`] — what its string can
@@ -336,7 +660,7 @@ impl RefTagFn {
 /// way in is [`join`].
 #[derive(Debug, Clone, PartialEq, Hash, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct UnionArms(Vec<InferredType>);
+pub struct UnionArms(pub(super) Vec<InferredType>);
 
 impl std::ops::Deref for UnionArms {
     type Target = [InferredType];
@@ -363,7 +687,7 @@ impl UnionArms {
 /// Concrete parametric flavors + type-level operators. Each
 /// concrete flavor carries the data its semantics need; operators
 /// (`RowOf`) wrap a sub-`InferredType` and project via the
-/// value-side accessors (`class_name` / `hash_key_class`), or in
+/// value-side accessors (`class_name` / `column_row`), or in
 /// symbol-declarative form via `ReturnExprReducer`'s `Operator(RowOf)`
 /// arm.
 ///
@@ -447,22 +771,15 @@ impl RowSource {
         }
     }
 
-    /// The name column-key owners key on. A moniker keys on its spelling:
-    /// a single-segment name the file doesn't declare may still be a class
-    /// another file declares, and a hash-key owner is minted at build time
-    /// with no index to tell the two apart (TODO(dbic-key-owner): an owner
-    /// that resolves the moniker at query time, like the `Row` arm does).
-    pub fn key_owner_name(&self) -> &str {
-        match self {
-            RowSource::Class(c) => c,
-            RowSource::Moniker { moniker, .. } => moniker,
-        }
-    }
 }
 
+/// The source as written: a label shows the moniker the code spelled.
 impl std::fmt::Display for RowSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.key_owner_name())
+        match self {
+            RowSource::Class(c) => f.write_str(c),
+            RowSource::Moniker { moniker, .. } => f.write_str(moniker),
+        }
     }
 }
 
@@ -478,45 +795,16 @@ impl ParametricType {
         }
     }
 
-    /// Class to consult for direct `recv->{key}` hash-key access
-    /// on this value. ResultSet returns `row` (the column-keyed
-    /// class — used today only by the cleanup-pass HashKeyAccess
-    /// owner-resolution paths; HRI shape isn't supported but the
-    /// field is the right one when it lands).
-    pub fn hash_key_class(&self) -> Option<&str> {
+    /// The row whose columns key this value's verb arguments
+    /// (`$rs->search({ col => … })`): a ResultSet's. Which verbs take
+    /// column keys is the plugin's (`column_keyed_verbs()`); which class
+    /// the row is, the index's (`FileAnalysis::key_class_of`).
+    pub fn column_row(&self) -> Option<&RowSource> {
         match self {
-            ParametricType::ResultSet { row, .. } => Some(row.key_owner_name()),
-            // No key/value duality on a template instance — hash-key
-            // access (if it ever occurs) reads the same class methods do.
-            ParametricType::Instance { base, .. } => Some(base.as_str()),
-            // Keys on the spelling, as `RowSource::key_owner_name` does.
-            ParametricType::Row { moniker, .. } => Some(moniker.as_str()),
-        }
-    }
-
-    /// Owner for hash-key args of `recv->method({KEY => ...})`.
-    /// `Some(owner)` means "this flavor claims this method's args
-    /// — emit the HashKeyAccess unconditionally with this owner;
-    /// the type IS the gate." `None` means "this flavor doesn't
-    /// claim, fall through to the strict-eq local-symbol path."
-    ///
-    /// ResultSet claims the row-keyed methods (search, search_rs,
-    /// find, find_or_new, find_or_create, update_or_create, create,
-    /// update, populate, new_result). Methods that take filters or no
-    /// args (count, exists, delete, all without args) return None.
-    pub fn method_arg_owner(&self, method: &str) -> Option<HashKeyOwner> {
-        match self {
-            ParametricType::ResultSet { row, .. } => match method {
-                "search" | "search_rs" | "find" | "find_or_new" | "find_or_create"
-                | "update_or_create" | "create" | "update" | "populate" | "new_result" => {
-                    Some(HashKeyOwner::Bridged { class: row.key_owner_name().to_string() })
-                }
-                _ => None,
-            },
+            ParametricType::ResultSet { row, .. } => Some(row),
             ParametricType::Instance { .. } | ParametricType::Row { .. } => None,
         }
     }
-
 
     /// What `method` returns on a value of this flavor, when the flavor
     /// itself says: a ResultSet's row-taking verbs answer its row. Read at
@@ -839,6 +1127,16 @@ pub enum HeldCallable<'t> {
     Named { package: &'t str, name: &'t str },
 }
 
+/// How many values a value gives where a list is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListValues {
+    Exactly(u32),
+    /// Some even number: a hash's pairs.
+    Even,
+    /// Any number.
+    Any,
+}
+
 impl InferredType {
     /// The callable a code value holds, where its value names one.
     pub fn held_callable(&self) -> Option<HeldCallable<'_>> {
@@ -861,70 +1159,50 @@ impl InferredType {
     /// class name never reaches the bag unresolved whatever shape wraps it.
     pub fn map_class_names(self, f: &mut dyn FnMut(&str) -> String) -> Self {
         use InferredType::*;
-        match self {
-            ClassName(c) => ClassName(f(&c)),
-            FirstParam { package } => FirstParam { package: f(&package) },
-            Parametric(ParametricType::ResultSet { base, row }) => Parametric(ParametricType::ResultSet {
-                base: f(&base),
+        let mapped = self.rewrite(&mut |_| None, &mut |t| match t {
+            ClassName(c) => Some(ClassName(f(c))),
+            FirstParam { package } => Some(FirstParam { package: f(package) }),
+            Parametric(ParametricType::ResultSet { base, row }) => Some(Parametric(ParametricType::ResultSet {
+                base: f(base),
                 row: match row {
-                    RowSource::Class(c) => RowSource::Class(f(&c)),
+                    RowSource::Class(c) => RowSource::Class(f(c)),
                     RowSource::Moniker { moniker, schema } => {
-                        RowSource::Moniker { moniker, schema: schema.map(|s| f(&s)) }
+                        RowSource::Moniker { moniker: moniker.clone(), schema: schema.as_deref().map(&mut *f) }
                     }
                 },
-            }),
+            })),
             Parametric(ParametricType::Row { moniker, schema }) => {
-                Parametric(ParametricType::Row { moniker, schema: schema.map(|s| f(&s)) })
+                Some(Parametric(ParametricType::Row { moniker: moniker.clone(), schema: schema.as_deref().map(&mut *f) }))
             }
-            Parametric(ParametricType::Instance { base, args }) => Parametric(ParametricType::Instance {
-                base: f(&base),
-                args: args.into_iter().map(|a| a.map_class_names(f)).collect(),
-            }),
-            Sequence(v) => Sequence(v.into_iter().map(|e| e.map_class_names(f)).collect()),
-            TypeConstraintOf(t) => TypeConstraintOf(t.map(|b| Box::new(b.map_class_names(f)))),
-            Branded { base, marks } => Branded { base: Box::new(base.map_class_names(f)), marks },
-            HashWithKeys { mut keys, open } => {
-                for (_, v) in keys.to_mut().iter_mut() {
-                    if let Some(b) = v.take() {
-                        *v = Some(Box::new(b.map_class_names(f)));
-                    }
-                }
-                HashWithKeys { keys, open }
+            Parametric(ParametricType::Instance { base, args }) => {
+                Some(Parametric(ParametricType::Instance { base: f(base), args: args.clone() }))
             }
-            Optional(b) => Optional(Box::new(b.map_class_names(f))),
-            Open(b) => Open(Box::new(b.map_class_names(f))),
-            Union(arms) => arms.map(|a| a.clone().map_class_names(f)),
-            other => other,
-        }
+            _ => None,
+        });
+        mapped.unwrap_or(self)
     }
 
     /// Every class name the type carries, in the shapes `map_class_names`
     /// rewrites.
     pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
         use InferredType::*;
-        match self {
-            ClassName(c) => f(c),
-            FirstParam { package } => f(package),
-            Parametric(ParametricType::ResultSet { base, row }) => {
-                f(base);
-                match row {
-                    RowSource::Class(c) => f(c),
-                    RowSource::Moniker { schema, .. } => schema.iter().for_each(|s| f(s)),
+        self.any_node(&mut |t| {
+            match t {
+                ClassName(c) => f(c),
+                FirstParam { package } => f(package),
+                Parametric(ParametricType::ResultSet { base, row }) => {
+                    f(base);
+                    match row {
+                        RowSource::Class(c) => f(c),
+                        RowSource::Moniker { schema, .. } => schema.iter().for_each(|s| f(s)),
+                    }
                 }
+                Parametric(ParametricType::Row { schema, .. }) => schema.iter().for_each(|s| f(s)),
+                Parametric(ParametricType::Instance { base, .. }) => f(base),
+                _ => {}
             }
-            Parametric(ParametricType::Row { schema, .. }) => schema.iter().for_each(|s| f(s)),
-            Parametric(ParametricType::Instance { base, args }) => {
-                f(base);
-                args.iter().for_each(|a| a.for_each_class_name(f));
-            }
-            Sequence(v) => v.iter().for_each(|e| e.for_each_class_name(f)),
-            TypeConstraintOf(t) => t.iter().for_each(|b| b.for_each_class_name(f)),
-            Branded { base, .. } => base.for_each_class_name(f),
-            HashWithKeys { keys, .. } => keys.iter().filter_map(|(_, v)| v.as_ref()).for_each(|b| b.for_each_class_name(f)),
-            Optional(b) | Open(b) => b.for_each_class_name(f),
-            Union(arms) => arms.iter().for_each(|a| a.for_each_class_name(f)),
-            _ => {}
-        }
+            false
+        });
     }
 
     /// This value joined with an arm the join can't see. The seen arm keeps
@@ -933,30 +1211,19 @@ impl InferredType {
     /// for the literal: the unseen arm may hold any keys, so every shape in
     /// the value opens.
     pub fn joined_with_unseen(self) -> Self {
-        use InferredType::*;
-        match self {
-            HashWithKeys { mut keys, .. } => {
-                for (_, v) in keys.to_mut().iter_mut() {
-                    if let Some(b) = v.take() {
-                        *v = Some(Box::new(b.joined_with_unseen()));
-                    }
-                }
-                HashWithKeys { keys, open: true }
+        let opened = self.rewrite(&mut |_| None, &mut |t| match t {
+            InferredType::HashWithKeys { keys, open: false } => {
+                Some(InferredType::HashWithKeys { keys: keys.clone(), open: true })
             }
-            Sequence(v) => Sequence(v.into_iter().map(InferredType::joined_with_unseen).collect()),
-            Branded { base, marks } => Branded { base: Box::new(base.joined_with_unseen()), marks },
-            Optional(b) => Optional(Box::new(b.joined_with_unseen())),
-            Open(b) => Open(Box::new(b.joined_with_unseen())),
-            Union(arms) => arms.map(|a| a.clone().joined_with_unseen()),
-            other => other,
-        }
+            _ => None,
+        });
+        opened.unwrap_or(self)
     }
 
     /// Extract the class name if this is an object type
     /// (ClassName, FirstParam, or Parametric — the latter
-    /// delegates to the flavor's `class_name()`). For the row-
-    /// class / hash-key-arg dimension on a Parametric, see
-    /// `hash_key_class`.
+    /// delegates to the flavor's `class_name()`). For the row
+    /// class a value's keys belong to, see `FileAnalysis::key_class_of`.
     pub fn class_name(&self) -> Option<&str> {
         match self {
             InferredType::ClassName(name) => Some(name.as_str()),
@@ -1088,18 +1355,45 @@ impl InferredType {
         )
     }
 
+    /// How many values this gives where a list is read (a call among a
+    /// call's arguments). Every type reads as one value today: a
+    /// `Sequence` is both `return (1, 2)` and `return [1, 2]`, so it says
+    /// nothing about the count.
+    // TODO(list-values): the array-types stack answers `Exactly(n)` for a
+    // list the return arm flattens (`return @r`, `return (1, 2)`), `Even`
+    // for a flattened hash (`return %h`, which reads `HashRef` today) and
+    // `Any` for a list of unknown length, and the `list-in-pairs` lint
+    // fires on them with no change of its own.
+    pub fn list_values(&self) -> ListValues {
+        ListValues::Exactly(1)
+    }
+
+    /// A structure a write can grow: a keyed hash or a tuple
+    /// (`docs/adr/structural-shapes.md`).
+    pub fn is_shape(&self) -> bool {
+        matches!(self, InferredType::HashWithKeys { .. } | InferredType::Sequence(_))
+    }
+
+    /// Some value this may be is a shape: the arms of its defined part
+    /// (`receiver_arms`). A guard can narrow such a value to the shape, so a
+    /// write under the guard may still grow it.
+    pub fn may_be_shape(&self) -> bool {
+        self.receiver_arms().iter().any(InferredType::is_shape)
+    }
+
     /// Array-shaped rep, regardless of element knowledge — the
     /// `is_hash_shaped` twin for `== ArrayRef` gates.
     pub fn is_array_shaped(&self) -> bool {
         matches!(self, InferredType::ArrayRef | InferredType::Sequence(_))
     }
 
-    pub fn key_value_type(&self, key: &str) -> Option<Option<&InferredType>> {
+    /// What `->{key}` reads off this value: `None` for a value that is no
+    /// keyed shape or has no such key, `Some(None)` for a key nothing types.
+    pub fn key_value(&self, key: &str) -> Option<Option<InferredType>> {
         match self {
-            InferredType::HashWithKeys { keys, .. } => keys
-                .iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, t)| t.as_deref()),
+            InferredType::HashWithKeys { keys, .. } => {
+                keys.iter().find(|(k, _)| k == key).map(|(_, t)| t.as_ref().map(|s| s.open().into_owned()))
+            }
             _ => None,
         }
     }
@@ -1215,15 +1509,15 @@ impl InferredType {
         matches!(self, InferredType::Undef)
     }
 
-    /// Project a `Sequence(...)` to its element at index `i`. Negative
-    /// indices wrap from the end (Perl `$arr[-1]`). `None` for any
-    /// non-Sequence type or out-of-bounds index.
-    pub fn element_at(&self, i: i32) -> Option<&InferredType> {
+    /// What `->[i]` reads off a `Sequence(...)`. Negative indices wrap from
+    /// the end (Perl `$arr[-1]`). `None` for any non-Sequence type or
+    /// out-of-bounds index.
+    pub fn element(&self, i: i32) -> Option<InferredType> {
         let InferredType::Sequence(elems) = self else { return None };
         let n = elems.len() as i32;
         let idx = if i < 0 { n + i } else { i };
         if idx < 0 || idx >= n { return None; }
-        elems.get(idx as usize)
+        elems.get(idx as usize).map(|s| s.open().into_owned())
     }
 
     /// True if this is any object-shaped variant (ClassName,
@@ -1232,20 +1526,9 @@ impl InferredType {
         self.class_name().is_some()
     }
 
-    /// Class to consult for direct `recv->{key}` hash-key access
-    /// on this value. For Parametric, delegates to the flavor; for
-    /// other variants, falls back to `class_name()` (constructor
-    /// keys etc. on `bless { } 'Foo'`-shaped values).
-    pub fn hash_key_class(&self) -> Option<&str> {
-        match self {
-            InferredType::Parametric(p) => p.hash_key_class(),
-            _ => self.class_name(),
-        }
-    }
-
     /// Direct accessor to the parametric flavor, when this type
     /// is `Parametric(_)`. Lets consumers route to flavor-specific
-    /// methods (`method_arg_owner`, etc.) without re-matching.
+    /// methods (`column_row`, etc.) without re-matching.
     pub fn as_parametric(&self) -> Option<&ParametricType> {
         match self {
             InferredType::Parametric(p) => Some(p),
@@ -1256,45 +1539,30 @@ impl InferredType {
     /// Every witness attachment this value carries, mutably. Exhaustive so a
     /// variant that grows an attachment can't be skipped by a span rewrite.
     pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut crate::model::witnesses::WitnessAttachment)) {
-        match self {
-            InferredType::CodeRef { return_edge: Some(a) } | InferredType::RefTagOf { of: Some(a), .. } => f(a),
-            InferredType::CodeRef { return_edge: None } | InferredType::RefTagOf { of: None, .. } => {}
-            InferredType::Parametric(ParametricType::Instance { args, .. }) | InferredType::Sequence(args) => {
-                for t in args {
-                    t.for_each_attachment_mut(f);
+        let rewritten = self.rewrite(
+            &mut |t| match t {
+                InferredType::CodeRef { return_edge: Some(a) } => {
+                    let mut a = a.clone();
+                    f(&mut a);
+                    Some(InferredType::CodeRef { return_edge: Some(a) })
                 }
-            }
-            InferredType::TypeConstraintOf(Some(t)) | InferredType::Optional(t) | InferredType::Open(t) => {
-                t.for_each_attachment_mut(f)
-            }
-            InferredType::Branded { base, .. } => base.for_each_attachment_mut(f),
-            InferredType::Union(arms) => {
-                for t in arms.arms_mut() {
-                    t.for_each_attachment_mut(f);
+                InferredType::RefTagOf { subject, site, via, of: Some(a), names } => {
+                    let mut a = a.clone();
+                    f(&mut a);
+                    Some(InferredType::RefTagOf {
+                        subject: subject.clone(),
+                        site: *site,
+                        via: *via,
+                        of: Some(a),
+                        names: names.clone(),
+                    })
                 }
-            }
-            InferredType::HashWithKeys { keys, .. } => {
-                if keys.iter().any(|(_, v)| v.is_some()) {
-                    for t in keys.to_mut().iter_mut().filter_map(|(_, v)| v.as_mut()) {
-                        t.for_each_attachment_mut(f);
-                    }
-                }
-            }
-            InferredType::ClassName(_)
-            | InferredType::FirstParam { .. }
-            | InferredType::HashRef
-            | InferredType::ArrayRef
-            | InferredType::Regexp
-            | InferredType::Numeric
-            | InferredType::String
-            | InferredType::Parametric(ParametricType::ResultSet { .. })
-            | InferredType::Parametric(ParametricType::Row { .. })
-            | InferredType::TypeConstraintOf(None)
-            | InferredType::Undef
-            | InferredType::Bool
-            | InferredType::RefTagOf { .. }
-            | InferredType::Unknown
-            | InferredType::Never => {}
+                _ => None,
+            },
+            &mut |_| None,
+        );
+        if let Some(t) = rewritten {
+            *self = t;
         }
     }
 
@@ -1311,46 +1579,20 @@ impl InferredType {
     /// Whether the value is, or holds, a method's own invocant: a value
     /// that stands for whatever object the method is called on.
     pub fn names_invocant(&self) -> bool {
-        use InferredType::*;
-        match self {
-            FirstParam { .. } => true,
-            Optional(t) | Open(t) | TypeConstraintOf(Some(t)) => t.names_invocant(),
-            Branded { base, .. } => base.names_invocant(),
-            Union(arms) => arms.iter().any(InferredType::names_invocant),
-            Sequence(v) | Parametric(ParametricType::Instance { args: v, .. }) => {
-                v.iter().any(InferredType::names_invocant)
-            }
-            HashWithKeys { keys, .. } => keys.iter().any(|(_, v)| v.as_ref().is_some_and(|t| t.names_invocant())),
-            _ => false,
-        }
+        self.any_node(&mut |t| matches!(t, InferredType::FirstParam { .. }))
     }
 
     /// The value with each invocant it holds replaced by what `f` says a
     /// method of that package was called on.
     pub fn settle_invocant(self, f: &mut dyn FnMut(&str) -> InferredType) -> InferredType {
-        use InferredType::*;
-        match self {
-            FirstParam { package } => f(&package),
-            Optional(t) => Optional(Box::new(t.settle_invocant(f))),
-            Open(t) => Open(Box::new(t.settle_invocant(f))),
-            TypeConstraintOf(Some(t)) => TypeConstraintOf(Some(Box::new(t.settle_invocant(f)))),
-            Branded { base, marks } => Branded { base: Box::new(base.settle_invocant(f)), marks },
-            Union(arms) => arms.map(|a| a.clone().settle_invocant(f)),
-            Sequence(v) => Sequence(v.into_iter().map(|e| e.settle_invocant(f)).collect()),
-            Parametric(ParametricType::Instance { base, args }) => Parametric(ParametricType::Instance {
-                base,
-                args: args.into_iter().map(|a| a.settle_invocant(f)).collect(),
-            }),
-            HashWithKeys { mut keys, open } => {
-                for (_, v) in keys.to_mut().iter_mut() {
-                    if let Some(b) = v.take() {
-                        *v = Some(Box::new(b.settle_invocant(f)));
-                    }
-                }
-                HashWithKeys { keys, open }
-            }
-            t => t,
-        }
+        let settled = self.rewrite(
+            &mut |t| match t {
+                InferredType::FirstParam { package } => Some(f(package)),
+                _ => None,
+            },
+            &mut |_| None,
+        );
+        settled.unwrap_or(self)
     }
 
     /// This value as the receiver a method called on it runs with: a
@@ -1505,7 +1747,7 @@ pub enum TypeProvenance {
     PluginOverride { plugin_id: String, reason: String },
     /// Produced by a witness-bag fold at type-resolution time.
     /// `reducer` names the rule that fired (currently only
-    /// `"return_arms"` is recorded — see `seed_return_types_from_bag`);
+    /// `"return_arms"` is answered — `FileAnalysis::return_type_provenance`);
     /// `evidence` is a short list of human-readable facts the fold
     /// leaned on. Read-only debugging aid surfaced by `--dump-package`.
     /// Empty `evidence` is fine — the reducer name alone often answers
@@ -1716,6 +1958,16 @@ pub fn join_traced(
     if b.is_never() {
         return a.clone();
     }
+    join_arms(a, b, order, trace)
+}
+
+/// [`join`] of two unlike values, neither `Never`.
+fn join_arms(
+    a: &InferredType,
+    b: &InferredType,
+    order: &dyn TypeOrder,
+    trace: &mut dyn FnMut(&dyn Fn() -> Widening),
+) -> InferredType {
     let mut arms = Vec::new();
     let mut maybe_undef = false;
     let mut open = false;
@@ -1734,6 +1986,44 @@ pub fn join_traced(
     match from_arms(arms, maybe_undef, order, trace) {
         InferredType::Unknown => InferredType::Unknown,
         known => InferredType::Open(Box::new(known)),
+    }
+}
+
+/// The key lists one outermost [`join`] has joined, by the pair of lists.
+struct SharedJoins;
+
+type JoinedKeys = std::collections::HashMap<(usize, usize), (SharedKeys, SharedKeys, SharedKeys), ahash::RandomState>;
+
+thread_local! {
+    static SHARED_JOINS: (std::cell::Cell<u32>, std::cell::RefCell<JoinedKeys>) = Default::default();
+}
+
+impl SharedJoins {
+    fn enter() -> SharedJoins {
+        SHARED_JOINS.with(|(depth, _)| depth.set(depth.get() + 1));
+        SharedJoins
+    }
+
+    fn get(pair: (usize, usize)) -> Option<SharedKeys> {
+        SHARED_JOINS.with(|(_, joined)| joined.borrow().get(&pair).map(|(_, _, keys)| keys.clone()))
+    }
+
+    fn put(pair: (usize, usize), entry: (SharedKeys, SharedKeys, SharedKeys)) {
+        SHARED_JOINS.with(|(_, joined)| joined.borrow_mut().insert(pair, entry));
+    }
+}
+
+impl Drop for SharedJoins {
+    fn drop(&mut self) {
+        SHARED_JOINS.with(|(depth, joined)| {
+            depth.set(depth.get() - 1);
+            if depth.get() == 0 {
+                // Taken out before it drops: dropping a list can run no join,
+                // but the borrow must not outlive the table's contents.
+                let done = std::mem::take(&mut *joined.borrow_mut());
+                drop(done);
+            }
+        });
     }
 }
 
@@ -1787,7 +2077,13 @@ fn from_arms(
     for t in arms {
         insert(&mut out, t, order, trace);
     }
-    if out.len() > UNION_WIDTH_CAP {
+    // An arm that is the value's own name (a pass's seed, a callable's
+    // cycle on itself) is no arm of its own once the pass closes: it adds no
+    // width.
+    let width = |out: &[InferredType]| {
+        out.iter().filter(|t| !t.is_pending()).count()
+    };
+    if width(&out) > UNION_WIDTH_CAP {
         let classes: Vec<&str> = out.iter().filter_map(|t| t.class_name()).collect();
         if let Some(common) = (classes.len() > 1).then(|| order.common_class(&classes)).flatten() {
             trace(&|| {
@@ -1799,7 +2095,7 @@ fn from_arms(
             insert(&mut out, InferredType::ClassName(common), order, trace);
         }
     }
-    if out.len() > UNION_WIDTH_CAP {
+    if width(&out) > UNION_WIDTH_CAP {
         out.sort();
         trace(&|| Widening::Top { members: out.clone() });
         return InferredType::Unknown;
@@ -1868,12 +2164,21 @@ fn join_precise(
     }
     match (a, b) {
         (T::HashWithKeys { keys: ka, open: oa }, T::HashWithKeys { keys: kb, open: ob }) => {
-            let mut keys: Vec<(String, Option<Box<T>>)> = ka.iter().cloned().collect();
+            // Two shapes that each share their parts meet the same pair of
+            // lists once per path to it: joined once, remembered for the
+            // rest of the outermost join. The entry holds both lists, so
+            // neither address is reused while it stands.
+            let pair = (ka.nests() && kb.nests()).then(|| (ka.addr(), kb.addr()));
+            let _scope = SharedJoins::enter();
+            if let Some(keys) = pair.and_then(SharedJoins::get) {
+                return Some(T::HashWithKeys { keys, open: *oa || *ob });
+            }
+            let mut keys: Vec<(String, Option<Held>)> = ka.iter().cloned().collect();
             for (k, vb) in kb.iter() {
                 match keys.iter_mut().find(|(have, _)| have == k) {
                     Some(slot) => {
                         slot.1 = match (&slot.1, vb) {
-                            (Some(x), Some(y)) => Some(Box::new(join_traced(x, y, order, trace))),
+                            (Some(x), Some(y)) => Some(super::recursion::join_slots(x, y, order, trace)),
                             (x, y) => x.clone().or_else(|| y.clone()),
                         }
                     }
@@ -1881,7 +2186,11 @@ fn join_precise(
                 }
             }
             keys.sort_by(|x, y| x.0.cmp(&y.0));
-            Some(T::HashWithKeys { keys: SharedKeys::new(keys), open: *oa || *ob })
+            let keys = SharedKeys::new(keys);
+            if let Some(pair) = pair {
+                SharedJoins::put(pair, (ka.clone(), kb.clone(), keys.clone()));
+            }
+            Some(T::HashWithKeys { keys, open: *oa || *ob })
         }
         _ if a.is_hash_shaped() && b.is_hash_shaped() => Some(T::HashRef),
         // TODO(sequence-join-elementwise): two tuples of one arity join slot
@@ -1896,6 +2205,177 @@ fn join_precise(
         _ if a.is_string() && b.is_string() => Some(T::String),
         _ => None,
     }
+}
+
+/// One rewrite over a value: `pre` replaces a node without descending,
+/// `post` a node whose parts are already rewritten; both answer values,
+/// never a recursion. A shared list is rewritten once per rewrite however
+/// many times the value holds it, and a part nothing changed keeps its
+/// allocation, so a rewrite is linear in the DAG and leaves it one.
+struct Rewrite<'f> {
+    pre: &'f mut dyn FnMut(&InferredType) -> Option<InferredType>,
+    post: &'f mut dyn FnMut(&InferredType) -> Option<InferredType>,
+    done: std::collections::HashMap<(usize, bool), Option<InferredType>, ahash::RandomState>,
+    /// Each recursion rewritten, by its defs: what each def is now.
+    recursions: std::collections::HashMap<usize, Option<Vec<InferredType>>, ahash::RandomState>,
+}
+
+impl Held {
+    fn rewrite_in(&self, rw: &mut Rewrite) -> Option<Held> {
+        match self.term() {
+            InferredType::Rec(r) => {
+                let defs = r.defs();
+                if !rw.recursions.contains_key(&defs.addr()) {
+                    // Shapes the rewrite made alike are one shape, so the
+                    // recursion is settled again.
+                    let now = rewrite_all(defs, rw).map(|defs| super::recursion::recanon(&Shared::new(defs), r));
+                    rw.recursions.insert(defs.addr(), now);
+                }
+                rw.recursions[&defs.addr()].as_ref().map(|now| Held::raw(now[r.root() as usize].clone()))
+            }
+            InferredType::RecVar(_) => None,
+            t => t.rewrite_in(rw).map(Held::new),
+        }
+    }
+
+    fn any_node_in(
+        &self,
+        f: &mut dyn FnMut(&InferredType) -> bool,
+        seen: &mut std::collections::HashSet<usize, ahash::RandomState>,
+    ) -> bool {
+        match self.term() {
+            t @ InferredType::Rec(r) => {
+                f(t) || (seen.insert(r.defs().addr()) && r.defs().iter().any(|d| d.any_node_in(f, seen)))
+            }
+            t => t.any_node_in(f, seen),
+        }
+    }
+}
+
+impl InferredType {
+    /// This value rewritten by `pre` and `post` (`Rewrite`), or `None`
+    /// where neither changed anything.
+    pub fn rewrite(
+        &self,
+        pre: &mut dyn FnMut(&InferredType) -> Option<InferredType>,
+        post: &mut dyn FnMut(&InferredType) -> Option<InferredType>,
+    ) -> Option<InferredType> {
+        self.rewrite_in(&mut Rewrite { pre, post, done: Default::default(), recursions: Default::default() })
+    }
+
+    fn rewrite_in(&self, rw: &mut Rewrite) -> Option<InferredType> {
+        with_stack_headroom(|| self.rewrite_node(rw))
+    }
+
+    fn rewrite_node(&self, rw: &mut Rewrite) -> Option<InferredType> {
+        use InferredType as T;
+        if let Some(t) = (rw.pre)(self) {
+            return Some(t);
+        }
+        let shared = match self {
+            T::HashWithKeys { keys, open } if keys.nests() => Some((keys.addr(), *open)),
+            T::Sequence(elems) if elems.nests() => Some((elems.addr(), false)),
+            _ => None,
+        };
+        if let Some(done) = shared.and_then(|k| rw.done.get(&k)) {
+            return done.clone();
+        }
+        let parts: Option<T> = match self {
+            T::HashWithKeys { keys, open } => {
+                let new: Vec<Option<Held>> = keys.iter().map(|(_, v)| v.as_ref().and_then(|s| s.rewrite_in(rw))).collect();
+                new.iter().any(Option::is_some).then(|| T::HashWithKeys {
+                    keys: keys.iter().zip(new).map(|((k, v), n)| (k.clone(), n.or_else(|| v.clone()))).collect(),
+                    open: *open,
+                })
+            }
+            T::Sequence(elems) => {
+                let new: Vec<Option<Held>> = elems.iter().map(|s| s.rewrite_in(rw)).collect();
+                new.iter()
+                    .any(Option::is_some)
+                    .then(|| T::Sequence(elems.iter().zip(new).map(|(s, n)| n.unwrap_or_else(|| s.clone())).collect()))
+            }
+            T::Parametric(ParametricType::Instance { base, args }) => {
+                rewrite_all(args, rw).map(|args| T::Parametric(ParametricType::Instance { base: base.clone(), args }))
+            }
+            // Two arms the rewrite made alike are one arm.
+            T::Union(arms) => rewrite_all(arms, rw).map(|arms| join_all(&arms, &Unordered).unwrap_or(InferredType::Unknown)),
+            T::Optional(t) => t.rewrite_in(rw).map(|t| T::Optional(Box::new(t))),
+            T::Open(t) => t.rewrite_in(rw).map(|t| T::Open(Box::new(t))),
+            T::TypeConstraintOf(Some(t)) => t.rewrite_in(rw).map(|t| T::TypeConstraintOf(Some(Box::new(t)))),
+            T::Branded { base, marks } => {
+                base.rewrite_in(rw).map(|base| T::Branded { base: Box::new(base), marks: marks.clone() })
+            }
+            T::Pending { pass, so_far: Some(t) } => {
+                t.rewrite_in(rw).map(|t| T::Pending { pass: *pass, so_far: Some(Box::new(t)) })
+            }
+            T::ClassName(_)
+            | T::FirstParam { .. }
+            | T::HashRef
+            | T::ArrayRef
+            | T::CodeRef { .. }
+            | T::Regexp
+            | T::Numeric
+            | T::String
+            | T::Parametric(ParametricType::ResultSet { .. })
+            | T::Parametric(ParametricType::Row { .. })
+            | T::TypeConstraintOf(None)
+            | T::Undef
+            | T::Bool
+            | T::Unknown
+            | T::RefTagOf { .. }
+            | T::Never
+            | T::Rec(_)
+            | T::RecVar(_)
+            | T::Pending { so_far: None, .. } => None,
+        };
+        let out = match (rw.post)(parts.as_ref().unwrap_or(self)) {
+            Some(t) => Some(t),
+            None => parts,
+        };
+        if let Some(k) = shared {
+            rw.done.insert(k, out.clone());
+        }
+        out
+    }
+
+    /// `f` over every node of this value, a shared list's once however
+    /// many times the value holds it; stops at the first `true`, which it
+    /// returns.
+    pub fn any_node(&self, f: &mut dyn FnMut(&InferredType) -> bool) -> bool {
+        self.any_node_in(f, &mut Default::default())
+    }
+
+    fn any_node_in(
+        &self,
+        f: &mut dyn FnMut(&InferredType) -> bool,
+        seen: &mut std::collections::HashSet<usize, ahash::RandomState>,
+    ) -> bool {
+        use InferredType as T;
+        if f(self) {
+            return true;
+        }
+        with_stack_headroom(|| match self {
+            T::HashWithKeys { keys, .. } => {
+                (!keys.nests() || seen.insert(keys.addr()))
+                    && keys.iter().filter_map(|(_, v)| v.as_ref()).any(|s| s.any_node_in(f, seen))
+            }
+            T::Sequence(elems) => {
+                (!elems.nests() || seen.insert(elems.addr())) && elems.iter().any(|s| s.any_node_in(f, seen))
+            }
+            T::Parametric(ParametricType::Instance { args, .. }) => args.iter().any(|t| t.any_node_in(f, seen)),
+            T::Union(arms) => arms.iter().any(|t| t.any_node_in(f, seen)),
+            T::Optional(t) | T::Open(t) | T::TypeConstraintOf(Some(t)) | T::Pending { so_far: Some(t), .. } => {
+                t.any_node_in(f, seen)
+            }
+            T::Branded { base, .. } => base.any_node_in(f, seen),
+            _ => false,
+        })
+    }
+}
+
+fn rewrite_all(ts: &[InferredType], rw: &mut Rewrite) -> Option<Vec<InferredType>> {
+    let new: Vec<Option<InferredType>> = ts.iter().map(|t| t.rewrite_in(rw)).collect();
+    new.iter().any(Option::is_some).then(|| ts.iter().zip(new).map(|(t, n)| n.unwrap_or_else(|| t.clone())).collect())
 }
 
 /// `join` over every type in `types`; `None` for an empty list.
@@ -1933,3 +2413,31 @@ pub fn join_return_arms(
     Some(if has_undef_arm { join(&base, &InferredType::Undef, order) } else { base })
 }
 
+
+impl From<Vec<InferredType>> for Shared<Held> {
+    fn from(v: Vec<InferredType>) -> Self {
+        v.into_iter().collect()
+    }
+}
+
+impl FromIterator<InferredType> for Shared<Held> {
+    fn from_iter<I: IntoIterator<Item = InferredType>>(i: I) -> Self {
+        Shared::new(i.into_iter().map(Held::new).collect())
+    }
+}
+
+/// Tests read a slot as it is written, a recursion unopened.
+#[cfg(test)]
+impl std::ops::Deref for Held {
+    type Target = InferredType;
+    fn deref(&self) -> &InferredType {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl PartialEq<InferredType> for Held {
+    fn eq(&self, other: &InferredType) -> bool {
+        *self.0 == *other
+    }
+}

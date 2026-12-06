@@ -116,18 +116,18 @@ t.test("completion: $cfg-> offers Config methods", function()
   if ok then t.pass(N) end
 end)
 
-t.test("completion detail: $cfg->get_db_config shows → HashRef", function()
-  local N = "completion detail: $cfg->get_db_config shows → HashRef"
+t.test("completion detail: $cfg->get_db_config shows → its keyed shape", function()
+  local N = "completion detail: $cfg->get_db_config shows → its keyed shape"
   local line, col = b.find_pos(buf, "$cfg->get_db_config()")
   if not t.ok(N, line, "couldn't find call") then return end
   local items = lsp.completion_items(buf, line, col + 6)
   local found = false
   for _, item in ipairs(items) do
-    if item.label == "get_db_config" and item.detail and item.detail:find("HashRef") then
+    if item.label == "get_db_config" and item.detail and item.detail:find("{ host: String, port: Numeric }", 1, true) then
       found = true; break
     end
   end
-  if t.ok(N, found, "no 'get_db_config' with HashRef detail") then t.pass(N) end
+  if t.ok(N, found, "no 'get_db_config' with its shape in the detail") then t.pass(N) end
 end)
 
 t.test("completion: $db->{} offers hash keys from return type", function()
@@ -141,8 +141,8 @@ t.test("completion: $db->{} offers hash keys from return type", function()
   if ok then t.pass(N) end
 end)
 
-t.test("hint: sub get_db_config shows → HashRef", function()
-  hint_has("hint: sub get_db_config shows → HashRef", "^sub get_db_config", "HashRef")
+t.test("hint: sub get_db_config shows → its keyed shape", function()
+  hint_has("hint: sub get_db_config shows → its keyed shape", "^sub get_db_config", "{ host, port }")
 end)
 
 t.test("hint: sub get_tags shows → ArrayRef", function()

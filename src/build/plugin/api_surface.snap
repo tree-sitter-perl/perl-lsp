@@ -8,7 +8,6 @@ pub string_values: Vec<String>,
 pub span: Span,
 #[serde(default)]
 pub content_span: Option<Span>,
-pub inferred_type: Option<InferredType>,
 #[serde(default)]
 pub value_shape: ValueShape,
 #[serde(default)]
@@ -66,9 +65,21 @@ Elements(Span),
 After(Span),
 }
 
+pub struct MarkRead {
+pub at: Span,
+pub key: String,
+}
+
+pub struct QualifierRead {
+pub at: Span,
+pub key: String,
+pub sep: String,
+}
+
 pub enum EmitAction {
 SetRouteBase {
-controller: String,
+at: Span,
+on_class: String,
 },
 Brand {
 at: Span,
@@ -100,6 +111,8 @@ outline_label: Option<String>,
 verb: Option<String>,
 #[serde(default)]
 return_via_edge: Option<crate::model::witnesses::WitnessAttachment>,
+#[serde(default)]
+return_via_call: Option<crate::model::witnesses::WitnessAttachment>,
 #[serde(default)]
 attr: Option<String>,
 #[serde(default)]
@@ -142,6 +155,8 @@ outline_label: Option<String>,
 verb: Option<String>,
 #[serde(default)]
 callable: Option<crate::model::witnesses::WitnessAttachment>,
+#[serde(default)]
+qualifier: Option<QualifierRead>,
 },
 DispatchCall {
 name: String,
@@ -150,6 +165,8 @@ owner: HandlerOwner,
 span: Span,
 #[serde(default)]
 args: Option<HandlerArgs>,
+#[serde(default)]
+qualifier: Option<String>,
 },
 PluginLoad {
 name: String,
@@ -166,6 +183,8 @@ span: Span,
 invocant_span: Option<Span>,
 #[serde(default)]
 bridged: Option<crate::model::conventions::BridgedMatch>,
+#[serde(default)]
+invocant_mark: Option<MarkRead>,
 },
 Diagnostic {
 message: String,
@@ -206,20 +225,10 @@ span: Span,
 PackageVariable { name: String, span: Span },
 RequireDeclaration { required: bool, span: Span },
 Hint { hint: crate::model::file_analysis::LexicalHint, on: bool, span: Span },
-VarType {
-variable: String,
-at: Span,
-inferred_type: InferredType,
-},
 VarHolds {
 variable: String,
 at: Span,
 value: Span,
-},
-NamedSubParamType {
-sub_name: String,
-param_index: usize,
-inferred_type: InferredType,
 },
 SyntheticUse {
 module: String,
@@ -242,8 +251,6 @@ pub struct PatternSpec {
 pub name: String,
 #[serde(default = "default_pattern_language")]
 pub language: String,
-#[serde(default = "default_pattern_phase")]
-pub phase: String,
 pub query: String,
 #[serde(default)]
 pub projections: std::collections::HashMap<String, Vec<String>>,
@@ -269,8 +276,6 @@ pub string_value: Option<String>,
 pub string_values: Vec<String>,
 #[serde(default)]
 pub content_span: Option<Span>,
-#[serde(rename = "ty", default)]
-pub inferred_type: Option<InferredType>,
 #[serde(rename = "shape", default)]
 pub value_shape: Option<ValueShape>,
 #[serde(default)]
@@ -291,10 +296,6 @@ pub call_args: Vec<ArgInfo>,
 pub ref_sub_name: Option<String>,
 #[serde(default)]
 pub call_name: Option<String>,
-#[serde(default)]
-pub brand: Vec<(String, String)>,
-#[serde(default)]
-pub topic_base: Option<String>,
 #[serde(default)]
 pub isa: Option<InferredType>,
 }
@@ -379,8 +380,18 @@ Exits,
 }
 
 pub enum OverrideReturn {
+ByDemand(DemandArms),
+#[serde(untagged)]
 Type(InferredType),
+#[serde(untagged)]
 Expr(crate::model::witnesses::ReturnExpr),
+}
+
+pub struct DemandArms {
+#[serde(default)]
+pub list: Option<crate::model::witnesses::ReturnExpr>,
+#[serde(default)]
+pub scalar: Option<crate::model::witnesses::ReturnExpr>,
 }
 
 pub struct DispatchVerb {
@@ -426,10 +437,26 @@ pub implicit_action_names: Vec<String>,
 pub from_loader_config: bool,
 }
 
-pub struct InputKeys {
+pub struct Slot {
 pub target: OverrideTarget,
-pub place: u32,
+pub place: crate::model::file_analysis::SlotPlace,
+}
+
+pub struct InputKeys {
+pub slot: Slot,
 pub keys: Vec<InputKey>,
+}
+
+pub struct CallbackContract {
+pub slot: Slot,
+pub passes: Vec<Option<InferredType>>,
+#[serde(default)]
+pub when: Option<SlotLiteral>,
+}
+
+pub struct SlotLiteral {
+pub place: crate::model::file_analysis::SlotPlace,
+pub is: String,
 }
 
 pub struct InputKey {

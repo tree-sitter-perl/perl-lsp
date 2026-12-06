@@ -477,6 +477,40 @@ impl<'a> CandidateSet<'a> {
         RefLocation::at(self.origin_key.clone(), span, AccessKind::Declaration)
     }
 
+    /// The defs of the key `r` reads, one per owner that declares it, in
+    /// owner order: this file's own, else the def a candidate file of the
+    /// owner's class or package holds (whole view — HashKeyDefs ride the
+    /// symbols axis). Covers a deferred constructor key (its owner derived
+    /// with the index) and a `Class` owner whose `has` / `add_columns` /
+    /// `:param` def lives elsewhere.
+    fn key_definitions(&self, r: &crate::model::file_analysis::Ref) -> Vec<RefLocation> {
+        use crate::model::file_analysis::HashKeyOwner;
+        let analysis = self.origin;
+        let idx = self.idx();
+        let mut out: Vec<RefLocation> = Vec::new();
+        for owner in analysis.key_owner(r, idx).iter() {
+            if let Some(def) = analysis.key_def_of(&r.target_name, owner, idx) {
+                out.push(self.origin_decl(def.selection_span));
+                continue;
+            }
+            let (Some(idx), Some(class)) = (idx, match owner {
+                HashKeyOwner::Sub { package: Some(c), .. } | HashKeyOwner::Class(c) => Some(c.clone()),
+                HashKeyOwner::Input { package: Some(c), .. } => Some(c.to_string()),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let there = idx.visible_def_candidates(&class).into_iter().find_map(|cached| {
+                let fa = idx.whole_present(&cached);
+                let def = fa.hash_key_defs_for_owner(owner).into_iter().find(|d| d.name == r.target_name)?.selection_span;
+                Some(RefLocation::at(FileKey::Path(cached.path.clone()), def, AccessKind::Declaration))
+            });
+            out.extend(there);
+        }
+        out.dedup_by(|a, b| file_key_eq(&a.key, &b.key) && a.span == b.span);
+        out
+    }
+
     /// Forward projection: goto-definition. Returns the winning path's
     /// location(s) — multi-location only for stacked handler registrations;
     /// the never-pruned ranked multi-def is the documented residual the
@@ -579,7 +613,7 @@ impl<'a> CandidateSet<'a> {
         // plain string literal. See `docs/adr/receiver-gated-dispatch.md`.
         if let Some(idx) = self.idx() {
             if let Some(applied) = analysis.dispatch_at(point, Some(idx)) {
-                let locs = dispatch_handler_locations(&applied.owner, &applied.name, idx);
+                let locs = dispatch_handler_locations(applied.key(), idx);
                 if !locs.is_empty() {
                     return locs;
                 }
@@ -673,6 +707,17 @@ impl<'a> CandidateSet<'a> {
             return ranked;
         }
 
+        // A key whose value several owners hold lands on every owner that
+        // declares it, in order: each is a hash the key may be read off.
+        if let Some(r) = analysis.ref_at(point).filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. })) {
+            if analysis.key_owner(r, self.idx()).len() > 1 {
+                let defs = self.key_definitions(r);
+                if !defs.is_empty() {
+                    return defs;
+                }
+            }
+        }
+
         // Local definition first — through the decl→def ranking, so a cursor
         // on (or a call resolving to) a bodiless prototype / extern decl
         // offers the bodied definition first, decl kept.
@@ -698,7 +743,6 @@ impl<'a> CandidateSet<'a> {
         // Either way: the class's cached analysis carries the def.
         if let Some(r) = analysis.ref_at(point) {
             if let RefKind::HashKeyAccess { .. } = r.kind {
-                use crate::model::file_analysis::HashKeyOwner;
                 // A call's key: the callee's declarations, wherever its
                 // declaration lives.
                 if let Some(callee) = analysis.arg_key_callee(r, Some(idx)) {
@@ -708,26 +752,9 @@ impl<'a> CandidateSet<'a> {
                         return vec![RefLocation::at(FileKey::Path(home.path.clone()), def.selection_span, AccessKind::Declaration)];
                     }
                 }
-                let owner = analysis.key_owner(r, Some(idx));
-                let class = match &owner {
-                    Some(HashKeyOwner::Sub { package: Some(c), .. }) => Some(c.clone()),
-                    Some(HashKeyOwner::Input { package: Some(c), .. }) => Some(c.to_string()),
-                    Some(HashKeyOwner::Class(c)) => Some(c.clone()),
-                    _ => None,
-                };
-                if let (Some(owner), Some(class)) = (owner, class) {
-                    // Whichever candidate file of the class holds the key
-                    // def (whole view — HashKeyDefs ride the symbols axis).
-                    for cached in idx.visible_def_candidates(&class) {
-                        if let Some(def) = idx
-                            .whole_present(&cached)
-                            .hash_key_defs_for_owner(&owner)
-                            .into_iter()
-                            .find(|d| d.name == r.target_name)
-                        {
-                            return vec![RefLocation::at(FileKey::Path(cached.path.clone()), def.selection_span, AccessKind::Declaration)];
-                        }
-                    }
+                let defs = self.key_definitions(r);
+                if !defs.is_empty() {
+                    return defs;
                 }
             }
         }
@@ -918,8 +945,8 @@ impl<'a> CandidateSet<'a> {
             // Cross-file DispatchCall goto-def: `$consumer->emit('ready')` in
             // one file jumps to `$producer->on('ready', sub)` in another.
             // Stacked registrations all surface (multi-location picker).
-            if let (RefKind::DispatchCall { .. }, Some(owner)) = (&r.kind, r.handler_owner()) {
-                let locs = dispatch_handler_locations(owner, &r.target_name, idx);
+            if let (RefKind::DispatchCall { .. }, Some(key)) = (&r.kind, r.handler_key()) {
+                let locs = dispatch_handler_locations(key, idx);
                 if !locs.is_empty() {
                     return locs;
                 }

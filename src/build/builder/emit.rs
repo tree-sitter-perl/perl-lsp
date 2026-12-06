@@ -18,35 +18,19 @@ impl<'a> Builder<'a> {
     ///   resolved type. Registry materialization chases at query
     ///   time. Ternaries Edge to their own `Expr(span)` since the
     ///   per-arm witnesses live there.
-    /// Type a hash literal structurally: literal keys carry their
-    /// values' types (`{ host => 'x' }` →
-    /// `HashWithKeys{[("host", String)], closed}`). A spread element
-    /// (`%$other`, `%other`) or a dynamic key flips `open` — the key
-    /// set is no longer exhaustive, so consumers can't treat unknown
-    /// keys as misses. No literal keys at all → plain `HashRef`
-    /// (back-compat: `{}` and fully-dynamic hashes keep today's type).
-    /// `(e1, e2, …)` in ARRAY context → `Sequence([t1, t2, …])`, each element
-    /// typed via its own Expr witness, so `my ($x,$y) = @arr` can `element_at`.
-    /// `None` if ANY element is unresolved (a holey Sequence mis-projects).
-    pub(super) fn list_literal_type(&mut self, node: Node<'a>) -> Option<InferredType> {
-        let mut flat: Vec<Node<'a>> = Vec::new();
-        crate::cst::flatten_list(node, &mut flat);
-        let named: Vec<Node<'a>> = flat.into_iter().filter(|n| n.is_named()).collect();
-        let mut elems = Vec::with_capacity(named.len());
-        for child in named {
-            self.emit_expr_witness(child);
-            elems.push(self.bag_query_expr_span(node_to_span(child))?);
-        }
-        (!elems.is_empty()).then(|| InferredType::Sequence(elems))
-    }
-
-    pub(super) fn hash_literal_type(&mut self, node: Node<'a>) -> InferredType {
+    /// A hash literal as its structure: literal keys carry edges to their
+    /// values (`{ host => 'x' }` reads `HashWithKeys{[("host", String)],
+    /// closed}`). A spread element (`%$other`, `%other`) or a dynamic key
+    /// opens it — the key set is no longer exhaustive, so consumers can't
+    /// treat unknown keys as misses.
+    pub(super) fn hash_literal_payload(&mut self, node: Node<'a>) -> crate::model::witnesses::WitnessPayload {
+        use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
         // A spread occupies ONE list slot but flattens to an even count
         // at runtime, so pairing skips it as a unit.
         let mut flat: Vec<Node<'a>> = Vec::new();
         crate::cst::flatten_list(crate::cst::literal_body(node), &mut flat);
 
-        let mut keys: Vec<(String, Option<Box<InferredType>>)> = Vec::new();
+        let mut keys: Vec<(String, WitnessAttachment)> = Vec::new();
         let mut open = false;
         for item in crate::cst::pair_items(&flat, crate::cst::Spreads::AsUnits) {
             let (elem, v_node) = match item {
@@ -69,35 +53,48 @@ impl<'a> Builder<'a> {
                 continue;
             }
             self.emit_expr_witness(v_node);
-            let vt = self.bag_query_expr_span(node_to_span(v_node));
-            keys.push((key, vt.map(Box::new)));
+            keys.push((key, WitnessAttachment::Expr(node_to_span(v_node))));
         }
-        InferredType::HashWithKeys { keys: crate::model::file_analysis::SharedKeys::new(keys), open }
+        WitnessPayload::Composite(Box::new(Composite::Hash { keys, open }))
     }
 
-    /// Type an array literal positionally: `[1, 'x']` →
-    /// `Sequence([Numeric, String])`, so `->[N]` projects per index
-    /// (tuple semantics — the homogeneous case is just every slot
-    /// agreeing). Degrades to plain `ArrayRef` when any element's type
-    /// is unknown or the literal is huge (`Sequence` is a type-per-slot
-    /// tuple, not a summary).
-    pub(super) fn array_literal_type(&mut self, node: Node<'a>) -> InferredType {
+    /// `(e1, e2, …)` in ARRAY context: a tuple of its elements' values, so
+    /// `my ($x,$y) = @arr` can `element_at`; nothing when any element has
+    /// no type (a holey `Sequence` mis-projects).
+    pub(super) fn list_literal_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        let mut flat: Vec<Node<'a>> = Vec::new();
+        crate::cst::flatten_list(node, &mut flat);
+        let named: Vec<Node<'a>> = flat.into_iter().filter(|n| n.is_named()).collect();
+        let mut elems = Vec::with_capacity(named.len());
+        for child in named {
+            self.emit_expr_witness(child);
+            elems.push(WitnessAttachment::Expr(node_to_span(child)));
+        }
+        (!elems.is_empty()).then_some(WitnessPayload::Tuple(elems))
+    }
+
+    /// An array literal positionally: `[1, 'x']` reads `Sequence([Numeric,
+    /// String])`, so `->[N]` projects per index. Plain `ArrayRef` when any
+    /// element has no type or the literal is huge (`Sequence` is a
+    /// type-per-slot tuple, not a summary).
+    pub(super) fn array_literal_payload(&mut self, node: Node<'a>) -> crate::model::witnesses::WitnessPayload {
+        use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
         const MAX_TUPLE: usize = 64;
         let mut flat: Vec<Node<'a>> = Vec::new();
         crate::cst::flatten_list(crate::cst::literal_body(node), &mut flat);
         let elems: Vec<Node<'a>> = flat.into_iter().filter(|n| n.is_named()).collect();
         if elems.is_empty() || elems.len() > MAX_TUPLE {
-            return InferredType::ArrayRef;
+            return WitnessPayload::InferredType(InferredType::ArrayRef);
         }
-        let mut types = Vec::with_capacity(elems.len());
-        for e in &elems {
-            self.emit_expr_witness(*e);
-            match self.bag_query_expr_span(node_to_span(*e)) {
-                Some(t) => types.push(t),
-                None => return InferredType::ArrayRef,
-            }
-        }
-        InferredType::Sequence(types)
+        let parts = elems
+            .iter()
+            .map(|e| {
+                self.emit_expr_witness(*e);
+                WitnessAttachment::Expr(node_to_span(*e))
+            })
+            .collect();
+        WitnessPayload::Composite(Box::new(Composite::Array(parts)))
     }
 
     /// Is this constraint-constructor name actually imported here?
@@ -114,7 +111,7 @@ impl<'a> Builder<'a> {
     /// be imported to compile. `-all` / `:all` / bare `use` expand to the
     /// full vocabulary through the plugin's `on_use`, and house type
     /// libraries reach the same place via `SyntheticUse`.
-    fn constraint_name_imported(&self, name: &str, at: Point) -> bool {
+    pub(super) fn constraint_name_imported(&self, name: &str, at: Point) -> bool {
         self.imports.binding(self.import_scope_at(at), name).is_some()
     }
 
@@ -174,6 +171,9 @@ impl<'a> Builder<'a> {
         if let Some((via, operand)) = crate::cst::ref_tag_operand(node, self.source, |n| self.ref_tag_fn(n, at)) {
             let subject = self.ref_tag_call(node)
                 .and_then(|(_, operand)| crate::cst::canonical_var_name(operand, self.source));
+            if let Some(subject) = &subject {
+                self.ref_tag_sites.push((node_to_span(node), subject.clone(), via));
+            }
             let of = via.can_name_a_class().then(|| {
                 let att = WitnessAttachment::Expr(node_to_span(operand));
                 if self.bag.for_attachment(&att).is_empty() {
@@ -196,7 +196,7 @@ impl<'a> Builder<'a> {
             }
             Kind::Number => Some(WitnessPayload::InferredType(InferredType::Numeric)),
             Kind::AnonymousHashExpression => {
-                Some(WitnessPayload::InferredType(self.hash_literal_type(node)))
+                Some(self.hash_literal_payload(node))
             }
             // Drill expressions edge to their base with a projection step,
             // so `$config->{db}` resolves at QUERY time through whatever the
@@ -242,7 +242,7 @@ impl<'a> Builder<'a> {
                 })
             }
             Kind::AnonymousArrayExpression => {
-                Some(WitnessPayload::InferredType(self.array_literal_type(node)))
+                Some(self.array_literal_payload(node))
             }
             // A paren list in value position (`return ($a, $b)`) is a
             // positional tuple — the list-assignment binder projects
@@ -250,7 +250,7 @@ impl<'a> Builder<'a> {
             // parens are their own node, so the same tuple arrives either
             // spelling; a group around ONE non-list value is transparent
             // and carries that value's type through an edge.
-            Kind::ListExpression => self.list_literal_type(node).map(WitnessPayload::InferredType),
+            Kind::ListExpression => self.list_literal_payload(node),
             Kind::ParenthesizedExpression => {
                 let named: Vec<Node<'a>> = crate::cst::NodeExt::named(&node).collect();
                 match named.as_slice() {
@@ -258,7 +258,7 @@ impl<'a> Builder<'a> {
                         self.emit_expr_witness(*only);
                         Some(WitnessPayload::Edge(WitnessAttachment::Expr(node_to_span(*only))))
                     }
-                    _ => self.list_literal_type(node).map(WitnessPayload::InferredType),
+                    _ => self.list_literal_payload(node),
                 }
             }
             Kind::QuotedRegexp => Some(WitnessPayload::InferredType(InferredType::Regexp)),
@@ -420,7 +420,10 @@ impl<'a> Builder<'a> {
                     Some(c) => {
                         let c = *c;
                         self.push_bless_class_read(node, c);
-                        self.bless_class_of(c).map(|c| WitnessPayload::InferredType(InferredType::ClassName(c)))
+                        Some(match self.bless_class_spelled(c) {
+                            Some(class) => WitnessPayload::InferredType(InferredType::ClassName(class)),
+                            None => WitnessPayload::ReturnExpr(self.bless_class_value(c)),
+                        })
                     }
                     // One-arg `bless {}` blesses into the CURRENT package (not the
                     // receiver — Perl's one-arg bless uses __PACKAGE__).
@@ -435,25 +438,14 @@ impl<'a> Builder<'a> {
             | Kind::AmbiguousFunctionCallExpression
             | Kind::Bareword => {
                 let called = self.forward_callee_name(node)?;
-                // The constraint-name table keys on the bare name; the symbol
-                // lookup below gets the qualified spelling, which is the half
-                // that decides whether a local sub is even a candidate.
-                let bare = bare_name(&called).to_string();
                 // Type::Tiny constraint constructor (`InstanceOf['Foo']`): the
                 // call is a *value* of type `TypeConstraintOf(inner)` — you
-                // call `->check` on it, not Foo's methods. The plugin folds the
-                // params (core extracts them, rule #1); we wrap.
-                if self.type_constraint_names.contains(&bare)
-                    && self.constraint_name_imported(&bare, node.start_position())
-                {
-                    let params = self.extract_constraint_params(node);
-                    // The plugin returns the whole constraint value, not the
-                    // inner — it is the half that knows whether a name it
-                    // owns has an expressible inner at all. Core wrapping it
-                    // again would nest a constraint inside a constraint.
-                    if let Some(c) = self.plugins.type_constraint_inner(&bare, &params) {
-                        return Some(WitnessPayload::InferredType(c));
-                    }
+                // call `->check` on it, not Foo's methods. Its spelling is
+                // folded through the plugin's vocabulary (`fold_constraint`),
+                // which returns the whole constraint value: it is the half
+                // that knows whether a name it owns has an expressible inner.
+                if let Some(c) = self.fold_constraint(node, self.source, super::frameworks::Spelled::Written) {
+                    return Some(WitnessPayload::InferredType(c));
                 }
                 // A callee this file doesn't define yet answers None here, so
                 // the node queues for `resolve_forward_expr_witnesses`: a sub
@@ -509,26 +501,14 @@ impl<'a> Builder<'a> {
                 crate::cst::AssignOp::Numeric => {
                     Some(WitnessPayload::InferredType(InferredType::Numeric))
                 }
-                // Two strings make a string Perl builds per character, which
-                // no caller wants typed; anything else is the number.
-                // TODO(bitwise-feature): under `use feature 'bitwise'` (the
-                // v5.28 bundle) these are always numeric and `|.=` & co. are
-                // the string ops. The feature is known before the code it
-                // governs (`use` precedes it, bundle plugins run `on_use`
-                // during the walk), so this can read a per-scope feature set
-                // once the builder records one.
                 crate::cst::AssignOp::Bitwise => {
-                    let is_string = |b: &mut Self, n: Node<'a>| {
-                        b.emit_expr_witness(n);
-                        b.bag_query_expr_span(node_to_span(n)).is_some_and(|t| t.is_string())
-                    };
-                    let left = node.field(Field::Left)?;
-                    let right = node.field(Field::Right)?;
-                    if is_string(self, left) && is_string(self, right) {
-                        None
-                    } else {
-                        Some(WitnessPayload::InferredType(InferredType::Numeric))
-                    }
+                    let (left, right) = (node.field(Field::Left)?, node.field(Field::Right)?);
+                    self.emit_expr_witness(left);
+                    self.emit_expr_witness(right);
+                    Some(WitnessPayload::Composite(Box::new(crate::model::witnesses::Composite::Bitwise {
+                        left: WitnessAttachment::Expr(node_to_span(left)),
+                        right: WitnessAttachment::Expr(node_to_span(right)),
+                    })))
                 }
                 crate::cst::AssignOp::Fallback => None,
             },
@@ -1013,7 +993,8 @@ impl<'a> Builder<'a> {
     /// A call this file never defines the callee of, once the symbol table is
     /// final: an `Invoke` the registry resolves at query time, through the
     /// callee's exporters, or for a qualified call (`Foo::bar()`) as the
-    /// package's member it names. A builtin is not a sub.
+    /// package's member it names. A builtin is not a sub: it answers its
+    /// return slot from `model::builtins`.
     fn imported_call_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         if !matches!(node.kind_of(), Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression)
             || self.is_bless_call(node)
@@ -1024,18 +1005,38 @@ impl<'a> Builder<'a> {
         let called = self.forward_callee_name(node)?;
         let (qualifier, leaf) =
             crate::model::file_analysis::split_qualified(&called, &crate::model::conventions::PERL_SPELLINGS);
-        match qualifier {
-            Some(package) => {
+        // A `use` that names the callee binds it to its module's sub, under
+        // the name the module declares (`-as` / a plugin's rename); a bare
+        // `use` binds what the module exports, which only the index knows.
+        let package = match qualifier {
+            Some(package) => Some((package.to_string(), leaf.to_string())),
+            // A builtin's value is its own return slot, the same one the
+            // named-unary arm reads; a builtin with none says nothing.
+            None if crate::model::builtins::is_builtin(&called) => {
+                return crate::model::builtins::builtin_return_type(&called)
+                    .map(crate::model::witnesses::WitnessPayload::InferredType);
+            }
+            None => self.import_bound_callee(node, &called),
+        };
+        match package {
+            Some((package, name)) => {
                 let args = self.extract_call_args(node);
                 Some(crate::model::witnesses::WitnessPayload::Invoke {
-                    callee: crate::model::witnesses::Callee::Package { package: package.to_string(), name: leaf.to_string() },
+                    callee: crate::model::witnesses::Callee::Package { package, name },
                     receiver: None,
                     args: Some(self.call_operands(&args)),
                 })
             }
-            None if crate::model::builtins::is_builtin(&called) => None,
             None => Some(self.call_invoke(node, called, None)),
         }
+    }
+
+    /// The module a `use` in scope at `call` binds `called` to, and the
+    /// name the module declares it under.
+    pub(super) fn import_bound_callee(&self, call: Node<'a>, called: &str) -> Option<(String, String)> {
+        self.imports
+            .binding(self.import_scope_at(call.start_position()), called)
+            .map(|(import, sym)| (import.module_name.clone(), sym.remote().to_string()))
     }
 
     /// Callee name for an expression node whose `expr_payload` arm mints a
@@ -1135,18 +1136,6 @@ impl<'a> Builder<'a> {
         } else if let Some(body) = body {
             self.emit_expr_witness(body);
             self.push_return_value_arm(sym_id, arm_span);
-            // `return other()`: the sub returns what the call returns, keys
-            // included.
-            if let Some(calls) = self.call_refs.get(&body.id()).cloned() {
-                for call in calls {
-                    self.call_bindings.push(CallBinding {
-                        holder: crate::model::file_analysis::CallHolder::Return(sym_id),
-                        call: RefIdx(call as u32),
-                        scope,
-                        span: node_to_span(return_node),
-                    });
-                }
-            }
         }
     }
 
@@ -1181,30 +1170,6 @@ impl<'a> Builder<'a> {
         });
     }
 
-
-    /// What does this anonymous-sub return, by inspecting the body's
-    /// last expression? Emits the body's last-expression witness
-    /// onto the bag, then queries the resolved type at that
-    /// attachment. Used by Mojo `has 'x' => sub { [] }` to type the
-    /// getter's return. Recursion handles `sub { sub { [] } }`:
-    /// the outer's `bag_query` yields `CodeRef { return_edge }`,
-    /// but the caller wants the inner sub's *return*, so we recurse
-    /// into the nested anon-sub's body if the bag's CodeRef shape
-    /// doesn't unwrap on its own.
-    pub(super) fn infer_anonymous_sub_return_type(&mut self, node: Node<'a>) -> Option<InferredType> {
-        if !node.is(Kind::AnonymousSubroutineExpression) {
-            return None;
-        }
-        let body = node.field(Field::Body)?;
-        let last_stmt = crate::cst::last_element(body)?;
-        let expr = match last_stmt.kind_of() {
-            Kind::ExpressionStatement | Kind::ReturnExpression => crate::cst::nth_element(last_stmt, 0)?,
-            _ => last_stmt,
-        };
-        self.emit_expr_witness(expr);
-        self.bag_query_expr_span(node_to_span(expr))
-            .or_else(|| self.infer_anonymous_sub_return_type(expr))
-    }
 
     /// Push a type constraint on a variable node if it's a scalar.
     pub(super) fn push_var_type_constraint(&mut self, var_node: Node<'a>, context_node: Node<'a>, inferred_type: InferredType) {

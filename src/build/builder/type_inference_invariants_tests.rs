@@ -1,16 +1,5 @@
-//! Type-inference invariants pinned for the worklist refactor.
-//!
-//! These tests assert the contracts the worklist will preserve: chain
-//! convergence beyond the current 2-fold-pass threshold, plugin-override
-//! survivability across folds, fixed-point idempotency, and provenance
-//! accessor correctness. They MUST pass on the current implementation
-//! and stay passing through every commit on
-//! `refactor/type-inference-worklist`.
-//!
-//! Acceptance evidence (per the spec): each test fails compellingly if
-//! the corresponding load-bearing piece of the current pipeline is
-//! removed (the second `resolve_return_types` call, the
-//! `apply_type_overrides` step, etc.) and re-passes once it's restored.
+//! Type-inference invariants: deep chains resolve, plugin overrides
+//! survive, the fold's passes are idempotent, provenance reads back.
 
 use super::*;
 use crate::model::file_analysis::{InferredType, SymKind, TypeProvenance};
@@ -41,26 +30,9 @@ fn build_with_extra_re_fold(source: &str, plugins: Arc<PluginRegistry>) -> FileA
 // ---- Test 1: convergence over reassignment chains --------------------------
 
 /// Four-hop reassignment chain (`make → a → b → c → d`): each link is
-/// `sub <n> { my $x = <prev>()->step; return $x }`. Resolving `d`
-/// requires the chain typer + return-type fold to converge through
-/// every intermediate link, since each rhs reads the previous sub's
-/// return type to type its `$x` and then to fold its own return.
-///
-/// The pre-Phase-6 pipeline ran exactly two `resolve_return_types`
-/// folds with one chain-typing pass between them, so deep chains
-/// silently bottomed out at depth 1: the second fold could pick up
-/// `a`'s type from `make`, but `b` (which depends on `a`) was never
-/// re-folded with the chain-typed `$x`. Phase 6's worklist driver
-/// loops chain typing + reducer dispatch to fixed point, so every
-/// hop converges regardless of depth.
-///
-/// **Teeth.** Delete the `fold_to_fixed_point` loop body and replace
-/// it with a single-pass `chain → fold`, and `b` / `c` / `d` collapse
-/// to `None` while `make` / `a` still resolve. Re-introduce the loop
-/// and they all come back. The depth chosen here (4) is comfortably
-/// past the 2-pass threshold the previous implementation could
-/// service; raise if a future regression somehow restores accidental
-/// 4-pass scheduling.
+/// `sub <n> { my $x = <prev>()->step; return $x }`. Every hop is an edge
+/// (the variable's flow to its call, the call's `Invoke`), so `d` resolves
+/// at any depth with the fold's passes run once.
 #[test]
 fn convergence_chain_resolves_through_four_reassignment_hops() {
     let source = r#"
@@ -82,9 +54,8 @@ fn convergence_chain_resolves_through_four_reassignment_hops() {
             fa.sub_return_type_at_arity(name, None),
             Some(InferredType::ClassName("Foo".into())),
             "chain link `{name}` should resolve to ClassName(Foo); \
-             got {:?}. Phase 6's worklist driver is what carries deep \
-             chains — if this fails, `fold_to_fixed_point` has \
-             regressed to the pre-Phase-6 two-pass shape.",
+             got {:?}. Every hop is an edge; a hop that stores a \
+             build-time answer instead bottoms out here.",
             fa.sub_return_type_at_arity(name, None)
         );
     }
@@ -164,7 +135,7 @@ fn plugin_override_survives_all_folds() {
                 && s.package.as_deref() == Some("Foo")
         })
         .expect("Foo::bar symbol must exist");
-    let prov = fa.return_type_provenance(bar_sym.id);
+    let prov = fa.return_type_provenance(bar_sym.id, None);
     match prov {
         TypeProvenance::PluginOverride { plugin_id, reason } => {
             assert_eq!(plugin_id, "test-override");
@@ -186,16 +157,9 @@ fn plugin_override_survives_all_folds() {
 /// same source: one through the standard pipeline, one with an extra
 /// post-walk fold sandwiched in (`build_with_plugins_extra_re_fold`).
 ///
-/// **Phase 6 tightening.** Before the worklist driver landed, an
-/// extra fold pass duplicated every `ArityReturn` and call-binding
-/// witness in the bag, so this test could only check answers (return
-/// types + provenance) and not witness counts. The Phase 6 driver
-/// makes the two re-emittable passes inside `resolve_return_types`
-/// (`emit_arity_return_witnesses`, `propagate_call_bindings_to_constraints`)
-/// clear-and-emit: each iteration drops its prior outputs before
-/// re-emitting, so the bag has the same witnesses regardless of how
-/// many times the fold runs. This test now asserts exact witness
-/// equality, closing the gap the earlier docstring called out.
+/// Every pass is clear-and-emit, so the bag holds the same witnesses
+/// however many times the passes run; the test asserts exact witness
+/// equality.
 #[test]
 fn post_walk_fold_is_observably_idempotent() {
     // A fixture with enough shape to exercise the major reducers:
@@ -241,7 +205,7 @@ fn post_walk_fold_is_observably_idempotent() {
             .iter()
             .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
             .map(|s| {
-                let rt = fa.symbol_return_type_via_bag(s.id, None);
+                let rt = fa.symbol_return_type_stated(s.id, None);
                 (s.name.clone(), s.package.clone(), rt)
             })
             .collect()
@@ -279,18 +243,13 @@ fn post_walk_fold_is_observably_idempotent() {
         );
     }
 
-    // Phase 6 strengthening: bag size must be byte-identical across
-    // single-fold and double-fold runs. The worklist driver's
-    // clear-and-emit invariant (each iteration truncates its own prior
-    // outputs before re-emitting) is what makes this hold; the
-    // pre-Phase-6 pipeline duplicated arity + call-binding witnesses
-    // on every extra fold pass, which is why this assertion didn't
-    // exist before.
+    // Bag size must be identical across single-fold and double-fold
+    // runs: every pass clears its own prior outputs before re-emitting.
     assert_eq!(
         fa_once.witnesses.len(),
         fa_twice.witnesses.len(),
         "extra fold pass must not change witness count — \
-         Phase 6's clear-and-emit invariant has regressed"
+         a pass's clear-and-emit has regressed"
     );
 }
 
@@ -328,7 +287,7 @@ fn provenance_accessor_and_round_trip() {
 
     // Overridden sub: provenance is PluginOverride.
     let bar = find_sub("bar");
-    let bar_prov = fa.return_type_provenance(bar.id);
+    let bar_prov = fa.return_type_provenance(bar.id, None);
     assert!(
         matches!(bar_prov, TypeProvenance::PluginOverride { .. }),
         "Foo::bar should report PluginOverride, got {bar_prov:?}"
@@ -339,7 +298,7 @@ fn provenance_accessor_and_round_trip() {
     // (`ReducerFold` / `Delegation`); we only assert the negative —
     // an override leak here would be a regression.
     let baz = find_sub("baz");
-    let baz_prov = fa.return_type_provenance(baz.id);
+    let baz_prov = fa.return_type_provenance(baz.id, None);
     assert!(
         !matches!(baz_prov, TypeProvenance::PluginOverride { .. }),
         "Foo::baz must not carry PluginOverride provenance \
@@ -384,11 +343,8 @@ fn provenance_accessor_and_round_trip() {
 /// disagree and the sub's answer drops to None — and a wholesale
 /// clear-and-emit propagator would RETRACT the witness on the next
 /// iteration, un-resolving the arm and flipping the answer back:
-/// a period-2 oscillation that rides the fold to the 64-iteration bail
-/// (debug builds: the `debug_assert!` in `fold_to_fixed_point` panics,
-/// which is what this test pins). The propagator must never retract a
-/// published binding type merely because the callee's answer is
-/// currently unknown.
+/// a period-2 oscillation. The answer must be the same however many
+/// times the fold's passes run.
 #[test]
 fn fold_converges_on_self_recursive_call_binding() {
     let source = r#"
@@ -414,8 +370,6 @@ fn fold_converges_on_self_recursive_call_binding() {
         1;
     "#;
     let plugins = super::default_plugin_registry();
-    // Convergence is the assertion: a non-convergent fold panics the
-    // debug_assert at MAX_FOLD_ITERATIONS before we get here.
     let fa_once = build_with(source, plugins.clone());
     let fa_twice = build_with_extra_re_fold(source, plugins);
     // And the settled answer must be stable under one more fold pass.
@@ -468,7 +422,7 @@ fn plugin_stated_ends_reach_the_callable_and_its_heirs() {
         .expect("Foo::fail");
     assert_eq!(fa.symbol_ends(fail.id), Ends::UNWINDS);
     assert!(
-        !matches!(fa.return_type_provenance(fail.id), TypeProvenance::PluginOverride { .. }),
+        !matches!(fa.return_type_provenance(fail.id, None), TypeProvenance::PluginOverride { .. }),
         "an ends-only override states no return type"
     );
     let ctx = fa.bag_context(None);

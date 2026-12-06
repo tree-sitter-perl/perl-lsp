@@ -306,7 +306,7 @@ fn render_symbol_hover(
                 .unwrap_or_else(|| analysis.display_type_of(sym, &ty));
             // A union member's def-site hover carries the storage overlay,
             // same as the member-access path (`FileAnalysis::member_hover`).
-            let overlay = match analysis.union_overlay(sym) {
+            let overlay = match analysis.union_overlay(sym, module_index) {
                 Some(sibs) if !sibs.is_empty() => {
                     format!(" — union member (overlays {})", sibs.join(", "))
                 }
@@ -316,6 +316,7 @@ fn render_symbol_hover(
                 "```{}\n{}: {}{}\n```\n\n*{}*",
                 language, sym.listed_name(), display, overlay, hover_kind_label(sym)
             );
+            out.push_str(&crate::model::file_analysis::formal_line(analysis.render_type_formal(&ty).as_deref()));
             doc(&mut out);
             return out;
         }
@@ -342,16 +343,18 @@ fn render_symbol_hover(
         (None, d) => d.map(str::to_string),
     };
     let word = if via.is_some() || sym.kind == FaSymKind::Method { "class" } else { "namespace" };
-    let returns = match via {
+    let returns_ty = match via {
         Some(v) => v.returns.clone(),
         None => analysis.symbol_return_type_via_bag_ctx(sym.id, None, module_index),
     }
-    .filter(InferredType::is_known)
-    .map(|rt| analysis.render_type(&rt));
+    .filter(InferredType::is_known);
+    let returns = returns_ty.as_ref().map(|rt| analysis.render_type(rt));
+    let formal = returns_ty.as_ref().and_then(|rt| analysis.render_type_formal(rt));
     let relation = returns.as_ref().and_then(|_| analysis.return_relation(sym, module_index));
     out.push_str(&crate::model::file_analysis::callable_hover_tail(
         owner.as_deref().map(|o| (word, o)),
         returns.as_deref(),
+        formal.as_deref(),
         relation.as_ref(),
         sym.doc(),
     ));

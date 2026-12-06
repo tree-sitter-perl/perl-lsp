@@ -125,6 +125,7 @@ impl<'a> Builder<'a> {
                     opaque_return: false,
                     is_constant: false,
                     lexical: false,
+                    returns_own_keys: false,
                 },
             );
             self.record_framework_accessor_witness(
@@ -163,7 +164,7 @@ impl<'a> Builder<'a> {
             SymKind::Variable,
             span,
             span,
-            SymbolDetail::Variable { sigil, decl_kind: DeclKind::Our, initializer: crate::model::file_analysis::Initializer::Opaque },
+            SymbolDetail::Variable { sigil, decl_kind: DeclKind::Our, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
         );
         self.add_ref(RefKind::Variable, span, name, AccessKind::Declaration);
     }
@@ -721,6 +722,7 @@ impl<'a> Builder<'a> {
                 opaque_return: false,
                 is_constant: true,
                 lexical: false,
+                returns_own_keys: false,
             },
         );
     }
@@ -1223,7 +1225,7 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn visit_assignment(&mut self, node: Node<'a>) {
-        let mut const_writes: Vec<(String, ConstFold)> = Vec::new();
+        let mut const_writes: Vec<(String, ConstFold<'a>)> = Vec::new();
         // Check for @ISA assignment: `our @ISA = (...)`
         if let Some(left) = node.field(Field::Left) {
             // The assigned variable, whatever declares it (`my`/`our`/
@@ -1351,6 +1353,7 @@ impl<'a> Builder<'a> {
                 match fold {
                     ConstFold::Literal(text, span) => self.write_constant_literal(&var, at, text, span),
                     ConstFold::Values(values) => self.write_constant(&var, at, values),
+                    ConstFold::Callable(callable) => self.write_constant_callable(&var, at, callable),
                 }
             }
             if let Some(right) = self.assignment_rhs(node) {
@@ -1428,7 +1431,7 @@ impl<'a> Builder<'a> {
     /// (keeping its span for rename) or a fully foldable interpolation, an
     /// array the RHS's string list. Anything else is `Values(None)`, a write
     /// the fold can't name.
-    fn plain_write_fold(&self, var: &str, node: Node<'a>) -> ConstFold {
+    fn plain_write_fold(&self, var: &str, node: Node<'a>) -> ConstFold<'a> {
         let rhs = self.assignment_rhs(node);
         if var.starts_with('@') {
             return ConstFold::Values(rhs.map(|r| self.extract_string_names(r)));
@@ -1444,6 +1447,7 @@ impl<'a> Builder<'a> {
                 Some((text, span)) => ConstFold::Literal(text, span),
                 None => ConstFold::Values(None),
             },
+            Some(right) if crate::cst::is_written_callable(right) => ConstFold::Callable(right),
             _ => ConstFold::Values(None),
         }
     }
@@ -1459,6 +1463,24 @@ impl<'a> Builder<'a> {
     fn assignment_after_rhs(&mut self, node: Node<'a>, left: Node<'a>, right: Node<'a>) {
         let op = crate::cst::assign_op(node);
         let at = crate::cst::assignment_write_point(node);
+        // A literal assigned to a hash or a hashref variable writes its keys:
+        // each is a key access on that variable, grouped with the `$h{k}` /
+        // `$h->{k}` reads. The valid RHS is sigil-keyed: `%h = (LIST)` (a
+        // `%h = {…}` is an uneven list) and `$h = {HASHREF}` (a `$h = (…)`
+        // is its last element). A `bless {…}` or a call is no bare literal:
+        // those keys are the class's or the callee's.
+        if op == Some(crate::cst::AssignOp::Plain) {
+            if let Some(name) = self.get_var_text_from_lhs(left) {
+                let literal = match name.chars().next() {
+                    Some('%') => matches!(right.kind_of(), Kind::ListExpression | Kind::ParenthesizedExpression),
+                    Some('$') => right.is(Kind::AnonymousHashExpression),
+                    _ => false,
+                };
+                if literal {
+                    self.emit_lexical_hash_literal_keys(&name, right);
+                }
+            }
+        }
         // Every write RESETS its targets — a declaration and a plain
         // assignment alike: the marker lands now, before the walk types
         // anything downstream of it, so a later `my $o = $x` folds against
@@ -1510,9 +1532,9 @@ impl<'a> Builder<'a> {
             // is the empty closed shape.
             if let Some(vt) = self.get_var_text_from_lhs(left) {
                 if vt.starts_with('%') {
-                    inferred = Some(self.hash_literal_type(right));
+                    inferred = Some(self.hash_literal_payload(right));
                 } else if vt.starts_with('@') {
-                    inferred = self.list_literal_type(right);
+                    inferred = self.list_literal_payload(right);
                 }
             }
         }
@@ -1546,12 +1568,7 @@ impl<'a> Builder<'a> {
                 if op == Some(crate::cst::AssignOp::Plain) {
                     self.push_receiver_bless_witness(&vt, right);
                 }
-                self.push_type_constraint(TypeConstraint {
-                    variable: vt,
-                    scope: self.current_scope(),
-                    constraint_span: Span { start: at, end: node.end_position() },
-                    inferred_type: it,
-                });
+                self.push_value_witness(vt, self.current_scope(), at, it);
             }
         }
         // The unresolved single-var case (a cross-file chain that
@@ -1619,6 +1636,7 @@ impl<'a> Builder<'a> {
                     }
                 });
                 let site = super::SlotWriteSite { rhs: node_to_span(stored), receiver };
+                self.note_key_value(node_to_span(key_node), site.rhs);
                 self.slot_write_rhs_span.insert(node_to_span(key_node), site);
             }
         }
@@ -1720,29 +1738,6 @@ impl<'a> Builder<'a> {
             || (name == bare && self.imports.binding(self.import_scope_at(at).parsed_before(at), bare).is_some())
     }
 
-    /// The bare name to look a call up by, for callers that resolve through a
-    /// name-keyed query rather than a symbol id — `None` when the call's
-    /// qualifier rules out every sub this file declares.
-    ///
-    /// The name-keyed queries can only be asked about a bare name, so the
-    /// qualifier has to be honoured *before* the question is put to them.
-    /// Same predicate as `find_callee_symbol`, so the two cannot drift into
-    /// disagreeing about whether `Foo::bar()` is local.
-    pub(super) fn local_callee_name<'n>(&self, name: &'n str) -> Option<&'n str> {
-        let (qualifier, bare) = crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS);
-        if qualifier.is_none() {
-            return Some(bare);
-        }
-        self.symbols
-            .iter()
-            .any(|s| {
-                s.name == bare
-                    && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                    && qualifier_admits_local_sub(qualifier, s.package.as_deref())
-            })
-            .then_some(bare)
-    }
-
     /// Locate the SymbolId for a Sub/Method named `name` whose body's
     /// inner scope is (an ancestor of) `body_scope`. Scans
     /// `self.symbols` for a matching Sub symbol.
@@ -1795,56 +1790,6 @@ impl<'a> Builder<'a> {
         }
         None
     }
-
-    /// Resolve plugin-queued `NamedSubParamType` requests once the whole CST
-    /// is walked. For each `(sub_name, package, param_index)` find the
-    /// matching local Sub/Method symbol, read its `param_index`-th positional
-    /// variable name, locate that sub's scope, and push the requested TC —
-    /// the same `push_type_constraint` path the inline `VarType` form uses,
-    /// just keyed by name instead of an anchor span. Forward-declared subs
-    /// resolve because every symbol + scope exists by now.
-    pub(super) fn flush_deferred_named_sub_param_types(&mut self) {
-        let deferred = std::mem::take(&mut self.deferred_named_sub_param_types);
-        for d in deferred {
-            // Pick the sub symbol matching name + (when known) package, so a
-            // qualified `\&Foo::bar` only types a sub that actually lives in
-            // `Foo`. A bare name resolved to a package at emit time (the
-            // registration's enclosing package); match that too.
-            let target = self.symbols.iter().find(|sym| {
-                sym.name == d.sub_name
-                    && matches!(sym.kind, SymKind::Sub | SymKind::Method)
-                    && match &d.package {
-                        Some(pkg) => sym.package.as_deref() == Some(pkg.as_str()),
-                        None => true,
-                    }
-            });
-            let target = match target {
-                Some(t) => t,
-                None => continue,
-            };
-            let params = match &target.detail {
-                SymbolDetail::Sub { params, .. } => params,
-                _ => continue,
-            };
-            let (var_name, binding_site) = match params.get(d.param_index) {
-                Some(p) if p.name.starts_with('$') => (p.name.clone(), p.binding_site),
-                _ => continue,
-            };
-            let sub_span = target.span;
-            let Some(&scope) = self.owner_scope.get(&target.id) else { continue };
-            // Anchored at the parameter's binding site, else the sub.
-            let at = binding_site.map(|p| Span { start: p, end: p }).unwrap_or(sub_span);
-            self.push_plugin_type_constraint(
-                TypeConstraint {
-                    variable: var_name,
-                    scope,
-                    constraint_span: at,
-                    inferred_type: d.inferred_type.clone(),
-                },
-                d.plugin_id.clone(),
-            );
-        }
-    }
 }
 
 /// Whether a call written with `qualifier` may bind to a sub this file
@@ -1873,9 +1818,10 @@ pub(super) fn qualifier_admits_local_sub(qualifier: Option<&str>, sym_package: O
 
 /// A plain write's effect on the constant table, computed before the
 /// declaration it may introduce is visited.
-enum ConstFold {
+enum ConstFold<'a> {
     Literal(String, Span),
     Values(Option<Vec<String>>),
+    Callable(Node<'a>),
 }
 
 /// The kinds a sub or method declaration carries.

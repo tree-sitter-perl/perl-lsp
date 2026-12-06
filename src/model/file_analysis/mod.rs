@@ -25,6 +25,8 @@ pub use pack_facts::*;
 mod plugin_facts;
 pub use plugin_facts::*;
 mod types;
+mod recursion;
+pub use recursion::{close_pass, DefIndex, Naming, RecName, Recursion};
 pub use types::*;
 mod dispatch;
 pub use dispatch::*;
@@ -50,15 +52,18 @@ mod enrichment;
 mod class_queries;
 mod cursor_queries;
 mod invocants;
-pub(crate) use invocants::dbic_source_class;
+pub(crate) use invocants::dbic_row_class;
 mod hover;
 mod type_hints;
 pub use type_hints::ReturnRelation;
-pub(crate) use hover::{callable_hover_tail, markdown_prose};
+pub(crate) use hover::{callable_hover_tail, formal_line, markdown_prose};
 mod sym_index;
 mod completion;
 mod callee;
 pub use callee::*;
+mod key_owners;
+pub use key_owners::KeyOwners;
+pub(crate) use key_owners::{KeyOwnersEntry, KeyOwnersQuestion};
 pub use completion::*;
 mod equiv_dump;
 
@@ -251,11 +256,6 @@ pub struct FileAnalysis {
     /// fix; this set is its trust-gate stand-in.
     #[serde(default)]
     pub reassigned_vars: HashSet<SymbolId>,
-
-    /// Hash-key writes, in walk order. Input to the mutation-extension
-    /// pass — see [`KeyWrite`].
-    #[serde(default)]
-    pub key_writes: Vec<KeyWrite>,
 
     /// DBIC `__PACKAGE__->source_name('X')` override for this file's result
     /// class — the registered SOURCE moniker when it differs from the class
@@ -498,17 +498,16 @@ impl FileAnalysis {
             .collect();
         // A class the type of one of this file's values names is one its
         // chains walk through, whether or not any token spells it
-        // (`->resultset('X')` is a `DBIx::Class::ResultSet`). A class-keyed
-        // fact (`Member`) states something about a class wherever it is
-        // used, and is no use of it here.
-        use crate::model::witnesses::{WitnessAttachment as At, WitnessPayload};
+        // (`->resultset('X')` is a `DBIx::Class::ResultSet`).
         for w in self.witnesses.all() {
-            let a_value_here = matches!(
-                w.attachment,
-                At::Variable { .. } | At::Expression(_) | At::Expr(_) | At::Symbol(_) | At::SymbolReturnArm(_) | At::BranchArm(_)
-            );
-            if let (true, WitnessPayload::InferredType(t)) = (a_value_here, &w.payload) {
-                t.for_each_class_name(&mut |c| out.push(c.to_string()));
+            match &w.payload {
+                crate::model::witnesses::WitnessPayload::InferredType(t) => {
+                    t.for_each_class_name(&mut |c| out.push(c.to_string()))
+                }
+                crate::model::witnesses::WitnessPayload::ReturnExpr(re) => {
+                    re.for_each_class_name(&mut |c| out.push(c.to_string()))
+                }
+                _ => {}
             }
         }
         out.retain(|id| !id.is_empty() && !self.packages.contains_key(id) && self.find_type_decl(id).is_none());
@@ -719,7 +718,6 @@ pub struct FileAnalysisParts {
     pub arrow_deref_sites: Vec<ArrowDerefSite>,
     pub attr_projections: Vec<AttrProjection>,
     pub reassigned_vars: HashSet<SymbolId>,
-    pub key_writes: Vec<KeyWrite>,
     pub dbic_source_name: Option<String>,
     pub column_keyed_verbs: HashSet<String>,
     pub dynamic_dispatch_sites: u32,
@@ -759,20 +757,34 @@ pub struct PluginLoadFact {
     /// demand: the plugin's `register` runs at load.
     #[serde(default)]
     pub module: String,
+    /// The loading call's receiver and the class it must be
+    /// (`$app->plugin('X')` loads only on a Mojolicious): the load holds
+    /// until a reader settles it with the index. A function-form load
+    /// (`plugin 'X'` in a Lite script) has none.
+    #[serde(default)]
+    pub receiver: Option<ReceiverIsa>,
+}
+
+/// A [`PluginLoadFact`] as a reader sees it: its receiver settled, its config
+/// value typed, both with the reader's index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettledLoad {
+    pub name: String,
+    pub config: Option<InferredType>,
 }
 
 impl PluginLoadFact {
     /// A load of `name`: a bare name loads from `namespace` where the
     /// loader has one (`plugin 'Minion'`), any other loads itself
     /// (`start_app('MyApp')`).
-    pub fn new(name: String, config_span: Option<Span>, namespace: Option<&str>) -> Self {
+    pub fn new(name: String, config_span: Option<Span>, namespace: Option<&str>, receiver: Option<ReceiverIsa>) -> Self {
         let spellings = &crate::model::conventions::PERL_SPELLINGS;
         let module = match (crate::model::conventions::split_qualified(&name, spellings), namespace) {
             ((Some(_), _), _) => name.clone(),
             (_, Some(ns)) => crate::model::conventions::join_qualified(ns, &name, crate::model::conventions::PERL_SEP),
             (_, None) => name.clone(),
         };
-        PluginLoadFact { name, config_span, module }
+        PluginLoadFact { name, config_span, module, receiver }
     }
 }
 
@@ -1106,6 +1118,8 @@ mod call_ref_index_tests;
 mod use_map_tests;
 #[cfg(test)]
 mod query_pass_tests;
+#[cfg(test)]
+mod shape_stress_tests;
 #[cfg(test)]
 mod dispatch_tests;
 

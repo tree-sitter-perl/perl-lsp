@@ -82,9 +82,9 @@ impl ConsultVerdictKey {
     pub fn of(q: &ReducerQuery) -> ConsultVerdictKey {
         ConsultVerdictKey {
             attachment: q.attachment.clone(),
-            receiver: q.receiver.as_ref().map(|t| format!("{t:?}")),
-            arity: q.arity_hint,
-            args: q.args.types_key(),
+            receiver: q.keyed().receiver.as_ref().map(|t| format!("{t:?}")),
+            arity: q.keyed().arity_hint,
+            args: q.keyed().args.types_key(),
             framework: q.framework,
         }
     }
@@ -221,7 +221,7 @@ impl ResolutionSession {
         let Some(idx) = idx else {
             return ResolutionSession { owns: false };
         };
-        let id = idx as *const dyn CrossFileLookup as *const () as usize;
+        let id = idx.identity();
         let epoch = idx.resolution_epoch();
         SESSION.with(|s| {
             let mut slot = s.borrow_mut();
@@ -367,7 +367,7 @@ fn with_session<R>(
     idx: &dyn CrossFileLookup,
     f: impl FnOnce(&mut SessionState) -> R,
 ) -> Option<R> {
-    let id = idx as *const dyn CrossFileLookup as *const () as usize;
+    let id = idx.identity();
     SESSION.with(|s| {
         let mut slot = s.borrow_mut();
         let Some(st) = slot.as_mut() else {
@@ -479,14 +479,37 @@ pub(super) fn remember_candidate_answer(
     });
 }
 
+/// `remember_candidate_answer` for an answer made earlier in the query,
+/// under the point-free key its sweep verdict has.
+pub(super) fn remember_candidate_verdict(
+    idx: &dyn CrossFileLookup,
+    path: &Path,
+    key: &ConsultVerdictKey,
+    value: &Arc<ReducedValue>,
+) {
+    with_session(idx, |st| {
+        let key = CandidateKey {
+            path: st.intern(path),
+            attachment: key.attachment.clone(),
+            receiver: key.receiver.clone(),
+            arity: key.arity,
+            args: key.args.clone(),
+            point: None,
+            framework: key.framework,
+        };
+        st.memo.insert(key, Arc::clone(value));
+        crate::util::ghost_stats::count("session.memo_store");
+    });
+}
+
 fn candidate_key(path: u32, q: &ReducerQuery) -> CandidateKey {
     CandidateKey {
         path,
         attachment: q.attachment.clone(),
-        receiver: q.receiver.as_ref().map(|t| format!("{t:?}")),
-        arity: q.arity_hint,
-        args: q.args.types_key(),
-        point: q.point,
+        receiver: q.keyed().receiver.as_ref().map(|t| format!("{t:?}")),
+        arity: q.keyed().arity_hint,
+        args: q.keyed().args.types_key(),
+        point: q.keyed().point,
         framework: q.framework,
     }
 }
@@ -510,7 +533,7 @@ pub(super) fn budget_available(idx: &dyn CrossFileLookup) -> bool {
 /// side effects, for a caller deciding whether an answer is whole.
 /// No walk open (or one on another lookup) has no budget to spend.
 pub(super) fn budget_spent(idx: &dyn CrossFileLookup) -> bool {
-    let id = idx as *const dyn CrossFileLookup as *const () as usize;
+    let id = idx.identity();
     SESSION.with(|s| {
         s.borrow().as_ref().filter(|st| st.index_id == id).is_some_and(|st| {
             st.exhausted || st.fuel == 0 || st.deadline.is_some_and(|d| std::time::Instant::now() >= d)

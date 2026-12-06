@@ -4,12 +4,12 @@
 use super::*;
 
 impl FileAnalysis {
-    /// Bag-routed query: "what does `Symbol(sym_id)` return at this
-    /// arity?" Runs through the full reducer registry — Plugin
-    /// overrides dominate, then arity dispatch, then `SubReturnReducer`
-    /// (which claims plain writeback-pushed `InferredType` witnesses).
-    /// Returns `None` when nothing in the bag answers.
-    pub(crate) fn symbol_return_type_via_bag(
+    /// What this file states `Symbol(sym_id)` returns at this arity, no
+    /// other file consulted: the Surface's `ret`, the resolver's descent
+    /// and the cross-file chase read the file as written. A reader that
+    /// wants the answer asks `symbol_return_type_via_bag_ctx` with its
+    /// index, since a chain through another file answers only there.
+    pub(crate) fn symbol_return_type_stated(
         &self,
         sym_id: SymbolId,
         arg_count: Option<usize>,
@@ -45,7 +45,7 @@ impl FileAnalysis {
         Some((Point { row: line, column: 0 }, format!("{lead}{stmt}")))
     }
 
-    /// As `symbol_return_type_via_bag`, but with a `ModuleIndex` so the
+    /// As `symbol_return_type_stated`, but with a `ModuleIndex` so the
     /// reducer chase can cross module boundaries — the sub's body may return
     /// a value typed by a cross-file method chain (`my $m = Foo->new->bar; …;
     /// return $m`). Without the index that chain dies at the boundary and the
@@ -69,6 +69,22 @@ impl FileAnalysis {
         self.symbol_return_type_with_receiver(sym_id, arg_count, module_index, receiver)
     }
 
+    /// What this file states a symbol returns (`symbol_return_type_stated`),
+    /// and where answering it would leave the file: the other files' members
+    /// and functions the answer reads, sorted. A callee switched in the body
+    /// changes the second half even when neither answer is known here.
+    pub(crate) fn symbol_return_stated_with_exits(
+        &self,
+        sym_id: SymbolId,
+    ) -> (Option<InferredType>, Vec<crate::model::witnesses::Exit>) {
+        let receiver = self
+            .symbols
+            .get(sym_id.0 as usize)
+            .and_then(|s| s.package.clone())
+            .map(InferredType::ClassName);
+        self.symbol_return_query(sym_id, None, None, receiver, true)
+    }
+
     /// `symbol_return_type_via_bag_ctx` called on `receiver`.
     pub(crate) fn symbol_return_type_with_receiver(
         &self,
@@ -77,13 +93,29 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
         receiver: Option<InferredType>,
     ) -> Option<InferredType> {
+        self.symbol_return_query(sym_id, arg_count, module_index, receiver, false).0
+    }
+
+    fn symbol_return_query(
+        &self,
+        sym_id: SymbolId,
+        arg_count: Option<usize>,
+        module_index: Option<&dyn CrossFileLookup>,
+        receiver: Option<InferredType>,
+        with_exits: bool,
+    ) -> (Option<InferredType>, Vec<crate::model::witnesses::Exit>) {
         use crate::model::witnesses::{
             FrameworkFact, ReducedValue, ReducerQuery, ReducerRegistry,
             WitnessAttachment,
         };
         let att = WitnessAttachment::Symbol(sym_id);
         let reg = ReducerRegistry::with_defaults();
-        let ctx = self.bag_context(module_index);
+        // Where the answer leaves the file is asked of the index even when
+        // none is in reach: a withheld one logs each question.
+        let ctx = match (with_exits, module_index) {
+            (true, None) => self.bag_context_reading(crate::model::witnesses::IndexReads::withheld()),
+            _ => self.bag_context(module_index),
+        };
         // Default the arity hint from the sym's own param count when
         // the caller didn't supply one — the sym's params count IS its
         // native arity. Mojo writer (params=1) answers its
@@ -99,18 +131,16 @@ impl FileAnalysis {
                     _ => None,
                 })
         });
-        let q = ReducerQuery {
-            attachment: &att,
-            point: None,
-            framework: FrameworkFact::Plain,
-            arity_hint: resolved_arity,
-            receiver,
-            args: Default::default(),
-            context: Some(&ctx),
+        let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx))
+            .with_arity(resolved_arity)
+            .with_receiver(receiver);
+        let (out, exits) = match with_exits {
+            true => reg.query_with_exits(&self.witnesses, &q),
+            false => (reg.query(&self.witnesses, &q), Vec::new()),
         };
-        match reg.query(&self.witnesses, &q) {
-            ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        match out {
+            ReducedValue::Type(t) => (Some(t), exits),
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => (None, exits),
         }
     }
 
@@ -169,15 +199,10 @@ impl FileAnalysis {
         let framework = self.package_framework(class_name).unwrap_or(FrameworkFact::Plain);
         let att = WitnessAttachment::returns_of(class_name.to_string(), method_name.to_string());
         let ctx = self.bag_context(module_index);
-        let q = ReducerQuery {
-            attachment: &att,
-            point: None,
-            framework,
-            arity_hint: arg_count.map(|n| n as u32),
-            receiver: Some(receiver.clone()),
-            args: crate::model::witnesses::CallArgs::passed(Vec::new()),
-            context: Some(&ctx),
-        };
+        let q = ReducerQuery::new(&att, framework, Some(&ctx))
+            .with_arity(arg_count.map(|n| n as u32))
+            .with_receiver(Some(receiver.clone()))
+            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new()));
         let reg = ReducerRegistry::with_defaults();
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
@@ -543,7 +568,7 @@ impl FileAnalysis {
     /// The other members overlaying `sym`'s storage — Variables sharing its
     /// union body scope, rendered `name: type` (bare name when untyped).
     /// `None` when `sym` isn't a union member.
-    pub fn union_overlay(&self, sym: &Symbol) -> Option<Vec<String>> {
+    pub fn union_overlay(&self, sym: &Symbol, idx: Option<&dyn CrossFileLookup>) -> Option<Vec<String>> {
         self.union_container_of(sym)?;
         Some(
             self.symbols
@@ -554,7 +579,7 @@ impl FileAnalysis {
                         && matches!(s.kind, SymKind::Variable | SymKind::Field)
                 })
                 .map(|s| {
-                    match self.inferred_type_via_bag(&s.name, s.span.end) {
+                    match self.inferred_type_via_bag_ctx(&s.name, crate::model::witnesses::ReadPoint::position(s.span.end), idx) {
                         Some(ty) => format!("{}: {}", s.name, s.display_type(&ty)),
                         None => s.name.clone(),
                     }
@@ -838,15 +863,12 @@ impl FileAnalysis {
                 (class, r.unqualified_target_name(self.names()).to_string())
             }
             RefKind::HashKeyAccess { .. } => {
-                let class = match r.hash_key_owner() {
-                    Some(HashKeyOwner::Class(c)) | Some(HashKeyOwner::Bridged { class: c }) => {
-                        c.clone()
-                    }
-                    _ => match self.deferred_hash_key_owner(r, module_index)? {
-                        HashKeyOwner::Class(c) | HashKeyOwner::Bridged { class: c } => c,
-                        o @ HashKeyOwner::Input { .. } => o.constructor_class()?.to_string(),
-                        _ => return None,
-                    },
+                // A subject is one owner's slot; a held value reads several.
+                let owners = self.key_owner(r, module_index);
+                let class = match owners.single()? {
+                    HashKeyOwner::Class(c) | HashKeyOwner::Bridged { class: c } => c.clone(),
+                    o @ HashKeyOwner::Input { .. } => o.constructor_class()?.to_string(),
+                    _ => return None,
                 };
                 (class, r.target_name.clone())
             }
@@ -930,15 +952,7 @@ impl FileAnalysis {
         // No context: the vote is these sites and nothing else. With one, a
         // slot whose vote fails falls through to the registry's cross-file
         // `Holds` ladder and answers the slot's declared VALUE as its domain.
-        let q = ReducerQuery {
-            attachment: &att,
-            point: None,
-            framework: crate::model::witnesses::FrameworkFact::Plain,
-            arity_hint: None,
-            receiver: None,
-            args: Default::default(),
-            context: None,
-        };
+        let q = ReducerQuery::new(&att, crate::model::witnesses::FrameworkFact::Plain, None);
         let domain = match reg.query(&bag, &q) {
             ReducedValue::Type(InferredType::ClassName(d)) => d,
             ReducedValue::Type(_)
@@ -1064,15 +1078,7 @@ impl FileAnalysis {
         };
         let att = WitnessAttachment::TypeName(name.to_string());
         let ctx = self.bag_context(module_index);
-        let q = ReducerQuery {
-            attachment: &att,
-            point: None,
-            framework: FrameworkFact::Plain,
-            arity_hint: None,
-            receiver: None,
-            args: Default::default(),
-            context: Some(&ctx),
-        };
+        let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx));
         let reg = ReducerRegistry::with_defaults();
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),

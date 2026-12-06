@@ -460,8 +460,8 @@ until the declaration is decided with the index.
 `TODO(slot-owner-deferred)`: an owner only the index can name (a receiver
 typed by another file, a parent declared in another file) is still decided
 without it. The target is Perl's shape — the write is a ref whose owner is
-a late binding (`resolve_hash_key_owners`,
-`fixup_call_bound_hash_key_owners`, `deferred_hash_key_owner`), and
+a late binding (`key_owner`, which reads the lexical's type with the
+index), and
 "declared" is the first write whose decided owner is the class — landing
 with the php variables stack (`unify_assigned`, `TODO(assigned-unify)`).
 

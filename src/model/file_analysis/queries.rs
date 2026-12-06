@@ -361,15 +361,11 @@ impl FileAnalysis {
         best.map(|(t, _)| t)
     }
 
-    /// Query the witness bag via the reducer registry for a variable at
-    /// a position. Returns owned `InferredType` because the reducer may
-    /// synthesize a value not stored anywhere. A position is no recorded
-    /// read: a consumer typing the read at a ref asks
-    /// `inferred_type_via_bag_ctx` with `Ref::read_point`.
-    ///
-    /// The bag is the canonical store: `push_type_constraint` (TC
-    /// shape), `call_bindings` propagation, framework accessor
-    /// synthesis, and cross-file enrichment all push witnesses here.
+    /// Test-only: a variable's type at a position with no index, so a
+    /// chain through another file stops at the file's edge. Production
+    /// asks `inferred_type_via_bag_ctx` with the index it holds
+    /// (`layering_tests::type_queries_take_the_askers_index`).
+    #[cfg(test)]
     pub fn inferred_type_via_bag(&self, var_name: &str, point: Point) -> Option<InferredType> {
         self.inferred_type_via_bag_ctx(var_name, ReadPoint::position(point), None)
     }
@@ -381,11 +377,19 @@ impl FileAnalysis {
         &'a self,
         module_index: Option<&'a dyn CrossFileLookup>,
     ) -> crate::model::witnesses::BagContext<'a> {
+        self.bag_context_reading(crate::model::witnesses::IndexReads::new(module_index))
+    }
+
+    /// This file's context, reading the index through `index`.
+    pub(crate) fn bag_context_reading<'a>(
+        &'a self,
+        index: crate::model::witnesses::IndexReads<'a>,
+    ) -> crate::model::witnesses::BagContext<'a> {
         crate::model::witnesses::BagContext {
             scopes: &self.scopes,
             symbols: self.symbols(),
             package_framework: &self.packages,
-            module_index,
+            index,
             package_parents: &self.packages,
             app_surface_consumers: &self.plugin.app_surface_consumers,
             lattice: crate::model::conventions::lattice_for(&self.language),
@@ -464,7 +468,7 @@ impl FileAnalysis {
         let Some(guard) = ResolveGuard::enter(node) else {
             return None;
         };
-        let result = crate::model::witnesses::with_stack_headroom(|| {
+        let result = crate::model::stack::with_stack_headroom(|| {
             self.method_call_return_type_via_bag_uncached(ref_idx, module_index)
         });
         guard.store(result.clone());
@@ -487,8 +491,7 @@ impl FileAnalysis {
         let ctx = self.bag_context(module_index);
         // Thread the receiver's resolved type so a receiver-relative
         // return (`Operator(RowOf(Receiver))` — DBIC `find`/`search`)
-        // projects at query time, exactly as the build-time chain typer
-        // threads `q.receiver`. The receiver lives at the call ref's
+        // projects at query time. The receiver lives at the call ref's
         // `invocant_span`; resolve it tree-free via `expr_type_at_span`
         // (recurses through inner chain hops). This is what lets a
         // chained-method-return invocant — `$rs->find(1)->name`, where
@@ -516,15 +519,9 @@ impl FileAnalysis {
         } else {
             None
         };
-        let q = ReducerQuery {
-            attachment: &att,
-            point: None,
-            framework: FrameworkFact::Plain,
-            arity_hint: None,
-            receiver: receiver.clone(),
-            args: crate::model::witnesses::CallArgs::passed(Vec::new()),
-            context: Some(&ctx),
-        };
+        let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx))
+            .with_receiver(receiver.clone())
+            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new()));
         let primary = match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -549,15 +546,9 @@ impl FileAnalysis {
             .to_string();
             let arity = self.refs[ref_idx].arg_count.map(|c| c as u32);
             let moc = WitnessAttachment::returns_of(class, method);
-            let mq = ReducerQuery {
-                attachment: &moc,
-                point: None,
-                framework: FrameworkFact::Plain,
-                arity_hint: arity,
-                receiver,
-                args: Default::default(),
-                context: Some(&ctx),
-            };
+            let mq = ReducerQuery::new(&moc, FrameworkFact::Plain, Some(&ctx))
+                .with_arity(arity)
+                .with_receiver(receiver);
             match reg.query(&self.witnesses, &mq) {
                 ReducedValue::Type(t) => Some(t),
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -577,8 +568,7 @@ impl FileAnalysis {
 
     /// Registry query against `Expr(span)` — the bag attachment the
     /// builder seeds at every meaningful expression node (literals,
-    /// variable reads, method-call invocants, ternaries). Mirror of the
-    /// build-time `Builder::bag_query_expr_span`. `module_index` lets a
+    /// variable reads, method-call invocants, ternaries). `module_index` lets a
     /// recorded `Edge` (e.g. a method-call invocant pointing at an
     /// `Expression(refidx)`) chase cross-file.
     fn bag_query_expr_span(
@@ -593,19 +583,28 @@ impl FileAnalysis {
         let att = WitnessAttachment::Expr(span);
         let reg = ReducerRegistry::with_defaults();
         let ctx = self.bag_context(module_index);
-        let q = ReducerQuery {
-            attachment: &att,
-            point: None,
-            framework: FrameworkFact::Plain,
-            arity_hint: None,
-            receiver: None,
-            args: Default::default(),
-            context: Some(&ctx),
-        };
+        let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx));
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
         }
+    }
+
+    /// The value of plugin `ns`'s `key` mark on the value at `span`: the
+    /// one reader of a mark (`docs/adr/brands.md`), at query time because
+    /// the mark may ride in from another file.
+    pub fn mark_at(
+        &self,
+        span: Span,
+        ns: &str,
+        key: &str,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Option<String> {
+        self.expr_type_at_span(span, module_index)?
+            .marks()
+            .iter()
+            .find(|m| m.ns == ns && m.key == key)
+            .map(|m| m.value.clone())
     }
 
     /// The type of the expression occupying `span`, resolved tree-free
@@ -643,7 +642,7 @@ impl FileAnalysis {
         let Some(guard) = ResolveGuard::enter(node) else {
             return None;
         };
-        let result = crate::model::witnesses::with_stack_headroom(|| {
+        let result = crate::model::stack::with_stack_headroom(|| {
             self.expr_type_at_span_uncached(span, module_index)
         });
         guard.store(result.clone());
@@ -806,6 +805,7 @@ impl FileAnalysis {
     ///
     /// `arity` is the number of *additional* args passed after the
     /// invocant on methods (or simply the arg count for plain subs).
+    #[cfg(test)]
     pub fn sub_return_type_at_arity(
         &self,
         sub_name: &str,
@@ -842,26 +842,16 @@ impl FileAnalysis {
     /// with both `has`-declared keys and keys observed as write
     /// targets across the class's methods.
     #[allow(dead_code)] // documented type-query entry point; CLAUDE.md
-    pub fn mutated_keys_on_class(&self, class: &str) -> Vec<String> {
-        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+    pub fn mutated_keys_on_class(&self, class: &str, module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for w in self.witnesses.all() {
-            if let WitnessAttachment::HashKey { owner, name } = &w.attachment {
-                let matches_class = match owner {
-                    HashKeyOwner::Class(c) if c == class => true,
-                    HashKeyOwner::Sub { package: Some(p), .. } if p == class => true,
-                    _ => false,
-                };
-                if !matches_class {
-                    continue;
-                }
-                if matches!(
-                    &w.payload,
-                    WitnessPayload::Fact { family, .. } if family == "mutation"
-                ) && !out.contains(name)
-                {
-                    out.push(name.clone());
-                }
+        for r in self.refs.iter().filter(|r| r.access.is_write() && matches!(r.kind, RefKind::HashKeyAccess { .. })) {
+            let matches_class = self.key_owner(r, module_index).any(|o| match o {
+                HashKeyOwner::Class(c) => c == class,
+                HashKeyOwner::Sub { package: Some(p), .. } => p == class,
+                _ => false,
+            });
+            if matches_class && !out.contains(&r.target_name) {
+                out.push(r.target_name.clone());
             }
         }
         out
@@ -1225,22 +1215,12 @@ impl FileAnalysis {
     pub fn sub_return_type_local(&self, name: &str) -> Option<InferredType> {
         for sym in &self.symbols {
             if sym.name == name && matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                if let Some(t) = self.symbol_return_type_via_bag(sym.id, None) {
+                if let Some(t) = self.symbol_return_type_stated(sym.id, None) {
                     return Some(t);
                 }
             }
         }
         None
-    }
-
-    /// Get the return type of a named sub/method. Local definitions
-    /// first (via the bag's `Symbol(sym_id)` writeback), then imported
-    /// sub returns (resolved lazily through `query_sub_return_type`'s
-    /// walk of `module_index.find_exporters` into the cached module's
-    /// own `Symbol(_)` witnesses).
-    #[allow(dead_code)] // public type-query API; used by tooling/tests
-    pub fn sub_return_type(&self, name: &str) -> Option<InferredType> {
-        self.sub_return_type_at_arity(name, None)
     }
 
     /// How a call to this callable ends, as far as this file states
@@ -1300,18 +1280,26 @@ impl FileAnalysis {
         }
     }
 
-    /// Provenance of a symbol's return type — `Inferred` by default,
-    /// `PluginOverride` for plugin-declared overrides. Always returns
-    /// a value (never `None`) so debug tooling can ask "where did this
-    /// come from?" without branching on missingness.
-    #[allow(dead_code)] // debug-introspection accessor; consumed by tests
-    pub fn return_type_provenance(&self, sym_id: SymbolId) -> TypeProvenance {
-        self.type_provenance
-            .get(&sym_id)
-            .cloned()
-            .unwrap_or(TypeProvenance::Inferred)
+    /// Provenance of a symbol's return type, for `--dump-package`: the
+    /// source the build recorded (a plugin override, a delegation, a
+    /// framework's synthesis), else the return arms' fold when they answer
+    /// (read with the index), else `Inferred`.
+    pub fn return_type_provenance(&self, sym_id: SymbolId, module_index: Option<&dyn CrossFileLookup>) -> TypeProvenance {
+        if let Some(p) = self.type_provenance.get(&sym_id) {
+            return p.clone();
+        }
+        match self.symbol_return_type_via_bag_ctx(sym_id, None, module_index) {
+            Some(t) => {
+                // An optional return names the `{T, undef}` join behind it.
+                let mut evidence = vec!["symbol_bag".to_string()];
+                if matches!(t, InferredType::Optional(_)) {
+                    evidence.push("optional_join".into());
+                }
+                TypeProvenance::ReducerFold { reducer: "return_arms".into(), evidence }
+            }
+            None => TypeProvenance::Inferred,
+        }
     }
-
 }
 
 /// Whether `hint` is on at `at` in `scope`: the latest switch of it on the

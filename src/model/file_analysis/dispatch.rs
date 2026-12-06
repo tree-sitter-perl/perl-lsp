@@ -44,6 +44,100 @@ impl Default for HandlerDisplay {
     fn default() -> Self { Self::Event }
 }
 
+/// The part of a handler's name the build cannot know: the `key` mark the
+/// plugin `plugin` laid on the value at `at`, read at query time
+/// (`docs/adr/brands.md`). A Mojolicious route action `list` declared by
+/// `$alerts->get('/')->to('#list')` under `$alerts = $r->any('/a')->to('alerts#')`
+/// is `alerts#list`: the controller is the `controller` mark its own
+/// `->to(...)` value carries, which may ride in from another file. `sep`
+/// joins the qualifier to the name for display, as the plugin spells it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct HandlerQualifier {
+    pub plugin: String,
+    pub at: Span,
+    pub key: String,
+    pub sep: String,
+}
+
+/// What a dispatch site names: the handler's owner, its name, and the
+/// qualifier written beside the name. Every handler lookup asks
+/// `FileAnalysis::handler_answers` with one, so none can match on the name
+/// and owner alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandlerKey<'a> {
+    pub owner: &'a HandlerOwner,
+    pub name: &'a str,
+    pub qualifier: Option<&'a str>,
+}
+
+impl FileAnalysis {
+    /// The qualifier a handler declared with `q` answers to, read off the
+    /// marked value at query time.
+    pub fn handler_qualifier(&self, q: &HandlerQualifier, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
+        self.mark_at(q.at, &q.plugin, &q.key, module_index)
+    }
+
+    /// Is `sym`, declared in this file, the handler `key` reaches? A
+    /// qualified handler answers only a dispatch naming the qualifier its
+    /// value reads; an unqualified one only a dispatch naming none.
+    pub fn handler_answers(&self, sym: &Symbol, key: HandlerKey<'_>, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        if sym.name != key.name {
+            return false;
+        }
+        let SymbolDetail::Handler { owner, qualifier, .. } = &sym.detail else { return false };
+        owner == key.owner
+            && match (qualifier, key.qualifier) {
+                (None, None) => true,
+                (Some(q), Some(named)) => self.handler_qualifier(q, module_index).as_deref() == Some(named),
+                _ => false,
+            }
+    }
+}
+
+/// A handler a walk over a class's handlers visits: the symbol, the
+/// qualifier its value reads (`HandlerQualifier`), and where it lives.
+#[derive(Debug, Clone, Copy)]
+pub struct HandlerSeen<'a> {
+    pub sym: &'a Symbol,
+    pub qualifier: Option<&'a str>,
+    pub provenance: &'a str,
+}
+
+impl HandlerSeen<'_> {
+    /// The name a dispatch spells to reach it.
+    pub fn spelled(&self) -> String {
+        match (&self.sym.detail, self.qualifier) {
+            (SymbolDetail::Handler { qualifier: Some(q), .. }, Some(read)) => format!("{read}{}{}", q.sep, self.sym.name),
+            _ => self.sym.name.clone(),
+        }
+    }
+
+    /// Does a dispatch naming `key` (owner aside) reach it?
+    pub fn named_by(&self, name: &str, qualifier: Option<&str>) -> bool {
+        let declared = matches!(&self.sym.detail, SymbolDetail::Handler { qualifier: Some(_), .. });
+        self.sym.name == name && declared == qualifier.is_some() && self.qualifier == qualifier
+    }
+}
+
+/// `FileAnalysis::handler_answers` for `sym`, read from `copy` (any
+/// residency of `cached`): a qualifier is read off the marked value, so a
+/// qualified handler a qualified dispatch names is asked of the whole file.
+pub fn handler_answers_in(
+    idx: &dyn CrossFileLookup,
+    cached: &std::sync::Arc<CachedModule>,
+    copy: &FileAnalysis,
+    sym: &Symbol,
+    key: HandlerKey<'_>,
+) -> bool {
+    if sym.name != key.name {
+        return false;
+    }
+    if key.qualifier.is_some() && matches!(&sym.detail, SymbolDetail::Handler { qualifier: Some(_), .. }) {
+        return idx.whole_present(cached).handler_answers(sym, key, Some(idx));
+    }
+    copy.handler_answers(sym, key, Some(idx))
+}
+
 /// Owner of a `Handler` symbol. Distinct from `HashKeyOwner` because
 /// hash keys and dispatch handlers are different concepts even though
 /// both happen to be keyed by a name under a class. Keeping them split
@@ -828,6 +922,17 @@ impl HashKeyOwner {
         }
     }
 
+    /// The name a person knows the owner by: the callable, class or
+    /// variable whose keys these are.
+    pub fn display_name(&self) -> String {
+        match self {
+            HashKeyOwner::Class(c) | HashKeyOwner::Bridged { class: c } => c.clone(),
+            HashKeyOwner::Variable { name, .. } | HashKeyOwner::Sub { name, .. } => name.clone(),
+            HashKeyOwner::Input { name, .. } | HashKeyOwner::Handler { name, .. } => name.to_string(),
+            HashKeyOwner::AnonInput { .. } => "an anonymous sub".to_string(),
+        }
+    }
+
     /// Directional match: would a lookup with `lookup` owner reach a
     /// def with `self` owner? Strict equality, plus the broadening
     /// rule that a `Class(C)` lookup picks up `Sub{Some(C), _}` and
@@ -853,11 +958,10 @@ impl HashKeyOwner {
 
 // ---- Call binding ----
 
-/// A value that is what one call returns: `my $cfg = get_config()`,
-/// `my $t = $cart->totals`, or a sub's `return other()`. The holder's
-/// VALUE is its flow edge; this is the key-ownership relation — the
-/// holder's keys are the ones the call's callee returns
-/// (`FileAnalysis::returned_keys_owner`).
+/// A variable that holds what one call returns: `my $cfg = get_config()`,
+/// `my $t = $cart->totals`. The holder's VALUE is its flow edge; this is
+/// the relation the imported-return propagation reads
+/// (`FileAnalysis::variable_function_calls`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallBinding {
     pub holder: CallHolder,
@@ -876,18 +980,15 @@ pub struct CallBinding {
 pub enum CallHolder {
     /// A variable, by its canonical spelling (`$cfg`, `%h`).
     Variable(String),
-    /// A sub whose `return` is the call.
-    Return(SymbolId),
 }
 
 /// One `$var->{key} = …` write observed at walk time. The mutation-
 /// extension pass (`witnesses::emit_mutation_extension_witnesses`)
-/// folds these into the variable's structural shape: an unconditional
-/// static-key write extends a closed `HashWithKeys` (the key joins the
-/// shape, its value typed from `rhs_span`); a dynamic key or a
-/// conditionally-executed write switches the shape open
-/// (docs/adr/structural-shapes.md). Persisted so cross-file
-/// enrichment can re-run the pass once imported shapes land.
+/// turns these into deltas a read of the variable folds into its
+/// structural shape: an unconditional static-key write extends a closed
+/// `HashWithKeys` (the key joins the shape, its value read from
+/// `rhs_span`); a dynamic key or a conditionally-executed write switches
+/// the shape open (docs/adr/structural-shapes.md).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KeyWrite {
     pub var_text: String,
@@ -960,17 +1061,18 @@ pub struct DispatchCandidate {
     pub dispatcher: String,
     /// Handler owner the synthesized ref pairs against (e.g. `Minion`).
     pub owner_class: String,
-    /// Receiver's class as resolved at build time, if any. `None` when the
-    /// receiver type wasn't known locally (e.g. a helper-returned value);
-    /// query-time resolution then re-resolves it cross-file via `call_span`'s
-    /// MethodCall ref + the module index.
+    /// The receiver expression's span, whose `Expr` witness the build
+    /// recorded: the gate reads its classes with the asker's index.
     #[serde(default)]
-    pub receiver_class: Option<String>,
+    pub receiver: Option<Span>,
     /// Whole-call span of the dispatch call (`node_to_span` of the
     /// `method_call_expression`). Matches the native MethodCall ref's `span`,
     /// so the resolver can find that ref and resolve the receiver class with
-    /// the index when `receiver_class` is `None`.
+    /// the index when the candidate names no `receiver`.
     pub call_span: Span,
+    /// The qualifier the call names beside `name` (`HandlerKey::qualifier`).
+    #[serde(default)]
+    pub qualifier: Option<String>,
 }
 
 /// A build-time dispatch candidate gated on its receiver type: a call to a
@@ -990,8 +1092,8 @@ impl ProvisionalDispatch {
     /// handler-link payload (`name`, `owner_class`) stays behind
     /// `resolve_for`. Defined ON the type so the type author — not an outside
     /// consumer — draws the input/content line.
-    pub(super) fn receiver_hint(&self) -> Option<&String> {
-        self.inner.receiver_class.as_ref()
+    pub(super) fn receiver(&self) -> Option<Span> {
+        self.inner.receiver
     }
     pub(super) fn call_span(&self) -> Span {
         self.inner.call_span
@@ -1027,18 +1129,15 @@ impl ProvisionalDispatch {
 /// `docs/prompt-enrichment-inheritance-residual.md`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GatedEmission {
-    /// Any of these `ClassIsa` prefixes holding cross-file re-fires the
-    /// emission — trigger semantics are OR across a plugin's triggers, and
-    /// only `ClassIsa` triggers can newly-fire cross-file (`UsesModule` /
-    /// `Always` are settled locally at build).
-    pub gate_prefixes: Vec<String>,
-    /// The package whose cross-file ancestry is checked against the gate.
+    /// The plugin trigger the build could not confirm locally; `None` when
+    /// it fired at build.
+    pub trigger: Option<TriggerGate>,
+    /// The match's `#receiver-isa?` predicate: its emissions hold until the
+    /// receiver's value isa the class.
+    pub receiver_isa: Option<ReceiverIsa>,
+    /// The package at the match site: the gated symbols' package, and what
+    /// the trigger gate asks its ancestry of.
     pub package: String,
-    /// The match's receiver expression, where the pattern names one
-    /// (`PatternSpec::receiver`). Its class is read when the gate is decided,
-    /// with the index in hand, and the gate is asked of that class too.
-    #[serde(default)]
-    pub receiver: Option<Span>,
     /// Match-site point; the re-fired symbols/refs attach to the scope here.
     #[serde(with = "PointDef")]
     pub scope_point: Point,
@@ -1052,11 +1151,34 @@ pub struct GatedEmission {
     pub refs: Vec<GatedRef>,
 }
 
-impl GatedEmission {
-    /// What the emission waits on, asked of `class`.
+/// A plugin's `ClassIsa` triggers, asked cross-file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TriggerGate {
+    /// Any of these `ClassIsa` prefixes holding cross-file re-fires the
+    /// emission — trigger semantics are OR across a plugin's triggers, and
+    /// only `ClassIsa` triggers can newly-fire cross-file (`UsesModule` /
+    /// `Always` are settled locally at build).
+    pub prefixes: Vec<String>,
+    /// The match's receiver expression, where the pattern names one
+    /// (`PatternSpec::receiver`). Its class is read when the gate is decided,
+    /// with the index in hand, and the gate is asked of that class too.
+    #[serde(default)]
+    pub receiver: Option<Span>,
+}
+
+impl TriggerGate {
+    /// What the trigger waits on, asked of `class`.
     pub fn question_of(&self, class: &str) -> Question {
-        Question::ClassIsaPrefix { package: class.to_string(), prefixes: self.gate_prefixes.clone() }
+        Question::ClassIsaPrefix { package: class.to_string(), prefixes: self.prefixes.clone() }
     }
+}
+
+/// "The value at `at` isa `class`", read with the asker's index. An untyped
+/// receiver holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiverIsa {
+    pub at: Span,
+    pub class: String,
 }
 
 /// How one [`GatedEmission`] was decided against an index.
@@ -1074,18 +1196,28 @@ impl GateVerdict {
 
 /// What a reader's copy of a file is applied under: each gated emission's
 /// verdict, and the class each receiver owner (`receiver_owners`) settles
-/// to. Two reads under equal verdicts see the same copy.
+/// to. `receivers` is `None` for a reader that reads no handler owner (a
+/// type query): its copy leaves them unsettled.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ViewVerdicts {
     pub gates: Vec<GateVerdict>,
-    pub receivers: Vec<Option<String>>,
+    pub receivers: Option<Vec<Option<String>>>,
 }
 
 impl ViewVerdicts {
     /// Whether the copy differs from the file as built: a gate fires, or a
     /// receiver owner names a class.
     pub fn changes_anything(&self) -> bool {
-        self.gates.iter().any(GateVerdict::fires) || self.receivers.iter().any(Option::is_some)
+        self.gates.iter().any(GateVerdict::fires) || self.receivers.iter().flatten().any(Option::is_some)
+    }
+
+    /// Whether a copy applied under `self` answers a reader asking under
+    /// `asked`: the same gates, and, when the reader reads handler owners,
+    /// the same settled owners. A copy with its owners settled differs
+    /// from an unsettled one only in what an unsettled reader never reads,
+    /// so it serves both.
+    pub fn covers(&self, asked: &ViewVerdicts) -> bool {
+        self.gates == asked.gates && asked.receivers.as_ref().is_none_or(|r| self.receivers.as_ref() == Some(r))
     }
 }
 
@@ -1231,6 +1363,10 @@ pub struct GatedRef {
     pub access: AccessKind,
     #[serde(default)]
     pub binding: Option<RefBinding>,
+    /// A plugin method-call ref's declared class: the call is looked up on
+    /// it, as the build's fold does for a ref it applies directly.
+    #[serde(default)]
+    pub declared_class: Option<String>,
 }
 
 /// What a set of [`GatedEmission`]s adds to a file, minted file-native
@@ -1251,6 +1387,13 @@ pub struct AppliedDispatch {
     pub name: String,
     pub span: Span,
     pub owner: HandlerOwner,
+    pub qualifier: Option<String>,
+}
+
+impl AppliedDispatch {
+    pub fn key(&self) -> HandlerKey<'_> {
+        HandlerKey { owner: &self.owner, name: &self.name, qualifier: self.qualifier.as_deref() }
+    }
 }
 
 /// A dispatch candidate whose receiver couldn't be typed — a typing gap the

@@ -167,9 +167,16 @@ pass (`$p = $p->{up}`) leaves the join open (`X|…`,
 `docs/adr/union-types.md` §Open unions), as any untyped arm does. A
 read inside the loop asked first closes the cycle at its own frame instead:
 the arm drops out of that pass, and the frame is asked again seeded with its
-last answer until it stops moving (`pass_round_loop`). The lattice is finite
-and a union widens past its arm cap, so the passes end; `MAX_LOOP_PASSES`
-guards it. Passes nest two deep (a loop in a loop); a deeper one answers
+last answer until it stops moving (`pass_round_loop`). In those passes the
+arm reads what the frame holds so far, so one still untyped leaves the join
+open there too: which read of the loop is asked first never decides what
+either holds. A union widens past
+its arm cap, and a pass hands the cycle its seed under the frame's name
+(`InferredType::Pending`): a body that wraps what it read (`$n = { prev =>
+$n }`, a parser's node holding the node below it) holds the name, and the
+frame's answer closes over it as a recursive type
+(`docs/adr/structural-shapes.md`). So the lattice the passes climb is finite
+and they end; `MAX_LOOP_PASSES` guards it. Passes nest two deep (a loop in a loop); a deeper one answers
 nothing, which is sound. Completion reads the same
 joins: a local first written further down a loop's body is offered at its
 top, where a later pass carries it (`FileAnalysis::in_completion_view`).

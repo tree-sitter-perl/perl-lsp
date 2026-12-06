@@ -337,10 +337,11 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
     }
 }
 
-/// What a landed file asks for next. Parents and re-exports always: the
-/// MRO and a module's export surface read them at query time. With
-/// `prefetch` (a server), also its imports and the classes its subs
-/// return — the chain a long-lived session walks before anyone asks.
+/// What a landed file asks for next. Parents, re-exports and the classes
+/// its subs return always: the MRO, a module's export surface and a chain
+/// through its members read them at query time, and a class's facts live
+/// only in its own file. With `prefetch` (a server), also its imports —
+/// what a long-lived session may walk before anyone asks.
 fn descent(providers: &[Arc<CachedModule>], prefetch: bool) -> Vec<Ask> {
     use crate::model::file_analysis::{InferredType, SymKind, SymbolDetail};
     let mut asks: Vec<String> = Vec::new();
@@ -359,17 +360,16 @@ fn descent(providers: &[Arc<CachedModule>], prefetch: bool) -> Vec<Ask> {
         // it registers (Mojolicious.pm's own DefaultHelpers) is part of
         // the loader's surface.
         asks.extend(fa.plugin_load_modules().map(str::to_string));
-        if !prefetch {
-            continue;
+        if prefetch {
+            asks.extend(fa.imports.iter().map(|i| i.module_name.clone()));
         }
-        asks.extend(fa.imports.iter().map(|i| i.module_name.clone()));
         // `has foo => sub { Bar->new }`, plugin-emitted typed subs, return
         // annotations: classes a chain walks through at query time.
         for sym in fa.symbols() {
             if !matches!(sym.kind, SymKind::Sub | SymKind::Method) || !matches!(sym.detail, SymbolDetail::Sub { .. }) {
                 continue;
             }
-            if let Some(InferredType::ClassName(c)) = fa.symbol_return_type_via_bag(sym.id, None) {
+            if let Some(InferredType::ClassName(c)) = fa.symbol_return_type_stated(sym.id, None) {
                 asks.push(c);
             }
         }

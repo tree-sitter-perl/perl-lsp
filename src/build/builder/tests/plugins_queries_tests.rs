@@ -536,7 +536,7 @@ sub to  { my $self = shift; return $self; }
 
     // Sanity: `$r` is still typed after the second run (not just
     // "didn't crash" — the state is actually usable).
-    let r_type = fa.inferred_type_via_bag("$r", tree_sitter::Point { row: 5, column: 0 });
+    let r_type = fa.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 5, column: 0 }), Some(&idx));
     assert!(
         r_type.as_ref().and_then(|t| t.class_name()) == Some("Mojolicious::Routes"),
         "after two enrichments, $$r should still be typed as Mojolicious::Routes; got: {:?}",
@@ -734,7 +734,7 @@ sub to { my $self = shift; return $self; }
 
     // Semantic token on the bareword — any token kind is fine, the
     // point is SOMETHING lights it up.
-    let tokens = fa.semantic_tokens();
+    let tokens = fa.semantic_tokens(None);
     let app_row = row_app_routes;
     let app_col_start = line_app_routes.find("app").unwrap();
     let app_col_end = app_col_start + "app".len();
@@ -763,7 +763,7 @@ sub to { my $self = shift; return $self; }
     // invocant_classes_in_scope uses for method resolution, so if
     // this says None, nothing on line 71 can work.
     let r_point = probe(row_r_get_to, col_of(line_r_get_to, "$r"));
-    let r_type = fa.inferred_type_via_bag("$r", r_point);
+    let r_type = fa.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(r_point), Some(&idx));
     assert_eq!(
         r_type.as_ref().and_then(|t| t.class_name()),
         Some("Mojolicious::Routes"),
@@ -1442,7 +1442,7 @@ sub register {
 fn mojo_routes_emits_app_plugin_namespace() {
     use crate::model::file_analysis::Bridge;
     let src = r#"package MyApp;
-use Mojolicious;
+use Mojo::Base 'Mojolicious';
 sub startup {
     my $self = shift;
     my $r = $self->routes;
@@ -1451,12 +1451,22 @@ sub startup {
 }
 "#;
     let fa = build_fa(src);
+    let idx = crate::index::module_index::stub_index::with_mojo_stubs();
 
     // Identify by semantic shape — a `routes` namespace that
     // bridges to Mojolicious::Controller (the happy-path owner
-    // for the workspace-wide url_for lookup). Entity names are
-    // the Controller#action form, distinguishing from the Lite
+    // for the workspace-wide url_for lookup). Its entities are the
+    // actions, each spelled with the controller its `->to(...)` value
+    // reads at query time, distinguishing them from the Lite
     // path-based flavor.
+    let spelled = |id: SymbolId| {
+        let sym = fa.symbol(id);
+        let read = match &sym.detail {
+            SymbolDetail::Handler { qualifier: Some(q), .. } => fa.handler_qualifier(q, Some(&idx)),
+            _ => None,
+        };
+        crate::model::file_analysis::HandlerSeen { sym, qualifier: read.as_deref(), provenance: "" }.spelled()
+    };
     let ns = fa
         .plugin.namespaces
         .iter()
@@ -1466,17 +1476,14 @@ sub startup {
                     .contains(&Bridge::Class("Mojolicious::Controller".into()))
                 && n.entities
                     .iter()
-                    .any(|id| fa.symbol(*id).name.contains('#'))
+                    .any(|id| spelled(*id).contains('#'))
         })
         .expect(
             "a `routes` namespace must bridge Mojolicious::Controller with Ctrl#action entities",
         );
 
-    let entity_names: Vec<&str> = ns
-        .entities
-        .iter()
-        .map(|id| fa.symbol(*id).name.as_str())
-        .collect();
+    let entity_names: Vec<String> = ns.entities.iter().map(|id| spelled(*id)).collect();
+    let entity_names: Vec<&str> = entity_names.iter().map(String::as_str).collect();
     assert!(
         entity_names.contains(&"Users#list"),
         "route Users#list must land in the namespace; got: {:?}",

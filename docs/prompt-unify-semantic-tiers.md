@@ -60,7 +60,7 @@ strings won't.
 - `src/model/file_analysis/` — the bag rides `FileAnalysis`
   (`#[serde(default)]`, cached in the blob); `inferred_type_via_bag`,
   `sub_return_type_at_arity`, `expr_type_at_span`,
-  `symbol_return_type_via_bag`.
+  `symbol_return_type_stated`.
 
 **Perl emission (the dense driver):**
 

@@ -394,7 +394,7 @@ fn test_route_pm_chain_decomposition() {
                 continue;
             }
             if matches!(&sym.detail, crate::model::file_analysis::SymbolDetail::Sub { .. }) {
-                let return_type = analysis.symbol_return_type_via_bag(sym.id, None);
+                let return_type = analysis.symbol_return_type_stated(sym.id, None);
                 eprintln!("  sym[{:24}] return_type={:?}", name, return_type);
                 return;
             }
@@ -684,7 +684,7 @@ fn test_demo_chain_empirical_truth_table() {
                 continue;
             }
             if matches!(&sym.detail, crate::model::file_analysis::SymbolDetail::Sub { .. }) {
-                return route_cached.analysis.symbol_return_type_via_bag(sym.id, None);
+                return route_cached.analysis.symbol_return_type_stated(sym.id, None);
             }
         }
         None
@@ -708,17 +708,10 @@ fn test_demo_chain_empirical_truth_table() {
     eprintln!("  _route          rt={:?}", _route_rt);
     eprintln!("====================================");
 
-    // The chain pin. With:
-    //   - mojo-routes plugin's `_route` override pinning the
-    //     return type inference can't reach, AND
-    //   - the post-walk `ChainTypingReducer` (PreFold mode)
-    //     symbolically executing every `my $X = <expr>` rhs (no
-    //     "is it a chain" branch — same recursion every consumer
-    //     uses), AND
-    //   - the same reducer's return-arm refresh running before the
-    //     second fold so `_generate_route`'s ternary return picks
-    //     up the now-typed `$route`,
-    // the full `$r->get(...)->to(...)` chain resolves end-to-end.
+    // The chain pin. With mojo-routes' `_route` override pinning the
+    // return type inference can't reach, and every `my $X = <expr>`
+    // an edge to its rhs, the full `$r->get(...)->to(...)` chain
+    // resolves end-to-end.
     // Each link is pinned individually so a regression localizes
     // to a specific hop instead of "the chain broke".
     assert!(
@@ -1443,19 +1436,19 @@ sub startup {
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
 
     let _ = &idx;
-    // Helper: the plugin-emitted MethodCallRef for a partial target
-    // carries the inherited controller as its bridged TOKEN (not a frozen
-    // class — resolution to a class is the plugin's query-time job, which
-    // needs a populated index; brand inheritance is what's under test).
+    // Helper: the plugin-emitted MethodCallRef for a partial target reads
+    // the inherited controller's class token off its `->to(...)` value at
+    // query time (resolution to a class needs a populated index; brand
+    // inheritance is what's under test).
     let inherited = |action: &str| -> Option<String> {
         fa.refs().iter().find_map(|r| {
             if let crate::model::file_analysis::RefKind::MethodCall {
-                invocant: crate::model::conventions::Invocant::Bridged { token, .. },
+                invocant: crate::model::conventions::Invocant::Marked(m),
                 ..
             } = &r.kind
             {
                 if r.target_name == action {
-                    return Some(token.clone());
+                    return fa.mark_at(m.value, &m.plugin, &m.key, None);
                 }
             }
             None
@@ -1726,4 +1719,56 @@ fn a_bridged_helper_returns_through_its_files_imports() {
         analysis.inferred_type_via_bag_ctx("$w", at, Some(&idx)),
         Some(InferredType::ClassName("Widget".into())),
     );
+}
+
+// ---- keys of the value another key holds ----
+
+/// The key labels completion offers at the end of `line`, a line of the
+/// body of a sub in a package whose `node` returns a hash that holds its
+/// own call and whose `chain` returns a list a loop builds.
+fn held_key_labels(line: &str) -> Vec<String> {
+    let src = format!(
+        "package Queue;\nsub new {{ bless {{}}, shift }}\n\
+         sub node {{ my $self = shift; return {{ job => 'x', next => $self->node }} }}\n\
+         sub chain {{ my $self = shift; my $n; for my $j (1 .. 3) {{ $n = {{ task => $j, rest => $n }} }} return $n }}\n\
+         sub probe {{ my $self = shift; my $n = $self->node; my $l = $self->chain;\n{line}\n}}\n1;\n"
+    );
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(&src, None).unwrap();
+    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let idx = ModuleIndex::new_for_test();
+    let pos = Position { line: 5, character: line.len() as u32 };
+    let mut labels: Vec<String> =
+        completion_items_for_test(&analysis, &tree, &src, pos, &idx, None).into_iter().map(|i| i.label).collect();
+    labels.sort();
+    labels
+}
+
+#[test]
+fn completion_offers_the_keys_a_held_value_carries() {
+    // Two and three drills into a hash that holds itself, with the next
+    // subscript just opened and with a key half typed.
+    assert_eq!(held_key_labels("$n->{next}{"), ["job", "next"]);
+    assert_eq!(held_key_labels("$n->{next}{next}{"), ["job", "next"]);
+    assert_eq!(held_key_labels("my $j = $n->{next}{next}{jo"), ["job", "next"]);
+    // The same through a list a loop builds.
+    assert_eq!(held_key_labels("$l->{rest}{"), ["rest", "task"]);
+    assert_eq!(held_key_labels("$l->{rest}{rest}{"), ["rest", "task"]);
+}
+
+/// Member completion inside a callback a Lite route holds by a variable:
+/// the contract types `$c`, so the app's own helper is offered on it.
+#[test]
+fn held_lite_handler_completes_controller_members() {
+    let source = "use Mojolicious::Lite;\n\nhelper current_user => sub ($c) { 1 };\n\nmy $login = sub ($c) {\n    $c->\n};\npost '/login' => $login;\n";
+    let analysis = parse_analysis(source);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(source, None).unwrap();
+    let pos = Position { line: 5, character: 8 };
+    let items = completion_items_for_test(&analysis, &tree, source, pos, &module_index, None);
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert!(labels.contains(&"current_user"), "the helper is a controller member; got {labels:?}");
 }

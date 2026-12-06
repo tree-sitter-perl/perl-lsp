@@ -2,7 +2,7 @@
 //! target matching (`symbol_defines_target`), `references_mask_for`, and the
 //! raw-word / pack def-path helpers.
 use super::*;
-use crate::model::file_analysis::MemberKey;
+use crate::model::file_analysis::{HandlerKey, MemberKey};
 
 /// The identifier under `point` in `source`, or `None` if the cursor is not
 /// on a `[A-Za-z0-9_]` word. Byte-scan (macros vanish from the analysis under
@@ -546,6 +546,7 @@ pub(super) fn symbol_defines_target(
     sym: &crate::model::file_analysis::Symbol,
     target: &TargetRef,
     analysis: &FileAnalysis,
+    module_index: Option<&dyn CrossFileLookup>,
 ) -> bool {
     use crate::model::file_analysis::{HashKeyOwner, SymbolDetail};
     if sym.name != target.name {
@@ -647,13 +648,11 @@ pub(super) fn symbol_defines_target(
         // already collect it) — internal-key members contribute access
         // sites only, no decl matching here.
         TargetKind::InternalHashKey { .. } => false,
-        TargetKind::Handler { owner, name: hname } => {
-            sym.name == *hname
-                && matches!(
-                    &sym.detail,
-                    SymbolDetail::Handler { owner: o, .. } if o == owner
-                )
-        }
+        TargetKind::Handler { owner, name, qualifier } => analysis.handler_answers(
+            sym,
+            HandlerKey { owner, name, qualifier: qualifier.as_deref() },
+            module_index,
+        ),
         // Every `#define` of the name is a declaration (config variants in
         // different headers all surface, matching the forward macro lane's
         // never-prune rule — a `#define`'s symbol can be Variable, Sub, or a
@@ -719,7 +718,7 @@ pub fn references_mask_for(
 ) -> RoleMask {
     let mut found_in_editable = false;
     files.for_each_open(|_url, doc| {
-        if doc.analysis.symbols().iter().any(|s| symbol_defines_target(s, target, &doc.analysis)) {
+        if doc.analysis.symbols().iter().any(|s| symbol_defines_target(s, target, &doc.analysis, module_index)) {
             found_in_editable = true;
         }
     });
@@ -727,7 +726,7 @@ pub fn references_mask_for(
         found_in_editable = editable_copy_satisfies(
             module_index,
             &retrieval_keys(target),
-            &|fa: &FileAnalysis| fa.symbols().iter().any(|s| symbol_defines_target(s, target, fa)),
+            &|fa: &FileAnalysis| fa.symbols().iter().any(|s| symbol_defines_target(s, target, fa, module_index)),
         );
     }
     // A class-keyed Method target whose decl we can't see in editable
@@ -992,7 +991,7 @@ pub(super) fn collect_from_analysis(
     // same-named symbols can pass (in symbol order, as the vec would).
     for &sid in analysis.symbols_named(&target.name) {
         let sym = analysis.symbol(sid);
-        if symbol_defines_target(sym, target, analysis) {
+        if symbol_defines_target(sym, target, analysis, module_index) {
             out.push(RefLocation::at(key.clone(), sym.selection_span, AccessKind::Declaration).with_rewrite(SiteRewrite::literal_if(rewritable_at(sym.selection_span))));
         }
     }
@@ -1074,6 +1073,7 @@ pub(super) fn collect_from_analysis(
         // or method shape — per the "same callable, two shapes"
         // invariant. Filter is a single scope comparison.
         let mut also_on: Vec<String> = Vec::new();
+        let mut key_sources: Vec<KeySource> = Vec::new();
         let matches_kind = alias_matched || match (&target.kind, &r.kind) {
             (TargetKind::Method { class }, RefKind::FunctionCall) if call_constructs.is_some() => {
                 call_constructs.as_deref().is_some_and(|cn| reaches_target(cn, MemberKey::Constructor, class))
@@ -1297,27 +1297,16 @@ pub(super) fn collect_from_analysis(
                             .is_some_and(|m| m.class() == base)
                     }
                 };
-                match r.hash_key_owner() {
-                    Some(o @ (HashKeyOwner::Sub { .. } | HashKeyOwner::Input { .. })) => owner_matches(o),
-                    // bound to its call (build gate blind) OR `Variable` (the var is
-                    // bound to an imported call enrichment didn't reach in this
-                    // unenriched workspace file) — re-derive cross-file, the same
-                    // lazy seam method dispatch + deferred owners use above. This
-                    // is what makes a producer-origin rename reach the consumer's
-                    // `$c->{key}` access without depending on open-doc enrichment.
-                    _ => analysis
-                        .deferred_hash_key_owner(r, module_index)
-                        .is_some_and(|o| owner_matches(&o)),
-                }
+                // Bound to its call, or a variable holding a call's value: the
+                // owners are read with the index, so a producer-origin rename
+                // reaches the consumer's `$c->{key}`.
+                key_site_matches(&analysis.key_owner(r, module_index), owner_matches, key, &mut key_sources)
             },
             (TargetKind::HashKeyOfHandler { owner, name, slot }, RefKind::HashKeyAccess { .. }) => {
                 // A handler's keys: the reads of its own parameter and the
                 // keys each dispatch to it passes, bound to that call.
                 let wanted = HashKeyOwner::Handler { owner: Box::new(owner.clone()), name: name.as_str().into(), slot: *slot };
-                match r.hash_key_owner() {
-                    Some(o) => *o == wanted,
-                    None => analysis.deferred_hash_key_owner(r, module_index).is_some_and(|o| o == wanted),
-                }
+                key_site_matches(&analysis.key_owner(r, module_index), |o| *o == wanted, key, &mut key_sources)
             }
             (TargetKind::HashKeyOfBridged(wanted), RefKind::HashKeyAccess { .. }) => {
                 // A DBIC/Class::Accessor column. Its key uses are the
@@ -1326,12 +1315,7 @@ pub(super) fn collect_from_analysis(
                 // `Class` lookup and so never match here (a column isn't a hash
                 // slot). The call-bound case is the cross-file deferred arg key.
                 let target_owner = HashKeyOwner::Bridged { class: wanted.clone() };
-                match r.hash_key_owner() {
-                    Some(o) => o.found_by(&target_owner),
-                    None => analysis
-                        .deferred_hash_key_owner(r, module_index)
-                        .is_some_and(|o| o.found_by(&target_owner)),
-                }
+                key_site_matches(&analysis.key_owner(r, module_index), |o| o.found_by(&target_owner), key, &mut key_sources)
             }
             (TargetKind::InternalHashKey { class },
              RefKind::HashKeyAccess { .. }) => {
@@ -1340,16 +1324,16 @@ pub(super) fn collect_from_analysis(
                 // the access as ITS class — `Gadget isa Widget` ties it to
                 // Widget's attr. Never `found_by` (Sub-owned arg keys stay
                 // out).
-                matches!(
-                    r.hash_key_owner(),
-                    Some(HashKeyOwner::Class(c))
-                        if c == class || analysis.class_isa(c, class, module_index)
+                key_site_matches(
+                    &analysis.key_owner(r, module_index),
+                    |o| matches!(o, HashKeyOwner::Class(c) if c == class || analysis.class_isa(c, class.as_str(), module_index)),
+                    key,
+                    &mut key_sources,
                 )
             }
-            (TargetKind::Handler { owner, name: hname },
+            (TargetKind::Handler { owner, name, qualifier },
              RefKind::DispatchCall { .. }) => {
-                r.target_name == *hname
-                    && matches!(r.handler_owner(), Some(o) if o == owner)
+                r.handler_key() == Some(HandlerKey { owner, name, qualifier: qualifier.as_deref() })
             }
             _ => false,
         };
@@ -1365,6 +1349,8 @@ pub(super) fn collect_from_analysis(
                 SiteRewrite::Construction
             } else if !also_on.is_empty() {
                 SiteRewrite::Shared { also_on: std::mem::take(&mut also_on) }
+            } else if !key_sources.is_empty() {
+                SiteRewrite::KeyShared { sources: std::mem::take(&mut key_sources) }
             } else {
                 SiteRewrite::literal_if(rewritable_at(span))
             };
@@ -1385,11 +1371,44 @@ pub(super) fn collect_from_analysis(
     // any file that's never enriched. `applicable_dispatches` skips sites the
     // emit-hook path already materialized above, so no double-count.
     // See `docs/adr/receiver-gated-dispatch.md`.
-    if let TargetKind::Handler { owner, name: hname } = &target.kind {
+    if let TargetKind::Handler { owner, name, qualifier } = &target.kind {
+        let wanted = HandlerKey { owner, name, qualifier: qualifier.as_deref() };
         for applied in analysis.applicable_dispatches(module_index) {
-            if &applied.name == hname && &applied.owner == owner {
+            if applied.key() == wanted {
                 out.push(RefLocation::at(key.clone(), applied.span, AccessKind::Read).with_rewrite(SiteRewrite::literal_if(rewritable_at(applied.span))));
             }
         }
     }
+}
+
+/// Whether a key site whose value `owners` hold is one of the target's
+/// (`matches` says which owner is), and, when it is, the other sources of
+/// that value into `sources`: hashes the target is not, whose own sites of
+/// the key a rename from the target alone may leave behind
+/// (`SiteRewrite::KeyShared`). A holder of the target's value is reached
+/// through it, so only sources are listed. `site` is the file the site is
+/// in, the home of a lexical's group the value names there.
+fn key_site_matches(
+    owners: &crate::model::file_analysis::KeyOwners,
+    mut matches: impl FnMut(&crate::model::file_analysis::HashKeyOwner) -> bool,
+    site: &FileKey,
+    sources: &mut Vec<KeySource>,
+) -> bool {
+    use crate::model::file_analysis::HashKeyOwner;
+    if !owners.any(&mut matches) {
+        return false;
+    }
+    *sources = owners
+        .sources_homed()
+        .filter(|(o, _)| !matches(o))
+        .map(|(o, home)| KeySource {
+            owner: o.clone(),
+            home: match o {
+                HashKeyOwner::Variable { .. } | HashKeyOwner::AnonInput { .. } => home.or(site.canonical_path()).cloned(),
+                _ => None,
+            },
+            left: None,
+        })
+        .collect();
+    true
 }

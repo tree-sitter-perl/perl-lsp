@@ -55,35 +55,15 @@ async fn main() {
             cli_check(&args[2..]);
             return;
         }
-        Some("--outline") if args.len() >= 3 => {
-            cli_outline(&args[2]);
-            return;
-        }
-        // `--hover <root> <file> <line> <col>` / `<root> --at <f:l:c>` enables
-        // cross-file hover (same setup as the server); the legacy
-        // `--hover <file> <line> <col>` form stays single-file. The cross-file
-        // form is disambiguated by a leading `--at` or a 4th positional arg.
-        Some("--hover") if args.len() >= 5 && args.get(3).map(|s| s == "--at").unwrap_or(false) => {
-            cli_cursor("hover", &args[2], &args[3..]);
-            return;
-        }
-        Some("--hover") if args.len() >= 6 => {
-            cli_cursor("hover", &args[2], &args[3..6]);
-            return;
-        }
-        Some("--hover") if args.len() == 5 => {
-            cli_hover_single_file(&args[2], &args[3], &args[4]);
-            return;
-        }
-        Some("--type-at") if args.len() >= 5 => {
-            cli_type_at(&args[2], &args[3], &args[4]);
+        Some("--outline") if args.len() >= 4 => {
+            cli_outline(&args[2], &args[3]);
             return;
         }
         // The uniform cursor queries: `<root>` then either `<file> <line> <col>`
         // (positional, 0-based/byte) or `--at <file>:<line>:<col>` (editor,
         // 1-based/char). Flag names map 1:1 to the `run_one` query string.
         Some(
-            flag @ ("--definition" | "--type-definition" | "--references" | "--implementations"
+            flag @ ("--hover" | "--type-at" | "--definition" | "--type-definition" | "--references" | "--implementations"
             | "--type-hierarchy" | "--call-hierarchy" | "--completion"
             | "--signature-help" | "--document-highlight" | "--linked-editing"),
         ) if args.len() >= 4 => {

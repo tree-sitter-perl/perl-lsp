@@ -84,8 +84,8 @@ pub use pipeline::*;
 mod arity;
 use arity::*;
 mod infra;
-mod chain;
 mod plugin_emit;
+mod callback_contracts;
 pub(crate) mod walk;
 use walk::WalkTask;
 mod visit_decl;
@@ -108,7 +108,6 @@ mod docs;
 #[derive(Clone, Copy)]
 struct CallSite<'a> {
     ref_idx: usize,
-    invocant: Option<Node<'a>>,
     /// The call's `arguments` node.
     ///
     /// Tree-sitter-perl `arguments` field shapes encountered in the
@@ -138,23 +137,6 @@ struct CallSite<'a> {
 type CallSites<'a> = crate::cst::NodeFacts<CallSite<'a>>;
 
 
-/// Which chain-typing tasks the reducer should apply on this call.
-///
-/// `PreFold` runs between the two `resolve_return_types` calls —
-/// assignments and return arms feed the second fold (assignments via
-/// the bag's Variable query for `return $var`; return arms directly
-/// through `return_infos`). Invocants are query-time outputs (`Ref.invocant_class`)
-/// and don't influence the fold, so they wait until after every sub
-/// return type is resolved.
-///
-/// `PostFold` runs once after the second `resolve_return_types` and
-/// types method-call invocants (e.g. the `get_foo` in `get_foo()->bar()`)
-/// using the now-final symbol table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ChainPassMode {
-    PreFold,
-    PostFold,
-}
 
 
 /// Which arity branch a `return_expression` represents. Computed
@@ -192,8 +174,7 @@ enum ArityBranch {
 /// left in this struct is what consumers still need at a glance:
 /// which sub the return belongs to, where it is, the arity bucket it
 /// gates on (for `emit_arity_return_witnesses`), and the body span
-/// (the `Expr(span)` key both `emit_arity_return_witnesses` and
-/// `seed_return_types_from_bag` query inline via `bag_query_expr_span`).
+/// (the `Expr(span)` its arms edge to).
 struct ReturnInfo {
     /// The scope (Sub/Method) this return belongs to.
     scope: ScopeId,
@@ -209,22 +190,14 @@ struct ReturnInfo {
 }
 
 
-struct DeferredVarType {
+/// A plugin's `VarHolds`: `variable`, in the innermost scope holding `at`,
+/// holds the value of the expression at `value`. Resolved once every scope
+/// exists (plugin dispatch runs before a call's arguments are walked).
+struct DeferredVarHolds {
     variable: String,
     at: Span,
-    holds: DeferredHolds,
-    /// Emitting plugin id — the flushed TC rides a `Plugin`-priority
-    /// witness so the plugin's explicit knowledge (`$c` is a controller)
-    /// dominates builder heuristics (`my $c = shift` typing `$c` as the
-    /// enclosing class).
+    value: Span,
     plugin_id: String,
-}
-
-/// What a plugin says a variable holds: a type, or the value of an
-/// expression (an edge to it).
-enum DeferredHolds {
-    Type(InferredType),
-    ValueOf(Span),
 }
 
 /// A named sub of a package that may be a class, whose first parameter is
@@ -235,22 +208,6 @@ struct MethodOrHelperSub {
     scope: ScopeId,
     span: Span,
     package: String,
-}
-
-/// Plugin-emitted `NamedSubParamType` request, resolved at end-of-build.
-/// Keyed by sub name + positional index rather than a span: a `\&name`
-/// registration arg carries no callback body span, and the named sub may
-/// be a forward reference not yet walked when the plugin fires.
-struct DeferredNamedSubParamType {
-    sub_name: String,
-    /// `None` for a bare `\&name` (current package), `Some(pkg)` for a
-    /// qualified `\&Foo::bar`. The resolver matches the sub's enclosing
-    /// package against this.
-    package: Option<String>,
-    param_index: usize,
-    inferred_type: InferredType,
-    /// Emitting plugin id — see `DeferredVarType::plugin_id`.
-    plugin_id: String,
 }
 
 /// What `use MODULE` grants a package under a `framework_mode_makers()`
@@ -281,6 +238,14 @@ pub(super) enum TailArm {
     Undef(Span, crate::model::witnesses::tags::UndefArm),
 }
 
+/// A value a plugin made the topic DSL's route base: the verb calls after
+/// it inherit its `plugin` marks while it is in force.
+struct RouteBase {
+    at: crate::model::file_analysis::Span,
+    plugin: String,
+    on_class: String,
+}
+
 struct Builder<'a> {
     source: &'a [u8],
     /// Every parse this build reads (the main tree and each `s///e`
@@ -294,20 +259,19 @@ struct Builder<'a> {
     /// inverse), recorded where the Sub/Method scope is pushed.
     owner_scope: std::collections::HashMap<SymbolId, ScopeId>,
     refs: Vec<Ref>,
-    /// Plugin-emitted `VarType` constraints, resolved to scopes only
-    /// after the whole CST has been walked (plugin dispatch runs
-    /// before we recurse into call args, so at emit-time the target
-    /// scope usually doesn't exist yet).
-    deferred_var_types: Vec<DeferredVarType>,
-    /// Plugin-emitted `NamedSubParamType` requests (`->helper(_ => \&sub)`),
-    /// resolved by sub name + index at end-of-build alongside
-    /// `deferred_var_types`.
-    deferred_named_sub_param_types: Vec<DeferredNamedSubParamType>,
+    deferred_var_holds: Vec<DeferredVarHolds>,
+    /// Plugin `callback_contracts()`, by the name of the callable each
+    /// addresses, with the plugin stating it.
+    callback_contracts: std::collections::HashMap<String, Vec<(String, plugin::CallbackContract)>>,
     method_or_helper_subs: Vec<MethodOrHelperSub>,
     /// Each straight-line or conditional `shift` of `@_` the walk saw, in
     /// source order: `(sub scope, point after it, conditional)`, replayed
     /// by `seed_arg_window`.
     arg_head_consumes: Vec<(ScopeId, Point, bool)>,
+    /// The argument windows the walk saw a head for (a declared invocant):
+    /// `(sub scope, where the window opens, its values)`, laid with the
+    /// rest by `seed_arg_windows`.
+    arg_window_seeds: Vec<(ScopeId, Span, Vec<InferredType>)>,
     /// `(package, name)` of each sub the file calls as a plain function
     /// (`name(...)`; a `\&name` reference is not a call).
     plain_called_subs: std::collections::HashSet<(String, String)>,
@@ -317,8 +281,7 @@ struct Builder<'a> {
     /// Return values collected during the walk (explicit `return` + implicit last expr).
     return_infos: Vec<ReturnInfo>,
     /// Pending `push @arr, X, Y` contributions queued at walk time
-    /// and re-resolved in the worklist (phase 6) once method-call
-    /// return types are filled. Stored as
+    /// and emitted after the fold's passes. Stored as
     /// `(scope, arr_name, contribution_spans)` triples — re-emitted
     /// each iteration as `Variable{arr_name, scope} +
     /// InferredType(Sequence(...))` with the latest known per-arg
@@ -346,9 +309,11 @@ struct Builder<'a> {
     /// What the symbols say about inputs, kept as they are added
     /// (`InputIndex`): the gates ask it per call, per key.
     input_index: std::cell::RefCell<InputIndex>,
-    /// The nodes a plugin pattern captured in a match it emitted for: a
-    /// call whose arguments a framework reads is no callable taking names,
-    /// so its keys are the framework's (`docs/adr/named-arguments.md`).
+    /// The nodes a plugin pattern read in a match it emitted for
+    /// (`pattern_dispatch::framework_reads`): a call whose arguments a
+    /// framework reads is no callable taking names, and an argument it
+    /// reads is no key, so its keys are the framework's
+    /// (`docs/adr/named-arguments.md`).
     framework_read: std::collections::HashSet<usize>,
     /// For each Sub/Method scope, its fallthrough arms (see [`TailArm`]).
     /// The tail-arm pass mints them on the sub's return arms; types ride the
@@ -377,8 +342,6 @@ struct Builder<'a> {
     pod_texts: Vec<String>,
     /// Parent classes for each package (from use parent/base, @ISA, class :isa).
     package_parents: crate::model::file_analysis::PackageParents,
-    /// `invocant_type_at_node` answers by CST node; see `InvocantMemo`.
-    invocant_memo: std::cell::RefCell<chain::InvocantMemo>,
     /// Modules the current package has `use`d, in source order. Used by
     /// `PluginRegistry::applicable` for `Trigger::UsesModule` matching.
     package_uses: std::collections::HashMap<String, Vec<String>>,
@@ -417,7 +380,7 @@ struct Builder<'a> {
     framework_modes: std::collections::HashMap<String, FrameworkMode>,
     /// Known compile-time string values, accumulated during the walk and
     /// keyed by what each name resolves to (`consts.rs`).
-    consts: consts::ConstTable,
+    consts: consts::ConstTable<'a>,
     /// Subs a glob installs from a named sub (`*a = \&b`): the installed
     /// symbol and the `(package, name)` it reads, joined post-walk because
     /// the sub it names may be declared later in the file.
@@ -502,7 +465,7 @@ struct Builder<'a> {
     /// call's value through a callee the walk had not reached.
     gate_calls: Vec<Node<'a>>,
     /// Per-package framework fact, computed from `framework_modes` once
-    /// the walk finishes. Available before `resolve_return_types` so
+    /// the walk finishes. Available before the fold's passes so
     /// the bag-aware return-arm fold can ask the framework-aware
     /// reducer with the right context.
     package_framework: std::collections::HashMap<String, crate::model::witnesses::FrameworkFact>,
@@ -585,18 +548,10 @@ struct Builder<'a> {
     /// gate prefix cross-file. See `file_analysis::GatedEmission`.
     gated_emissions: Vec<crate::model::file_analysis::GatedEmission>,
 
-    /// Build-time chain-typing cache for MethodCall ref invocants.
-    /// Keyed by `refs[idx]`. Walk-time fills it for syntactic cases
-    /// (constructor pattern `Foo->new`, `__PACKAGE__->m`); PostFold's
-    /// `apply_chain_typing_invocants` fills it for variable invocants
-    /// whose TC has crystallized. Build-time consumers
-    /// (`emit_method_call_arg_keys`, `emit_method_call_return_edges`,
-    /// fixed-point movement counter) read it.
-    ///
-    /// **Build-only.** Never copied into `FileAnalysis`. The reader-
-    /// side counterpart is `FileAnalysis::resolve_receiver`,
-    /// which queries the bag at read time and so picks up cross-file
-    /// enrichment automatically.
+    /// The class a plugin-emitted `MethodCallRef` declares as its receiver
+    /// (`invocant: "Minion"`), keyed by ref: a ref the walk never saw has
+    /// no receiver expression, so its call's value looks the method up on
+    /// this class. Walked calls read their receiver's `Expr` instead.
     method_call_invocant: std::collections::HashMap<usize, String>,
     /// Plugin-declared projection-group members: accessor methods whose
     /// names derive from an attr (`predicate => has_x`). Flushed into
@@ -670,10 +625,14 @@ struct Builder<'a> {
     /// walk (see `FileAnalysis::dbic_source_name`).
     dbic_source_name: Option<String>,
 
-    /// Spans of topic-DSL group-scope calls (`group { … }` in lite),
-    /// recorded during the walk so the fold-phase pattern dispatch can
-    /// replay the topic-route base stack in document order.
+    /// Spans of topic-DSL group-scope calls (`group { … }` in lite): a
+    /// route base set inside one is restored when it closes.
     topic_group_spans: Vec<crate::model::file_analysis::Span>,
+    /// Spans of topic-DSL verb calls (`get '/x'` in lite): each one's value
+    /// inherits the marks of the route base in force at it.
+    topic_verb_calls: Vec<crate::model::file_analysis::Span>,
+    /// The route bases plugins set (`EmitAction::SetRouteBase`).
+    route_bases: Vec<RouteBase>,
     /// Plugin-emitted diagnostics (`EmitAction::Diagnostic`), flushed
     /// onto `FileAnalysis.plugin.diagnostics`.
     plugin_diagnostics: Vec<crate::model::file_analysis::PluginDiagnostic>,
@@ -692,6 +651,13 @@ struct Builder<'a> {
     /// dynamic `$o->$m`), so an assignment or a `return` binds to its
     /// call's refs. **Build-only**.
     call_refs: std::collections::HashMap<usize, Vec<usize>>,
+
+    /// Hash-element node id → the ref its static key minted, and each key
+    /// ref read off another element's value with that element's node id:
+    /// the walk reaches the outer element first, so the pair is bound once
+    /// both refs exist (`bind_element_value_keys`). **Build-only**.
+    element_key_refs: std::collections::HashMap<usize, usize>,
+    element_value_keys: Vec<(usize, usize)>,
 
     /// Each `MethodCall` ref's call site on the main tree, in mint order;
     /// they become `NodeFacts` when the walk ends. **Build-only**.
@@ -714,9 +680,12 @@ struct Builder<'a> {
     /// from being duplicated by that fold-phase re-run.
     method_call_ref_dedup: std::collections::HashSet<(Point, Point, String)>,
 
-    /// Recorded tag guards (`$ref eq 'ARRAY'`), re-derived each fold
-    /// iteration (`emit_tag_narrowing_witnesses`).
+    /// Recorded tag guards (`$ref eq 'ARRAY'`), paired with the tags that
+    /// may reach them by `emit_tag_narrowing_witnesses`.
     tag_narrowings: Vec<narrowing::TagNarrowing>,
+    /// Every tag computed of a variable (`ref $x`): its site, the variable
+    /// and the builtin. A guard may compare any of them.
+    ref_tag_sites: Vec<(Span, String, crate::model::file_analysis::RefTagFn)>,
     /// Recognized narrowings whose region cutoff resolves post-walk against the
     /// minted FlowEdges (`apply_narrowing_cutoffs`) — the edge-driven rebind
     /// truncation that replaced the `cst::rebinds_scalar` grammar scan.
@@ -778,21 +747,11 @@ struct Builder<'a> {
     recursive_walk: bool,
 }
 
-/// Owner-and-gating discriminator for `emit_call_arg_key_accesses`.
-/// One emitter, three semantics:
-///   * `Strict(owner)` — supplied owner; emit only if a matching
-///     HashKeyDef is registered for `(key, owner)`. Prevents
-///     `Foo::bar(name=>1)` from latching onto unrelated
-///     `Sub{Foo,new}` keys when `name` isn't actually a `bar` arg.
-///   * `Open(owner)` — supplied owner; emit unconditionally.
-///     The receiver's flavor pinned the owner via
-///     `method_arg_owner` — the type IS the gate; cross-file
-///     producer's HashKeyDef may not be visible at consumer build.
-///   * `Deferred` — owner=None at emit time. Post-walk fixup in
-///     `FileAnalysis::fix_chain_receiver_hash_key_owners`
-///     fills the owner once the enclosing call's receiver type
-///     resolves (in-file via `RefTable::call_spanning` recursion, or
-///     cross-file once `module_index` is available).
+/// How `emit_call_arg_key_accesses` owns a call's argument keys: a free
+/// call this file pins owns them by its input (`Strict`), or defers a key
+/// its file doesn't declare to the call; a call whose callee the build
+/// cannot name binds them to the call (`Deferred`), and a plugin-named
+/// argument region binds its names to the dispatch call (`Region`).
 #[derive(Clone)]
 enum Gate {
     Strict(HashKeyOwner),
@@ -801,17 +760,12 @@ enum Gate {
     /// class, cross-file). A miss binds the key to its call (`CallArgKey`),
     /// whose owner is decided at query time with the index in hand.
     StrictOrDefer(HashKeyOwner, RefIdx),
-    Open(HashKeyOwner),
-    /// The call's receiver didn't type at build: every key binds to the
-    /// call (`CallArgKey`).
+    /// The callee is decided at query time, and with it where its names
+    /// begin: every key binds to the call (`CallArgKey`).
     Deferred(RefIdx),
-    /// A plugin-declared column-keyed verb (DBIC `search`/`create`/…): walk only
-    /// the FIRST hashref arg (the `\%cond`/`\%cols`; the trailing `\%attrs` hash
-    /// is not column-keyed). A key that is a `Class` column of the receiver gets
-    /// the column owner; otherwise it falls back to the verb's named input
-    /// (so a generic-named verb like `new` still binds Moo/Corinna ctor
-    /// keys). Carries that input owner.
-    ColumnKeyed(HashKeyOwner, crate::model::witnesses::RefIdx),
+    /// A region a plugin names holds its handler's names from its first
+    /// element; every key binds to the dispatch call (`CallArgKey`).
+    Region(RefIdx),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

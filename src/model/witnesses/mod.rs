@@ -38,6 +38,8 @@ mod conclusions;
 pub use conclusions::*;
 mod closedness;
 pub use closedness::*;
+mod index_reads;
+pub use index_reads::IndexReads;
 
 // ---- Witness bag ----
 
@@ -478,6 +480,32 @@ impl WitnessBag {
     /// a per-hop check that usually finds nothing.
     pub fn iter_attachment<'b>(&'b self, att: &WitnessAttachment) -> impl Iterator<Item = &'b Witness> + 'b {
         self.index.get(att).into_iter().flatten().map(|&i| &self.witnesses[i])
+    }
+
+    /// The values written to `place` that a read at `read` sees, as the
+    /// spans of the expressions written: the latest point write the read
+    /// reaches, and the regions opened after it that hold the read. It is
+    /// the selection the type fold makes among a place's writes
+    /// (`FrameworkAwareTypeFold`), so a value's type and whose keys it
+    /// carries read one flow.
+    pub fn reaching_writes(&self, place: &WitnessAttachment, read: ReadPoint) -> Vec<Span> {
+        let writes: Vec<(&Witness, Span)> = self
+            .iter_attachment(place)
+            .filter_map(|w| match &w.payload {
+                WitnessPayload::Edge(WitnessAttachment::Expr(value)) => Some((w, *value)),
+                _ => None,
+            })
+            .filter(|(w, _)| read.reaches(w.span.start) && reaches(w, read.at))
+            .collect();
+        let point = |w: &Witness| w.span.start == w.span.end;
+        let latest = writes.iter().filter(|(w, _)| point(w)).map(|(w, _)| w.span.start).max();
+        let mut out: Vec<Span> = writes
+            .iter()
+            .filter(|(w, _)| if point(w) { Some(w.span.start) == latest } else { latest.is_none_or(|l| l <= w.span.start) })
+            .map(|(_, v)| *v)
+            .collect();
+        out.dedup();
+        out
     }
 
     /// Iterate witnesses matching a predicate. O(n).

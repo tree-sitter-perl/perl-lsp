@@ -35,7 +35,7 @@ sub _route {
     match &route_sym.detail {
         SymbolDetail::Sub { .. } => {
             assert_eq!(
-                fa.symbol_return_type_via_bag(route_sym.id, None),
+                fa.symbol_return_type_stated(route_sym.id, None),
                 Some(InferredType::ClassName(
                     "Mojolicious::Routes::Route".into()
                 )),
@@ -66,7 +66,7 @@ sub _route { my $self = shift; $self }
         .find(|s| s.name == "_route")
         .expect("_route present")
         .id;
-    match fa.return_type_provenance(route_id) {
+    match fa.return_type_provenance(route_id, None) {
         TypeProvenance::PluginOverride { plugin_id, reason } => {
             assert_eq!(plugin_id, "mojo-routes");
             assert!(
@@ -100,11 +100,11 @@ sub _route { my ($x) = @_; { id => $x } }
     // fold), but NOT PluginOverride.
     assert!(
         !matches!(
-            fa.return_type_provenance(id),
+            fa.return_type_provenance(id, None),
             TypeProvenance::PluginOverride { .. }
         ),
         "override must not bleed across packages; provenance: {:?}",
-        fa.return_type_provenance(id),
+        fa.return_type_provenance(id, None),
     );
 }
 
@@ -125,11 +125,11 @@ sub other_method { my $self = shift; { ok => 1 } }
         .id;
     assert!(
         !matches!(
-            fa.return_type_provenance(id),
+            fa.return_type_provenance(id, None),
             TypeProvenance::PluginOverride { .. }
         ),
         "override must not bleed across method names; got {:?}",
-        fa.return_type_provenance(id),
+        fa.return_type_provenance(id, None),
     );
 }
 
@@ -179,7 +179,7 @@ sub _route {
     match &sym.detail {
         SymbolDetail::Sub { .. } => {
             assert_eq!(
-                fa.symbol_return_type_via_bag(sym.id, None),
+                fa.symbol_return_type_stated(sym.id, None),
                 Some(InferredType::ClassName(
                     "Mojolicious::Routes::Route".into()
                 )),
@@ -713,21 +713,17 @@ my $m = MooApp->new(name => 'alice');
         !name_access.is_empty(),
         "no HashKeyAccess emitted for `name` in MooApp->new(name => 'alice')",
     );
-    let Some(owner) = name_access[0].hash_key_owner() else {
+    let Some(owner) = fa.key_owner(name_access[0], None).single().cloned() else {
         panic!("HashKeyAccess emitted with no owner");
     };
     assert_eq!(
-        *owner,
+        owner,
         HashKeyOwner::named_input(Some("MooApp".to_string()), "new"),
         "constructor-key owner should be the constructor's named input, matching the has-emitted def",
     );
 
-    // No matching HashKeyDef for `count` → no shadow ref.
-    let count_access: Vec<_> = fa
-        .refs()
-        .iter()
-        .filter(|r| r.target_name == "count" && matches!(r.kind, RefKind::HashKeyAccess { .. }))
-        .collect();
+    // A key nothing declares is still the call's: its own group under the
+    // callee's input, linked to no def.
     let src_no_def = "\
 package Plain;
 sub run {}
@@ -736,21 +732,13 @@ package main;
 my $p = Plain->run(count => 1);
 ";
     let fa2 = build_fa(src_no_def);
-    let no_emit: Vec<_> = fa2
+    let count: Vec<_> = fa2
         .refs()
         .iter()
         .filter(|r| r.target_name == "count" && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+        .map(|r| fa2.key_owner(r, None).single().cloned())
         .collect();
-    assert!(
-        no_emit.is_empty(),
-        "no HashKeyDef registered for Plain::run/count → \
-             must not emit a phantom HashKeyAccess (would shadow other resolution paths)",
-    );
-    // `count` accesses on MooApp (which DOESN'T define count) — should not emit either.
-    assert!(
-        count_access.is_empty(),
-        "MooApp has no `count` HashKeyDef → no HashKeyAccess emission expected",
-    );
+    assert_eq!(count, vec![Some(HashKeyOwner::named_input(Some("Plain".to_string()), "run"))]);
 }
 
 /// `=>` is autoquoting sugar for `,` — `f(name => 'alice')` and
@@ -761,6 +749,136 @@ my $p = Plain->run(count => 1);
 /// looking for `=>` and would have missed the bare-comma form
 /// — letting cursor-on-key in the bare-comma shape land on
 /// the broad MethodCall ref, which renames the wrong token.
+/// A method call whose callee takes a place before its names
+/// (`my ($self, $msg, %o) = @_`) passes its pairs after that place: the
+/// callee says at query time where they begin, so `"msg"` passes no key
+/// and `got` / `caller` are the callee's named inputs.
+#[test]
+fn method_call_pairs_begin_where_the_callee_names_begin() {
+    let src = "\
+package Parser;
+sub new { bless {}, shift }
+sub exception { my ($self, $msg, %o) = @_; return $o{got} }
+sub run { my ($self) = @_; $self->exception('msg', caller => 1, got => 2) }
+";
+    let fa = build_fa(src);
+    let owner_of = |name: &str| {
+        let r = fa
+            .refs()
+            .iter()
+            .find(|r| r.target_name == name && r.span.start.row == 3 && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+            .unwrap_or_else(|| panic!("a candidate for `{name}`"));
+        fa.key_owner(r, None).single().cloned()
+    };
+    assert_eq!(owner_of("msg"), None, "the callee takes `msg` by place");
+    let input = |o: Option<HashKeyOwner>| matches!(o, Some(HashKeyOwner::Input { ref name, .. }) if &**name == "exception");
+    assert!(input(owner_of("caller")), "caller: {:?}", owner_of("caller"));
+    assert!(input(owner_of("got")), "got: {:?}", owner_of("got"));
+
+    // Only what the callee takes as a key paints as one.
+    let painted = |name: &str| {
+        let r = fa.refs().iter().find(|r| r.target_name == name && r.span.start.row == 3).expect("a ref");
+        fa.semantic_tokens(None).iter().any(|t| t.span == r.span)
+    };
+    assert!(!painted("msg"), "a positional argument is no key");
+    assert!(painted("got"));
+    // The last argument has no value after it: no candidate.
+    let src = "package P;\nsub new { bless {}, shift }\nsub log { my ($self, $text) = @_ }\nsub run { $_[0]->log('hello') }\n";
+    let fa = build_fa(src);
+    assert!(!fa.refs().iter().any(|r| r.target_name == "hello"), "a lone argument is no key candidate");
+}
+
+#[test]
+fn call_argument_places_count_by_shape() {
+    let src = "\
+package Shapes;
+sub new { bless {}, shift }
+sub opts { my ($self, $x, %o) = @_; return $o{name} }
+sub pos2 { my ($self, $a, $b) = @_ }
+sub run {
+  my ($self, %defaults) = @_; my @args;
+  $self->opts($self, %defaults, name => 1);
+  $self->opts(@args, name => 1);
+  $self->pos2('x', 'y');
+}
+";
+    let fa = build_fa(src);
+    let at = |name: &str, row: usize| {
+        fa.refs()
+            .iter()
+            .find(|r| r.target_name == name && r.span.start.row == row && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+            .unwrap_or_else(|| panic!("a candidate for `{name}` on row {row}"))
+    };
+    let input = |o: Option<HashKeyOwner>| matches!(o, Some(HashKeyOwner::Input { ref name, .. }) if &**name == "opts");
+    let tokens = fa.semantic_tokens(None);
+    let painted = |r: &Ref| tokens.iter().any(|t| t.span == r.span);
+    // A hash spreads an even count: `name` sits at place 3, the second place
+    // past where `opts` starts taking names (1).
+    let spread = at("name", 6);
+    assert!(input(fa.key_owner(spread, None).single().cloned()), "after a hash: {:?}", fa.key_owner(spread, None).single().cloned());
+    assert!(painted(spread));
+    // A list of unknown length: counted from the end, `name` is a key.
+    let tail = at("name", 7);
+    assert!(input(fa.key_owner(tail, None).single().cloned()), "after a list: {:?}", fa.key_owner(tail, None).single().cloned());
+    assert!(painted(tail));
+    // A callee whose stated parameters are all positional takes no keys.
+    let x = at("x", 8);
+    assert_eq!(fa.key_owner(x, None).single().cloned(), None);
+    assert!(!painted(x), "`x` is a positional argument");
+}
+
+#[test]
+fn local_callee_pairs_count_by_shape() {
+    // The callee is declared here, so the build places its keys itself,
+    // counting what each argument adds to the list.
+    let src = "\
+package Local;
+sub opts { my ($x, %o) = @_; return $o{name} }
+sub run { my %defaults; opts(1, %defaults, name => 1); opts(1, name => 2) }
+sub cond { my ($c, %p) = @_; opts(1, ($c ? (a => 1) : ()), %p, name => 3) }
+";
+    let fa = build_fa(src);
+    let names: Vec<_> = fa
+        .refs()
+        .iter()
+        .filter(|r| r.target_name == "name" && (2..=3).contains(&r.span.start.row))
+        .map(|r| fa.key_owner(r, None).single().cloned())
+        .collect();
+    // A ternary of `(a => 1)` and `()` adds an even count.
+    assert_eq!(names.len(), 3, "{names:?}");
+    assert!(names.iter().all(|o| matches!(o, Some(HashKeyOwner::Input { name, .. }) if &**name == "opts")), "{names:?}");
+}
+
+#[test]
+fn a_call_counted_as_one_is_read_at_what_it_gives() {
+    use crate::model::file_analysis::{ArgPlace, CountedCall, ListValues, Span};
+    let at = |c| Span { start: tree_sitter::Point::new(0, c), end: tree_sitter::Point::new(0, c + 1) };
+    // `m(get(), caller => 1)`, names from value 1: `caller` is a key with
+    // `get()` one value, a value with it two, unknown with it a list.
+    let caller = ArgPlace { from_start: Some(1), from_end: Some(1), as_one: Box::new([CountedCall { span: at(0), before: true }]) };
+    assert!(caller.is_key(1));
+    assert!(caller.as_read(|_| ListValues::Exactly(1)).is_key(1));
+    assert!(!caller.as_read(|_| ListValues::Exactly(2)).is_key(1));
+    // Past a list the start has no count; the end still pairs it.
+    let read = caller.as_read(|_| ListValues::Any);
+    assert_eq!((read.from_start, read.from_end), (None, Some(1)));
+}
+
+#[test]
+fn an_arrayref_return_does_not_move_the_pairs() {
+    // `[1, 2]` reads as a two-item Sequence, the same type as `(1, 2)`;
+    // one value either way until the type tells them apart.
+    let src = "\
+package Refs;
+sub new { bless {}, shift }
+sub pair_ref { return [1, 2] }
+sub opts { my ($self, %o) = @_; return $o{name} }
+sub run { my ($self) = @_; $self->opts(pair_ref(), 'x', name => 1) }
+";
+    let fa = build_fa(src);
+    assert!(fa.misread_pairs(None).is_empty(), "{:?}", fa.misread_pairs(None));
+}
+
 #[test]
 fn red_pin_hash_key_access_emission_is_position_based() {
     // Same `has`-emitted def, two call shapes. Both should land
@@ -813,29 +931,25 @@ my $a = MooApp->new('name', 'alice');
              `=>` is autoquoting sugar, not a structural marker",
     );
 
-    let owner_of = |r: &Ref| match r.hash_key_owner() {
-        Some(o) => o.clone(),
+    let owner_of = |fa: &FileAnalysis, r: &Ref| match fa.key_owner(r, None).single().cloned() {
+        Some(o) => o,
         _ => panic!("expected HashKeyAccess with owner"),
     };
     assert_eq!(
-        owner_of(fat_refs[0]),
-        owner_of(bare_refs[0]),
+        owner_of(&fa_fat, fat_refs[0]),
+        owner_of(&fa_bare, bare_refs[0]),
         "both forms must produce the same Sub{{MooApp, new}} owner",
     );
 
-    // Even-indexed args ARE keys; odd-indexed (values) must
-    // NOT get a HashKeyAccess regardless of whether they happen
-    // to look like a key string. `'alice'` at idx 1 stays a value.
+    // Even-indexed args ARE keys; an odd-indexed one (a value) is at
+    // most a candidate the callee turns down: it passes no key and has
+    // no owner, whether or not it looks like a key string. `'alice'` at
+    // idx 1 stays a value.
     for fa in [&fa_fat, &fa_bare] {
-        let alice_access: Vec<_> = fa
-            .refs()
-            .iter()
-            .filter(|r| r.target_name == "alice" && matches!(r.kind, RefKind::HashKeyAccess { .. }))
-            .collect();
-        assert!(
-            alice_access.is_empty(),
-            "value-position arg must never become a HashKeyAccess",
-        );
+        for r in fa.refs().iter().filter(|r| r.target_name == "alice" && matches!(r.kind, RefKind::HashKeyAccess { .. })) {
+            assert!(fa.passed_key_call(r, None).is_none(), "value-position arg must never pass a key");
+            assert_eq!(fa.key_owner(r, None).single().cloned(), None, "value-position arg must never be owned");
+        }
     }
 
     // Multi-pair, all bare commas — `('a', 1, 'b', 2)`. Both

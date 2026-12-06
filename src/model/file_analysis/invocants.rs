@@ -100,17 +100,13 @@ impl FileAnalysis {
                     }
                 }
                 RefKind::HashKeyAccess { .. } => {
-                    let owner = self.key_owner(r, module_index);
-                    if let Some(owner) = &owner {
-                        for def in self.hash_key_defs_for_owner(owner) {
-                            if def.name == r.target_name {
-                                return Some((def.id, true));
-                            }
-                        }
+                    let owners = self.key_owner(r, module_index);
+                    if let Some(def) = self.first_declaring_key_def(&r.target_name, &owners, module_index) {
+                        return Some((def.id, true));
                     }
                 }
                 RefKind::DispatchCall { .. } if r.handler_owner().is_some() => {
-                    let owner = r.handler_owner().unwrap();
+                    let key = r.handler_key().unwrap();
                     // Folded name (`$obj->on($evt)`): the cursor is on the
                     // variable, so resolve the variable — not the event. Mirrors
                     // the `rename_kind_at` guard so references/highlight/rename
@@ -126,13 +122,8 @@ impl FileAnalysis {
                             return Some((sym_id, true));
                         }
                     }
-                    for sym in &self.symbols {
-                        if sym.name != r.target_name { continue; }
-                        if let SymbolDetail::Handler { owner: o, .. } = &sym.detail {
-                            if o == owner {
-                                return Some((sym.id, true));
-                            }
-                        }
+                    if let Some(sym) = self.symbols.iter().find(|s| self.handler_answers(s, key, module_index)) {
+                        return Some((sym.id, true));
                     }
                 }
                 RefKind::DispatchCall { .. } => {}
@@ -169,6 +160,18 @@ impl FileAnalysis {
         self.dispatch_of(t, module_index).map(|(class, _)| class)
     }
 
+    /// The class whose keys a value's `->{key}` reads and whose columns
+    /// its verb arguments name: a ResultSet's row class, a row's result
+    /// class (a moniker through the index, never its bare spelling), else
+    /// the class the value names.
+    pub fn key_class_of(&self, t: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
+        match t.as_parametric() {
+            Some(p @ ParametricType::ResultSet { .. }) => self.dispatch_class_of(&p.column_row()?.row_type(), module_index),
+            Some(ParametricType::Row { .. }) => self.dispatch_class_of(t, module_index),
+            _ => t.class_name().map(str::to_string),
+        }
+    }
+
     /// `dispatch_class_of` plus the EFFECTIVE RECEIVER member queries on
     /// that class should carry: for the exact/primary rungs the value
     /// itself; for a partial-spec match, the value REBOUND into the spec's
@@ -200,10 +203,7 @@ impl FileAnalysis {
         // A source moniker names a class only through the index: the
         // result class that registers it, scoped to the schema when known.
         if let Some(ParametricType::Row { moniker, schema }) = t.as_parametric() {
-            let class = self.resolve_dbic_source_moniker(moniker.clone(), schema.as_deref(), module_index);
-            if module_index.is_some() && self.class_exists(&class, module_index) {
-                out.push((class, t.clone()));
-            }
+            out.extend(self.resolve_dbic_source_moniker(moniker.clone(), schema.as_deref(), module_index).map(|class| (class, t.clone())));
             return out;
         }
         if let Some(p) = t.as_parametric() {
@@ -559,8 +559,8 @@ impl FileAnalysis {
         cn: String,
         schema_hint: Option<&str>,
         module_index: Option<&dyn CrossFileLookup>,
-    ) -> String {
-        dbic_source_class(cn, schema_hint, self.names(), &|name| self.class_exists(name, None), module_index)
+    ) -> Option<String> {
+        dbic_row_class(cn, schema_hint, self.names(), &|name| self.class_exists(name, None), module_index?)
     }
 
     /// Is `class` a DBIC result class — transitively `isa DBIx::Class`
@@ -720,6 +720,21 @@ impl FileAnalysis {
         self.invocant_type_sourced(r, module_index, &mut ReceiverSource::Stated)
     }
 
+    /// The invocant as a plugin spelled it: its text, or for a marked
+    /// invocant the mark its route value carries at query time.
+    pub fn invocant_token(
+        &self,
+        invocant: &crate::model::conventions::Invocant,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Option<String> {
+        match invocant {
+            crate::model::conventions::Invocant::Marked(mark) => {
+                self.mark_at(mark.value, &mark.plugin, &mark.key, module_index)
+            }
+            other => Some(other.text().to_string()),
+        }
+    }
+
     /// `method_call_invocant_type`, setting `source` to `EnclosingClass`
     /// when the answer is the enclosing-class guess for an untyped receiver.
     fn invocant_type_sourced(
@@ -732,14 +747,16 @@ impl FileAnalysis {
         let (invocant, invocant_span) = (site.invocant, &site.invocant_span);
         let receiver_place = site.invocant.place();
         let invocant = match invocant {
-            crate::model::conventions::Invocant::Bridged { token, match_mode, .. } => {
+            crate::model::conventions::Invocant::Bridged { match_mode, .. } => {
+                let token = self.invocant_token(invocant, module_index)?;
                 return self
-                    .resolve_bridged_class(
-                        token,
-                        *match_mode,
-                        r.unqualified_target_name(self.names()),
-                        module_index,
-                    )
+                    .resolve_bridged_class(&token, *match_mode, r.unqualified_target_name(self.names()), module_index)
+                    .map(InferredType::ClassName);
+            }
+            crate::model::conventions::Invocant::Marked(mark) => {
+                let token = self.invocant_token(invocant, module_index)?;
+                return self
+                    .resolve_bridged_class(&token, mark.match_mode, r.unqualified_target_name(self.names()), module_index)
                     .map(InferredType::ClassName);
             }
             crate::model::conventions::Invocant::Name(n)
@@ -793,9 +810,10 @@ impl FileAnalysis {
         // bag can't pre-record, so it lives here, not in the builder.
         // The receiver is the call spanning exactly the invocant — never
         // a call that merely opens it, which under `$x->a->b->c` is an
-        // earlier hop.
+        // earlier hop, and never this call itself (a plugin's ref on a
+        // class string names the string as its own invocant).
         if let Some(span) = invocant_span {
-            if let Some(recv_idx) = self.refs.call_spanning(*span) {
+            if let Some(recv_idx) = self.refs.call_spanning(*span).filter(|&i| !std::ptr::eq(&self.refs[i], r)) {
                 if let RefKind::MethodCall { .. } = &self.refs[recv_idx].kind {
                     let recv = &self.refs[recv_idx];
                     let recv_method = recv.unqualified_target_name(self.names());
@@ -866,7 +884,7 @@ impl FileAnalysis {
             return None;
         }
         let bare = split_qualified(invocant, self.names()).1;
-        if let Some(InferredType::ClassName(c)) = self.sub_return_type_at_arity(bare, Some(0)) {
+        if let Some(InferredType::ClassName(c)) = self.sub_return_type_at_arity_ctx(bare, Some(0), module_index) {
             return Some(InferredType::ClassName(c));
         }
         Some(InferredType::ClassName(self.class_spelling_identity(invocant, point)))
@@ -927,7 +945,7 @@ impl FileAnalysis {
         scope: ScopeId,
         point: Point,
     ) -> Option<String> {
-        self.invocant_classes_in_scope(invocant, scope, point).single().map(str::to_string)
+        self.invocant_classes_in_scope(invocant, scope, point, None).single().map(str::to_string)
     }
 
     /// The value the invocant written `text` (the token left of `->`)
@@ -940,26 +958,26 @@ impl FileAnalysis {
     /// `$r->to(...)` must not pretend `to` is the enclosing package's). A
     /// bareword naming a sub whose zero-argument call returns a class is
     /// that call, as Perl reads it; any other bareword is a class spelling.
-    pub fn invocant_text_type(&self, text: &str, point: Point) -> Option<InferredType> {
-        self.invocant_text_type_in(text, self.scope_at(point).unwrap_or(ScopeId(0)), point)
+    pub fn invocant_text_type(&self, text: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        self.invocant_text_type_in(text, self.scope_at(point).unwrap_or(ScopeId(0)), point, idx)
     }
 
-    pub(super) fn invocant_text_type_in(&self, text: &str, scope: ScopeId, point: Point) -> Option<InferredType> {
+    pub(super) fn invocant_text_type_in(&self, text: &str, scope: ScopeId, point: Point, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
         use crate::model::conventions::InvocantText;
         let enclosing = || self.enclosing_class_for_scope(scope).map(InferredType::ClassName);
         match InvocantText::parse(text) {
             InvocantText::CurrentPackage | InvocantText::PositionalReceiver => enclosing(),
             InvocantText::NonScalar(_) => None,
             InvocantText::Scalar(_) => {
-                let bag = self.inferred_type_via_bag(text, point);
-                if bag.as_ref().is_some_and(|t| !self.dispatch_classes_of(t, None).is_empty()) {
+                let bag = self.inferred_type_via_bag_ctx(text, crate::model::witnesses::ReadPoint::position(point), idx);
+                if bag.as_ref().is_some_and(|t| !self.dispatch_classes_of(t, idx).is_empty()) {
                     return bag;
                 }
                 self.is_receiver_at(text, point).then(enclosing).flatten().or(bag)
             }
             InvocantText::Bareword(b) => {
                 let bare = split_qualified(b, self.names()).1;
-                match self.sub_return_type_at_arity(bare, Some(0)) {
+                match self.sub_return_type_at_arity_ctx(bare, Some(0), idx) {
                     Some(t @ InferredType::ClassName(_)) => Some(t),
                     _ => Some(InferredType::ClassName(self.class_spelling_identity(b, point))),
                 }
@@ -969,16 +987,16 @@ impl FileAnalysis {
 
     /// The classes `invocant_text_type` dispatches to, one per value the
     /// invocant may be.
-    pub fn invocant_text_classes(&self, invocant: Option<&str>, point: Point) -> ReceiverClasses {
+    pub fn invocant_text_classes(&self, invocant: Option<&str>, point: Point, idx: Option<&dyn CrossFileLookup>) -> ReceiverClasses {
         invocant
-            .and_then(|text| self.invocant_text_type(text, point))
-            .map(|t| self.dispatch_classes_of(&t, None))
+            .and_then(|text| self.invocant_text_type(text, point, idx))
+            .map(|t| self.dispatch_classes_of(&t, idx))
             .unwrap_or_default()
     }
 
-    pub(super) fn invocant_classes_in_scope(&self, invocant: &str, scope: ScopeId, point: Point) -> ReceiverClasses {
-        self.invocant_text_type_in(invocant, scope, point)
-            .map(|t| self.dispatch_classes_of(&t, None))
+    pub(super) fn invocant_classes_in_scope(&self, invocant: &str, scope: ScopeId, point: Point, idx: Option<&dyn CrossFileLookup>) -> ReceiverClasses {
+        self.invocant_text_type_in(invocant, scope, point, idx)
+            .map(|t| self.dispatch_classes_of(&t, idx))
             .unwrap_or_default()
     }
 
@@ -1292,16 +1310,17 @@ impl FileAnalysis {
         class_name: &str,
         dispatchers: &[&str],
         module_index: Option<&dyn CrossFileLookup>,
-        mut visit: impl FnMut(&Symbol, &str),
+        mut visit: impl FnMut(HandlerSeen<'_>),
     ) {
         let disp_matches = |dd: &[String]| {
             dispatchers.is_empty() || dd.iter().any(|d| dispatchers.contains(&d.as_str()))
         };
         self.for_each_ancestor_class(class_name, module_index, |cls| {
             let _ = self.for_each_entity_bridged_to(cls, |sym| {
-                if let SymbolDetail::Handler { dispatchers, .. } = &sym.detail {
+                if let SymbolDetail::Handler { dispatchers, qualifier, .. } = &sym.detail {
                     if disp_matches(dispatchers) {
-                        visit(sym, "this file");
+                        let read = qualifier.as_ref().and_then(|q| self.handler_qualifier(q, module_index));
+                        visit(HandlerSeen { sym, qualifier: read.as_deref(), provenance: "this file" });
                     }
                 }
                 std::ops::ControlFlow::Continue(())
@@ -1309,12 +1328,13 @@ impl FileAnalysis {
             // Cross-file.
             if let Some(idx) = module_index {
                 idx.for_each_handler_bridged_to(cls, &mut |_mod, cached, sym| {
-                    if let SymbolDetail::Handler { dispatchers, .. } = &sym.detail {
+                    if let SymbolDetail::Handler { dispatchers, qualifier, .. } = &sym.detail {
                         if disp_matches(dispatchers) {
                             let prov = cached.path.file_name()
                                 .and_then(|s| s.to_str())
                                 .unwrap_or("cross-file");
-                            visit(sym, prov);
+                            let read = qualifier.as_ref().and_then(|q| idx.whole_present(cached).handler_qualifier(q, Some(idx)));
+                            visit(HandlerSeen { sym, qualifier: read.as_deref(), provenance: prov });
                         }
                     }
                     std::ops::ControlFlow::Continue(())
@@ -1569,21 +1589,32 @@ impl FileAnalysis {
 
 }
 
-/// The result class a DBIC source moniker names (`FileAnalysis::
-/// resolve_dbic_source_moniker`), for a reader holding only the file's
-/// spellings and what it declares: the dispatch ladder and the registry's
-/// receiver lookup ask the same question and get the same class.
-pub(crate) fn dbic_source_class(
+/// The result class a DBIC source moniker names, when the file or the
+/// index holds it (`FileAnalysis::resolve_dbic_source_moniker`), for a
+/// reader holding only the file's spellings and what it declares: the
+/// dispatch ladder and the registry's receiver lookup ask the same
+/// question and get the same class.
+pub(crate) fn dbic_row_class(
     cn: String,
     schema_hint: Option<&str>,
     names: &NameSpellings,
     declared_here: &dyn Fn(&str) -> bool,
-    module_index: Option<&dyn CrossFileLookup>,
+    mi: &dyn CrossFileLookup,
+) -> Option<String> {
+    let class = dbic_source_spelling(cn, schema_hint, names, declared_here, mi);
+    (declared_here(&class) || mi.get_cached(&class).is_some()).then_some(class)
+}
+
+fn dbic_source_spelling(
+    cn: String,
+    schema_hint: Option<&str>,
+    names: &NameSpellings,
+    declared_here: &dyn Fn(&str) -> bool,
+    mi: &dyn CrossFileLookup,
 ) -> String {
     if split_qualified(&cn, names).0.is_some() {
         return cn;
     }
-    let Some(mi) = module_index else { return cn };
     if declared_here(&cn) || mi.get_cached(&cn).is_some() {
         return cn;
     }

@@ -53,10 +53,10 @@ isa-check runs at **query time**:
   (`refs_to` for a `Handler` target) and dispatch goto-def
   (`FileAnalysis::dispatch_at`) both route through it, so a call site in a
   NON-open workspace/dependency file surfaces exactly like an open one.
-- The receiver class comes from the existing invocant resolution
-  (build-time `ClassName` hint, else `method_call_invocant_classes`, bag-
-  routed and cross-file aware) — gate *input*, distinct from gated
-  *content*. Only the handler-link payload (name, owner) is protected.
+- The receiver class is the receiver expression's value, read with the
+  asker's index (`expr_type_at_span`; the call's MethodCall ref when the
+  candidate names no receiver) — gate *input*, distinct from gated
+  *content*. The build records the expression, never its class. Only the handler-link payload (name, owner) is protected.
 
 Why C over the alternatives:
 
@@ -140,7 +140,7 @@ script, or in any package that is not itself an emitter, registers on the
 class of `$n`. A pattern names the capture holding its receiver
 (`PatternSpec.receiver`); when the plugin's triggers do not fire for the
 package, the match is deferred with the receiver EXPRESSION
-(`GatedEmission::receiver`, a span), never a class the build picked. Deciding
+(`TriggerGate::receiver`, a span), never a class the build picked. Deciding
 the gate types that expression with the index in hand
 (`FileAnalysis::gate_verdicts` → `GateVerdict::Fires { receiver }`): the
 emission applies when the package or that class answers the plugin's
@@ -151,6 +151,24 @@ emission is decided on its whole copy (`ModuleIndex::gate_verdicts_of`; the
 `gated_view.verdict_rehydrate` counter), and the applied view is keyed by the
 verdicts, receiver class included. A file whose trigger fired at build still
 emits directly, with the owner the plugin read from the build's type.
+
+**A plugin fact can be held on its receiver alone.** Two facts used to read
+the receiver's type at build and skip a foreign one: a pattern that judged
+`recv.ty` in `on_match` (Catalyst's `$c->model('X')` / `$c->forward('/a')`)
+and a load verb's receiver (`$app->plugin('X', {...})`). Both now record the
+receiver's span and the class it must be (`ReceiverIsa`), and a reader settles
+it with its index; an untyped receiver holds.
+
+- A pattern carrying `#receiver-isa? @cap "Class"` records its whole emission
+  as a `GatedEmission` with `receiver_isa` set, applied by the view seam
+  above like a trigger gate (both must hold when both are present).
+- A `PluginLoadFact` carries `receiver`. Demand and Surface read every load
+  as a candidate; the readers that act on one — the `$conf` shapes a
+  `from_loader_config` param joins and the entrypoint lint's "is it loaded"
+  — read `FileAnalysis::settled_loads` through `ModuleIndex::settled_loads_of`,
+  memoized per file like the receiver owners (`gated_views::Settled`). The
+  index keeps only the set of files that load anything
+  (`IndexCore::load_contributors`).
 
 Still deferred:
 

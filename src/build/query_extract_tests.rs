@@ -3709,7 +3709,7 @@ typedef union {
     assert_eq!(fa.union_container_of(sym("any_i32")).unwrap().name, "ANY");
     assert!(fa.union_container_of(sym("op_first")).is_none());
     // the overlay = the sibling group
-    let overlay = fa.union_overlay(sym("op_pmreplroot")).unwrap();
+    let overlay = fa.union_overlay(sym("op_pmreplroot"), None).unwrap();
     assert_eq!(overlay.len(), 1);
     assert!(overlay[0].starts_with("op_pmtargetgv"), "{overlay:?}");
     // completion: real members offered flat on pm; the synthetic container never

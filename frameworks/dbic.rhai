@@ -16,8 +16,9 @@
 // pattern-era `arg_names`). This plugin owns the verb vocabulary.
 // `ClassIsa("DBIx::Class")` scopes synthesis to result classes at
 // any depth. `load_components` parent registration stays core (generic mixin
-// machinery). `fluent_verbs` carry a resultset through `$rs->search`, so
-// `RowOf`/`find` compose a `$rs->find->col` chain; relationship typing is plain.
+// machinery). `overrides` state what the resultset's verbs return under
+// each demand, so `$rs->search->find->col` and `my ($a) = $rs->all` compose;
+// relationship typing is plain.
 
 fn id() { "dbic" }
 
@@ -70,7 +71,8 @@ fn patterns() {
 // Owning the verb list here (not in core) keeps core from hardcoding DBIC's API.
 fn column_keyed_verbs() {
     ["search", "search_rs", "find", "find_or_create", "find_or_new",
-     "update", "update_or_create", "create", "new", "count", "single"]
+     "update", "update_or_create", "create", "new", "new_result", "populate",
+     "count", "single"]
 }
 
 // Methods every DBIC class answers by inheriting `DBIx::Class::Core` and
@@ -84,14 +86,29 @@ fn meta_methods() {
      "might_have", "many_to_many", "load_components", "load_own_components"]
 }
 
-// Fluent verbs — the call returns the invocant's type UNCHANGED, so they only
-// apply to an actual resultset (`$rs->search` → a same-row resultset). DBIC has
-// no `Class->search`: search/find live on the resultset, which only comes from
-// `$schema->resultset('X')` (typed separately). Core re-publishes the invocant's
-// `Parametric(ResultSet{row})`; `RowOf`/`find` then compose the rest (`$rs->find`
-// → a row). Verb→return-shape is DBIC's, so it lives here.
-fn fluent_verbs() {
-    ["search", "search_rs"]
+// What the resultset's verbs return, by the demand the caller puts on them.
+// Keyed by the class, so a call reaches them through its receiver's class and
+// its MRO (a custom resultset inherits them; one that redefines `search`
+// answers for itself). In list demand `search` / `all` / `populate` yield the
+// rows; in scalar demand `search` is a same-row resultset, `all` the row count
+// and `populate` an arrayref of the rows it created.
+fn overrides() {
+    let rs = "DBIx::Class::ResultSet";
+    let rows = #{ Operator: #{ ListOf: #{ Operator: #{ RowOf: "Receiver" } } } };
+    [
+        #{ target: #{ Method: #{ class: rs, name: "search" } },
+           return_type: #{ ByDemand: #{ list: rows, scalar: "Receiver" } },
+           reason: "search yields its rows in list context, a same-row resultset in scalar" },
+        #{ target: #{ Method: #{ class: rs, name: "search_rs" } },
+           return_type: "Receiver",
+           reason: "search_rs is a same-row resultset in any context" },
+        #{ target: #{ Method: #{ class: rs, name: "all" } },
+           return_type: #{ ByDemand: #{ list: rows, scalar: #{ Concrete: "Numeric" } } },
+           reason: "all yields its rows in list context, their count in scalar" },
+        #{ target: #{ Method: #{ class: rs, name: "populate" } },
+           return_type: #{ ByDemand: #{ list: rows, scalar: #{ Concrete: "ArrayRef" } } },
+           reason: "populate yields the created rows in list context, an arrayref of them in scalar" },
+    ]
 }
 
 fn is_resultset_rel(verb) {

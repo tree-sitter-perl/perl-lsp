@@ -39,7 +39,7 @@ fn array_literal_type_in_parens() {
     let fa = build_fa("package Foo;\nsub f { my $a = [ (1, 'x') ]; $a }\n1;\n");
     assert_eq!(
         fa.sub_return_type_at_arity("f", None),
-        Some(InferredType::Sequence(vec![InferredType::Numeric, InferredType::String]))
+        Some(InferredType::Sequence(vec![InferredType::Numeric, InferredType::String].into()))
     );
 }
 

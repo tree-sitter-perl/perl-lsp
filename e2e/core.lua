@@ -252,8 +252,8 @@ t.test("hover: ->get_self() call says it returns its receiver", function()
   end
 end)
 
-t.test("inlay hint: $db_config shows HashRef type", function()
-  local N = "inlay hint: $db_config shows HashRef type"
+t.test("inlay hint: $db_config shows its keyed shape", function()
+  local N = "inlay hint: $db_config shows its keyed shape"
   local line, _ = b.find_pos(buf, "my $db_config = get_config")
   if not t.ok(N, line, "couldn't find '$db_config' declaration") then return end
   local hints = lsp.inlay_hints(buf, line, line)
@@ -261,13 +261,13 @@ t.test("inlay hint: $db_config shows HashRef type", function()
   local found = false
   for _, h in ipairs(hints) do
     local label = type(h.label) == "string" and h.label or (h.label[1] and h.label[1].value or "")
-    if label:find("HashRef") then found = true; break end
+    if label:find("{ host, port, name }", 1, true) then found = true; break end
   end
-  if t.ok(N, found, "no hint mentioning HashRef") then t.pass(N) end
+  if t.ok(N, found, "no hint spelling the shape") then t.pass(N) end
 end)
 
-t.test("inlay hint: sub get_config shows → HashRef", function()
-  local N = "inlay hint: sub get_config shows → HashRef"
+t.test("inlay hint: sub get_config shows → its keyed shape", function()
+  local N = "inlay hint: sub get_config shows → its keyed shape"
   local line = b.find_line(buf, "^sub get_config")
   if not t.ok(N, line, "couldn't find 'sub get_config'") then return end
   local hints = lsp.inlay_hints(buf, line, line)
@@ -275,7 +275,7 @@ t.test("inlay hint: sub get_config shows → HashRef", function()
   local found = false
   for _, h in ipairs(hints) do
     local label = type(h.label) == "string" and h.label or (h.label[1] and h.label[1].value or "")
-    if label:find("HashRef") then found = true; break end
+    if label:find("{ host, port, name }", 1, true) then found = true; break end
   end
   if t.ok(N, found, "no return type hint for get_config") then t.pass(N) end
 end)

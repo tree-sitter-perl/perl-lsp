@@ -625,7 +625,7 @@ impl<'v> JoinPlan<'v> {
     /// a scope (`written_in`, an arm that is a block) is already gone where
     /// the next arm begins, and needs no entry there. A path on which the variable is not yet bound
     /// reaches no read of it.
-    pub fn branch_joins(&self, c: &'v Construct, bound_from: Option<Point>, written_in: Span, written: Span, writes: &[Point]) -> Vec<BranchJoin> {
+    pub fn branch_joins(&self, c: &'v Construct, bound_from: Option<Point>, written_in: Span, written: Span, writes: &[Written]) -> Vec<BranchJoin> {
         use crate::model::witnesses::JoinRole;
         let bound = |p: &Point| bound_from.is_none_or(|b| b <= *p);
         let (after, reached) = self.after_join(c, bound_from, writes);
@@ -669,7 +669,7 @@ impl<'v> JoinPlan<'v> {
     /// A test written before the body lands the head there, so a write in
     /// the test stands for the body; a step between the two (a C-style
     /// `for`) lands it at the body too, where that write is then hidden.
-    pub fn loop_joins(&self, c: &'v Construct, bound_from: Option<Point>, writes: &[Point]) -> Vec<BranchJoin> {
+    pub fn loop_joins(&self, c: &'v Construct, bound_from: Option<Point>, writes: &[Written]) -> Vec<BranchJoin> {
         use crate::model::witnesses::JoinRole;
         let Some(parts) = self.loop_parts(c) else { return Vec::new() };
         let LoopParts { ix, body, step, heads, .. } = parts;
@@ -743,7 +743,7 @@ impl<'v> JoinPlan<'v> {
 
     /// Where a pass through loop `c`'s body comes out: the body's end (past
     /// the test, for a body that runs before it).
-    fn pass_end(&self, c: &'v Construct, body: usize, out: &mut Vec<JoinArm>, writes: &[Point]) {
+    fn pass_end(&self, c: &'v Construct, body: usize, out: &mut Vec<JoinArm>, writes: &[Written]) {
         match c.cond {
             Some(cond) if c.kind == (ControlKind::Loop { once: true }) => {
                 let mut ended = Vec::new();
@@ -758,7 +758,7 @@ impl<'v> JoinPlan<'v> {
 
     /// The paths out of loop `c`: where its test fails (past its `else`,
     /// which runs there) and each `break` aimed at it.
-    fn exit_points(&self, c: &'v Construct, writes: &[Point]) -> Vec<JoinArm> {
+    fn exit_points(&self, c: &'v Construct, writes: &[Written]) -> Vec<JoinArm> {
         let Some(LoopParts { ix, body, step, other, once, heads }) = self.loop_parts(c) else { return Vec::new() };
         let mut out = Vec::new();
         match (other, c.cond) {
@@ -790,7 +790,7 @@ impl<'v> JoinPlan<'v> {
 
     /// The join past `c` for a place bound from `bound_from`, and every
     /// branch whose paths are `c`'s.
-    fn after_join(&self, c: &'v Construct, bound_from: Option<Point>, writes: &[Point]) -> (BranchJoin, Vec<&'v Construct>) {
+    fn after_join(&self, c: &'v Construct, bound_from: Option<Point>, writes: &[Written]) -> (BranchJoin, Vec<&'v Construct>) {
         use crate::model::witnesses::JoinRole;
         let mut arms = Vec::new();
         let mut reached = vec![c];
@@ -881,7 +881,7 @@ impl<'v> JoinPlan<'v> {
     /// branch's paths), and, when no arm runs where the test goes one way,
     /// where the construct is entered. Every branch it passes through lands
     /// in `reached`.
-    fn arm_points(&self, c: &'v Construct, out: &mut Vec<JoinArm>, reached: &mut Vec<&'v Construct>, writes: &[Point]) {
+    fn arm_points(&self, c: &'v Construct, out: &mut Vec<JoinArm>, reached: &mut Vec<&'v Construct>, writes: &[Written]) {
         if let ControlKind::Try { .. } = c.kind {
             return self.try_points(c, out, reached, writes);
         }
@@ -898,12 +898,12 @@ impl<'v> JoinPlan<'v> {
     /// Where control comes out at the end of arm `ai` of `c`: the paths out
     /// of a branch or loop closing it, else the arm's end, unless control
     /// never comes out of it.
-    fn arm_end(&self, c: &'v Construct, ai: usize, out: &mut Vec<JoinArm>, reached: &mut Vec<&'v Construct>, writes: &[Point]) {
+    fn arm_end(&self, c: &'v Construct, ai: usize, out: &mut Vec<JoinArm>, reached: &mut Vec<&'v Construct>, writes: &[Written]) {
         let a = &c.arms[ai];
         let k = self.index[&(c as *const Construct)];
         let ix = self.arm_ix(k, ai);
         let from = out.len();
-        match self.closing(c, a).filter(|k| reached.len() < 64 && !reached.iter().any(|r| std::ptr::eq(*r, *k))) {
+        match self.closing(c, a, writes).filter(|k| reached.len() < 64 && !reached.iter().any(|r| std::ptr::eq(*r, *k))) {
             Some(inner) if matches!(inner.kind, ControlKind::Branch | ControlKind::Try { .. }) => {
                 reached.push(inner);
                 self.arm_points(inner, out, reached, writes);
@@ -925,11 +925,11 @@ impl<'v> JoinPlan<'v> {
     /// wherever its body may unwind ([`Self::unwound`]). Only the paths
     /// that complete go on past a `finally`: one that unwinds runs it and
     /// goes on unwinding.
-    fn try_points(&self, c: &'v Construct, out: &mut Vec<JoinArm>, reached: &mut Vec<&'v Construct>, writes: &[Point]) {
+    fn try_points(&self, c: &'v Construct, out: &mut Vec<JoinArm>, reached: &mut Vec<&'v Construct>, writes: &[Written]) {
         let mut completions = Vec::new();
         self.try_completions(c, &mut completions, reached, writes);
         match c.arms.iter().position(|a| a.role == ArmRole::Finally) {
-            Some(f) if writes.iter().any(|&w| contains(c.arms[f].span, at_point(w))) => {
+            Some(f) if writes.iter().any(|w| contains(c.arms[f].span, at_point(w.at))) => {
                 let fin = c.arms[f].span;
                 let mut through = Vec::new();
                 self.arm_end(c, f, &mut through, reached, writes);
@@ -948,13 +948,13 @@ impl<'v> JoinPlan<'v> {
     /// where none does on any, and otherwise the paths out of the latest
     /// construct before `p` that writes, each taken the same way. Reading
     /// `p` itself would join the paths that unwind into the `finally` too.
-    fn through_finally(&self, fin: Span, p: JoinArm, completions: &[JoinArm], writes: &[Point], out: &mut Vec<JoinArm>, depth: usize) {
+    fn through_finally(&self, fin: Span, p: JoinArm, completions: &[JoinArm], writes: &[Written], out: &mut Vec<JoinArm>, depth: usize) {
         let gated = |a: &JoinArm| JoinArm { gates: a.gates.iter().chain(&p.gates).copied().collect(), ..a.clone() };
         // The innermost arm inside the `finally` around `p`: what runs
         // before `p` on its path is in it, or before its construct.
         let around = self.arms_holding(p.at).filter(|(_, a)| contains(fin, a.span) && a.span != fin).last();
         let region = around.map_or(fin, |(_, a)| a.span);
-        let prior: Vec<Point> = writes.iter().copied().filter(|&w| contains(region, at_point(w)) && w <= p.at).collect();
+        let prior: Vec<Point> = writes.iter().map(|w| w.at).filter(|&w| contains(region, at_point(w)) && w <= p.at).collect();
         let level = |w: Point| self.arms_holding(w).filter(|(_, a)| contains(region, a.span) && a.span != region).next().is_none();
         if depth > 32 || prior.iter().any(|&w| level(w)) {
             return out.push(p);
@@ -990,7 +990,7 @@ impl<'v> JoinPlan<'v> {
 
     /// The paths into what follows try `c`'s body and handlers: its
     /// `finally`, or past it.
-    fn try_completions(&self, c: &'v Construct, out: &mut Vec<JoinArm>, reached: &mut Vec<&'v Construct>, writes: &[Point]) {
+    fn try_completions(&self, c: &'v Construct, out: &mut Vec<JoinArm>, reached: &mut Vec<&'v Construct>, writes: &[Written]) {
         let k = self.index[&(c as *const Construct)];
         let role = |r: ArmRole| c.arms.iter().position(|a| a.role == r);
         if let Some(t) = role(ArmRole::Tried) {
@@ -1012,14 +1012,15 @@ impl<'v> JoinPlan<'v> {
     /// The place as it may stand where try `c` unwinds out of its arms of
     /// `roles`: as it entered, or past a write in them that a raise
     /// follows ([`ControlView::raises`]).
-    fn unwound(&self, c: &'v Construct, roles: &[ArmRole], writes: &[Point]) -> Vec<JoinArm> {
+    fn unwound(&self, c: &'v Construct, roles: &[ArmRole], writes: &[Written]) -> Vec<JoinArm> {
         let spans: Vec<Span> = c.arms.iter().filter(|a| roles.contains(&a.role)).map(|a| a.span).collect();
         std::iter::once(read(entry_point(c)))
             .chain(
                 writes
                     .iter()
-                    .filter(|&&w| spans.iter().any(|&s| contains(s, at_point(w)) && self.raised_after(s, w)))
-                    .map(|&w| read(w)),
+                    .map(|w| w.at)
+                    .filter(|&w| spans.iter().any(|&s| contains(s, at_point(w)) && self.raised_after(s, w)))
+                    .map(read),
             )
             .collect()
     }
@@ -1049,7 +1050,7 @@ impl<'v> JoinPlan<'v> {
     /// each handler begins, the place as the body may have unwound it;
     /// where what runs on completion begins, the body's end; and where its
     /// `finally` begins, every path into it, unwinding ones included.
-    pub fn try_joins(&self, c: &'v Construct, bound_from: Option<Point>, writes: &[Point]) -> Vec<BranchJoin> {
+    pub fn try_joins(&self, c: &'v Construct, bound_from: Option<Point>, writes: &[Written]) -> Vec<BranchJoin> {
         use crate::model::witnesses::JoinRole;
         let bound = |a: &JoinArm| bound_from.is_none_or(|b| b <= a.at);
         let arm = |r: ArmRole| c.arms.iter().find(|a| a.role == r);
@@ -1082,13 +1083,19 @@ impl<'v> JoinPlan<'v> {
 
     /// The outermost branch or loop inside arm `a` of `c` that ends where
     /// `a` does: its paths are the arm's, since nothing in the arm runs
-    /// after it.
-    fn closing(&self, c: &Construct, a: &Arm) -> Option<&'v Construct> {
+    /// after it. A write landing there that none of its arms holds
+    /// (`$x = f() || return`) does run after it, on every path out of it,
+    /// so the arm ends at the write.
+    fn closing(&self, c: &Construct, a: &Arm, writes: &[Written]) -> Option<&'v Construct> {
+        let written_after = |k: &Construct| {
+            writes.iter().any(|w| w.at == a.tail && !k.arms.iter().any(|ka| contains(ka.span, w.tokens)))
+        };
         self.ends
             .get(&a.tail)?
             .iter()
             .map(|&i| &self.view.constructs[i])
             .filter(|k| !std::ptr::eq(*k, c) && k.span != c.span && contains(a.span, k.span))
+            .filter(|k| !written_after(k))
             .min_by_key(|k| k.span.start)
     }
 }
@@ -1525,12 +1532,15 @@ impl super::FileAnalysis {
             .collect();
         // Where each place is written: the points a try's body may unwind
         // from.
-        let mut writes_of: HashMap<&Place, Vec<Point>> = HashMap::new();
+        // An arm ending where the write lands (`x = a if c else b`'s `b`)
+        // is part of the value written, not around the write.
+        let tokens = |fe: &super::FlowEdge| fe.target_token.unwrap_or(Span { start: fe.source.start, end: fe.target_at });
+        let mut writes_of: HashMap<&Place, Vec<Written>> = HashMap::new();
         for ((place, _), fe) in bound.iter().zip(&self.flow_edges) {
-            writes_of.entry(place).or_default().push(fe.target_at);
+            writes_of.entry(place).or_default().push(Written { at: fe.target_at, tokens: tokens(fe) });
         }
         for (store, _) in &stores {
-            writes_of.entry(&store.place).or_default().push(store.at);
+            writes_of.entry(&store.place).or_default().push(Written { at: store.at, tokens: store.token });
         }
         for ((place, home), fe) in bound.iter().zip(&self.flow_edges) {
             let at = fe.target_at;
@@ -1538,9 +1548,7 @@ impl super::FileAnalysis {
                 Binding::Lexical(sid) => Some(self.symbols[sid.0 as usize].span.start),
                 _ => None,
             };
-            // An arm ending where the write lands (`x = a if c else b`'s
-            // `b`) is part of the value written, not around the write.
-            let written = fe.target_token.unwrap_or(Span { start: fe.source.start, end: at });
+            let written = tokens(fe);
             let site = WriteSite { place, at, scope: fe.target_scope, home: *home, bound_from, written, writes: &writes_of[place] };
             for (scope, join, lands, arms) in self.write_joins(&plan, &site, &mut minted) {
                 let att = WitnessAttachment::Variable { name: fe.target_name.clone(), scope };
@@ -1824,6 +1832,14 @@ impl super::FileAnalysis {
     }
 }
 
+/// A write to the place a join is of: where it lands, and the tokens
+/// written, which an arm holds when the write is made in it.
+#[derive(Debug, Clone, Copy)]
+pub struct Written {
+    pub at: Point,
+    pub tokens: Span,
+}
+
 /// A write as `FileAnalysis::write_joins` places it among the constructs
 /// around it.
 struct WriteSite<'p> {
@@ -1838,7 +1854,7 @@ struct WriteSite<'p> {
     written: Span,
     /// Every write to the place, where it lands: the paths a body may
     /// unwind from (`JoinPlan::try_joins`).
-    writes: &'p [Point],
+    writes: &'p [Written],
 }
 
 impl super::FileAnalysis {

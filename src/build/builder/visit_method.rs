@@ -147,10 +147,9 @@ impl<'a> Builder<'a> {
             method.clone(),
             AccessKind::Read,
         );
-        self.method_call_invocant.insert(idx, class.clone());
         self.method_call_args.insert(idx, operands);
         self.call_refs.entry(node.id()).or_default().push(idx);
-        self.record_call_site(node, idx, Some(io.class), io.arguments);
+        self.record_call_site(node, idx, io.arguments);
         self.add_ref(RefKind::PackageRef, class_span, class.clone(), AccessKind::Read);
         if let Some(a) = io.arguments {
             self.queue_node(a);
@@ -163,11 +162,10 @@ impl<'a> Builder<'a> {
         &mut self,
         call: Node<'a>,
         ref_idx: usize,
-        invocant: Option<Node<'a>>,
         args: Option<Node<'a>>,
     ) {
         if let Some(id) = self.syntax.lift(call).map(|n| n.id()) {
-            self.call_sites.push((id, CallSite { ref_idx, invocant, args }));
+            self.call_sites.push((id, CallSite { ref_idx, args }));
         }
     }
 
@@ -210,23 +208,9 @@ impl<'a> Builder<'a> {
                 crate::model::conventions::Invocant::assume_canonical(s)
             }
         });
-        // Stored even when walk-time can't resolve the class — PostFold's
-        // `apply_chain_typing_invocants` needs the span to find the node
-        // and fill `invocant_class`, else class-scoped `refs_to` matches
-        // too broadly.
+        // The receiver's span: the call's value reads the receiver's
+        // `Expr` witness through it at query time.
         let invocant_span = invocant_node.map(|n| n.span());
-
-        // Walk-time invocant_class: closed-under-syntax cases only
-        // (constructor chain `Sner->new->hi`, `__PACKAGE__->m`, a scalar
-        // holding a const-folded class string). Everything
-        // inference-dependent stays None for PostFold to fill from the bag.
-        let invocant_class = invocant_node.and_then(|n| match n.kind_of() {
-            Kind::MethodCallExpression => self.extract_constructor_class(n),
-            Kind::Func0opCallExpression => {
-                self.infer_expression_result_type(n).and_then(|t| t.class_name().map(str::to_string))
-            }
-            _ => None,
-        });
 
         let args = self.extract_call_args(node);
         let args_node = node.field(Field::Arguments);
@@ -266,12 +250,9 @@ impl<'a> Builder<'a> {
                             AccessKind::Read,
                         );
                         self.refs[idx].folded_from = folded_src;
-                        if let Some(c) = invocant_class.clone() {
-                            self.method_call_invocant.insert(idx, c);
-                        }
                         self.method_call_args.insert(idx, operands.clone());
                         self.call_refs.entry(node.id()).or_default().push(idx);
-                        self.record_call_site(node, idx, invocant_node, args_node);
+                        self.record_call_site(node, idx, args_node);
                     }
                 }
             } else {
@@ -289,12 +270,9 @@ impl<'a> Builder<'a> {
                     name.clone(),
                     AccessKind::Read,
                 );
-                if let Some(c) = invocant_class.clone() {
-                    self.method_call_invocant.insert(idx, c);
-                }
                 self.method_call_args.insert(idx, operands.clone());
                 self.call_refs.entry(node.id()).or_default().push(idx);
-                self.record_call_site(node, idx, invocant_node, args_node);
+                self.record_call_site(node, idx, args_node);
 
                 // Runtime-exporter setup in method-call form:
                 // `Moose::Exporter->setup_import_methods(...)`,
@@ -331,7 +309,7 @@ impl<'a> Builder<'a> {
                 // mark the ref so `emit_method_call_return_edges` skips its
                 // standard `Edge(Member)` — that edge would resolve to
                 // plain `resultset` and mask the row-class arg.
-                if let Some(ty) = self.extract_resultset_parametric(node) {
+                if let Some(re) = self.extract_resultset_parametric(node) {
                     self.parametric_emitted_refs.insert(idx);
                     let r_span = self.refs[idx].span;
                     self.push_witness(crate::model::witnesses::Witness {
@@ -341,34 +319,14 @@ impl<'a> Builder<'a> {
                         source: crate::model::witnesses::WitnessSource::Builder(
                             "parametric_resultset".into(),
                         ),
-                        payload: crate::model::witnesses::WitnessPayload::InferredType(ty.clone()),
+                        payload: match re {
+                            crate::model::witnesses::ReturnExpr::Concrete(t) => {
+                                crate::model::witnesses::WitnessPayload::InferredType(t)
+                            }
+                            re => crate::model::witnesses::WitnessPayload::ReturnExpr(re),
+                        },
                         span: r_span,
                     });
-
-                } else if self.is_fluent_verb_call(node) {
-                    // A fluent verb (`$rs->search`) returns its invocant's type
-                    // UNCHANGED. Edge the call's type to the invocant's rather
-                    // than minting one — any invocant type flows through, no
-                    // re-mint (edges-not-values). Skip the standard Member
-                    // edge: `search` has no return-type def to resolve through.
-                    if let RefKind::MethodCall { invocant_span: Some(inv_span), .. } =
-                        self.refs[idx].kind
-                    {
-                        self.parametric_emitted_refs.insert(idx);
-                        let r_span = self.refs[idx].span;
-                        self.push_witness(crate::model::witnesses::Witness {
-                            attachment: crate::model::witnesses::WitnessAttachment::Expression(
-                                crate::model::witnesses::RefIdx(idx as u32),
-                            ),
-                            source: crate::model::witnesses::WitnessSource::Builder(
-                                "fluent_passthrough".into(),
-                            ),
-                            payload: crate::model::witnesses::WitnessPayload::Edge(
-                                crate::model::witnesses::WitnessAttachment::Expr(inv_span),
-                            ),
-                            span: r_span,
-                        });
-                    }
                 }
             }
         }
@@ -451,17 +409,9 @@ impl<'a> Builder<'a> {
             }
         }
 
-        // Even-position stringy args become `HashKeyAccess` refs
-        // owned by `Sub{invocant_class, method_name}` — pairs with
-        // the HashKeyDef symbols that `has` / `bless { … }`
-        // synthesize on the callee side. Emission is deferred to
-        // post-walk (`emit_method_call_arg_keys`) so the owner's
-        // class can be read off the canonical `invocant_class`
-        // (filled by `apply_chain_typing_invocants` against the
-        // bag) instead of the partially-resolved walk-time value.
-        // The chain-typing index records the args node by call
-        // span; the post-walk pass joins refs to args via that
-        // span.
+        // Even-position stringy args become `HashKeyAccess` refs bound
+        // to their call (`emit_method_call_arg_keys`, post-walk); whose
+        // keys they are is read off the call at query time.
 
         // Trigger-independent manifest recording (dispatch verbs,
         // module loads). Runs for every method call, gated cheaply by
@@ -544,6 +494,7 @@ impl<'a> Builder<'a> {
                     opaque_return: false,
                     is_constant: false,
                     lexical: false,
+                    returns_own_keys: false,
                 },
             );
         }
@@ -600,12 +551,9 @@ impl<'a> Builder<'a> {
         }
 
         // A method-call container (`$obj->get_config->{host}`) has no
-        // variable identity to anchor the key on — its owner is the
-        // chain receiver's *return type*, knowable only post-fold. The
-        // `emit_chained_hash_key_refs` pass owns that shape: it emits a
-        // ref only when the type resolves (and stays silent otherwise,
-        // so no orphan owner-`None` ref is left behind). Emit here only
-        // for the variable-container shape.
+        // variable identity to anchor the key on: its key is bound to the
+        // call by the `emit_chained_hash_key_refs` pass, once the call's
+        // ref exists. Emit here only for the variable-container shape.
         let container_is_method_call = node
             .named_child(0)
             .map(|c| c.is(Kind::MethodCallExpression))
@@ -625,7 +573,7 @@ impl<'a> Builder<'a> {
             if let Some(key_node) = node.field(Field::Key) {
                 if let Some((key_text, is_dynamic)) = self.extract_key_text(key_node) {
                     if !is_dynamic {
-                        // Owner resolved in post-pass (`resolve_hash_key_owners`).
+                        // Grouped in post-pass (`group_lexical_hash_keys`); owned at query (`key_owner`).
                         self.add_ref(
                             RefKind::HashKeyAccess {
                                 var_text: var_text.clone().unwrap_or_default(),
@@ -636,6 +584,11 @@ impl<'a> Builder<'a> {
                             element_access,
                         );
                         key_ref = true;
+                        let minted = self.refs.len() - 1;
+                        self.element_key_refs.insert(node.id(), minted);
+                        if let Some(held) = crate::cst::nth_element(node, 0).filter(|c| c.is(Kind::HashElementExpression)) {
+                            self.element_value_keys.push((minted, held.id()));
+                        }
                     }
                 }
             }
@@ -668,7 +621,7 @@ impl<'a> Builder<'a> {
             if let HashKeyOwner::Sub { package: Some(enclosing), .. } = owner {
                 if let Some(bless) = self.blessing_call(node) {
                     let class = match self.extract_call_args(bless).get(1) {
-                        Some(arg) => self.bless_class_of(*arg).unwrap_or_else(|| enclosing.clone()),
+                        Some(arg) => self.bless_class_spelled(*arg).unwrap_or_else(|| enclosing.clone()),
                         None => enclosing.clone(),
                     };
                     for key in keys {
@@ -755,8 +708,9 @@ impl<'a> Builder<'a> {
     /// First arg must be a string literal — a non-literal
     /// (variable, computed) means the row class is dynamic and
     /// we don't claim.
-    pub(super) fn extract_resultset_parametric(&self, node: Node<'a>) -> Option<InferredType> {
+    pub(super) fn extract_resultset_parametric(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::ReturnExpr> {
         use crate::model::file_analysis::ParametricType;
+        use crate::model::witnesses::ReturnExpr;
         if !node.is(Kind::MethodCallExpression) {
             return None;
         }
@@ -778,31 +732,21 @@ impl<'a> Builder<'a> {
                 || self.symbols.iter().any(|s| {
                     s.name == row_name && matches!(s.kind, SymKind::Package | SymKind::Class)
                 });
-            let row = if names_class {
-                crate::model::file_analysis::RowSource::Class(row_name)
-            } else {
-                let schema = node
-                    .field(Field::Invocant)
-                    .and_then(|inv| self.invocant_type_at_node(inv))
-                    .and_then(|t| t.class_name().map(str::to_string));
-                crate::model::file_analysis::RowSource::Moniker { moniker: row_name, schema }
-            };
-            return Some(InferredType::Parametric(ParametricType::ResultSet { base, row }));
+            if names_class {
+                let row = crate::model::file_analysis::RowSource::Class(row_name);
+                return Some(ReturnExpr::Concrete(InferredType::Parametric(ParametricType::ResultSet { base, row })));
+            }
+            // A moniker is scoped to the schema the receiver is, which
+            // another file may type: read at query time.
+            let invocant = node.field(Field::Invocant)?;
+            self.emit_expr_witness(invocant);
+            return Some(ReturnExpr::Operator(crate::model::witnesses::ParametricOp::MonikerRows {
+                base,
+                moniker: row_name,
+                schema: Box::new(ReturnExpr::Of(crate::model::witnesses::WitnessAttachment::Expr(node_to_span(invocant)))),
+            }));
         }
         None
-    }
-
-    /// Is this call a plugin-declared FLUENT verb (`$rs->search`)? A fluent verb
-    /// returns its invocant's type UNCHANGED — whatever it is — so the call site
-    /// edges the call's type to the invocant's rather than minting one (DBIC's
-    /// `search`/`search_rs` keep a resultset a resultset; this stays generic).
-    /// The verb list is the plugin's (#10/#8).
-    pub(super) fn is_fluent_verb_call(&self, node: Node<'a>) -> bool {
-        node.is(Kind::MethodCallExpression)
-            && node
-                .field(Field::Method)
-                .and_then(|m| m.utf8_text(self.source).ok())
-                .is_some_and(|m| self.plugins.fluent_verbs().any(|v| v == m))
     }
 
     /// Like `first_string_literal_arg` but additionally const-folds

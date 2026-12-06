@@ -1,5 +1,33 @@
 use super::*;
 
+thread_local! {
+    /// The Mojolicious classes a route chain walks: their plugin facts live
+    /// in their own files, so a route's value types only through an index.
+    static MOJO: crate::index::module_index::ModuleIndex =
+        crate::index::module_index::stub_index::with_mojo_stubs();
+}
+
+/// The controller class token a route's MethodCall reads off its
+/// `->to(...)` value's marks at query time.
+fn route_invocant(fa: &FileAnalysis, r: &Ref) -> Option<String> {
+    match &r.kind {
+        RefKind::MethodCall { invocant: crate::model::conventions::Invocant::Marked(m), .. } => {
+            MOJO.with(|idx| fa.mark_at(m.value, &m.plugin, &m.key, Some(idx)))
+        }
+        _ => None,
+    }
+}
+
+/// A Handler's name as a dispatch spells it: its qualifier, read at query
+/// time, joined to its name.
+fn handler_spelled(fa: &FileAnalysis, s: &Symbol) -> String {
+    let read = match &s.detail {
+        SymbolDetail::Handler { qualifier: Some(q), .. } => MOJO.with(|idx| fa.handler_qualifier(q, Some(idx))),
+        _ => None,
+    };
+    crate::model::file_analysis::HandlerSeen { sym: s, qualifier: read.as_deref(), provenance: "" }.spelled()
+}
+
 // ---- Framework plugin integration ----
 
 /// End-to-end: the bundled `mojo-events` Rhai plugin should synthesize a
@@ -221,6 +249,7 @@ sub run {
             kind: TargetKind::Handler {
                 owner: HandlerOwner::Class("Producer".to_string()),
                 name: "ready".to_string(),
+                qualifier: None,
             },
             method_classes: Vec::new(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
         },
@@ -511,7 +540,7 @@ $app->helper('thing.there' => sub { my ($c, $arg_b) = @_; });
     );
 
     // Its return_type is the shared proxy class.
-    match fa.symbol_return_type_via_bag(thing_syms[0].id, None) {
+    match fa.symbol_return_type_stated(thing_syms[0].id, None) {
         Some(InferredType::ClassName(n)) => {
             assert_eq!(n, "Mojolicious::Controller::_Helper::thing");
         }
@@ -591,12 +620,12 @@ $app->helper('admin.users.purge' => sub { my ($c, $force) = @_; });
 
     // Each non-leaf returns the next proxy in the chain.
     if let Some(InferredType::ClassName(n)) =
-        fa.symbol_return_type_via_bag(admin.id, None)
+        fa.symbol_return_type_stated(admin.id, None)
     {
         assert_eq!(n, "Mojolicious::Controller::_Helper::admin");
     }
     if let Some(InferredType::ClassName(n)) =
-        fa.symbol_return_type_via_bag(users.id, None)
+        fa.symbol_return_type_stated(users.id, None)
     {
         assert_eq!(n, "Mojolicious::Controller::_Helper::admin::users");
     }
@@ -755,8 +784,8 @@ $r->post('/users')->to(controller => 'Users', action => 'create');
         "one Handler symbol per route so outline + workspace-symbol find them"
     );
 
-    let names: std::collections::HashSet<&str> =
-        route_syms.iter().map(|s| s.name.as_str()).collect();
+    let names: std::collections::HashSet<String> =
+        route_syms.iter().map(|s| handler_spelled(&fa, s)).collect();
     assert!(
         names.contains("Users#list"),
         "route identity `Users#list` present; got: {:?}",
@@ -884,7 +913,7 @@ $r->get('/users')->to('Users#list');
     );
     let r = route_refs
         .iter()
-        .find(|r| matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.text() == "Users"))
+        .find(|r| route_invocant(&fa, r).as_deref() == Some("Users"))
         .expect("MethodCall with invocant=Users");
 
     // Sanity: ref span covers the string literal so cursor anywhere
@@ -910,8 +939,7 @@ $r->get('/users')->to(controller => 'Users', action => 'list');
     let fa = build_fa(src);
 
     let has_ref = fa.refs().iter().any(|r| {
-        matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.text() == "Users")
-            && r.target_name == "list"
+        route_invocant(&fa, r).as_deref() == Some("Users") && r.target_name == "list"
     });
     assert!(
         has_ref,
@@ -994,7 +1022,7 @@ $r->get('/users')->to('Users#list');
     let route_handler = fa
         .symbols()
         .iter()
-        .find(|s| s.kind == SymKind::Handler && s.name == "Users#list")
+        .find(|s| s.kind == SymKind::Handler && handler_spelled(&fa, s) == "Users#list")
         .expect("Users#list Handler");
 
     if let SymbolDetail::Handler { dispatchers, .. } = &route_handler.detail {
@@ -1303,7 +1331,7 @@ sub to  { my $self = shift; return $self; }
         })
         .expect("mojo-lite plugin must synthesize `app`");
     let rt = app_fa
-        .symbol_return_type_via_bag(app_sym.id, None)
+        .symbol_return_type_stated(app_sym.id, None)
         .expect("hop 1: `app` must carry a typed return");
     assert_eq!(
         rt.class_name(),
@@ -1373,7 +1401,7 @@ fn helper_and_route_with_same_leaf_name_do_not_cross_link() {
     let src = r#"
 package MyApp;
 use Mojolicious::Lite;
-
+my $app = Mojolicious->new;
 $app->helper('users.create', sub ($c, $user) {});
 $app->routes->post('/users')->to(controller => 'Users', action => 'create');
 "#;
@@ -1403,8 +1431,7 @@ $app->routes->post('/users')->to(controller => 'Users', action => 'create');
         .refs()
         .iter()
         .find(|r| {
-            matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.text() == "Users")
-                && r.target_name == "create"
+            route_invocant(&fa, r).as_deref() == Some("Users") && r.target_name == "create"
         })
         .expect("route should emit MethodCall create@Users");
 
@@ -1686,7 +1713,7 @@ sub list {
 "#;
     let ctrl_fa = build_fa(ctrl_src);
 
-    let idx = std::sync::Arc::new(crate::index::module_index::ModuleIndex::new_for_test());
+    let idx = std::sync::Arc::new(crate::index::module_index::stub_index::with_mojo_stubs());
     idx.register_workspace_module(std::path::PathBuf::from("/tmp/app.pl"), app_fa);
     idx.register_workspace_module(
         std::path::PathBuf::from("/tmp/Users.pm"),
@@ -1756,7 +1783,7 @@ get '/hello' => sub { my ($c) = @_; };
 "#;
     let app_fa = std::sync::Arc::new(build_fa(app_src));
 
-    let idx = std::sync::Arc::new(crate::index::module_index::ModuleIndex::new_for_test());
+    let idx = std::sync::Arc::new(crate::index::module_index::stub_index::with_mojo_stubs());
     idx.register_workspace_module(std::path::PathBuf::from("/tmp/app.pl"), app_fa);
 
     // Case 1: empty string, cursor between the quotes.
@@ -2180,13 +2207,13 @@ $minion->add_task(send_email => sub {
 "#;
     let fa = build_fa(src);
 
-    // `$job` should be typed Minion::Job inside the callback —
-    // plugin-declared ClassName, not builder's FirstParam.
+    // `$job` is typed Minion::Job inside the callback: the plugin's
+    // contract, not the builder's FirstParam.
     let ty = fa
-        .inferred_type("$job", tree_sitter::Point::new(8, 0))
+        .inferred_type_via_bag("$job", tree_sitter::Point::new(7, 8))
         .expect("$job must carry a type inside add_task callback");
     assert!(
-        matches!(ty, InferredType::ClassName(c) if c == "Minion::Job"),
+        matches!(&ty, InferredType::ClassName(c) if c == "Minion::Job"),
         "type should be plugin-declared ClassName(Minion::Job), got {:?}",
         ty,
     );
@@ -2213,6 +2240,24 @@ fn minion_options_install_where_enqueue_is_declared() {
         !calls.symbols().iter().any(|s| s.kind == SymKind::HashKeyDef && s.name == "queue"),
         "a calling file declares no options"
     );
+}
+
+/// A plugin that binds `enqueue`'s arguments by place reads the task it
+/// binds, not the list it captured whole to reach it: the options hash after
+/// the task's arguments is `enqueue`'s own input, its keys bound to the call
+/// so another file's `Minion::enqueue` owns them, and the task name is no key.
+#[test]
+fn minion_options_hash_is_the_callees_input() {
+    let fa = build_fa(
+        "package MyApp;\nuse Minion;\nmy $minion = Minion->new;\n$minion->enqueue(send_receipt => [ to => 'me' ], { priority => 5 });\n",
+    );
+    let bound = |name: &str| fa.refs().iter().find(|r| r.target_name == name && matches!(r.kind, RefKind::HashKeyAccess { .. })).map(|r| r.binding.clone());
+    assert!(
+        matches!(bound("priority"), Some(Some(crate::model::file_analysis::RefBinding::CallArgKey { place: Some(2), arg: None, .. }))),
+        "the options hash's key is bound to the call at its place; got {:?}",
+        bound("priority"),
+    );
+    assert_eq!(bound("send_receipt"), None, "the task the plugin reads is no key");
 }
 
 /// A hook's params are typed by what Mojolicious passes for that hook's
@@ -2266,4 +2311,284 @@ sub _log {
     let class = |s: &str| Some(InferredType::ClassName(s.into()));
     assert_eq!(first_param_type(&fa, "$c", 5, 8), class("Mojolicious::Controller"));
     assert_eq!(first_param_type(&fa, "$c", 11, 8), class("Mojolicious::Controller"));
+}
+
+/// A handler held by a variable is the callable its one write passes: the
+/// constant fold reads `my $h = sub {...}` at the route, so the route
+/// takes the sub's params as if it were written in place. A later write the
+/// fold can't name leaves the variable holding no callable.
+#[test]
+fn plugin_mojo_lite_handler_held_by_a_variable() {
+    let src = r#"
+package main;
+use Mojolicious::Lite;
+
+my $login = sub {
+    my ($c, $user, $pw) = @_;
+};
+post '/login' => $login;
+
+my $other = sub { my ($c, $x) = @_ };
+$other = make_handler();
+post '/other' => $other;
+"#;
+    let fa = build_fa(src);
+    let params = |name: &str| {
+        fa.symbols()
+            .iter()
+            .find(|s| s.kind == SymKind::Handler && s.name == name)
+            .and_then(|s| match &s.detail {
+                SymbolDetail::Handler { params, .. } => Some(params.iter().map(|p| p.name.clone()).collect::<Vec<_>>()),
+                _ => None,
+            })
+    };
+    assert_eq!(params("/login"), Some(vec!["$c".to_string(), "$user".to_string(), "$pw".to_string()]));
+    assert_eq!(params("/other"), Some(vec![]), "a rewritten handler variable holds no callable the fold can name");
+}
+
+/// A Mojo::Base default that is a callable is a builder: the getter returns
+/// what the builder returns, whether the default is written in place, a
+/// `\&name`, or held by a variable.
+#[test]
+fn mojo_base_default_builder_by_reference_or_variable() {
+    let src = "package Foo;\nuse Mojo::Base -base;\nsub build_n { 42 }\nmy $mk = sub { 'text' };\nhas n => \\&build_n;\nhas s => $mk;\n1;\n";
+    let fa = build_fa(src);
+    assert_eq!(fa.sub_return_type_at_arity("n", Some(0)), Some(InferredType::Numeric));
+    assert_eq!(fa.sub_return_type_at_arity("s", Some(0)), Some(InferredType::String));
+}
+
+// ---- callback contracts: a callable that reaches a slot, however it got there ----
+
+/// The class of the receiver of the `->method` call on `line`, as
+/// completion and goto-def read it.
+fn receiver_class_on(fa: &FileAnalysis, line: usize, method: &str) -> Option<String> {
+    let call = fa
+        .refs()
+        .iter()
+        .find(|r| r.span.start.row == line && r.target_name == method && matches!(r.kind, RefKind::MethodCall { .. }))?;
+    fa.receiver_classes(call, None, ReceiverPolicy::Navigate).single().map(str::to_string)
+}
+
+fn class(name: &str) -> Option<InferredType> {
+    Some(InferredType::ClassName(name.into()))
+}
+
+/// A Lite route whose handler is held by a variable types the handler's
+/// first parameter, in the sub the variable holds; a variable no route
+/// takes types nothing.
+#[test]
+fn contract_types_a_lite_handler_held_by_a_variable() {
+    let src = r#"
+use Mojolicious::Lite;
+
+my $login = sub ($c) {
+    $c->render(text => 'in');
+};
+my $spare = sub ($c) {
+    $c->render(text => 'no');
+};
+post '/login' => $login;
+"#;
+    let fa = build_fa(src);
+    assert_eq!(first_param_type(&fa, "$c", 4, 4), class("Mojolicious::Controller"));
+    assert_eq!(receiver_class_on(&fa, 4, "render").as_deref(), Some("Mojolicious::Controller"));
+    assert_eq!(first_param_type(&fa, "$c", 7, 4), None, "a callable no route is handed");
+}
+
+/// The handler may sit anywhere among a route verb's arguments, and may
+/// have passed through another variable on its way.
+#[test]
+fn contract_types_a_lite_handler_wherever_it_is_written() {
+    let src = r#"
+use Mojolicious::Lite;
+
+my $show = sub {
+    my $c = shift;
+    $c->render(text => 'x');
+};
+my $handler = $show;
+get '/show' => [format => 0] => $handler => 'show';
+get '/home' => sub ($c) {
+    $c->render(text => 'home');
+};
+del '/thing' => sub ($c) {
+    $c->render(text => 'gone');
+};
+"#;
+    let fa = build_fa(src);
+    assert_eq!(first_param_type(&fa, "$c", 5, 4), class("Mojolicious::Controller"), "held, then rebound");
+    assert_eq!(first_param_type(&fa, "$c", 10, 4), class("Mojolicious::Controller"), "written in place");
+    assert_eq!(first_param_type(&fa, "$c", 13, 4), class("Mojolicious::Controller"), "`del` is the route's `delete`");
+}
+
+/// A Minion task held by a variable, or named by `\&name`, has its job
+/// typed; so does a task registered on a Minion subclass. A receiver that
+/// is no Minion makes `add_task` some other method.
+#[test]
+fn contract_types_a_held_minion_task() {
+    let src = r#"
+package MyApp::Queue;
+use parent 'Minion';
+
+package MyApp;
+use Minion;
+
+my $minion = Minion->new;
+my $mail_cb = sub ($job, $to) {
+    $job->finish;
+};
+$minion->add_task(mail => $mail_cb);
+$minion->add_task(sms => \&_sms);
+sub _sms {
+    my ($job, $to) = @_;
+    $job->finish;
+}
+
+my $queue = MyApp::Queue->new;
+$queue->add_task(push => sub ($job) {
+    $job->finish;
+});
+
+my $other = Other::Thing->new;
+$other->add_task(nope => sub ($job) {
+    $job->finish;
+});
+"#;
+    let fa = build_fa(src);
+    assert_eq!(first_param_type(&fa, "$job", 9, 4), class("Minion::Job"), "held by a variable");
+    assert_eq!(receiver_class_on(&fa, 9, "finish").as_deref(), Some("Minion::Job"));
+    assert_eq!(first_param_type(&fa, "$to", 9, 4), None, "a position the contract states no type at");
+    assert_eq!(first_param_type(&fa, "$job", 15, 4), class("Minion::Job"), "named by reference");
+    assert_eq!(first_param_type(&fa, "$job", 20, 4), class("Minion::Job"), "a subclass inherits the slot");
+    assert_eq!(first_param_type(&fa, "$job", 25, 4), None, "another class's `add_task`");
+}
+
+/// A hook's contract is chosen by the name the call writes: a held
+/// callback under `before_dispatch` gets the controller, the same callable
+/// shape under a name Mojolicious does not emit gets nothing.
+#[test]
+fn contract_types_a_held_hook_by_its_name() {
+    let src = r#"
+package MyApp;
+use Mojo::Base 'Mojolicious';
+
+sub startup ($self) {
+    my $before = sub ($c) {
+        $c->req;
+    };
+    my $mine = sub ($c) {
+        $c->req;
+    };
+    my $around = sub ($next, $c) {
+        $c->req;
+    };
+    $self->hook(before_dispatch => $before);
+    $self->hook(my_own_hook => $mine);
+    $self->hook(around_dispatch => $around);
+}
+"#;
+    let fa = build_fa(src);
+    assert_eq!(first_param_type(&fa, "$c", 6, 8), class("Mojolicious::Controller"));
+    assert_eq!(first_param_type(&fa, "$c", 9, 8), None, "a hook name with no contract");
+    assert_eq!(first_param_type(&fa, "$c", 12, 8), class("Mojolicious::Controller"), "the second value `around_dispatch` passes");
+    assert_eq!(first_param_type(&fa, "$next", 12, 8), None);
+}
+
+/// A helper's callback held by a variable or named by reference is typed
+/// like one written in place, through the method and through the Lite verb.
+#[test]
+fn contract_types_a_held_helper() {
+    let src = r#"
+use Mojolicious::Lite;
+
+my $who = sub ($c) {
+    $c->req;
+};
+helper who => $who;
+app->helper(current_user => \&current_user);
+sub current_user {
+    my $c = shift;
+    $c->req;
+}
+helper inline => sub ($c) {
+    $c->req;
+};
+"#;
+    let fa = build_fa(src);
+    assert_eq!(first_param_type(&fa, "$c", 4, 4), class("Mojolicious::Controller"), "held, Lite verb");
+    assert_eq!(first_param_type(&fa, "$c", 10, 4), class("Mojolicious::Controller"), "named by reference, method");
+    assert_eq!(first_param_type(&fa, "$c", 13, 4), class("Mojolicious::Controller"), "written in place");
+}
+
+/// One callable handed to two slots holds what either passes.
+#[test]
+fn contract_joins_what_two_slots_pass() {
+    let src = r#"
+package MyApp;
+use Mojo::Base 'Mojolicious';
+
+sub startup ($self) {
+    my $cb = sub ($x) {
+        $x;
+    };
+    $self->hook(before_dispatch => $cb);
+    $self->hook(before_command => $cb);
+}
+"#;
+    let fa = build_fa(src);
+    let ty = first_param_type(&fa, "$x", 6, 8).expect("typed by both hooks");
+    let mut arms: Vec<&str> = ty.receiver_arms().iter().filter_map(|t| t.class_name()).collect();
+    arms.sort_unstable();
+    assert_eq!(arms, ["Mojolicious::Command", "Mojolicious::Controller"], "got {ty:?}");
+}
+
+/// A free sub that merely shares a contract's name is not its target: the
+/// call binds to this file's `helper`, declared in no Mojolicious package.
+#[test]
+fn contract_addresses_the_callee_not_the_name() {
+    let src = r#"
+package Plain;
+
+sub helper { }
+helper(thing => sub ($c) {
+    $c;
+});
+"#;
+    let fa = build_fa(src);
+    assert_eq!(first_param_type(&fa, "$c", 5, 4), None);
+}
+
+/// A `when` literal written as a plain-comma string reads as the
+/// fat-comma key does.
+#[test]
+fn contract_reads_plain_comma_arguments() {
+    let src = r#"
+package MyApp;
+use Mojo::Base 'Mojolicious';
+
+sub startup ($self) {
+    my $cb = sub ($c) { $c->req };
+    $self->hook('after_dispatch', $cb);
+}
+"#;
+    let fa = build_fa(src);
+    assert_eq!(first_param_type(&fa, "$c", 5, 28), class("Mojolicious::Controller"));
+}
+
+/// A member call binds only where its receiver is known to be the
+/// contract's class: a receiver with no type is not assumed to be one.
+#[test]
+fn contract_needs_a_typed_receiver() {
+    let src = r#"
+package MyApp::Tasks;
+
+sub setup {
+    my $queue = shift;
+    $queue->add_task(mail => sub ($job) {
+        $job->finish;
+    });
+}
+"#;
+    let fa = build_fa(src);
+    assert_eq!(first_param_type(&fa, "$job", 6, 8), None);
 }

@@ -2683,6 +2683,23 @@ fn a_returned_invocant_is_stored_as_the_invocant() {
     assert_eq!(conn, Conclusion::Value(InferredType::FirstParam { package: "Base".to_string() }));
 }
 
+/// An invocant no caller supplied, turned into a class name on the way to
+/// the answer, is a read of the receiver: `ref($old)` of a `Reactor` is
+/// `Reactor`, so the inherited `pass` is one caller's answer, never the
+/// declaring class's. Returning the invocant itself stays storable.
+#[test]
+fn an_answer_made_from_the_invocant_is_not_stored_as_a_constant() {
+    use crate::model::witnesses::Conclusion;
+    let src = "package Loader;\nsub new { my $class = shift; my $self = bless {}, $class; return $self }\n\
+               package Runner;\nuse base 'Loader';\n\
+               sub pass { my $old = shift; my $class = ref($old); my $self = $class->SUPER::new(shift); return $self }\n\
+               package Runner::Reactor;\nuse base 'Runner';\n1;\n";
+    for owner in ["Runner", "Runner::Reactor"] {
+        let pass = stored_return(src, owner, "pass");
+        assert!(!matches!(pass, Conclusion::Value(_)), "{owner}::pass stored as a constant: {pass:?}");
+    }
+}
+
 /// A method that answers through a call on its invocant picks that call's
 /// method by the caller's class, so a subclass that overrides it gets
 /// another answer: no constant is stored. The method it calls has no such

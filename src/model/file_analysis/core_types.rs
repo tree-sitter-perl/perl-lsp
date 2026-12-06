@@ -1511,12 +1511,22 @@ impl Symbol {
     /// member hover, inlay hints, and signature help all render through it, so
     /// the pointer stars can't vanish on some surfaces and not others.
     pub fn display_type(&self, ty: &InferredType) -> String {
-        self.display_type_with(ty, &|_| None)
+        self.display_type_with(ty, &super::completion::EngineWords)
     }
 
     /// `display_type` through a language's type vocabulary
     /// (`FileAnalysis::display_type_of` supplies the file's).
     pub fn display_type_with(&self, ty: &InferredType, vocab: super::completion::TypeVocab) -> String {
+        self.display_type_in(ty, vocab, super::completion::TypeDetail::Label)
+    }
+
+    /// `display_type_with` writing a shape at `detail`.
+    pub fn display_type_in(
+        &self,
+        ty: &InferredType,
+        vocab: super::completion::TypeVocab,
+        detail: super::completion::TypeDetail,
+    ) -> String {
         // A template instance displays its full spelling (`Box<Widget>`)
         // — presentation keeps the args even though dispatch keys the
         // base. Other flavors keep the dispatch-class display.
@@ -1525,7 +1535,7 @@ impl Symbol {
             _ => ty
                 .class_name()
                 .map(String::from)
-                .unwrap_or_else(|| super::completion::format_type_with(ty, vocab)),
+                .unwrap_or_else(|| super::completion::format_type_in(ty, vocab, detail)),
         };
         let stars: String = self.deref_stack.iter().map(|s| s.render()).collect();
         format!("{}{}", base, stars)
@@ -1887,6 +1897,24 @@ impl InView {
     }
 }
 
+/// The owners the syntax names for a lexical's key group, one per role.
+/// A returned parameter carries both: its keys are the callable's input
+/// and the sub's result, one hash.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeysOf {
+    /// The input slot a parameter binds.
+    pub input: Option<HashKeyOwner>,
+    /// The sub that returns the lexical.
+    pub returned: Option<HashKeyOwner>,
+}
+
+impl KeysOf {
+    /// The roles in order: what arrives, then what leaves.
+    pub fn owners(&self) -> impl Iterator<Item = &HashKeyOwner> {
+        self.input.iter().chain(self.returned.iter())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(dead_code)]
 pub enum SymbolDetail {
@@ -1896,6 +1924,12 @@ pub enum SymbolDetail {
         /// What the declaration's `=` writes, as the builder saw it.
         #[serde(default)]
         initializer: Initializer,
+        /// The owners the syntax gives this lexical's keys, by role: a
+        /// parameter's are the callable's input, a returned lexical's the
+        /// sub's, a returned parameter's both. They hold whatever values
+        /// reach the lexical (`FileAnalysis::key_owner`).
+        #[serde(default)]
+        keys_of: Option<Box<KeysOf>>,
     },
     Sub {
         params: Vec<ParamInfo>,
@@ -1923,6 +1957,13 @@ pub enum SymbolDetail {
         /// does not (it's not a workspace-addressable entity).
         #[serde(default)]
         lexical: bool,
+        /// Every value this sub returns is a hash literal, or a lexical
+        /// only hash literals write: the keys of what it returns are its
+        /// own (`[Sub S]`), stated so a caller in another file answers
+        /// without the sub's bag. A cache of the walk's answer, never a
+        /// different one (`FileAnalysis::returned_keys_owner`).
+        #[serde(default)]
+        returns_own_keys: bool,
     },
     Class {
         parent: Option<String>,
@@ -1958,6 +1999,11 @@ pub enum SymbolDetail {
         /// callback has none; its keys are the handler's own.
         #[serde(default)]
         runs: Option<Box<HashKeyOwner>>,
+        /// The rest of the handler's identity, read off a value at query
+        /// time: a dispatch reaches it only by naming the same qualifier.
+        /// Boxed: every symbol carries a `SymbolDetail`.
+        #[serde(default)]
+        qualifier: Option<Box<HandlerQualifier>>,
     },
     /// Package, Module, or other kinds needing no extra data.
     None,
@@ -2096,14 +2142,109 @@ pub fn slot_at_place(params: &[ParamInfo], receiver: Option<ReceiverParam>, plac
     }
 }
 
-/// How many written arguments a callable takes by place before its
-/// collected names (`my ($x, %o) = @_` → 1); none when it collects none.
-pub fn named_offset(params: &[ParamInfo], receiver: Option<ReceiverParam>) -> usize {
-    let written: Vec<&ParamInfo> = written_params(params, receiver).map(|(_, p)| p).collect();
-    match written.iter().position(|p| p.pass == ParamPass::RestNamed) {
-        Some(k) if written[..k].iter().all(|p| p.pass == ParamPass::Positional) => k,
-        _ => 0,
+/// Where a call's argument sits among the values the call passes: how
+/// many come before it and after it, a hash's pairs counting as two (any
+/// even number keeps the parity), a call as one, and `None` past an
+/// argument of unknown length (an array, `map`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ArgPlace {
+    pub from_start: Option<u32>,
+    pub from_end: Option<u32>,
+    /// The calls counted as one value on a side that has a count, so a
+    /// lint can ask what each really returns (`FileAnalysis::misread_pairs`).
+    #[serde(default)]
+    pub as_one: Box<[CountedCall]>,
+}
+
+/// Which argument of a call a plugin's slot names, counted as an
+/// [`ArgPlace`] counts and with the receiver left out. One key in a
+/// manifest: `#{ from_start: 1 }`, `#{ from_end: 0 }`, `#{ any: true }`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotPlace {
+    /// The argument with this many values before it.
+    FromStart(u32),
+    /// The argument with this many values after it.
+    FromEnd(u32),
+    /// Every argument: the callee takes the value wherever it is written
+    /// (a route verb's action sits before or after its name and defaults).
+    Any(bool),
+}
+
+impl SlotPlace {
+    /// Whether the argument at `arg` is the one this place names.
+    pub fn admits(&self, arg: &ArgPlace) -> bool {
+        match *self {
+            SlotPlace::FromStart(n) => arg.from_start == Some(n),
+            SlotPlace::FromEnd(n) => arg.from_end == Some(n),
+            SlotPlace::Any(any) => any,
+        }
     }
+
+    /// Whether what the calls `arg` counted as one value really give
+    /// (`ArgPlace::as_read`) can move it into or out of this place.
+    pub fn reads_counted_calls(&self, arg: &ArgPlace) -> bool {
+        match self {
+            SlotPlace::FromStart(_) => arg.as_one.iter().any(|c| c.before),
+            SlotPlace::FromEnd(_) => arg.as_one.iter().any(|c| !c.before),
+            SlotPlace::Any(_) => false,
+        }
+    }
+}
+
+/// An argument call an [`ArgPlace`] counted as one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CountedCall {
+    /// The call's expression.
+    pub span: Span,
+    /// Before the argument (its `from_start` counted it), else after it.
+    pub before: bool,
+}
+
+impl ArgPlace {
+    /// Whether a call whose callee's names begin at value `names_at`
+    /// passes this argument as a key: a key from there on, every other
+    /// value; counted back from the end when what comes before has no
+    /// known length, since the pairs run to the end.
+    /// This place with each call it counted as one counted at the values
+    /// `values` says it gives: one more or fewer for an exact count, no
+    /// count from that side past an even or unknown one.
+    pub fn as_read(&self, mut values: impl FnMut(Span) -> crate::model::file_analysis::ListValues) -> ArgPlace {
+        use crate::model::file_analysis::ListValues;
+        let (mut from_start, mut from_end) = (self.from_start, self.from_end);
+        for c in self.as_one.iter() {
+            let side = if c.before { &mut from_start } else { &mut from_end };
+            if side.is_none() {
+                continue;
+            }
+            *side = match values(c.span) {
+                ListValues::Exactly(n) => side.map(|s| s + n - 1),
+                ListValues::Even | ListValues::Any => None,
+            };
+        }
+        ArgPlace { from_start, from_end, as_one: Box::default() }
+    }
+
+    pub fn is_key(&self, names_at: u32) -> bool {
+        match (self.from_start, self.from_end) {
+            (Some(s), _) => s >= names_at && (s - names_at) % 2 == 0,
+            (None, Some(e)) => e % 2 == 1,
+            (None, None) => false,
+        }
+    }
+}
+
+/// The value at which a callable's names begin among a call's written
+/// arguments: the first parameter a call may reach by name or that
+/// collects the rest (`my ($x, %o) = @_` → 1); `Some(None)` when every
+/// stated parameter is reached by place, so the callable takes no names;
+/// `None` when it states no parameters (it reads `@_` itself).
+pub fn names_start(params: &[ParamInfo], receiver: Option<ReceiverParam>) -> Option<Option<usize>> {
+    let written: Vec<&ParamInfo> = written_params(params, receiver).map(|(_, p)| p).collect();
+    if written.is_empty() {
+        return None;
+    }
+    Some(written.iter().position(|p| p.pass != ParamPass::Positional))
 }
 
 /// The parameters a call's written arguments fill, with their index in
@@ -2177,7 +2318,7 @@ pub struct Ref {
     /// written shape). `None` means honestly unresolved: no name-only
     /// fallback (that re-introduces the `->new` over-collect).
     /// Populated by the post-passes (`resolve_variable_refs`,
-    /// `resolve_hash_key_owners`, the PostFold method stamp,
+    /// `group_lexical_hash_keys`, the PostFold method stamp,
     /// `build_indices` sym linking, enrichment re-links) via the
     /// `bind_*`/`link_*` mutators; read via the projection accessors
     /// (`resolved_symbol`, `method_target`, `resolved_package`,
@@ -2314,7 +2455,9 @@ impl Ref {
             RefBinding::Function { .. }
             | RefBinding::Method(_)
             | RefBinding::Receiver(_)
-            | RefBinding::CallArgKey { .. } => None,
+            | RefBinding::CallArgKey { .. }
+            | RefBinding::CallValueKey { .. }
+            | RefBinding::ElementValueKey { .. } => None,
         }
     }
 
@@ -2330,6 +2473,31 @@ impl Ref {
     pub fn arg_key_call(&self) -> Option<crate::model::witnesses::RefIdx> {
         match self.binding.as_ref()? {
             RefBinding::CallArgKey { call, .. } => Some(*call),
+            _ => None,
+        }
+    }
+
+    /// The call whose returned value a deferred-owner `HashKeyAccess` reads.
+    pub fn value_key_call(&self) -> Option<crate::model::witnesses::RefIdx> {
+        match self.binding.as_ref()? {
+            RefBinding::CallValueKey { call } => Some(*call),
+            _ => None,
+        }
+    }
+
+    /// The key whose stored value a deferred-owner `HashKeyAccess` reads.
+    pub fn value_key_element(&self) -> Option<crate::model::witnesses::RefIdx> {
+        match self.binding.as_ref()? {
+            RefBinding::ElementValueKey { element } => Some(*element),
+            _ => None,
+        }
+    }
+
+    /// Where a flat key candidate sits among its call's values; `None`
+    /// for a key whose place the build settled.
+    pub fn arg_key_arg(&self) -> Option<&ArgPlace> {
+        match self.binding.as_ref()? {
+            RefBinding::CallArgKey { arg, .. } => arg.as_ref(),
             _ => None,
         }
     }
@@ -2391,6 +2559,15 @@ impl Ref {
             RefBinding::Handler { owner, .. } => Some(owner),
             _ => None,
         }
+    }
+
+    /// What this dispatch names (`HandlerKey`), when its owner resolved.
+    pub fn handler_key(&self) -> Option<HandlerKey<'_>> {
+        let qualifier = match &self.kind {
+            RefKind::DispatchCall { qualifier, .. } => qualifier.as_deref(),
+            _ => None,
+        };
+        Some(HandlerKey { owner: self.handler_owner()?, name: &self.target_name, qualifier })
     }
 
     /// A ref that never wins a same-span cursor tie: it rides ANOTHER
@@ -2921,7 +3098,24 @@ pub enum RefBinding {
         /// by name.
         #[serde(default)]
         place: Option<u32>,
+        /// Where a flat candidate sits among the values the call passes,
+        /// where the build could not tell where the callee's names begin
+        /// (`$o->m("msg", got => 1)`: `got` is 1 from the start). Whether it
+        /// is a key is the callee's to say (`FileAnalysis::passed_key_call`).
+        #[serde(default)]
+        arg: Option<ArgPlace>,
     },
+    /// `HashKeyAccess` on the value the `MethodCall` at `call` returns
+    /// (`$obj->conf->{host}`). The owner is the keys that call returns,
+    /// decided at query time (`FileAnalysis::deferred_hash_key_owner`).
+    /// Kept at the END for bincode variant-index stability.
+    CallValueKey { call: crate::model::witnesses::RefIdx },
+    /// `HashKeyAccess` on the value another key holds (`$n->{next}{job}`:
+    /// `job` is read off what `next` holds). `element` is that key's ref;
+    /// the owner is the keys of the value stored under it, decided at
+    /// query time (`FileAnalysis::deferred_hash_key_owner`). Kept at the
+    /// END for bincode variant-index stability.
+    ElementValueKey { element: crate::model::witnesses::RefIdx },
 }
 
 /// What kind of entity is being renamed — determines single-file vs cross-file scope.
@@ -2944,9 +3138,9 @@ pub enum RenameKind {
     /// declaration states (`None` where neither told).
     Method { name: String, class: String, member: Option<MemberKind> },
     HashKey(String),
-    /// Rename a `Handler` by (owner, name) — touches the handler symbol's
-    /// name + every `DispatchCall` ref targeting it.
-    Handler { owner: HandlerOwner, name: String },
+    /// Rename a `Handler` by (owner, name, qualifier) — touches the
+    /// handler symbol's name + every `DispatchCall` ref targeting it.
+    Handler { owner: HandlerOwner, name: String, qualifier: Option<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3027,6 +3221,11 @@ pub enum RefKind {
         /// the dispatcher's plugin says.
         #[serde(default)]
         args: Option<HandlerRegion>,
+        /// The qualifier the dispatch names beside the handler's name
+        /// (`alerts` in `url_for('alerts#list')`); only a handler whose
+        /// `HandlerQualifier` reads the same answers it.
+        #[serde(default)]
+        qualifier: Option<Box<str>>,
     },
     /// A member VALUE on a receiver — `$this->prop`, `obj->field`, a
     /// `$this->prop = …` write. The syntax told the extractor the token

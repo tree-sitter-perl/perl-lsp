@@ -64,22 +64,15 @@ fn read(bag: &WitnessBag, point: Point) -> ReducedValue {
         scopes: &scopes,
         symbols: &[],
         package_framework: &packages,
-        module_index: None,
+        index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &packages,
         app_surface_consumers: &[],
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
     };
     let att = WitnessAttachment::Place(Box::new(place()));
-    let q = ReducerQuery {
-        attachment: &att,
-        point: Some(crate::model::witnesses::reducers::ReadPoint::position(point)),
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: None,
-        args: Default::default(),
-        context: Some(&ctx),
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx))
+        .at(Some(crate::model::witnesses::reducers::ReadPoint::position(point)));
     ReducerRegistry::with_defaults().query(bag, &q)
 }
 

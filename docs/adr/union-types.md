@@ -158,10 +158,6 @@ Every per-arm query runs in an opaque frame, so a conclusion bake that
 crosses files under a union poisons to a decode instead of minting a
 first-answer `Link` for what is a join.
 
-The build-time chain walker (`invocant_type_at_node`) does not distribute
-yet (`TODO(union-chain-walker)`); the registry's projections above are
-the query-time answer.
-
 Navigation reads every arm too. `FileAnalysis::receiver_classes(ref,
 index, policy)` is the one answer to "which classes does this member
 access dispatch on": one class per `receiver_arms` arm that dispatches

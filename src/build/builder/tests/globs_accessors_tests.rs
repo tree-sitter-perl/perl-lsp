@@ -1075,7 +1075,7 @@ $s =~ s/x/$obj->get_config->{host}/e;
         .iter()
         .filter(|r| r.target_name == "host" && r.span.start.row == 8)
         .filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }))
-        .map(|r| r.hash_key_owner().cloned())
+        .map(|r| fa.key_owner(r, None).single().cloned())
         .collect();
     assert_eq!(owners, [Some(HashKeyOwner::Class("Config".to_string()))]);
 }
@@ -1108,8 +1108,8 @@ $obj->get_config->{host};
     );
     let owner = host_refs
         .iter()
-        .find_map(|r| r.hash_key_owner().cloned())
-        .expect("chained hash-key ref should carry a resolved owner");
+        .find_map(|r| fa.key_owner(r, None).single().cloned())
+        .expect("chained hash-key ref should resolve an owner");
     assert_eq!(
         owner,
         HashKeyOwner::Class("Config".to_string()),
@@ -1158,11 +1158,11 @@ $c->{port};
     }
 }
 
-/// Regression: an untyped chain (`$obj->mystery->{host}` where `mystery`
-/// has no resolvable return type) must emit NO key ref — honest about
-/// ignorance rather than latching onto a wrong owner.
+/// An untyped chain (`$obj->mystery->{host}` where `mystery` has no
+/// resolvable return type) still records the key, bound to its call, and
+/// answers no owner: honest about ignorance rather than a wrong-owner latch.
 #[test]
-fn untyped_chain_emits_no_hash_key_ref() {
+fn untyped_chain_key_has_no_owner() {
     let src = "\
 package main;
 my $obj = bless {}, 'Foo';
@@ -1175,11 +1175,9 @@ $obj->totally_unknown_method->{host};
         .iter()
         .filter(|r| r.target_name == "host" && matches!(r.kind, RefKind::HashKeyAccess { .. }))
         .collect();
-    assert!(
-        host_refs.is_empty(),
-        "untyped chain must not emit a hash-key ref, got {:?}",
-        host_refs
-    );
+    assert_eq!(host_refs.len(), 1, "the key is recorded, got {:?}", host_refs);
+    assert!(host_refs[0].value_key_call().is_some(), "bound to its call");
+    assert_eq!(fa.key_owner(host_refs[0], None).single().cloned(), None, "untyped chain answers no owner");
 }
 
 /// CG-3b cross-package glob attribution: `*{ 'DateTime::' . $sub } = …`
@@ -1243,8 +1241,8 @@ $obj->me->me->get_config->{host};
 ";
     let tree = parse(src);
     let fa = build(&tree, src.as_bytes());
-    let owners: Vec<_> = fa.refs().iter().filter_map(|r| match r.hash_key_owner() {
-        Some(o) if r.target_name == "host" => Some(o.clone()),
+    let owners: Vec<_> = fa.refs().iter().filter_map(|r| match fa.key_owner(r, None).single().cloned() {
+        Some(o) if r.target_name == "host" => Some(o),
         _ => None,
     }).collect();
     assert_eq!(owners.len(), 2, "both 1-hop and 3-hop chained ->{{host}} should emit an owned ref, got {:?}", owners);
@@ -1274,32 +1272,45 @@ $obj->get_config->deep->cfg->{host};
 ";
     let tree = parse(src);
     let fa = build(&tree, src.as_bytes());
-    let owners: Vec<_> = fa.refs().iter().filter_map(|r| match r.hash_key_owner() {
-        Some(o) if r.target_name == "host" => Some(o.clone()),
+    let owners: Vec<_> = fa.refs().iter().filter_map(|r| match fa.key_owner(r, None).single().cloned() {
+        Some(o) if r.target_name == "host" => Some(o),
         _ => None,
     }).collect();
     assert_eq!(owners, vec![HashKeyOwner::Class("Inner".to_string())],
         "mixed-depth chain must resolve host's owner to Inner, got {:?}", owners);
 }
 
-/// Regression: an untyped deep chain emits NO owner — honest-about-ignorance,
-/// never a wrong-owner latch.
+/// A chain whose last callee returns nothing typed: its keys are the keys
+/// of that sub's result, the same owner a variable holding the call's value
+/// gets (`my $v = $obj->mystery; $v->{host}`). One hop further the receiver
+/// is untyped, so the callee is unknown and the key has no owner.
 #[test]
-fn chained_hash_key_untyped_deep_chain_no_owner() {
+fn chained_hash_key_untyped_return_matches_variable_spelling() {
     let src = "\
 package Foo;
 sub new { bless {}, shift }
 sub mystery { return $_[0]->some_unknown_thing() }
 package main;
 my $obj = Foo->new();
+$obj->mystery->{host};
+my $v = $obj->mystery;
+$v->{host};
 $obj->mystery->mystery->{host};
 ";
     let tree = parse(src);
     let fa = build(&tree, src.as_bytes());
-    let owned: Vec<_> = fa.refs().iter().filter(|r| r.hash_key_owner().is_some()
-        && r.target_name == "host").collect();
-    assert!(owned.is_empty(), "untyped deep chain must not latch a wrong owner, got {:?}",
-        owned.iter().map(|r| &r.kind).collect::<Vec<_>>());
+    let owner_on_row = |row: usize| {
+        let r = fa
+            .refs()
+            .iter()
+            .find(|r| r.target_name == "host" && r.span.start.row == row && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+            .expect("a key ref on the row");
+        fa.key_owner(r, None).iter().next().cloned()
+    };
+    let mystery = Some(HashKeyOwner::Sub { package: Some("Foo".to_string()), name: "mystery".to_string() });
+    assert_eq!(owner_on_row(5), mystery);
+    assert_eq!(owner_on_row(7), mystery);
+    assert_eq!(owner_on_row(8), None);
 }
 
 /// Regression: a same-package glob (`*name = sub {…}`, no `::` prefix)

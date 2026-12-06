@@ -30,9 +30,9 @@ impl<'a> Builder<'a> {
 
     /// Record a provisional dispatch when a method call matches a plugin
     /// `dispatch_verbs()` declaration. The receiver isa check happens later,
-    /// at enrichment, against the cross-file-resolved receiver class — here
-    /// we just capture the candidate (name + span + the build-time receiver
-    /// class hint, if any). Trigger-independent: keyed off the global verb
+    /// at query time, against the cross-file-resolved receiver class — here
+    /// we just capture the candidate (name + span + the receiver
+    /// expression, if any). Trigger-independent: keyed off the global verb
     /// manifest, not the file's `use`s, so a `$minion->enqueue('T')` in a
     /// plain class is captured the same as one in a Mojo app.
     pub(super) fn record_provisional_dispatch(
@@ -50,10 +50,10 @@ impl<'a> Builder<'a> {
             return;
         }
         let span = info.span;
-        let receiver_class = match invocant_node.and_then(|n| self.invocant_type_at_node(n)) {
-            Some(InferredType::ClassName(c)) => Some(c),
-            _ => None,
-        };
+        let receiver = invocant_node.map(|n| {
+            self.emit_expr_witness(n);
+            node_to_span(n)
+        });
         let call_span = node_to_span(node);
         // Gate the candidate on the verb's `target_class`: the inner
         // payload is unreadable until a receiver isa-resolves at query time.
@@ -64,10 +64,53 @@ impl<'a> Builder<'a> {
                 span,
                 dispatcher: method.to_string(),
                 owner_class: spec.owner_class.clone(),
-                receiver_class,
+                receiver,
                 call_span,
+                qualifier: None,
             },
         ));
+    }
+
+    /// A plugin `MethodCallRef`'s invocant, and the class it declares.
+    ///
+    /// `bridged`: when Some(mode), the invocant is a class key the emitting
+    /// plugin already transformed (a camelized Mojo controller name), not a
+    /// Perl receiver. It becomes `Invocant::Bridged` so the freeze pass never
+    /// pins it and core resolves it generically by the declared match mode.
+    /// A non-bridged invocant is the intended receiver class / canonical
+    /// variable, treated as the declared class unless it's a sigil-shape.
+    pub(super) fn plugin_invocant(
+        plugin_id: &str,
+        invocant: String,
+        bridged: Option<crate::model::conventions::BridgedMatch>,
+        invocant_mark: Option<plugin::MarkRead>,
+    ) -> (crate::model::conventions::Invocant, Option<String>) {
+        let declared = if bridged.is_some()
+            || invocant_mark.is_some()
+            || invocant.is_empty()
+            || invocant.starts_with('$')
+            || invocant.starts_with('@')
+            || invocant.starts_with('%')
+        {
+            None
+        } else {
+            Some(invocant.clone())
+        };
+        let invocant = match (invocant_mark, bridged) {
+            (Some(mark), match_mode) => crate::model::conventions::Invocant::Marked(Box::new(
+                crate::model::conventions::InvocantMark {
+                    plugin: plugin_id.to_string(),
+                    value: mark.at,
+                    key: mark.key,
+                    match_mode: match_mode.unwrap_or_default(),
+                },
+            )),
+            (None, Some(match_mode)) => {
+                crate::model::conventions::Invocant::bridged(plugin_id.to_string(), invocant, match_mode)
+            }
+            (None, None) => crate::model::conventions::Invocant::assume_canonical(invocant),
+        };
+        (invocant, declared)
     }
 
     /// Record `PluginLoadFact`s for a method-form load verb
@@ -81,10 +124,8 @@ impl<'a> Builder<'a> {
     /// the full constant-fold — a `qw(...)` loop topic, a `$_` postfix
     /// fold, OR a folded scalar constant — so `$app->plugin($_) for
     /// qw/A B C/` records A, B, AND C, and `$app->plugin(SOME_CONST)`
-    /// records the folded name. The load fact is a SUPPRESSION signal
-    /// for the entrypoint lint, so an untyped receiver records (honest-
-    /// silent); the verb-name specificity + workspace-only + tail-match
-    /// bound any false suppression. config_span (arg i+1) rides through
+    /// records the folded name. The receiver rides on the fact and is
+    /// settled where the load is read; config_span (arg i+1) rides through
     /// for loader-config `$conf` typing.
     pub(super) fn record_plugin_loads(
         &mut self,
@@ -99,26 +140,15 @@ impl<'a> Builder<'a> {
         if names.is_empty() {
             return;
         }
-        // Skip a load on a receiver KNOWN to be a different concrete
-        // class — the only confident negative we have at walk time
-        // (the app receiver is param-typed, hence None here).
-        if let Some(InferredType::ClassName(c)) =
-            invocant_node.and_then(|n| self.invocant_type_at_node(n))
-        {
-            if c != spec.receiver_class
-                && !self.package_isa_local(&c, &spec.receiver_class)
-            {
-                // an untyped/None receiver still records; a confirmed
-                // foreign class does not. cross-file isa isn't available
-                // at build, so this only fires on a locally-known class.
-                if self.package_parents.contains_key(&c) {
-                    return;
-                }
-            }
-        }
+        // The load holds on its receiver: read at query time, with the
+        // reader's index (`FileAnalysis::settled_loads`).
+        let receiver = invocant_node.map(|n| {
+            self.emit_expr_witness(n);
+            crate::model::file_analysis::ReceiverIsa { at: node_to_span(n), class: spec.receiver_class.clone() }
+        });
         // Emit the config value's Expr witness so a cross-file
         // `expr_type_at_span(config_span)` (the loader-config `$conf`
-        // join in `record_loader_shapes`) resolves the value's shape.
+        // join in `FileAnalysis::settled_loads`) resolves the value's shape.
         let config_span = match args_flat.get(spec.name_arg_index + 1) {
             Some(&cfg) => {
                 self.emit_expr_witness(cfg);
@@ -130,7 +160,12 @@ impl<'a> Builder<'a> {
             if n.is_empty() {
                 continue;
             }
-            self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(n, config_span, spec.namespace.as_deref()));
+            self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(
+                n,
+                config_span,
+                spec.namespace.as_deref(),
+                receiver.clone(),
+            ));
         }
     }
 
@@ -147,8 +182,7 @@ impl<'a> Builder<'a> {
 
     /// Record a plugin's marks on the expression spanning `at`: every reader
     /// of an expression's value (a chained call's receiver, an assignment's
-    /// edge, the chain typer) enters at its `Expr`, whatever kind of
-    /// expression it is.
+    /// edge) enters at its `Expr`, whatever kind of expression it is.
     pub(super) fn push_brand_overlay(
         &mut self,
         plugin_id: String,
@@ -166,18 +200,74 @@ impl<'a> Builder<'a> {
         });
     }
 
+    /// Each topic-DSL verb call inherits the marks of the route base in
+    /// force at it: the last base set before it in document order, a base
+    /// set inside a `group { … }` restored when the group closes. Recorded
+    /// as a `MarksFrom` edge, so the marks themselves are read at query
+    /// time, wherever they come from.
+    pub(super) fn link_topic_route_bases(&mut self) {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        if self.route_bases.is_empty() {
+            return;
+        }
+        // At a shared start a verb call reads the base before the base its
+        // own `->to` sets (`under('/x')->to('a#')` is under the old base).
+        let mut events: Vec<(Span, Option<usize>)> = self.topic_verb_calls.iter().map(|c| (*c, None)).collect();
+        events.extend(self.route_bases.iter().enumerate().map(|(i, b)| (b.at, Some(i))));
+        events.sort_by_key(|(at, base)| (at.start.row, at.start.column, base.is_some()));
+        let mut groups = self.topic_group_spans.clone();
+        groups.sort_by_key(|g| (g.start.row, g.start.column));
+        let mut gi = 0usize;
+        let mut frames: Vec<(Span, Option<usize>)> = Vec::new();
+        let mut current: Option<usize> = None;
+        let mut edges = Vec::new();
+        for (at, base) in events {
+            let point = at.start;
+            while let Some((g, _)) = frames.last() {
+                if (point.row, point.column) > (g.end.row, g.end.column) {
+                    current = frames.pop().expect("checked non-empty").1;
+                } else {
+                    break;
+                }
+            }
+            while gi < groups.len() && (groups[gi].start.row, groups[gi].start.column) <= (point.row, point.column) {
+                if crate::model::file_analysis::contains_point(&groups[gi], point) {
+                    frames.push((groups[gi], current));
+                }
+                gi += 1;
+            }
+            match base {
+                Some(i) => current = Some(i),
+                None => {
+                    if let Some(b) = current.map(|i| &self.route_bases[i]) {
+                        edges.push(Witness {
+                            attachment: WitnessAttachment::Expr(at),
+                            source: WitnessSource::Plugin(b.plugin.clone()),
+                            payload: WitnessPayload::MarksFrom {
+                                ns: b.plugin.clone(),
+                                on_class: b.on_class.clone(),
+                                from: WitnessAttachment::Expr(b.at),
+                            },
+                            span: at,
+                        });
+                    }
+                }
+            }
+        }
+        for w in edges {
+            self.push_witness(w);
+        }
+    }
+
     /// Convert a plugin-produced `EmitAction` into real builder state. All
     /// emitted symbols carry a `Namespace::Framework { id }` tag so downstream
     /// queries can distinguish plugin-synthesized entities from native ones.
     pub(super) fn apply_emit_action(&mut self, plugin_id: String, action: plugin::EmitAction) {
         let ns = Namespace::framework(plugin_id.clone());
         match action {
-            // SetRouteBase is meaningful only in the fold-phase pattern
-            // dispatch, where the driver intercepts it before
-            // `apply_emit_action` to update the replayed topic base; a
-            // walk-phase SetRouteBase has no live stack to write and is
-            // ignored.
-            plugin::EmitAction::SetRouteBase { .. } => {}
+            plugin::EmitAction::SetRouteBase { at, on_class } => {
+                self.route_bases.push(super::RouteBase { at, plugin: plugin_id, on_class });
+            }
             plugin::EmitAction::Brand { at, on_class, set, drop } => {
                 self.push_brand_overlay(plugin_id, at, on_class, set, drop);
             }
@@ -212,6 +302,7 @@ impl<'a> Builder<'a> {
                 verb,
                 attr,
                 return_via_edge,
+                return_via_call,
                 callable,
             } => {
                 let return_type_for_bag = return_type.clone();
@@ -222,6 +313,7 @@ impl<'a> Builder<'a> {
                     opaque_return,
                     is_constant: false,
                     lexical: false,
+                    returns_own_keys: false,
                 };
                 let target_pkg = on_class.clone().or_else(|| self.current_package.clone());
                 // Projection-group enrollment: the plugin declared which
@@ -320,6 +412,16 @@ impl<'a> Builder<'a> {
                         payload: WitnessPayload::Edge(target),
                         span,
                     });
+                } else if let Some(value) = return_via_call {
+                    // The value is read at query time: whatever callable it
+                    // holds there, the method returns what calling it does.
+                    use crate::model::witnesses::{Callee, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+                    self.push_witness(Witness {
+                        attachment: WitnessAttachment::Symbol(sid),
+                        source: WitnessSource::Plugin(plugin_id),
+                        payload: WitnessPayload::Invoke { callee: Callee::Value(value), receiver: None, args: None },
+                        span,
+                    });
                 }
             }
             plugin::EmitAction::HashKeyDef { name, owner, span, selection_span } => {
@@ -360,7 +462,7 @@ impl<'a> Builder<'a> {
             }
             plugin::EmitAction::Handler {
                 name, owner, dispatchers, params, span, selection_span, display,
-                hide_in_outline, outline_label, verb, callable,
+                hide_in_outline, outline_label, verb, callable, qualifier,
             } => {
                 // Dedup: the partial-route re-dispatch re-runs `->to`
                 // plugins post-fold, so the same Handler (same name +
@@ -381,6 +483,7 @@ impl<'a> Builder<'a> {
                     dispatchers: dispatchers.into(),
                     params: params.into_iter().map(Into::into).collect(),
                     runs: runs.map(Box::new),
+                    qualifier: qualifier.map(|q| Box::new(q.of(&plugin_id))),
                 };
                 let sid = self.add_symbol_ns(name, SymKind::Handler, span, selection_span, detail, ns);
                 *self.presentation_mut(sid) = crate::model::file_analysis::Presentation {
@@ -392,9 +495,9 @@ impl<'a> Builder<'a> {
                 };
             }
             plugin::EmitAction::PluginLoad { name, config_span, namespace } => {
-                self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(name, config_span, namespace.as_deref()));
+                self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(name, config_span, namespace.as_deref(), None));
             }
-            plugin::EmitAction::MethodCallRef { method_name, invocant, span, invocant_span, bridged } => {
+            plugin::EmitAction::MethodCallRef { method_name, invocant, span, invocant_span, bridged, invocant_mark } => {
                 // Standard MethodCall ref — gd/gr/hover/rename route to
                 // the usual resolution path (inheritance walk + module
                 // index + type inference). The plugin's job is just
@@ -408,16 +511,6 @@ impl<'a> Builder<'a> {
                 // A non-bridged invocant is the intended receiver class /
                 // canonical variable, treated as the resolved class unless
                 // it's a sigil-shape.
-                let invocant_class = if bridged.is_some()
-                    || invocant.is_empty()
-                    || invocant.starts_with('$')
-                    || invocant.starts_with('@')
-                    || invocant.starts_with('%')
-                {
-                    None
-                } else {
-                    Some(invocant.clone())
-                };
                 if !self.method_call_ref_dedup.insert((
                     span.start,
                     span.end,
@@ -425,12 +518,7 @@ impl<'a> Builder<'a> {
                 )) {
                     return;
                 }
-                let invocant = match bridged {
-                    Some(match_mode) => {
-                        crate::model::conventions::Invocant::bridged(plugin_id.clone(), invocant, match_mode)
-                    }
-                    None => crate::model::conventions::Invocant::assume_canonical(invocant),
-                };
+                let (invocant, invocant_class) = Self::plugin_invocant(&plugin_id, invocant, bridged, invocant_mark);
                 let ref_idx = self.refs.len();
                 self.refs.push(Ref {
                     kind: RefKind::MethodCall {
@@ -456,7 +544,7 @@ impl<'a> Builder<'a> {
             }
             // The arguments a dispatch call passes its handler are read
             // where the match's captures are in hand (`dispatch_pattern_plugins`).
-            plugin::EmitAction::DispatchCall { name, dispatcher, owner, span, args } => {
+            plugin::EmitAction::DispatchCall { name, dispatcher, owner, span, args, qualifier } => {
                 // Same pattern as HashKeyAccess: record the owner so
                 // `build_indices` can link the ref to its Handler def in
                 // O(1) and `resolve::refs_to` matches cross-file by
@@ -468,7 +556,7 @@ impl<'a> Builder<'a> {
                     name.clone(),
                 )) {
                     self.refs.push(Ref {
-                        kind: RefKind::DispatchCall { dispatcher, args: args.map(plugin::HandlerArgs::region) },
+                        kind: RefKind::DispatchCall { dispatcher, args: args.map(plugin::HandlerArgs::region), qualifier: qualifier.map(Into::into) },
                         span,
                         scope: self.current_scope(),
                         target_name: name,
@@ -557,44 +645,8 @@ impl<'a> Builder<'a> {
             plugin::EmitAction::Hint { hint, on, span } => {
                 self.switch_hint(span, hint, on);
             }
-            plugin::EmitAction::VarType { variable, at, inferred_type } => {
-                // Scope resolution is deferred to the end of the build —
-                // plugin dispatch runs BEFORE we recurse into call
-                // arguments, so the callback body's scope doesn't exist
-                // yet. Queue the request and apply it once every scope
-                // has been pushed.
-                self.deferred_var_types.push(DeferredVarType {
-                    variable,
-                    at,
-                    holds: DeferredHolds::Type(inferred_type),
-                    plugin_id: plugin_id.clone(),
-                });
-            }
             plugin::EmitAction::VarHolds { variable, at, value } => {
-                self.deferred_var_types.push(DeferredVarType {
-                    variable,
-                    at,
-                    holds: DeferredHolds::ValueOf(value),
-                    plugin_id: plugin_id.clone(),
-                });
-            }
-            plugin::EmitAction::NamedSubParamType { sub_name, param_index, inferred_type } => {
-                // `->helper(_ => \&sub)` — type the named sub's positional.
-                // A qualifier (`Foo::bar`) pins the enclosing package; a bare
-                // name defaults to the package the registration sits in (the
-                // sub is local to it). Resolution is deferred so a forward-
-                // declared sub still resolves.
-                let (package, sub_name) = match crate::model::file_analysis::split_qualified(&sub_name, &crate::model::conventions::PERL_SPELLINGS) {
-                    (Some(pkg), n) => (Some(pkg.to_string()), n.to_string()),
-                    (None, _) => (self.current_package.clone(), sub_name),
-                };
-                self.deferred_named_sub_param_types.push(DeferredNamedSubParamType {
-                    sub_name,
-                    package,
-                    param_index,
-                    inferred_type,
-                    plugin_id: plugin_id.clone(),
-                });
+                self.deferred_var_holds.push(DeferredVarHolds { variable, at, value, plugin_id: plugin_id.clone() });
             }
             plugin::EmitAction::SyntheticUse { module, args, imports, span } => {
                 // Route through the same worker `visit_use` uses. Plugin
@@ -674,46 +726,47 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The string an argument passes where the build can name it, with the
+    /// span of a literal's content: a literal, a fat-comma key, or a
+    /// bareword or variable the constant table folds.
+    pub(super) fn arg_string_value(&self, arg: Node<'a>) -> (Option<String>, Option<Span>) {
+        let text = arg.utf8_text(self.source).unwrap_or("");
+        match arg.kind_of() {
+            Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
+                // An empty literal has no content: its value is "" and it
+                // has no span.
+                let value = crate::cst::string_value(arg, self.source);
+                let content_span = value.as_ref().map(|(_, span)| *span);
+                (Some(value.map(|(text, _)| text).unwrap_or_default()), content_span)
+            }
+            // A fat-comma key's text IS the value, never const-folded (a
+            // key that happens to match a constant name is still that key).
+            Kind::AutoquotedBareword => (Some(text.to_string()), None),
+            // A positional bareword may be a constant (`$app->plugin(EXTRA)`
+            // where `use constant EXTRA => 'Gizmos'`), else its own token.
+            Kind::Bareword => {
+                let folded = self.resolve_constant_strings(text, arg).and_then(|f| f.into_iter().next());
+                (folded.or_else(|| Some(text.to_string())), None)
+            }
+            Kind::Scalar | Kind::Array | Kind::Hash => {
+                (self.resolve_constant_strings(text, arg).and_then(|f| f.into_iter().next()), None)
+            }
+            _ => (None, None),
+        }
+    }
+
     /// Build an `ArgInfo` for a plugin. Constant-folds literals, barewords,
     /// and `$var` references that accumulate in the constant table. When the
     /// arg is an anonymous sub, also extracts its param list so plugins
     /// registering handlers (`->on('ready', sub ($s, $m) {})`) can preserve
     /// the handler signature for later sig-help lookup.
     ///
-    /// `&mut self` because the inferred-type derivation emits the arg's
-    /// `Expr(span)` witness onto the bag before querying it — the order
-    /// matters: emit first, then query. Reversing yields `None` from the
-    /// query (no witness on the attachment yet) and the caller would
-    /// silently skip the `callable_return_edge` projection.
+    /// `&mut self` because it emits the arg's `Expr(span)` witness, which
+    /// mints an anonymous sub's symbol and gives `return_via_call` a value
+    /// to read.
     pub(super) fn arg_info_for(&mut self, arg: Node<'a>) -> plugin::ArgInfo {
         let text = arg.utf8_text(self.source).unwrap_or("").to_string();
-        let mut content_span: Option<Span> = None;
-        let string_value = match arg.kind_of() {
-            Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
-                // The content span lets plugins address positions inside the
-                // string without hardcoding quote-length offsets. An empty
-                // literal has no content: its value is "" and it has no span.
-                let value = crate::cst::string_value(arg, self.source);
-                content_span = value.as_ref().map(|(_, span)| *span);
-                Some(value.map(|(text, _)| text).unwrap_or_default())
-            }
-            // `autoquoted_bareword` is a fat-comma key (`key => value`)
-            // — its text IS the value, never const-folded (a key that
-            // happens to match a constant name is still that key).
-            Kind::AutoquotedBareword => Some(text.clone()),
-            // A positional `bareword` arg may be a constant — fold it
-            // through the constant table (`$app->plugin(EXTRA)` where
-            // `use constant EXTRA => 'Gizmos'`). Falls back to the raw
-            // token when it names no constant.
-            Kind::Bareword => self
-                .resolve_constant_strings(&text, arg)
-                .and_then(|f| f.into_iter().next())
-                .or_else(|| Some(text.clone())),
-            Kind::Scalar | Kind::Array | Kind::Hash => {
-                self.resolve_constant_strings(&text, arg).and_then(|f| f.into_iter().next())
-            }
-            _ => None,
-        };
+        let (string_value, content_span) = self.arg_string_value(arg);
         // `string_values` is the multi-value channel: a loop registration
         // (`$app->helper("get_$name" => …) for my $name (qw(a b))`) folds to
         // every candidate. The general enumeration owns literal / interpolated
@@ -725,45 +778,23 @@ impl<'a> Builder<'a> {
             string_values.extend(string_value.clone());
         }
         self.emit_expr_witness(arg);
-        let inferred_type = self.bag_query_expr_span(node_to_span(arg));
-        let sub_params = if arg.is(Kind::AnonymousSubroutineExpression) {
-            self.extract_anonymous_sub_params(arg)
-        } else {
-            Vec::new()
+        // The callable this argument passes, as written: `sub {...}` or
+        // `\&name` here, or the one a scalar holds by constant fold
+        // (`my $h = sub {...}; get '/x' => $h`). Its anonymous sub's symbol
+        // was minted when the sub was walked. Any other value is read at
+        // query time (`return_via_call`), never typed here.
+        let callable = self.passed_callable(arg);
+        let sub_params = match callable {
+            Some(c) if c.is(Kind::AnonymousSubroutineExpression) => self.extract_anonymous_sub_params(c),
+            _ => Vec::new(),
         };
-        // `callable_return_edge` flows from whichever
-        // `InferredType::CodeRef { return_edge }` is reachable for
-        // this arg. Three reachability paths covered uniformly:
-        //
-        //   helper(name => sub { … })             (anon literal)
-        //   my $sub = sub { … }; helper(_, $sub)   (rebound anon)
-        //   helper(name => \&Foo::bar)             (named ref)
-        //
-        // The literal paths (anon-sub + refgen) flow through
-        // `emit_expr_witness`'s closed-syntax arms in `expr_payload`;
-        // the rebind path goes through `invocant_type_at_node`'s
-        // `scalar` arm, which `bag_query_variable`-resolves the
-        // variable's TC. Either yields the right `CodeRef` shape;
-        // the projection extracts the attachment whatever its target
-        // shape (`Expr(span)` for anon, `Member{...}` for refgen).
-        let callable_return_edge = inferred_type
-            .as_ref()
-            .and_then(InferredType::callable_return_edge)
-            .cloned()
-            .or_else(|| {
-                self.invocant_type_at_node(arg)
-                    .as_ref()
-                    .and_then(InferredType::callable_return_edge)
-                    .cloned()
-            });
+        let callable_return_edge = callable.and_then(|c| self.coderef_return_edge_for(c));
         // `\&name` refgen — the named sub a registration plugin may want to
-        // type the first param of. Same name extraction the return-edge path
-        // uses; bare names stay bare so the deferred resolver scopes them to
-        // the current package.
-        let ref_sub_name = if arg.is(Kind::RefgenExpression) {
-            self.extract_names_from_refgen(arg).into_iter().next()
-        } else {
-            None
+        // type the first param of. Bare names stay bare so the deferred
+        // resolver scopes them to the current package.
+        let ref_sub_name = match callable {
+            Some(c) if c.is(Kind::RefgenExpression) => self.extract_names_from_refgen(c).into_iter().next(),
+            _ => None,
         };
         let value_shape = self.classify_value_shape(arg);
         plugin::ArgInfo {
@@ -772,7 +803,6 @@ impl<'a> Builder<'a> {
             string_values,
             span: node_to_span(arg),
             content_span,
-            inferred_type,
             value_shape,
             sub_params,
             callable_return_edge,
@@ -919,6 +949,19 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+        let mut group_moves = Vec::new();
+        for s in &self.symbols {
+            if let SymbolDetail::Variable { keys_of: Some(roles), .. } = &s.detail {
+                let crate::model::file_analysis::KeysOf { input, returned } = &**roles;
+                let moved = crate::model::file_analysis::KeysOf {
+                    input: input.as_ref().map(|o| adopted(o).unwrap_or_else(|| o.clone())),
+                    returned: returned.as_ref().map(|o| adopted(o).unwrap_or_else(|| o.clone())),
+                };
+                if moved != **roles {
+                    group_moves.push((s.id, moved));
+                }
+            }
+        }
         let mut ref_moves = Vec::new();
         for (i, r) in self.refs.iter().enumerate() {
             if let Some(crate::model::file_analysis::RefBinding::HashKey { owner, .. }) = &r.binding {
@@ -941,6 +984,11 @@ impl<'a> Builder<'a> {
         for (i, to) in ref_moves {
             if let Some(crate::model::file_analysis::RefBinding::HashKey { owner, .. }) = &mut self.refs[i].binding {
                 *owner = to;
+            }
+        }
+        for (sid, to) in group_moves {
+            if let SymbolDetail::Variable { keys_of, .. } = &mut self.symbols[sid.0 as usize].detail {
+                *keys_of = Some(Box::new(to));
             }
         }
     }

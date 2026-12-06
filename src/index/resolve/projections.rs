@@ -250,7 +250,7 @@ impl<'a> CandidateSet<'a> {
     /// offered exactly where edits exist, and a rename that would refuse
     /// answers its refusal before the user types a name.
     pub fn renameable(&self) -> Result<bool, String> {
-        self.rename_edits("x").map(|e| !e.is_empty())
+        self.rename_sites("x").map(|e| !e.is_empty())
     }
 
     /// Rename = the references image + each site's `SiteRewrite`, with each
@@ -259,13 +259,72 @@ impl<'a> CandidateSet<'a> {
     /// `Err` = a rename that would SILENTLY BREAK code at some site, refused
     /// rather than emitted partially (`settle_rename_sites`).
     pub fn rename_edits(&self, new_name: &str) -> Result<Vec<(RefLocation, String)>, String> {
+        let edits = self.rename_sites(new_name)?;
+        if !edits.is_empty() {
+            if let Some(why) = self.key_rename_collision(new_name) {
+                return Err(why);
+            }
+        }
+        Ok(edits)
+    }
+
+    /// A key rename would merge two keys when an owner of the cursor's key
+    /// already has one named `new_name`: the target's own sites and every
+    /// holder of its value (a holder's key of that name holds one of the
+    /// target's), or this file's sites of an owner only this file reaches.
+    fn key_rename_collision(&self, new_name: &str) -> Option<String> {
+        let analysis = self.origin;
+        let on_key = analysis.ref_at(self.point).is_some_and(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }))
+            || analysis.symbol_at(self.point).is_some_and(|s| matches!(s.kind, SymKind::HashKeyDef));
+        if !on_key {
+            return None;
+        }
+        let new = self.bare_new_name(new_name);
+        let owners = analysis.hash_key_owner_at(self.point, self.idx());
+        let at = |key: &FileKey, span: Span, owner: &crate::model::file_analysis::HashKeyOwner| {
+            let path = match key {
+                FileKey::Path(p) => p.display().to_string(),
+                FileKey::Url(u, _) => u.to_string(),
+            };
+            format!(
+                "`{}` already has a key `{new}` at {path}:{} — renaming onto it would merge two keys",
+                owner.display_name(),
+                span.start.row + 1,
+            )
+        };
+        for owner in owners.iter() {
+            match super::identity::key_target(new, owner, analysis) {
+                Some(t) => {
+                    if let Some(loc) = refs_to(self.files, self.module_index, &t, RoleMask::EDITABLE).into_iter().next() {
+                        return Some(at(&loc.key, loc.span, owner));
+                    }
+                }
+                None => {
+                    let site = analysis
+                        .refs()
+                        .iter()
+                        .filter(|r| r.target_name == new && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+                        .find(|r| analysis.key_owner(r, self.idx()).contains(owner));
+                    if let Some(r) = site {
+                        return Some(at(&self.origin_key, r.span, owner));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// `rename_edits` without the collision check: what a rename here
+    /// rewrites, or why it refuses.
+    fn rename_sites(&self, new_name: &str) -> Result<Vec<(RefLocation, String)>, String> {
         let editable = self
             .visibility_override
             .map(|m| m & RoleMask::EDITABLE)
             .unwrap_or(RoleMask::EDITABLE);
         Ok(match self.resolution() {
             Some(ResolvedTarget::Target(t)) if t.supports_cross_file_rename() => {
-                let locations = refs_to(self.files, self.module_index, t, editable);
+                let mut locations = refs_to(self.files, self.module_index, t, editable);
+                release_reached_sources(self.files, self.module_index, &t.name, &t.names, &mut locations, |l| l, editable);
                 let bare_new = self.bare_new_name(new_name);
                 settle_rename_sites(&t.name, locations, |l| l)?
                     .into_iter()

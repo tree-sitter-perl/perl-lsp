@@ -131,21 +131,14 @@ fn slot_type(fa: &FileAnalysis, class: &str, key: &str) -> Option<InferredType> 
         scopes: &fa.scopes,
         symbols: fa.symbols(),
         package_framework: &fa.packages,
-        module_index: None,
+        index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &fa.packages,
         app_surface_consumers: &fa.plugin.app_surface_consumers,
         lattice: crate::model::conventions::lattice_for(&fa.language),
 
         member_spaces: crate::model::conventions::member_spaces_for(&fa.language),
     };
-    let q = ReducerQuery {
-        args: Default::default(),        attachment: &att,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None,
-        receiver: None,
-        context: Some(&ctx),
-    };
+    let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx));
     let reg = ReducerRegistry::with_defaults();
     match reg.query(&fa.witnesses, &q) {
         ReducedValue::Type(t) => Some(t),
@@ -180,12 +173,24 @@ fn slot_type_two_disagreeing_writes_union() {
 }
 
 #[test]
-fn slot_type_unknown_rhs_no_slot() {
-    // `= shift` / `= $param` carry no resolvable type — no slot seed,
-    // never a guess.
+fn slot_type_unknown_rhs_is_an_untyped_arm() {
+    // `= $param` has no type the file can name, but it is still a write:
+    // the build cannot tell it from `= $app->pg->db`, typed in another
+    // file, so the edge is written and the slot holds an untyped value —
+    // never a guess, and never nothing.
     let src = "package Foo;\nsub init {\n  my $self = shift;\n  my $param = shift;\n  $self->{h} = $param;\n}\n";
     let fa = build_fa(src);
-    assert_eq!(slot_type(&fa, "Foo", "h"), None);
+    assert_eq!(slot_type(&fa, "Foo", "h"), Some(InferredType::Unknown));
+}
+
+#[test]
+fn a_write_typed_elsewhere_still_writes_the_slot_edge() {
+    // `$app->pg->db` types only with the index; the build writes the edge
+    // anyway, so the slot answers once the reader holds the index.
+    let src = "package Foo;\nsub init {\n  my ($self, $app) = @_;\n  $self->{db} = $app->pg->db;\n}\n";
+    let fa = build_fa(src);
+    // Without the index the write is still an arm: the slot is held, untyped.
+    assert_eq!(slot_type(&fa, "Foo", "db"), Some(InferredType::Unknown), "the slot write's edge is in the bag");
 }
 
 #[test]
@@ -564,13 +569,13 @@ my $open = { %$config, extra => 'x' };
     let cfg = fa
         .inferred_type_via_bag("$config", Point::new(1, 0))
         .expect("$config typed");
-    let db_ty = cfg.key_value_type("db").expect("db key present").expect("db value typed");
+    let db_ty = cfg.key_value("db").expect("db key present").expect("db value typed");
     assert!(
         matches!(db_ty, InferredType::HashWithKeys { open: false, .. }),
         "nested literal rides the value slot: {:?}",
         db_ty,
     );
-    assert!(cfg.key_value_type("typo").is_none(), "closed shape: unknown key is no key");
+    assert!(cfg.key_value("typo").is_none(), "closed shape: unknown key is no key");
 
     // Narrowing through an assignment hop.
     let db = fa
@@ -771,7 +776,7 @@ sub a {
     assert_eq!(keys_of(&rows[0]), ["id"]);
     // An untyped value still makes the slot: a tuple has no untyped slot,
     // so it holds `Unknown`.
-    assert_eq!(key("cells"), Some(&InferredType::Sequence(vec![InferredType::Unknown])));
+    assert_eq!(key("cells"), Some(&InferredType::Sequence(vec![InferredType::Unknown].into())));
     // A write past the end leaves holes a tuple can't hold: it's an array.
     assert_eq!(key("sparse"), Some(&InferredType::ArrayRef));
     assert_eq!(key("tail"), Some(&InferredType::ArrayRef));
@@ -1099,6 +1104,10 @@ get('/y')->to('#after_group');
         let tree = parser.parse(src, None).unwrap();
         super::build_with_plugins(&tree, src.as_bytes(), super::default_plugin_registry())
     };
+    // The lite verbs are Route's own methods imported as functions, so
+    // a route's value reads its class (and the marks its `->to` adds)
+    // only through an index that holds Route.
+    let idx = crate::index::module_index::stub_index::with_mojo_stubs();
     let invocant_of = |action: &str| -> String {
         fa.refs()
             .iter()
@@ -1106,8 +1115,10 @@ get('/y')->to('#after_group');
                 if r.target_name != action {
                     return None;
                 }
-                let RefKind::MethodCall { ref invocant, .. } = r.kind else { return None };
-                Some(format!("{:?}", invocant))
+                // The controller is read off the route value's marks at
+                // query time.
+                let RefKind::MethodCall { invocant: crate::model::conventions::Invocant::Marked(ref m), .. } = r.kind else { return None };
+                Some(format!("{:?}", fa.mark_at(m.value, &m.plugin, &m.key, Some(&idx))))
             })
             .unwrap_or_else(|| panic!("no MethodCall ref for {action}"))
     };
@@ -1447,7 +1458,7 @@ sub f {
 1;
 ");
     let p = tree_sitter::Point::new(4, 0);
-    assert_eq!(fa.inferred_type_via_bag("@list", p), Some(Sequence(vec![Numeric, Numeric, Numeric])));
+    assert_eq!(fa.inferred_type_via_bag("@list", p), Some(Sequence(vec![Numeric, Numeric, Numeric].into())));
     assert_eq!(fa.inferred_type_via_bag("$t", p), Some(Numeric));
     assert_eq!(fa.inferred_type_via_bag("$s", p), Some(Numeric));
 }
@@ -1695,4 +1706,280 @@ fn a_hash_passed_to_a_returned_call_is_not_the_subs_return() {
         })
         .collect();
     assert_eq!(owners, vec!["returns", "blesses"]);
+}
+
+fn keys_of(t: &InferredType) -> Vec<&str> {
+    let InferredType::HashWithKeys { keys, .. } = t else { panic!("{t:?}") };
+    keys.iter().map(|(k, _)| k.as_str()).collect()
+}
+
+/// A node built round a loop from the node before it, by subs that call
+/// each other, is a recursive type: the answer holds itself by name, and a
+/// drill opens it one level per step, as deep as the read goes.
+#[test]
+fn a_shape_wrapping_its_own_recurrence_is_a_recursion() {
+    let fa = build_fa(
+        "package P;\nsub new { bless {}, shift }\n\
+         sub prim {\n    my $self = shift;\n\
+         \x20   if ($self->{a}) { return { type => 'complement', of => $self->prim } }\n\
+         \x20   if ($self->{c}) { return $self->expr }\n\
+         \x20   return { type => 'primary' };\n}\n\
+         sub expr {\n    my $self = shift;\n    my $lhs = $self->prim;\n\
+         \x20   while ($self->{d}) {\n        my $rhs = $self->prim;\n\
+         \x20       $lhs = { type => 'expression', lhs => $lhs, rhs => $rhs };\n    }\n\
+         \x20   return $lhs;\n}\n1;\n",
+    );
+    let t = fa.sub_return_type_at_arity("expr", None).expect("typed");
+    assert_eq!(keys_of(&t), ["lhs", "of", "rhs", "type"], "{t:?}");
+    assert_eq!(t.key_value("type"), Some(Some(InferredType::String)));
+    // The node under `lhs` is the node itself, however far down it is read.
+    let mut node = t.clone();
+    for _ in 0..40 {
+        node = node.key_value("lhs").flatten().expect("held");
+        assert_eq!(node, t);
+    }
+    let shape = crate::model::file_analysis::format_type_shape(&t);
+    assert!(shape.starts_with("μT1. { lhs: T1, of: μT2. { "), "{shape}");
+    assert!(shape.len() < 400, "{shape}");
+    // What `prim` returns holds `expr`'s nodes and its own alike: they are
+    // one recursion, written under one binder.
+    let prim = fa.sub_return_type_at_arity("prim", None).expect("typed");
+    assert_eq!(
+        crate::model::file_analysis::format_type_shape(&prim),
+        "μT1. { lhs: T1, of: T1, rhs: T1, type: String }"
+    );
+    // `of` holds what `prim` returns, itself a recursion read as deep as asked.
+    let mut of = t.key_value("of").flatten().expect("held");
+    for _ in 0..40 {
+        assert_eq!(of.key_value("type"), Some(Some(InferredType::String)));
+        of = of.key_value("of").flatten().expect("held");
+    }
+}
+
+/// A sub that holds what it returns holds itself: the hold is a
+/// back-reference, a drill reads through it as far as the read goes, and a
+/// rendering writes the binder, never a level of it.
+#[test]
+fn a_sub_holding_its_own_return_is_a_recursion() {
+    let fa = build_fa(
+        "package L;\nsub new { bless {}, shift }\n\
+         sub list {\n    my $self = shift;\n\
+         \x20   return { head => 1, tail => $self->list } if $self->{more};\n\
+         \x20   return { head => 0 };\n}\n\
+         sub probe { my $self = shift; my $l = $self->list; return $l->{tail}{tail}{tail}{tail}{head}; }\n1;\n",
+    );
+    let t = fa.sub_return_type_at_arity("list", None).expect("typed");
+    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "μT1. { head: Numeric, tail: T1 }");
+    assert_eq!(fa.sub_return_type_at_arity("probe", None), Some(InferredType::Numeric));
+    // The wire carries the binder as it is.
+    let back: InferredType = bincode::deserialize(&bincode::serialize(&t).expect("serializes")).expect("deserializes");
+    assert_eq!(back, t);
+}
+
+/// A sub that writes what it returns under a key of what it returns holds
+/// itself: the hold is a back-reference, a drill reads through it as far as
+/// the read goes, and two subs that hold each other are one recursion.
+#[test]
+fn a_sub_writing_its_own_return_under_a_key_is_a_recursion() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa(
+        "package L;\nsub new { bless {}, shift }\n\
+         sub list { my $self = shift; my $n = { head => 1 }; $n->{tail} = $self->list; return $n }\n\
+         sub ping { my $self = shift; my $n = { n => 1 }; $n->{pong} = $self->pong; return $n }\n\
+         sub pong { my $self = shift; my $n = { s => 'x' }; $n->{ping} = $self->ping; return $n }\n\
+         sub probe { my $self = shift; my $l = $self->list; return $l->{tail}{tail}{tail}{tail}{head}; }\n\
+         sub ring { my $self = shift; return $self->ping->{pong}{ping}{pong}{s} }\n1;\n",
+    );
+    let shape = |sub: &str| format_type_shape(&fa.sub_return_type_at_arity(sub, None).expect("typed"));
+    assert_eq!(shape("list"), "μT1. { head: Numeric, tail: T1, … }");
+    assert_eq!(shape("ping"), "μT1. { n: Numeric, pong: { s: String, ping: T1, … }, … }");
+    assert_eq!(shape("pong"), "μT1. { s: String, ping: { n: Numeric, pong: T1, … }, … }");
+    assert_eq!(fa.sub_return_type_at_arity("probe", None), Some(InferredType::Numeric));
+    assert_eq!(fa.sub_return_type_at_arity("ring", None), Some(InferredType::String));
+    // The wire carries the recursion as it is.
+    let t = fa.sub_return_type_at_arity("ping", None).expect("typed");
+    let back: InferredType = bincode::deserialize(&bincode::serialize(&t).expect("serializes")).expect("deserializes");
+    assert_eq!(back, t);
+}
+
+/// The lattice over recursions: equal recursions are one, a recursion and
+/// a shape join as the shape it is one level out, and two unlike
+/// recursions join as the one recursion both fit.
+#[test]
+fn recursions_join_without_unrolling() {
+    use crate::model::file_analysis::{format_type_shape, join, Unordered};
+    let fa = build_fa(
+        "package L;\nsub new { bless {}, shift }\n\
+         sub list { my $self = shift; my $n = { head => 1 }; $n->{tail} = $self->list; return $n }\n\
+         sub names { my $self = shift; my $n = { name => 'a' }; $n->{tail} = $self->names; return $n }\n\
+         sub finite { my $n = { tail => 1 }; $n->{tail} = { extra => 'x' }; return $n }\n1;\n",
+    );
+    let list = fa.sub_return_type_at_arity("list", None).expect("typed");
+    let names = fa.sub_return_type_at_arity("names", None).expect("typed");
+    let finite = fa.sub_return_type_at_arity("finite", None).expect("typed");
+    assert_eq!(join(&list, &list, &Unordered), list);
+    // One level out, a list is a shape whose tail is the list.
+    assert_eq!(list.key_value("tail"), Some(Some(list.clone())));
+    let both = join(&list, &names, &Unordered);
+    assert_eq!(format_type_shape(&both), "μT1. { head: Numeric, name: String, tail: T1, … }");
+    assert_eq!(both.key_value("tail"), Some(Some(both.clone())));
+    // A finite shape beside a recursion is joined level by level until it ends.
+    let joined = join(&list, &finite, &Unordered);
+    let under = joined.key_value("tail").flatten().expect("held");
+    assert_eq!(keys_of(&under), ["extra", "head", "tail"]);
+    assert_eq!(under.key_value("tail"), Some(Some(list.clone())));
+}
+
+/// A shape read twice is held twice, but it is one shape: a chain of subs
+/// each holding the next one's answer under two keys is as long as the
+/// chain, whole, and every walk of it is.
+#[test]
+fn a_chain_of_shapes_held_twice_is_shared() {
+    let mut src = String::from("package C;\nsub new { bless {}, shift }\n");
+    for i in 0..28 {
+        src.push_str(&format!(
+            "sub f{i} {{ my $self = shift; my $r = {{ z => 1 }}; $r->{{a}} = $self->f{}; $r->{{b}} = $self->f{}; return $r }}\n",
+            i + 1,
+            i + 1
+        ));
+    }
+    src.push_str("sub f28 { my $r = { z => 1 }; $r->{leaf} = 1; return $r }\n1;\n");
+    let fa = build_fa(&src);
+    let t = fa.sub_return_type_at_arity("f0", None).expect("typed");
+    assert_chain_is_whole(&t, &["z", "a", "b"], &["z", "leaf"]);
+}
+
+/// The same chain spelled as literals, which are assembled at the read.
+#[test]
+fn a_chain_of_literal_shapes_held_twice_is_shared() {
+    let mut src = String::from("package C;\nsub new { bless {}, shift }\n");
+    for i in 0..28 {
+        src.push_str(&format!("sub f{i} {{ my $self = shift; return {{ a => $self->f{}, b => $self->f{} }} }}\n", i + 1, i + 1));
+    }
+    src.push_str("sub f28 { return { leaf => 1 } }\n1;\n");
+    let fa = build_fa(&src);
+    let t = fa.sub_return_type_at_arity("f0", None).expect("typed");
+    assert_chain_is_whole(&t, &["a", "b"], &["leaf"]);
+}
+
+/// `t` is 28 links of `link` keys down to a `leaf`, by either key, and its
+/// walks (equality, the wire, a rendering) are linear in the links.
+fn assert_chain_is_whole(t: &InferredType, link: &[&str], leaf: &[&str]) {
+    let (mut a, mut b) = (t.clone(), t.clone());
+    for depth in 0..28 {
+        assert_eq!(keys_of(&a), link, "at {depth}");
+        assert_eq!(a, b, "at {depth}");
+        a = a.key_value("a").flatten().expect("held");
+        b = b.key_value("b").flatten().expect("held");
+    }
+    assert_eq!(keys_of(&a), leaf);
+    assert_eq!(keys_of(&b), leaf);
+    let wire = bincode::serialize(t).expect("serializes");
+    assert!(wire.len() < 4_000, "{} bytes", wire.len());
+    let back: InferredType = bincode::deserialize(&wire).expect("deserializes");
+    assert_eq!(&back, t);
+    let shape = crate::model::file_analysis::format_type_shape(t);
+    assert!(shape.len() < 4_000, "{shape}");
+    assert!(shape.contains("a: S1, b: S1"), "{shape}");
+    assert!(format!("{t:?}").len() < 20_000);
+    // A rewrite and a join of two unlike chains go through each link once.
+    let other = t
+        .rewrite(&mut |t| matches!(t, InferredType::Numeric).then_some(InferredType::String), &mut |_| None)
+        .expect("rewritten");
+    assert_ne!(&other, t);
+    let mut joined = crate::model::file_analysis::join(t, &other, &crate::model::file_analysis::Unordered);
+    let mut sorted = link.to_vec();
+    sorted.sort();
+    for depth in 0..28 {
+        assert_eq!(keys_of(&joined), sorted, "at {depth}");
+        joined = joined.key_value("b").flatten().expect("held");
+    }
+}
+
+/// A shape that only flows round a loop keeps its keys.
+#[test]
+fn a_shape_flowing_round_a_loop_keeps_its_keys() {
+    let fa = build_fa(
+        "package Foo;\n\
+         sub f {\n    my $h = { a => 1, b => 'x' };\n\
+         \x20   while (more()) { $h = more() ? $h : { a => 2 }; }\n    return $h;\n}\n1;\n",
+    );
+    let t = fa.sub_return_type_at_arity("f", None).expect("typed");
+    assert_eq!(keys_of(&t), ["a", "b"], "{t:?}");
+}
+
+/// A hash stored into itself holds itself: the read of the place inside its
+/// own write's right-hand side is the value being solved, so the store is a
+/// recursion, read through as deep as the read goes.
+#[test]
+fn a_hash_stored_into_itself_is_a_recursion() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa(
+        "sub mk { my $n = { head => 1 }; $n->{tail} = $n; return $n }\n\
+         my $t = mk()->{tail};\n\
+         sub deep { return mk()->{tail}{tail}{tail}{head} }\n\
+         sub nested { my $n = { x => 1 }; $n->{me}{again} = $n; return $n }\n",
+    );
+    let mk = fa.sub_return_type_at_arity("mk", None).expect("typed");
+    assert_eq!(format_type_shape(&mk), "μT1. { head: Numeric, tail: T1, … }");
+    assert_eq!(mk.key_value("tail"), Some(Some(mk.clone())));
+    let t = fa.inferred_type_via_bag("$t", Point::new(2, 0)).expect("typed");
+    assert_eq!(format_type_shape(&t), "μT1. { head: Numeric, tail: T1, … }");
+    assert_eq!(fa.sub_return_type_at_arity("deep", None), Some(InferredType::Numeric));
+    // Stored a level down, the hold is a level down.
+    let nested = fa.sub_return_type_at_arity("nested", None).expect("typed");
+    assert_eq!(format_type_shape(&nested), "μT1. { x: Numeric, me: { again: T1 }, … }");
+}
+
+/// A label writes a reference back to a recursion's shape by what the shape
+/// is the value of — the variable that stores into itself, the sub that
+/// returns itself — and hover keeps the formal binder a line below. Written
+/// whole, the binder stays.
+#[test]
+fn a_label_names_a_recursion_by_what_it_is_the_value_of() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa(
+        "sub tree { return { val => 1, kids => [ tree(), tree() ] } }\n\
+         my $n = { head => 1 };\n$n->{tail} = $n;\n\
+         sub w { my $h = { leaf => 1 }; for my $i (1..3) { $h = { prev => $h, i => $i }; } return $h }\n",
+    );
+    let tree = fa.sub_return_type_at_arity("tree", None).expect("typed");
+    assert_eq!(fa.render_type(&tree), "{ val: Numeric, kids: Sequence<tree(), tree()> }");
+    assert_eq!(fa.render_type_brief(&tree), "{ val, kids }");
+    assert_eq!(fa.render_type_formal(&tree).as_deref(), Some("μT1. { val: Numeric, kids: Sequence<T1, T1> }"));
+    assert_eq!(format_type_shape(&tree), "μT1. { val: Numeric, kids: Sequence<T1, T1> }");
+    let n = fa.inferred_type_via_bag("$n", Point::new(3, 0)).expect("typed");
+    assert_eq!(fa.render_type(&n), "{ head: Numeric, tail: $n, … }");
+    assert_eq!(format_type_shape(&n), "μT1. { head: Numeric, tail: T1, … }");
+    // A loop's recurrence on a variable is that variable's value.
+    let w = fa.sub_return_type_at_arity("w", None).expect("typed");
+    assert_eq!(fa.render_type(&w), "{ i, leaf: Numeric, prev: $h }");
+    // A type with no recursion has no formal line.
+    assert_eq!(fa.render_type_formal(&InferredType::Numeric), None);
+}
+
+/// A shape that joins recursions closed on different names has no one name
+/// to write, so its label keeps the binder; and the names never make two
+/// equal recursions unequal.
+#[test]
+fn a_recursion_with_no_one_name_keeps_its_binder() {
+    use std::hash::{BuildHasher, BuildHasherDefault};
+    let fa = build_fa(
+        "my $a = { x => 1 }; $a->{s} = $a;\n\
+         my $b = { y => 1 }; $b->{s} = $b;\n\
+         my $c = { x => 1 }; $c->{s} = $c;\n\
+         my $flag = 1;\n\
+         my $x = $flag ? $a : $b;\n",
+    );
+    let read = |v: &str| fa.inferred_type_via_bag(v, Point::new(5, 0)).expect("typed");
+    let (a, c) = (read("$a"), read("$c"));
+    assert_eq!(fa.render_type(&a), "{ x: Numeric, s: $a, … }");
+    assert_eq!(fa.render_type(&c), "{ x: Numeric, s: $c, … }");
+    // Equal shapes closed on different variables are one type.
+    assert_eq!(a, c);
+    let hash = |t: &InferredType| BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(t);
+    assert_eq!(hash(&a), hash(&c));
+    assert_eq!(a.cmp(&c), std::cmp::Ordering::Equal);
+    // Unlike recursions join into one that is neither variable's value.
+    assert_eq!(fa.render_type(&read("$x")), "μT1. { s: T1, x: Numeric, y: Numeric, … }");
 }

@@ -272,19 +272,138 @@ pub fn group_rename_edits(
             }
         }
     }
-    for (loc, _) in &mut out {
-        if let SiteRewrite::Shared { also_on } = &mut loc.rewrite {
-            *also_on = uncovered[&(key_for_sort(&loc.key), loc.span)].clone();
-            if also_on.is_empty() {
-                loc.rewrite = SiteRewrite::Yes;
+    // A key site holds the sources no member's image claims: a member
+    // that is one of its sources reaches it as that source.
+    let mut unclaimed: std::collections::HashMap<(PathBuf, Span), Vec<KeySource>> =
+        std::collections::HashMap::new();
+    for (loc, _) in &out {
+        let at = (key_for_sort(&loc.key), loc.span);
+        let here = match &loc.rewrite {
+            SiteRewrite::KeyShared { sources } => sources.clone(),
+            _ => Vec::new(),
+        };
+        match unclaimed.get_mut(&at) {
+            Some(left) => left.retain(|s| here.contains(s)),
+            None => {
+                unclaimed.insert(at, here);
             }
         }
     }
+    for (loc, _) in &mut out {
+        let at = (key_for_sort(&loc.key), loc.span);
+        match &mut loc.rewrite {
+            SiteRewrite::Shared { also_on } => {
+                *also_on = uncovered[&at].clone();
+                if also_on.is_empty() {
+                    loc.rewrite = SiteRewrite::Yes;
+                }
+            }
+            SiteRewrite::KeyShared { sources } => {
+                *sources = unclaimed[&at].clone();
+                if sources.is_empty() {
+                    loc.rewrite = SiteRewrite::Yes;
+                }
+            }
+            _ => {}
+        }
+    }
     let name = members.first().map_or(bare_new, |m| m.target.name.as_str());
+    if let Some(names) = members.first().map(|m| &m.target.names) {
+        release_reached_sources(files, module_index, name, names, &mut out, |(loc, _)| loc, mask);
+    }
     let mut out = settle_rename_sites(name, out, |(loc, _)| loc)?;
     let mut seen = std::collections::HashSet::new();
     out.retain(|(loc, _)| seen.insert((key_for_sort(&loc.key), loc.span)));
     Ok(out)
+}
+
+/// A key site that also holds hashes the target is not splits one runtime
+/// hash only through a source with a site of the key the rename leaves
+/// behind. A source whose every site of `name` is already in the image is
+/// renamed whole by it, so the site rewrites; one with a site outside
+/// keeps the site refusing, and records that site — where to rename from.
+/// Each source's sites are read once per rename, and only when the image
+/// holds a shared key site.
+pub(crate) fn release_reached_sources<T>(
+    files: &OpenDocs,
+    module_index: Option<&dyn CrossFileLookup>,
+    name: &str,
+    names: &crate::model::file_analysis::NameSpellings,
+    sites: &mut [T],
+    loc: impl Fn(&mut T) -> &mut RefLocation,
+    mask: RoleMask,
+) {
+    if !sites.iter_mut().any(|s| matches!(loc(s).rewrite, SiteRewrite::KeyShared { .. })) {
+        return;
+    }
+    let image: std::collections::HashSet<(PathBuf, Span)> =
+        sites.iter_mut().map(|s| { let l = loc(s); (key_for_sort(&l.key), l.span) }).collect();
+    let mut left_by: std::collections::HashMap<(crate::model::file_analysis::HashKeyOwner, Option<CanonicalPath>), Option<(PathBuf, Span)>> =
+        std::collections::HashMap::new();
+    for s in sites.iter_mut() {
+        let l = loc(s);
+        let site_key = l.key.clone();
+        let SiteRewrite::KeyShared { sources } = &mut l.rewrite else { continue };
+        for source in sources.iter_mut() {
+            let memo = (source.owner.clone(), source.home.clone());
+            let left = left_by
+                .entry(memo)
+                .or_insert_with(|| {
+                    source_sites(files, module_index, name, names, source, &site_key, mask)
+                        .into_iter()
+                        .find(|at| !image.contains(at))
+                })
+                .clone();
+            source.left = left;
+        }
+        sources.retain(|s| s.left.is_some());
+        if sources.is_empty() {
+            l.rewrite = SiteRewrite::Yes;
+        }
+    }
+}
+
+/// Every site of the key `name` in `source`'s hashes: the target its owner
+/// is when another file can reach it, else the sites its home file reads
+/// it at.
+fn source_sites(
+    files: &OpenDocs,
+    module_index: Option<&dyn CrossFileLookup>,
+    name: &str,
+    names: &crate::model::file_analysis::NameSpellings,
+    source: &KeySource,
+    site: &FileKey,
+    mask: RoleMask,
+) -> Vec<(PathBuf, Span)> {
+    use crate::model::file_analysis::HashKeyOwner;
+    let kind = match &source.owner {
+        HashKeyOwner::Class(class) => Some(TargetKind::InternalHashKey { class: class.clone() }),
+        owner => super::identity::key_target_kind(owner),
+    };
+    if let Some(kind) = kind {
+        let target = TargetRef::spelled(name.to_string(), kind, names);
+        return refs_to(files, module_index, &target, mask).iter().map(|l| (key_for_sort(&l.key), l.span)).collect();
+    }
+    let home = match &source.home {
+        Some(p) => FileKey::Path(p.clone()),
+        None => site.clone(),
+    };
+    let Some(fa) = super::hierarchy::analysis_for_key(files, module_index, &home) else { return Vec::new() };
+    let path = key_for_sort(&home);
+    let mut out: Vec<(PathBuf, Span)> = fa
+        .refs()
+        .iter()
+        .filter(|r| r.target_name == name && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+        .filter(|r| fa.key_owner(r, module_index).contains(&source.owner))
+        .map(|r| (path.clone(), r.span))
+        .collect();
+    out.extend(
+        fa.hash_key_defs_for_owner(&source.owner)
+            .into_iter()
+            .filter(|d| d.name == name)
+            .map(|d| (path.clone(), d.selection_span)),
+    );
+    out
 }
 
 /// The rename policy every rename path applies to its image: any site whose
@@ -315,6 +434,20 @@ fn site_refusal(name: &str, loc: &RefLocation) -> Option<String> {
             "rename of `{name}` would leave its constructions unchanged (they spell the \
              class, not the constructor) — refusing rather than emitting a partial edit"
         )),
+        SiteRewrite::KeyShared { sources } => {
+            let source = sources.first()?;
+            let owner = source.owner.display_name();
+            let here = format!("{}:{}", key_for_sort(&loc.key).display(), loc.span.start.row + 1);
+            Some(match &source.left {
+                Some((path, span)) => format!(
+                    "`{name}` at {here} also holds {owner}'s hash, whose `{name}` at {}:{} this rename \
+                     would miss; rename from there to rename them together",
+                    path.display(),
+                    span.start.row + 1,
+                ),
+                None => format!("`{name}` at {here} may also be {owner}'s; rename from there to rename them together"),
+            })
+        }
         SiteRewrite::Shared { also_on } => {
             let at = match &loc.key {
                 FileKey::Path(p) => p.display().to_string(),
@@ -422,7 +555,7 @@ impl Drop for RetrievalMemoGuard {
 
 fn index_identity(idx: &dyn CrossFileLookup) -> (usize, u64) {
     (
-        idx as *const dyn CrossFileLookup as *const () as usize,
+        idx.identity(),
         idx.resolution_epoch(),
     )
 }
@@ -505,7 +638,9 @@ pub(super) fn retrieval_keys(target: &TargetRef) -> Vec<String> {
 /// (unstamped method-call invocants, unowned hash keys), and a bag-stripped
 /// view would silently drop their sites. Handler targets additionally
 /// resolve receiver-gated dispatch candidates through the bag, so any file
-/// carrying provisional dispatches takes the whole view for them.
+/// carrying provisional dispatches takes the whole view for them, as does
+/// a qualified Handler target in a file declaring a qualified handler of
+/// the name: its qualifier is read off the marked value through the bag.
 ///
 /// The pre-scan runs on the rows view's OWN refs, so the upgrade decision
 /// can never miss a row the matcher would see. Cost model: verdict-baked
@@ -518,7 +653,14 @@ pub(super) fn matcher_view(
 ) -> std::sync::Arc<FileAnalysis> {
     let view = idx.refs_present(cached);
     let needs_whole = match &target.kind {
-        TargetKind::Handler { .. } => !view.provisional_dispatches.is_empty(),
+        TargetKind::Handler { name, qualifier, .. } => {
+            !view.provisional_dispatches.is_empty()
+                || (qualifier.is_some()
+                    && view.symbols().iter().any(|s| {
+                        s.name == *name
+                            && matches!(&s.detail, crate::model::file_analysis::SymbolDetail::Handler { qualifier: Some(_), .. })
+                    }))
+        }
         TargetKind::Sub { .. } | TargetKind::Method { .. } => target
             .retrieval_keys(view.names())
             .iter()
@@ -669,7 +811,10 @@ fn walk_refs(
     // path-spelling gaps under warm-stub registration — observed on curl:
     // server-warm references 4 sites vs the sweep's 155) and an unresolved
     // candidate falls through to the whole-view sweeps for coverage.
-    // Empty candidate retrieval leaves narrowing off entirely.
+    // An empty candidate set is an answer, not an outage: a name no row
+    // carries narrows every shredded file away (a rename's collision probe
+    // asks for exactly such a name). An unavailable store answers an empty
+    // `rows_indexed`, which skips nothing.
     let mut rows_indexed: std::sync::Arc<std::collections::HashSet<CanonicalPath>> = Default::default();
     let mut candidate_set: std::collections::HashSet<CanonicalPath> = Default::default();
 
@@ -722,7 +867,7 @@ fn walk_refs(
                     narrow_enabled
                 );
             }
-            if narrow_enabled && !candidate_paths.is_empty() {
+            if narrow_enabled {
                 rows_indexed = crate::util::ghost_stats::timed("refs.retrieval.indexed_paths", || retrieve_indexed(idx));
                 candidate_set = candidate_paths.iter().cloned().collect();
             }

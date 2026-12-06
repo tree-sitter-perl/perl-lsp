@@ -15,13 +15,13 @@ local buf = lsp.open_and_attach("test_files/cross_file_types.pl")
 
 -- The module resolver runs in the background. We need to wait for
 -- TestExporter to be resolved before the imported return types propagate.
--- Poll by checking hover on $cfg — once it shows HashRef, types are ready.
+-- Poll by checking hover on $cfg — once it shows the imported shape, types are ready.
 local function wait_for_cross_file_types(max_secs)
   for _ = 1, max_secs * 4 do
     local line, col = b.find_pos(buf, "$cfg = get_config()")
     if line then
       local text = lsp.hover_text(buf, line, col)
-      if text and text:find("HashRef", 1, true) then
+      if text and text:find("host: String", 1, true) then
         return true
       end
     end
@@ -64,9 +64,9 @@ end
 
 -- ── 1. Hover shows imported return types on variables ────────────────
 
-t.test("hover: $cfg shows HashRef from imported get_config", function()
-  hover_has("hover: $cfg shows HashRef from imported get_config",
-    "$cfg = get_config()", 0, "HashRef")
+t.test("hover: $cfg shows the keyed shape from imported get_config", function()
+  hover_has("hover: $cfg shows the keyed shape from imported get_config",
+    "$cfg = get_config()", 0, "{ host: String, port: Numeric, name: String }")
 end)
 
 t.test("hover: $items shows the imported tuple type from make_items", function()
@@ -76,8 +76,8 @@ end)
 
 -- ── 2. Inlay hints show imported return types ────────────────────────
 
-t.test("inlay hint: $cfg shows HashRef", function()
-  hint_has("inlay hint: $cfg shows HashRef", "my %$cfg = get_config", "HashRef")
+t.test("inlay hint: $cfg shows its keyed shape", function()
+  hint_has("inlay hint: $cfg shows its keyed shape", "my %$cfg = get_config", "{ host, port, name }")
 end)
 
 t.test("inlay hint: $items shows the tuple type", function()

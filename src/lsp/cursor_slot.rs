@@ -54,6 +54,8 @@ pub struct OwnerCtx {
     pub owner_type: Option<InferredType>,
     pub var_text: String,
     pub source_sub: Option<String>,
+    /// Whose keys the hash carries, when it is the value another key holds.
+    pub held: crate::model::file_analysis::KeyOwners,
 }
 
 /// What kind of hole the cursor sits in (`docs/adr/cursor-slots.md`). Each
@@ -206,7 +208,7 @@ impl Slot {
                 }
                 analysis
                     .param_declared_type(param, module_index)
-                    .or_else(|| analysis.inferred_type_via_bag(&param.name, sig.body_end))
+                    .or_else(|| analysis.inferred_type_via_bag_ctx(&param.name, crate::model::witnesses::ReadPoint::position(sig.body_end), module_index))
             })
             .collect();
         crate::model::file_analysis::join_all(&types, &analysis.type_order(module_index))
@@ -327,7 +329,7 @@ fn detect_slot_tree_native(
     let ctx = cursor_context::detect_cursor_context_tree_with_index(
         tree, source.as_bytes(), point, analysis, module_index,
     )
-    .unwrap_or_else(|| cursor_context::detect_cursor_context(source, point, Some(analysis)));
+    .unwrap_or_else(|| cursor_context::detect_cursor_context(source, point, Some(analysis), module_index));
     slot_from_cursor_context(ctx)
 }
 
@@ -350,8 +352,8 @@ fn slot_from_cursor_context(ctx: CursorContext) -> DetectedSlot {
             },
             DetectorArm::Member,
         ),
-        CursorContext::HashKey { owner_type, var_text, source_sub } => (
-            Slot::Key { owner: OwnerCtx { owner_type, var_text, source_sub } },
+        CursorContext::HashKey { owner_type, var_text, source_sub, held } => (
+            Slot::Key { owner: OwnerCtx { owner_type, var_text, source_sub, held } },
             DetectorArm::HashKey,
         ),
         CursorContext::UseStatement { module_prefix, in_import_list, module_name } => {

@@ -61,7 +61,7 @@ has 'count' => (is => 'ro', isa => 'Int');
         .filter(|s| s.name == "count" && s.kind == SymKind::Method)
         .collect();
     assert_eq!(methods.len(), 1);
-    let __r = fa.symbol_return_type_via_bag(methods[0].id, None);
+    let __r = fa.symbol_return_type_stated(methods[0].id, None);
     let return_type = __r.as_ref();
     if matches!(methods[0].detail, SymbolDetail::Sub { .. }) {
         assert_eq!(return_type, Some(&InferredType::Numeric));
@@ -171,7 +171,7 @@ has 'db' => (is => 'ro', isa => 'DBI::db');
         .filter(|s| s.name == "db" && s.kind == SymKind::Method)
         .collect();
     assert_eq!(methods.len(), 1);
-    let __r = fa.symbol_return_type_via_bag(methods[0].id, None);
+    let __r = fa.symbol_return_type_stated(methods[0].id, None);
     let return_type = __r.as_ref();
     if matches!(methods[0].detail, SymbolDetail::Sub { .. }) {
         assert_eq!(
@@ -196,7 +196,7 @@ has 'logger' => (is => 'ro', isa => \"InstanceOf['Log::Any']\");
         .filter(|s| s.name == "logger" && s.kind == SymKind::Method)
         .collect();
     assert_eq!(methods.len(), 1);
-    let __r = fa.symbol_return_type_via_bag(methods[0].id, None);
+    let __r = fa.symbol_return_type_stated(methods[0].id, None);
     let return_type = __r.as_ref();
     if matches!(methods[0].detail, SymbolDetail::Sub { .. }) {
         assert_eq!(
@@ -300,7 +300,7 @@ has 'name';
             }
         })
         .expect("should have getter");
-    let __r = fa.symbol_return_type_via_bag(getter.id, None);
+    let __r = fa.symbol_return_type_stated(getter.id, None);
     let return_type = __r.as_ref();
     if let SymbolDetail::Sub { is_method, .. } = getter.detail {
         assert!(is_method);
@@ -317,7 +317,7 @@ has 'name';
             }
         })
         .expect("should have setter");
-    let __r = fa.symbol_return_type_via_bag(setter.id, None);
+    let __r = fa.symbol_return_type_stated(setter.id, None);
     let return_type = __r.as_ref();
     if let SymbolDetail::Sub { is_method, .. } = setter.detail {
         assert!(is_method);
@@ -409,7 +409,7 @@ has app;               # no default; getter has no return type
 
     // Provenance: each accessor flushes a FrameworkSynthesis entry, not
     // PluginOverride (Mojo::Base synthesis is core, not a plugin).
-    match fa.return_type_provenance(writer.id) {
+    match fa.return_type_provenance(writer.id, None) {
         TypeProvenance::FrameworkSynthesis { framework, reason } => {
             assert_eq!(framework, "Mojo::Base");
             assert!(reason.contains("level"), "reason names the attribute");
@@ -420,7 +420,7 @@ has app;               # no default; getter has no return type
         }
         other => panic!("writer provenance must be FrameworkSynthesis, got {other:?}"),
     }
-    match fa.return_type_provenance(getter.id) {
+    match fa.return_type_provenance(getter.id, None) {
         TypeProvenance::FrameworkSynthesis { framework, .. } => {
             assert_eq!(framework, "Mojo::Base");
         }
@@ -628,7 +628,7 @@ has size => (is => 'rw', isa => 'Int');
         .iter()
         .find(|s| s.name == "size" && matches!(&s.detail, SymbolDetail::Sub { params, .. } if params.len() == 1))
         .expect("writer symbol");
-    match fa.return_type_provenance(writer.id) {
+    match fa.return_type_provenance(writer.id, None) {
         TypeProvenance::FrameworkSynthesis { framework, .. } => {
             assert_eq!(framework, "Moo");
         }
@@ -745,7 +745,7 @@ __PACKAGE__->has_many(comments => 'Schema::Result::Comment', 'post_id');
         .filter(|s| s.name == "comments" && s.kind == SymKind::Method)
         .collect();
     assert_eq!(methods.len(), 1);
-    let __r = fa.symbol_return_type_via_bag(methods[0].id, None);
+    let __r = fa.symbol_return_type_stated(methods[0].id, None);
     let return_type = __r.as_ref();
     if matches!(methods[0].detail, SymbolDetail::Sub { .. }) {
         // The related rows' resultset: `->first` / `->search` on it reach the
@@ -775,7 +775,7 @@ __PACKAGE__->belongs_to(author => 'Schema::Result::User', 'author_id');
         .filter(|s| s.name == "author" && s.kind == SymKind::Method)
         .collect();
     assert_eq!(methods.len(), 1);
-    let __r = fa.symbol_return_type_via_bag(methods[0].id, None);
+    let __r = fa.symbol_return_type_stated(methods[0].id, None);
     let return_type = __r.as_ref();
     if matches!(methods[0].detail, SymbolDetail::Sub { .. }) {
         assert_eq!(
@@ -847,7 +847,7 @@ sub run {
         .collect();
     assert_eq!(config_methods.len(), 1, "should have 1 config accessor");
     assert_eq!(config_methods[0].package.as_deref(), Some("Moo::Service"));
-    let __r = fa.symbol_return_type_via_bag(config_methods[0].id, None);
+    let __r = fa.symbol_return_type_stated(config_methods[0].id, None);
     let return_type = __r.as_ref();
     if matches!(config_methods[0].detail, SymbolDetail::Sub { .. }) {
         assert_eq!(
@@ -919,13 +919,13 @@ has 'name';
     assert!(setter.is_some(), "should have a 1-param setter");
 
     // Getter: no return type (inferable from usage)
-    let __r = fa.symbol_return_type_via_bag(getter.unwrap().id, None);
+    let __r = fa.symbol_return_type_stated(getter.unwrap().id, None);
     let return_type = __r.as_ref();
     if let SymbolDetail::Sub { .. } = getter.unwrap().detail {
         assert!(return_type.is_none());
     }
     // Setter: fluent return
-    let __r = fa.symbol_return_type_via_bag(setter.unwrap().id, None);
+    let __r = fa.symbol_return_type_stated(setter.unwrap().id, None);
     let return_type = __r.as_ref();
     if let SymbolDetail::Sub { .. } = setter.unwrap().detail {
         assert_eq!(

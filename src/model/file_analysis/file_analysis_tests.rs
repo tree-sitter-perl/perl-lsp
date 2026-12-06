@@ -164,6 +164,7 @@ fn test_resolve_sub_return_type() {
                 opaque_return: false,
                 is_constant: false,
                 lexical: false,
+                returns_own_keys: false,
             },
             namespace: Namespace::Language,
             presentation: Default::default(),
@@ -385,7 +386,7 @@ fn join_lifts_a_plain_arm_into_an_optional() {
 #[test]
 fn join_of_keyed_hashes_is_commutative_and_sorted() {
     let hash = |ks: &[(&str, Option<InferredType>)]| InferredType::HashWithKeys {
-        keys: ks.iter().map(|(k, v)| (k.to_string(), v.clone().map(Box::new))).collect(),
+        keys: ks.iter().map(|(k, v)| (k.to_string(), v.clone().map(Held::new))).collect(),
         open: false,
     };
     let a = hash(&[("port", Some(InferredType::Numeric)), ("host", Some(InferredType::String))]);
@@ -709,7 +710,7 @@ fn test_phase5_dynamic_method_call_via_constant_folding() {
         })
         .expect("HashKeyDef host owned by get_config");
 
-    let indexed = fa.refs_to_symbol(def.id);
+    let indexed = key_access_refs(&fa, def.id);
     assert!(
         !indexed.is_empty(),
         "dynamic method call via $method='get_config' should link $c->{{host}} back to the def",
@@ -718,8 +719,8 @@ fn test_phase5_dynamic_method_call_via_constant_folding() {
 
 /// Cross-file consumer-side resolution (the phase-5 follow-up, unified).
 /// Consumer has `my $c = Imported::get_config(); $c->{host}`. At build
-/// time we don't know get_config returns HashRef. Enrichment stamps the
-/// access owner with the PRODUCER's package — no consumer-side synthetic
+/// time we don't know get_config returns HashRef. The access's owner,
+/// read with the index, is the PRODUCER's package — no consumer-side synthetic
 /// stub is materialized; the producer's real HashKeyDef is the single
 /// source. rename / references / goto-def all route cross-file through
 /// that owner edge.
@@ -773,7 +774,7 @@ sub get_config { return { host => 'h', port => 1, name => 'n' }; }
         "no consumer-side synthetic HashKeyDef should be injected (producer def is the source)",
     );
 
-    // Enrichment stamps the access owner with the producer's package, so the
+    // The access's owner, read with the index, is the producer's, so the
     // `$c->{host}` access reaches the producer's `host` def cross-file. This
     // owner edge is what rename / references / goto-def walk.
     let hka = fa
@@ -783,7 +784,7 @@ sub get_config { return { host => 'h', port => 1, name => 'n' }; }
         .expect("HashKeyAccess host");
     assert!(
         matches!(
-            hka.hash_key_owner(),
+            fa.key_owner(hka, Some(&idx)).iter().next().cloned(),
             Some(HashKeyOwner::Sub { package: Some(p), name })
                 if p == "TestExporter" && name == "get_config"
         ),
@@ -944,12 +945,12 @@ sub get_other  { return { secret => 's', token => 't' }; }
         .expect("HashKeyAccess host");
     assert!(
         matches!(
-            hka.hash_key_owner(),
+            fa.key_owner(hka, Some(&idx)).iter().next().cloned(),
             Some(HashKeyOwner::Sub { package: Some(p), name })
                 if p == "Cfg" && name == "get_config"
         ),
-        "called import keeps its enrichment owner stamp, got {:?}",
-        hka.hash_key_owner(),
+        "called import's keys are its producer's, got {:?}",
+        fa.key_owner(hka, Some(&idx)).iter().next().cloned(),
     );
     // ...and hash-key completion for its receiver still answers cross-file.
     let keys: std::collections::HashSet<String> = fa
@@ -1011,7 +1012,7 @@ fn test_phase5_demo_file_shape_resolves_all_access_sites() {
         })
         .expect("Demo::phase5::get_config's HashKeyDef `host`");
 
-    let indexed = fa.refs_to_symbol(def_host.id);
+    let indexed = key_access_refs(&fa, def_host.id);
     // Two $c->{host} accesses — both should resolve to the same def.
     assert_eq!(
         indexed.len(),
@@ -1033,7 +1034,7 @@ fn test_phase5_demo_file_shape_resolves_all_access_sites() {
                 } if name == "get_config")
         })
         .expect("HashKeyDef port");
-    let port_refs = fa.refs_to_symbol(def_port.id);
+    let port_refs = key_access_refs(&fa, def_port.id);
     assert_eq!(
         port_refs.len(),
         1,
@@ -1069,7 +1070,7 @@ fn test_phase5_qualified_sub_call_links_hash_key_access() {
         })
         .expect("HashKeyDef host owned by Sub{Some(Demo::phase5), get_config}");
 
-    let indexed = fa.refs_to_symbol(def.id);
+    let indexed = key_access_refs(&fa, def.id);
     assert!(
             !indexed.is_empty(),
             "qualified call `Demo::phase5::get_config()` should link $c->{{host}} to the def via refs_by_target",
@@ -1108,7 +1109,7 @@ fn test_phase5_hash_key_owner_flows_through_intermediate_sub() {
 
     // The access $c->{host} must link to this def, even though $c was
     // bound to chain_helper() (the intermediate sub with no keys).
-    let indexed = fa.refs_to_symbol(def.id);
+    let indexed = key_access_refs(&fa, def.id);
     assert!(
         !indexed.is_empty(),
         "chain_helper → get_config delegation should flow $c->{{host}} to get_config's HashKeyDef",
@@ -1144,7 +1145,7 @@ fn test_phase5_hash_key_access_links_to_def_symbol() {
     let def_id = def.unwrap().id;
 
     // The `$cfg->{host}` access should be indexed under this symbol.
-    let indexed = fa.refs_to_symbol(def_id);
+    let indexed = key_access_refs(&fa, def_id);
     assert!(
         !indexed.is_empty(),
         "refs_by_target should index $cfg->{{host}} access under the HashKeyDef, got empty"
@@ -1584,27 +1585,10 @@ sub boot {
         "#,
     );
 
-    let mut keys = fa.mutated_keys_on_class("Mojolicious::Routes::Route");
+    let mut keys = fa.mutated_keys_on_class("Mojolicious::Routes::Route", None);
     keys.sort();
-    // Depending on how owners resolve (Class vs Sub), we expect at
-    // least two of the three writes to surface. Exact set is a
-    // function of HashKeyOwner resolution, which isn't in scope
-    // for this spike — just assert the helper plumbs through and
-    // something lands.
-    assert!(
-        !keys.is_empty(),
-        "expected some mutated keys for Mojolicious::Routes::Route, got {:?} \
-             (hash-key witnesses in bag: {})",
-        keys,
-        fa.witnesses
-            .all()
-            .iter()
-            .filter(|w| matches!(
-                &w.attachment,
-                crate::model::witnesses::WitnessAttachment::HashKey { .. }
-            ))
-            .count(),
-    );
+    // `$self` is the class's instance, so every write is the class's.
+    assert_eq!(keys, ["counter", "custom", "name"]);
 }
 
 /// Fluent chain through `resolve_expression_type` public path:
@@ -1783,7 +1767,7 @@ sub disagree {
         .iter()
         .find(|s| s.name == "choose" && matches!(s.kind, SymKind::Sub))
         .expect("sub choose");
-    let return_type = fa.symbol_return_type_via_bag(choose.id, None);
+    let return_type = fa.symbol_return_type_stated(choose.id, None);
     assert!(
         matches!(&return_type, Some(InferredType::FirstParam { package }) if package == "MyApp::Widget")
             || matches!(&return_type, Some(InferredType::ClassName(n)) if n == "MyApp::Widget"),
@@ -1796,7 +1780,7 @@ sub disagree {
         .iter()
         .find(|s| s.name == "literal_mix" && matches!(s.kind, SymKind::Sub))
         .expect("sub literal_mix");
-    let return_type = fa.symbol_return_type_via_bag(literal.id, None);
+    let return_type = fa.symbol_return_type_stated(literal.id, None);
     assert_eq!(
         return_type,
         Some(InferredType::Numeric),
@@ -1808,7 +1792,7 @@ sub disagree {
         .iter()
         .find(|s| s.name == "disagree" && matches!(s.kind, SymKind::Sub))
         .expect("sub disagree");
-    let return_type = fa.symbol_return_type_via_bag(disagree.id, None);
+    let return_type = fa.symbol_return_type_stated(disagree.id, None);
     assert_eq!(
         return_type,
         Some(join(&InferredType::Numeric, &InferredType::String, &Unordered)),
@@ -1892,12 +1876,7 @@ sub mix {
     let reg = ReducerRegistry::with_defaults();
 
     let att_p = WitnessAttachment::Symbol(pick_sym.id);
-    let q_p = ReducerQuery {
-        args: Default::default(),        attachment: &att_p,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let q_p = ReducerQuery::new(&att_p, FrameworkFact::Plain, None);
     assert_eq!(
         reg.query(&fa.witnesses, &q_p),
         ReducedValue::Type(InferredType::Numeric),
@@ -1905,12 +1884,7 @@ sub mix {
     );
 
     let att_m = WitnessAttachment::Symbol(mix_sym.id);
-    let q_m = ReducerQuery {
-        args: Default::default(),        attachment: &att_m,
-        point: None,
-        framework: FrameworkFact::Plain,
-        arity_hint: None, receiver: None, context: None,
-    };
+    let q_m = ReducerQuery::new(&att_m, FrameworkFact::Plain, None);
     assert_eq!(
         reg.query(&fa.witnesses, &q_m),
         ReducedValue::Type(join(&InferredType::Numeric, &InferredType::String, &Unordered)),
@@ -2130,7 +2104,7 @@ fn test_route_controller_token_resolves_cross_file() {
     let app = build_fa_from_source(
         r#"
         package Some::App;
-        use Mojolicious::Lite;
+        use Mojo::Base 'Mojolicious';
         sub startup {
             my $self = shift;
             $self->routes->get('/users')->to('users#list');
@@ -2150,7 +2124,7 @@ fn test_route_controller_token_resolves_cross_file() {
         "#,
     );
 
-    let idx = ModuleIndex::new_for_test();
+    let idx = crate::index::module_index::stub_index::with_mojo_stubs();
     idx.register_workspace_module(
         std::path::PathBuf::from("/tmp/Some_App_Controller_Users.pm"),
         Arc::new(controller),
@@ -2161,7 +2135,7 @@ fn test_route_controller_token_resolves_cross_file() {
         .iter()
         .find(|r| {
             r.target_name == "list"
-                && matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.text() == "Users")
+                && marked_token(&app, r, &idx).as_deref() == Some("Users")
         })
         .expect("plugin emits MethodCall {invocant: users, method: list} for ->to('users#list')");
 
@@ -2227,7 +2201,7 @@ fn test_partial_route_brand_composes_with_camelize_cross_file() {
         "#,
     );
 
-    let idx = ModuleIndex::new_for_test();
+    let idx = crate::index::module_index::stub_index::with_mojo_stubs();
     idx.register_workspace_module(
         std::path::PathBuf::from("/tmp/GenericCo_Controller_Alerts.pm"),
         Arc::new(alerts),
@@ -2246,7 +2220,7 @@ fn test_partial_route_brand_composes_with_camelize_cross_file() {
             .iter()
             .find(|r| {
                 r.target_name == action
-                    && matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.text() == "Alerts")
+                    && marked_token(&app, r, &idx).as_deref() == Some("Alerts")
             })
             .unwrap_or_else(|| {
                 panic!("partial ->to('#{action}') should emit MethodCall {{invocant: Alerts (camelized), method: {action}}}")
@@ -2267,7 +2241,7 @@ fn test_partial_route_brand_composes_with_camelize_cross_file() {
         .iter()
         .find(|r| {
             r.target_name == "index"
-                && matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.text() == "Billing")
+                && marked_token(&app, r, &idx).as_deref() == Some("Billing")
         })
         .expect("sibling group partial ->to('#index') should inherit `billing` (camelized)");
     assert_eq!(
@@ -2288,7 +2262,7 @@ fn test_route_controller_token_disambiguates_by_ownership() {
     let app = build_fa_from_source(
         r#"
         package Some::App;
-        use Mojolicious::Lite;
+        use Mojo::Base 'Mojolicious';
         sub startup {
             my $self = shift;
             $self->routes->get('/r')->to('reports#monthly');
@@ -2314,7 +2288,7 @@ fn test_route_controller_token_disambiguates_by_ownership() {
         "#,
     );
 
-    let idx = ModuleIndex::new_for_test();
+    let idx = crate::index::module_index::stub_index::with_mojo_stubs();
     idx.register_workspace_module(
         std::path::PathBuf::from("/tmp/Alpha_Reports.pm"),
         Arc::new(decoy),
@@ -2329,7 +2303,7 @@ fn test_route_controller_token_disambiguates_by_ownership() {
         .iter()
         .find(|r| {
             r.target_name == "monthly"
-                && matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.text() == "Reports")
+                && marked_token(&app, r, &idx).as_deref() == Some("Reports")
         })
         .expect("MethodCall for ->to('reports#monthly')");
 
@@ -2628,6 +2602,27 @@ fn ref_of_an_unblessed_value_stays_a_string() {
     let fa = build_fa_from_source("my $h = {};\nmy $t = ref $h;\nmy $u = ref($h) || 'HASH';\n1;\n");
     assert!(fa.inferred_type_via_bag_ctx("$t", crate::model::witnesses::ReadPoint::position(Point { row: 3, column: 0 }), None).is_some_and(|t| t.is_string()));
     assert!(fa.inferred_type_via_bag_ctx("$u", crate::model::witnesses::ReadPoint::position(Point { row: 3, column: 0 }), None).is_some_and(|t| t.is_string()));
+}
+
+#[test]
+fn a_bless_into_a_string_that_names_no_class_builds_no_string() {
+    // `ref $obj` of a plain parameter spells a class no one has named yet:
+    // the blessed value is unknown, never the string. A string that does
+    // name one (`ref` of a value held here, or of the argument a call
+    // passes) still builds that class.
+    let fa = build_fa_from_source(
+        "package Cart;\nsub new { bless { items => [] }, shift }\npackage main;\n\
+         sub copy_of { my ($obj) = @_; return bless { %$obj }, ref $obj }\n\
+         sub kind_of { my ($obj, $kind) = @_; return bless {}, $kind }\n\
+         sub twin { my $c = Cart->new; return bless {}, ref $c }\n\
+         my $c2 = copy_of(Cart->new);\nmy $c3 = copy_of();\n1;\n",
+    );
+    let at = |var: &str| fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row: 8, column: 0 }), None);
+    assert_eq!(fa.sub_return_type_at_arity("copy_of", None), None);
+    assert_eq!(fa.sub_return_type_at_arity("kind_of", None), None);
+    assert_eq!(fa.sub_return_type_at_arity("twin", None), Some(InferredType::ClassName("Cart".into())));
+    assert_eq!(at("$c2"), Some(InferredType::ClassName("Cart".into())), "the call's argument names the class");
+    assert_eq!(at("$c3"), None, "a call that passes nothing names no class");
 }
 
 #[test]
@@ -3542,8 +3537,8 @@ shop->buy;
         "#,
     );
     let point = Point { row: 7, column: 6 };
-    assert_eq!(fa.invocant_text_classes(Some("shop"), point).single(), Some("Shop"));
-    assert_eq!(fa.invocant_text_type("shop", point), Some(InferredType::ClassName("Shop".into())));
+    assert_eq!(fa.invocant_text_classes(Some("shop"), point, None).single(), Some("Shop"));
+    assert_eq!(fa.invocant_text_type("shop", point, None), Some(InferredType::ClassName("Shop".into())));
 }
 
 /// A receiver reassigned in its method dispatches on its new value: the
@@ -3565,7 +3560,7 @@ sub m {
         "#,
     );
     let point = Point { row: 9, column: 10 };
-    assert_eq!(fa.invocant_text_classes(Some("$self"), point).single(), Some("Other"));
+    assert_eq!(fa.invocant_text_classes(Some("$self"), point, None).single(), Some("Other"));
 }
 
 /// Demand is what a file uses: its imports, its parents, and every package
@@ -3618,11 +3613,11 @@ fn call_arg_key_owner_comes_from_its_call_and_a_nested_deref_stays_out() {
     let (arg, deref): (Vec<&Ref>, Vec<&Ref>) = keys.into_iter().partition(|r| r.arg_key_call().is_some());
     assert_eq!((arg.len(), deref.len()), (1, 1), "one call-bound arg key, one deref");
     assert_eq!(
-        fa.deferred_hash_key_owner(arg[0], None),
+        fa.deferred_hash_key_owner(arg[0], None).single().cloned(),
         Some(HashKeyOwner::named_input(Some("Foo".into()), "new")),
     );
     // The deref only sits inside the call's arguments; it is `$h`'s key.
-    assert_eq!(fa.deferred_hash_key_owner(deref[0], None), None);
+    assert_eq!(fa.deferred_hash_key_owner(deref[0], None).single().cloned(), Some(HashKeyOwner::Variable { name: "$h".into(), def_scope: ScopeId(0) }));
 }
 
 // ---- Named arguments: a call's keys are what the callee takes ----
@@ -3759,7 +3754,7 @@ fn row_types_keep_their_size() {
     assert!(size_of::<InferredType>() <= 160, "InferredType: {}", size_of::<InferredType>());
     assert!(size_of::<Witness>() <= 336, "Witness: {}", size_of::<Witness>());
     assert!(size_of::<Ref>() <= 376, "Ref: {}", size_of::<Ref>());
-    assert!(size_of::<SymbolDetail>() <= 80, "SymbolDetail: {}", size_of::<SymbolDetail>());
+    assert!(size_of::<SymbolDetail>() <= 88, "SymbolDetail: {}", size_of::<SymbolDetail>());
     assert!(size_of::<Symbol>() <= 416, "Symbol: {}", size_of::<Symbol>());
 }
 
@@ -3767,6 +3762,28 @@ fn row_types_keep_their_size() {
 fn render_type_hints(src: &str) -> Vec<String> {
     let fa = build_fa_from_source(src);
     fa.type_hints(Point { row: 0, column: 0 }..=Point { row: usize::MAX, column: usize::MAX }, None).into_iter().map(|h| format!("{}: {}", h.at.row + 1, h.label)).collect()
+}
+
+/// A hint writes a shape as its keys alone: an editor cuts a hint at a
+/// few dozen characters, and hover on the same name carries the values.
+#[test]
+fn type_hints_write_shapes_as_their_keys() {
+    let src = "\
+package main;
+sub totals { my $s = 1; return { subtotal => $s, discount => 0, total => $s } }
+sub chain { my $n = { job => 'a', next => undef }; $n = { job => 'b', next => $n }; return $n }
+sub wide { return { a => 1, b => 2, c => 3, d => 4, e => 5 } }
+my $t = totals();
+";
+    assert_eq!(
+        render_type_hints(src),
+        vec![
+            "2: → { subtotal, discount, total }",
+            "3: → { job, next }",
+            "4: → { a, b, c, d, … }",
+            "5: : { subtotal, discount, total }",
+        ],
+    );
 }
 
 /// A hint shows only what the declaration doesn't already spell
@@ -3865,7 +3882,7 @@ fn key_owner_of(fa: &FileAnalysis, key: &str, row: usize, idx: Option<&dyn Cross
         .iter()
         .find(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }) && r.target_name == key && r.span.start.row == row)
         .unwrap_or_else(|| panic!("no access to key {key} on row {row}"));
-    fa.key_owner(r, idx)
+    fa.key_owner(r, idx).iter().next().cloned()
 }
 
 fn sub_owner(package: &str, name: &str) -> Option<HashKeyOwner> {
@@ -3926,6 +3943,17 @@ fn returned_call_delegates_key_ownership_to_its_callee() {
     assert_eq!(key_owner_of(&fa, "host", 4, None), sub_owner("main", "get_config"));
 }
 
+/// The class token a route's MethodCall reads off its `->to(...)` value's
+/// marks at query time.
+fn marked_token(fa: &FileAnalysis, r: &Ref, idx: &crate::index::module_index::ModuleIndex) -> Option<String> {
+    match &r.kind {
+        RefKind::MethodCall { invocant: crate::model::conventions::Invocant::Marked(m), .. } => {
+            fa.mark_at(m.value, &m.plugin, &m.key, Some(idx))
+        }
+        _ => None,
+    }
+}
+
 /// A sub that returns a lexical returns its keys: the literal's and the
 /// later write's, by `return` or as the last statement, and each key's first
 /// site is its def.
@@ -3943,4 +3971,101 @@ fn returned_variable_keys_are_the_subs() {
     };
     assert_eq!(keys("cfg"), ["host", "port"]);
     assert_eq!(keys("tail"), ["a", "b"]);
+}
+
+/// A scope answers a fact about a file or a class with its index's answer:
+/// another file's stored conclusions, its fingerprint, the flush epoch. It
+/// answered for the index before, so a query through a scope never used a
+/// stored answer and decoded instead.
+#[test]
+fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
+    use std::sync::Arc;
+    struct Holds;
+    impl CrossFileLookup for Holds {
+        crate::model::file_analysis::lookup_defaults!(
+            identity, resolution_epoch, restamp_owed, closedness_certificate,
+            store_closedness_certificate, callable_ends, member_ends, get_cached_scoped,
+            def_candidates, leaf_def_candidates, module_member_target, visible_def_candidates,
+            visible_def_candidates_widening, candidate_defining_sub,
+            candidate_defining_sub_in_package, bag_present, enriched_present, serves_enriched,
+            whole_present, symbols_present, sweep_consult_answer, remember_sweep_consult,
+            candidate_may_declare, candidate_bag_may_answer, refs_present, ref_candidate_paths,
+            ref_indexed_paths, prefetch_refs, cached_by_path, parents_cached, module_has_symbol,
+            search_roots, file_role, workspace_root_path, module_path_cached, is_scoped,
+            visibility_scope, flat_scope, for_each_cached_file, for_each_workspace_file,
+            for_each_entity_bridged_to_named, for_each_handler_bridged_to,
+            direct_specializations_of, includers_of, visible_defs_with_prefix, defs_with_prefix,
+        );
+        fn flush_epoch(&self) -> u64 {
+            7
+        }
+        fn class_is_bridged_to(&self, _class: &str) -> bool {
+            false
+        }
+        fn surface_fingerprint_of(&self, _path: &std::path::Path) -> Option<u64> {
+            Some(9)
+        }
+        fn conclusions_for(
+            &self,
+            _path: &std::path::Path,
+        ) -> Option<Arc<crate::model::witnesses::ConclusionMap>> {
+            Some(Arc::new(crate::model::witnesses::ConclusionMap::default()))
+        }
+        fn complete_module_names(&self, _prefix: &str) -> Vec<(String, bool)> {
+            vec![("Shop::Cart".into(), true)]
+        }
+        fn get_cached(&self, _m: &str) -> Option<Arc<CachedModule>> {
+            None
+        }
+        fn modules_with_symbol(&self, _n: &str) -> Vec<String> {
+            Vec::new()
+        }
+        fn find_exporters(&self, _n: &str) -> Vec<String> {
+            Vec::new()
+        }
+        fn defining_module_cached(&self, _e: &str, _n: &str) -> Option<Arc<CachedModule>> {
+            None
+        }
+        fn module_declaring_method_in_package(&self, _n: &str, _c: &str) -> Option<String> {
+            None
+        }
+        fn for_each_cached(&self, _f: &mut dyn FnMut(&str, &Arc<CachedModule>)) {}
+        fn for_each_reexport_module(
+            &self,
+            _s: Vec<String>,
+            _v: &mut dyn FnMut(&Arc<CachedModule>) -> std::ops::ControlFlow<()>,
+        ) {
+        }
+        fn for_each_entity_bridged_to(
+            &self,
+            _c: &str,
+            _f: &mut dyn FnMut(&str, &Arc<CachedModule>, &Symbol) -> std::ops::ControlFlow<()>,
+        ) {
+        }
+        fn direct_children_of(&self, _c: &str) -> Vec<(String, String)> {
+            Vec::new()
+        }
+        fn for_each_loader_shape(&self, _f: &mut dyn FnMut(&str, &InferredType)) {}
+    }
+    let fa = build_fa_from_source("package Shop::Order;\nsub total { $_[0]->{cart}->total }\n");
+    let scope = ScopedLookup::for_origin(&Holds, &fa, None, PackVisibility::Host);
+    let other = std::path::Path::new("/lib/Shop/Cart.pm");
+    assert!(scope.conclusions_for(other).is_some(), "another file's stored answers");
+    assert_eq!(scope.surface_fingerprint_of(other), Some(9));
+    assert_eq!(scope.flush_epoch(), 7);
+    assert!(!scope.class_is_bridged_to("Shop::Cart"));
+    assert_eq!(scope.complete_module_names("Shop"), vec![("Shop::Cart".to_string(), true)]);
+}
+
+/// The key accesses a `HashKeyDef`'s occurrences reach (its references,
+/// owner read at query time).
+fn key_access_refs(fa: &FileAnalysis, def: SymbolId) -> Vec<usize> {
+    let at = fa.symbol(def).selection_span.start;
+    let spans: std::collections::HashSet<Span> = fa.find_occurrences(at, None).into_iter().map(|(s, _)| s).collect();
+    fa.refs()
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches!(r.kind, RefKind::HashKeyAccess { .. }) && spans.contains(&r.span))
+        .map(|(i, _)| i)
+        .collect()
 }

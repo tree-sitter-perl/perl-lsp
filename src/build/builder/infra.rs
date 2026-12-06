@@ -53,11 +53,9 @@ impl<'a> Builder<'a> {
     /// Package/class name surrounding `node`. Reads the innermost
     /// containing scope's `package` field — set on both
     /// `package Foo;` and `class Foo { … }` entries, so this works
-    /// for either flavor of class declaration. Used by
-    /// `invocant_type_at_node` for `$self` / `shift` / `__PACKAGE__`
-    /// resolution post-walk, where `self.current_package` is stale
-    /// (it holds the walk's last-opened package, not the one
-    /// containing the node we're querying).
+    /// for either flavor of class declaration. Post-walk,
+    /// `self.current_package` is stale (it holds the walk's
+    /// last-opened package, not the one containing the node).
     pub(super) fn package_for_node(&self, node: Node<'a>) -> Option<String> {
         let scope_id = self.scope_at_point(node.start_position());
         let mut cur = Some(scope_id);
@@ -72,34 +70,20 @@ impl<'a> Builder<'a> {
     }
 
     /// A bare `shift` consumes `@_`'s head: from the call's end the window
-    /// is the tail, latest-wins like any rebind. Only a shift that certainly
-    /// ran, in no arm of its sub (`control::arm_around`), keeps the window
-    /// known; any other opens it, so later reads answer unknown.
+    /// is the tail. Recorded here and laid by `seed_arg_window`, which
+    /// knows the window it opened. Only a shift that certainly ran, in no
+    /// arm of its sub (`control::arm_around`), keeps the window known; any
+    /// other opens it, so later reads answer unknown.
     pub(super) fn consume_arg_head(&mut self, node: Node<'a>) {
         let Some(scope) = self.enclosing_sub_scope() else { return };
         let conditional = super::control::arm_around(self.syntax, self.source, node, super::control::ArmBound::Sub).is_some();
-        let tail = match self.arg_window_at(node) {
-            Some(InferredType::Sequence(v)) if !conditional => v.into_iter().skip(1).collect(),
-            _ => Vec::new(),
-        };
-        // The slot the window starts at in what a call passes: one past every
-        // shift before this one, while each certainly ran.
-        let mut from = Some(1u32);
-        for (s, _, c) in &self.arg_head_consumes {
-            if *s == scope {
-                from = from.filter(|_| !c).map(|k| k + 1);
-            }
-        }
-        let at = node.end_position();
-        self.arg_head_consumes.push((scope, at, conditional));
-        self.push_arg_window(scope, Span { start: at, end: at }, tail, from.filter(|_| !conditional));
+        self.arg_head_consumes.push((scope, node.end_position(), conditional));
     }
 
-    /// Seed `scope`'s argument window at `span` with `window`. A seed laid
-    /// after the walk follows the walk's shifts in the bag, and the
-    /// variable fold is latest-wins in bag order, so the scope's shifts
-    /// are replayed after it: each consumes the head of the window it
-    /// follows, as `consume_arg_head` did at its own point.
+    /// Seed `scope`'s argument window at `span` with `window`, then the
+    /// window after each of the scope's shifts: each consumes the head of
+    /// the window it follows. The window's values are the builder's own,
+    /// so its tails are computed here, never read back from the bag.
     // TODO(source-order-fold): evaluate making the variable fold latest-wins
     // by source position (on the whole-program branch, design/whole-program-residuals.md);
     // a late seed would then lose to the shifts below it and this replay goes.
@@ -135,7 +119,7 @@ impl<'a> Builder<'a> {
             variable: "@_".into(),
             scope,
             constraint_span: span,
-            inferred_type: InferredType::Sequence(window.clone()),
+            inferred_type: InferredType::Sequence(window.clone().into()),
         });
         self.push_witness(Witness {
             attachment: WitnessAttachment::Variable { name: "@_".into(), scope },
@@ -191,13 +175,6 @@ impl<'a> Builder<'a> {
     /// Where a read of `node` asks.
     pub(super) fn read_point_of(&self, node: Node<'a>) -> crate::model::witnesses::ReadPoint {
         crate::model::witnesses::ReadPoint { at: node.start_position(), skips: self.runs_before(node) }
-    }
-
-    /// `@_`'s argument window at `node`'s own point: the sub-entry shape
-    /// with every earlier straight-line `shift` consumed. `None` outside a
-    /// sub, or after a shift that may not have run.
-    pub(super) fn arg_window_at(&self, node: Node<'a>) -> Option<InferredType> {
-        self.bag_query_variable("@_", self.scope_at_point(node.start_position()), self.read_point_of(node))
     }
 
     /// Innermost scope containing `point`: `innermost_scope_at` over the
@@ -612,5 +589,42 @@ impl<'s> ScopeCursor<'s> {
             self.open.pop();
         }
         self.open.last().map_or(ScopeId(0), |s| s.id)
+    }
+}
+
+impl<'a> Builder<'a> {
+    /// The active topic-route DSL, when a plugin declared one whose
+    /// gating module is in scope. Core knows no names — the plugin
+    /// manifest carries the module, the verbs, and the scope function.
+    pub(super) fn active_topic_dsl(&self) -> Option<&plugin::TopicRouteDsl> {
+        self.topic_dsls.iter().find(|d| {
+            self.package_uses
+                .values()
+                .any(|ms| ms.iter().any(|m| *m == d.module))
+        })
+    }
+
+    /// Transitive parent walk within the current file. Depth-limited like
+    /// `resolve_method_in_ancestors`. Returns parents in BFS order. Used
+    /// for plugin trigger matching so a class that transitively extends
+    /// `Mojo::EventEmitter` (via an intermediate base) still fires its
+    /// plugins — matches Perl's own MRO behavior.
+    pub(super) fn transitive_parents(&self, pkg: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut stack: Vec<String> = self.package_parents.get(pkg).cloned().unwrap_or_default();
+        let mut depth = 0;
+        while let Some(p) = stack.pop() {
+            if depth > 20 { break; }
+            if !seen.insert(p.clone()) { continue; }
+            out.push(p.clone());
+            if let Some(grandparents) = self.package_parents.get(&p) {
+                for gp in grandparents {
+                    stack.push(gp.clone());
+                }
+            }
+            depth += 1;
+        }
+        out
     }
 }

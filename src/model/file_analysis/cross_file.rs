@@ -291,15 +291,15 @@ impl<'a> SubInfo<'a> {
     /// declaration states one, else what the body makes of it, through the
     /// canonical bag-aware query so framework rules (Mojo `$self` etc.)
     /// apply consistently across every consumer.
-    pub fn param_inferred_type(&self, param_name: &str) -> Option<InferredType> {
+    pub fn param_inferred_type(&self, param_name: &str, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
         let declared = match &self.primary.detail {
             SymbolDetail::Sub { params, .. } => params
                 .iter()
                 .find(|p| p.name == param_name)
-                .and_then(|p| self.analysis.param_declared_type(p, None)),
+                .and_then(|p| self.analysis.param_declared_type(p, idx)),
             _ => None,
         };
-        declared.or_else(|| self.analysis.inferred_type_via_bag(param_name, self.primary.span.end))
+        declared.or_else(|| self.analysis.inferred_type_via_bag_ctx(param_name, crate::model::witnesses::ReadPoint::position(self.primary.span.end), idx))
     }
 }
 
@@ -463,7 +463,43 @@ pub enum MemberEnds {
     Declared(crate::model::witnesses::Ends),
 }
 
+/// Every `Handler` symbol a dispatch naming `key` reaches in an indexed
+/// file, with the file holding it — THE registration gather hover and
+/// dispatch goto-def share. Candidates are the files fed under the name
+/// plus the row store's: a file that declares no package (a script
+/// calling `$obj->on(...)`) is fed under no module name, and only its
+/// rows find it.
+pub fn handler_registrations(idx: &dyn CrossFileLookup, key: super::HandlerKey<'_>) -> Vec<(std::sync::Arc<CachedModule>, super::Symbol)> {
+    let name = key.name;
+    let mut files: Vec<std::sync::Arc<CachedModule>> = idx
+        .modules_with_symbol(name)
+        .iter()
+        .flat_map(|module| idx.visible_def_candidates(module))
+        .collect();
+    files.extend(idx.ref_candidate_paths(&[name.to_string()]).iter().filter_map(|path| idx.cached_by_path(path)));
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.dedup_by(|a, b| a.path == b.path);
+    let mut out = Vec::new();
+    for cached in files {
+        let held = idx.symbols_present(&cached);
+        for sym in held.symbols() {
+            if super::handler_answers_in(idx, &cached, &held, sym, key) {
+                out.push((cached.clone(), sym.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// What the index answers a cross-file read. No method has a default: an
+/// implementor spells each one or names it in `lookup_defaults!`, and a
+/// "default" in the docs below is that macro's answer.
 pub trait CrossFileLookup {
+    /// Which index this is, for scopes and sessions keyed by the index they
+    /// were opened on. A handle over an index (`witnesses::IndexReads`)
+    /// answers its index's identity, so reading through it keeps those keys.
+    fn identity(&self) -> usize;
+
     /// Monotone validity counter for everything a cross-file walk reads —
     /// registrations, freshness records, cache-slot/loader-shape swaps.
     /// The resolution session memoizes consult ANSWERS against it: any
@@ -472,9 +508,7 @@ pub trait CrossFileLookup {
     /// don't memoize) — a constant is sound because the memo only ever
     /// widens invalidation, never narrows it, and an immutable index has
     /// nothing to invalidate.
-    fn resolution_epoch(&self) -> u64 {
-        0
-    }
+    fn resolution_epoch(&self) -> u64;
 
     /// Is a MethodCall re-stamp owed for `path`, last stamped at
     /// `stamped_at`?
@@ -497,15 +531,11 @@ pub trait CrossFileLookup {
     /// `dirty_consumers` never marks anyone, and the skip would then be
     /// wrong. New and deleted files are covered because registration and
     /// removal already route through `record_and_dirty`.
-    fn restamp_owed(&self, _path: &std::path::Path, _stamped_at: Option<u64>) -> bool {
-        true
-    }
+    fn restamp_owed(&self, _path: &std::path::Path, _stamped_at: Option<u64>) -> bool;
 
     /// The monotone flush clock a stamp records itself against. Sessional and
     /// deliberately not persisted — see `FileAnalysis::stamped_at`.
-    fn flush_epoch(&self) -> u64 {
-        0
-    }
+    fn flush_epoch(&self) -> u64;
     /// Does ANY file bridge plugin-synthesized entities onto `class`?
     ///
     /// The guard on every conclusion form that encodes "everything before the
@@ -527,9 +557,7 @@ pub trait CrossFileLookup {
     /// Defaults to `true` — the conservative answer. An index that cannot say
     /// makes its callers decode rather than trust, which is slow and never
     /// wrong.
-    fn class_is_bridged_to(&self, _class: &str) -> bool {
-        true
-    }
+    fn class_is_bridged_to(&self, _class: &str) -> bool;
 
     /// The surface fingerprint the freshness index currently records for
     /// `path`, if any.
@@ -540,9 +568,7 @@ pub trait CrossFileLookup {
     /// and the caller declines to certify. Defaulted for the same reason
     /// `conclusions_for` is: an index without one simply never certifies,
     /// which is the fail-open direction.
-    fn surface_fingerprint_of(&self, _path: &std::path::Path) -> Option<u64> {
-        None
-    }
+    fn surface_fingerprint_of(&self, _path: &std::path::Path) -> Option<u64>;
 
     /// This class's cached closedness certificate, if one was minted and is
     /// still resident. `None` means "mint it if you want one" — never "this
@@ -550,9 +576,7 @@ pub trait CrossFileLookup {
     fn closedness_certificate(
         &self,
         _class: &str,
-    ) -> Option<std::sync::Arc<crate::model::witnesses::ClosednessCertificate>> {
-        None
-    }
+    ) -> Option<std::sync::Arc<crate::model::witnesses::ClosednessCertificate>>;
 
     /// Remember a freshly minted certificate. Defaulted to a no-op: an impl
     /// with nowhere to put it re-mints, which costs a walk the consult had
@@ -561,8 +585,7 @@ pub trait CrossFileLookup {
         &self,
         _class: &str,
         _cert: std::sync::Arc<crate::model::witnesses::ClosednessCertificate>,
-    ) {
-    }
+    );
 
     /// This file's baked conclusions, if the store has them at the reader's
     /// pinned generation.
@@ -577,21 +600,15 @@ pub trait CrossFileLookup {
     fn conclusions_for(
         &self,
         _path: &std::path::Path,
-    ) -> Option<std::sync::Arc<crate::model::witnesses::ConclusionMap>> {
-        None
-    }
+    ) -> Option<std::sync::Arc<crate::model::witnesses::ConclusionMap>>;
     /// How a call to a callable named `name` defined in another indexed
     /// file ends, from what each declaring file alone says: `None` when
     /// none is known not to come back (the top).
-    fn callable_ends(&self, _name: &str) -> Option<crate::model::witnesses::Ends> {
-        None
-    }
+    fn callable_ends(&self, _name: &str) -> Option<crate::model::witnesses::Ends>;
     /// How a call to the `name` that `class` itself defines ends, from the
     /// files that provide `class`. `Unknown` where nothing indexed provides
     /// it.
-    fn member_ends(&self, _class: &str, _name: &str) -> MemberEnds {
-        MemberEnds::Unknown
-    }
+    fn member_ends(&self, _class: &str, _name: &str) -> MemberEnds;
     fn get_cached(&self, module_name: &str) -> Option<std::sync::Arc<CachedModule>>;
     /// `get_cached` scoped to a querying file's VISIBILITY set (its own path +
     /// its `#include` closure) — see `ModuleIndex::get_cached_scoped`. Default:
@@ -602,31 +619,23 @@ pub trait CrossFileLookup {
         &self,
         module_name: &str,
         _visible: &std::collections::HashSet<String>,
-    ) -> Option<std::sync::Arc<CachedModule>> {
-        self.get_cached(module_name)
-    }
+    ) -> Option<std::sync::Arc<CachedModule>>;
     /// EVERY cached file defining `name` (the pack index's full candidate
     /// table), not just the one-winner `get_cached` view — for consumers that
     /// must weigh candidates themselves (definition-over-prototype). Default:
     /// the winner alone.
-    fn def_candidates(&self, name: &str) -> Vec<std::sync::Arc<CachedModule>> {
-        self.get_cached(name).into_iter().collect()
-    }
+    fn def_candidates(&self, name: &str) -> Vec<std::sync::Arc<CachedModule>>;
     /// The files declaring a use-map class whose LEAF is `leaf`, under any
     /// namespace — the widening relation, read only where nothing indexed
     /// declares an identity (`ScopedLookup::use_map_candidates`). Kept apart
     /// from `def_candidates` so a leaf never answers a name lookup or wins
     /// a name slot. Path-ordered. Default: none, so nothing widens.
-    fn leaf_def_candidates(&self, _leaf: &str) -> Vec<std::sync::Arc<CachedModule>> {
-        Vec::new()
-    }
+    fn leaf_def_candidates(&self, _leaf: &str) -> Vec<std::sync::Arc<CachedModule>>;
     /// The identity a module member names (`click.Group` → `click.core.Group`,
     /// `FileAnalysis::module_members`) in the files this lookup holds; one
     /// hop — `ScopedLookup::use_map_candidates` follows a chain. Default:
     /// none, so no member resolves.
-    fn module_member_target(&self, _member: &str) -> Option<String> {
-        None
-    }
+    fn module_member_target(&self, _member: &str) -> Option<String>;
     /// `def_candidates` AS SEEN from the querying scope — the forward-
     /// resolution face of the candidate table. Raw indexes pass the full
     /// relation through; `ScopedLookup` narrows a CLOSURE-scoped origin
@@ -636,9 +645,7 @@ pub trait CrossFileLookup {
     /// package relation is name → MANY files by design) passes the relation
     /// through — Perl's own visibility tier plugs into `CandidateSet::scoped`
     /// when it lands, never into a second mechanism here.
-    fn visible_def_candidates(&self, name: &str) -> Vec<std::sync::Arc<CachedModule>> {
-        self.def_candidates(name)
-    }
+    fn visible_def_candidates(&self, name: &str) -> Vec<std::sync::Arc<CachedModule>>;
     /// `visible_def_candidates` with its verdict: `Widened` when the name is
     /// an identity nothing indexed declares and the candidates are the
     /// same-leaf classes of other namespaces — the over-approximation dirty
@@ -649,9 +656,7 @@ pub trait CrossFileLookup {
     fn visible_def_candidates_widening(
         &self,
         name: &str,
-    ) -> (Vec<std::sync::Arc<CachedModule>>, CandidateVerdict) {
-        (self.visible_def_candidates(name), CandidateVerdict::Exact)
-    }
+    ) -> (Vec<std::sync::Arc<CachedModule>>, CandidateVerdict);
     /// Among the files declaring `pkg`, the one that DEFINES sub/method
     /// `member` — package-attributed first (a reopened package's sub lives
     /// under `pkg`), then any-package (cross-package typeglob installs,
@@ -666,9 +671,7 @@ pub trait CrossFileLookup {
         &self,
         pkg: &str,
         member: &str,
-    ) -> Option<std::sync::Arc<CachedModule>> {
-        self.candidate_defining_sub_in_package(pkg, pkg, member)
-    }
+    ) -> Option<std::sync::Arc<CachedModule>>;
     /// The two-key form of `candidate_defining_sub`: candidates come from
     /// `module_key`'s registration (a bridging/typeglob-installing module
     /// whose NAME differs from the class), package attribution is tested
@@ -679,18 +682,7 @@ pub trait CrossFileLookup {
         module_key: &str,
         pkg: &str,
         member: &str,
-    ) -> Option<std::sync::Arc<CachedModule>> {
-        let cands = self.visible_def_candidates(module_key);
-        cands
-            .iter()
-            .find(|c| self.symbols_present(c).has_sub_in_package(member, pkg))
-            .or_else(|| {
-                cands
-                    .iter()
-                    .find(|c| self.symbols_present(c).sub_info_view(member).is_some())
-            })
-            .cloned()
-    }
+    ) -> Option<std::sync::Arc<CachedModule>>;
     /// A cached module's analysis with its witness bag GUARANTEED present.
     /// Slice 2 evicts the bag from resident pack-index copies; every TYPE
     /// query that reads a foreign file's bag (the `Member` / `TypeName`
@@ -703,9 +695,7 @@ pub trait CrossFileLookup {
     fn bag_present(
         &self,
         cached: &std::sync::Arc<CachedModule>,
-    ) -> std::sync::Arc<FileAnalysis> {
-        cached.analysis.clone()
-    }
+    ) -> std::sync::Arc<FileAnalysis>;
     /// A cached WORKSPACE module's analysis with cross-file ENRICHMENT
     /// applied (`docs/adr/storage-engine.md`, the always-enriched
     /// tier): imported return types propagated, synthetic hash-key defs
@@ -717,9 +707,7 @@ pub trait CrossFileLookup {
     fn enriched_present(
         &self,
         cached: &std::sync::Arc<CachedModule>,
-    ) -> std::sync::Arc<FileAnalysis> {
-        self.bag_present(cached)
-    }
+    ) -> std::sync::Arc<FileAnalysis>;
     /// Can `enriched_present` ever hand back a view DISTINCT from the bag?
     /// The witness seams' fallback-on-miss arms ask this BEFORE calling it:
     /// when the answer is no (one-shot CLI — the overlay is long-lived-only),
@@ -729,9 +717,7 @@ pub trait CrossFileLookup {
     /// when the LRU evicts between the two fetches. Default `true`: an
     /// implementor that overrides `enriched_present` without this probe
     /// keeps its retries.
-    fn serves_enriched(&self) -> bool {
-        true
-    }
+    fn serves_enriched(&self) -> bool;
     /// A cached module's analysis whole on EVERY evictable axis — bag, refs,
     /// AND symbols present. Consumers that read more than one axis from the
     /// same copy (the diagnostics sweep, the `refs_to` matcher, `sub_info`
@@ -742,9 +728,7 @@ pub trait CrossFileLookup {
     fn whole_present(
         &self,
         cached: &std::sync::Arc<CachedModule>,
-    ) -> std::sync::Arc<FileAnalysis> {
-        cached.analysis.clone()
-    }
+    ) -> std::sync::Arc<FileAnalysis>;
     /// The SYMBOLS-axis view: the resident copy whenever its symbols
     /// survived eviction, rehydrated otherwise. The @INC strip is
     /// bag-only, so the import tier — exactly the ancestor set the MRO
@@ -763,9 +747,7 @@ pub trait CrossFileLookup {
     fn symbols_present(
         &self,
         cached: &std::sync::Arc<CachedModule>,
-    ) -> std::sync::Arc<FileAnalysis> {
-        self.whole_present(cached)
-    }
+    ) -> std::sync::Arc<FileAnalysis>;
     /// A sweep-scoped cross-file consult verdict: "what did candidate `path`
     /// contribute to this (point-free) query". `None` = not remembered.
     /// The default remembers nothing — only an index under an open sweep
@@ -778,19 +760,14 @@ pub trait CrossFileLookup {
         &self,
         path: &std::path::Path,
         key: &crate::model::witnesses::ConsultVerdictKey,
-    ) -> Option<std::sync::Arc<crate::model::witnesses::ReducedValue>> {
-        let _ = (path, key);
-        None
-    }
+    ) -> Option<std::sync::Arc<crate::model::witnesses::ReducedValue>>;
     /// Remember a sweep-scoped verdict. No-op by default.
     fn remember_sweep_consult(
         &self,
         path: &std::path::Path,
         key: &crate::model::witnesses::ConsultVerdictKey,
         value: &crate::model::witnesses::ReducedValue,
-    ) {
-        let _ = (path, key, value);
-    }
+    );
     /// May `cached`'s file declare a member named `name` attributed to
     /// package `class`? The rows-backed pre-filter for the ancestor walk's
     /// per-candidate existence probe (`docs/prompt-relational-iteration.md`):
@@ -805,10 +782,7 @@ pub trait CrossFileLookup {
         cached: &std::sync::Arc<CachedModule>,
         name: &str,
         class: &str,
-    ) -> bool {
-        let _ = (cached, name, class);
-        true
-    }
+    ) -> bool;
     /// The registry-sweep sibling of `candidate_may_declare`: can `cached`'s
     /// BAG hold any witness for a class-keyed attachment named `name`
     /// (`Member{class, name}` when `attributed`, `Member{.., name, Holds}`
@@ -823,10 +797,7 @@ pub trait CrossFileLookup {
         name: &str,
         class: &str,
         attributed: bool,
-    ) -> bool {
-        let _ = (cached, name, class, attributed);
-        true
-    }
+    ) -> bool;
     /// The ROWS-axes view — refs AND symbols populated: the backward-walk
     /// matcher's axes (usage sites + declaration sites). The @INC strip is
     /// bag-only, so import-tier copies answer resident; the workspace strip
@@ -843,18 +814,14 @@ pub trait CrossFileLookup {
     fn refs_present(
         &self,
         cached: &std::sync::Arc<CachedModule>,
-    ) -> std::sync::Arc<FileAnalysis> {
-        self.whole_present(cached)
-    }
+    ) -> std::sync::Arc<FileAnalysis>;
     /// Every indexed file holding at least one ref row keyed by one of
     /// `keys` — the relational reverse index's candidate-file retrieval
     /// (`SELECT DISTINCT path … WHERE name_id IN keys`). The backward walk
     /// rehydrates these and runs the one matcher over them. Default: empty
     /// (impls without a row store contribute no candidates; the resident
     /// sweep still covers their files).
-    fn ref_candidate_paths(&self, _keys: &[String]) -> Vec<crate::util::canonical_path::CanonicalPath> {
-        Vec::new()
-    }
+    fn ref_candidate_paths(&self, _keys: &[String]) -> Vec<crate::util::canonical_path::CanonicalPath>;
     /// Every path this index has SHREDDED into the relational row store
     /// (the `files` table — the single "rows present" marker). A file in
     /// this set but ABSENT from `ref_candidate_paths(keys)` has no ref or
@@ -863,86 +830,31 @@ pub trait CrossFileLookup {
     /// it. Empty (default, or no row store) ⇒ no narrowing; the resident
     /// sweep whole-views every gate-passing file as before. `docs/adr/
     /// relational-ref-index.md`.
-    fn ref_indexed_paths(&self) -> std::collections::HashSet<crate::util::canonical_path::CanonicalPath> {
-        std::collections::HashSet::new()
-    }
+    fn ref_indexed_paths(&self) -> std::collections::HashSet<crate::util::canonical_path::CanonicalPath>;
     /// Warm the rows views of `paths` before a walk reads them one by one:
     /// decode is CPU-bound and the walk is sequential, so an index that
     /// can decode in parallel does it here and the walk hits its LRU.
     /// Default: nothing (a lookup without a decode cache has nothing to
     /// warm).
-    fn prefetch_refs(&self, _paths: &[crate::util::canonical_path::CanonicalPath]) {}
+    fn prefetch_refs(&self, _paths: &[crate::util::canonical_path::CanonicalPath]);
     /// Path-keyed cached-module lookup — the retrieval above hands back
     /// paths; this maps them onto the resident registration (for the
     /// visibility gate + whole-copy rehydration). Default `None`.
     fn cached_by_path(
         &self,
         _path: &crate::util::canonical_path::CanonicalPath,
-    ) -> Option<std::sync::Arc<CachedModule>> {
-        None
-    }
+    ) -> Option<std::sync::Arc<CachedModule>>;
     /// Parent classes of `module_name` — the UNION over every file
     /// declaring the package (any file may push `@ISA` / `use parent`; the
     /// name-slot winner alone hides a losing file's edges). Winner-file
     /// parents come first (candidates are path-ordered), so the DFS MRO
     /// stays deterministic. The `packages` lane is never evicted, so the
     /// raw candidate analyses answer without rehydration.
-    fn parents_cached(&self, module_name: &str) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        // A module member's parents are those of the class it names.
-        let (cands, verdict) = self.visible_def_candidates_widening(module_name);
-        let declared = verdict.identity(module_name);
-        for c in cands {
-            for p in c.analysis.declared_parents(declared) {
-                if !out.iter().any(|x| x == p) {
-                    out.push(p.clone());
-                }
-            }
-        }
-        out
-    }
+    fn parents_cached(&self, module_name: &str) -> Vec<String>;
     fn modules_with_symbol(&self, name: &str) -> Vec<String>;
-    /// Every `Handler` symbol registered as `(owner, name)` in an indexed
-    /// file, with the file holding it — THE registration gather hover and
-    /// dispatch goto-def share. Candidates are the files fed under the name
-    /// plus the row store's: a file that declares no package (a script
-    /// calling `$obj->on(...)`) is fed under no module name, and only its
-    /// rows find it.
-    fn handler_registrations(
-        &self,
-        owner: &super::HandlerOwner,
-        name: &str,
-    ) -> Vec<(std::sync::Arc<CachedModule>, super::Symbol)> {
-        let mut files: Vec<std::sync::Arc<CachedModule>> = self
-            .modules_with_symbol(name)
-            .iter()
-            .flat_map(|module| self.visible_def_candidates(module))
-            .collect();
-        files.extend(
-            self.ref_candidate_paths(&[name.to_string()])
-                .iter()
-                .filter_map(|path| self.cached_by_path(path)),
-        );
-        files.sort_by(|a, b| a.path.cmp(&b.path));
-        files.dedup_by(|a, b| a.path == b.path);
-        let mut out = Vec::new();
-        for cached in files {
-            let whole = self.whole_present(&cached);
-            for sym in whole.symbols() {
-                if sym.name == name
-                    && matches!(&sym.detail, super::SymbolDetail::Handler { owner: o, .. } if o == owner)
-                {
-                    out.push((cached.clone(), sym.clone()));
-                }
-            }
-        }
-        out
-    }
     /// Whether `module` is in `modules_with_symbol(name)`, without
     /// materializing the bucket: a per-query membership test.
-    fn module_has_symbol(&self, name: &str, module: &str) -> bool {
-        self.modules_with_symbol(name).iter().any(|m| m == module)
-    }
+    fn module_has_symbol(&self, name: &str, module: &str) -> bool;
     fn find_exporters(&self, func_name: &str) -> Vec<String>;
     fn defining_module_cached(&self, entry: &str, name: &str) -> Option<std::sync::Arc<CachedModule>>;
     fn module_declaring_method_in_package(&self, name: &str, class: &str) -> Option<String>;
@@ -954,32 +866,22 @@ pub trait CrossFileLookup {
     /// clone and no filesystem I/O at all. Default empty (an index with no
     /// module universe), which makes the search-path axis transparent
     /// rather than blind.
-    fn search_roots(&self) -> std::sync::Arc<Vec<std::path::PathBuf>> {
-        std::sync::Arc::new(Vec::new())
-    }
+    fn search_roots(&self) -> std::sync::Arc<Vec<std::path::PathBuf>>;
     /// The role recorded for the file at `path`; `None` when this lookup
     /// holds no file there (the default: a lookup without a path home).
-    fn file_role(&self, _path: &crate::util::canonical_path::CanonicalPath) -> Option<FileRole> {
-        None
-    }
+    fn file_role(&self, _path: &crate::util::canonical_path::CanonicalPath) -> Option<FileRole>;
     /// The workspace root, for resolving an origin's relative `use lib`
     /// entries — Perl resolves those against the process CWD, which for a
     /// language server is the project root.
-    fn workspace_root_path(&self) -> Option<std::path::PathBuf> {
-        None
-    }
+    fn workspace_root_path(&self) -> Option<std::path::PathBuf>;
     /// The on-disk path a module name resolves to (Perl module goto-def).
     /// Default `None` for impls without a path map.
-    fn module_path_cached(&self, _module_name: &str) -> Option<crate::util::canonical_path::CanonicalPath> {
-        None
-    }
+    fn module_path_cached(&self, _module_name: &str) -> Option<crate::util::canonical_path::CanonicalPath>;
     /// Whether this lookup is bound to one asker's visibility
     /// (`ScopedLookup`). What a query sees depends on it, so a receiver
     /// frozen through one view answers only readers holding the same view
     /// (`ReceiverView`).
-    fn is_scoped(&self) -> bool {
-        false
-    }
+    fn is_scoped(&self) -> bool;
     /// The querying file's visibility scope when this lookup is bound to one
     /// (`ScopedLookup`): its own canonical path + the visible set (self path ∪
     /// include closure, canonical strings). `None` for unscoped indexes.
@@ -988,17 +890,13 @@ pub trait CrossFileLookup {
     /// uses (`resolve::pack_def_paths`).
     fn visibility_scope(
         &self,
-    ) -> Option<(&std::path::Path, &std::collections::HashSet<String>)> {
-        None
-    }
+    ) -> Option<(&std::path::Path, &std::collections::HashSet<String>)>;
     /// Scope-less BY RULE (`VisibilityAxis::Flat` — a name-keyed pack):
     /// consumers that degrade a closure scope to agreement folds admit the
     /// FULL candidate table under it. `false` everywhere else, including
     /// `Transparent` ("no rule known yet") — an unwarmed host origin must
     /// not suddenly sweep the pack candidate table.
-    fn flat_scope(&self) -> bool {
-        false
-    }
+    fn flat_scope(&self) -> bool;
     fn for_each_cached(&self, f: &mut dyn FnMut(&str, &std::sync::Arc<CachedModule>));
     /// Visit every distinct cached FILE exactly once. `for_each_cached` is
     /// keyed by NAME with one winner per key, so a pack file that loses every
@@ -1008,17 +906,9 @@ pub trait CrossFileLookup {
     /// `for_each_cached` (correct for the Perl hub, whose module-name keys
     /// are unique per file); the pack index overrides with its complete
     /// per-file candidate table.
-    fn for_each_cached_file(&self, f: &mut dyn FnMut(&std::sync::Arc<CachedModule>)) {
-        let mut seen: std::collections::HashSet<std::path::PathBuf> =
-            std::collections::HashSet::new();
-        self.for_each_cached(&mut |_n, cached| {
-            if seen.insert(cached.path.to_path_buf()) {
-                f(cached);
-            }
-        });
-    }
+    fn for_each_cached_file(&self, f: &mut dyn FnMut(&std::sync::Arc<CachedModule>));
     /// The WORKSPACE-role subset of `for_each_cached_file`. Default: none.
-    fn for_each_workspace_file(&self, _f: &mut dyn FnMut(&std::sync::Arc<CachedModule>)) {}
+    fn for_each_workspace_file(&self, _f: &mut dyn FnMut(&std::sync::Arc<CachedModule>));
     fn for_each_reexport_module(
         &self,
         start: Vec<String>,
@@ -1055,10 +945,7 @@ pub trait CrossFileLookup {
             &std::sync::Arc<CachedModule>,
             &Symbol,
         ) -> std::ops::ControlFlow<()>,
-    ) {
-        let _ = name;
-        self.for_each_entity_bridged_to(class_name, f)
-    }
+    );
     /// The bridged walk for a HANDLER reader: also reaches handlers whose
     /// owner is a receiver the index settles to `class_name`. The default
     /// has no settled views to ask and delegates.
@@ -1070,9 +957,7 @@ pub trait CrossFileLookup {
             &std::sync::Arc<CachedModule>,
             &Symbol,
         ) -> std::ops::ControlFlow<()>,
-    ) {
-        self.for_each_entity_bridged_to(class_name, f)
-    }
+    );
     /// Direct children/composers of `class` as (package, module) pairs
     /// — the `children_index` inverse, depth 1 (the graph walker
     /// supplies transitivity).
@@ -1081,16 +966,12 @@ pub trait CrossFileLookup {
     /// cross-file half of the graph's `Specializes` family edge (the local
     /// half reads `FileAnalysis.pack.specializes`). Default: none (the Perl hub
     /// and language-less impls have no specialization index).
-    fn direct_specializations_of(&self, _primary: &str) -> Vec<(String, String)> {
-        Vec::new()
-    }
+    fn direct_specializations_of(&self, _primary: &str) -> Vec<(String, String)>;
     /// The registered files with a directive resolving to `header` (a
     /// canonical path) — the inverse of `IncludeDirective::target`, each
     /// rechecked against its current analysis. Default: none (no include
     /// index).
-    fn includers_of(&self, _header: &str) -> Vec<std::sync::Arc<CachedModule>> {
-        Vec::new()
-    }
+    fn includers_of(&self, _header: &str) -> Vec<std::sync::Arc<CachedModule>>;
     /// Registration-time loader-config shapes: every (load_name, shape)
     /// projected from `PluginLoad` facts across the workspace —
     /// INCLUDING packageless entrypoint scripts, which never enter the
@@ -1100,9 +981,7 @@ pub trait CrossFileLookup {
     /// (name, is_resolved) — resolved modules have full analysis, the rest
     /// are @INC-scanned availability. Defaults empty so lookups that have
     /// no module universe stay honest without stubbing.
-    fn complete_module_names(&self, _prefix: &str) -> Vec<(String, bool)> {
-        Vec::new()
-    }
+    fn complete_module_names(&self, _prefix: &str) -> Vec<(String, bool)>;
     /// Completion-GATHERING mirror of `get_cached_scoped`: every registered
     /// name starting with `prefix` that has a definition candidate inside
     /// `visible` (canonical paths — the querying file's `#include` closure).
@@ -1112,15 +991,388 @@ pub trait CrossFileLookup {
         &self,
         _prefix: &str,
         _visible: &std::collections::HashSet<String>,
-    ) -> Vec<(String, std::sync::Arc<CachedModule>)> {
-        Vec::new()
-    }
+    ) -> Vec<(String, std::sync::Arc<CachedModule>)>;
     /// Every provider of every registered name under `prefix` — the
     /// name-keyed pack's completion universe. Defaults empty.
-    fn defs_with_prefix(&self, _prefix: &str) -> Vec<(String, Vec<std::sync::Arc<CachedModule>>)> {
-        Vec::new()
-    }
+    fn defs_with_prefix(&self, _prefix: &str) -> Vec<(String, Vec<std::sync::Arc<CachedModule>>)>;
 }
+
+/// The answers a `CrossFileLookup` gives when it has nothing of its own to
+/// say: an implementor names each method it takes this way, and spells the
+/// rest. The trait has no defaults, so a new method is a compile error in
+/// every implementor until each one decides (a handle over an index that took
+/// a default would answer for the index without asking it).
+macro_rules! lookup_defaults {
+    ($($m:ident),* $(,)?) => { $( $crate::model::file_analysis::lookup_defaults!(@one $m); )* };
+    (@one identity) => {
+        fn identity(&self) -> usize {
+            self as *const Self as *const () as usize
+        }
+    };
+    (@one resolution_epoch) => {
+        fn resolution_epoch(&self) -> u64 {
+            0
+        }
+    };
+    (@one restamp_owed) => {
+        fn restamp_owed(&self, _path: &std::path::Path, _stamped_at: Option<u64>) -> bool {
+            true
+        }
+    };
+    (@one flush_epoch) => {
+        fn flush_epoch(&self) -> u64 {
+            0
+        }
+    };
+    (@one class_is_bridged_to) => {
+        fn class_is_bridged_to(&self, _class: &str) -> bool {
+            true
+        }
+    };
+    (@one surface_fingerprint_of) => {
+        fn surface_fingerprint_of(&self, _path: &std::path::Path) -> Option<u64> {
+            None
+        }
+    };
+    (@one closedness_certificate) => {
+        fn closedness_certificate(
+            &self,
+            _class: &str,
+        ) -> Option<std::sync::Arc<$crate::model::witnesses::ClosednessCertificate>> {
+            None
+        }
+    };
+    (@one store_closedness_certificate) => {
+        fn store_closedness_certificate(
+            &self,
+            _class: &str,
+            _cert: std::sync::Arc<$crate::model::witnesses::ClosednessCertificate>,
+        ) {
+        }
+    };
+    (@one conclusions_for) => {
+        fn conclusions_for(
+            &self,
+            _path: &std::path::Path,
+        ) -> Option<std::sync::Arc<$crate::model::witnesses::ConclusionMap>> {
+            None
+        }
+    };
+    (@one callable_ends) => {
+        fn callable_ends(&self, _name: &str) -> Option<$crate::model::witnesses::Ends> {
+            None
+        }
+    };
+    (@one member_ends) => {
+        fn member_ends(&self, _class: &str, _name: &str) -> $crate::model::file_analysis::MemberEnds {
+            $crate::model::file_analysis::MemberEnds::Unknown
+        }
+    };
+    (@one get_cached_scoped) => {
+        fn get_cached_scoped(
+            &self,
+            module_name: &str,
+            _visible: &std::collections::HashSet<String>,
+        ) -> Option<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
+            self.get_cached(module_name)
+        }
+    };
+    (@one def_candidates) => {
+        fn def_candidates(&self, name: &str) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
+            self.get_cached(name).into_iter().collect()
+        }
+    };
+    (@one leaf_def_candidates) => {
+        fn leaf_def_candidates(&self, _leaf: &str) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
+            Vec::new()
+        }
+    };
+    (@one module_member_target) => {
+        fn module_member_target(&self, _member: &str) -> Option<String> {
+            None
+        }
+    };
+    (@one visible_def_candidates) => {
+        fn visible_def_candidates(&self, name: &str) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
+            self.def_candidates(name)
+        }
+    };
+    (@one visible_def_candidates_widening) => {
+        fn visible_def_candidates_widening(
+            &self,
+            name: &str,
+        ) -> (Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>>, $crate::model::file_analysis::CandidateVerdict) {
+            (self.visible_def_candidates(name), $crate::model::file_analysis::CandidateVerdict::Exact)
+        }
+    };
+    (@one candidate_defining_sub) => {
+        fn candidate_defining_sub(
+            &self,
+            pkg: &str,
+            member: &str,
+        ) -> Option<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
+            self.candidate_defining_sub_in_package(pkg, pkg, member)
+        }
+    };
+    (@one candidate_defining_sub_in_package) => {
+        fn candidate_defining_sub_in_package(
+            &self,
+            module_key: &str,
+            pkg: &str,
+            member: &str,
+        ) -> Option<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
+            let cands = self.visible_def_candidates(module_key);
+            cands
+                .iter()
+                .find(|c| self.symbols_present(c).has_sub_in_package(member, pkg))
+                .or_else(|| {
+                    cands
+                        .iter()
+                        .find(|c| self.symbols_present(c).sub_info_view(member).is_some())
+                })
+                .cloned()
+        }
+    };
+    (@one bag_present) => {
+        fn bag_present(
+            &self,
+            cached: &std::sync::Arc<$crate::model::file_analysis::CachedModule>,
+        ) -> std::sync::Arc<$crate::model::file_analysis::FileAnalysis> {
+            cached.analysis.clone()
+        }
+    };
+    (@one enriched_present) => {
+        fn enriched_present(
+            &self,
+            cached: &std::sync::Arc<$crate::model::file_analysis::CachedModule>,
+        ) -> std::sync::Arc<$crate::model::file_analysis::FileAnalysis> {
+            self.bag_present(cached)
+        }
+    };
+    (@one serves_enriched) => {
+        fn serves_enriched(&self) -> bool {
+            true
+        }
+    };
+    (@one whole_present) => {
+        fn whole_present(
+            &self,
+            cached: &std::sync::Arc<$crate::model::file_analysis::CachedModule>,
+        ) -> std::sync::Arc<$crate::model::file_analysis::FileAnalysis> {
+            cached.analysis.clone()
+        }
+    };
+    (@one symbols_present) => {
+        fn symbols_present(
+            &self,
+            cached: &std::sync::Arc<$crate::model::file_analysis::CachedModule>,
+        ) -> std::sync::Arc<$crate::model::file_analysis::FileAnalysis> {
+            self.whole_present(cached)
+        }
+    };
+    (@one sweep_consult_answer) => {
+        fn sweep_consult_answer(
+            &self,
+            path: &std::path::Path,
+            key: &$crate::model::witnesses::ConsultVerdictKey,
+        ) -> Option<std::sync::Arc<$crate::model::witnesses::ReducedValue>> {
+            let _ = (path, key);
+            None
+        }
+    };
+    (@one remember_sweep_consult) => {
+        fn remember_sweep_consult(
+            &self,
+            path: &std::path::Path,
+            key: &$crate::model::witnesses::ConsultVerdictKey,
+            value: &$crate::model::witnesses::ReducedValue,
+        ) {
+            let _ = (path, key, value);
+        }
+    };
+    (@one candidate_may_declare) => {
+        fn candidate_may_declare(
+            &self,
+            cached: &std::sync::Arc<$crate::model::file_analysis::CachedModule>,
+            name: &str,
+            class: &str,
+        ) -> bool {
+            let _ = (cached, name, class);
+            true
+        }
+    };
+    (@one candidate_bag_may_answer) => {
+        fn candidate_bag_may_answer(
+            &self,
+            cached: &std::sync::Arc<$crate::model::file_analysis::CachedModule>,
+            name: &str,
+            class: &str,
+            attributed: bool,
+        ) -> bool {
+            let _ = (cached, name, class, attributed);
+            true
+        }
+    };
+    (@one refs_present) => {
+        fn refs_present(
+            &self,
+            cached: &std::sync::Arc<$crate::model::file_analysis::CachedModule>,
+        ) -> std::sync::Arc<$crate::model::file_analysis::FileAnalysis> {
+            self.whole_present(cached)
+        }
+    };
+    (@one ref_candidate_paths) => {
+        fn ref_candidate_paths(&self, _keys: &[String]) -> Vec<$crate::util::canonical_path::CanonicalPath> {
+            Vec::new()
+        }
+    };
+    (@one ref_indexed_paths) => {
+        fn ref_indexed_paths(&self) -> std::collections::HashSet<$crate::util::canonical_path::CanonicalPath> {
+            std::collections::HashSet::new()
+        }
+    };
+    (@one prefetch_refs) => {
+        fn prefetch_refs(&self, _paths: &[$crate::util::canonical_path::CanonicalPath]) {}
+    };
+    (@one cached_by_path) => {
+        fn cached_by_path(
+            &self,
+            _path: &$crate::util::canonical_path::CanonicalPath,
+        ) -> Option<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
+            None
+        }
+    };
+    (@one parents_cached) => {
+        fn parents_cached(&self, module_name: &str) -> Vec<String> {
+            let mut out: Vec<String> = Vec::new();
+            // A module member's parents are those of the class it names.
+            let (cands, verdict) = self.visible_def_candidates_widening(module_name);
+            let declared = verdict.identity(module_name);
+            for c in cands {
+                for p in c.analysis.declared_parents(declared) {
+                    if !out.iter().any(|x| x == p) {
+                        out.push(p.clone());
+                    }
+                }
+            }
+            out
+        }
+    };
+    (@one module_has_symbol) => {
+        fn module_has_symbol(&self, name: &str, module: &str) -> bool {
+            self.modules_with_symbol(name).iter().any(|m| m == module)
+        }
+    };
+    (@one search_roots) => {
+        fn search_roots(&self) -> std::sync::Arc<Vec<std::path::PathBuf>> {
+            std::sync::Arc::new(Vec::new())
+        }
+    };
+    (@one file_role) => {
+        fn file_role(&self, _path: &$crate::util::canonical_path::CanonicalPath) -> Option<$crate::model::file_analysis::FileRole> {
+            None
+        }
+    };
+    (@one workspace_root_path) => {
+        fn workspace_root_path(&self) -> Option<std::path::PathBuf> {
+            None
+        }
+    };
+    (@one module_path_cached) => {
+        fn module_path_cached(&self, _module_name: &str) -> Option<$crate::util::canonical_path::CanonicalPath> {
+            None
+        }
+    };
+    (@one is_scoped) => {
+        fn is_scoped(&self) -> bool {
+            false
+        }
+    };
+    (@one visibility_scope) => {
+        fn visibility_scope(
+            &self,
+        ) -> Option<(&std::path::Path, &std::collections::HashSet<String>)> {
+            None
+        }
+    };
+    (@one flat_scope) => {
+        fn flat_scope(&self) -> bool {
+            false
+        }
+    };
+    (@one for_each_cached_file) => {
+        fn for_each_cached_file(&self, f: &mut dyn FnMut(&std::sync::Arc<$crate::model::file_analysis::CachedModule>)) {
+            let mut seen: std::collections::HashSet<std::path::PathBuf> =
+                std::collections::HashSet::new();
+            self.for_each_cached(&mut |_n, cached| {
+                if seen.insert(cached.path.to_path_buf()) {
+                    f(cached);
+                }
+            });
+        }
+    };
+    (@one for_each_workspace_file) => {
+        fn for_each_workspace_file(&self, _f: &mut dyn FnMut(&std::sync::Arc<$crate::model::file_analysis::CachedModule>)) {}
+    };
+    (@one for_each_entity_bridged_to_named) => {
+        fn for_each_entity_bridged_to_named(
+            &self,
+            class_name: &str,
+            name: &str,
+            f: &mut dyn FnMut(
+                &str,
+                &std::sync::Arc<$crate::model::file_analysis::CachedModule>,
+                &$crate::model::file_analysis::Symbol,
+            ) -> std::ops::ControlFlow<()>,
+        ) {
+            let _ = name;
+            self.for_each_entity_bridged_to(class_name, f)
+        }
+    };
+    (@one for_each_handler_bridged_to) => {
+        fn for_each_handler_bridged_to(
+            &self,
+            class_name: &str,
+            f: &mut dyn FnMut(
+                &str,
+                &std::sync::Arc<$crate::model::file_analysis::CachedModule>,
+                &$crate::model::file_analysis::Symbol,
+            ) -> std::ops::ControlFlow<()>,
+        ) {
+            self.for_each_entity_bridged_to(class_name, f)
+        }
+    };
+    (@one direct_specializations_of) => {
+        fn direct_specializations_of(&self, _primary: &str) -> Vec<(String, String)> {
+            Vec::new()
+        }
+    };
+    (@one includers_of) => {
+        fn includers_of(&self, _header: &str) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
+            Vec::new()
+        }
+    };
+    (@one complete_module_names) => {
+        fn complete_module_names(&self, _prefix: &str) -> Vec<(String, bool)> {
+            Vec::new()
+        }
+    };
+    (@one visible_defs_with_prefix) => {
+        fn visible_defs_with_prefix(
+            &self,
+            _prefix: &str,
+            _visible: &std::collections::HashSet<String>,
+        ) -> Vec<(String, std::sync::Arc<$crate::model::file_analysis::CachedModule>)> {
+            Vec::new()
+        }
+    };
+    (@one defs_with_prefix) => {
+        fn defs_with_prefix(&self, _prefix: &str) -> Vec<(String, Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>>)> {
+            Vec::new()
+        }
+    };
+}
+pub(crate) use lookup_defaults;
 
 /// A `CrossFileLookup` decorator scoped to ONE querying file's include-closure
 /// visibility. Every cross-file resolution routed through it ranks same-name
@@ -1528,6 +1780,56 @@ impl CandidateVerdict {
 }
 
 impl<'a> CrossFileLookup for ScopedLookup<'a> {
+    // The scope is its own lookup: what it answers turns on the asker's
+    // visibility, so neither the memos keyed by identity nor a sweep's
+    // verdicts (keyed by path, not by who asked) may be shared with the
+    // index it wraps. The candidate walks run through the scope's own
+    // candidates.
+    crate::model::file_analysis::lookup_defaults!(
+        identity,
+        sweep_consult_answer,
+        remember_sweep_consult,
+        candidate_defining_sub,
+        candidate_defining_sub_in_package,
+        parents_cached,
+    );
+    // Facts about a file or a class, the same whoever asks. A certificate
+    // is checked against the reader's own view (`is_valid`), so one minted
+    // through a scope holds for any reader that sees the same providers.
+    fn restamp_owed(&self, path: &std::path::Path, stamped_at: Option<u64>) -> bool {
+        self.inner.restamp_owed(path, stamped_at)
+    }
+    fn flush_epoch(&self) -> u64 {
+        self.inner.flush_epoch()
+    }
+    fn class_is_bridged_to(&self, class: &str) -> bool {
+        self.inner.class_is_bridged_to(class)
+    }
+    fn surface_fingerprint_of(&self, path: &std::path::Path) -> Option<u64> {
+        self.inner.surface_fingerprint_of(path)
+    }
+    fn closedness_certificate(
+        &self,
+        class: &str,
+    ) -> Option<std::sync::Arc<crate::model::witnesses::ClosednessCertificate>> {
+        self.inner.closedness_certificate(class)
+    }
+    fn store_closedness_certificate(
+        &self,
+        class: &str,
+        cert: std::sync::Arc<crate::model::witnesses::ClosednessCertificate>,
+    ) {
+        self.inner.store_closedness_certificate(class, cert)
+    }
+    fn conclusions_for(
+        &self,
+        path: &std::path::Path,
+    ) -> Option<std::sync::Arc<crate::model::witnesses::ConclusionMap>> {
+        self.inner.conclusions_for(path)
+    }
+    fn complete_module_names(&self, prefix: &str) -> Vec<(String, bool)> {
+        self.inner.complete_module_names(prefix)
+    }
     fn resolution_epoch(&self) -> u64 {
         self.inner.resolution_epoch()
     }

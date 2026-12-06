@@ -148,7 +148,6 @@ pub struct ArgInfo {
     /// `string_content` child to point at).
     #[serde(default)]
     pub content_span: Option<Span>,
-    pub inferred_type: Option<InferredType>,
     /// The arg's syntactic value shape, classified one level deep —
     /// `Str` / `Num` / `HashPairs` (`{ k => v }`) / `ArrayItems`
     /// (`[ a, b ]` / `[qw/…/]`) / `Other`. This is the generic primitive
@@ -160,35 +159,30 @@ pub struct ArgInfo {
     /// (rule #8/#10). Populated for every arg.
     #[serde(default)]
     pub value_shape: ValueShape,
-    /// If this arg is an anonymous sub (`sub ($a, $b) { ... }` or a block
-    /// that begins with `my ($a, $b) = @_`), its extracted param list.
+    /// If this arg passes an anonymous sub (`sub ($a, $b) { ... }` or a
+    /// block that begins with `my ($a, $b) = @_`), written here or held by
+    /// a constant-folded scalar, its extracted param list.
     /// Used by handler-registration plugins (Mojo events, Dancer routes,
     /// etc.) to capture the handler's signature and store it on the
     /// HashKeyDef so signature help can surface it at call sites.
     #[serde(default)]
     pub sub_params: Vec<EmittedParam>,
-    /// Witness-bag attachment whose type IS this arg's callable
-    /// return when invoked, projected from
-    /// `arg.inferred_type.callable_return_edge()`. Plugins emit
-    /// `Symbol(method_id) → Edge(target)` against it so a
-    /// synthesized callable's return follows the source
-    /// callable's return at query time.
-    ///
-    /// Three reachability shapes resolve uniformly:
+    /// The callable this slot passes AS WRITTEN: an anonymous sub's
+    /// `Symbol(sub_id)`, a `\&name` reference's `Member{owner, name}`,
+    /// written here or in the one write a scalar's constant fold reaches.
+    /// `None` for any other value (a call, a copy, a branch): what such a
+    /// value holds is read at query time, so a plugin that wants the
+    /// return of whatever the value holds names the value with
+    /// `return_via_call`. `sub_params` and `ref_sub_name` read the same
+    /// callable.
     ///
     /// ```perl
-    /// $app->helper(name => sub { ... });          # anon literal
+    /// $app->helper(name => sub { ... });          # Symbol(anon sub)
+    /// $app->helper(name => \&Foo::bar);           # Member{Foo, bar}
     /// my $sub = sub { ... };
-    /// $app->helper(name => $sub);                 # rebound anon
-    /// $app->helper(name => \&Foo::bar);           # named ref (cross-file ok)
+    /// $app->helper(name => $sub);                 # Symbol(anon sub)
+    /// $app->helper(name => make_sub());           # None
     /// ```
-    ///
-    /// Anon-sub origins yield the anon sub's `Symbol(sub_id)`; named-
-    /// sub references yield `Member{owner, name}`, which
-    /// resolves through the bag's MRO + `module_index` machinery
-    /// — so cross-file `\&Foo::bar` works without any consumer-
-    /// side branching. `None` for genuinely opaque coderefs
-    /// (params typed `CodeRef`, deref-shape narrowing, etc.).
     #[serde(default)]
     pub callable_return_edge: Option<crate::model::witnesses::WitnessAttachment>,
     /// If this arg is a refgen of a named sub (`\&foo`, `\&Foo::bar`,
@@ -306,11 +300,11 @@ impl From<EmittedParam> for ParamInfo {
 /// They round-trip through bincode and survive the module boundary.
 /// Adding one of these is purely additive — no builder coupling.
 ///
-/// **Builder side-effects** (`FrameworkImport`, `VarType`) reach INTO
+/// **Builder side-effects** (`FrameworkImport`, `VarHolds`) reach INTO
 /// the builder's in-progress state (`framework_imports`,
-/// `deferred_var_types`). They're pragmatic: the Perl-semantic data
+/// `deferred_var_holds`). They're pragmatic: the Perl-semantic data
 /// they carry doesn't fit the plain Symbol/Ref vocabulary (the callback
-/// body's scope doesn't exist yet when `VarType` is emitted), but they
+/// body's scope doesn't exist yet when `VarHolds` is emitted), but they
 /// ARE the exceptions — prefer a data emission when you can express the
 /// same thing that way. New side-effect variants need explicit sign-off.
 /// See [`FrameworkPlugin::topic_route_dsl`].
@@ -347,6 +341,31 @@ impl HandlerArgs {
     }
 }
 
+/// A read of one of the emitting plugin's marks off the value at `at`
+/// (`docs/adr/brands.md`). It names the value, not the mark's content, so the
+/// read happens at query time with the index in hand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkRead {
+    pub at: Span,
+    pub key: String,
+}
+
+/// A handler qualifier as a plugin declares it: its `key` mark on the value
+/// at `at`, joined to the name by `sep` for display.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QualifierRead {
+    pub at: Span,
+    pub key: String,
+    pub sep: String,
+}
+
+impl QualifierRead {
+    /// The qualifier as the model stores it: the read names its plugin.
+    pub fn of(self, plugin: &str) -> crate::model::file_analysis::HandlerQualifier {
+        crate::model::file_analysis::HandlerQualifier { plugin: plugin.to_string(), at: self.at, key: self.key, sep: self.sep }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EmitAction {
     // ==== Data emissions ====
@@ -357,15 +376,16 @@ pub enum EmitAction {
     /// `->to('ctrl#…')` emits it when the receiver is its declared
     /// base-setter verb. Core never parses route specs.
     SetRouteBase {
-        controller: String,
+        at: Span,
+        on_class: String,
     },
 
     /// Mark the value of the method call spanning `at` (`InferredType::
     /// overlay`): `set` lands in the emitting plugin's namespace and `drop`
     /// keys leave it, applied only when the call's value is an `on_class`
     /// instance. The marks then ride the value through assignment and
-    /// receiver-returning calls; a later match reads them back through the
-    /// `brand` projection (`docs/adr/brands.md`).
+    /// receiver-returning calls, and a query reads them back off the value
+    /// (`docs/adr/brands.md`).
     Brand {
         at: Span,
         on_class: String,
@@ -436,18 +456,20 @@ pub enum EmitAction {
         ///     references (the bag's MRO + cross-file machinery
         ///     resolves it).
         ///
-        /// Set to `args[N].callable_return_edge` for the relevant
-        /// callback arg — works for anon literals, rebound
-        /// scalars, AND `\&Foo::bar` references (cross-file). The
-        /// host populates `callable_return_edge` from the arg's
-        /// bag-resolved `CodeRef` shape.
-        ///
         /// Mutually exclusive with `return_type` in spirit — if
         /// both are set, `return_type` wins (the plugin overrode
         /// explicitly). Builder pushes `Symbol(sid) → Edge(target)`;
         /// the bag's edge-chase resolver follows it at query time.
         #[serde(default)]
         return_via_edge: Option<crate::model::witnesses::WitnessAttachment>,
+        /// The method returns what CALLING the value at this attachment
+        /// returns (a helper's callback, written in place or held by a
+        /// variable: `#{ Expr: cb.span }`). The value is read at query
+        /// time, so `my $cb = sub {…}; helper(name => $cb)` lifts the same
+        /// return as the literal. `return_type` and `return_via_edge` win
+        /// over it.
+        #[serde(default)]
+        return_via_call: Option<crate::model::witnesses::WitnessAttachment>,
         /// The attr this accessor PROJECTS (Moo `predicate`/`clearer`/
         /// custom `reader`/`writer` names derived from `has 'attr'`).
         /// Setting it enrolls the method in the attr's projection group:
@@ -540,6 +562,10 @@ pub enum EmitAction {
         /// an anonymous callback's keys are the handler's named inputs.
         #[serde(default)]
         callable: Option<crate::model::witnesses::WitnessAttachment>,
+        /// The rest of the handler's identity, read at query time off the
+        /// plugin's own mark on a value (`HandlerQualifier`).
+        #[serde(default)]
+        qualifier: Option<QualifierRead>,
     },
     /// Emit a call-site reference for a Handler — e.g. the cursor is on
     /// `'ready'` in `$x->emit('ready', ...)`. `dispatcher` is the
@@ -557,6 +583,10 @@ pub enum EmitAction {
         /// their keys are the handler's named inputs.
         #[serde(default)]
         args: Option<HandlerArgs>,
+        /// The qualifier the call names beside `name` (`alerts` in
+        /// `url_for('alerts#list')`).
+        #[serde(default)]
+        qualifier: Option<String>,
     },
     /// Emit a MethodCall reference pointing at a named method on a known
     /// class. Used where a string or other expression represents a
@@ -603,6 +633,11 @@ pub enum EmitAction {
         /// Tail is opt-in — the plugin must ask for it.
         #[serde(default)]
         bridged: Option<crate::model::conventions::BridgedMatch>,
+        /// The invocant is the `key` mark this plugin laid on the value at
+        /// `at`, read at query time (`Invocant::Marked`); `invocant` is then
+        /// unused and `bridged` says how the read token matches a class.
+        #[serde(default)]
+        invocant_mark: Option<MarkRead>,
     },
     /// Emit a diagnostic at a span — the pluggable-lint channel. A
     /// pattern selects the sites, `on_match` decides, and the
@@ -730,25 +765,11 @@ pub enum EmitAction {
     /// is the same switch for `strict 'vars'`.
     Hint { hint: crate::model::file_analysis::LexicalHint, on: bool, span: Span },
 
-    /// Declare a type for a variable inside a scope. Plugins use this
-    /// when they know a framework-provided variable's type that the
-    /// builder can't infer — the classic case being callback arguments:
-    /// `$app->helper(NAME => sub { my ($c) = @_; ... })` — the plugin
-    /// knows `$c` is a Mojolicious controller, the core doesn't.
-    /// `at` names any point inside the scope the constraint should
-    /// apply to (typically the callback body's span); the builder
-    /// resolves it to an actual scope via `scope_at(at)`. Side-effect:
-    /// queues a deferred scope resolution into
-    /// `Builder.deferred_var_types`.
-    VarType {
-        variable: String,
-        at: Span,
-        inferred_type: InferredType,
-    },
-
-    /// `variable` (in the scope at `at`, like `VarType`) holds the value
+    /// `variable`, in the innermost scope holding `at`, holds the value
     /// of the expression at `value`: an edge, so the variable has whatever
     /// type that expression has where it is asked, with the index in hand.
+    /// What a callee passes its callback is a `callback_contracts()` entry,
+    /// never this: `at` names a scope only for a callback written in place.
     /// Mojo's emitter passes itself to every handler:
     /// `$app->minion->on(worker => sub ($minion, $worker) {…})` makes
     /// `$minion` hold `$app->minion`.
@@ -756,24 +777,6 @@ pub enum EmitAction {
         variable: String,
         at: Span,
         value: Span,
-    },
-
-    /// Type the `param_index`-th positional of a *named* sub by name.
-    /// The named-sub analogue of `VarType`: `->helper(name => \&_greet)`
-    /// types `_greet`'s first positional as `Mojolicious::Controller`,
-    /// just as the inline `->helper(name => sub ($c) {...})` form types
-    /// the closure's first positional. The plugin can't anchor a
-    /// `VarType` at the sub's body — a `\&name` arg carries no body span,
-    /// and the sub may be a forward reference not yet walked. The builder
-    /// defers resolution to end-of-build (`deferred_named_sub_param_types`):
-    /// it finds the sub's scope + the named param's variable, then pushes
-    /// the TC. Independent of the sub's name allowlist — driven purely by
-    /// the registration shape (rule #10). `class` matches via the
-    /// enclosing package (bare names) or qualifier (`Foo::bar`).
-    NamedSubParamType {
-        sub_name: String,
-        param_index: usize,
-        inferred_type: InferredType,
     },
 
     /// Inject a `use` statement as if it appeared in source at `span`.
@@ -868,15 +871,6 @@ pub struct PatternSpec {
     /// Which grammar this query targets. Default "perl".
     #[serde(default = "default_pattern_language")]
     pub language: String,
-    /// When this pattern dispatches. `"walk"` (default) = post-walk,
-    /// pre-fold — the slot for declaration shapes. `"fold"` = after
-    /// the worklist fold's PostFold pass, when chain typing has
-    /// settled — the slot for patterns whose projections read
-    /// fold-derived state (route brands, resolved invocants). Fold
-    /// matches dispatch in document order with the topic-route base
-    /// replayed, so `SetRouteBase` emissions scope correctly.
-    #[serde(default = "default_pattern_phase")]
-    pub phase: String,
     /// Tree-sitter query source. Standard text predicates (`#eq?`,
     /// `#match?`, `#any-of?`, …) are evaluated by the query engine at
     /// match time, structural ones (`#has-parent?`, `#has-ancestor?` and
@@ -919,10 +913,6 @@ fn default_pattern_language() -> String {
     "perl".to_string()
 }
 
-fn default_pattern_phase() -> String {
-    "walk".to_string()
-}
-
 fn default_diag_severity() -> String {
     "warning".to_string()
 }
@@ -945,19 +935,14 @@ pub struct CaptureData {
     /// literal.
     #[serde(default)]
     pub content_span: Option<Span>,
-    /// Projection `ty` — the node's resolved type (receiver typing via
-    /// the bag query at the node's span). Named `ty`, not `type`, to
-    /// stay clear of Rhai reserved words.
-    #[serde(rename = "ty", default)]
-    pub inferred_type: Option<InferredType>,
     /// Projection `shape` — one-level value-shape classification.
     #[serde(rename = "shape", default)]
     pub value_shape: Option<ValueShape>,
     /// Projection `sub_params` — anon-sub param list.
     #[serde(default)]
     pub sub_params: Vec<EmittedParam>,
-    /// Projection `callable_edge` — witness attachment whose type IS
-    /// this callable's return when invoked.
+    /// Projection `callable_edge` — the callable written in this slot
+    /// (`ArgInfo::callable_return_edge`).
     #[serde(rename = "callable_edge", default)]
     pub callable_return_edge: Option<crate::model::witnesses::WitnessAttachment>,
     /// Projection `list` — the node's flat `(name, span)` string list
@@ -994,16 +979,6 @@ pub struct CaptureData {
     /// A generic syntax fact; plugins match their own DSL verbs.
     #[serde(default)]
     pub call_name: Option<String>,
-    /// Projection `brand` — the marks this node's value carries in the
-    /// matching plugin's own namespace, as `[[key, value], …]`. Fold-phase
-    /// patterns only: marks settle with the fold.
-    #[serde(default)]
-    pub brand: Vec<(String, String)>,
-    /// Projection `topic_base` — when this node is a CALL to the active
-    /// topic DSL's verb, the base the replayed topic-route stack has in
-    /// force there (what an earlier `SetRouteBase` set). Fold-phase only.
-    #[serde(default)]
-    pub topic_base: Option<String>,
     /// Projection `isa` — the resolved `isa` option type in a
     /// `has`-style option tail (string vocabulary via the framework
     /// mode, constructor calls via the `type_constraint_*` fold).
@@ -1217,15 +1192,97 @@ impl OverrideEnds {
     }
 }
 
-/// What an override says a call returns: a type, or a `ReturnExpr` that the
+/// What an override says a call returns: a type, a `ReturnExpr` that the
 /// call site substitutes into (`#{ ReceiverOr: #{ ClassName: "X" } }` returns
-/// the receiver itself, marks and all). Untagged, so a manifest spells a
-/// plain type bare; the two enums' variant names are disjoint.
+/// the receiver itself, marks and all), or one arm per caller demand. A type
+/// and an expression are untagged, so a manifest spells a plain type bare;
+/// the two enums' variant names are disjoint.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
 pub enum OverrideReturn {
+    /// One arm per caller demand: `#{ ByDemand: #{ list: …, scalar: … } }`.
+    ByDemand(DemandArms),
+    #[serde(untagged)]
     Type(InferredType),
+    #[serde(untagged)]
     Expr(crate::model::witnesses::ReturnExpr),
+}
+
+impl OverrideReturn {
+    /// The witness a call's value is stated by, for the returns a call
+    /// reads whatever its demand. Demand arms are read where the demand
+    /// is known (`PluginRegistry::demand_arms`), so they state none here.
+    pub fn payload(&self) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::WitnessPayload;
+        match self {
+            OverrideReturn::Type(t) => Some(WitnessPayload::InferredType(t.clone())),
+            OverrideReturn::Expr(e) => Some(WitnessPayload::ReturnExpr(e.clone())),
+            OverrideReturn::ByDemand(_) => None,
+        }
+    }
+}
+
+/// What a method returns under each demand its caller puts on it. An absent
+/// arm is no claim: inference answers that demand. The demand set is closed;
+/// a manifest naming another is refused at load.
+///
+/// `list` states the values (`#{ Operator: #{ ListOf: T } }`, each one a
+/// `T`); `scalar` the one value. A call whose demand is not known reads
+/// neither as a default.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DemandArms {
+    #[serde(default)]
+    pub list: Option<crate::model::witnesses::ReturnExpr>,
+    #[serde(default)]
+    pub scalar: Option<crate::model::witnesses::ReturnExpr>,
+}
+
+/// The demand a caller puts on a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Demand {
+    /// The call's one value (`my $x = $rs->all`, a chain's receiver).
+    Scalar,
+    /// One value of the list the call yields (`my ($a, $b) = $rs->all`).
+    ListElement,
+}
+
+/// A demand arm as core reads it: the class-keyed member it answers for,
+/// and what that member yields under `demand`. Lowered from an override's
+/// `DemandArms` when the plugin registers, so core never reads the
+/// manifest spelling (`docs/adr/plugin-system.md` §Demand arms).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DemandArm {
+    pub plugin: String,
+    pub class: String,
+    pub name: String,
+    pub demand: Demand,
+    pub expr: crate::model::witnesses::ReturnExpr,
+}
+
+impl DemandArm {
+    /// The arms an override declares, as core reads them. A list arm
+    /// states its element: one that is not a `ListOf` makes no claim until
+    /// values lists are types. Only a method's arms are read: a free sub's
+    /// call has no class to key them by.
+    fn lowered(plugin: &str, ov: &TypeOverride) -> Vec<DemandArm> {
+        use crate::model::witnesses::{ParametricOp, ReturnExpr};
+        let (Some(OverrideReturn::ByDemand(arms)), OverrideTarget::Method { class, name }) = (&ov.return_type, &ov.target)
+        else {
+            return Vec::new();
+        };
+        let arm = |demand, expr: ReturnExpr| DemandArm {
+            plugin: plugin.to_string(),
+            class: class.clone(),
+            name: name.clone(),
+            demand,
+            expr,
+        };
+        let list = arms.list.as_ref().and_then(|l| match l {
+            ReturnExpr::Operator(ParametricOp::ListOf(element)) => Some(arm(Demand::ListElement, (**element).clone())),
+            _ => None,
+        });
+        arms.scalar.iter().map(|e| arm(Demand::Scalar, e.clone())).chain(list).collect()
+    }
 }
 
 /// A plugin-declared "this method dispatches a named handler when its
@@ -1285,11 +1342,9 @@ pub struct AttributeMacro {
 /// Recognized TRIGGER-INDEPENDENTLY (like `DispatchVerb`): the load
 /// happens on the receiver app regardless of the enclosing file's
 /// class — a `Mojolicious::Plugin` subclass, never an app, for the
-/// whole nested-plugin cascade. `receiver_class` is the honest intent
-/// (the app type); the load FACT is a suppression signal for the
-/// entrypoint lint, so recording errs toward silence rather than
-/// gating on a receiver type that only resolves at query time (see
-/// `record_plugin_loads`).
+/// whole nested-plugin cascade. A load holds until its receiver isa
+/// `receiver_class`, settled at query time with the reader's index
+/// (`FileAnalysis::settled_loads`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoadVerb {
     pub verb: String,
@@ -1328,9 +1383,10 @@ pub struct ConstraintParam {
 /// walk (the one place that sees a sub's params, rule #1), pushing a Variable
 /// type constraint for the param — the same mechanism `detect_first_param_type`
 /// uses for `$self`. See `docs/adr/plugin-system.md` (`param_types()`).
-/// (Callback-arg param
-/// typing — `$job` in a Minion task — stays in the per-plugin `VarType` emit;
-/// this manifest is the *declaration*-site selector that has no hook.)
+/// `param` counts as a contract's `passes` does: 0 is the first value the
+/// sub receives, its invocant included. What a callee passes a callback
+/// (`$job` in a Minion task) is a [`CallbackContract`]; this manifest is
+/// the selector for a sub the framework calls because a class declares it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParamType {
     /// Method name to match. `None` matches every method in the class —
@@ -1373,15 +1429,48 @@ pub struct ParamType {
     pub from_loader_config: bool,
 }
 
-/// Keys a framework method reads from the hash passed at `place`, with
+/// One argument of one callable: the address `input_keys()` and
+/// `callback_contracts()` share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Slot {
+    /// The callable. A sub a module's `use` binds is `Sub` with the package
+    /// the import names; a `Method` is the slot for every class that
+    /// inherits it, decided where the call's receiver is typed.
+    pub target: OverrideTarget,
+    /// Which argument, the receiver left out.
+    pub place: crate::model::file_analysis::SlotPlace,
+}
+
+/// Keys a framework method reads from the hash passed in `slot`, with
 /// their docs (`input_keys()` manifest).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InputKeys {
-    /// The method whose argument the keys belong to.
-    pub target: OverrideTarget,
-    /// The written argument (0-based, receiver excluded) holding the hash.
-    pub place: u32,
+    pub slot: Slot,
     pub keys: Vec<InputKey>,
+}
+
+/// What a callable passes to the callable it is handed in `slot`
+/// (`callback_contracts()` manifest). Core binds every value holding a
+/// callable that reaches the slot (`sub {...}`, `\&name`, a variable) and
+/// types that callable's parameters, where they are read.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CallbackContract {
+    pub slot: Slot,
+    /// The type at each position of the callback's parameters, 0 the first
+    /// value it receives; `()` for a position the callee passes no known
+    /// type at.
+    pub passes: Vec<Option<InferredType>>,
+    /// The contract holds only for a call that writes this literal at this
+    /// place (`hook(before_dispatch => …)`).
+    #[serde(default)]
+    pub when: Option<SlotLiteral>,
+}
+
+/// A literal a call writes at a place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotLiteral {
+    pub place: crate::model::file_analysis::SlotPlace,
+    pub is: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1544,12 +1633,8 @@ pub trait FrameworkPlugin: Send + Sync {
         &[]
     }
 
-    /// Fluent verbs — a call that returns the invocant's type unchanged (DBIC
-    /// `search`/`search_rs` on a resultset → a same-row resultset). Only fires on
-    /// an actual resultset invocant; the chain composes through the existing
-    /// `RowOf`/`find` projections (`$rs->find` → row → `$row->col`). The plugin
-    /// owns its verb list. Default empty.
-    fn fluent_verbs(&self) -> &[String] {
+    /// What a callable passes to a callback it is handed. Default empty.
+    fn callback_contracts(&self) -> &[CallbackContract] {
         &[]
     }
 
@@ -1834,6 +1919,8 @@ pub struct PluginRegistry {
     /// reason). Kept with the registry so the server can show them: a
     /// refused plugin otherwise only reaches the log.
     refused: Vec<String>,
+    /// The registered overrides' demand arms, as core reads them.
+    demand_arms: Vec<DemandArm>,
 }
 
 impl std::fmt::Debug for PluginRegistry {
@@ -1878,6 +1965,7 @@ impl PluginRegistry {
     }
 
     pub fn register(&mut self, plugin: Box<dyn FrameworkPlugin>) {
+        self.demand_arms.extend(plugin.overrides().iter().flat_map(|o| DemandArm::lowered(plugin.id(), o)));
         self.plugins.push(plugin);
         self.type_checks = Default::default();
     }
@@ -2088,17 +2176,21 @@ impl PluginRegistry {
         self.plugins.iter().flat_map(|p| p.input_keys().iter())
     }
 
+    /// Every plugin's callback contracts, each with the plugin stating it.
+    pub fn callback_contracts<'a>(&'a self) -> impl Iterator<Item = (&'a str, &'a CallbackContract)> + 'a {
+        self.plugins.iter().flat_map(|p| p.callback_contracts().iter().map(move |c| (p.id(), c)))
+    }
+
     pub fn column_keyed_verbs<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {
         self.plugins
             .iter()
             .flat_map(|p| p.column_keyed_verbs().iter().map(|s| s.as_str()))
     }
 
-    /// Union of fluent verbs (call type follows the invocant) across the registry.
-    pub fn fluent_verbs<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {
-        self.plugins
-            .iter()
-            .flat_map(|p| p.fluent_verbs().iter().map(|s| s.as_str()))
+    /// Every demand arm across the registry, lowered when its plugin
+    /// registered. Trigger-independent, like `overrides`.
+    pub fn demand_arms(&self) -> &[DemandArm] {
+        &self.demand_arms
     }
 
     /// Fold a constraint constructor → its inner type, asking the plugin(s)
@@ -2307,6 +2399,7 @@ mod tests {
             outline_label: None,
             verb: None,
             return_via_edge: None,
+            return_via_call: None,
             attr: None,
             callable: None,
         };

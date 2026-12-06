@@ -8,34 +8,239 @@ use super::*;
 /// Input to a reducer query: the attachment plus an optional point of
 /// interest (so narrowing-scoped reducers pick the closest containing
 /// witness).
+///
+/// The four BINDERS — `point`, `arity_hint`, `receiver`, `args` — are what a
+/// caller supplies and a stored conclusion cannot know, so they are private:
+/// a read goes through an accessor that marks it (`reads`), and the chase
+/// carries the marks up to the question that supplied the binder
+/// (`docs/adr/conclusion-layer.md` §Effects). A query built from another
+/// with `derive` hands its binders down unchanged (`passed`); a `with_*` sets
+/// one afresh, and a read of it is then the new query's own. Memo keys read
+/// the binders through `keyed`, which marks nothing.
 #[derive(Clone)]
 pub struct ReducerQuery<'a> {
     pub attachment: &'a WitnessAttachment,
-    pub point: Option<ReadPoint>,
+    point: Option<ReadPoint>,
     pub framework: FrameworkFact,
     /// Arity hint for arity-dispatch reducers. `Some(N)` = caller passed
     /// N additional args; `None` = unknown (reducer returns the default
     /// branch).
-    pub arity_hint: Option<u32>,
-    /// Receiver type for `ReturnExpr::Receiver` substitution. Set by the
-    /// chain typer's coderef/dynamic-method-call arms and by
-    /// `Member{...}` chases originating from a method call with a
-    /// known invocant. `None` for build-time symbol probes — `Receiver`
+    arity_hint: Option<u32>,
+    /// Receiver type for `ReturnExpr::Receiver` substitution. Set by a
+    /// call's `Invoke` and by `Member{...}` chases originating from a
+    /// method call with a known invocant. `None` for build-time symbol probes — `Receiver`
     /// then evaluates to `None` rather than guessing.
-    pub receiver: Option<InferredType>,
+    receiver: Option<InferredType>,
     /// Call-site argument types for `ReturnExpr::Arg(n)` substitution — the
     /// positional mirror of `receiver`. `Arg(n)` evaluates to `args[n]`,
     /// `None` when empty (build-time symbol probe / no call site), exactly
     /// as `Receiver` returns `None` without a receiver. Threaded through
     /// edge chases like `receiver`, and bound to the callee the call
     /// reaches (`CallArgs::entering`).
-    pub args: CallArgs,
+    args: CallArgs,
     /// Optional scope topology + per-package framework. Lets the
     /// registry chase `Edge(Variable{...})` with `query_variable_type`
     /// semantics (scope-chain walk + framework fold) instead of a flat
     /// lookup. `None` for context-free queries (tests, self-contained
     /// targets).
     pub context: Option<&'a BagContext<'a>>,
+    /// The binders this query took unchanged from the one it was derived
+    /// from: a read of one of them is a read of that query's too.
+    passed: Binders,
+    /// The binders read so far and not yet collected by the chase.
+    reads: std::cell::Cell<Binders>,
+}
+
+/// A set of a query's binders (`ReducerQuery`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Binders(u8);
+
+impl Binders {
+    pub const NONE: Binders = Binders(0);
+    pub const POINT: Binders = Binders(1);
+    pub const ARITY: Binders = Binders(1 << 1);
+    pub const RECEIVER: Binders = Binders(1 << 2);
+    pub const ARGS: Binders = Binders(1 << 3);
+    /// The invocant no caller supplied, answered by name (`FirstParam`).
+    /// Free while the answer still names it, since whoever supplies the
+    /// receiver settles it; a receiver read where the answer turns it into
+    /// something else (`ref($self)->SUPER::new`), since a subclass caller
+    /// gets another class (`QueryState::settle_invocant_read`).
+    pub const INVOCANT: Binders = Binders(1 << 4);
+    pub const ALL: Binders = Binders(0b11111);
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn contains(self, other: Binders) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub fn union(self, other: Binders) -> Binders {
+        Binders(self.0 | other.0)
+    }
+
+    pub fn intersect(self, other: Binders) -> Binders {
+        Binders(self.0 & other.0)
+    }
+
+    pub(crate) fn without(self, other: Binders) -> Binders {
+        Binders(self.0 & !other.0)
+    }
+
+    /// The binders whose value a caller supplies: every read but an
+    /// invocant the answer still names.
+    pub fn from_callers(self) -> Binders {
+        self.without(Binders::INVOCANT)
+    }
+}
+
+/// A query's binders as a memo key reads them: identity, not a read.
+pub(crate) struct KeyedBinders<'q> {
+    pub point: Option<ReadPoint>,
+    pub arity_hint: Option<u32>,
+    pub receiver: &'q Option<InferredType>,
+    pub args: &'q CallArgs,
+}
+
+impl<'a> ReducerQuery<'a> {
+    /// A question with no binders: no point, arity, receiver or arguments.
+    pub fn new(
+        attachment: &'a WitnessAttachment,
+        framework: FrameworkFact,
+        context: Option<&'a BagContext<'a>>,
+    ) -> Self {
+        ReducerQuery {
+            attachment,
+            point: None,
+            framework,
+            arity_hint: None,
+            receiver: None,
+            args: CallArgs::default(),
+            context,
+            passed: Binders::NONE,
+            reads: std::cell::Cell::new(Binders::NONE),
+        }
+    }
+
+    /// The question about `attachment` asked under this one's binders,
+    /// handed down unchanged.
+    pub fn derive<'b>(&self, attachment: &'b WitnessAttachment) -> ReducerQuery<'b>
+    where
+        'a: 'b,
+    {
+        ReducerQuery {
+            attachment,
+            point: self.point,
+            framework: self.framework,
+            arity_hint: self.arity_hint,
+            receiver: self.receiver.clone(),
+            args: self.args.clone(),
+            context: self.context,
+            passed: Binders::ALL,
+            reads: std::cell::Cell::new(Binders::NONE),
+        }
+    }
+
+    pub fn at(mut self, point: Option<ReadPoint>) -> Self {
+        self.point = point;
+        self.passed = self.passed.without(Binders::POINT);
+        self
+    }
+
+    pub fn with_arity(mut self, arity_hint: Option<u32>) -> Self {
+        self.arity_hint = arity_hint;
+        self.passed = self.passed.without(Binders::ARITY);
+        self
+    }
+
+    pub fn with_receiver(mut self, receiver: Option<InferredType>) -> Self {
+        self.receiver = receiver;
+        self.passed = self.passed.without(Binders::RECEIVER.union(Binders::INVOCANT));
+        self
+    }
+
+    pub fn with_args(mut self, args: CallArgs) -> Self {
+        self.args = args;
+        self.passed = self.passed.without(Binders::ARGS);
+        self
+    }
+
+    pub fn with_framework(mut self, framework: FrameworkFact) -> Self {
+        self.framework = framework;
+        self
+    }
+
+    pub fn with_context<'b>(self, context: Option<&'b BagContext<'b>>) -> ReducerQuery<'b>
+    where
+        'a: 'b,
+    {
+        ReducerQuery { context, ..self }
+    }
+
+    fn mark(&self, b: Binders) {
+        self.reads.set(self.reads.get().union(b));
+    }
+
+    pub fn point(&self) -> Option<ReadPoint> {
+        self.mark(Binders::POINT);
+        self.point
+    }
+
+    pub fn arity_hint(&self) -> Option<u32> {
+        self.mark(Binders::ARITY);
+        self.arity_hint
+    }
+
+    pub fn receiver(&self) -> &Option<InferredType> {
+        self.mark(Binders::RECEIVER);
+        &self.receiver
+    }
+
+    /// The receiver, when a caller supplied one. Asking reads it only then:
+    /// a reader that answers the binder by name without one (`FirstParam`,
+    /// settled by whoever supplies it) depends on no caller.
+    pub fn supplied_receiver(&self) -> Option<&InferredType> {
+        if self.receiver.is_some() {
+            self.mark(Binders::RECEIVER);
+        }
+        self.receiver.as_ref()
+    }
+
+    pub fn args(&self) -> &CallArgs {
+        self.mark(Binders::ARGS);
+        &self.args
+    }
+
+    /// The binders for a memo or cycle key. Not a read.
+    pub(crate) fn keyed(&self) -> KeyedBinders<'_> {
+        KeyedBinders { point: self.point, arity_hint: self.arity_hint, receiver: &self.receiver, args: &self.args }
+    }
+
+    /// Collect the reads made so far.
+    pub(super) fn take_reads(&self) -> Binders {
+        self.reads.replace(Binders::NONE)
+    }
+
+    /// The binders this query took unchanged from the one it was derived from.
+    pub(super) fn passed(&self) -> Binders {
+        self.passed
+    }
+
+    /// This query as it enters the callable `sid` of `bag`, its arguments
+    /// re-framed for it (`CallArgs::entering`); `None` when they carry in
+    /// unchanged. Every binder is still this query's, so the entered one
+    /// hands all its reads to this one (`passed`).
+    pub(super) fn entering(&self, bag: &WitnessBag, sid: crate::model::file_analysis::SymbolId) -> Option<Self> {
+        let args = self.args.entering(bag, sid, self.receiver.is_some())?;
+        Some(ReducerQuery {
+            args,
+            passed: Binders::ALL,
+            reads: std::cell::Cell::new(Binders::NONE),
+            ..self.clone()
+        })
+    }
 }
 
 /// A call's argument types, shared: a memo key holding them costs a
@@ -188,7 +393,7 @@ impl ReadPoint {
 /// can run `query_variable_type` for `Variable` targets — the only edge
 /// target whose resolution needs more than the bag itself.
 ///
-/// `module_index` lets materialization recurse into cached modules' bags
+/// `index` lets materialization recurse into cached modules' bags
 /// when a `Member{package,...}` names a class in another file.
 /// `package_parents` is the per-class inheritance graph (Perl DFS-MRO);
 /// the registry walks it for `Member{C, m}` queries the local bag
@@ -200,7 +405,9 @@ pub struct BagContext<'a> {
     /// declaration. Empty for a copy whose symbols were evicted.
     pub symbols: &'a [crate::model::file_analysis::Symbol],
     pub package_framework: &'a dyn crate::model::file_analysis::PackageFrameworks,
-    pub module_index: Option<&'a dyn crate::model::file_analysis::CrossFileLookup>,
+    /// The index, reachable only through a handle that records each
+    /// question as an exit (`IndexReads`).
+    pub index: super::IndexReads<'a>,
     pub package_parents: &'a dyn crate::model::file_analysis::LocalParents,
     /// Manifest-declared app-surface consumer classes — threaded so the
     /// `Member` inheritance walk injects the synthetic surface
@@ -220,11 +427,11 @@ pub struct BagContext<'a> {
 /// place, so a join asks it without building anything.
 impl crate::model::file_analysis::TypeOrder for BagContext<'_> {
     fn isa(&self, child: &str, ancestor: &str) -> bool {
-        crate::model::file_analysis::class_isa(child, ancestor, self.package_parents, self.module_index)
+        crate::model::file_analysis::class_isa(child, ancestor, self.package_parents, self.index.lookup())
     }
 
     fn common_class(&self, classes: &[&str]) -> Option<String> {
-        crate::model::file_analysis::least_common_class(classes, self.package_parents, self.module_index)
+        crate::model::file_analysis::least_common_class(classes, self.package_parents, self.index.lookup())
     }
 
     fn holds(&self, rule: crate::model::file_analysis::Subsumption) -> bool {
@@ -236,9 +443,9 @@ impl crate::model::file_analysis::TypeOrder for BagContext<'_> {
         use crate::model::file_analysis::SymKind;
         let declared = |c: &str| {
             self.symbols.iter().any(|s| matches!(s.kind, SymKind::Class | SymKind::Package) && s.name == c)
-                || self.module_index.is_some_and(|idx| idx.get_cached(c).is_some() || !idx.def_candidates(c).is_empty())
+                || self.index.lookup().is_some_and(|idx| idx.get_cached(c).is_some() || !idx.def_candidates(c).is_empty())
         };
-        crate::model::file_analysis::ancestry_closed(class, self.package_parents, self.module_index, &declared)
+        crate::model::file_analysis::ancestry_closed(class, self.package_parents, self.index.lookup(), &declared)
     }
 }
 
@@ -290,6 +497,13 @@ pub enum ReducedValue {
     /// `asks_effects`, never of one that holds a value. A type reader
     /// treats it as no type.
     Effects(super::types::Ends),
+}
+
+impl ReducedValue {
+    /// A type a write may grow (`InferredType::may_be_shape`).
+    pub fn may_be_shape(&self) -> bool {
+        matches!(self, ReducedValue::Type(t) if t.may_be_shape())
+    }
 }
 
 pub trait WitnessReducer: Send + Sync {
@@ -358,9 +572,7 @@ impl LiveWindow {
     /// Point-narrowing is variable-lifetime semantics; every other
     /// attachment folds all its witnesses.
     pub(crate) fn at(ws: &[&Witness], q: &ReducerQuery) -> Self {
-        let point = q
-            .point
-            .filter(|_| q.attachment.is_temporal());
+        let point = q.attachment.is_temporal().then(|| q.point()).flatten();
         let in_window = |w: &&&Witness| point.is_none_or(|p| p.reaches(w.span.start));
         let reset_at = ws
             .iter()
@@ -654,11 +866,10 @@ impl WitnessReducer for FrameworkAwareTypeFold {
             // Asked with no call in hand, the invocant stays what it is: the
             // object some caller will supply. Naming the class here would
             // state the method's class as if every caller passed exactly it.
-            let invocant = if q.receiver.is_none() {
-                InferredType::FirstParam { package }
-            } else {
-                super::registry::fresh_dispatch_receiver(&q.receiver, &package, q.context)
-                    .unwrap_or(InferredType::ClassName(package))
+            let invocant = match q.supplied_receiver() {
+                None => InferredType::FirstParam { package },
+                Some(r) => super::registry::fresh_dispatch_receiver(&Some(r.clone()), &package, q.context)
+                    .unwrap_or(InferredType::ClassName(package)),
             };
             // As on the class axis: an undef beside it is absence, not a rep.
             return ReducedValue::Type(match plain_type {
@@ -1352,9 +1563,11 @@ impl WitnessReducer for ReturnExprReducer {
             WitnessAttachment::Symbol(_)
                 | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }
                 | WitnessAttachment::Expr(_)
+                | WitnessAttachment::Expression(_)
                 | WitnessAttachment::Variable { .. }
                 | WitnessAttachment::Place(_)
                 | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Holds, .. }
+                | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::ListElement, .. }
         ) && matches!(w.payload, WitnessPayload::ReturnExpr(_))
     }
 
@@ -1364,10 +1577,7 @@ impl WitnessReducer for ReturnExprReducer {
         // fold: a bless mid-body types the variable only PAST the bless
         // site — a query before it keeps the rep answer (HashRef pre-,
         // instance post-bless).
-        let temporal_gate = |w: &&Witness| match (w.attachment.is_temporal(), q.point) {
-            (true, Some(p)) => p.reaches(w.span.start),
-            _ => true,
-        };
+        let temporal_gate = |w: &&Witness| !w.attachment.is_temporal() || q.point().is_none_or(|p| p.reaches(w.span.start));
         let mut best: Option<(&Witness, u8)> = None;
         for w in ws.iter().rev().filter(|w| temporal_gate(w)) {
             let pr = w.source.priority();
@@ -1390,6 +1600,38 @@ impl WitnessReducer for ReturnExprReducer {
     }
 }
 
+/// Do the return arms agree in a way that is the sub's genuine return type —
+/// as opposed to the lossy Object-subsumes-HashRef *dominance* that
+/// the lattice join (`types.rs::join`) also accepts? Decides what an
+/// arity-discriminated sub answers at an arity no arm guards: the agreed type
+/// when the arms agree (every arm returns the invocant class), else nothing
+/// (a getter's `HashRef` beside the fluent `$self` is no answer).
+pub(crate) fn arms_genuinely_agree(
+    types: &[InferredType],
+    order: &dyn crate::model::file_analysis::TypeOrder,
+) -> Option<InferredType> {
+    use crate::model::file_analysis::{Subsumption, TypeOrder};
+    /// `order`, less the merges that are not agreement: an object absorbing
+    /// a hash, and widening many classes to a common one.
+    struct Agreement<'a>(&'a dyn TypeOrder);
+    impl TypeOrder for Agreement<'_> {
+        fn isa(&self, child: &str, ancestor: &str) -> bool {
+            self.0.isa(child, ancestor)
+        }
+        fn common_class(&self, _: &[&str]) -> Option<String> {
+            None
+        }
+        fn holds(&self, rule: Subsumption) -> bool {
+            rule != Subsumption::ObjectAbsorbsHash && self.0.holds(rule)
+        }
+    }
+    match crate::model::file_analysis::join_all(types, &Agreement(order))? {
+        // Several values, or a value only some arms return: no agreement.
+        InferredType::Union(_) | InferredType::Optional(_) | InferredType::Unknown => None,
+        t => Some(t),
+    }
+}
+
 /// Evaluate a `ReturnExpr` against a query. Pure substitution — the only
 /// context read is `q.receiver` / `q.arity_hint`. Returns `None` when:
 ///   - `Receiver` is encountered but `q.receiver` is `None`.
@@ -1399,8 +1641,8 @@ impl WitnessReducer for ReturnExprReducer {
 pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<InferredType> {
     match re {
         ReturnExpr::Concrete(t) => Some(t.clone()),
-        ReturnExpr::Receiver => q.receiver.clone(),
-        ReturnExpr::Arg(i) => q.args.get(*i as usize).cloned(),
+        ReturnExpr::Receiver => q.receiver().clone(),
+        ReturnExpr::Arg(i) => q.args().get(*i as usize).cloned(),
         // The registry resolves `Of` before reducing; one left here had no answer.
         ReturnExpr::Of(_) => None,
         // Resolved by the registry against the call it binds; one left here
@@ -1409,8 +1651,14 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         // Resolved by the registry under the call it reads; one left here was
         // read outside one.
         ReturnExpr::Called(_) => None,
-        ReturnExpr::ReceiverOr(fallback) => Some(q.receiver.clone().unwrap_or_else(|| fallback.clone())),
-        ReturnExpr::New(inner) => eval_return_expr(inner, q).and_then(InferredType::constructed),
+        ReturnExpr::ReceiverOr(fallback) => Some(q.receiver().clone().unwrap_or_else(|| fallback.clone())),
+        // A class's name stands for the class: `bless {}, ref $x` is `$x`'s
+        // class. A string that spells no class known here names no value.
+        ReturnExpr::New(inner) => {
+            eval_return_expr(inner, q).map(InferredType::into_invocant).filter(|t| !t.is_string()).and_then(InferredType::constructed)
+        }
+        ReturnExpr::Defined(inner) => eval_return_expr(inner, q).filter(|t| !t.is_undef()),
+        ReturnExpr::Constrained(inner) => eval_return_expr(inner, q).and_then(|t| t.constrained_inner().cloned()),
         ReturnExpr::Operator(op) => match op {
             ParametricOp::RowOf(inner) => {
                 // Project eagerly: `RowOf` only has meaning over a
@@ -1446,16 +1694,39 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                     args: out,
                 }))
             }
+            ParametricOp::MonikerRows { base, moniker, schema } => {
+                let schema = eval_return_expr(schema, q).and_then(|t| t.dispatch_name().map(str::to_string));
+                Some(InferredType::Parametric(ParametricType::ResultSet {
+                    base: base.clone(),
+                    row: crate::model::file_analysis::RowSource::Moniker { moniker: moniker.clone(), schema },
+                }))
+            }
+            // No type is a values list yet, so a bare list states nothing.
+            ParametricOp::ListOf(_) => None,
         },
         ReturnExpr::UnionOnArgs { branches } => {
+            // An arity no branch guards reads the `Unguarded` branch, and
+            // only when the guarded branches agree: whether they agree is a
+            // fact about their values, read here with the asker's index
+            // rather than at build.
+            let otherwise = || {
+                let (_, rest) = branches.iter().find(|(g, _)| matches!(g, ArgGuard::Unguarded))?;
+                let guarded: Option<Vec<InferredType>> = branches
+                    .iter()
+                    .filter(|(g, _)| !matches!(g, ArgGuard::Unguarded))
+                    .map(|(_, sub)| eval_return_expr(sub, q))
+                    .collect();
+                arms_genuinely_agree(&guarded?, class_order(q))?;
+                eval_return_expr(rest, q)
+            };
             // First-match wins when the hint is concrete.
-            if q.arity_hint.is_some() {
+            if q.arity_hint().is_some() {
                 for (guard, sub) in branches {
-                    if guard.matches(q.arity_hint) {
+                    if guard.matches(q.arity_hint()) {
                         return eval_return_expr(sub, q);
                     }
                 }
-                return None;
+                return otherwise();
             }
             // Hint-less query (introspection / class-keyed lookup with no
             // call site): prefer the `Any` arm (the union's catch-all),
@@ -1472,7 +1743,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                     return eval_return_expr(sub, q);
                 }
             }
-            None
+            otherwise()
         }
     }
 }

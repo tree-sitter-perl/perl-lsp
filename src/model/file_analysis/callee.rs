@@ -92,12 +92,13 @@ impl Callee {
         out
     }
 
-    /// How many written arguments the callee takes by place before the
-    /// names it collects.
-    pub fn named_offset(&self, origin: &FileAnalysis, index: Option<&dyn CrossFileLookup>) -> usize {
+    /// Where the callee's names begin among a call's values
+    /// (`names_start`): `Some(None)` when it takes none, `None` when its
+    /// parameters are not stated.
+    pub fn names_start(&self, origin: &FileAnalysis, index: Option<&dyn CrossFileLookup>) -> Option<Option<usize>> {
         match self.symbol(origin, index).map(|s| s.detail) {
-            Some(SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. }) => named_offset(&params, self.receiver),
-            _ => 0,
+            Some(SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. }) => names_start(&params, self.receiver),
+            _ => None,
         }
     }
 
@@ -189,8 +190,8 @@ impl FileAnalysis {
             return self.held_callee(call, index);
         }
         // A dispatch call runs the handler registered under its name.
-        if let (RefKind::DispatchCall { .. }, Some(owner)) = (&call.kind, call.handler_owner()) {
-            return Some(self.handler_callee(owner, &call.target_name, index));
+        if let (RefKind::DispatchCall { .. }, Some(key)) = (&call.kind, call.handler_key()) {
+            return Some(self.handler_callee(key, index));
         }
         if !matches!(call.kind, RefKind::FunctionCall) {
             let class = self.receiver_classes(call, index, ReceiverPolicy::Edge).single()?.to_string();
@@ -241,9 +242,9 @@ impl FileAnalysis {
 
     /// The handler registered on `owner` as `name`: this file's first
     /// registration, else the first another file holds.
-    fn handler_callee(&self, owner: &HandlerOwner, name: &str, index: Option<&dyn CrossFileLookup>) -> Callee {
+    fn handler_callee(&self, key: HandlerKey<'_>, index: Option<&dyn CrossFileLookup>) -> Callee {
+        let (owner, name) = (key.owner, key.name);
         let input = HashKeyOwner::Handler { owner: Box::new(owner.clone()), name: name.into(), slot: InputSlot::Named };
-        let registered = |s: &Symbol| s.name == name && matches!(&s.detail, SymbolDetail::Handler { owner: o, .. } if o == owner);
         // A handler that runs a named callable is called as that callable.
         let runs = |s: &Symbol| match &s.detail {
             SymbolDetail::Handler { runs: Some(runs), .. } => match &**runs {
@@ -252,7 +253,7 @@ impl FileAnalysis {
             },
             _ => None,
         };
-        if let Some(sym) = self.symbols.iter().find(|s| registered(s)) {
+        if let Some(sym) = self.symbols.iter().find(|s| self.handler_answers(s, key, index)) {
             if let Some((package, callable)) = runs(sym) {
                 return self.packaged_callee(&package, &callable, index);
             }
@@ -261,7 +262,8 @@ impl FileAnalysis {
         let there = index.and_then(|idx| {
             idx.modules_with_symbol(name).into_iter().find_map(|module| {
                 idx.visible_def_candidates(&module).into_iter().find_map(|cached| {
-                    let found = idx.symbols_present(&cached).symbols().iter().find(|s| registered(s)).map(|s| (s.selection_span, runs(s)))?;
+                    let there = idx.symbols_present(&cached);
+                    let found = there.symbols().iter().find(|s| handler_answers_in(idx, &cached, &there, s, key)).map(|s| (s.selection_span, runs(s)))?;
                     Some((cached, found))
                 })
             })
@@ -275,7 +277,7 @@ impl FileAnalysis {
 
     /// The callable the value named by the call's token holds there.
     fn held_callee(&self, call: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
-        let held = self.inferred_type_via_bag(&call.target_name, call.span.start)?;
+        let held = self.inferred_type_via_bag_ctx(&call.target_name, crate::model::witnesses::ReadPoint::position(call.span.start), index)?;
         match held.held_callable()? {
             HeldCallable::Symbol(sid) => Some(self.callee_here(self.symbol(sid))),
             HeldCallable::Named { package, name } => Some(self.packaged_callee(package, name, index)),
@@ -293,8 +295,82 @@ impl FileAnalysis {
 
     /// The callee of the call a key is passed to.
     pub fn arg_key_callee(&self, key: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
+        self.callee_of(self.passed_key_call(key, index)?, index)
+    }
+
+    /// The call a key argument passes its key to. A flat candidate the
+    /// build recorded by its place is a key only from where the callee's
+    /// names begin, every other value from there
+    /// (`sub exception { my ($self, $msg, %o) = @_ }`: in
+    /// `$self->exception("msg", got => 1)` `got` is a key, `"msg"` is not).
+    /// A callee whose stated parameters are all reached by place takes no
+    /// keys; one that states none, or that nothing names, takes its names
+    /// from the first value.
+    pub fn passed_key_call(&self, key: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<&Ref> {
         let crate::model::witnesses::RefIdx(i) = key.arg_key_call()?;
-        self.callee_of(self.refs.get(i as usize)?, index)
+        let call = self.refs.get(i as usize)?;
+        if let Some(arg) = key.arg_key_arg() {
+            let names_at = self.names_at(call, index)?;
+            if !arg.as_read(|span| self.list_values_at(span, index)).is_key(names_at) {
+                return None;
+            }
+        }
+        Some(call)
+    }
+
+    /// The value at which `call`'s callee takes names; `None` for a callee
+    /// that takes none.
+    fn names_at(&self, call: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<u32> {
+        match self.callee_of(call, index).and_then(|c| c.names_start(self, index)) {
+            Some(None) => None,
+            Some(Some(k)) => Some(k as u32),
+            None => Some(0),
+        }
+    }
+
+    /// How many values the expression at `span` gives in an argument list;
+    /// one where its type is unknown.
+    fn list_values_at(&self, span: Span, index: Option<&dyn CrossFileLookup>) -> crate::model::file_analysis::ListValues {
+        self.expr_type_at_span(span, index)
+            .map_or(crate::model::file_analysis::ListValues::Exactly(1), |t| t.list_values())
+    }
+
+    /// Calls among a call's arguments whose values move the key/value
+    /// pairs the code was written with: a key that reads as one with each
+    /// argument call giving one value is no key, or no longer decidable,
+    /// with each giving what it returns (`get_two(), caller => 1`). One
+    /// entry per call, at the first key it moves.
+    pub fn misread_pairs(&self, index: Option<&dyn CrossFileLookup>) -> Vec<MisreadPairs> {
+        let mut out: Vec<MisreadPairs> = Vec::new();
+        for key in self.refs.iter() {
+            let Some(arg) = key.arg_key_arg() else { continue };
+            if arg.as_one.is_empty() {
+                continue;
+            }
+            let Some(crate::model::witnesses::RefIdx(i)) = key.arg_key_call() else { continue };
+            let Some(call) = self.refs.get(i as usize) else { continue };
+            let Some(names_at) = self.names_at(call, index) else { continue };
+            if !arg.is_key(names_at) {
+                continue;
+            }
+            let mut values = Vec::new();
+            let read = arg.as_read(|span| {
+                let v = self.list_values_at(span, index);
+                values.push((span, v));
+                v
+            });
+            if read.is_key(names_at) {
+                continue;
+            }
+            let Some(&(span, values)) = values.iter().find(|(_, v)| *v != crate::model::file_analysis::ListValues::Exactly(1)) else {
+                continue;
+            };
+            if out.iter().any(|m| m.span == span) {
+                continue;
+            }
+            out.push(MisreadPairs { span, values, key: key.target_name.to_string() });
+        }
+        out
     }
 
     /// The callee of the call whose callee token starts at `at` — a
@@ -391,114 +467,15 @@ impl FileAnalysis {
     }
 }
 
-/// How far `return other()` is followed before the chase gives up.
-const RETURN_CHAIN_DEPTH: u8 = 10;
-
 impl FileAnalysis {
     /// The bindings of a variable to a function call, with the call's name:
     /// what the imported-return-type propagation reads.
     pub(crate) fn variable_function_calls(&self) -> impl Iterator<Item = (&str, &str, &CallBinding)> + '_ {
         self.call_bindings.iter().filter_map(|b| {
-            let CallHolder::Variable(var) = &b.holder else { return None };
+            let CallHolder::Variable(var) = &b.holder;
             let call = self.refs.get(b.call.0 as usize)?;
             matches!(call.kind, RefKind::FunctionCall).then_some((var.as_str(), call.target_name.as_str(), b))
         })
-    }
-
-    /// The call whose value `var` holds at `point`: the latest assignment
-    /// from a call to the same declaration the name resolves to there.
-    pub fn bound_call(&self, var: &str, point: Point) -> Option<crate::model::witnesses::RefIdx> {
-        let decl = self.resolve_variable(var, point).map(|s| s.id);
-        self.call_bindings
-            .iter()
-            .filter(|b| matches!(&b.holder, CallHolder::Variable(v) if v == var))
-            .filter(|b| b.span.end <= point)
-            .filter(|b| self.resolve_variable(var, b.span.end).map(|s| s.id) == decl)
-            .max_by_key(|b| b.span.end)
-            .map(|b| b.call)
-    }
-
-    /// The owner of the keys of the hash `call` returns: its callee's, or
-    /// the callee's whose call its `return` is, when that sub declares
-    /// keys. A constructor's value is an instance, keyed by its class.
-    pub fn returned_keys_owner(&self, call: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<HashKeyOwner> {
-        self.returned_keys_owner_at(call, index, RETURN_CHAIN_DEPTH)
-    }
-
-    fn returned_keys_owner_at(&self, call: &Ref, index: Option<&dyn CrossFileLookup>, depth: u8) -> Option<HashKeyOwner> {
-        let depth = depth.checked_sub(1)?;
-        match self.callee_of(call, index)?.at? {
-            CalleeAt::Here(sid) => self.sub_returned_keys_owner(sid, index, depth),
-            CalleeAt::There { module, span } => {
-                let fa = index?.refs_present(&module);
-                let sid = fa.symbols().iter().find(|s| s.selection_span == span && matches!(s.detail, SymbolDetail::Sub { .. }))?.id;
-                fa.sub_returned_keys_owner(sid, index, depth)
-            }
-        }
-    }
-
-    fn sub_returned_keys_owner(&self, sid: SymbolId, index: Option<&dyn CrossFileLookup>, depth: u8) -> Option<HashKeyOwner> {
-        let sub = self.symbol(sid);
-        if crate::model::conventions::is_constructor_name(&sub.name) {
-            return None;
-        }
-        let owner = HashKeyOwner::Sub { package: sub.package.clone(), name: sub.name.clone() };
-        let declares = self
-            .symbols
-            .iter()
-            .any(|s| matches!(&s.detail, SymbolDetail::HashKeyDef { owner: o, .. } if *o == owner));
-        if declares {
-            return Some(owner);
-        }
-        // A sub that declares no keys of its own but returns a call's value
-        // hands back that callee's keys; otherwise its callers' reads are
-        // keys of its result all the same (`return $cooked`).
-        self.call_bindings
-            .iter()
-            .filter(|b| b.holder == CallHolder::Return(sid))
-            .filter_map(|b| self.refs.get(b.call.0 as usize))
-            .find_map(|call| self.returned_keys_owner_at(call, index, depth))
-            .or(Some(owner))
-    }
-
-    /// The owner a key read off a variable takes from the call the
-    /// variable holds the value of.
-    pub fn call_bound_key_owner(&self, key_ref: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<HashKeyOwner> {
-        let RefKind::HashKeyAccess { var_text, .. } = &key_ref.kind else { return None };
-        let call = self.bound_call(var_text, key_ref.span.start)?;
-        self.returned_keys_owner(self.refs.get(call.0 as usize)?, index)
-    }
-
-    /// Stamp each key read off a call-bound variable with the owner of the
-    /// keys that call returns. Run in-file at finalize and again with the
-    /// index at enrichment; a stronger owner (a class, a call's input) is
-    /// kept.
-    pub(super) fn stamp_call_bound_key_owners(&mut self, index: Option<&dyn CrossFileLookup>) {
-        let mut memo: HashMap<u32, Option<HashKeyOwner>> = HashMap::new();
-        let mut stamps: Vec<(usize, HashKeyOwner)> = Vec::new();
-        for (i, r) in self.refs.iter().enumerate() {
-            let RefKind::HashKeyAccess { var_text, .. } = &r.kind else { continue };
-            if !matches!(r.hash_key_owner(), None | Some(HashKeyOwner::Variable { .. })) {
-                continue;
-            }
-            let Some(call) = self.bound_call(var_text, r.span.start) else { continue };
-            let owner = memo
-                .entry(call.0)
-                .or_insert_with(|| self.refs.get(call.0 as usize).and_then(|c| self.returned_keys_owner(c, index)))
-                .clone();
-            if let Some(o) = owner {
-                if r.hash_key_owner() != Some(&o) {
-                    stamps.push((i, o));
-                }
-            }
-        }
-        if stamps.is_empty() {
-            return;
-        }
-        for (i, o) in stamps {
-            self.refs[i].bind_hash_key_owner(o);
-        }
-        self.link_hash_key_defs();
     }
 }
 
@@ -507,4 +484,16 @@ fn callee_there(index: &dyn CrossFileLookup, module: Arc<CachedModule>, span: Sp
     let sym = fa.symbols().iter().find(|s| s.selection_span == span);
     let input = sym.map_or_else(|| HashKeyOwner::named_input(None, ""), |s| HashKeyOwner::input_of(s, &fa.namespace_ranges));
     Callee { input, at: Some(CalleeAt::There { module, span }), receiver: None }
+}
+
+/// An argument call whose values move the pairs after it
+/// (`FileAnalysis::misread_pairs`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MisreadPairs {
+    /// The call.
+    pub span: Span,
+    /// What it gives.
+    pub values: crate::model::file_analysis::ListValues,
+    /// The first key it moves.
+    pub key: String,
 }

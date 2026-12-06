@@ -1352,6 +1352,7 @@ fn remap_spans(
     let mut remap_att = |a: &mut WitnessAttachment| match a {
         WitnessAttachment::Expr(sp)
         | WitnessAttachment::BranchArm(sp)
+        | WitnessAttachment::KeyValue(sp)
         | WitnessAttachment::Join { of: sp, .. } => *sp = rspan(*sp),
         WitnessAttachment::Variable { .. }
         | WitnessAttachment::Expression(_)
@@ -1362,9 +1363,12 @@ fn remap_spans(
         | WitnessAttachment::TypeName(_)
         | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Holds, .. }
         | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Effects, .. }
+        | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::ListElement, .. }
         | WitnessAttachment::SymbolEffects(_)
         | WitnessAttachment::Param { .. }
         | WitnessAttachment::Place(_)
+        | WitnessAttachment::PlaceWrites(_)
+        | WitnessAttachment::CallableArgs { .. }
         | WitnessAttachment::SlotWrites { .. } => {}
     };
     for (_, token, _, _) in decl_facts.iter_mut() {

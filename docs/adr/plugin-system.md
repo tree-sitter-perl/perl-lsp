@@ -58,7 +58,7 @@ A plugin declares the shapes it cares about as tree-sitter queries
 (`patterns() → [PatternSpec]`) instead of receiving an eagerly pre-built
 `CallContext` for every call site in every file. Every spec that compiles
 across every plugin is concatenated into **one** tree-sitter `Query`; the
-tree is traversed once per round (walk or fold — a `PatternSpec.phase`),
+tree is traversed once per round,
 and `pattern_index` (offset by each spec's own pattern count) routes each
 match back to its owning plugin. A spec whose own query fails to compile is
 dropped before concatenation, so one malformed `.rhai` cannot take dispatch
@@ -75,15 +75,12 @@ or not any plugin matches. This is the load-bearing efficiency move: capture
 cost is now proportional to what plugins actually ask for, not to every call
 site in every file.
 
-**Two phases, one contract each.** Walk-phase patterns dispatch during the
-tree walk and participate in a gating fixed point (an emission from one
-match can grow what a later match's trigger sees, so the walk round settles
-before moving on). Fold-phase patterns dispatch once, after the worklist
-fold's PostFold pass, so their projections read fold-derived state (chain
-typing already settled); fold-phase matches replay in document order with
-no gating fixed point (fold emissions don't grow trigger inputs). A pattern
-that needs `VarType` / named-sub-param flushes must run at walk phase — the
-fold round runs after those flush.
+**One phase.** Patterns dispatch with the walk and participate in a
+gating fixed point (an emission from one match can grow what a later
+match's trigger sees, so the walk round settles before moving on). Nothing
+a pattern emits waits on the fold: a fact that depends on a value's type is
+recorded as an edge or a read the query resolves (a `MarksFrom` witness, an
+`invocant_mark`, a `Handler` qualifier), never answered while building.
 
 Diagnostics ride the identical seam as a new `EmitAction` variant
 (`Diagnostic { message, span, severity, code }`), not a parallel mechanism:
@@ -140,6 +137,29 @@ Application semantics:
   `--dump-package`. The free-form `reason` is how a future reader answers
   "why does the LSP think `_route` returns X?" without re-running the build.
 
+### Demand arms
+
+An override's return may state one arm per caller demand —
+`#{ ByDemand: #{ list: <ReturnExpr>, scalar: <ReturnExpr> } }` — for a method
+whose value depends on whether its caller wants a list (DBIC's `all`: the rows
+in list demand, their count in scalar). An absent arm is no claim; the demand
+set is closed and the manifest is refused at load on any other key. `list`
+states the values as `#{ Operator: #{ ListOf: T } }`, a values list and never
+an array ref.
+
+`ByDemand` is the plugin's spelling only. The registry lowers it when the
+plugin registers (`PluginRegistry::demand_arms`), and core reads the lowered
+arms, never the manifest: each is a class-keyed member fact installed where
+the class lives, like any `Method` override's return. The scalar arm is the
+member's `Returns`, read by the call's own `Invoke`; the list arm's element is
+its `ListElement`, read by a list destructure of the call (`my ($a, $b) =
+$rs->all`), whose slots `Invoke` the member asking for that aspect. Both come
+through the receiver's class and its MRO, so another class's `all` answers for
+itself and a resultset subclass that redefines `search` states its own. A
+`ListOf` evaluated anywhere but that element read answers nothing until values
+lists are types; a list arm that is not a `ListOf`, and a free sub's arms, are
+not read.
+
 ### Declarative manifests (the `overrides()` family)
 
 `overrides()` is the first of a family of **static, trigger-independent
@@ -180,15 +200,30 @@ Members today:
   that `use`s the module, a parenless call of a listed name parses by the
   prototype unless the file declares a sub of that name
   (`docs/adr/reparse-stratification.md`).
-- **`param_types()` → `[ParamType]`** — type a sub's parameter by selector. The
-  callback-arg case (`$job` in a Minion task, `$c` in a helper) and the
-  role-contract case (`$app` in `sub run_upgrade ($self, $app)` for a doer of
-  `GenericCo::Upgrade::OneTime`) are the same statement — *parameter N of a sub has
-  type T, determined by the sub's context* — differing only in the selector that
-  identifies the sub. A manifest (not an `on_sub` hook) because a plugin can't
-  walk nodes (rule #1) and the selector is pure data; the core does the single
-  sub-declaration observation and applies every plugin's rules at the
-  declaration walk.
+- **`param_types()` → `[ParamType]`** — type the parameter of a sub the
+  framework calls because a class declares it (`$app` in `sub run_upgrade
+  ($self, $app)` for a doer of `GenericCo::Upgrade::OneTime`). A manifest (not
+  an `on_sub` hook) because a plugin can't walk nodes (rule #1) and the
+  selector is pure data; the core does the single sub-declaration observation
+  and applies every plugin's rules at the declaration walk. `param` counts as
+  a contract's `passes` does: 0 is the first value the sub receives.
+- **`callback_contracts()` → `[CallbackContract]`** — what a callable passes
+  to a callback it is handed: `#{ slot: #{ target, place }, passes: [...],
+  when }`. The plugin names the callee's argument, never a variable, a site
+  or a sub. The build records each argument a call writes in the slot
+  (`WitnessAttachment::CallableArgs`, a `PassedIn` payload) and each callable
+  parameter's position (`WitnessPayload::Receives`), and types nothing; a
+  read of a parameter opens `Receives` against the file's sites
+  (`ReducerRegistry::received`): the argument's value holds this callable
+  (`sub {...}`, `\&name`, a variable, through any number of copies), and a
+  member call's receiver is an instance of the target's class, both asked
+  with the reader's index; a receiver with no type binds nothing. A free
+  call is the target's where the build binds its name to the target's
+  package: a qualifier, this file's sub, or the `use` that names it. `slot.place` is `from_start` / `from_end` as an
+  `ArgPlace` counts, or `any` for a callee that takes its callback wherever
+  it is written (Lite route verbs). `when` narrows a contract to calls that
+  write a literal at a place (one contract per hook name). `input_keys()`
+  addresses its hash by the same `slot`.
 - **`app_surface_consumers()` → `[String]`** — the receiver classes that compose
   the fictional app surface (`file_analysis::APP_SURFACE_CLASS`). Mojo helpers
   conceptually belong to the *app*, reachable from a set of receivers
@@ -219,15 +254,23 @@ inference returns nothing useful — but `Expr(span)` for the body's last
 expression IS populated by the time anyone queries the synthesized
 callable's return type.
 
-Mechanism: `EmitAction::Method.return_via_edge: Option<WitnessAttachment>`.
-Plugin sets it to `args[N].callable_return_edge` (populated by the builder
-from the arg's bag-resolved `CodeRef` shape — an anonymous-sub body, a
-rebound scalar, or a named `\&Foo::bar` ref). Builder pushes `Symbol(sid) → Edge(Expr(span))`
-instead of the usual `Symbol(sid) → InferredType(rt)`. The bag's edge-
-chase resolver follows it at query time. Class-scoped synth gets the
+Mechanism: `EmitAction::Method.return_via_call: Option<WitnessAttachment>`.
+The plugin names the callback VALUE (`#{ Expr: cb.span }`) and the builder
+pushes `Symbol(sid) → Invoke{ callee: Value(att) }`: at query time the
+registry reads what the value holds — an anonymous sub written in place, a
+variable bound to one, a `\&Foo::bar` reference — and the method returns
+what calling it returns. Nothing about the value is typed at build. A
+plugin that knows the target itself (Moo `handles` names
+`Member{owner, remote}`) uses `return_via_edge` and gets
+`Symbol(sid) → Edge(target)`. Class-scoped synth gets the
 edge mirrored to `Member{owner, name}` by
 `write_back_sub_return_types` so cross-file `find_method_return_type`
 queries reach it via the class-keyed attachment.
+
+`args[N].callable_return_edge` (the `callable_edge` projection) is the
+callable WRITTEN in the slot, from syntax alone — an anonymous sub's
+symbol or a `\&name` member — for the plugins that need its identity at
+build (an anonymous callback's keys become the method's inputs).
 
 Anonymous subs push a Sub scope so `Expr(body_last)` gets its return-
 arm witness; the scope exists for return-arm semantics only — anon

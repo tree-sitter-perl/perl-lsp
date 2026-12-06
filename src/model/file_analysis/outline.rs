@@ -394,7 +394,9 @@ impl FileAnalysis {
     // ---- Semantic tokens ----
 
     /// Collect semantic tokens for all variable references and declarations.
-    pub fn semantic_tokens(&self) -> Vec<PerlSemanticToken> {
+    /// A call's argument is a key only where its callee says so, so the
+    /// tokens read the callee with the asker's index.
+    pub fn semantic_tokens(&self, module_index: Option<&dyn CrossFileLookup>) -> Vec<PerlSemanticToken> {
         let mut tokens: Vec<PerlSemanticToken> = Vec::new();
 
         // ---- Variable/parameter/self declarations from symbols ----
@@ -524,7 +526,9 @@ impl FileAnalysis {
                     tokens.push(PerlSemanticToken { span: r.span, token_type: TOK_NAMESPACE, modifiers: 0 });
                 }
                 RefKind::HashKeyAccess { .. } => {
-                    tokens.push(PerlSemanticToken { span: r.span, token_type: TOK_PROPERTY, modifiers: 0 });
+                    if r.arg_key_arg().is_none() || self.passed_key_call(r, module_index).is_some() {
+                        tokens.push(PerlSemanticToken { span: r.span, token_type: TOK_PROPERTY, modifiers: 0 });
+                    }
                 }
                 RefKind::DispatchCall { .. } => {
                     // Colors dispatch-call event names like property keys —

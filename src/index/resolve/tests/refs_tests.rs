@@ -1117,7 +1117,7 @@ sub create { }
     // The route controller `'Users'` is a plugin-bridged token resolved at
     // query time; an (empty) index hands the highlights projection the plugin
     // resolver, which finds the local `package Users` owning `create`.
-    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let idx = crate::index::module_index::stub_index::with_mojo_stubs();
     let store = OpenDocs::new();
     let highlights_at = |pt: tree_sitter::Point| {
         resolve(
@@ -1196,7 +1196,7 @@ fn references_cross_file_method_respects_class_scope() {
     use tree_sitter::Parser;
 
     let store = OpenDocs::new();
-    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let idx = crate::index::module_index::stub_index::with_mojo_stubs();
     let parse_build = |source: &str| {
         let mut parser = Parser::new();
         parser
@@ -2116,6 +2116,7 @@ sub fire ($minion) {\n  $minion->enqueue('send_email' => ['a@b']);\n}\n1;\n",
             kind: TargetKind::Handler {
                 owner: crate::model::file_analysis::HandlerOwner::Class("Minion".to_string()),
                 name: "send_email".to_string(),
+                qualifier: None,
             },
             method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
         },
@@ -2258,6 +2259,24 @@ get '/' => sub ($c) { $c->users->fetch(timeout => 1) };\n",
     assert!(defs.iter().any(|d| d.span.start == at(1, 42)), "the call's key lands on the helper's read, got {defs:?}");
 }
 
+/// A helper's callback held by a variable is the callable its write
+/// passes: the call's keys land on the held sub's reads as on a written one.
+#[test]
+fn a_held_helper_callback_takes_the_keys_its_call_passes() {
+    let store = OpenDocs::new();
+    let path = PathBuf::from("/tmp/resolve_held_helper_keys.pl");
+    let fa = parse(
+        "use Mojolicious::Lite -signatures;\n\
+my $fetch = sub ($c, %o) { $o{timeout} };\n\
+helper fetch => $fetch;\n\
+get '/' => sub ($c) { $c->fetch(timeout => 1) };\n",
+    );
+    let key = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(&path));
+    let at = |row, column| tree_sitter::Point { row, column };
+    let defs = resolve(&store, &fa, key.clone(), at(3, 32), None, OverrideScope::default()).definitions();
+    assert!(defs.iter().any(|d| d.span.start == at(1, 30)), "the call's key lands on the held sub's read, got {defs:?}");
+}
+
 /// The query-time `ReceiverGated` gap closer: a Handler `refs_to` must
 /// include a dispatch call-site in a NON-OPEN workspace file whose receiver
 /// `isa Minion` only CROSS-FILE and which does NOT `use Minion` itself. The
@@ -2315,6 +2334,7 @@ sub fire {\n  my $self = shift;\n  my $minion = My::Minion->new;\n  $minion->enq
             kind: TargetKind::Handler {
                 owner: crate::model::file_analysis::HandlerOwner::Class("Minion".to_string()),
                 name: "send_email".to_string(),
+                qualifier: None,
             },
             method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
         },

@@ -235,6 +235,7 @@ impl FileAnalysis {
             invocant,
             self.scope_at(point).unwrap_or(ScopeId(0)),
             point,
+            module_index,
         );
 
         // Pass `module_index` so the ancestor walk reaches CROSS-FILE
@@ -290,7 +291,7 @@ impl FileAnalysis {
     }
 
     /// Complete hash keys for a resolved owner.
-    fn complete_hash_keys_for_owner(
+    pub fn complete_hash_keys_for_owner(
         &self,
         owner: &HashKeyOwner,
         module_index: Option<&dyn CrossFileLookup>,
@@ -340,7 +341,7 @@ impl FileAnalysis {
         let written = self.refs.iter().filter(|r| {
             r.access.is_write()
                 && matches!(r.kind, RefKind::HashKeyAccess { .. })
-                && r.hash_key_owner().is_some_and(|o| o.found_by(owner))
+                && self.key_owner(r, module_index).any(|o| o.found_by(owner))
         });
         for r in written {
             if !seen.insert(r.target_name.clone()) {
@@ -393,10 +394,27 @@ impl FileAnalysis {
         point: Point,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<CompletionCandidate> {
-        match self.resolve_hash_key_owner(var_text, point, module_index) {
-            Some(owner) => self.complete_hash_keys_for_owner(&owner, module_index),
-            None => Vec::new(),
+        let mut owners = self.variable_keys_owner_at(var_text, point, module_index);
+        if owners.is_empty() {
+            if let Some(group) = self.key_group_spelled(var_text) {
+                owners = KeyOwners::of(group);
+            }
         }
+        self.complete_hash_keys_for_owners(&owners, module_index)
+    }
+
+    /// The keys of every owner, in order, each label once.
+    pub fn complete_hash_keys_for_owners(
+        &self,
+        owners: &KeyOwners,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Vec<CompletionCandidate> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for owner in owners.iter() {
+            out.extend(self.complete_hash_keys_for_owner(owner, module_index).into_iter().filter(|c| seen.insert(c.label.clone())));
+        }
+        out
     }
 
     /// Complete hash keys for a known class name (from expression type resolution).
@@ -432,8 +450,8 @@ impl FileAnalysis {
         };
         for sym in &self.symbols {
             if (sym.kind == SymKind::Sub || sym.kind == SymKind::Method) && sym.name == sub_name {
-                let owner = HashKeyOwner::Sub { package: sym.package.clone(), name: sub_name.to_string() };
-                push_unique(self.complete_hash_keys_for_owner(&owner, module_index), &mut out, &mut seen);
+                let owners = self.sub_returned_keys_owner(sym.id, module_index);
+                push_unique(self.complete_hash_keys_for_owners(&owners, module_index), &mut out, &mut seen);
             }
         }
         let imported_owner = HashKeyOwner::Sub { package: None, name: sub_name.to_string() };
@@ -657,6 +675,7 @@ impl FileAnalysis {
                     inv,
                     self.scope_at(point).unwrap_or(ScopeId(0)),
                     point,
+                    module_index,
                 );
                 let param_candidates = self.shared_members(&classes, |cn| self.class_param_completions(cn, used_keys));
                 if !param_candidates.is_empty() {
@@ -861,7 +880,7 @@ impl FileAnalysis {
         // Resolve the classes for scoped lookup
         let classes: ReceiverClasses = match (fq_class, invocant) {
             (Some(fq), _) => [fq].into_iter().collect(),
-            (None, Some(inv)) if is_method => self.invocant_classes_in_scope(inv, scope, point),
+            (None, Some(inv)) if is_method => self.invocant_classes_in_scope(inv, scope, point, module_index),
             _ => ReceiverClasses::default(),
         };
 
@@ -876,7 +895,7 @@ impl FileAnalysis {
                     let idx = module_index?;
                     let cached = idx.candidate_defining_sub(class, name)?;
                     let whole = idx.bag_present(&cached);
-                    whole.sub_info_view(name).map(|sub_info| cross_file_resolved(&sub_info))
+                    whole.sub_info_view(name).map(|sub_info| cross_file_resolved(&sub_info, Some(idx)))
                 }
             })
             .collect();
@@ -911,7 +930,7 @@ impl FileAnalysis {
                     {
                         let whole = idx.bag_present(&cached);
                         if let Some(sub_info) = whole.sub_info_view(&remote) {
-                            return vec![cross_file_resolved(&sub_info)];
+                            return vec![cross_file_resolved(&sub_info, Some(idx))];
                         }
                     }
                 }
@@ -921,76 +940,18 @@ impl FileAnalysis {
         Vec::new()
     }
 
-    /// Resolve a variable text to a HashKeyOwner for hash key completion.
-    fn resolve_hash_key_owner(&self, var_text: &str, point: Point, module_index: Option<&dyn CrossFileLookup>) -> Option<HashKeyOwner> {
-        let bare_name = if var_text.starts_with('$') || var_text.starts_with('@') || var_text.starts_with('%') {
-            &var_text[1..]
-        } else {
-            var_text
-        };
-
-        // Try type inference → class owner (bag-routed). Hash-
-        // key context: read `hash_key_class()` so Parametric
-        // values narrow to their row-class arg (DBIC `$row->{name}`
-        // after `find` etc.). For non-Parametric this is
-        // equivalent to `class_name()`. CLAUDE.md invariant #10.
-        if let Some(it) = self.inferred_type_via_bag(var_text, point) {
-            if let Some(cn) = it.hash_key_class() {
-                return Some(HashKeyOwner::Class(cn.to_string()));
+    /// The key group a def names by the variable's bare spelling, for a
+    /// variable no declaration in view resolves.
+    fn key_group_spelled(&self, var_text: &str) -> Option<HashKeyOwner> {
+        let bare_name = self.names().strip_sigils(var_text);
+        self.symbols.iter().find_map(|sym| match &sym.detail {
+            SymbolDetail::HashKeyDef { owner: owner @ HashKeyOwner::Variable { name, .. }, .. }
+                if self.names().strip_sigils(name) == bare_name =>
+            {
+                Some(owner.clone())
             }
-        }
-
-        // A variable holding a call's value: the keys that call returns.
-        if let Some(owner) = self
-            .bound_call(var_text, point)
-            .and_then(|c| self.refs().get(c.0 as usize))
-            .and_then(|c| self.returned_keys_owner(c, module_index))
-        {
-            return Some(owner);
-        }
-
-        // Try resolving the variable declaration → Variable owner
-        // For $hash{}, try %hash first
-        let try_names: Vec<String> = if var_text.starts_with('$') {
-            vec![format!("%{}", bare_name), var_text.to_string()]
-        } else {
-            vec![var_text.to_string()]
-        };
-
-        for name in &try_names {
-            if let Some(sym) = self.resolve_variable(name, point) {
-                return Some(HashKeyOwner::Variable {
-                    name: name.clone(),
-                    def_scope: sym.scope,
-                });
-            }
-        }
-
-        // Check if any existing hash key refs/defs use this bare_name
-        for sym in &self.symbols {
-            if let SymbolDetail::HashKeyDef { ref owner, .. } = sym.detail {
-                match owner {
-                    HashKeyOwner::Variable { name, .. } => {
-                        let owner_bare = if name.starts_with('$') || name.starts_with('@') || name.starts_with('%') {
-                            &name[1..]
-                        } else {
-                            name
-                        };
-                        if owner_bare == bare_name {
-                            return Some(owner.clone());
-                        }
-                    }
-                    HashKeyOwner::Class(_)
-                    | HashKeyOwner::Bridged { .. }
-                    | HashKeyOwner::Sub { .. }
-                    | HashKeyOwner::Input { .. }
-                    | HashKeyOwner::AnonInput { .. }
-                    | HashKeyOwner::Handler { .. } => {}
-                }
-            }
-        }
-
-        None
+            _ => None,
+        })
     }
 
     /// Collect :param field names from a core class as keyval completions.
@@ -1248,11 +1209,11 @@ pub(super) fn format_cross_file_signature(method_name: &str, sub_info: &SubInfo<
 }
 
 /// Build a `ResolvedSub::CrossFile` from a SubInfo view, snapshotting owned data.
-fn cross_file_resolved(sub_info: &SubInfo<'_>) -> ResolvedSub<'static> {
+fn cross_file_resolved(sub_info: &SubInfo<'_>, idx: Option<&dyn CrossFileLookup>) -> ResolvedSub<'static> {
     let params: Vec<ParamInfo> = sub_info.params().to_vec();
     let param_types: Vec<Option<InferredType>> = params
         .iter()
-        .map(|p| sub_info.param_inferred_type(&p.name))
+        .map(|p| sub_info.param_inferred_type(&p.name, idx))
         .collect();
     ResolvedSub::CrossFile {
         params,
@@ -1262,68 +1223,372 @@ fn cross_file_resolved(sub_info: &SubInfo<'_>) -> ResolvedSub<'static> {
     }
 }
 
-/// A language's spelling for an engine type tag
-/// (`LanguageConventions::type_label`): `Some` renders the language's own word, `None` keeps the
-/// engine's. Class names never pass through it — they are identities, not
-/// vocabulary — so the map is consulted per TAG at render time instead of
-/// re-tokenizing the rendered label (rule #13).
-pub type TypeVocab<'a> = &'a dyn Fn(&str) -> Option<String>;
+/// A language's words for a rendering, consulted per part at render time
+/// instead of re-tokenizing the rendered label (rule #13).
+pub trait TypeWords {
+    /// The language's spelling for an engine type tag
+    /// (`LanguageConventions::type_label`): `Some` renders the language's
+    /// own word, `None` keeps the engine's. Class names never pass through
+    /// it — they are identities, not vocabulary.
+    fn tag(&self, tag: &str) -> Option<String>;
+
+    /// How a label writes a reference back to the recursion's shape that
+    /// `name` is the value of (`LanguageConventions::back_reference`);
+    /// `None` writes the formal binder (`μT1. … T1`).
+    fn back_reference(&self, _name: &super::RecName) -> Option<String> {
+        None
+    }
+}
+
+/// A tag map alone: back-references stay formal.
+impl<F: Fn(&str) -> Option<String>> TypeWords for F {
+    fn tag(&self, tag: &str) -> Option<String> {
+        self(tag)
+    }
+}
+
+pub type TypeVocab<'a> = &'a dyn TypeWords;
+
+/// The engine's own words: every tag as the engine names it, every
+/// back-reference formal.
+pub struct EngineWords;
+
+impl TypeWords for EngineWords {
+    fn tag(&self, _: &str) -> Option<String> {
+        None
+    }
+}
 
 /// The engine's own rendering — every tag spelled as the engine names it.
 pub(crate) fn format_inferred_type(ty: &InferredType) -> String {
-    format_type_with(ty, &|_| None)
+    format_type_with(ty, &EngineWords)
 }
 
 pub(crate) fn format_type_with(ty: &InferredType, vocab: TypeVocab) -> String {
-    let tag = |t: &str| vocab(t).unwrap_or_else(|| t.to_string());
-    match ty {
-        InferredType::ClassName(name) => name.clone(),
-        InferredType::FirstParam { package } => package.clone(),
-        InferredType::HashRef => tag("HashRef"),
-        // Structurally-typed hashes read as plain HashRef on the wire —
-        // the per-key detail drives narrowing, not display (yet).
-        InferredType::HashWithKeys { .. } => tag("HashRef"),
-        InferredType::ArrayRef => tag("ArrayRef"),
-        InferredType::CodeRef { .. } => tag("CodeRef"),
-        InferredType::Regexp => tag("Regexp"),
-        InferredType::Numeric => tag("Numeric"),
-        InferredType::String | InferredType::RefTagOf { .. } => tag("String"),
-        InferredType::Parametric(p) => format_parametric_with(p, vocab),
-        InferredType::Sequence(elems) => {
-            // Angle brackets, not `[...]` — markdown renderers treat
-            // bracketed text as link syntax and either swallow it
-            // or render it as a broken link. Matches the
-            // `Parametric<T1, T2>` style.
-            // Elide long tuples — a 64-slot literal's hover shouldn't be
-            // a wall of element types.
-            let mut parts: Vec<String> =
-                elems.iter().take(4).map(|e| format_type_with(e, vocab)).collect();
-            if elems.len() > 4 {
-                parts.push("…".to_string());
-            }
-            format!("{}<{}>", tag("Sequence"), parts.join(", "))
+    format_type_in(ty, vocab, TypeDetail::Label)
+}
+
+pub(crate) fn format_type_in(ty: &InferredType, vocab: TypeVocab, detail: TypeDetail) -> String {
+    TypeRender::new(vocab, detail).render(ty)
+}
+
+/// How much of a shape a rendering writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TypeDetail {
+    /// Every key at every depth (`--dump-package`).
+    Whole,
+    /// A label beside code (hover, signatures, completion detail): a
+    /// shape's first `KEYS_SHOWN` keys with their values, `SHAPES_NESTED`
+    /// levels deep.
+    Label,
+    /// A hint inside the line (inlay): a shape's keys without their
+    /// values, so it fits the width an editor gives a hint. Hover on the
+    /// same name carries the values.
+    Brief,
+}
+
+/// A type with every key of every shape written out, however deep:
+/// `{ type: String, of: T1 }`. What `--dump-package` prints beside the
+/// label, which elides.
+pub(crate) fn format_type_shape(ty: &InferredType) -> String {
+    TypeRender::new(&EngineWords, TypeDetail::Whole).render(ty)
+}
+
+/// One rendering of a type. A value that holds itself is never unrolled: a
+/// label writes a reference back to a shape by what the shape is the value
+/// of, where the recursion knows and the language spells it
+/// (`{ head: Numeric, tail: $n }`), and otherwise — and always written
+/// whole — with its binder (`μT1. { head: Numeric, tail: T1 }`).
+///
+/// Written whole, a shape the value holds more than once is written once
+/// and named (`S1`, listed after `where`), so the text is linear in the
+/// value however it shares. A label is one line beside code, so it writes
+/// a shape's first `KEYS_SHOWN` keys and `SHAPES_NESTED` levels of shapes,
+/// and `…` for the rest: `{ name: String, limits: { depth: Numeric, burst: {…} }, … }`.
+struct TypeRender<'v> {
+    vocab: TypeVocab<'v>,
+    detail: TypeDetail,
+    /// How many written shapes enclose the type being written.
+    depth: usize,
+    /// The shapes of a recursion being written, outermost first.
+    open: Vec<(usize, u32)>,
+    /// How many times the rendering reaches each shared list, and each
+    /// shape of a recursion (by its defs and its place in them).
+    reached: std::collections::HashMap<(usize, u32), u32>,
+    /// The name of each one reached more than once, once it has one.
+    names: std::collections::HashMap<(usize, u32), String>,
+    defs: Vec<(String, String)>,
+    /// The recursions the rendering is inside, innermost last: what a
+    /// back-reference refers into.
+    inside: Vec<super::Recursion>,
+    recursions: usize,
+    /// Each back-reference written by what its shape is the value of, by
+    /// the text: two shapes written alike would read as one.
+    friendly: std::collections::HashMap<String, (usize, u32)>,
+}
+
+/// A shared list's key in the tables: no recursion has this many shapes.
+const LIST: u32 = u32::MAX;
+
+impl<'v> TypeRender<'v> {
+    fn new(vocab: TypeVocab<'v>, detail: TypeDetail) -> Self {
+        TypeRender {
+            vocab,
+            detail,
+            depth: 0,
+            open: Vec::new(),
+            reached: Default::default(),
+            names: Default::default(),
+            defs: Vec::new(),
+            inside: Vec::new(),
+            recursions: 0,
+            friendly: Default::default(),
         }
-        InferredType::TypeConstraintOf(inner) => match inner {
-            Some(i) => format!("{}<{}>", tag("TypeConstraint"), format_type_with(i, vocab)),
-            None => tag("TypeConstraint"),
-        },
-        InferredType::Branded { base, marks } => {
-            let marks: Vec<String> = marks.iter().map(|m| format!("{}={}", m.key, m.value)).collect();
-            format!("{}<{}>", format_type_with(base, vocab), marks.join(", "))
-        }
-        // A language with its own word for the null value writes an
-        // optional as a union with it (php `?string` reads `string|null`).
-        InferredType::Optional(inner) => match vocab("Undef") {
-            Some(null) => format!("{}|{}", format_type_with(inner, vocab), null),
-            None => format!("{}<{}>", tag("Maybe"), format_type_with(inner, vocab)),
-        },
-        InferredType::Undef => tag("Undef"),
-        InferredType::Bool => tag("Bool"),
-        InferredType::Unknown => tag("unknown"),
-        InferredType::Never => tag("never"),
-        InferredType::Union(arms) => arms.iter().map(|a| format_type_with(a, vocab)).collect::<Vec<_>>().join("|"),
-        InferredType::Open(known) => format!("{}|…", format_type_with(known, vocab)),
     }
+
+    fn render(mut self, ty: &InferredType) -> String {
+        // A value that is a recursion read one level out is written as the
+        // recursion.
+        let held = super::types::Held::new(ty.clone());
+        self.count(held.term());
+        let mut out = self.fmt(held.term());
+        if !self.defs.is_empty() {
+            let defs: Vec<String> = self.defs.iter().map(|(n, d)| format!("{n} = {d}")).collect();
+            out = format!("{} where {}", out, defs.join("; "));
+        }
+        out
+    }
+
+    fn tag(&self, t: &str) -> String {
+        self.vocab.tag(t).unwrap_or_else(|| t.to_string())
+    }
+
+    fn first_reach(&mut self, key: (usize, u32)) -> bool {
+        let n = self.reached.entry(key).or_insert(0);
+        *n += 1;
+        *n == 1
+    }
+
+    /// Count what the rendering will go through, each one's parts once.
+    fn count(&mut self, ty: &InferredType) {
+        crate::model::stack::with_stack_headroom(|| self.count_node(ty))
+    }
+
+    fn count_node(&mut self, ty: &InferredType) {
+        match ty {
+            // A label's shapes are bounded by its elision and never named,
+            // so each is gone through wherever it is written.
+            InferredType::HashWithKeys { keys, .. } => {
+                if self.writes_values() && !self.elided() && (!self.whole() || self.first_reach((keys.addr(), LIST))) {
+                    self.depth += 1;
+                    keys.iter().take(self.keys_shown()).filter_map(|(_, v)| v.as_ref()).for_each(|t| self.count(t.term()));
+                    self.depth -= 1;
+                }
+            }
+            InferredType::Sequence(elems) => {
+                if self.first_reach((elems.addr(), LIST)) {
+                    elems.iter().take(SEQUENCE_SHOWN).for_each(|t| self.count(t.term()));
+                }
+            }
+            InferredType::Parametric(ParametricType::Instance { args, .. }) => args.iter().for_each(|t| self.count(t)),
+            InferredType::Union(arms) => arms.iter().for_each(|t| self.count(t)),
+            InferredType::TypeConstraintOf(Some(t)) | InferredType::Optional(t) | InferredType::Open(t) => self.count(t),
+            InferredType::Branded { base, .. } => self.count(base),
+            InferredType::Rec(r) => self.count_def(r.clone(), r.root()),
+            InferredType::RecVar(i) => {
+                if let Some(r) = self.inside.last().cloned() {
+                    self.count_def(r, i.get());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn count_def(&mut self, r: super::Recursion, i: u32) {
+        let key = (r.defs().addr(), i);
+        if self.elided() && !self.open.contains(&key) {
+            return;
+        }
+        if self.first_reach(key) {
+            let def = r.defs()[i as usize].clone();
+            self.inside.push(r);
+            self.open.push(key);
+            self.count(&def);
+            self.open.pop();
+            self.inside.pop();
+        }
+    }
+
+    /// Whether a label has no room left for a shape here. A reference back
+    /// to a shape being written is its name, at any depth.
+    fn elided(&self) -> bool {
+        !self.whole() && self.depth >= SHAPES_NESTED
+    }
+
+    fn whole(&self) -> bool {
+        self.detail == TypeDetail::Whole
+    }
+
+    fn writes_values(&self) -> bool {
+        self.detail != TypeDetail::Brief
+    }
+
+    fn keys_shown(&self) -> usize {
+        if self.whole() { usize::MAX } else { KEYS_SHOWN }
+    }
+
+    /// A list's text: in place where the value holds it once, else its name.
+    fn shared(&mut self, addr: usize, nests: bool, text: impl FnOnce(&mut Self) -> String) -> String {
+        if !nests || self.reached.get(&(addr, LIST)).copied().unwrap_or(0) < 2 {
+            return text(self);
+        }
+        if let Some(name) = self.names.get(&(addr, LIST)) {
+            return name.clone();
+        }
+        let name = format!("S{}", self.defs.len() + 1);
+        self.names.insert((addr, LIST), name.clone());
+        // Listed in the order the names are first written, outermost first.
+        let at = self.defs.len();
+        self.defs.push((name.clone(), String::new()));
+        self.defs[at].1 = text(self);
+        name
+    }
+
+    /// A shape of a recursion: written out where the text first reaches
+    /// it, and by its name after — in a label the name of what the shape is
+    /// the value of, with no binder, else a binder's. One the text reaches
+    /// once has no name to give.
+    fn fmt_def(&mut self, r: super::Recursion, i: u32) -> String {
+        let key = (r.defs().addr(), i);
+        if self.elided() && !self.open.contains(&key) {
+            return "…".to_string();
+        }
+        if let Some(name) = self.names.get(&key) {
+            return name.clone();
+        }
+        let named = self.reached.get(&key).copied().unwrap_or(0) > 1;
+        let friendly = (named && !self.whole())
+            .then(|| r.name_of(i).and_then(|n| self.vocab.back_reference(n)))
+            .flatten()
+            .filter(|f| self.friendly.get(f).is_none_or(|k| *k == key));
+        let name = match friendly {
+            Some(f) => {
+                self.friendly.insert(f.clone(), key);
+                self.names.insert(key, f);
+                None
+            }
+            None => named.then(|| {
+                self.recursions += 1;
+                let name = format!("T{}", self.recursions);
+                self.names.insert(key, name.clone());
+                name
+            }),
+        };
+        let def = r.defs()[i as usize].clone();
+        self.inside.push(r);
+        self.open.push(key);
+        let body = self.fmt(&def);
+        self.open.pop();
+        self.inside.pop();
+        match name {
+            Some(name) => format!("μ{name}. {body}"),
+            None => body,
+        }
+    }
+
+    fn fmt(&mut self, ty: &InferredType) -> String {
+        crate::model::stack::with_stack_headroom(|| self.fmt_node(ty))
+    }
+
+    fn fmt_node(&mut self, ty: &InferredType) -> String {
+        match ty {
+            InferredType::ClassName(name) => name.clone(),
+            InferredType::FirstParam { package } => package.clone(),
+            InferredType::HashRef => self.tag("HashRef"),
+            // A label with no key to write names the kind of value.
+            InferredType::HashWithKeys { keys, .. } if !self.whole() && keys.is_empty() => self.tag("HashRef"),
+            InferredType::HashWithKeys { .. } if self.elided() => "{…}".to_string(),
+            InferredType::HashWithKeys { keys, open } => {
+                let nests = self.whole() && keys.iter().any(|(_, v)| v.as_ref().is_some_and(|t| holds_list(t.term())));
+                self.shared(keys.addr(), nests, |r| {
+                    let shown = r.keys_shown();
+                    r.depth += 1;
+                    let mut parts: Vec<String> = keys
+                        .iter()
+                        .take(shown)
+                        .map(|(k, v)| match v {
+                            Some(t) if r.writes_values() => format!("{k}: {}", r.fmt(t.term())),
+                            _ => k.clone(),
+                        })
+                        .collect();
+                    r.depth -= 1;
+                    if *open || keys.len() > shown {
+                        parts.push("…".to_string());
+                    }
+                    format!("{{ {} }}", parts.join(", "))
+                })
+            }
+            InferredType::ArrayRef => self.tag("ArrayRef"),
+            InferredType::CodeRef { .. } => self.tag("CodeRef"),
+            InferredType::Regexp => self.tag("Regexp"),
+            InferredType::Numeric => self.tag("Numeric"),
+            InferredType::String | InferredType::RefTagOf { .. } => self.tag("String"),
+            InferredType::Parametric(p) => format_parametric_with(p, self.vocab),
+            InferredType::Sequence(elems) => {
+                // Angle brackets, not `[...]` — markdown renderers treat
+                // bracketed text as link syntax and either swallow it
+                // or render it as a broken link. Matches the
+                // `Parametric<T1, T2>` style.
+                // Elide long tuples — a 64-slot literal's hover shouldn't be
+                // a wall of element types.
+                let nests = elems.iter().take(SEQUENCE_SHOWN).any(|t| holds_list(t.term()));
+                self.shared(elems.addr(), nests, |r| {
+                    let mut parts: Vec<String> = elems.iter().take(SEQUENCE_SHOWN).map(|e| r.fmt(e.term())).collect();
+                    if elems.len() > SEQUENCE_SHOWN {
+                        parts.push("…".to_string());
+                    }
+                    format!("{}<{}>", r.tag("Sequence"), parts.join(", "))
+                })
+            }
+            InferredType::TypeConstraintOf(inner) => match inner {
+                Some(i) => format!("{}<{}>", self.tag("TypeConstraint"), self.fmt(i)),
+                None => self.tag("TypeConstraint"),
+            },
+            InferredType::Branded { base, marks } => {
+                let marks: Vec<String> = marks.iter().map(|m| format!("{}={}", m.key, m.value)).collect();
+                format!("{}<{}>", self.fmt(base), marks.join(", "))
+            }
+            // A language with its own word for the null value writes an
+            // optional as a union with it (php `?string` reads `string|null`).
+            InferredType::Optional(inner) => match self.vocab.tag("Undef") {
+                Some(null) => format!("{}|{}", self.fmt(inner), null),
+                None => format!("{}<{}>", self.tag("Maybe"), self.fmt(inner)),
+            },
+            InferredType::Undef => self.tag("Undef"),
+            InferredType::Bool => self.tag("Bool"),
+            InferredType::Unknown | InferredType::Pending { .. } => self.tag("unknown"),
+            InferredType::Never => self.tag("never"),
+            InferredType::Union(arms) => arms.iter().map(|a| self.fmt(a)).collect::<Vec<_>>().join("|"),
+            InferredType::Open(known) => format!("{}|…", self.fmt(known)),
+            InferredType::Rec(r) => self.fmt_def(r.clone(), r.root()),
+            InferredType::RecVar(i) => match self.inside.last().cloned() {
+                Some(r) => self.fmt_def(r, i.get()),
+                None => self.tag("unknown"),
+            },
+        }
+    }
+}
+
+/// How many of a tuple's slots a rendering writes.
+const SEQUENCE_SHOWN: usize = 4;
+
+/// How many of a shape's keys a label writes, and how many levels of
+/// shapes inside one another.
+const KEYS_SHOWN: usize = 4;
+const SHAPES_NESTED: usize = 2;
+
+fn holds_list(t: &InferredType) -> bool {
+    t.any_node(&mut |t| matches!(t, InferredType::HashWithKeys { .. } | InferredType::Sequence(_)))
 }
 
 /// The outermost constructor of a type's rendering — the class for a
@@ -1339,6 +1604,8 @@ pub(crate) fn format_type_root(ty: &InferredType) -> String {
         InferredType::Parametric(ParametricType::Row { moniker, .. }) => moniker.clone(),
         InferredType::Branded { base, .. } => format_type_root(base),
         InferredType::Sequence(_) => "Sequence".to_string(),
+        InferredType::HashWithKeys { .. } => "HashRef".to_string(),
+        InferredType::Rec(r) => format_type_root(&r.defs()[r.root() as usize]),
         InferredType::TypeConstraintOf(_) => "TypeConstraint".to_string(),
         InferredType::Optional(_) => "Maybe".to_string(),
         other => format_inferred_type(other),
@@ -1346,7 +1613,7 @@ pub(crate) fn format_type_root(ty: &InferredType) -> String {
 }
 
 pub(super) fn format_parametric_type(p: &ParametricType) -> String {
-    format_parametric_with(p, &|_| None)
+    format_parametric_with(p, &EngineWords)
 }
 
 /// Presentation keeps the args (`b: Box<Widget>`) even though dispatch

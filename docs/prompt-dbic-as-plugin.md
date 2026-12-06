@@ -40,7 +40,7 @@ The plugin system already supports:
 What it *doesn't* support yet:
 - Emitting `InferredType::Parametric` witnesses tied to a specific
   call site. Plugins emit witnesses indirectly (through Method's
-  `return_type`, Symbol's `return_type`, VarType, TypeOverride) but
+  `return_type`, Symbol's `return_type`, `callback_contracts()`, TypeOverride) but
   not "publish a Parametric InferredType on this call's
   Expression(refidx)."
 - Per-flavor parametric semantics (`hash_key_class`, dispatch class

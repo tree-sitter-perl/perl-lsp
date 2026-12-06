@@ -56,9 +56,10 @@ the mechanism.
 
 ### The accessor unwraps; the constraint value does not
 
-`has` resolves the isa RHS expression's type through the bag and asks
-the *constraint* what it constrains — `bag_query_expr_span(rhs)
-.constrained_inner()`. The unwrap is the accessor's projection, not a
+`has` asks the *constraint* what it constrains: a written spelling is
+folded and asked `.constrained_inner()` at build time, and any other
+value is an edge the registry reads and unwraps at query time
+(`ReturnExpr::Constrained`). The unwrap is the accessor's projection, not a
 property of the constraint value: `my $t = InstanceOf['Foo']` keeps `$t`
 typed `TypeConstraintOf` so `$t->name` resolves against the constraint,
 while `has x => (isa => $t)` gives `x` the inner `Foo`. Asking the value

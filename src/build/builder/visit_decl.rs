@@ -395,6 +395,7 @@ impl<'a> Builder<'a> {
                     opaque_return: false,
                     is_constant: false,
                     lexical: false,
+                    returns_own_keys: false,
                 },
             );
         }
@@ -692,7 +693,7 @@ impl<'a> Builder<'a> {
             if is_method { SymKind::Method } else { SymKind::Sub },
             node_to_span(node),
             selection,
-            SymbolDetail::Sub { params: params.clone(), is_method, doc, opaque_return: false, is_constant: false, lexical },
+            SymbolDetail::Sub { params: params.clone(), is_method, doc, opaque_return: false, is_constant: false, lexical, returns_own_keys: false },
             Namespace::Language,
             package.clone(),
         );
@@ -733,7 +734,7 @@ impl<'a> Builder<'a> {
                     SymKind::Variable,
                     span,
                     span,
-                    SymbolDetail::Variable { sigil: '$', decl_kind: DeclKind::Param, initializer: crate::model::file_analysis::Initializer::Opaque },
+                    SymbolDetail::Variable { sigil: '$', decl_kind: DeclKind::Param, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
                 );
                 // The receiver `method` supplies: no binding site names it,
                 // so `flag_receiver_symbols` cannot reach it.
@@ -773,8 +774,8 @@ impl<'a> Builder<'a> {
     /// Walk an `anonymous_subroutine_expression` (a `sub { ... }`
     /// arg literal). Ensures a Symbol of kind `Sub` exists with the
     /// conventional name `(anon)` so the per-scope arity / return
-    /// machinery (`emit_arity_return_witnesses`,
-    /// `seed_return_types_from_bag`, plugin-priority writeback) finds
+    /// machinery (`emit_arity_return_witnesses`, plugin-priority
+    /// writeback) finds
     /// the sub uniformly with named subs — no special-case for "this
     /// is an anonymous body." The Symbol's `span` matches the scope's
     /// span exactly so `find_sub_symbol_for_scope` resolves by
@@ -847,8 +848,7 @@ impl<'a> Builder<'a> {
             match stmt.kind_of() {
                 Kind::ExpressionStatement => {
                     let Some(expr) = crate::cst::nth_element(stmt, 0) else { continue };
-                    // `bag_query_expr_span` resolves the arm through these
-                    // witnesses; no-op for nodes whose payload doesn't bake.
+                    // The arm's edge resolves through these witnesses.
                     self.emit_expr_witness(expr);
                     // A `return` already minted its own arm. A postfix
                     // `return undef if $x` is a `postfix_conditional_expression`,
@@ -933,6 +933,7 @@ impl<'a> Builder<'a> {
                 opaque_return: false,
                 is_constant: false,
                 lexical: false,
+                returns_own_keys: false,
             },
         );
         // Not a nameable entity — resolvable, never listed.
@@ -1243,7 +1244,7 @@ impl<'a> Builder<'a> {
                                     SymKind::Variable,
                                     node_to_span(var),
                                     node_to_span(var),
-                                    SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque },
+                                    SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
                                 );
                                 self.symbols[id.0 as usize].in_force = Some(param_node.end_position());
                                 // TODO(arg-window-writes): a slurpy parameter is the window's
@@ -1443,8 +1444,8 @@ impl<'a> Builder<'a> {
             inferred_type: head.clone(),
         });
         // `@_`'s argument window for this scope, headed by the same
-        // invocant (`seed_arg_windows` covers the scopes without one).
-        self.seed_arg_window(scope, span, vec![head]);
+        // invocant, laid after the walk with the scopes that have none.
+        self.arg_window_seeds.push((scope, span, vec![head]));
     }
 
     /// Whether the file calls `pkg`'s sub `name` as a plain function and
@@ -1537,7 +1538,7 @@ impl<'a> Builder<'a> {
                 let attributes = self.collect_attributes(node);
                 SymbolDetail::Field { sigil, attributes }
             } else {
-                SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque }
+                SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None }
             };
             let sym_id = self.add_symbol(
                 name.clone(),
@@ -1566,31 +1567,6 @@ impl<'a> Builder<'a> {
                 name.clone(),
                 AccessKind::Declaration,
             );
-
-            // Connect a lexical hash/hashref's literal keys to its accesses so a
-            // key rename rewrites the def too (not just the `$h{k}`/`$h->{k}`
-            // reads, else the container keeps the old key and the renamed reads
-            // miss). The valid RHS is sigil-keyed: `%h = (LIST)` — a hashref
-            // `%h = {…}` is an uneven-list bug, never valid — and `$h = {HASHREF}`
-            // — a `$h = (…)` list is scalar-of-last, not a hashref. A `bless {…}`
-            // / `func()` RHS is a CALL, not a bare literal, so it's excluded here
-            // (those keys are owned elsewhere — bless `InternalKey`, return `Sub`).
-            let rhs_kinds: &[Kind] = match sigil {
-                '%' => &[Kind::ListExpression, Kind::ParenthesizedExpression],
-                '$' => &[Kind::AnonymousHashExpression],
-                _ => &[],
-            };
-            if !rhs_kinds.is_empty() {
-                if let Some(rhs) = self
-                    .syntax
-                    .parent(node)
-                    .filter(|p| p.is(Kind::AssignmentExpression))
-                    .and_then(|p| p.field(Field::Right))
-                    .filter(|r| rhs_kinds.contains(&r.kind_of()))
-                {
-                    self.emit_lexical_hash_literal_keys(name, rhs);
-                }
-            }
 
             // Synthesize accessor methods for `field $x :reader` / `:writer`
             if decl_kind == DeclKind::Field {
@@ -1640,7 +1616,7 @@ impl<'a> Builder<'a> {
                         SymKind::Method,
                         node_to_span(node),
                         bare_span,
-                        SymbolDetail::Sub { params: vec![], is_method: true, doc: None, opaque_return: false, is_constant: false, lexical: false },
+                        SymbolDetail::Sub { params: vec![], is_method: true, doc: None, opaque_return: false, is_constant: false, lexical: false, returns_own_keys: false },
                     );
                 }
                 if has_writer {
@@ -1663,6 +1639,7 @@ impl<'a> Builder<'a> {
                     opaque_return: false,
                     is_constant: false,
                     lexical: false,
+                    returns_own_keys: false,
                         },
                     );
                 }
@@ -1723,7 +1700,7 @@ impl<'a> Builder<'a> {
                     SymKind::Variable,
                     node_to_span(var_node),
                     node_to_span(var_node),
-                    SymbolDetail::Variable { sigil, decl_kind: DeclKind::ForVar, initializer: crate::model::file_analysis::Initializer::Opaque },
+                    SymbolDetail::Variable { sigil, decl_kind: DeclKind::ForVar, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
                 );
                 self.add_ref(
                     RefKind::Variable,

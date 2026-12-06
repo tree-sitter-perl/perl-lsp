@@ -85,35 +85,17 @@ The "evil hardcoding list" of "method X returns Y" is structurally
 impossible — core knows projection rules (`RowOf<ResultSet>` → row
 class), not method tables. Plugins compose the rules.
 
-### Cross-file owner fix: build emits, enrichment fills
+### Argument-key owners are read at query time
 
-`emit_method_call_arg_keys` runs at build time, where receiver
-types resolvable only via cross-file lookup come up empty —
-the builder doesn't carry `module_index`. The chain
-`$c->sner_r->search({KEY})` (helper synth + cross-file row
-class) is the canonical case.
-
-Three paths in the emitter:
-- **Parametric receiver claims the method.** Flavor's
-  `method_arg_owner(method)` returns Some — emit unconditionally,
-  the type is the gate.
-- **Locally-typed non-Parametric receiver.** Strict-eq
-  `has_hash_key_def` gate. Constructor keys via Mojo `has`, etc.
-- **Chain receiver, type unresolvable at build.** Emit each key
-  bound to its call (`RefBinding::CallArgKey`). `FileAnalysis::
-  fix_chain_receiver_hash_key_owners` runs from
-  `finalize_post_walk` (no module_index — fills in-file chain
-  receivers via the `RefTable` start-anchored call index recursion) and from
-  `enrich_imported_types_with_keys` (with module_index —
-  fills cross-file). Both routes share the same routine; the
-  `module_index` argument is the only difference. Idempotent —
-  only call-bound refs are touched, so a second run is a no-op.
-
-Same precedent as the cross-file invocant refresh: build emits
-what it can, enrichment fills cross-file gaps. The base-count
-machinery on `FileAnalysis` (already in place for plugin
-namespaces and inheritance edges) makes the two-phase fill
-work without re-emission churn.
+`emit_method_call_arg_keys` binds every method call's pair keys to
+their call (`RefBinding::CallArgKey`) and names no owner: the
+receiver may type only in another file (`$c->sner_r->search({KEY})`,
+a helper and a cross-file row class). `FileAnalysis::
+deferred_hash_key_owner` reads the owner off the call with the index
+in hand: the receiver type's claim (`method_arg_owner`), else a
+column of the receiver's class, else the callee's named input. The
+first two read only the first argument's hash, so a trailing
+`\%attrs` stays the verb's.
 
 ### Match invariant: zero `_ => …` fall-throughs on `ParametricType`
 

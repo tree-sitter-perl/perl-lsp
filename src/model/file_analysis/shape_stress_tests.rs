@@ -1,0 +1,686 @@
+//! Shapes that grow, share and recur, at sizes where a mistake is a hang:
+//! every case finishes inside `WALL`, reduces a bounded number of
+//! attachments, and answers the exact type where one is determined. The
+//! same cases as files, for the CLI verbs, are `stress/shapes/`.
+
+use super::*;
+use std::time::{Duration, Instant};
+
+/// A hang guard, not a cost bound: `work` (attachments reduced) is the
+/// deterministic budget. Generous for a loaded box in either profile; CI
+/// runs these unoptimized, where the same work takes several times longer.
+/// A case that is wrong takes minutes or does not return.
+const WALL: Duration = Duration::from_secs(if cfg!(debug_assertions) { 60 } else { 5 });
+
+fn build(source: &str) -> FileAnalysis {
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(source, None).unwrap();
+    crate::build::builder::build(&tree, source.as_bytes())
+}
+
+fn pkg(body: &str) -> FileAnalysis {
+    build(&format!("package S;\nsub new {{ bless {{}}, shift }}\n{body}\n1;\n"))
+}
+
+/// `sub`'s return, asked afresh: inside the wall, within `work` attachments
+/// reduced, and naming no pass.
+fn ask(fa: &FileAnalysis, sub: &str, work: u64) -> Option<InferredType> {
+    ask_with(fa, sub, None, work)
+}
+
+fn ask_with(fa: &FileAnalysis, sub: &str, idx: Option<&dyn CrossFileLookup>, work: u64) -> Option<InferredType> {
+    let before = crate::model::witnesses::query_rec_bodies();
+    let start = Instant::now();
+    let t = fa.sub_return_type_at_arity_ctx(sub, None, idx);
+    let (bodies, wall) = (crate::model::witnesses::query_rec_bodies() - before, start.elapsed());
+    assert!(wall < WALL, "{sub} took {wall:?}");
+    assert!(bodies <= work, "{sub} reduced {bodies} attachments, over {work}");
+    assert!(!t.as_ref().is_some_and(InferredType::names_a_pass), "{sub} answers a pass's name: {t:?}");
+    t
+}
+
+fn shape(fa: &FileAnalysis, sub: &str) -> String {
+    ask(fa, sub, 2_000).as_ref().map_or_else(|| "-".into(), format_type_shape)
+}
+
+/// Bytes on the wire: what a value costs to store, and a walk of all of it.
+fn wire(t: &InferredType) -> usize {
+    let bytes = bincode::serialize(t).expect("serializes");
+    let back: InferredType = bincode::deserialize(&bytes).expect("deserializes");
+    assert_eq!(&back, t);
+    bytes.len()
+}
+
+fn under(t: &InferredType, key: &str) -> InferredType {
+    t.key_value(key).flatten().unwrap_or_else(|| panic!("no `{key}` under {}", format_type_shape(t)))
+}
+
+fn keys_of(t: &InferredType) -> Vec<String> {
+    match t {
+        InferredType::HashWithKeys { keys, .. } => {
+            let mut names: Vec<String> = keys.iter().map(|(k, _)| k.clone()).collect();
+            names.sort();
+            names
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// `n` subs, each holding the next one's answer under `fan` keys.
+fn chain(n: usize, fan: usize, last: &str) -> String {
+    let mut src = String::new();
+    for i in 0..n {
+        let hold: Vec<String> = (1..=fan).map(|k| format!("k{k} => $self->f{}", i + 1)).collect();
+        src.push_str(&format!("sub f{i} {{ my $self = shift; return {{ {} }} }}\n", hold.join(", ")));
+    }
+    src.push_str(&format!("sub f{n} {{ my $self = shift; return {last} }}\n"));
+    src
+}
+
+/// A chain of 320 links held two and three times is 320 shapes, each held
+/// by the one above: whole down every path, and as long on the wire as the
+/// chain. Asked from the far end first, as a pass over a file's subs under
+/// one memo scope reaches them.
+#[test]
+fn a_long_chain_is_as_big_as_its_links() {
+    for fan in [2usize, 3] {
+        let n = 320;
+        let fa = pkg(&chain(n, fan, "{ end => 1 }"));
+        let _scope = crate::model::witnesses::FoldMemoScope::enter();
+        for i in (1..=n).rev() {
+            ask(&fa, &format!("f{i}"), 200);
+        }
+        let top = ask(&fa, "f0", 200).expect("typed");
+        let (mut first, mut last) = (top.clone(), top.clone());
+        for depth in 0..n {
+            assert_eq!(keys_of(&first).len(), fan, "at {depth}");
+            assert_eq!(first, last, "at {depth}");
+            first = under(&first, "k1");
+            last = under(&last, &format!("k{fan}"));
+        }
+        assert_eq!(format_type_shape(&first), "{ end: Numeric }");
+        assert_eq!(first, last);
+        assert!(wire(&top) < n * fan * 40, "{} bytes", wire(&top));
+        assert!(format_type_shape(&top).len() < n * fan * 40);
+    }
+}
+
+/// Asked from the top with nothing remembered, a chain past the depth of
+/// one chase (`QUERY_REC_DEPTH_CAP`) is answered as far as the chase went:
+/// the work does not grow with the chain, and each level it reached is the
+/// chain's.
+#[test]
+fn a_chain_past_one_chase_costs_no_more_than_the_chase() {
+    for fan in [2usize, 3] {
+        let work = |n: usize, last: &str| {
+            let fa = pkg(&chain(n, fan, last));
+            let before = crate::model::witnesses::query_rec_bodies();
+            let t = ask(&fa, "f0", 4_000).expect("typed");
+            (t, crate::model::witnesses::query_rec_bodies() - before)
+        };
+        let (short, short_work) = work(320, "{ end => 1 }");
+        let (long, long_work) = work(960, "{ end => 1 }");
+        assert_eq!(short_work, long_work);
+        assert_eq!(short, long);
+        // The same chains closing on their first link, which the chase
+        // never reaches.
+        let (ring, ring_work) = work(320, "{ end => 1, back => $self->f0 }");
+        assert_eq!(ring_work, short_work);
+        assert_eq!(ring, short);
+        let mut t = short;
+        let mut depth = 0;
+        while let Some(Some(next)) = t.key_value("k1") {
+            assert_eq!(keys_of(&t).len(), fan);
+            t = next;
+            depth += 1;
+        }
+        assert!(depth >= 64, "reached {depth} links");
+        assert!(wire(&long) < 16_000);
+    }
+}
+
+/// A chain that closes on its first link, short enough for one chase, is
+/// one recursion as long as the chain, whichever link is asked.
+#[test]
+fn a_chain_closing_on_itself_is_one_recursion() {
+    for fan in [2usize, 3] {
+        let n = 60;
+        let fa = pkg(&chain(n, fan, "{ end => 1, back => $self->f0 }"));
+        for start in [0, 7, n] {
+            let top = ask(&fa, &format!("f{start}"), 2_000).expect("typed");
+            let mut t = top.clone();
+            for i in start..n {
+                assert_eq!(keys_of(&t).len(), fan, "at {i}");
+                assert_eq!(under(&t, "k1"), under(&t, &format!("k{fan}")));
+                t = under(&t, "k1");
+            }
+            assert_eq!(keys_of(&t), ["back", "end"]);
+            t = under(&t, "back");
+            for _ in 0..start {
+                t = under(&t, "k1");
+            }
+            assert_eq!(t, top, "from f{start}");
+            assert!(wire(&top) < (n + 2) * fan * 40, "{} bytes", wire(&top));
+        }
+    }
+}
+
+/// Twelve subs holding the same twelve below them, 24 levels deep: 12^24
+/// paths over 288 shapes.
+#[test]
+fn a_wide_diamond_is_as_big_as_its_shapes() {
+    let (w, d) = (12usize, 24usize);
+    let mut src = String::new();
+    for l in 0..d {
+        for i in 0..w {
+            let hold: Vec<String> = (0..w).map(|k| format!("k{k} => $self->d{}_{k}", l + 1)).collect();
+            src.push_str(&format!("sub d{l}_{i} {{ my $self = shift; return {{ {} }} }}\n", hold.join(", ")));
+        }
+    }
+    for i in 0..w {
+        src.push_str(&format!("sub d{d}_{i} {{ my $self = shift; return {{ leaf => {i} }} }}\n"));
+    }
+    let fa = pkg(&src);
+    let top = ask(&fa, "d0_0", (w * d * 80) as u64).expect("typed");
+    let (mut first, mut last) = (top.clone(), top.clone());
+    for depth in 0..d {
+        assert_eq!(keys_of(&first).len(), w, "at {depth}");
+        assert_eq!(first, last, "at {depth}");
+        first = under(&first, "k0");
+        last = under(&last, "k11");
+    }
+    assert_eq!(format_type_shape(&first), "{ leaf: Numeric }");
+    assert!(wire(&top) < w * w * d * 40, "{} bytes", wire(&top));
+}
+
+/// Two unlike subs a level, each holding both below: 2^80 paths.
+#[test]
+fn a_deep_diamond_is_as_big_as_its_shapes() {
+    let d = 80usize;
+    let mut src = String::new();
+    for l in 0..d {
+        for (i, tag) in ["x", "y"].iter().enumerate() {
+            src.push_str(&format!(
+                "sub d{l}_{i} {{ my $self = shift; return {{ a => $self->d{n}_0, b => $self->d{n}_1, {tag} => 1 }} }}\n",
+                n = l + 1
+            ));
+        }
+    }
+    src.push_str(&format!("sub d{d}_0 {{ return {{ leaf => 0 }} }}\nsub d{d}_1 {{ return {{ leaf => 'x' }} }}\n"));
+    let fa = pkg(&src);
+    let top = ask(&fa, "d0_0", (d * 2 * 40) as u64).expect("typed");
+    let (mut a, mut b) = (top.clone(), top.clone());
+    for depth in 0..d {
+        assert_eq!(keys_of(&a), ["a", "b", "x"], "at {depth}");
+        assert_eq!(under(&a, "a"), under(&b, "a"), "at {depth}");
+        b = under(&a, "b");
+        a = under(&a, "a");
+        assert_eq!(keys_of(&b), if depth + 1 < d { vec!["a", "b", "y"] } else { vec!["leaf"] });
+    }
+    assert_eq!(format_type_shape(&a), "{ leaf: Numeric }");
+    assert_eq!(format_type_shape(&b), "{ leaf: String }");
+    assert!(wire(&top) < d * 2 * 100, "{} bytes", wire(&top));
+}
+
+/// Subs in a ring, each holding the next two. Their answers are alike, so
+/// the ring is one recursion of one shape, however many subs spell it.
+#[test]
+fn a_ring_of_like_subs_is_one_binder() {
+    for n in [2usize, 3, 7, 60] {
+        let mut src = String::new();
+        for i in 0..n {
+            src.push_str(&format!(
+                "sub r{i} {{ my $self = shift; return {{ id => {i}, a => $self->r{}, b => $self->r{} }} }}\n",
+                (i + 1) % n,
+                (i + 2) % n
+            ));
+        }
+        let fa = pkg(&src);
+        for i in [0, 1, n - 1] {
+            let t = ask(&fa, &format!("r{i}"), (n * 40) as u64).expect("typed");
+            assert_eq!(format_type_shape(&t), "μT1. { id: Numeric, a: T1, b: T1 }", "r{i} of {n}");
+        }
+    }
+}
+
+/// A ring whose subs each answer a shape of their own is one recursion with
+/// a binder a sub, the same one from wherever it is asked.
+#[test]
+fn a_ring_of_unlike_subs_has_a_binder_each() {
+    for n in [2usize, 3, 60] {
+        for holder in ["return { tag%I => 1, next => $self->r%N }", "my $h = { tag%I => 1 }; $h->{next} = $self->r%N; return $h"] {
+            let mut src = String::new();
+            for i in 0..n {
+                let body = holder.replace("%I", &i.to_string()).replace("%N", &((i + 1) % n).to_string());
+                src.push_str(&format!("sub r{i} {{ my $self = shift; {body} }}\n"));
+            }
+            let fa = pkg(&src);
+            let asked: Vec<InferredType> = [0, 1, n - 1].iter().map(|i| ask(&fa, &format!("r{i}"), (n * 60) as u64).expect("typed")).collect();
+            let top = &asked[0];
+            let mut t = top.clone();
+            for i in 0..n {
+                assert!(keys_of(&t).contains(&format!("tag{i}")), "at {i} of {n}: {:?}", keys_of(&t));
+                if i == 1 {
+                    assert_eq!(t, asked[1]);
+                }
+                if i == n - 1 {
+                    assert_eq!(t, asked[2]);
+                }
+                t = under(&t, "next");
+            }
+            assert_eq!(&t, top);
+            assert!(wire(top) < n * 120, "{} bytes", wire(top));
+        }
+    }
+}
+
+/// Recursion through returns, key writes and literals, alone and in rings
+/// (`stress/shapes/lib/SelfRec.pm`).
+#[test]
+fn subs_that_hold_their_own_answer() {
+    let fa = build(include_str!("../../../stress/shapes/lib/SelfRec.pm"));
+    for (sub, expected) in [
+        ("list", "μT1. { head: Numeric, tail: T1 }"),
+        ("maybe_list", "μT1. Maybe<{ head: Numeric, tail: T1 }>"),
+        ("tree", "μT1. { kids: Sequence<T1, T1>, left: T1, right: T1, val: Numeric }"),
+        ("by_write", "μT1. { val: Numeric, down: { deeper: T1, … }, … }"),
+        ("ping", "μT1. { pong: { ping: T1, s: String }, n: Numeric }"),
+        ("pong", "μT1. { ping: { pong: T1, n: Numeric }, s: String }"),
+        // Two tuples of unlike length join as an array, with or without a
+        // recursion in them.
+        ("tuple", "ArrayRef"),
+        ("ra", "{ b: { tag: String, c: ArrayRef, … } }"),
+        // Nothing but itself is no value.
+        ("only_itself", "-"),
+        ("only_each_other_a", "-"),
+        ("only_each_other_b", "-"),
+        ("read_list", "Numeric"),
+        ("read_tree", "Numeric"),
+        ("read_ring", "String"),
+        ("read_tuple", "-"),
+    ] {
+        assert_eq!(shape(&fa, sub), expected, "{sub}");
+    }
+    // A sub reading INTO its own answer reads nothing of it the first time
+    // round, and a callable is not asked again: the answer is sound and
+    // finite, one level short of the fixed point where it read itself.
+    let reads = ask(&fa, "reads_itself", 200).expect("typed");
+    assert_eq!(keys_of(&reads), ["below", "copy", "depth", "n"]);
+    assert!(wire(&reads) < 400);
+}
+
+/// Loops that grow a structure each time round
+/// (`stress/shapes/lib/Loops.pm`).
+#[test]
+fn loops_that_grow_what_they_hold() {
+    let fa = build(include_str!("../../../stress/shapes/lib/Loops.pm"));
+    for (sub, expected) in [
+        ("wrap_in_loop", "μT1. { i, leaf: Numeric, prev: T1 }"),
+        ("spread_self", "μT1. { k: T1, seed: Numeric, … }"),
+        ("double_hash", "μT1. { l: T1, leaf: Numeric, r: T1 }"),
+        // An array literal round a loop joins with the array before it,
+        // which is of another length.
+        ("double", "ArrayRef"),
+        ("push_copy", "ArrayRef"),
+        ("push_self", "ArrayRef"),
+        ("self_ref_array", "ArrayRef"),
+        // Each loop leaves what it adds: the innermost every key, the
+        // middle one its row, the outer its plane.
+        (
+            "nested_three",
+            "{ depth: Numeric, plane: μT1. { depth: Numeric, plane: T1, row: μT2. { depth: Numeric, i, j, k, plane: T1, row: T2, under: T2 } } }",
+        ),
+        ("loop_in_recursion", "μT1. { base: Numeric, step: T1, sub: T1 }"),
+        // A write of a value into itself holds the value itself.
+        ("self_ref_write", "μT1. { name: String, r: T1, … }"),
+        ("walk_down", "{ i, leaf: Numeric, prev: μT1. { i, leaf: Numeric, prev: T1 }, … }"),
+        (
+            "combos",
+            "{ stack: ArrayRef, top: μT1. { pair: Sequence<T1, unknown>, under: T1, v: Numeric|… }, flags: Numeric|… }",
+        ),
+    ] {
+        assert_eq!(shape(&fa, sub), expected, "{sub}");
+    }
+}
+
+/// A long run of literals, each holding the one before it four times, and a
+/// run of writes each one key deeper.
+#[test]
+fn a_long_run_of_literals_and_writes() {
+    let n = 320;
+    let mut src = String::from("sub lit { my $self = shift;\n my $v0 = { end => 1 };\n");
+    for i in 1..=n {
+        src.push_str(&format!(" my $v{i} = {{ a => $v{p}, b => $v{p}, c => [ $v{p}, $v{p} ] }};\n", p = i - 1));
+    }
+    src.push_str(&format!(" return $v{n};\n}}\nsub written {{ my $self = shift;\n my $h = {{}};\n"));
+    for i in 1..=60 {
+        let path: String = (1..=i).map(|k| format!("{{k{k}}}")).collect();
+        src.push_str(&format!(" $h->{path}{{v}} = {i};\n"));
+    }
+    src.push_str(" return $h;\n}\n");
+    let fa = pkg(&src);
+    // One chase reads as many of the literals as its depth allows
+    // (`QUERY_REC_DEPTH_CAP`); each it reached is whole.
+    let top = ask(&fa, "lit", 4_000).expect("typed");
+    let mut t = top.clone();
+    let mut depth = 0;
+    while let Some(Some(next)) = t.key_value("a") {
+        assert_eq!(keys_of(&t), ["a", "b", "c"], "at {depth}");
+        assert_eq!(under(&t, "b"), next);
+        t = next;
+        depth += 1;
+    }
+    assert!(depth >= 64, "reached {depth} literals");
+    assert!(wire(&top) < n * 80, "{} bytes", wire(&top));
+
+    let top = ask(&fa, "written", 4_000).expect("typed");
+    let mut t = top.clone();
+    for depth in 1..=60 {
+        t = under(&t, &format!("k{depth}"));
+        assert_eq!(under(&t, "v"), InferredType::Numeric, "at {depth}");
+    }
+    assert!(wire(&top) < 60 * 60, "{} bytes", wire(&top));
+}
+
+/// Many unlike recursions met in one value (`stress/shapes/lib/Unions.pm`),
+/// and two dozen of them.
+#[test]
+fn unlike_recursions_in_one_value() {
+    let fa = build(include_str!("../../../stress/shapes/lib/Unions.pm"));
+    for (sub, expected) in [
+        ("la", "μT1. { a: Numeric, next: T1 }"),
+        ("lf", "μT1. { f: Sequence<T1> }"),
+        (
+            "any",
+            "ArrayRef|String|{ a: Numeric, b: Numeric, c: Numeric, f: μT1. Sequence<{ f: T1 }>, next: μT2. { a: Numeric, b: Numeric, c: Numeric, next: T2 } }",
+        ),
+        (
+            "ternaries",
+            "{ v: ArrayRef|{ a: Numeric, b: Numeric, next: μT1. { a: Numeric, b: Numeric, next: T1 } }, again: μT2. Maybe<{ v: ArrayRef|{ a: Numeric, b: Numeric, next: μT3. { a: Numeric, b: Numeric, next: T3 } }, again: T2 }> }",
+        ),
+    ] {
+        assert_eq!(shape(&fa, sub), expected, "{sub}");
+    }
+
+    let n = 24;
+    let mut src = String::new();
+    for i in 0..n {
+        src.push_str(&format!(
+            "sub u{i} {{ my $self = shift; return {{ tag{i} => 1, next => $self->u{i} }} if $self->{{m}}; return {{ tag{i} => 0 }} }}\n"
+        ));
+    }
+    src.push_str("sub any { my $self = shift;\n");
+    for i in 0..n {
+        src.push_str(&format!("    return $self->u{i} if $self->{{{i}}};\n"));
+    }
+    src.push_str("    return undef;\n}\n");
+    let fa = pkg(&src);
+    let any = ask(&fa, "any", 2_000).expect("typed");
+    // Shapes join key by key, so the two dozen lists are one list holding
+    // every tag.
+    let InferredType::Optional(joined) = &any else { panic!("{any:?}") };
+    assert_eq!(keys_of(joined).len(), n + 1);
+    let next = under(joined, "next");
+    assert_eq!(keys_of(&next).len(), n + 1);
+    assert_eq!(under(&next, "next"), next);
+    assert_eq!(format_type_shape(&any).matches('μ').count(), 1);
+    assert!(wire(&any) < n * 80);
+}
+
+/// Subs in two files that return each other's shapes, and in a ring of
+/// twelve files, asked through the index.
+#[test]
+fn recursion_through_the_index() {
+    use crate::index::module_index::ModuleIndex;
+    let a = std::sync::Arc::new(build(include_str!("../../../stress/shapes/lib/CrossA.pm")));
+    let b = std::sync::Arc::new(build(include_str!("../../../stress/shapes/lib/CrossB.pm")));
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(std::path::PathBuf::from("/tmp/CrossA.pm"), a.clone());
+    idx.register_workspace_module(std::path::PathBuf::from("/tmp/CrossB.pm"), b.clone());
+    let read = |fa: &FileAnalysis, sub: &str| ask_with(fa, sub, Some(&idx), 500).as_ref().map_or_else(|| "-".into(), format_type_shape);
+    assert_eq!(read(&a, "node"), "μT1. { a: Numeric, other: { b: String, other: T1 } }");
+    assert_eq!(read(&b, "node"), "μT1. { b: String, other: { a: Numeric, other: T1 } }");
+    assert_eq!(read(&a, "probe"), "String");
+    assert_eq!(read(&b, "probe"), "Numeric");
+
+    let n = 12;
+    let idx = ModuleIndex::new_for_test();
+    let files: Vec<std::sync::Arc<FileAnalysis>> = (0..n)
+        .map(|i| {
+            let next = (i + 1) % n;
+            let fa = std::sync::Arc::new(build(&format!(
+                "package R{i};\nuse R{next};\nsub new {{ bless {{}}, shift }}\n\
+                 sub node {{ my $self = shift; return {{ tag{i} => 1, next => R{next}->new->node }} }}\n1;\n"
+            )));
+            idx.register_workspace_module(std::path::PathBuf::from(format!("/tmp/R{i}.pm")), fa.clone());
+            fa
+        })
+        .collect();
+    let top = ask_with(&files[0], "node", Some(&idx), 2_000).expect("typed");
+    let mut t = top.clone();
+    for i in 0..n {
+        assert_eq!(keys_of(&t), ["next".to_string(), format!("tag{i}")], "at {i}");
+        t = under(&t, "next");
+    }
+    assert_eq!(t, top);
+    assert_eq!(under(&top, "next"), ask_with(&files[1], "node", Some(&idx), 2_000).expect("typed"));
+    assert!(wire(&top) < n * 120, "{} bytes", wire(&top));
+}
+
+/// A router's walk down its own tree: each pass takes the node under a
+/// key no one wrote here, or leaves. The node is then whatever the tree
+/// holds there, so no read through it is of a key it lacks, whichever read
+/// is asked first and whatever the loop goes on to do.
+#[test]
+fn a_walk_down_a_tree_through_unknown_keys() {
+    use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
+    let walk = |tail: &str| {
+        format!(
+            "package S;
+sub new {{ bless {{ root => {{ children => {{}}, handler => undef }} }}, shift }}
+sub add {{
+    my ($self, $path, $handler) = @_;
+    my $node = $self->{{root}};
+    for my $part (split m{{/}}, $path) {{
+        $node = $node->{{children}}{{$part}} //= {{ children => {{}}, handler => undef, parent => $node }};
+    }}
+    $node->{{handler}} = $handler;
+    return $node;
+}}
+sub match {{
+    my ($self, $path) = @_;
+    my $node = $self->{{root}};
+    for my $part (split m{{/}}, $path) {{
+        $node = $node->{{children}}{{$part}} || $node->{{children}}{{'*'}} || return;
+{tail}    }}
+    return $node;
+}}
+1;
+"
+        )
+    };
+    for tail in ["", "        my $seen = $node;\n", "        my $kids = $node->{children};\n"] {
+        let fa = build(&walk(tail));
+        for scoped in [false, true] {
+            let _scope = scoped.then(crate::model::witnesses::FoldMemoScope::enter);
+            // Both reads of the node in `match`'s loop are of one value.
+            let reads: Vec<Option<InferredType>> = fa
+                .witnesses
+                .all()
+                .iter()
+                .filter_map(|w| match &w.payload {
+                    WitnessPayload::Projected { base: WitnessAttachment::Expr(base), step: ProjectionStep::HashKey(k) }
+                        if k == "children" && w.span.start.row == 15 =>
+                    {
+                        Some(fa.expr_type_at_span(*base, None))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(reads.len(), 2, "tail {tail:?}");
+            assert_eq!(reads[0], reads[1], "tail {tail:?}, one memo {scoped}");
+            let typos: Vec<String> = fa.projected_key_typos(None).into_iter().map(|t| t.key).collect();
+            assert!(typos.is_empty(), "tail {tail:?}, one memo {scoped}: reads {typos:?} as misspelt");
+            let got = ask(&fa, "match", 2_000).expect("the entering node is known");
+            assert!(got.closed_keys_lacking("*").is_none(), "tail {tail:?}: {}", format_type_shape(&got));
+            ask(&fa, "add", 2_000);
+        }
+    }
+}
+
+/// A stack that holds a few dozen levels of a derived walk, as
+/// `witnesses_tests::SMALL_STACK`: what runs on it and comes back grew its
+/// own stack.
+const SMALL_STACK: usize = 256 * 1024;
+
+/// `depth` shapes, each held by the one above under a key of its own, the
+/// innermost holding `leaf`.
+fn tower(depth: usize, leaf: InferredType) -> InferredType {
+    (0..depth).rev().fold(leaf, |under, i| InferredType::HashWithKeys {
+        keys: vec![(format!("n{i}"), Some(Held::new(under))), ("v".to_string(), Some(Held::new(InferredType::Numeric)))].into(),
+        open: false,
+    })
+}
+
+/// A pass whose answer does not hold its own name is no recursion: each
+/// hold of the name is the answer, joined in where the name was one of the
+/// values a holder may be, put in its slot where a shape held it, and gone
+/// where the pass answered nothing.
+#[test]
+fn a_pass_whose_answer_does_not_hold_it_closes_by_substitution() {
+    let n = InferredType::pending(7, None);
+    let foo = InferredType::ClassName("Foo".into());
+    let bar = InferredType::ClassName("Bar".into());
+    let either = join(&foo, &n, &Unordered);
+    let slot = tower(2, n.clone());
+    let closed = close_pass(7, Some(&bar), &[&n, &either, &slot], &Default::default(), &Unordered);
+    assert_eq!(closed.value, Some(bar.clone()));
+    assert_eq!(closed.holders[0], Some(bar.clone()));
+    assert_eq!(closed.holders[1], Some(join(&foo, &bar, &Unordered)));
+    assert_eq!(closed.holders[2], Some(tower(2, bar.clone())));
+    let nothing = close_pass(7, None, &[&n, &either], &Default::default(), &Unordered);
+    assert_eq!(nothing.value, None);
+    assert_eq!(nothing.holders, vec![None, Some(foo)]);
+}
+
+/// A recursion's shape is named by what the closing pass said it is the
+/// value of: the answer's name, or a holder's. Two names for one shape are
+/// no name, and a label then writes the binder.
+#[test]
+fn a_closed_shape_is_named_by_the_one_value_it_is() {
+    let words = |name: &RecName| match name {
+        RecName::Variable(v) => v.clone(),
+        RecName::Returns(f) => format!("{f}()"),
+    };
+    struct Words<'a>(&'a dyn Fn(&RecName) -> String);
+    impl TypeWords for Words<'_> {
+        fn tag(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn back_reference(&self, name: &RecName) -> Option<String> {
+            Some((self.0)(name))
+        }
+    }
+    let label = |t: &InferredType| format_type_in(t, &Words(&words), TypeDetail::Label);
+    let list = |pass: u32| InferredType::HashWithKeys {
+        keys: vec![
+            ("head".to_string(), Some(Held::new(InferredType::Numeric))),
+            ("tail".to_string(), Some(Held::raw(InferredType::pending(pass, None)))),
+        ]
+        .into(),
+        open: false,
+    };
+    let named = |answer: Option<RecName>, holders: Vec<Option<RecName>>| Naming { answer, holders };
+    let n = RecName::Variable("$n".into());
+    let m = RecName::Variable("$m".into());
+    let by_answer = close_pass(7, Some(&list(7)), &[], &named(Some(n.clone()), vec![]), &Unordered).value.expect("closed");
+    assert_eq!(label(&by_answer), "{ head: Numeric, tail: $n }");
+    let held = list(7);
+    let by_holder = close_pass(7, Some(&list(7)), &[&held], &named(None, vec![Some(m.clone())]), &Unordered);
+    assert_eq!(label(by_holder.holders[0].as_ref().expect("held")), "{ head: Numeric, tail: $m }");
+    let twice = close_pass(7, Some(&list(7)), &[&held], &named(Some(n), vec![Some(m)]), &Unordered).value.expect("closed");
+    assert_eq!(label(&twice), "μT1. { head: Numeric, tail: T1 }");
+    // The name is no part of the type.
+    assert_eq!(twice, by_answer);
+    assert_eq!(format_type_shape(&by_answer), "μT1. { head: Numeric, tail: T1 }");
+}
+
+/// Every walk over a value goes as deep as the value does, on whatever
+/// stack it is given: comparison, printing, the wire, the node walks, the
+/// join, rendering, closing a pass over it, and dropping it.
+#[test]
+fn a_walk_is_as_deep_as_its_value_on_any_stack() {
+    const DEPTH: usize = 4_000;
+    // A join compares what it joins at every level, so it is run shallower.
+    const JOINED: usize = 1_000;
+    std::thread::Builder::new()
+        .stack_size(SMALL_STACK)
+        .spawn(|| {
+            let a = tower(DEPTH, InferredType::String);
+            let b = tower(DEPTH, InferredType::String);
+            let other = tower(DEPTH, InferredType::Numeric);
+            assert!(a == b && a != other);
+            assert_eq!(a.cmp(&b), std::cmp::Ordering::Equal);
+            assert_ne!(a.cmp(&other), std::cmp::Ordering::Equal);
+            assert!(format!("{a:?}").len() > DEPTH);
+            assert!(wire(&a) > DEPTH);
+
+            let mut nodes = 0;
+            assert!(!a.any_node(&mut |_| {
+                nodes += 1;
+                false
+            }));
+            assert!(nodes > DEPTH);
+            let swapped = a
+                .rewrite(&mut |t| matches!(t, InferredType::String).then_some(InferredType::Numeric), &mut |_| None)
+                .expect("the leaf is rewritten");
+            assert!(swapped == other);
+
+            let (short, short_other) = (tower(JOINED, InferredType::String), tower(JOINED, InferredType::Numeric));
+            let joined = join(&short, &short_other, &Unordered);
+            assert!(joined != short && joined != short_other);
+            assert!(format_type_shape(&joined).len() > JOINED);
+
+            let looped = tower(DEPTH, InferredType::pending(7, None));
+            let closed = close_pass(7, Some(&looped), &[&looped], &Default::default(), &Unordered);
+            let value = closed.value.expect("the pass holds itself");
+            assert!(!value.names_a_pass());
+            assert!(closed.holders[0].as_ref() == Some(&value));
+            assert!(wire(&value) > DEPTH);
+            assert!(format_type_shape(&value).len() > DEPTH);
+            let short_loop = tower(JOINED, InferredType::pending(7, None));
+            let short_value = close_pass(7, Some(&short_loop), &[], &Default::default(), &Unordered).value.expect("the pass holds itself");
+            assert!(join(&short_value, &short, &Unordered).is_known());
+
+            drop((a, b, other, swapped, joined, looped, closed.holders, value, short_value));
+        })
+        .expect("spawn")
+        .join()
+        .expect("no walk overflows the stack");
+}
+
+/// A label is one line beside code: it writes a shape's keys, the first
+/// four of them and two levels of shapes, and names what a value holds of
+/// itself. The whole shape is `format_type_shape`'s.
+#[test]
+fn a_label_writes_a_shapes_keys_and_elides_past_its_room() {
+    let fa = pkg(
+        "sub flat { return { host => 'h', port => 1 } }\n\
+         sub wide { return { a => 1, b => 2, c => 3, d => 4, e => 5, f => 6 } }\n\
+         sub deep { return { name => 'q', limits => { depth => 2, burst => { size => 3 } } } }\n\
+         sub node { my $self = shift; return { job => 'x', next => $self->node } }\n\
+         sub far { my $self = shift; return { a => { b => $self->node } } }\n\
+         sub none { return {} }",
+    );
+    let label = |sub: &str| ask(&fa, sub, 2_000).as_ref().map_or_else(|| "-".into(), |t| fa.render_type(t));
+    assert_eq!(label("flat"), "{ host: String, port: Numeric }");
+    assert_eq!(label("wide"), "{ a: Numeric, b: Numeric, c: Numeric, d: Numeric, … }");
+    assert_eq!(label("deep"), "{ name: String, limits: { depth: Numeric, burst: {…} } }");
+    assert_eq!(shape(&fa, "deep"), "{ name: String, limits: { depth: Numeric, burst: { size: Numeric } } }");
+    // What a value holds of itself is written by what it is the value of.
+    assert_eq!(label("node"), "{ job: String, next: node() }");
+    // A recursion that starts past the label's room is elided with it.
+    assert_eq!(label("far"), "{ a: { b: … } }");
+    assert_eq!(label("none"), "HashRef");
+}

@@ -161,8 +161,8 @@ fn overrides() {
 // call-site shape is future work (long-distance param typing).
 // `$app->plugin('X')` LOADS X — recognized core-side, trigger-
 // independently (the cascade is in Mojolicious::Plugin files no Mojo
-// trigger matches). receiver_class is the honest app type; the load
-// fact is a lint-suppression signal, recorded liberally.
+// trigger matches). A load holds until its receiver isa receiver_class,
+// read at query time.
 fn load_verbs() {
     [
         #{ verb: "plugin", receiver_class: "Mojolicious", name_arg_index: 0, namespace: "Mojolicious::Plugin" },
@@ -206,23 +206,26 @@ fn param_types() {
 // emits a Handler — same abstraction, different syntactic flavor.
 
 // Build and return the two-emission array for a route: the target
-// MethodCallRef + the route-as-thing Handler. Called when both the
-// controller and action have been resolved from either call shape.
-fn route_emissions(controller, action, span, current_package, verb) {
+// MethodCallRef + the route-as-thing Handler. `at` is the `->to(...)`
+// call's own span: its value carries the route's controller as marks
+// (`to_brand` sets them, a parent route's ride in), so both emissions
+// name the action here and read the controller off that value at query
+// time. One path for every spelling — `'users#list'`, a partial
+// `'#list'`, the long form — because none of them is typed at build.
+fn route_emissions(action, written, at, span, current_package, verb) {
     let items = [];
-    if controller == "" || action == "" { return items; }
+    if action == "" { return items; }
 
     // (a) cross-file method reference. The controller is a route TOKEN
-    // (`'users'`, `'integrations-ads_api'`), not a Perl receiver. Apply
-    // Mojo's camelize convention HERE (the plugin owns it) to get the
-    // class-name tail, and mark it `bridged: "tail"` so core stores
-    // `Invocant::Bridged` (never frozen as a class) and resolves it
-    // generically by `::`-tail at query time. Tail is opt-in: the token
-    // drops the controller namespace, so an exact match wouldn't find it.
+    // (`'users'`, `'integrations-ads_api'`), not a Perl receiver; its
+    // camelized class-name tail is the `controller_class` mark, matched
+    // by `::`-tail (`bridged: "tail"`): the token drops the controller
+    // namespace, so an exact match wouldn't find it.
     items += #{
         MethodCallRef: #{
             method_name: action,
-            invocant: camelize(controller),
+            invocant: "",
+            invocant_mark: #{ at: at, key: "controller_class" },
             span: span,
             invocant_span: (),
             bridged: "tail",
@@ -238,18 +241,18 @@ fn route_emissions(controller, action, span, current_package, verb) {
     // once we distinguish multiple apps in a workspace, owners can
     // narrow to the specific app.
     //
+    // Named by the action; the controller is its qualifier, so
+    // `url_for('users#list')` reaches it only when its value reads
+    // `users`. The outline shows the target as written.
+    //
     // Display is `Action`, not `Route` — this emission represents the
     // controller action bound by `->to('Users#list')`, not the route
     // itself. No request body lives at this source site; it's a
-    // cross-reference into Users::list. Surfacing as `to
-    // Users#list` in the outline keeps it visually distinct from
-    // `get /path` entries (mojo-lite terminal handlers), which DO
-    // carry a body.
+    // cross-reference into Users::list.
     let owner_class = "Mojolicious::Controller";
-    let handler_name = controller + "#" + action;
     items += #{
         Handler: #{
-            name: handler_name,
+            name: action,
             owner: #{ Class: owner_class },
             dispatchers: ["url_for", "redirect_to"],
             params: [],
@@ -257,7 +260,9 @@ fn route_emissions(controller, action, span, current_package, verb) {
             selection_span: span,
             display: "Action",
             verb: verb,
+            outline_label: written,
             hide_in_outline: false,
+            qualifier: #{ at: at, key: "controller", sep: "#" },
         }
     };
 
@@ -274,7 +279,7 @@ fn route_emissions(controller, action, span, current_package, verb) {
             id: "mojo-routes:" + current_package,
             kind: "routes",
             bridges: [ #{ Class: "Mojolicious::Controller" } ],
-            entity_names: [handler_name],
+            entity_names: [action],
             decl_span: span,
         }
     };
@@ -324,20 +329,6 @@ fn emit_route_name(m, name, span) {
     items
 }
 
-// Read the inherited controller off the receiver: its brand (the marks
-// `to_brand` laid on an ancestor `->to('ctrl#')`), else the replayed
-// topic base for a lite verb-call receiver. `()` when neither has one
-// (a plain root, or a non-route receiver): a partial on it degrades
-// quietly (no controller, no emission).
-fn inherited_controller(m) {
-    let recv = m.captures.recv;
-    if recv == () { return (); }
-    for pair in recv.brand {
-        if pair[0] == "controller" { return pair[1]; }
-    }
-    recv.topic_base
-}
-
 // The defaults a `->to(...)` call sets, as marks: a leading
 // `'ctrl#act'` sets the controller (an empty half inherits it), then the
 // `key => value` tail sets `controller` and stash keys. `action` is per
@@ -358,6 +349,11 @@ fn to_marks(args) {
         for e in set { if e[0] != p.key { kept += [e]; } }
         set = kept;
         set += [[p.key, p.value.Str]];
+    }
+    // The controller's class-name tail rides beside it, so a reader
+    // resolving the action's class never camelizes.
+    for e in set {
+        if e[0] == "controller" { set += [["controller_class", camelize(e[1])]]; break; }
     }
     set
 }
@@ -390,12 +386,11 @@ fn route_keyvals(args, start) {
     #{ controller: controller, action: action, action_span: action_span }
 }
 
-// All arms live on the pattern seam. `to_brand`, `plugin` and `name` are
-// walk-phase; `to_route` is FOLD-phase: its `brand` projection reads the
-// receiver's marks, which only settle with the fold, and its
-// `SetRouteBase` emissions feed the replayed topic-route base that later
-// matches' `topic_base` projections read (document-order dispatch is the
-// fold phase's contract).
+// All arms live on the pattern seam and run with the walk: nothing here
+// reads a type. `to_brand` lays the controller on the `->to(...)` value,
+// `to_route` names the action and points at that value, and the lite
+// topic base is an edge from each verb call to the base value
+// (`SetRouteBase`), so every controller is read at query time.
 fn patterns() {
     [
         #{
@@ -416,7 +411,6 @@ fn patterns() {
         },
         #{
             name: "to_route",
-            phase: "fold",
             query: `
 (method_call_expression
   invocant: (_) @recv
@@ -425,7 +419,7 @@ fn patterns() {
 ) @call
 `,
             projections: #{
-                recv: ["brand", "topic_base", "call_name"],
+                recv: ["call_name"],
                 args: ["args"],
             },
             expect: [
@@ -545,66 +539,42 @@ fn to_route_emissions(m) {
     if args_cap == () { return out; }
     let args = args_cap.args;
     if args.len() < 1 { return out; }
+    let at = m.captures["call"].span;
+    let verb = m.captures.verb.text;
 
-    // Short form: `'Controller#action'`. Narrow the MethodCallRef span
-    // to just the action-name portion so mid-string completion
-    // (core-side) can use `source[span_start..cursor]` as the typed
-    // prefix directly, without any `#`-aware logic in the core.
-    //
-    // We subspan INTO the `content_span` (which excludes quote
-    // delimiters), not the outer arg span. Offsets are into the
-    // string's content, not the raw literal — so a `q{Users#list}`
-    // or heredoc-bodied arg works the same as `'Users#list'`.
+    // Lite `under(...)->to('ctrl#…')` makes this value the topic base the
+    // following sibling routes inherit. The receiver's call name is a
+    // generic core fact; "under" is ours.
+    if m.captures.recv.call_name == "under" {
+        out += #{ "SetRouteBase": #{ "at": at, "on_class": "Mojolicious::Routes::Route" } };
+    }
+
+    // Short form: `'Controller#action'`. Narrow the action's span to just
+    // the action-name portion so mid-string completion (core-side) can use
+    // `source[span_start..cursor]` as the typed prefix directly, without
+    // any `#`-aware logic in the core. Offsets are into the string's
+    // CONTENT (`content_span` excludes the delimiters), so a
+    // `q{Users#list}` or heredoc-bodied arg works the same as
+    // `'Users#list'`.
     let first = args[0].value_shape.Str;
     if first != () && first.contains("#") {
         let parts = first.split("#");
         if parts.len() == 2 {
-            let controller = parts[0];
             let action = parts[1];
-            // Span math is into the ORIGINAL literal — the `#` sits
-            // right after the literal's controller substring (length 0
-            // for a partial `'#action'`), regardless of what the
-            // controller is later inherited to be. Capture it before
-            // overwriting `controller` with the inherited value.
-            let lit_controller_len = controller.len();
-            // Partial target `'#action'`: the controller half is empty,
-            // inherited from a parent `->to('ctrl#')` down the builder
-            // chain. The brand on the receiver value carries it.
-            // `route_emissions`
-            // still early-returns if BOTH stay empty (unresolvable).
-            if controller == "" {
-                let inh = inherited_controller(m);
-                if inh != () { controller = inh; }
-            }
             let base = args[0].content_span;
-            if base != () {
-                // `#` is right after the literal's controller substring
-                // in the content; action starts one column past that.
-                let action_start = lit_controller_len + 1;
-                let action_end   = action_start + action.len();
-                let action_span = subspan_cols(base, action_start, action_end);
-                // `->to('ctrl#', action => 'name', …)`: the target string
-                // sets the controller but defers the action to a trailing
-                // keyval. Pull it (and a controller override) from the
-                // pairs that follow the first arg. The string-derived
-                // action wins when present; this only fills the gaps.
-                if action == "" {
-                    let kv = route_keyvals(args, 1);
-                    if kv.action != () {
-                        action = kv.action;
-                        action_span = kv.action_span;
-                    }
-                    if kv.controller != () { controller = kv.controller; }
+            if base == () { return out; }
+            let action_start = parts[0].len() + 1;
+            let action_span = subspan_cols(base, action_start, action_start + action.len());
+            // `->to('ctrl#', action => 'name', …)`: the target string sets
+            // the controller but defers the action to a trailing keyval.
+            if action == "" {
+                let kv = route_keyvals(args, 1);
+                if kv.action != () {
+                    action = kv.action;
+                    action_span = kv.action_span;
                 }
-                let ems = route_emissions(controller, action, action_span, m["package"], m.captures.verb.text);
-                // Lite `under(...)->to('ctrl#…')` also WRITES the topic
-                // base following sibling routes inherit. The receiver's
-                // call name is a generic core fact; "under" is ours.
-                if m.captures.recv.call_name == "under" && controller != "" {
-                    ems += #{ "SetRouteBase": #{ "controller": controller } };
-                }
-                return ems;
             }
+            return out + route_emissions(action, parts[0] + "#" + action, at, action_span, m["package"], verb);
         }
     }
 
@@ -613,14 +583,8 @@ fn to_route_emissions(m) {
     // no quote math needed.
     let kv = route_keyvals(args, 0);
     if kv.action_span != () {
-        let controller = if kv.controller == () { "" } else { kv.controller };
-        // Same inheritance as the short form: a long-form target with
-        // an `action` but no `controller` reads the inherited one.
-        if controller == "" {
-            let inh = inherited_controller(m);
-            if inh != () { controller = inh; }
-        }
-        return route_emissions(controller, kv.action, kv.action_span, m["package"], m.captures.verb.text);
+        let written = if kv.controller == () { "" } else { kv.controller };
+        return out + route_emissions(kv.action, written + "#" + kv.action, at, kv.action_span, m["package"], verb);
     }
 
     out

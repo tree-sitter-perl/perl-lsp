@@ -611,7 +611,7 @@ get '/users/profile' => sub { my ($c) = @_; };
         app_src.as_bytes(),
     ));
 
-    let idx = std::sync::Arc::new(ModuleIndex::new_for_test());
+    let idx = std::sync::Arc::new(crate::index::module_index::stub_index::with_mojo_stubs());
     idx.register_workspace_module(std::path::PathBuf::from("/tmp/app.pl"), app_fa);
 
     let ctrl_src = r#"package Users;
@@ -944,7 +944,7 @@ $r->get('/users')->to('Users#lis');
         .unwrap();
     let tree = parser.parse(src, None).unwrap();
     let analysis = served(&tree, src);
-    let idx = ModuleIndex::new_for_test();
+    let idx = crate::index::module_index::stub_index::with_mojo_stubs();
 
     // Cursor just after 'lis' in 'Users#lis' — active editing state.
     let (line_idx, line) = src
@@ -1308,4 +1308,74 @@ fn sig_help_past_a_unary_argument_is_the_enclosing_calls() {
     let sig = signature_help(&doc.analysis, &doc.tree, &after, pos, &idx).expect("sig help");
     assert!(sig.signatures[0].label.starts_with("make("), "{}", sig.signatures[0].label);
     assert_eq!(sig.active_parameter, Some(2));
+}
+
+/// Catalyst's context calls are held on their receiver (`#receiver-isa?
+/// @recv "Catalyst"`): an action's `$c` (typed by the plugin) fires them,
+/// while an untyped `$c` in a helper and a foreign receiver hold.
+#[test]
+fn catalyst_context_calls_hold_on_their_receiver() {
+    let src = r#"
+package MyApp::Controller::Root;
+use parent 'Catalyst::Controller';
+sub index :Path {
+    my ($self, $c) = @_;
+    $c->forward('/root/end');
+    $c->model('DB::User');
+}
+sub helper {
+    my ($self, $c) = @_;
+    $c->forward('/root/other');
+    $c->model('DB::Other');
+}
+sub schema_side {
+    my $schema = DBIx::Class::Schema->new;
+    $schema->model('Foo');
+}
+"#;
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = served(&tree, src);
+    let names_of = |dispatch: bool| -> Vec<String> {
+        fa.refs()
+            .iter()
+            .filter(|r| match &r.kind {
+                RefKind::DispatchCall { .. } => dispatch,
+                // The component accessor's ref sits on the class string itself.
+                RefKind::MethodCall { invocant_span, .. } => !dispatch && *invocant_span == Some(r.span),
+                _ => false,
+            })
+            .map(|r| format!("{}@{}", r.target_name, r.span.start.row))
+            .collect()
+    };
+    assert_eq!(names_of(true), vec!["/root/end@5".to_string()], "only the action's forward fires");
+    assert_eq!(names_of(false), vec!["new@6".to_string()], "only the action's model() names its class");
+}
+
+/// A method-form plugin load holds on its receiver: it counts only once
+/// the receiver isa the loader's class (`Mojolicious`), read with the
+/// reader's index. A function-form load has no receiver and always counts.
+#[test]
+fn plugin_loads_settle_on_their_receiver() {
+    let src = r#"
+package Foo;
+sub new { bless {}, shift }
+package main;
+my $app = Mojolicious->new;
+$app->plugin('Typed', { a => 1 });
+my $foo = Foo->new;
+$foo->plugin('Foreign', { b => 1 });
+sub later { my ($x) = @_; $x->plugin('Untyped', { c => 1 }); }
+"#;
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    let recorded: Vec<&str> = fa.plugin.loads.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(recorded, vec!["Typed", "Foreign", "Untyped"], "every load is a candidate");
+    let settled = fa.settled_loads(None);
+    let names: Vec<&str> = settled.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, vec!["Typed"], "only the Mojolicious receiver's load holds");
+    assert!(settled[0].config.is_some(), "its config value is typed");
 }

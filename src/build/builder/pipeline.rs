@@ -243,16 +243,15 @@ pub fn build_with_plugins(
     build_with_plugins_inner(tree, source, plugins, Entry { as_read: false, extra_re_fold: false })
 }
 
-/// Test-only entry: build the file, then re-run the worklist fold
-/// driver (`fold_to_fixed_point`) one extra time before finalizing.
+/// Test-only entry: build the file, then run the fold's passes
+/// (`run_fold_passes`) one extra time before finalizing.
 ///
 /// The fold is fully idempotent: the resulting
 /// `FileAnalysis` is byte-identical to a plain `build_with_plugins(...)`
 /// call — same `type_provenance`, same `sub_return_type_at_arity`
-/// answers, same witness counts. The two re-emittable passes inside
-/// `resolve_return_types` (arity-return emission, call-binding
-/// propagator) clear their prior outputs before re-emitting, so each
-/// fact lands in the bag exactly once regardless of iteration count.
+/// answers, same witness counts. Every pass clears its prior outputs
+/// before re-emitting, so each fact lands in the bag exactly once
+/// however many times the passes run.
 /// The `post_walk_fold_is_observably_idempotent` invariant test
 /// asserts the answer-level guarantee directly.
 #[cfg(test)]
@@ -423,10 +422,11 @@ fn build_once(
         symbols: Vec::new(),
         owner_scope: std::collections::HashMap::new(),
         refs: Vec::new(),
-        deferred_var_types: Vec::new(),
-        deferred_named_sub_param_types: Vec::new(),
+        deferred_var_holds: Vec::new(),
+        callback_contracts: std::collections::HashMap::new(),
         method_or_helper_subs: Vec::new(),
         arg_head_consumes: Vec::new(),
+        arg_window_seeds: Vec::new(),
         plain_called_subs: std::collections::HashSet::new(),
         fold_ranges: Vec::new(),
         unreadable,
@@ -445,7 +445,6 @@ fn build_once(
         call_bindings: Vec::new(),
         pod_texts: Vec::new(),
         package_parents: Default::default(),
-        invocant_memo: Default::default(),
         package_uses: std::collections::HashMap::new(),
         use_dedup: std::collections::HashSet::new(),
         dispatch_dedup: std::collections::HashSet::new(),
@@ -511,16 +510,21 @@ fn build_once(
         role_packages: std::collections::HashSet::new(),
         dbic_source_name: None,
         topic_group_spans: Vec::new(),
+        topic_verb_calls: Vec::new(),
+        route_bases: Vec::new(),
         plugin_diagnostics: Vec::new(),
         topic_dsls,
         reassigning_refs: Vec::new(),
         key_writes: Vec::new(),
         method_call_args: std::collections::HashMap::new(),
         call_refs: std::collections::HashMap::new(),
+        element_key_refs: std::collections::HashMap::new(),
+        element_value_keys: Vec::new(),
         call_sites: Vec::new(),
         parametric_emitted_refs: std::collections::HashSet::new(),
         method_call_ref_dedup: std::collections::HashSet::new(),
         tag_narrowings: Vec::new(),
+        ref_tag_sites: Vec::new(),
         pending_narrowings: Vec::new(),
         place_disturbances: None,
         untaken_proofs: Vec::new(),
@@ -590,6 +594,10 @@ fn build_once(
             None => b.param_type_wildcards.push(pt.clone()),
         }
     }
+    for (plugin_id, contract) in b.plugins.callback_contracts() {
+        let (plugin::OverrideTarget::Method { name, .. } | plugin::OverrideTarget::Sub { name, .. }) = &contract.slot.target;
+        b.callback_contracts.entry(name.clone()).or_default().push((plugin_id.to_string(), contract.clone()));
+    }
     b.any_requires_action_attr = b
         .param_type_manifest
         .values()
@@ -613,10 +621,11 @@ fn build_once(
     // Query-declared plugin capture (SPIKE): dispatch plugin patterns
     // against the finished tree. Post-walk so package ranges, uses,
     // and constant folds are complete; still inside the file scope
-    // (emissions need an open scope stack) and BEFORE the VarType /
-    // named-sub flushes below so pattern emissions ride the same
-    // machinery as walk-interleaved hook emissions.
+    // (emissions need an open scope stack) and BEFORE the `VarHolds`
+    // flush below so pattern emissions ride the same machinery as
+    // walk-interleaved hook emissions.
     bphase!("pattern_dispatch", b.dispatch_pattern_plugins());
+    b.link_topic_route_bases();
     // After every walk- and pattern-time parent, so the framework base
     // is the MRO's last stop, behind the package's roles.
     b.apply_framework_bases();
@@ -625,12 +634,10 @@ fn build_once(
     let _ = file_scope;
     b.bind_walk_witnesses();
 
-    // Flush plugin-emitted VarType constraints now that every scope
-    // has been pushed. Each uses scope_at on the declared anchor point
-    // so a `$app->helper(... sub { my ($c) = @_; ... })` emission
-    // lands inside the callback body rather than the outer file scope.
-    let deferred = std::mem::take(&mut b.deferred_var_types);
-    for d in deferred {
+    // Plugin `VarHolds` edges, now that every scope has been pushed: the
+    // innermost one holding the anchor is the callback's body.
+    for d in std::mem::take(&mut b.deferred_var_holds) {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let scope = b
             .scopes
             .iter()
@@ -640,28 +647,15 @@ fn build_once(
             .unwrap_or(ScopeId(0));
         // Anchored at the variable's binding site: a write marker at the
         // declaration must not retire the plugin's claim about it.
-        let at = b.binding_site_of(&d.variable, scope).map(|p| Span { start: p, end: p }).unwrap_or(d.at);
-        match d.holds {
-            DeferredHolds::Type(inferred_type) => b.push_plugin_type_constraint(
-                TypeConstraint { variable: d.variable, scope, constraint_span: at, inferred_type },
-                d.plugin_id,
-            ),
-            DeferredHolds::ValueOf(value) => {
-                use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-                b.push_witness(Witness {
-                    attachment: WitnessAttachment::Variable { name: d.variable, scope },
-                    source: WitnessSource::Plugin(d.plugin_id),
-                    payload: WitnessPayload::Edge(WitnessAttachment::Expr(value)),
-                    span: Span { start: at.start, end: at.start },
-                });
-            }
-        }
+        let at = b.binding_site_of(&d.variable, scope).unwrap_or(d.at.start);
+        b.push_witness(Witness {
+            attachment: WitnessAttachment::Variable { name: d.variable, scope },
+            source: WitnessSource::Plugin(d.plugin_id),
+            payload: WitnessPayload::Edge(WitnessAttachment::Expr(d.value)),
+            span: Span { start: at, end: at },
+        });
     }
-
-    // Named-sub param typing (`->helper(_ => \&sub)`): same flush window —
-    // every sub scope + its params now exist, including forward-declared
-    // ones.
-    b.flush_deferred_named_sub_param_types();
+    b.bind_callback_contracts();
     b.mark_method_invocants();
     b.flag_receiver_symbols();
 
@@ -695,8 +689,8 @@ fn build_once(
     // like backward calls (the walk-time pin only saw subs declared earlier).
     b.pin_unresolved_call_packages();
 
-    // Post-pass 2: resolve hash key owners from type constraints
-    b.resolve_hash_key_owners();
+    // Post-pass 2: each key on a lexical's hash joins that lexical's group.
+    b.group_lexical_hash_keys();
     b.bind_collected_keys();
     b.install_input_keys();
 
@@ -730,6 +724,7 @@ fn build_once(
     // (branch arms, arity gating) are already in `b.bag` — pushed
     // live during the walk.
     bphase!("populate_witness_bag", b.populate_witness_bag());
+    bphase!("list_element_reads", b.emit_list_element_reads());
     // From here the scopes and frameworks are settled, so the fold's queries
     // can share answers until the build returns.
     let _fold_memo = crate::model::witnesses::FoldMemoScope::enter();
@@ -744,77 +739,26 @@ fn build_once(
     // to the cross-file lookup (`Callee::Function { local: None }`).
     bphase!("resolve_fwd_expr_witnesses", b.resolve_forward_expr_witnesses());
 
-    // Worklist driver: one fixed-point loop over chain typing +
-    // reducer dispatch (rather than a manually-ordered
-    // `fold → chain → fold → chain` sequence). Each iteration runs
-    // `ChainPassMode::PreFold` (assignment + return-arm refresh)
-    // followed by `resolve_return_types`; the loop exits when the
-    // snapshot of Sub/Method return types and bag length stops
-    // moving. Invocant-class refresh runs once after the lattice
-    // settles.
-    //
-    // The two re-emittable passes inside `resolve_return_types`
-    // (arity-return witnesses, call-binding propagator) became
-    // clear-and-emit in this same commit, so the bag stays canonical
-    // regardless of how many iterations the loop runs — each fact
-    // lands exactly once at the end. Chain typing's TC-existence
-    // check keeps it idempotent on the same assignment span.
-    //
-    // For shallow files (no through-chain dependencies on inferred
-    // sub return types) the loop terminates in two iterations: one
-    // to derive the initial fold answer, one to confirm stability.
-    // Deeper chains take more iterations; `MAX_FOLD_ITERATIONS`
-    // (debug-only) catches dependency-tracking bugs that would
-    // otherwise spin forever.
+    // The fold's passes, once each (`run_fold_passes`).
     let call_sites = crate::cst::NodeFacts::new(syntax.len(), std::mem::take(&mut b.call_sites));
-    bphase!("fold_to_fixed_point", b.fold_to_fixed_point(&call_sites));
-    // PostFold filled `invocant_class` on MethodCall refs after the
-    // worklist exited; re-emit method-call return edges so
-    // Expression(refidx) chases resolve through to
-    // Member{package, method} for any invocant freshly known.
-    // Then push array contributions: spans queryable through the
-    // freshly-published edges.
-    bphase!("emit_mc_return_edges", b.emit_method_call_return_edges());
+    bphase!("run_fold_passes", b.run_fold_passes());
     bphase!("emit_array_push_witns", b.emit_array_push_witnesses());
-    // Fold-phase pattern dispatch: patterns declared `phase: "fold"`
-    // run HERE — after PostFold, so their projections read settled
-    // chain typing (route brands, resolved invocants). Matches
-    // dispatch in document order with the topic-route base replayed
-    // from the walk's recorded group spans; `SetRouteBase` emissions
-    // update the replay base instead of the (stale) walk stack.
-    bphase!("pattern_dispatch_fold", b.dispatch_pattern_plugins_fold());
-
-    // Test-only: re-run the worklist fold one more time to pin
-    // idempotency. Production callers always pass `false`; only
-    // `build_with_plugins_extra_re_fold` flips this on. Re-running
-    // `fold_to_fixed_point` against a settled state should land in
-    // 1 iteration (loop sees `prev == cur` immediately) and produce
-    // a byte-identical FileAnalysis — including witness counts,
-    // unlike the pre-Phase-6 pipeline.
+    // Test-only: run the passes again over the settled bag, to pin that
+    // they are clear-and-emit (`build_with_plugins_extra_re_fold`).
     if extra_re_fold {
-        b.fold_to_fixed_point(&call_sites);
+        b.run_fold_passes();
     }
 
     // Post-pass: emit `HashKeyAccess` refs for even-position stringy
     // args on every resolved `MethodCall` ref (`MooApp->new(name => 'alice')`,
-    // helper-emitted controllers, etc.). Runs after `fold_to_fixed_point`
-    // so `invocant_class` is canonical against the bag — was a walk-time
-    // emission gated on the partially-resolved walk-time class, now it's
-    // a single post-walk pass that reads each ref's call site.
+    // helper-emitted controllers, etc.): a single post-walk pass that
+    // reads each ref's call site.
     bphase!("emit_mc_arg_keys", b.emit_method_call_arg_keys(&call_sites));
 
-    // Post-pass: chained hashref-key accesses (`$obj->get_config->{host}`).
-    // Runs post-fold so the method's return type is canonical — the
-    // owner class is the chain receiver's type, unknowable until then.
+    // Post-pass: chained hashref-key accesses (`$obj->get_config->{host}`),
+    // each bound to its call; the owner is read at query time.
     bphase!("emit_chained_hk_refs", b.emit_chained_hash_key_refs());
-
-    // Post-pass: upgrade Variable-owned hash-key derefs whose variable's
-    // type settled to a class DURING the fold (`my $row = $rs->find(1);
-    // $row->{name}` — the RowOf projection lands mid-fold, after
-    // resolve_hash_key_owners ran). A Class owner routes the key to the
-    // class's defs (DBIC columns, Moo slots); variables without a class
-    // type keep their lexical grouping.
-    bphase!("upgrade_var_hk_owners", b.upgrade_variable_hash_key_owners());
+    b.bind_element_value_keys();
 
     // A returned lexical's keys are the sub's returned keys.
     bphase!("bind_returned_keys", b.bind_returned_keys());
@@ -907,7 +851,6 @@ fn build_once(
         arrow_deref_sites: b.arrow_deref_sites,
         attr_projections: b.attr_projections,
         reassigned_vars,
-        key_writes: b.key_writes,
         dynamic_dispatch_sites: b.dynamic_dispatch_sites,
         dbic_source_name: b.dbic_source_name,
         column_keyed_verbs: b.plugins.column_keyed_verbs().map(|s| s.to_string()).collect(),
@@ -923,9 +866,7 @@ fn build_once(
 impl<'a> Builder<'a> {
     /// Push a `TypeConstraint` shape into the witness bag — Variable
     /// `InferredType` + class-assertion / FirstParam observation when
-    /// the type is a class identity. Walk-time and worklist callers go
-    /// through here so `bag_query_variable` sees seeded types
-    /// immediately. Mirrors `FileAnalysis::push_type_constraint`'s
+    /// the type is a class identity. Mirrors `FileAnalysis::push_type_constraint`'s
     /// shape (the FA helper handles enrichment-time pushes after the
     /// builder's bag has been moved into the FA).
     pub(crate) fn push_type_constraint(&mut self, tc: TypeConstraint) {
@@ -947,7 +888,7 @@ impl<'a> Builder<'a> {
     /// zero-width at the site, a `WitnessPayload::Reset`.
     /// `FrameworkAwareTypeFold` reads it as the cutoff every earlier belief
     /// dies at, and as the value only when nothing typed lands at or after
-    /// it. Idempotent per site, so the worklist fold can mint it each round.
+    /// it. Idempotent per site.
     pub(crate) fn push_reset_marker(&mut self, variable: String, scope: ScopeId, at: Point) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let w = self.bound_witness(Witness {
@@ -1022,6 +963,24 @@ impl<'a> Builder<'a> {
         });
     }
 
+    /// `push_type_constraint` for a value the registry builds at query time
+    /// (a literal's structure over its elements' edges).
+    pub(crate) fn push_value_witness(
+        &mut self,
+        variable: String,
+        scope: ScopeId,
+        at: Point,
+        payload: crate::model::witnesses::WitnessPayload,
+    ) {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessSource};
+        self.push_witness(Witness {
+            attachment: WitnessAttachment::Variable { name: variable, scope },
+            source: WitnessSource::Builder("type_constraint".into()),
+            payload,
+            span: Span { start: at, end: at },
+        });
+    }
+
     /// The per-package table as the walk has it so far — the one fold of
     /// the builder's lanes, read by the window seed and the final assembly.
     pub(super) fn package_facts(&self) -> std::collections::HashMap<String, PackageFacts> {
@@ -1036,19 +995,14 @@ impl<'a> Builder<'a> {
         )
     }
 
-    /// `@_` at every sub entry the walk did not seed: the argument window,
-    /// headed by the invocant when the sub is a `method` or a named sub of
-    /// a class package (`PackageFacts::is_class`, complete only after the
-    /// walk). `consume_arg_head`
-    /// advanced the window during the walk; a one-element window's tail is
-    /// empty either way, so the head can land here.
+    /// `@_` at every sub entry: the windows the walk saw a head for, and
+    /// at every other sub the window headed by the invocant when the sub is
+    /// a `method` or a named sub of a class package (`PackageFacts::is_class`,
+    /// complete only after the walk), each followed by its shifts.
     fn seed_arg_windows(&mut self) {
-        use crate::model::witnesses::WitnessAttachment;
         let facts = self.package_facts();
-        let seeded = |scope: &crate::model::file_analysis::Scope| {
-            let args = crate::model::file_analysis::Place::variable(crate::model::file_analysis::Binding::Arguments(scope.id));
-            self.bag.iter_attachment(&WitnessAttachment::Place(Box::new(args))).any(|w| w.span.start == scope.span.start)
-        };
+        let walk_seeds = std::mem::take(&mut self.arg_window_seeds);
+        let seeded = |scope: &crate::model::file_analysis::Scope| walk_seeds.iter().any(|(s, ..)| *s == scope.id);
         let method_names = self.method_call_names();
         let mut heads = Vec::new();
         for i in 0..self.scopes.len() {
@@ -1069,6 +1023,9 @@ impl<'a> Builder<'a> {
             let convention = named.is_some_and(|n| !self.is_plain_helper(&pkg, n, &method_names));
             heads.push((scope.id, scope.span, (is_method || (class_pkg && convention)).then(|| InferredType::FirstParam { package: pkg })));
         }
+        for (id, span, window) in walk_seeds {
+            self.seed_arg_window(id, span, window);
+        }
         for (id, span, head) in heads {
             self.seed_arg_window(id, span, head.into_iter().collect());
         }
@@ -1083,8 +1040,7 @@ impl<'a> Builder<'a> {
     /// sites.
     ///
     /// Method-call return edges (`Expression(refidx) → Edge(Member{package, method})`)
-    /// are emitted later — by `emit_method_call_return_edges` from
-    /// inside the worklist, once `invocant_class` is filled.
+    /// are emitted later, by `emit_method_call_return_edges` in the fold.
     /// A sub a glob installs from a named sub is that sub: calling it
     /// returns what the sub returns and ends as it ends. Only a sub this
     /// file declares is followed; any other source leaves the installed
@@ -1123,22 +1079,22 @@ impl<'a> Builder<'a> {
         };
         self.seed_arg_windows();
         self.seed_glob_aliases();
+        let bindings: Vec<_> =
+            self.key_writes.iter().map(|w| self.binding_of(&w.var_text, w.span.start, w.scope)).collect();
+        crate::model::witnesses::emit_mutation_extension_witnesses(
+            &mut self.bag,
+            crate::model::conventions::PERL_CONVENTIONS.member_spaces.values,
+            &self.key_writes,
+            &bindings,
+        );
 
-        // Invocant mutations on hash keys.
-        //
-        // Two seeds per typed-owner write: the untyped `mutation` Fact
-        // (key-name completion via `mutated_keys_on_class`) and — when
-        // the owner resolves to a CLASS and the RHS has a recorded span
-        // and a bag-resolved type — a typed `Member{class, key, Holds} →
-        // Edge(Expr(rhs_span))`, the slot's value as any language's member
-        // write states it. The edge routes through the same canonical chase
-        // as implicit-return chains; `FieldValueReducer` agrees the
-        // per-write arms. Honest-skip if the owner is a `Sub` (not a
-        // class), or the RHS is unknown — never a bare slot seed. A write
-        // through an object the build cannot type yet is filed under
-        // `SlotWrites{key}` with its receiver instead: the build has no
-        // index, so the owner is the reader's to decide.
-        let mut mutations: Vec<(HashKeyOwner, String, Span)> = Vec::new();
+        // Hash-key writes as slot values. A write whose owner the walk
+        // stamped with a CLASS (a plugin's) seeds `Member{class, key, Holds}
+        // → Edge(Expr(rhs_span))`, the slot's value as any language's member
+        // write states it; `FieldValueReducer` agrees the per-write arms.
+        // Every other write is filed under `SlotWrites{key}` with its
+        // receiver: whose object it writes is the reader's to decide, with
+        // the index.
         let mut slot_writes: Vec<(String, String, Span, Span)> = Vec::new();
         let mut unowned_writes: Vec<(String, Span, Span, WitnessAttachment)> = Vec::new();
         for r in &self.refs {
@@ -1146,44 +1102,22 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let site = self.slot_write_rhs_span.get(&r.span).cloned();
-            match r.hash_key_owner() {
-                Some(o @ (HashKeyOwner::Class(_) | HashKeyOwner::Sub { .. })) => {
-                    if let (HashKeyOwner::Class(class), Some(site)) = (o, site) {
-                        slot_writes.push((class.clone(), r.target_name.clone(), r.span, site.rhs));
-                    }
-                    mutations.push((o.clone(), r.target_name.clone(), r.span));
+            match (r.hash_key_owner(), site) {
+                (Some(HashKeyOwner::Class(class)), Some(site)) => {
+                    slot_writes.push((class.clone(), r.target_name.clone(), r.span, site.rhs));
                 }
-                // The object written through is not typed yet — its value may
-                // come from a constructor in another file — so the write is
-                // filed by key, and the read decides whose it is.
-                _ => {
-                    if let Some(SlotWriteSite { rhs, receiver: Some(receiver) }) = site {
-                        unowned_writes.push((r.target_name.clone(), r.span, rhs, receiver));
-                    }
+                (Some(HashKeyOwner::Class(_) | HashKeyOwner::Sub { .. }), _) => {}
+                (_, Some(SlotWriteSite { rhs, receiver: Some(receiver) })) => {
+                    unowned_writes.push((r.target_name.clone(), r.span, rhs, receiver));
                 }
+                _ => {}
             }
         }
         unowned_writes.extend(std::mem::take(&mut self.literal_slot_writes));
-        for (owner, key, span) in mutations {
-            self.bag.push(Witness {
-                attachment: WitnessAttachment::HashKey { owner, name: key.clone() },
-                source: WitnessSource::Builder("invocant_mutation".into()),
-                payload: WitnessPayload::Fact {
-                    family: "mutation".into(),
-                    key: "written_at".into(),
-                    value: crate::model::witnesses::FactValue::Str(key),
-                },
-                span,
-            });
-        }
+        // Every write is an arm of the slot, typed or not: the build cannot
+        // tell `= shift` from `= $app->pg->db` (typed in another file), so
+        // the edge is written and the read folds what it reaches.
         for (class, key, span, rhs_span) in slot_writes {
-            // Only seed when the RHS actually resolves to a type — a bare
-            // `Edge(Expr(rhs_span))` to an unresolved span folds to None,
-            // which is honest, but emitting nothing for `= shift` / `= $param`
-            // keeps the attachment absent entirely (no guess).
-            if self.bag_query_expr_span(rhs_span).is_none() {
-                continue;
-            }
             self.bag.push(Witness {
                 attachment: WitnessAttachment::holds_of(class, crate::model::conventions::PERL_CONVENTIONS.member_spaces.values, key),
                 source: WitnessSource::Builder("slot_write".into()),
@@ -1192,11 +1126,6 @@ impl<'a> Builder<'a> {
             });
         }
         for (key, span, rhs_span, receiver) in unowned_writes {
-            // The same honest skip as an owned write: an unresolved RHS seeds
-            // nothing.
-            if self.bag_query_expr_span(rhs_span).is_none() {
-                continue;
-            }
             self.bag.push(Witness {
                 attachment: WitnessAttachment::SlotWrites {
                     space: crate::model::conventions::PERL_CONVENTIONS.member_spaces.values,
@@ -1205,7 +1134,7 @@ impl<'a> Builder<'a> {
                 source: WitnessSource::Builder("slot_write".into()),
                 payload: WitnessPayload::SlotWrite {
                     receiver,
-                    value: WitnessAttachment::Expr(rhs_span),
+                    value: crate::model::witnesses::SlotValue::Holds(WitnessAttachment::Expr(rhs_span)),
                 },
                 span,
             });
@@ -1318,6 +1247,7 @@ impl<'a> Builder<'a> {
                     opaque_return: false,
                     is_constant: false,
                     lexical: false,
+                    returns_own_keys: false,
                 },
             );
             synth_names.insert(name.to_string());

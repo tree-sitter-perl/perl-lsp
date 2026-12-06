@@ -177,6 +177,23 @@ fn on_use(ctx) {
     out
 }
 
+// A route verb calls its action with the controller. The action sits
+// anywhere among the arguments (`get '/x' => sub {…} => 'name'`,
+// `get '/x' => [format => 0] => sub {…}`), so every argument holding a
+// callable is one. The target is the Route method `on_use` binds each
+// verb to: `del` is `delete` there.
+fn callback_contracts() {
+    let out = [];
+    for verb in ["get", "post", "put", "patch", "options", "any", "under", "websocket", "delete"] {
+        out += #{
+            slot: #{ target: #{ Sub: #{ "package": "Mojolicious::Routes::Route", name: verb } }, place: #{ any: true } },
+            passes: [ #{ ClassName: "Mojolicious::Controller" } ],
+            when: (),
+        };
+    }
+    out
+}
+
 fn patterns() {
     [
         // `plugin 'Thing'` — goto-def on the name lands on the plugin
@@ -256,7 +273,7 @@ fn patterns() {
 `,
             bind_args: #{ of: "args", names: ["path"] },
             projections: #{
-                path: ["str"],
+                path: ["str", "content_span"],
             },
             expect: [
                 #{ src: "$c->redirect_to('/login');", matches: 1 },
@@ -382,19 +399,6 @@ fn route_decl_emissions(m) {
         }
     };
 
-    // Type the route-handler's first positional as Mojolicious::Controller
-    // so `$c->...` inside `get '/path' => sub { my $c = shift; $c->... }`
-    // resolves to controller methods + helpers.
-    if params.len() >= 1 && handler != () {
-        out += #{
-            VarType: #{
-                variable: params[0].name,
-                at: handler.span,
-                inferred_type: #{ ClassName: "Mojolicious::Controller" },
-            }
-        };
-    }
-
     out
 }
 
@@ -414,12 +418,32 @@ fn url_dispatch_emissions(m) {
     let owner_class = m["package"];
     if owner_class == () { return out; }
 
+    // `'users#list'` names the action `list` of controller `users`: the
+    // route Handler mojo-routes declares under that action reads its
+    // controller at query time, so the dispatch names it as a qualifier
+    // and its span covers the action alone. A path (`'/a#b'`) or a route
+    // name carries no qualifier.
+    let name = path;
+    let qualifier = ();
+    let span = path_cap.span;
+    let parts = path.split("#");
+    if parts.len() == 2 && parts[0] != "" && parts[1] != "" && !parts[0].contains("/") {
+        let base = path_cap.content_span;
+        if base != () {
+            name = parts[1];
+            qualifier = parts[0];
+            let start = parts[0].len() + 1;
+            span = subspan_cols(base, start, start + name.len());
+        }
+    }
+
     out += #{
         DispatchCall: #{
-            name: path,
+            name: name,
             dispatcher: mname,
             owner: #{ Class: owner_class },
-            span: path_cap.span,
+            span: span,
+            qualifier: qualifier,
         }
     };
 

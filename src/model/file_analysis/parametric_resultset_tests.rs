@@ -178,7 +178,9 @@ $rs->search({{ email => 'x@y' }});
 
 /// (c) **Chained search**. `$rs->search({...})->search({ name => ... })`
 /// — search-family methods preserve the parametric type, so each
-/// hop's hash-key completion still resolves against the row class.
+/// hop's hash-key completion still resolves against the row class. The
+/// arms DBIC's plugin states live where `DBIx::Class::ResultSet` does, so
+/// the chain reads through an index of DBIC stubs.
 #[test]
 fn goto_def_through_chained_search() {
     let src = format!(
@@ -190,8 +192,9 @@ $schema->resultset('Schema::Result::Users')->search({{ name => 'A' }})->search({
         USERS_RESULT,
     );
     let (fa, _tree) = parse_with_tree(&src);
+    let idx = crate::index::module_index::stub_index::with_dbic_stubs();
     let pt = point_at(&src, "email => 'B'");
-    let def = fa.find_definition(pt, None);
+    let def = fa.find_definition(pt, Some(&idx));
     assert_eq!(
         def.map(|s| s.start.row),
         Some(EMAIL_COL_DEF_ROW),
@@ -230,7 +233,7 @@ $schema->resultset('Schema::Result::Users')->find({{ name => 'X' }});
 /// exactly like the bare `->search` spelling. Pins the invocant
 /// ladder's two projections: `method_call_invocant_type` is
 /// token-blind (the Parametric flavor survives a `SUPER::` qualifier,
-/// and `method_arg_owner` is asked with the bare method name), while
+/// and the column-keyed verb is asked by its bare name), while
 /// the dispatch projection honors the token (no resolvable parent here
 /// → honest None, never the receiver's own class).
 #[test]
@@ -247,14 +250,14 @@ $rs->SUPER::search({{ name => 'X' }});
     let (fa, _tree) = parse_with_tree(&src);
     let key = point_at(&src, "name => 'X'");
     let r = fa.ref_at(key).expect("name key ref");
+    let owner = fa.key_owner(r, None).single().cloned();
     assert!(
         matches!(
-            r.hash_key_owner(),
+            &owner,
             Some(crate::model::file_analysis::HashKeyOwner::Bridged { class })
                 if class == "Schema::Result::Users"
         ),
-        "SUPER::search's hash-key arg must carry the row-class Bridged owner; got {:?}",
-        r.hash_key_owner(),
+        "SUPER::search's hash-key arg must carry the row-class Bridged owner; got {owner:?}",
     );
     let def = fa.find_definition(key, None);
     assert_eq!(
@@ -711,13 +714,9 @@ sub action {
 /// **Composition: rebound coderef in helper arg slot.** Same end
 /// result as `…composes_in_file` but the callback is bound to a
 /// scalar first (`my $body = sub { … }; $app->helper(name =>
-/// $body)`). Forces the chain typer + bag's `CodeRef.return_edge`
-/// to carry through the rebinding — `infer_expression_type` only
-/// fires for literal-in-arg-slot, so the rebind path comes from
-/// `invocant_type_at_node` resolving `$body` to the bag-typed
-/// CodeRef. If `callable_return_edge` is reachable through both
-/// shapes, the helper's synthesized return Edges into the body
-/// the same way and the `name`-key resolution composes.
+/// $body)`). The bag's `CodeRef.return_edge` has
+/// to carry through the rebinding: the helper returns what calling
+/// `$body`'s value returns (`return_via_call`), read at query time.
 #[test]
 fn mojo_helper_returning_resultset_via_rebound_coderef_composes() {
     let src = "
@@ -1046,10 +1045,13 @@ my $n = $schema->resultset('Schema::Result::Users')->search({{ name => 'x' }})->
 ",
         USERS_RESULT,
     );
-    let (fa, _tree) = parse_with_tree(&src);
+    let (mut fa, _tree) = parse_with_tree(&src);
+    let idx = crate::index::module_index::stub_index::with_dbic_stubs();
+    // An open document is enriched with the index its chain reads through.
+    fa.enrich_imported_types_with_keys(Some(&idx));
     let pt = point_at(&src, "->name");
     let pt = Point::new(pt.row, pt.column + 2);
-    let def = fa.find_definition(pt, None);
+    let def = fa.find_definition(pt, Some(&idx));
     assert_eq!(
         def.map(|s| s.start.row),
         Some(NAME_COL_DEF_ROW),
@@ -1179,11 +1181,14 @@ my $m = $c->name;
 ",
         USERS_RESULT,
     );
-    let (fa, _tree) = parse_with_tree(&src);
+    let (mut fa, _tree) = parse_with_tree(&src);
+    let idx = crate::index::module_index::stub_index::with_dbic_stubs();
+    // An open document is enriched with the index its chain reads through.
+    fa.enrich_imported_types_with_keys(Some(&idx));
     for needle in ["$a->name", "$c->name"] {
         let pt = point_at(&src, needle);
         let pt = Point::new(pt.row, pt.column + 4); // onto the method token
-        let def = fa.find_definition(pt, None);
+        let def = fa.find_definition(pt, Some(&idx));
         assert_eq!(
             def.map(|s| s.start.row),
             Some(NAME_COL_DEF_ROW),
@@ -1434,7 +1439,7 @@ fn a_parameterised_type_is_markdown_prose_in_hover() {
     assert_eq!(markdown_prose("Row<Product>"), "Row&lt;Product>");
     assert_eq!(markdown_prose("Box<int&>"), "Box&lt;int&amp;>");
     assert_eq!(
-        callable_hover_tail(Some(("class", "Box<int>")), Some("Row<Product>"), None, None),
+        callable_hover_tail(Some(("class", "Box<int>")), Some("Row<Product>"), None, None, None),
         "\n\n*class Box&lt;int>*\n\n*returns: Row&lt;Product>*"
     );
 }
@@ -1497,3 +1502,94 @@ my $p = $review->product;
         t,
     );
 }
+
+// ---- Demand arms: what the resultset's verbs return, by caller demand ----
+
+fn demand_fixture(body: &str) -> (String, FileAnalysis) {
+    let src = format!("{USERS_RESULT}package main;\nmy $schema;\nmy $rs = $schema->resultset('Schema::Result::Users');\n{body}");
+    let fa = parse(&src);
+    (src, fa)
+}
+
+/// The type `var` holds on the line after `needle`, asked through an index
+/// of DBIC stubs: the arms live in `DBIx::Class::ResultSet`'s own file.
+fn type_after(src: &str, fa: &FileAnalysis, needle: &str, var: &str) -> Option<InferredType> {
+    let idx = crate::index::module_index::stub_index::with_dbic_stubs();
+    let at = point_at(src, needle);
+    fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point::new(at.row + 1, 0)), Some(&idx))
+}
+
+fn users_row() -> Option<InferredType> {
+    Some(InferredType::ClassName("Schema::Result::Users".into()))
+}
+
+fn users_rs() -> Option<InferredType> {
+    Some(InferredType::Parametric(ParametricType::ResultSet {
+        base: "DBIx::Class::ResultSet".into(),
+        row: crate::model::file_analysis::RowSource::Class("Schema::Result::Users".into()),
+    }))
+}
+
+#[test]
+fn all_in_list_demand_yields_rows() {
+    let (src, fa) = demand_fixture("my ($a, $b) = $rs->all;\n1;\n");
+    assert_eq!(type_after(&src, &fa, "my ($a, $b)", "$a"), users_row());
+    assert_eq!(type_after(&src, &fa, "my ($a, $b)", "$b"), users_row());
+}
+
+#[test]
+fn all_in_scalar_demand_is_a_count() {
+    let (src, fa) = demand_fixture("my $n = $rs->all;\n1;\n");
+    assert_eq!(type_after(&src, &fa, "my $n", "$n"), Some(InferredType::Numeric));
+}
+
+#[test]
+fn search_is_the_resultset_in_scalar_demand_and_rows_in_list_demand() {
+    let (src, fa) = demand_fixture("my $r = $rs->search({ name => 'x' });\nmy ($r1) = $rs->search({ name => 'x' });\n1;\n");
+    assert_eq!(type_after(&src, &fa, "my $r =", "$r"), users_rs());
+    assert_eq!(type_after(&src, &fa, "my ($r1)", "$r1"), users_row());
+}
+
+#[test]
+fn search_rs_is_the_resultset() {
+    let (src, fa) = demand_fixture("my $r = $rs->search_rs({ name => 'x' });\n1;\n");
+    assert_eq!(type_after(&src, &fa, "my $r =", "$r"), users_rs());
+}
+
+/// A class installed nowhere states nothing: without `DBIx::Class::ResultSet`
+/// indexed, the verbs' arms have no home.
+#[test]
+fn arms_need_their_class_indexed() {
+    let (src, fa) = demand_fixture("my ($a) = $rs->all;\n1;\n");
+    let at = point_at(&src, "my ($a)");
+    let read = crate::model::witnesses::ReadPoint::position(Point::new(at.row + 1, 0));
+    let idx = ModuleIndex::new_for_test();
+    assert_eq!(fa.inferred_type_via_bag_ctx("$a", read, Some(&idx)), None);
+}
+
+/// A list destructure reads one value of the list a CALL yields: a
+/// resultset assigned whole is not its rows.
+#[test]
+fn a_resultset_destructured_is_not_a_row() {
+    let (src, fa) = demand_fixture("my ($x) = $rs;\n1;\n");
+    assert_ne!(type_after(&src, &fa, "my ($x)", "$x"), users_row());
+}
+
+/// The arms key `DBIx::Class::ResultSet`'s members: another class's `all`
+/// answers for itself, in either demand.
+#[test]
+fn another_classes_all_is_not_a_resultsets() {
+    let src = "package Bag;
+sub new { bless {}, shift }
+sub all { my $self = shift; return 'items' }
+package main;
+my $bag = Bag->new;
+my $n = $bag->all;
+my ($a) = $bag->all;
+1;
+";
+    let fa = parse(src);
+    assert_eq!(type_after(src, &fa, "my $n", "$n"), Some(InferredType::String));
+    assert_eq!(type_after(src, &fa, "my ($a)", "$a"), None);
+}
+

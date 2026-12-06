@@ -81,7 +81,6 @@ impl FileAnalysis {
             arrow_deref_sites,
             attr_projections,
             reassigned_vars,
-            key_writes,
             dbic_source_name,
             column_keyed_verbs,
             dynamic_dispatch_sites,
@@ -118,7 +117,6 @@ impl FileAnalysis {
             arrow_deref_sites,
             attr_projections,
             reassigned_vars,
-            key_writes,
             dbic_source_name,
             column_keyed_verbs,
             dynamic_dispatch_sites,
@@ -245,16 +243,6 @@ impl FileAnalysis {
         // Each step is timed on its own (ScopedNs, per-file exclusive time):
         // finalize's cost doesn't track file size, and one aggregate tag
         // can't say which step it is.
-        // Fill HashKeyAccess owners that are resolvable in-file
-        // via the invocant ladder (`method_call_invocant_type`).
-        // Cross-file gaps stay None until
-        // `enrich_imported_types_with_keys` re-runs the same
-        // routine with `module_index`.
-        {
-            let _g = crate::util::ghost_stats::ScopedNs::start("finalize::hash_key_owners");
-            self.fix_chain_receiver_hash_key_owners(None);
-            self.stamp_call_bound_key_owners(None);
-        }
         // Stamp the build-time-resolved dispatch target on MethodCall
         // refs (local-only here; enrichment re-stamps with the index
         // for OPEN docs). Mutates existing refs in place, so it must run
@@ -757,17 +745,12 @@ impl FileAnalysis {
                             // restoring that one fact recover the answer?
                             let att = crate::model::witnesses::WitnessAttachment::returns_of(owner.clone(), name.to_string());
                             let ctx = self.bag_context(module_index);
-                            let q = crate::model::witnesses::ReducerQuery {
-                                attachment: &att,
-                                point: None,
-                                framework: fw_access.unwrap_or(
+                            let q = crate::model::witnesses::ReducerQuery::new(&att, fw_access.unwrap_or(
                                     crate::model::witnesses::FrameworkFact::Plain,
-                                ),
-                                arity_hint: arity.map(|n| n as u32),
-                                receiver: Some(recv.clone()),
-                                args: crate::model::witnesses::CallArgs::passed(Vec::new()),
-                                context: Some(&ctx),
-                            };
+                                ), Some(&ctx))
+                                .with_arity(arity.map(|n| n as u32))
+                                .with_receiver(Some(recv.clone()))
+                                .with_args(crate::model::witnesses::CallArgs::passed(Vec::new()));
                             let reg = crate::model::witnesses::ReducerRegistry::with_defaults();
                             crate::util::ghost_stats::count(
                                 match reg.query(&self.witnesses, &q) {
@@ -800,38 +783,6 @@ impl FileAnalysis {
         }
         stamped
     }
-
-    /// Set the owner binding on call-bound `HashKeyAccess` refs
-    /// (`RefBinding::CallArgKey`) whose call's receiver types as a
-    /// `Parametric` flavor that claims this method's args (DBIC's
-    /// `search`/`find`/`update`/...). Build binds these keys to the call
-    /// for receivers it can't resolve at walk time; this routine fills
-    /// them once the receiver's type is resolvable.
-    ///
-    /// `module_index = None` resolves only in-file chains. The
-    /// same routine runs from enrichment with `module_index =
-    /// Some(_)` to fill cross-file gaps. Idempotent — only call-bound
-    /// refs are touched, so a second run leaves them alone.
-    pub(super) fn fix_chain_receiver_hash_key_owners(&mut self, module_index: Option<&dyn CrossFileLookup>) {
-        let mut owner_fixes: Vec<(usize, HashKeyOwner)> = Vec::new();
-        for (i, r) in self.refs.iter().enumerate() {
-            let Some(crate::model::witnesses::RefIdx(c)) = r.arg_key_call() else { continue };
-            let Some(call) = self.refs.get(c as usize) else { continue };
-            let Some(ty) = self.method_call_invocant_type(call, module_index) else {
-                continue;
-            };
-            let Some(p) = ty.as_parametric() else { continue };
-            // Bare method name: a qualified spelling (`SUPER::search`,
-            // `Foo::search`) claims args exactly like the bare one — the
-            // flavor's vocabulary is unqualified.
-            let Some(o) = p.method_arg_owner(call.unqualified_target_name(self.names())) else { continue };
-            owner_fixes.push((i, o));
-        }
-        for (i, o) in owner_fixes {
-            self.refs[i].bind_hash_key_owner(o);
-        }
-    }
-
 
     /// Link each owner-resolved key ref not yet linked to the `HashKeyDef`
     /// its owner declares under its name.
@@ -878,21 +829,19 @@ impl FileAnalysis {
         // legitimately coexist (stacked registrations) — we link the ref
         // to the *first* def found so the linked symbol is a single target,
         // and rely on `refs_to_symbol` walking all stacked defs separately
-        // for features like references/rename.
+        // for features like references/rename. A qualified pair reads its
+        // qualifier at query time, so only unqualified ones link here.
         let handler_defs: HashMap<(&str, &HandlerOwner), SymbolId> = self.symbols.iter()
-            .filter_map(|sym| {
-                if let SymbolDetail::Handler { owner, .. } = &sym.detail {
-                    Some(((sym.name.as_str(), owner), sym.id))
-                } else {
-                    None
-                }
+            .filter_map(|sym| match &sym.detail {
+                SymbolDetail::Handler { owner, qualifier: None, .. } => Some(((sym.name.as_str(), owner), sym.id)),
+                _ => None,
             })
             .collect();
         let mut handler_resolutions: Vec<(usize, SymbolId)> = Vec::new();
         for (i, r) in self.refs.iter().enumerate() {
             if r.resolved_symbol().is_some() { continue; }
-            if let Some(owner) = r.handler_owner() {
-                if let Some(&sid) = handler_defs.get(&(r.target_name.as_str(), owner)) {
+            if let Some(key) = r.handler_key().filter(|k| k.qualifier.is_none()) {
+                if let Some(&sid) = handler_defs.get(&(key.name, key.owner)) {
                     handler_resolutions.push((i, sid));
                 }
             }
@@ -1401,7 +1350,6 @@ impl FileAnalysis {
             + vcap(&self.guard_sites)
             + vcap(&self.arrow_deref_sites)
             + vcap(&self.attr_projections)
-            + vcap(&self.key_writes)
             + vcap(&self.flow_edges)
             + vcap(&self.loader_config_params)
             + vcap(&self.namespace_ranges);

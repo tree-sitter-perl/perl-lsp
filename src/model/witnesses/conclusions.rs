@@ -37,7 +37,7 @@ use std::collections::HashMap;
 /// one analysis's tables, so a cross-file consumer cannot resolve them, and
 /// baking them would produce keys that only their own file can read — the
 /// storage cost of a map with none of the benefit.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ConclusionKey {
     /// A member's identity and the question asked of it
     /// (`WitnessAttachment::Member`).
@@ -49,6 +49,35 @@ pub enum ConclusionKey {
     },
     SubByName(String),
     TypeName(String),
+}
+
+/// Where a chase would leave its file: what a file's answer depends on in
+/// another file. A closed set: every site that would consult the index names
+/// one (`QueryState::note_exit`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Exit {
+    /// The files that declare this member or type answer it.
+    Declarers(ConclusionKey),
+    /// A parent's member, reached up the MRO from a class this file names.
+    Parent(ConclusionKey),
+    /// A plain function or free value by name, with the name it falls back
+    /// to when the first is not found.
+    Free { name: String, fallback: Option<String> },
+    /// What the index holds under a class or module name: its files, its
+    /// parents and children, the members another file bridges to it.
+    Named(String),
+    /// The whole index: an enumeration of everything it holds.
+    Whole,
+}
+
+impl Exit {
+    /// The ladder rung this exit is, when it is one.
+    pub fn rung(&self) -> Option<&ConclusionKey> {
+        match self {
+            Exit::Declarers(k) | Exit::Parent(k) => Some(k),
+            Exit::Free { .. } | Exit::Named(_) | Exit::Whole => None,
+        }
+    }
 }
 
 impl ConclusionKey {
@@ -189,6 +218,10 @@ pub enum OpenReason {
     /// DOES conclude about — it simply inherits from somewhere this file
     /// cannot see.
     AbsentNotClosed,
+    /// An answer, but one the chase reached while it would also have left
+    /// the file (`Exit`), or one a budget cut short: another file can change
+    /// it, so it is not this file's constant.
+    LeavesFile,
 }
 
 impl OpenReason {
@@ -206,6 +239,7 @@ impl OpenReason {
             OpenReason::KindDisagreement => "concl.open.kind_disagreement",
             OpenReason::KeyCollision => "concl.open.key_collision",
             OpenReason::AbsentNotClosed => "concl.open.absent_not_closed",
+            OpenReason::LeavesFile => "concl.open.leaves_file",
         }
     }
 }
@@ -328,15 +362,10 @@ impl ConclusionMap {
                 // `ReturnExpr` semantics is a place for the baked answer to
                 // drift from the answer it is supposed to equal.
                 let att = WitnessAttachment::returns_of(String::new(), String::new());
-                let q = ReducerQuery {
-                    attachment: &att,
-                    point: None,
-                    framework: FrameworkFact::Plain,
-                    arity_hint: arity,
-                    receiver: receiver.cloned(),
-                    args: CallArgs::passed(args.to_vec()),
-                    context: None,
-                };
+                let q = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+                    .with_arity(arity)
+                    .with_receiver(receiver.cloned())
+                    .with_args(CallArgs::passed(args.to_vec()));
                 match super::reducers::eval_return_expr(re, &q) {
                     Some(t) => Outcome::Answer(t),
                     // `Receiver` with no receiver is a legitimate None (the
@@ -815,6 +844,22 @@ pub fn bake_in_context(
             }
         }
     }
+    // A write filed by key (`SlotWrites`) is a member of whichever class its
+    // object is, so it leaves no `Member` attachment of its own: each local
+    // class's member of that name is asked, or its absence here would say
+    // the class holds nothing.
+    let buckets: Vec<_> = bag
+        .attachments()
+        .filter_map(|att| match att {
+            WitnessAttachment::SlotWrites { space, name } => Some((*space, name.clone())),
+            _ => None,
+        })
+        .collect();
+    for (space, name) in buckets {
+        for class in local_packages {
+            enumerate(WitnessAttachment::holds_of(class.clone(), space, name.clone()), &mut map);
+        }
+    }
     // A class is closed when every ancestor, transitively, is declared here.
     // Transitively matters: a local parent with a foreign grandparent inherits
     // methods this file has never seen, so treating the child as closed would
@@ -892,6 +937,19 @@ fn bake_one(
     local_packages: &std::collections::HashSet<String>,
     ctx: Option<&super::reducers::BagContext<'_>>,
 ) -> Conclusion {
+    bake_one_from(bag, registry, att, local_packages, ctx, &mut Vec::new())
+}
+
+/// `bake_one`, inside the bakes of the `Of` leaves `baking` holds: a leaf
+/// that reads back into one of them is no constant of the file.
+fn bake_one_from(
+    bag: &WitnessBag,
+    registry: &ReducerRegistry,
+    att: &WitnessAttachment,
+    local_packages: &std::collections::HashSet<String>,
+    ctx: Option<&super::reducers::BagContext<'_>>,
+    baking: &mut Vec<WitnessAttachment>,
+) -> Conclusion {
     // A sole edge to a class this file does not declare is the cross-file
     // hop, and it residualizes rather than resolving. The bake runs with no
     // module index precisely so this case CANNOT accidentally materialize:
@@ -912,38 +970,45 @@ fn bake_one(
     // probe below, because evaluating one of these with no receiver yields
     // None and would bake as absent — a fluent accessor silently answering
     // "no type" to every caller.
-    // One that reads another attachment (`Of`) is not that syntax alone:
-    // its leaves are read under the caller's receiver and args, and the map
-    // holds no bag to read them in, so it is decoded like any other answer
-    // that moves with its binders.
-    if let Some(re) = sole_return_expr(bag, att).filter(|re| !re.reads_attachments()) {
-        crate::util::ghost_stats::count("bake.return_of");
-        return Conclusion::ReturnOf(re);
+    // One that reads another attachment (`Of`) stores each leaf the way the
+    // leaf itself bakes: a leaf that is this file's constant (`Value`: no
+    // binder read, no exit) answers the same under every caller's query, so
+    // it is written in place. A leaf that moves with its binders or leaves
+    // the file keeps the whole expression open — the map holds no bag to
+    // read it in, so it is decoded like any other binder-dependent answer.
+    if let Some(re) = sole_return_expr(bag, att) {
+        if !re.reads_attachments() {
+            crate::util::ghost_stats::count("bake.return_of");
+            return Conclusion::ReturnOf(re);
+        }
+        baking.push(att.clone());
+        let mut open = false;
+        let baked = re.map_of(&mut |leaf| {
+            if open || baking.contains(leaf) {
+                open = true;
+                return None;
+            }
+            match bake_one_from(bag, registry, leaf, local_packages, ctx, baking) {
+                Conclusion::Value(t) => Some(t),
+                _ => {
+                    open = true;
+                    None
+                }
+            }
+        });
+        baking.pop();
+        if !open {
+            crate::util::ghost_stats::count("bake.return_of_leaves_baked");
+            return Conclusion::ReturnOf(baked);
+        }
     }
 
-    // Constant probe. Two queries differing only in their binders must agree
-    // before a `Value` is licensed: an answer that moves with the receiver is
-    // exactly what `Value` may not represent.
-    let probe = |receiver: Option<InferredType>, args: Vec<InferredType>| {
-        let arity = (!args.is_empty()).then_some(args.len() as u32);
-        registry.query_traced(
-            bag,
-            &ReducerQuery {
-                attachment: att,
-                point: None,
-                framework: FrameworkFact::Plain,
-                arity_hint: arity,
-                receiver,
-                args: CallArgs::passed(args),
-                // The file's own context, with `module_index: None` — see
-                // `bake_in_context`. The index stays withheld by design; the
-                // rest is what lets a local parent chain resolve at all.
-                context: ctx,
-            },
-        )
-    };
-
-    let (bare, bare_residuals, through_invocant) = probe(None, Vec::new());
+    // One chase with no binders. Its effect says what the answer depends on
+    // beyond this bag: a binder it read, an exit it would have taken. Only an
+    // answer that depends on neither is this file's constant. The context is
+    // the file's own, with `module_index: None` — see `bake_in_context`.
+    let (bare, bare_residuals, effect) =
+        registry.query_traced(bag, &ReducerQuery::new(att, FrameworkFact::Plain, ctx));
     crate::util::ghost_stats::count("bake.attempted");
     let ReducedValue::Type(t) = bare else {
         crate::util::ghost_stats::count("bake.no_bare_answer");
@@ -1028,48 +1093,44 @@ fn bake_one(
         return Conclusion::OpenNone(open_reason);
     };
 
-    // A call inside chose its method by the invocant's class: a subclass
-    // caller may reach an override, so the answer is this class's alone.
-    if through_invocant {
-        crate::util::ghost_stats::count("bake.through_invocant");
+    // A call inside chose its method by the invocant's class, or the chase
+    // read a binder a caller supplies: the answer is one caller's.
+    let callers = effect.reads.from_callers();
+    if effect.through_invocant || (!callers.is_empty() && !(callers == super::Binders::ARGS && args_leave_answer(registry, bag, att, ctx, &t))) {
+        crate::util::ghost_stats::count("bake.binder_dependent");
         return Conclusion::OpenNone(OpenReason::BinderDependent);
     }
-    // A receiver and an argument the file cannot have produced. If the
-    // answer moves, the conclusion is binder-dependent and must not be a
-    // constant: a parameter read answers the call's argument.
-    let probe_class = InferredType::ClassName("Perl::LSP::ConclusionProbe".to_string());
-    let probe_receiver = Some(probe_class.clone());
-    let (probed, _, _) = probe(probe_receiver.clone(), vec![probe_class]);
-    // An invocant in the answer says how it moves with the receiver, so it
-    // is compared as that receiver settles it.
-    let t_settled = super::registry::settle_invocant(t.clone(), &probe_receiver, ctx);
-    let demote = |why: &'static str, reason: OpenReason| {
-        crate::util::ghost_stats::count(why);
-        Conclusion::OpenNone(reason)
-    };
-    match probed {
-        ReducedValue::Type(t2) if t2 == t_settled => {
-            crate::util::ghost_stats::count("bake.value");
-            Conclusion::Value(t)
-        }
-        // Answered differently under a different receiver/arity. That IS
-        // binder-dependence, and not in a shape we can store — decode rather
-        // than freeze whichever of the two answers we happened to see first.
-        ReducedValue::Type(_) => {
-            demote("bake.demoted_by_binder_probe", OpenReason::BinderDependent)
-        }
-        // Facts, not a type, where the bare probe gave a type. The two probes
-        // disagree about the KIND of answer, which no conclusion form
-        // represents.
-        ReducedValue::FactMap(_) | ReducedValue::Effects(_) => {
-            demote("bake.demoted_kind_disagreement", OpenReason::KindDisagreement)
-        }
-        // The answer vanished once a receiver was supplied — binder-dependent
-        // in the most direct way there is.
-        ReducedValue::None => {
-            demote("bake.demoted_by_binder_probe", OpenReason::BinderDependent)
-        }
+    // The chase would have left the file somewhere on the way to this
+    // answer; the key being baked is not an exit of its own.
+    let self_key = ConclusionKey::from_attachment(att);
+    if effect.truncated || effect.exits.iter().any(|e| self_key.is_none() || e.rung() != self_key.as_ref()) {
+        crate::util::ghost_stats::count("bake.leaves_file");
+        return Conclusion::OpenNone(OpenReason::LeavesFile);
     }
+    crate::util::ghost_stats::count("bake.value");
+    Conclusion::Value(t)
+}
+
+/// Does `t`, read with the call's arguments bound, still answer `att`? An
+/// argument window is read whole, so a slot of it that only a receiver
+/// fills (`my $self = shift; return $self`) reads the arguments too. Asked
+/// under a receiver and an argument the file cannot have produced: the same
+/// answer, settled for that receiver, moves with neither.
+fn args_leave_answer(
+    registry: &ReducerRegistry,
+    bag: &WitnessBag,
+    att: &WitnessAttachment,
+    ctx: Option<&super::reducers::BagContext<'_>>,
+    t: &InferredType,
+) -> bool {
+    let probe_class = InferredType::ClassName("Perl::LSP::ConclusionProbe".to_string());
+    let receiver = Some(probe_class.clone());
+    let q = ReducerQuery::new(att, FrameworkFact::Plain, ctx)
+        .with_arity(Some(1))
+        .with_receiver(receiver.clone())
+        .with_args(CallArgs::passed(vec![probe_class]));
+    let settled = super::registry::settle_invocant(t.clone(), &receiver, ctx);
+    matches!(registry.query(bag, &q), ReducedValue::Type(t2) if t2 == settled)
 }
 
 /// Shape breakdown of the self-only population, one hop: does the attachment

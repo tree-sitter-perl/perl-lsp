@@ -98,8 +98,8 @@ belongs on the value's TYPE, not in consumer-side suppression lists.
 `$v->{k} = …` is therefore not a trust break — the walk records a
 `KeyWrite` (var, key-or-dynamic, scope, span, RHS span, syntactic
 conditionality), and the mutation-extension pass
-(`witnesses::emit_mutation_extension_witnesses`) folds them into
-Variable shape witnesses:
+(`witnesses::emit_mutation_extension_witnesses`) turns them into deltas
+a read of the variable folds into its shape:
 
 - **Unconditional static-key write → EXTEND.** The key joins the
   closed shape, its value typed from the RHS expression; the read
@@ -155,22 +155,24 @@ joins the value it grew from, as the slot's other writes do. Snapshotting
 the grown shape per write instead held N²/2 keys for N writes to one
 hash (FHEM's `73_km200.pm`: 1,664 writes, 7.6 GB to dump one file's bag).
 
-The value's type is read when the pass emits, not when the place is
-read: Perl evaluates a right-hand side before it stores, and a lazy edge
-let `$s->{r} = $s` read its own write (the cycle guard then cut answers
-elsewhere in the file). The pass reads it with the earlier writes'
-deltas in the bag and its own not yet. A nested write through an
-object's slot is ROUTED to `Member{class, slot}` by the class the root
-holds; routing re-reads the root only where a value-binding witness of
-it moves, never once per write. Both read types the fold is still
-settling, so the pass is re-emittable in the worklist fold
-(clear-and-emit, tag `mutation_extension`) and append-only at
-enrichment — post-finalize removal would shift the sealed
-`base_witness_count`; an enrichment delta at the same site re-types what
-the build's said, and the next cycle truncates it. The BASE a delta
-grows is never baked: imported shapes under a place fold in at read
-time. `KeyWrite`s persist on `FileAnalysis` so enrichment can re-run the
-pass once imported types land.
+The pass reads nothing: a delta carries its right-hand side as an edge
+(`KeyExtension::value`, a `WrittenValue`), read where the delta is
+folded, with the index. The deltas sit beside the place, on
+`PlaceWrites(place)`, and a read lays them over the place's value only
+when that value may be a shape (`InferredType::may_be_shape`), so a
+place holding an object reads as if they were not there. Within the
+fold a delta grows only the shape standing at its own site. A
+right-hand side that reads the place it writes (`$s->{r} = $s`) reads
+the reference the write lands in, so it reaches the write again: a
+cycle being solved, which answers the name of the place's value, and the
+place holds itself (`μT1. { r: T1, … }`, below). A write whose own place
+stands under it as such a name (`$self->{k} ||= {}` beside `$self->{k}{$n}
+= …`) grows nothing from it, and the frame the name belongs to closes over
+the grown arm. A nested write through a hash key is
+also filed under the slot's `SlotWrites` bucket (`SlotValue::Extends`),
+so a root that reads as an object grows `Member{class, slot}`, decided
+at the read. Neither the base nor the value is baked: imported shapes
+and imported values fold in at read time.
 
 ### Escapes are open-switching writes
 
@@ -250,6 +252,192 @@ N queries x W witnesses, ~15 s on the Glyphs file standalone. Temporal
 reducer semantics (folds legitimately differ by query point) make naive
 memoization wrong; bounding this is an open design question, not an
 oversight.
+
+**Shapes that share, shapes that recur.** A shape is assembled from other
+answers, and an answer read twice is held twice (`{ a => $x, b => $x }`; a
+sub returning `{ l => $self->f, r => $self->f }`). Both holds are ONE list
+(`Shared`, the allocation behind `HashWithKeys` and `Sequence`), so a chain
+of such reads is a DAG as long as the chain, and no walk unfolds it into the
+tree: equality, ordering, `Debug` and serde remember the allocations they
+have been through, a rewrite memoizes by allocation
+(`InferredType::rewrite` / `any_node`, which every whole-value walker is
+written on), the join remembers the pairs of lists it has joined, and the
+wire form writes a list once and refers to it after. A rendering names a
+list it reaches twice (`{ a: S1, b: S1 } where S1 = …`).
+
+A shape that holds itself (`$n = { prev => $n }` round a loop, a parser's
+node holding the node below it, two subs returning each other's shapes, a
+hash stored into itself) is a
+recursive type: `μT1. { lhs: T1, rhs: … }`. It is stored as the equations of
+its cycle, `Rec(Recursion { defs, root })`: one shape a def, each referring
+to the others by `RecVar(index)`, the value being `defs[root]`. Every
+recursion is closed (an index is into the nearest enclosing recursion's
+defs), so one moves or compares without its context.
+
+Three rules keep it one value however it was reached
+(`model/file_analysis/recursion.rs`):
+
+- **It is settled as a graph.** Closing a cycle (`close_pass`) and joining
+  through one (`join_slots`) build the graph of the shapes involved, merge
+  the nodes no read can tell apart (partition refinement), and read the
+  cycles back as equations in an order that depends on the graph alone. So
+  equal recursions are equal values with the fewest binders, whichever sub
+  was asked first: a ring of forty subs returning the same shape is `μT1. {
+  next: T1, v: Numeric }`, and `==` on types stays structural. A join never
+  recurses through a recursion; it adds nodes to a finite graph, which is
+  what ends it.
+- **Only a slot holds one.** A value at large is never a `Rec` at its head:
+  it is a shape whose slots (`Held`) hold recursions, so every reader of a
+  head (`match`, the reducers, the lattice) reads it as before. `Held::new`
+  is the one way in, and folds a value that IS a recursion it holds, opened
+  one level, back into that recursion. `Held::open` is the one way out, and
+  it opens: a drill (`key_value`, `element`) answers the value one level
+  down, with its own slots holding the recursion again. The unopened term
+  is visible only inside `model/file_analysis` (`Held::term`), and
+  `Recursion`'s fields are private, so a consumer cannot read a
+  back-reference as a value or forget to open one: there is nothing else to
+  call. Reading deeper than the source text spells is a step per read, so
+  no reader unrolls.
+- **A cycle being solved has a name, never a value.** Every frame reached
+  again on its own path that asks a value — a callable calling itself, a
+  loop's join reached from its own arm, a place read inside its own write's
+  right-hand side — and a cross-file fan-out for a callable reached from
+  one of its files answer `Pending { pass }`: a registry-only value, the
+  name of the frame's answer. (A frame asking how something ends answers
+  the least fixed point instead, `docs/adr/cfg-tier.md` §Effects. A class
+  ladder's fan-out for a stored member is skipped where it recurs: the
+  ladder takes its first rung that answers, so a name there would stand in
+  place of what the asking file holds itself.)
+  What holds it holds the name; what reads into it reads the frame's answer
+  so far (`so_far`, the seed of a fixpoint pass). When the frame answers it
+  closes the name (`QueryState::close_pass`) over its own answer and over
+  every remembered answer that holds it (the memo tables record their
+  holders by name), so no name outlives its frame: `QueryState::leaving`
+  asserts it in every checked build and counts
+  `lattice.pass_name_outlived_pass` in a measured one. A candidate file's
+  answer is remembered across queries (the session memo, a sweep's
+  verdicts) only once it names nothing.
+
+There is no size or depth bound on an answer. What bounds one chase is the
+depth of the chase itself (`QUERY_REC_DEPTH_CAP`): a chain of subs longer
+than it, asked from the top with nothing remembered, is answered as far as
+the chase went. `stress/shapes/` and `shape_stress_tests.rs` hold the
+adversarial cases (chains, diamonds, rings, growing loops, recursion through
+the index) to a wall, a work and a size bound.
+
+Known limit: a callable that reads INTO its own answer (`my $r =
+$self->f; return { below => $r, copy => $r->{below} }`) reads nothing of it,
+because a callable is chased once and a join's passes are what say what such
+a read adds. The answer is sound and one level short of the fixed point.
+
+### A label writes the keys; the whole shape is the dump's
+
+One renderer writes every type (`TypeRender`). A label — hover, inlay
+hints, signatures, completion detail, all through
+`FileAnalysis::render_type` — is one line beside code, so it writes a
+shape's first four keys with their value types and two levels of shapes
+inside one another, and `…` for what it left out: `{ name: String, limits:
+{ depth: Numeric, burst: {…} }, … }`. A recursion that would start past the
+label's room is elided with it. A shape with no key to write reads
+`HashRef`. `--dump-package`'s `bag_return_shape` writes the whole value,
+naming what it shares.
+
+A value that holds itself is written in the language's own terms where the
+recursion knows what its shape is the value of: `{ head: Numeric, tail: $n }`
+for a hash stored into `$n`, `{ val: Numeric, kids: Sequence<tree(), tree()> }`
+for a sub returning its own calls. The name is minted where the cycle
+closes (`close_pass`'s `Naming`): the registry names the frame the pass
+closes at and every remembered answer that held the pass by the attachment
+each answers (`WitnessAttachment::recursion_name` — a variable, a place's
+root variable, a loop's join on one, a callable's return), the settlement
+gives each class of the graph the one name its nodes were given, and none
+where they were given none or several, and the recursion carries the names
+beside its defs (`Recursion::names`). They are presentation only: they take
+no part in `==`, ordering or hashing, so a memo entry or a union never
+splits on them, and two equal recursions reached from `$n` and `$m` are one
+value whose name is whichever was kept. A shape with no one name (one that
+joins recursions closed on different variables) keeps its binder
+(`μT1. { s: T1, x: Numeric, y: Numeric, … }`). The spelling is the
+language's (`LanguageConventions::back_reference`); a label writes the
+back-reference with no binder, hover adds the formal form on a line of its
+own (`*recursive: μT1. …*`), and the whole rendering is always formal.
+
+### Whose keys a held value carries
+
+A key's identity is `(owner, name)`, and the owner is nominal: the sub
+that returns the hash, the class of the instance, the lexical's group. A
+value that passes through a second holder has more than one: `sub wrap {
+my $c = get_config(); $c->{extra} = 1; return $c }` hands its caller a
+hash whose keys are `get_config`'s and `wrap`'s. So the key-owner query
+(`FileAnalysis::key_owner`, `model/file_analysis/key_owners.rs`) answers
+`KeyOwners`, an ordered, deduplicated set, held first and holder last. It
+is a query answer only, never stored, and has no conversion to a lone
+owner: each reader says which reading it wants (`single`, `iter`, `any`,
+`declaring`).
+
+One rule builds the set. A value's owners: a literal's keys are its
+holder's own, an instance's its class's alone, a call's what the callee
+returns, a variable's what reaches it, an element's what its key holds, a
+ternary's the union of its arms'. A variable's: its class alone when its
+type names one, otherwise the union over the writes that reach the read
+(`WitnessBag::reaching_writes`, the flow the type reads), then its group.
+A call's: the union over the callee's return arms, each held by the sub,
+then the sub. A lexical's group is what the syntax names it: the two roles
+of `keys_of`, the input slot of a parameter and the sub that returns it,
+else its `Variable` group. A returned parameter carries both roles, so the
+argument key, the parameter's own key and the caller's read are one group.
+
+A stamped owner other than a lexical's group (a plugin's, a pack's), a
+call-argument key, a `Bridged` column and a class-typed value stay
+exclusive. A union stops adding at four owners; the holder that closes a
+set is always added. One `KeyChase` per question carries the cycle guards
+(held values, expressions, sub returns), so `$a = $b; $b = $a` in a loop
+ends.
+
+Each owner is a source (where the keys came into being: a literal's
+holder, a class, a stamped owner, a holder nothing reaches) or a holder of
+a value made elsewhere. The projections read the set:
+
+- goto-def answers every owner that declares the key, in order: `my $t =
+  $x ? build() : other(); $t->{job}` offers both literals.
+- references reach every key ref whose owners meet the target's.
+- rename reaches the same sites, and refuses when a matched site holds a
+  source the target is not and that source has a site of the key the
+  rename misses. `pick()->{job}` holds `other`'s hash too, and `other`'s
+  literal `job =>` is outside a rename from `build`, so renaming there
+  would split one runtime hash; the refusal names that literal, the site
+  to rename from, and from a site holding both the rename takes them
+  together. A source with no site of the key outside the image leaves
+  nothing behind (a slot also written from a parameter that never reads
+  the key), and the site renames. The sources are settled against the
+  image (`refs::release_reached_sources`), each one's sites read once per
+  rename, so a rename never widens past the sites the target matches. A
+  lexical's group from another file is carried with its file, the only
+  place it can be read. It refuses too when an owner the cursor's key
+  reaches already has a key by the new name.
+- completion offers every owner's keys.
+
+A callee in another file answers from its symbols when
+`bind_returned_keys` marked it `returns_own_keys`: every return arm is a
+hash literal, or a lexical only hash literals write. That answer is
+`[Sub S]`, the walk's own, and the suite asserts the two agree. Any other
+callee decodes its file whole to walk its return arms.
+
+A key read off another key's value (`$n->{next}{job}`) is bound to that
+key (`RefBinding::ElementValueKey`), and its owners are the owners of the
+keys of the values stored there (`FileAnalysis::held_keys_owner`): every
+write of a key — a literal's pair, an element assignment — states its
+value (`WitnessAttachment::KeyValue`), and the value names its owners by
+the rule above. A literal written in place carries its holder's own keys
+(a returned literal's nested keys are the sub's, as the builder mints
+them). A hash that holds itself therefore answers at any depth, and a
+value written only through the key being asked names none. A key read off
+a call's value (`pick(1)->{job}`, `$o->conf->{k}`) is bound to that call
+(`RefBinding::CallValueKey`).
+
+Not followed: a value reached through an array element
+(`$n->{items}[0]{id}`), and a key of a lexical's own group has references
+and no definition, as at the first drill.
 
 ### Calibration is part of done
 
