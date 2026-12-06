@@ -54,7 +54,7 @@ fn ask_every_read_in_open_scope(bag: &WitnessBag, links: usize) -> (Vec<ReducedV
                     framework: FrameworkFact::Plain,
                     arity_hint: None,
                     receiver: None,
-                    args: Vec::new(),
+                    args: Default::default(),
                     context: None,
                 },
             )
@@ -111,7 +111,7 @@ fn frame_taint(st: &mut QueryState, inner: impl FnOnce(&mut QueryState)) -> u32 
 fn a_fan_out_cycle_beneath_a_frame_leaves_it_clean() {
     let mut st = QueryState::new();
     let taint = frame_taint(&mut st, |st| {
-        st.fan_out_node(fan_out("f"), |st| st.fan_out_node(fan_out("f"), |_| unreachable!()));
+        st.fan_out_node(fan_out("f"), &CallArgs::default(), |st| st.fan_out_node(fan_out("f"), &CallArgs::default(), |_| unreachable!()));
     });
     assert_eq!(taint, Taint::CLEAN);
 }
@@ -122,9 +122,9 @@ fn a_fan_out_cycle_beneath_a_frame_leaves_it_clean() {
 fn a_fan_out_cycle_above_a_frame_taints_it() {
     let mut st = QueryState::new();
     let mut inner = None;
-    st.fan_out_node(fan_out("f"), |st| {
+    st.fan_out_node(fan_out("f"), &CallArgs::default(), |st| {
         inner = Some(frame_taint(st, |st| {
-            st.fan_out_node(fan_out("f"), |_| unreachable!());
+            st.fan_out_node(fan_out("f"), &CallArgs::default(), |_| unreachable!());
         }));
         None
     });
@@ -132,7 +132,7 @@ fn a_fan_out_cycle_above_a_frame_taints_it() {
     // The fan-out's own answer closed its cycle itself, and a later reach of
     // it replays that: the enclosing frame stays clean.
     let taint = frame_taint(&mut st, |st| {
-        st.fan_out_node(fan_out("f"), |_| unreachable!());
+        st.fan_out_node(fan_out("f"), &CallArgs::default(), |_| unreachable!());
     });
     assert_eq!(taint, Taint::CLEAN);
 }
@@ -142,14 +142,14 @@ fn a_fan_out_cycle_above_a_frame_taints_it() {
 #[test]
 fn a_memoized_fan_out_replays_its_taint() {
     let mut st = QueryState::new();
-    st.fan_out_node(fan_out("g"), |st| {
-        st.fan_out_node(fan_out("f"), |st| st.fan_out_node(fan_out("g"), |_| unreachable!()));
+    st.fan_out_node(fan_out("g"), &CallArgs::default(), |st| {
+        st.fan_out_node(fan_out("f"), &CallArgs::default(), |st| st.fan_out_node(fan_out("g"), &CallArgs::default(), |_| unreachable!()));
         None
     });
     let mut replayed = None;
     let root = frame_taint(&mut st, |st| {
         replayed = Some(frame_taint(st, |st| {
-            st.fan_out_node(fan_out("f"), |_| unreachable!());
+            st.fan_out_node(fan_out("f"), &CallArgs::default(), |_| unreachable!());
         }));
     });
     assert_eq!(replayed, Some(Taint::PATH));
