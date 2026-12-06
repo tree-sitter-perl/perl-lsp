@@ -1056,9 +1056,14 @@ pub(super) struct QueryState {
     frame_names: std::collections::HashMap<u32, u32>,
     /// How many passes this query has named (`name_pass`).
     passes_named: u32,
-    /// Remembered answers that hold a pass by name, by the pass: when it
-    /// closes, each hold becomes the pass's value (`close_pass`).
-    holders: std::collections::HashMap<u32, Vec<Holder>>,
+    /// Remembered answers that hold a pass by name, by the pass, as indices
+    /// into `holder_table`: when it closes, each hold becomes the pass's
+    /// value (`close_pass`).
+    holders: std::collections::HashMap<u32, Vec<u32>>,
+    /// Each remembered answer that has held a pass, once, so a pass's list
+    /// is a list of small ids that dedup without hashing a key.
+    holder_table: Vec<Holder>,
+    holder_ids: std::collections::HashMap<Holder, u32, ahash::RandomState>,
     /// `Holder::Candidate`'s answers, by index; `None` once remembered.
     unsettled_candidates: Vec<Option<UnsettledCandidate>>,
     /// Effect answers memoized while a frame on the path was assumed to have
@@ -1071,7 +1076,7 @@ pub(super) struct QueryState {
 }
 
 /// A remembered answer, by the table that remembers it.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Holder {
     Answer(VisitedKey),
     FanOut(FanOutKey),
@@ -1259,8 +1264,12 @@ impl QueryState {
         let named = self.frame_names.keys().max().copied();
         if let (Some(named), ReducedValue::Type(t)) = (named, value) {
             if taint <= named {
-                for pass in t.passes_named() {
-                    self.holders.entry(pass).or_default().push(holder());
+                let passes = t.passes_named();
+                if !passes.is_empty() {
+                    let id = self.holder_id(holder());
+                    for pass in passes {
+                        self.holders.entry(pass).or_default().push(id);
+                    }
                 }
             }
         }
@@ -1291,9 +1300,20 @@ impl QueryState {
             key: key.clone(),
             value: std::sync::Arc::new(value.clone()),
         }));
+        let id = self.holder_id(Holder::Candidate(at));
         for pass in named {
-            self.holders.entry(pass).or_default().push(Holder::Candidate(at));
+            self.holders.entry(pass).or_default().push(id);
         }
+    }
+
+    fn holder_id(&mut self, h: Holder) -> u32 {
+        if let Some(&id) = self.holder_ids.get(&h) {
+            return id;
+        }
+        let id = self.holder_table.len() as u32;
+        self.holder_table.push(h.clone());
+        self.holder_ids.insert(h, id);
+        id
     }
 
     /// Close the pass `name` over `result`, the answer of the frame it
@@ -1309,16 +1329,23 @@ impl QueryState {
     }
 
     fn close_pass_over(&mut self, name: u32, body: Option<InferredType>, closing: &Closing) -> Option<InferredType> {
-        let holders = self.holders.remove(&name).unwrap_or_default();
-        let mut held: Vec<(&Holder, std::sync::Arc<ReducedValue>)> = Vec::new();
-        for h in &holders {
-            let value = match h {
+        let mut holders = self.holders.remove(&name).unwrap_or_default();
+        // One answer reaches a pass's list more than once: when it is
+        // remembered, and again from each inner pass it held that closed
+        // into a value naming this one. Nested cycles (a global read in
+        // every sub that writes it) pass every holder outward at each
+        // level, so without this each close walks the whole history.
+        holders.sort_unstable();
+        holders.dedup();
+        let mut held: Vec<(u32, std::sync::Arc<ReducedValue>)> = Vec::new();
+        for &id in &holders {
+            let value = match &self.holder_table[id as usize] {
                 Holder::Answer(key) => self.memo.get(key).map(|(v, _, _)| v),
                 Holder::FanOut(key) => self.fan_out_memo.get(key).map(|(v, _, _)| v),
                 Holder::Candidate(i) => self.unsettled_candidates[*i].as_ref().map(|c| &c.value),
             };
             if let Some(value) = value.filter(|v| matches!(&***v, ReducedValue::Type(t) if t.passes_named().contains(&name))) {
-                held.push((h, std::sync::Arc::clone(value)));
+                held.push((id, std::sync::Arc::clone(value)));
             }
         }
         if held.is_empty() && !body.as_ref().is_some_and(|t| t.passes_named().contains(&name)) {
@@ -1335,9 +1362,9 @@ impl QueryState {
         // The value may itself hold a pass open above this one, and then so
         // does each holder now.
         let outer = closed.value.as_ref().map(InferredType::passes_named).unwrap_or_default();
-        for ((h, _), now) in held.iter().zip(closed.holders) {
+        for (&(id, _), now) in held.iter().zip(closed.holders) {
             let now = std::sync::Arc::new(now.map_or(ReducedValue::None, ReducedValue::Type));
-            match h {
+            match &self.holder_table[id as usize] {
                 Holder::Answer(key) => {
                     if let Some(entry) = self.memo.get_mut(key) {
                         entry.0 = now;
@@ -1363,7 +1390,7 @@ impl QueryState {
                 }
             }
             for &pass in &outer {
-                self.holders.entry(pass).or_default().push((*h).clone());
+                self.holders.entry(pass).or_default().push(id);
             }
         }
         closed.value
@@ -1454,6 +1481,8 @@ impl QueryState {
             frame_names: std::collections::HashMap::new(),
             passes_named: 0,
             holders: std::collections::HashMap::new(),
+            holder_table: Vec::new(),
+            holder_ids: Default::default(),
             unsettled_candidates: Vec::new(),
             assumed: Vec::new(),
             ends_path: Default::default(),
