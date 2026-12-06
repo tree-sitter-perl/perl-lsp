@@ -150,3 +150,95 @@ fn a_callee_this_file_never_defines_is_looked_up_across_files() {
         "a qualified call names its package and a builtin is no sub, so neither asks the exporters"
     );
 }
+
+// ---- A parameter read answers the call's argument ----
+
+const PARAMS: &str = "\
+package Cart;
+sub new { my $class = shift; return bless {}, $class }
+package Helper;
+sub new { my $class = shift; return bless {}, $class }
+sub named { my ($self, $x) = @_; $x }
+sub shifted { my $self = shift; my $x = shift; return $x }
+sub slot { return $_[1] }
+sub sig_method($self, $x) { return $x }
+package main;
+sub ident { my ($o) = @_; $o }
+sub copy_of { my ($obj) = @_; return bless { %$obj }, ref $obj }
+sub second { my ($a, $b) = @_; return $b }
+sub by_shift { my $first = shift; return $first }
+sub by_slot { return $_[1] }
+sub by_sig($p, $q) { return $q }
+sub outer { my ($x) = @_; my $cb = sub { return $x }; return $cb->(Helper->new) }
+";
+
+fn param_returns(body: &str) -> Option<String> {
+    let src = format!("{PARAMS}sub probe {{ {body} }}\n1;\n");
+    class(build_fa(&src).sub_return_type_at_arity("probe", None))
+}
+
+#[test]
+fn a_parameter_read_answers_the_calls_argument() {
+    for (body, want) in [
+        ("my $a = ident(Cart->new); return $a;", "Cart"),
+        ("my $b = copy_of(Cart->new); return $b;", "Cart"),
+        ("my $c = second(1, Cart->new); return $c;", "Cart"),
+        ("my $obj = Helper->new; my $d = $obj->named(Cart->new); return $d;", "Cart"),
+    ] {
+        assert_eq!(param_returns(body).as_deref(), Some(want), "{body}");
+    }
+}
+
+#[test]
+fn every_parameter_binding_reads_the_same_window() {
+    for (body, want) in [
+        ("return by_shift(Cart->new);", "Cart"),
+        ("return by_slot(1, Cart->new);", "Cart"),
+        ("return by_sig(1, Cart->new);", "Cart"),
+        ("my $h = Helper->new; return $h->shifted(Cart->new);", "Cart"),
+        ("my $h = Helper->new; return $h->slot(Cart->new);", "Cart"),
+        ("my $h = Helper->new; return $h->sig_method(Cart->new);", "Cart"),
+    ] {
+        assert_eq!(param_returns(body).as_deref(), Some(want), "{body}");
+    }
+}
+
+#[test]
+fn a_parameter_with_no_call_site_answers_as_before() {
+    // With no call to bind them, the call-reading witnesses answer nothing:
+    // every query reads exactly what it reads with them gone.
+    let mut fa = build_fa(&format!("{PARAMS}1;\n"));
+    let subs = ["ident", "copy_of", "second", "by_shift", "by_slot", "by_sig", "named", "shifted", "slot", "outer"];
+    let vars = ["$o", "$obj", "$b", "$first", "$p", "$q", "$x"];
+    let probe = |fa: &FileAnalysis| {
+        let returns: Vec<_> = subs.iter().map(|s| fa.sub_return_type_at_arity(s, None)).collect();
+        let reads: Vec<_> = vars
+            .iter()
+            .map(|v| {
+                let at = fa.symbols().iter().find(|s| s.name == *v).unwrap().selection_span.end;
+                fa.inferred_type_via_bag(v, at)
+            })
+            .collect();
+        (returns, reads)
+    };
+    let with = probe(&fa);
+    for tag in ["arg_window", "bless_class", "signature_param"] {
+        assert!(fa.witnesses.remove_by_source_tag(tag) > 0, "{tag}");
+    }
+    assert_eq!(with, probe(&fa));
+}
+
+#[test]
+fn a_closure_call_binds_its_own_parameters_not_its_outer_subs() {
+    // `$cb->(Helper->new)` passes to the closure; the closure's `$x` is
+    // `outer`'s parameter, so the closure's argument never reaches it. A
+    // window reads only the call its own callable was entered with, so
+    // `outer`'s argument does not reach it through the closure either.
+    assert_eq!(param_returns("return outer(Cart->new);"), None);
+}
+
+#[test]
+fn a_call_passing_nothing_leaves_the_window_as_stated() {
+    assert_eq!(param_returns("return ident();"), None);
+    assert_eq!(param_returns("my @v; return second(@v);"), None);
+}

@@ -27,14 +27,78 @@ pub struct ReducerQuery<'a> {
     /// positional mirror of `receiver`. `Arg(n)` evaluates to `args[n]`,
     /// `None` when empty (build-time symbol probe / no call site), exactly
     /// as `Receiver` returns `None` without a receiver. Threaded through
-    /// edge chases like `receiver`.
-    pub args: Vec<InferredType>,
+    /// edge chases like `receiver`, and bound to the callable the chase
+    /// enters with them (`CallArgs::binds`).
+    pub args: CallArgs,
     /// Optional scope topology + per-package framework. Lets the
     /// registry chase `Edge(Variable{...})` with `query_variable_type`
     /// semantics (scope-chain walk + framework fold) instead of a flat
     /// lookup. `None` for context-free queries (tests, self-contained
     /// targets).
     pub context: Option<&'a BagContext<'a>>,
+}
+
+/// `CallArgs::key`: the binding, and the types spelled.
+pub(super) type CallArgsKey = (Option<(usize, crate::model::file_analysis::SymbolId)>, String);
+
+/// The argument types a call passes, and the callable they were passed to.
+///
+/// An `Invoke` hands its callee fresh, unbound args; the chase binds them to
+/// the callable it enters with them (`ReducerRegistry::query_rec`: a
+/// `Symbol` is only ever reached as the callee of the call being chased), so
+/// a read of that callable's argument window answers them and a read of any
+/// other window (a closure's outer parameter, a slot another method wrote)
+/// does not. Every other hop threads them unchanged.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CallArgs {
+    types: Vec<InferredType>,
+    /// `(bag address, callable)`: a `SymbolId` names a callable only in its
+    /// own file's bag.
+    bound: Option<(usize, crate::model::file_analysis::SymbolId)>,
+}
+
+impl CallArgs {
+    /// The arguments of a call the chase has not entered a callable for.
+    pub fn new(types: Vec<InferredType>) -> Self {
+        CallArgs { types, bound: None }
+    }
+
+    /// The same arguments, for the callable `sid` of `bag`; `None` when they
+    /// already are.
+    pub(super) fn entering(&self, bag: &WitnessBag, sid: crate::model::file_analysis::SymbolId) -> Option<CallArgs> {
+        let bound = Some((bag as *const _ as usize, sid));
+        (self.bound != bound).then(|| CallArgs { types: self.types.clone(), bound })
+    }
+
+    /// Were these passed to the callable `sid` of `bag`?
+    pub(super) fn binds(&self, bag: &WitnessBag, sid: crate::model::file_analysis::SymbolId) -> bool {
+        self.bound == Some((bag as *const _ as usize, sid))
+    }
+
+    /// The memo spelling: `None` for no arguments to no callable. The types
+    /// are spelled only when there are some, so a receiver-only call costs
+    /// no allocation.
+    pub(super) fn key(&self) -> Option<CallArgsKey> {
+        if self.types.is_empty() && self.bound.is_none() {
+            return None;
+        }
+        let types = if self.types.is_empty() { String::new() } else { format!("{:?}", self.types) };
+        Some((self.bound, types))
+    }
+
+    /// The memo spelling of a question asked of another file: the types
+    /// alone. That file's callables bind them afresh as the chase enters
+    /// them, and no window there answers a binding made here.
+    pub(super) fn types_key(&self) -> Option<String> {
+        (!self.types.is_empty()).then(|| format!("{:?}", self.types))
+    }
+}
+
+impl std::ops::Deref for CallArgs {
+    type Target = [InferredType];
+    fn deref(&self) -> &[InferredType] {
+        &self.types
+    }
 }
 
 /// Where a temporal read asks: every fact made at or before `at`, except
@@ -1287,8 +1351,14 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         ReturnExpr::Arg(i) => q.args.get(*i as usize).cloned(),
         // The registry resolves `Of` before reducing; one left here had no answer.
         ReturnExpr::Of(_) => None,
+        // Resolved by the registry against the call it binds; one left here
+        // had no call, and the window answers as it would without one.
+        ReturnExpr::Passed { .. } => None,
+        // Resolved by the registry under the call it reads; one left here was
+        // read outside one.
+        ReturnExpr::Called(_) => None,
         ReturnExpr::ReceiverOr(fallback) => Some(q.receiver.clone().unwrap_or_else(|| fallback.clone())),
-        ReturnExpr::New(inner) => eval_return_expr(inner, q).map(InferredType::constructed),
+        ReturnExpr::New(inner) => eval_return_expr(inner, q).and_then(InferredType::constructed),
         ReturnExpr::Operator(op) => match op {
             ParametricOp::RowOf(inner) => {
                 // Project eagerly: `RowOf` only has meaning over a

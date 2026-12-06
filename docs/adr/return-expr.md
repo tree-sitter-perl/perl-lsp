@@ -189,6 +189,55 @@ shape uniformity:
 - `$obj->$cb()` routes through the CodeRef edge with the right
   receiver substitution.
 
+## Parameters
+
+A read of a callee's parameter answers the argument the call passed, when
+the return is evaluated for a call; with no call it answers what the body
+states, exactly as before.
+
+- **The producer mints the binding.** The `@_` window is stated where it
+  is bound (`infra.rs::push_arg_window`): beside the `Sequence` the window
+  holds, a `ReturnExpr::Passed { from, known }` on the same `@_` place says
+  "slots `from..` of this window are the call's arguments past the
+  `known` head". `my (...) = @_` seeds it at slot 0, each unconditional
+  `shift` advances `from`, and a conditional shift leaves `from` unknown
+  (`None`), so nothing past it substitutes. A signature parameter is a
+  `Projected` edge to its `@_` slot (`visit_decl.rs::push_param_slot`;
+  a `method` signature starts at slot 1), so every binding spelling —
+  list assign, `shift`, `$_[N]`, signature — reads the one window.
+- **The query substitutes.** `ReducerQuery::args` is a `CallArgs`: the
+  call's argument types and the callable they bind to. Entering a
+  `Symbol(sid)` with arguments or a receiver binds them to that sid
+  (only writeback and call edges point at a `Symbol`, so entering one IS
+  entering the callee of the current call), and every later entry
+  rebinds. The registry materializes `Passed` against the bound call
+  (`registry.rs::passed_window`) only when the window's scope is owned by
+  the bound callable; otherwise it stays unresolved and the stated
+  `Sequence` answers.
+- **Method index rule.** A call passes `[receiver?] ++ args`. Under a
+  receiver, the window's stated head (`known`: the `FirstParam` a method
+  is minted with) stands for slot 0 — receiver handling is unchanged —
+  and the arguments fill the slots after it. A plain call fills from
+  slot 0. A sub not guessed to be a method but called as one gets the
+  receiver in slot 0.
+- **A deferred read is `Called(inner)`.** A value the body can only know
+  per call — `bless {…}, ref $obj` — is minted as `Called(New(Of(…)))`
+  at the site; it resolves only while the call binds the enclosing
+  callable (`call_binds_site`) and is nothing otherwise, so no build pass
+  reads a type to decide it.
+- **Cost.** Arguments are in the answer-memo keys (in-query, fold memo,
+  fan-out, session, sweep) but not in the cycle keys, so a recursive call
+  with new argument types still terminates on the frame. Calls passing
+  different argument types no longer share an answer. The conclusion bake
+  probes the binder with one argument too, so an argument-dependent
+  answer is stored `BinderDependent`, never `Value`.
+- **Limits.** A closure reading its outer sub's parameter does not get the
+  outer call's arguments: the call binds the closure. Slurpy parameters
+  (`@rest`, `%opts`) and `@_` aliasing are not minted —
+  `TODO(arg-window-writes)`: the owner is the window producer, which mints
+  `Passed { from: None }` at a write to `@_` or a `local @_`, and a
+  slurpy parameter is a `Passed` slice, never a consumer branch.
+
 ## Trade-offs
 
 **Cycle-guard cost.** Widening the cycle key to include the

@@ -29,6 +29,11 @@ use super::*;
 /// attachment ignores the point and keeps it out of the key, so the memo
 /// still collapses their diamonds.
 type VisitedKey = (usize, WitnessAttachment, Option<String>, Option<u32>, Option<ReadPoint>);
+/// A remembered answer's key: the visited key, and the arguments the
+/// question was asked under. The cycle guard leaves the arguments out, so a
+/// callable that calls itself on ever-new argument types still meets itself.
+type MemoKey = (VisitedKey, Option<super::reducers::CallArgsKey>);
+
 /// Each on-path key with its position on the path (`QueryState::path_len`
 /// when it entered), so a cut can say which frame it closed at.
 type VisitedSet = super::QueryMap<VisitedKey, u32>;
@@ -353,7 +358,7 @@ impl Taint {
 /// key's bag slot is blanked: the stamp's generation names the bag's content,
 /// and a bag moved or cloned keeps its generation, so the passes over one
 /// analysis share answers wherever its bag lives.
-type FoldMemoKey = (VisitedKey, FrameworkFact, Option<String>, usize);
+type FoldMemoKey = (VisitedKey, FrameworkFact, Option<super::reducers::CallArgsKey>, usize);
 
 /// What the fold memo may hold before it empties: entries die with their
 /// generation, but within one a file can store an answer per attachment, and
@@ -405,7 +410,7 @@ fn fold_memo_entry_bytes(fk: &FoldMemoKey, answer: &MemoAnswer, effect: &ChaseTr
         MemoAnswer::Reduced(_) => VALUE,
         MemoAnswer::SlotOwners(index) => index.by_class.values().map(|ws| VALUE * (ws.len() + 1)).sum(),
     };
-    SLOT + value + fk.2.as_ref().map_or(0, |a| a.len()) + effect.rungs.len() * RUNG
+    SLOT + value + fk.2.as_ref().map_or(0, |a| a.1.len()) + effect.rungs.len() * RUNG
 }
 
 /// What a pass-scoped memo may answer for. Addresses, not ids: the scope
@@ -627,7 +632,7 @@ fn fold_memo_probe(
     };
     crate::util::ghost_stats::count("fold_memo.hit");
     state.replay_hit(&effect, Taint::CLEAN);
-    state.memo.insert(key.clone(), (std::sync::Arc::clone(&cached), effect, Taint::CLEAN));
+    state.memo.insert((key.clone(), q.args.key()), (std::sync::Arc::clone(&cached), effect, Taint::CLEAN));
     Ok(cached)
 }
 
@@ -652,8 +657,7 @@ fn fold_memo_stamp(bag: &WitnessBag, q: &ReducerQuery) -> Option<FoldMemoStamp> 
 
 fn fold_memo_key(key: VisitedKey, q: &ReducerQuery) -> FoldMemoKey {
     let scopes = q.context.map_or(0, |ctx| ctx.scopes.as_ptr() as usize);
-    let args = (!q.args.is_empty()).then(|| format!("{:?}", q.args));
-    (key, q.framework, args, scopes)
+    (key, q.framework, q.args.key(), scopes)
 }
 
 /// Run `f` on the open memo, first emptying it if `stamp` names generations
@@ -764,7 +768,7 @@ fn slot_owners_lookup(bag: &WitnessBag, q: &ReducerQuery, bucket: &WitnessAttach
         framework: q.framework,
         arity_hint: None,
         receiver: None,
-        args: Vec::new(),
+        args: Default::default(),
         context: q.context,
     };
     let fk = fold_memo_key((0, bucket.clone(), None, None, None), &bucket_q);
@@ -816,8 +820,8 @@ struct Framed<T> {
 /// Remembered answers a recurring arm's pass sets aside
 /// (`QueryState::set_aside_answers_through`).
 struct PathAnswers {
-    memo: Vec<(VisitedKey, MemoEntry)>,
-    fan_outs: Vec<(FanOutKey, MemoEntry)>,
+    memo: Vec<(MemoKey, MemoEntry)>,
+    fan_outs: Vec<((FanOutKey, Option<String>), MemoEntry)>,
 }
 
 /// One step of `expr_ends`'s walk. `OnlyCycle` is an expression whose every
@@ -850,7 +854,7 @@ pub(super) struct QueryState {
     /// already walked this query (`fan_out_node`). The bag-free twins of
     /// `visited` and `memo`.
     fan_outs: super::QueryMap<FanOutKey, u32>,
-    fan_out_memo: super::QueryMap<FanOutKey, (std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>, u32)>,
+    fan_out_memo: super::QueryMap<(FanOutKey, Option<String>), (std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>, u32)>,
     /// Enriched copies consulted during this query — pinned so memo
     /// entries keyed on their bag ADDRESSES stay valid even if the
     /// overlay's eviction drops its own reference mid-query.
@@ -869,7 +873,7 @@ pub(super) struct QueryState {
     /// computes. Any other value depends on the path it was reached from, so
     /// it may be reused inside this query (the memo always has) but never by
     /// another one.
-    memo: super::QueryMap<VisitedKey, MemoEntry>,
+    memo: super::QueryMap<MemoKey, MemoEntry>,
     /// Frames on the current path: the next frame's position. Starts at 1, so
     /// the root is position 1 and 0 lies above every frame.
     path_len: u32,
@@ -918,7 +922,7 @@ pub(super) struct QueryState {
     frame_seeds: std::collections::HashMap<u32, InferredType>,
     /// Effect answers memoized while a frame on the path was assumed to have
     /// no way of ending, with that frame's position (`forget_assumed`).
-    assumed: Vec<(u32, VisitedKey)>,
+    assumed: Vec<(u32, MemoKey)>,
     /// The expressions `expr_ends` is inside, by bag. Its own cycle guard:
     /// the effect walk follows edges `query_rec` never frames, and a span
     /// that several nodes collapse onto (a macro expansion) edges to itself.
@@ -936,16 +940,21 @@ impl QueryState {
     fn fan_out_node(
         &mut self,
         key: FanOutKey,
+        args: &super::reducers::CallArgs,
         walk: impl FnOnce(&mut Self) -> Option<ReducedValue>,
     ) -> Option<ReducedValue> {
-        if let Some((v, effect, taint)) = self.fan_out_memo.get(&key) {
+        // Remembered per argument types; met on the path whatever they are,
+        // as `query_rec`'s memo and cycle guard are. A fan-out asks other
+        // files, so the types alone key it (`CallArgs::types_key`).
+        let memo_key = (key.clone(), args.types_key());
+        if let Some((v, effect, taint)) = self.fan_out_memo.get(&memo_key) {
             let (v, effect, taint) = (std::sync::Arc::clone(v), std::sync::Arc::clone(effect), *taint);
             self.replay_hit(&effect, taint);
             return (*v != ReducedValue::None).then(|| (*v).clone());
         }
         let Framed { value: v, effect, taint, .. } = self.frame(|s| &mut s.fan_outs, &key, |s, _| walk(s)).ok()?;
         self.fan_out_memo
-            .insert(key, (std::sync::Arc::new(v.clone().unwrap_or(ReducedValue::None)), effect, taint));
+            .insert(memo_key, (std::sync::Arc::new(v.clone().unwrap_or(ReducedValue::None)), effect, taint));
         v
     }
 
@@ -1249,6 +1258,48 @@ fn apply_brand_overlays(bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue) -> 
         }
     }
     ReducedValue::Type(t)
+}
+
+impl ReducerRegistry {
+    /// Did `q` enter the callable whose body holds `site` with a call?
+    fn call_binds_site(&self, bag: &WitnessBag, q: &ReducerQuery, site: Point) -> bool {
+        let Some(ctx) = q.context else { return false };
+        let scope = crate::model::file_analysis::innermost_scope_at(ctx.scopes, site);
+        crate::model::file_analysis::owning_callable(ctx.scopes, scope).is_some_and(|sid| q.args.binds(bag, sid))
+    }
+}
+
+/// The argument window `att` holds as the call `q` entered its callable
+/// through passes it: the receiver first where the call has one, then the
+/// arguments, `from` slots in. The slots the callee states (`known`, its
+/// invocant head) stand for the receiver, so they hold only under a call
+/// that has one; a plain call's first argument is its first slot whatever
+/// the callee guessed. A window of another callable, one whose position no
+/// longer follows the call, or a call that passes nothing past what the
+/// callee states, is left a `Passed` no reducer answers, so the window reads
+/// as it does with no call.
+fn passed_window(
+    bag: &WitnessBag,
+    q: &ReducerQuery,
+    att: &WitnessAttachment,
+    from: Option<u32>,
+    known: &[InferredType],
+) -> ReturnExpr {
+    let unresolved = || ReturnExpr::Passed { from: None, known: Vec::new() };
+    let WitnessAttachment::Place(place) = att else { return unresolved() };
+    let crate::model::file_analysis::Binding::Arguments(scope) = place.root else { return unresolved() };
+    let owner = q.context.and_then(|ctx| ctx.scopes.get(scope.0 as usize)).and_then(|s| s.owner);
+    let (Some(from), Some(owner)) = (from, owner) else { return unresolved() };
+    if !place.path.is_empty() || !q.args.binds(bag, owner) {
+        return unresolved();
+    }
+    let known = if q.receiver.is_some() { known } else { &[] };
+    let passed = q.receiver.iter().chain(q.args.iter());
+    let past: Vec<InferredType> = passed.skip(from as usize + known.len()).cloned().collect();
+    if past.is_empty() {
+        return unresolved();
+    }
+    ReturnExpr::Concrete(InferredType::Sequence(known.iter().cloned().chain(past).collect()))
 }
 
 fn receiver_key(r: &Option<InferredType>) -> Option<String> {
@@ -1628,6 +1679,16 @@ impl ReducerRegistry {
         q: &ReducerQuery,
         state: &mut QueryState,
     ) -> std::sync::Arc<ReducedValue> {
+        // A call's arguments belong to the first callable the chase enters
+        // with them: that callable's argument window reads them.
+        if let WitnessAttachment::Symbol(sid) = q.attachment {
+            if !q.args.is_empty() || q.receiver.is_some() {
+                if let Some(args) = q.args.entering(bag, *sid) {
+                    let q = ReducerQuery { args, ..q.clone() };
+                    return with_stack_headroom(|| self.query_rec_on_stack(bag, &q, state));
+                }
+            }
+        }
         with_stack_headroom(|| self.query_rec_on_stack(bag, q, state))
     }
 
@@ -1727,9 +1788,10 @@ impl ReducerRegistry {
             return std::sync::Arc::new(no_answer(q));
         }
         let key = visited_key(bag, q);
+        let memo_key = (key.clone(), q.args.key());
         // Memo hit: this key was fully resolved earlier in THIS query and
         // isn't on the current path (cycle guard handles on-path keys).
-        if let Some((cached, effect, taint)) = state.memo.get(&key) {
+        if let Some((cached, effect, taint)) = state.memo.get(&memo_key) {
             let (cached, effect, taint) = (std::sync::Arc::clone(cached), std::sync::Arc::clone(effect), *taint);
             state.replay_hit(&effect, taint);
             QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
@@ -1794,9 +1856,9 @@ impl ReducerRegistry {
         // `(bag, attachment, receiver-class, arity)` (all in `key`) plus
         // the static context, which is fixed for one top-level query.
         if taint == Taint::PATH && q.attachment.asks_effects() {
-            state.assumed.push((cut, key.clone()));
+            state.assumed.push((cut, memo_key.clone()));
         }
-        state.memo.insert(key, (std::sync::Arc::clone(&result), effect, taint));
+        state.memo.insert(memo_key, (std::sync::Arc::clone(&result), effect, taint));
         QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
         result
     }
@@ -2077,7 +2139,7 @@ impl ReducerRegistry {
                     framework: q.framework,
                     arity_hint: None,
                     receiver: None,
-                    args: Vec::new(),
+                    args: Default::default(),
                     context: q.context,
                 };
                 // Opaque: the answer combines the bound with this frame's
@@ -2180,7 +2242,7 @@ impl ReducerRegistry {
         ladder: &ClassLadder,
     ) -> Option<ReducedValue> {
         let key = (FanOut::Class(q.attachment.clone()), receiver_key(&q.receiver), ladder.arity(q));
-        state.fan_out_node(key, |state| self.class_candidates(bag, q, state, ctx, idx, ladder, CandidateHop::Declarers))
+        state.fan_out_node(key, &q.args, |state| self.class_candidates(bag, q, state, ctx, idx, ladder, CandidateHop::Declarers))
     }
 
     /// Hop (2) of `class_fallback`: the attachment re-keyed per parent, MRO
@@ -3041,7 +3103,7 @@ impl ReducerRegistry {
             framework: q.framework,
             arity_hint: None,
             receiver: None,
-            args: Vec::new(),
+            args: Default::default(),
             context: q.context,
         };
         let mut state = QueryState::new();
@@ -3093,7 +3155,7 @@ impl ReducerRegistry {
             framework: q.framework,
             arity_hint: None,
             receiver: None,
-            args: Vec::new(),
+            args: Default::default(),
             context: q.context,
         };
         bag.for_attachment(bucket_att)
@@ -3276,7 +3338,7 @@ impl ReducerRegistry {
             framework: q.framework,
             arity_hint: None,
             receiver: None,
-            args: Vec::new(),
+            args: Default::default(),
             context: q.context,
         };
         let materialized = state.in_opaque_frame(|state| {
@@ -3338,7 +3400,7 @@ impl ReducerRegistry {
                 // edge target's alone.
                 self.query_variable_with_visited(
                     bag, ctx, name, *scope, point,
-                    q.receiver.as_ref(), state,
+                    q.receiver.as_ref(), &q.args, state,
                 )
             }),
             (WitnessAttachment::Place(place), Some(ctx)) if place.is_variable() => {
@@ -3351,7 +3413,7 @@ impl ReducerRegistry {
                         WitnessAttachment::Join { .. } => Some(ReadPoint::position(w.span.start)),
                         _ => read.or_else(|| binding_scope_end(ctx, &place.root).map(ReadPoint::position)),
                     };
-                    self.query_variable_place(bag, ctx, place, point, q.receiver.as_ref(), state)
+                    self.query_variable_place(bag, ctx, place, point, q.receiver.as_ref(), &q.args, state)
                 })
             }
             _ => {
@@ -3622,12 +3684,12 @@ impl ReducerRegistry {
                             let point = read.unwrap_or_else(|| ReadPoint::position(scope_point(ctx.scopes, *scope)));
                             self.query_variable_with_visited(
                                 bag, ctx, name, *scope, point,
-                                q.receiver.as_ref(), state,
+                                q.receiver.as_ref(), &q.args, state,
                             )
                         }
                         (WitnessAttachment::Place(place), Some(ctx)) if place.is_variable() => {
                             let point = read.or_else(|| binding_scope_end(ctx, &place.root).map(ReadPoint::position));
-                            self.query_variable_place(bag, ctx, place, point, q.receiver.as_ref(), state)
+                            self.query_variable_place(bag, ctx, place, point, q.receiver.as_ref(), &q.args, state)
                         }
                         _ => {
                             let sub_q = ReducerQuery {
@@ -3849,7 +3911,25 @@ impl ReducerRegistry {
                         });
                     }
                 }
+                WitnessPayload::ReturnExpr(ReturnExpr::Passed { from, known }) => {
+                    out.push(Witness {
+                        attachment: w.attachment.clone(),
+                        source: w.source.clone(),
+                        payload: WitnessPayload::ReturnExpr(passed_window(bag, q, &w.attachment, *from, known)),
+                        span: w.span,
+                    });
+                }
                 WitnessPayload::ReturnExpr(re) if re.reads_attachments() => {
+                    // A `Called` reads only under the call that entered the
+                    // callable around it; outside one it stays, answering nothing.
+                    let re = match re {
+                        ReturnExpr::Called(inner) if self.call_binds_site(bag, q, w.span.start) => &**inner,
+                        ReturnExpr::Called(_) => {
+                            out.push(w.clone());
+                            continue;
+                        }
+                        re => re,
+                    };
                     // Opaque: each leaf is read under this query's receiver and
                     // args, and the answer is the expression around it.
                     let resolved = re.map_of(&mut |att| {
@@ -4055,10 +4135,11 @@ impl ReducerRegistry {
             point: if att.is_temporal() { Some(ReadPoint::position(site)) } else { q.point },
             framework: q.framework,
             arity_hint: None,
-            // The enclosing call's receiver still binds `$self` inside the
-            // operand (`return $self->m` typed at a `Child->outer` site).
+            // The enclosing call's receiver and arguments still bind inside
+            // the operand (`return $self->m` typed at a `Child->outer` site,
+            // `return $x->m` with `$x` a parameter): it is read in this frame.
             receiver: q.receiver.clone(),
-            args: Vec::new(),
+            args: q.args.clone(),
             context: q.context,
         };
         state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
@@ -4128,7 +4209,7 @@ impl ReducerRegistry {
                 framework: q.framework,
                 arity_hint: exact.then_some(arg_types.len() as u32),
                 receiver: Some(InferredType::ClassName(class.clone())),
-                args: arg_types.clone(),
+                args: CallArgs::new(arg_types.clone()),
                 context: q.context,
             };
             let member = state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
@@ -4271,7 +4352,7 @@ impl ReducerRegistry {
                 framework: q.framework,
                 arity_hint: arity,
                 receiver: recv.clone(),
-                args: arg_types.clone(),
+                args: CallArgs::new(arg_types.clone()),
                 context: q.context,
             };
             state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
@@ -4345,7 +4426,7 @@ impl ReducerRegistry {
             receiver_key(&receiver),
             arity_hint,
         );
-        let v = state.fan_out_node(key, |state| {
+        let v = state.fan_out_node(key, &CallArgs::new(args.to_vec()), |state| {
             names.iter().enumerate().find_map(|(i, name)| {
                 self.free_name_fan_out(idx, name, ask, i == 0, arity_hint, receiver.clone(), args, state)
             })
@@ -4414,7 +4495,7 @@ impl ReducerRegistry {
                 framework,
                 arity_hint,
                 receiver: receiver.clone(),
-                args: args.to_vec(),
+                args: CallArgs::new(args.to_vec()),
                 context: Some(&cached_ctx),
             };
             match &*self.query_rec(&full.witnesses, &q, state) {
@@ -4809,7 +4890,7 @@ impl ReducerRegistry {
             framework: q.framework,
             arity_hint: None,
             receiver: None,
-            args: Vec::new(),
+            args: Default::default(),
             context: q.context,
         };
         state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
@@ -4831,6 +4912,7 @@ impl ReducerRegistry {
         scope: ScopeId,
         point: ReadPoint,
         receiver: Option<&InferredType>,
+        args: &CallArgs,
         state: &mut QueryState,
     ) -> Option<InferredType> {
         let chain = crate::model::file_analysis::variable_lookup_chain(ctx.scopes, scope, var);
@@ -4853,9 +4935,10 @@ impl ReducerRegistry {
             // position `bless $obj, $class`) substitutes the CALL
             // SITE's class — the hop that makes an inherited
             // `$class->new; ...; return $object` ctor type to the
-            // subclass it was called on.
+            // subclass it was called on. The call's arguments, so a
+            // parameter read answers what the call passed.
             receiver: receiver.cloned(),
-            args: Vec::new(),
+            args: args.clone(),
             context: Some(ctx),
         };
         match &*self.query_rec(bag, &q, state) {
@@ -4875,6 +4958,7 @@ impl ReducerRegistry {
         place: &crate::model::file_analysis::Place,
         point: Option<ReadPoint>,
         receiver: Option<&InferredType>,
+        args: &CallArgs,
         state: &mut QueryState,
     ) -> Option<InferredType> {
         let att = WitnessAttachment::Place(Box::new(place.clone()));
@@ -4885,9 +4969,10 @@ impl ReducerRegistry {
             arity_hint: None,
             // Threaded so a deferred `ReturnExpr::ReceiverOr` on the
             // variable (a statement-position `bless $obj, $class`)
-            // substitutes the CALL SITE's class.
+            // substitutes the CALL SITE's class; the call's arguments, so a
+            // parameter read answers what the call passed.
             receiver: receiver.cloned(),
-            args: Vec::new(),
+            args: args.clone(),
             context: Some(ctx),
         };
         let held = match &*self.query_rec(bag, &q, state) {
@@ -4913,7 +4998,7 @@ impl ReducerRegistry {
         let mut t = held?;
         for w in may {
             let WitnessPayload::MayBe(target) = &w.payload else { continue };
-            let sub_q = ReducerQuery { attachment: target, point: None, args: Vec::new(), ..q.clone() };
+            let sub_q = ReducerQuery { attachment: target, point: None, args: Default::default(), ..q.clone() };
             let also = state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(t.clone()),
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,

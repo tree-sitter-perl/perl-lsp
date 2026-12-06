@@ -101,7 +101,7 @@ fn rhs_type(bag: &WitnessBag, ctx: &BagContext, s: Span) -> Option<InferredType>
         framework: FrameworkFact::Plain,
         arity_hint: None,
         receiver: None,
-        args: Vec::new(),
+        args: Default::default(),
         context: Some(ctx),
     };
     match reg.query(bag, &q) {

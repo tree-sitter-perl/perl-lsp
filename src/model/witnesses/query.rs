@@ -40,7 +40,7 @@ pub fn query_sub_return_type(
             framework: FrameworkFact::Plain,
             arity_hint,
             receiver: receiver.clone(),
-            args: Vec::new(),
+            args: Default::default(),
             context,
         };
         match reg.query(bag, &q) {
@@ -67,7 +67,7 @@ pub fn query_sub_return_type(
                 framework: FrameworkFact::Plain,
                 arity_hint,
                 receiver: effective_receiver,
-                args: Vec::new(),
+                args: Default::default(),
                 context,
             };
             match reg.query(bag, &q) {
@@ -94,7 +94,7 @@ pub fn query_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Opt
         framework: FrameworkFact::Plain,
         arity_hint: None,
         receiver: None,
-        args: Vec::new(),
+        args: Default::default(),
         context,
     };
     match ReducerRegistry::with_defaults().query(bag, &q) {
@@ -113,7 +113,7 @@ pub fn query_expr_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context
         framework: FrameworkFact::Plain,
         arity_hint: None,
         receiver: None,
-        args: Vec::new(),
+        args: Default::default(),
         context,
     };
     ReducerRegistry::with_defaults()
@@ -139,7 +139,7 @@ pub fn query_declared_bound(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAtt
         framework: FrameworkFact::Plain,
         arity_hint: None,
         receiver: None,
-        args: Vec::new(),
+        args: Default::default(),
         context: Some(ctx),
     };
     match ReducerRegistry::with_defaults().query(bag, &q) {
@@ -173,7 +173,7 @@ pub fn query_place_type(
         framework,
         arity_hint: None,
         receiver: None,
-        args: Vec::new(),
+        args: Default::default(),
         context: Some(ctx),
     };
     match ReducerRegistry::with_defaults().query(bag, &q) {
@@ -191,7 +191,7 @@ pub fn query_variable_place(
 ) -> Option<InferredType> {
     let reg = ReducerRegistry::with_defaults();
     let mut state = QueryState::new();
-    reg.query_variable_place(bag, ctx, place, Some(point), None, &mut state)
+    reg.query_variable_place(bag, ctx, place, Some(point), None, &CallArgs::default(), &mut state)
         .map(|t| super::registry::settle_invocant(t, &None, Some(ctx)))
 }
 
@@ -212,6 +212,6 @@ pub fn query_variable_type(
 ) -> Option<InferredType> {
     let reg = ReducerRegistry::with_defaults();
     let mut state = QueryState::new();
-    reg.query_variable_with_visited(bag, ctx, var, scope, point, None, &mut state)
+    reg.query_variable_with_visited(bag, ctx, var, scope, point, None, &CallArgs::default(), &mut state)
         .map(|t| super::registry::settle_invocant(t, &None, Some(ctx)))
 }

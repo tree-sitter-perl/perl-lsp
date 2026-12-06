@@ -105,7 +105,7 @@ impl FileAnalysis {
             framework: FrameworkFact::Plain,
             arity_hint: resolved_arity,
             receiver,
-            args: Vec::new(),
+            args: Default::default(),
             context: Some(&ctx),
         };
         match reg.query(&self.witnesses, &q) {
@@ -175,7 +175,7 @@ impl FileAnalysis {
             framework,
             arity_hint: arg_count.map(|n| n as u32),
             receiver: Some(receiver.clone()),
-            args: Vec::new(),
+            args: Default::default(),
             context: Some(&ctx),
         };
         let reg = ReducerRegistry::with_defaults();
@@ -936,7 +936,7 @@ impl FileAnalysis {
             framework: crate::model::witnesses::FrameworkFact::Plain,
             arity_hint: None,
             receiver: None,
-            args: Vec::new(),
+            args: Default::default(),
             context: None,
         };
         let domain = match reg.query(&bag, &q) {
@@ -1070,7 +1070,7 @@ impl FileAnalysis {
             framework: FrameworkFact::Plain,
             arity_hint: None,
             receiver: None,
-            args: Vec::new(),
+            args: Default::default(),
             context: Some(&ctx),
         };
         let reg = ReducerRegistry::with_defaults();

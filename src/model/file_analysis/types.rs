@@ -1109,12 +1109,16 @@ impl InferredType {
     }
 
     /// A new value of this value's class: the class and its class marks,
-    /// none of this value's own.
-    pub fn constructed(self) -> InferredType {
+    /// none of this value's own. A `ref`/`blessed` string's class is the
+    /// one it names (`bless {}, ref $x`); a value naming no class builds
+    /// nothing.
+    pub fn constructed(self) -> Option<InferredType> {
         let class = self.class_marks();
         match self {
-            InferredType::Branded { base, .. } => InferredType::branded(*base, class),
-            other => other,
+            InferredType::Branded { base, .. } => Some(InferredType::branded(*base, class)),
+            InferredType::RefTagOf { names, .. } => names.and_then(|c| c.constructed()),
+            other if other.class_name().is_some() || other.as_parametric().is_some() => Some(other),
+            _ => None,
         }
     }
 
