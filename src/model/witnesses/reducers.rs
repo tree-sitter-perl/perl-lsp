@@ -35,8 +35,9 @@ pub struct ReducerQuery<'a> {
     /// positional mirror of `receiver`. `Arg(n)` evaluates to `args[n]`,
     /// `None` when empty (build-time symbol probe / no call site), exactly
     /// as `Receiver` returns `None` without a receiver. Threaded through
-    /// edge chases like `receiver`.
-    args: Vec<InferredType>,
+    /// edge chases like `receiver`, and bound to the callee the call
+    /// reaches (`CallArgs::entering`).
+    args: CallArgs,
     /// Optional scope topology + per-package framework. Lets the
     /// registry chase `Edge(Variable{...})` with `query_variable_type`
     /// semantics (scope-chain walk + framework fold) instead of a flat
@@ -100,7 +101,7 @@ pub(crate) struct KeyedBinders<'q> {
     pub point: Option<ReadPoint>,
     pub arity_hint: Option<u32>,
     pub receiver: &'q Option<InferredType>,
-    pub args: &'q [InferredType],
+    pub args: &'q CallArgs,
 }
 
 impl<'a> ReducerQuery<'a> {
@@ -116,7 +117,7 @@ impl<'a> ReducerQuery<'a> {
             framework,
             arity_hint: None,
             receiver: None,
-            args: Vec::new(),
+            args: CallArgs::default(),
             context,
             passed: Binders::NONE,
             reads: std::cell::Cell::new(Binders::NONE),
@@ -160,7 +161,7 @@ impl<'a> ReducerQuery<'a> {
         self
     }
 
-    pub fn with_args(mut self, args: Vec<InferredType>) -> Self {
+    pub fn with_args(mut self, args: CallArgs) -> Self {
         self.args = args;
         self.passed = self.passed.without(Binders::ARGS);
         self
@@ -207,7 +208,7 @@ impl<'a> ReducerQuery<'a> {
         self.receiver.as_ref()
     }
 
-    pub fn args(&self) -> &[InferredType] {
+    pub fn args(&self) -> &CallArgs {
         self.mark(Binders::ARGS);
         &self.args
     }
@@ -225,6 +226,135 @@ impl<'a> ReducerQuery<'a> {
     /// The binders this query took unchanged from the one it was derived from.
     pub(super) fn passed(&self) -> Binders {
         self.passed
+    }
+
+    /// This query as it enters the callable `sid` of `bag`, its arguments
+    /// re-framed for it (`CallArgs::entering`); `None` when they carry in
+    /// unchanged. Every binder is still this query's, so the entered one
+    /// hands all its reads to this one (`passed`).
+    pub(super) fn entering(&self, bag: &WitnessBag, sid: crate::model::file_analysis::SymbolId) -> Option<Self> {
+        let args = self.args.entering(bag, sid, self.receiver.is_some())?;
+        Some(ReducerQuery {
+            args,
+            passed: Binders::ALL,
+            reads: std::cell::Cell::new(Binders::NONE),
+            ..self.clone()
+        })
+    }
+}
+
+/// A call's argument types, shared: a memo key holding them costs a
+/// refcount, and they key by value (`Hash`/`Eq` on `InferredType`), never by
+/// a rendering.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ArgTypes(std::sync::Arc<[InferredType]>);
+
+impl ArgTypes {
+    /// The bytes a memo entry holding these accounts for.
+    pub(super) fn heap_bytes(&self) -> usize {
+        self.0.len() * std::mem::size_of::<InferredType>()
+    }
+}
+
+/// `(bag address, callable)`: a `SymbolId` names a callable only in its own
+/// file's bag.
+type CallableAt = (usize, crate::model::file_analysis::SymbolId);
+
+/// `CallArgs::key`: the types and the callable they are bound to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct CallArgsKey {
+    types: ArgTypes,
+    bound: Option<CallableAt>,
+}
+
+impl CallArgsKey {
+    pub(super) fn heap_bytes(&self) -> usize {
+        self.types.heap_bytes()
+    }
+}
+
+/// The argument types a call passes, and where the chase stands with them.
+///
+/// Only a call mints them (`CallArgs::passed`): they are `Passed` to the
+/// callee and bound to the first callable the chase enters with them
+/// (`entering`), whose argument window then reads them. Entering any other
+/// callable after that — an alias, a default's closure, a bridge into a
+/// sub nobody called — binds nothing, so a window reads only the arguments
+/// of the call that reached it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CallArgs(Frame);
+
+#[derive(Debug, Clone, Default, PartialEq)]
+enum Frame {
+    /// No call: the question is about what the body states.
+    #[default]
+    None,
+    /// Passed by a call, on the way to its callee.
+    Passed(ArgTypes),
+    /// Bound to the callee the call reached.
+    Bound(ArgTypes, CallableAt),
+}
+
+impl CallArgs {
+    /// The arguments a call passes to its callee.
+    pub fn passed(types: Vec<InferredType>) -> Self {
+        CallArgs(Frame::Passed(ArgTypes(types.into())))
+    }
+
+    /// The frame the chase carries into the callable `sid` of `bag`; `None`
+    /// when it carries this one unchanged. Arguments still on their way bind
+    /// here when the call passed anything (a receiver counts); arguments
+    /// already bound to another callable do not follow the chase in.
+    pub(super) fn entering(
+        &self,
+        bag: &WitnessBag,
+        sid: crate::model::file_analysis::SymbolId,
+        has_receiver: bool,
+    ) -> Option<CallArgs> {
+        let at = (bag as *const _ as usize, sid);
+        match &self.0 {
+            Frame::None => None,
+            Frame::Passed(types) if types.0.is_empty() && !has_receiver => Some(CallArgs::default()),
+            Frame::Passed(types) => Some(CallArgs(Frame::Bound(types.clone(), at))),
+            Frame::Bound(_, bound) if *bound == at => None,
+            Frame::Bound(..) => Some(CallArgs::default()),
+        }
+    }
+
+    /// Were these passed to the callable `sid` of `bag`?
+    pub(super) fn binds(&self, bag: &WitnessBag, sid: crate::model::file_analysis::SymbolId) -> bool {
+        matches!(&self.0, Frame::Bound(_, at) if *at == (bag as *const _ as usize, sid))
+    }
+
+    fn types(&self) -> Option<&ArgTypes> {
+        match &self.0 {
+            Frame::None => None,
+            Frame::Passed(t) | Frame::Bound(t, _) => Some(t),
+        }
+    }
+
+    /// The memo key: `None` for no arguments bound to no callable.
+    pub(super) fn key(&self) -> Option<CallArgsKey> {
+        let bound = match &self.0 {
+            Frame::Bound(_, at) => Some(*at),
+            _ => None,
+        };
+        let types = self.types().cloned().unwrap_or_default();
+        (!types.0.is_empty() || bound.is_some()).then_some(CallArgsKey { types, bound })
+    }
+
+    /// The memo key of a question asked of another file: the types alone.
+    /// That file's callables bind them as the chase enters them, and no
+    /// window there answers a binding made here.
+    pub(super) fn types_key(&self) -> Option<ArgTypes> {
+        self.types().filter(|t| !t.0.is_empty()).cloned()
+    }
+}
+
+impl std::ops::Deref for CallArgs {
+    type Target = [InferredType];
+    fn deref(&self) -> &[InferredType] {
+        self.types().map_or(&[], |t| &t.0)
     }
 }
 
@@ -1514,9 +1644,15 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         ReturnExpr::Arg(i) => q.args().get(*i as usize).cloned(),
         // The registry resolves `Of` before reducing; one left here had no answer.
         ReturnExpr::Of(_) => None,
+        // Resolved by the registry against the call it binds; one left here
+        // had no call, and the window answers as it would without one.
+        ReturnExpr::Passed { .. } => None,
+        // Resolved by the registry under the call it reads; one left here was
+        // read outside one.
+        ReturnExpr::Called(_) => None,
         ReturnExpr::ReceiverOr(fallback) => Some(q.receiver().clone().unwrap_or_else(|| fallback.clone())),
         // A class's name stands for the class: `bless {}, ref $x` is `$x`'s class.
-        ReturnExpr::New(inner) => eval_return_expr(inner, q).map(|t| t.into_invocant().constructed()),
+        ReturnExpr::New(inner) => eval_return_expr(inner, q).and_then(|t| t.into_invocant().constructed()),
         ReturnExpr::Defined(inner) => eval_return_expr(inner, q).filter(|t| !t.is_undef()),
         ReturnExpr::Constrained(inner) => eval_return_expr(inner, q).and_then(|t| t.constrained_inner().cloned()),
         ReturnExpr::Operator(op) => match op {
