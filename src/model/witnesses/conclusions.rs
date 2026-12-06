@@ -22,7 +22,7 @@
 //! payload, a truncated chase.
 
 use super::registry::ReducerRegistry;
-use super::reducers::{ReducedValue, ReducerQuery};
+use super::reducers::{CallArgs, ReducedValue, ReducerQuery};
 use super::types::{FrameworkFact, ReturnExpr, WitnessAttachment};
 use super::WitnessBag;
 use crate::model::file_analysis::InferredType;
@@ -365,7 +365,7 @@ impl ConclusionMap {
                 let q = ReducerQuery::new(&att, FrameworkFact::Plain, None)
                     .with_arity(arity)
                     .with_receiver(receiver.cloned())
-                    .with_args(args.to_vec());
+                    .with_args(CallArgs::passed(args.to_vec()));
                 match super::reducers::eval_return_expr(re, &q) {
                     Some(t) => Outcome::Answer(t),
                     // `Receiver` with no receiver is a legitimate None (the

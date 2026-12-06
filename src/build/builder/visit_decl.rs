@@ -1221,6 +1221,10 @@ impl<'a> Builder<'a> {
             if let Some(sig) = sub_node.child(i) {
                 if sig.is(Kind::Signature) {
                     let mut param_idx = 0;
+                    // A signature binds its positional parameters from `@_` in
+                    // order; a `method`'s own invocant sits ahead of them.
+                    let scope = self.current_scope();
+                    let mut slot = u32::from(matches!(self.scopes[scope.0 as usize].kind, ScopeKind::Method { .. }));
                     for j in 0..sig.named_child_count() {
                         if let Some(param_node) = sig.named_child(j) {
                             if param_idx < params.len() {
@@ -1242,6 +1246,15 @@ impl<'a> Builder<'a> {
                                     SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque },
                                 );
                                 self.symbols[id.0 as usize].in_force = Some(param_node.end_position());
+                                // TODO(arg-window-writes): a slurpy parameter is the window's
+                                // tail from `slot` on — a `Passed` slice the producer mints here,
+                                // never a branch at the reader.
+                                if p.pass == ParamPass::Positional {
+                                    self.push_param_slot(&p.name, scope, slot, param_node.start_position());
+                                }
+                                if p.pass.takes_position() {
+                                    slot += 1;
+                                }
                                 if let (Some(bare), Some(owner)) = (p.key.clone(), &input) {
                                     let var_span = node_to_span(var);
                                     let key_span = Span {
@@ -1266,6 +1279,22 @@ impl<'a> Builder<'a> {
             }
         }
         // Legacy params: they'll be picked up as normal variable_declaration nodes
+    }
+
+    /// Parameter `name` of the callable owning `scope` is `@_`'s slot `slot`,
+    /// bound at `at`: it holds what the window holds there, so a call's
+    /// argument reaches it as it reaches an `@_` unpack.
+    fn push_param_slot(&mut self, name: &str, scope: ScopeId, slot: u32, at: Point) {
+        use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        self.push_witness(Witness {
+            attachment: WitnessAttachment::Variable { name: name.to_string(), scope },
+            source: WitnessSource::Builder("signature_param".into()),
+            payload: WitnessPayload::Projected {
+                base: WitnessAttachment::Variable { name: crate::model::conventions::ARGUMENT_ARRAY.into(), scope },
+                step: ProjectionStep::ArrayIndex(slot as i32),
+            },
+            span: Span { start: at, end: at },
+        });
     }
 
     /// Apply plugin `param_types()` rules to a sub declaration: for every rule

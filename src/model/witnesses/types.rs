@@ -555,6 +555,8 @@ impl ReturnExpr {
             }
             ReturnExpr::Of(a) => f(a),
             ReturnExpr::New(inner) | ReturnExpr::Defined(inner) => inner.for_each_attachment_mut(f),
+            ReturnExpr::Passed { known, .. } => known.iter_mut().for_each(|t| t.for_each_attachment_mut(f)),
+            ReturnExpr::Called(inner) => inner.for_each_attachment_mut(f),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) => {}
         }
     }
@@ -1097,6 +1099,26 @@ pub enum ReturnExpr {
     ///
     /// Kept at the END for bincode variant-index stability.
     New(Box<ReturnExpr>),
+    /// An argument window (Perl's `@_`): the values the call passes — its
+    /// receiver first where it has one, then its arguments — from slot
+    /// `from` on, with the first `known.len()` of them as the callee states
+    /// them itself (its invocant head). `from: None` is a window whose
+    /// position no longer follows the call (a `shift` that may not have
+    /// run). The registry resolves it against the call the query entered
+    /// the window's callable through (`CallArgs::binds`); one left here had
+    /// no such call, and answers nothing, so the window's own witnesses
+    /// answer as they do without one (`docs/adr/return-expr.md` §Parameters).
+    ///
+    /// Kept at the END for bincode variant-index stability.
+    Passed { from: Option<u32>, known: Vec<InferredType> },
+    /// The inner expression, read under the call the chase entered the
+    /// callable around this witness with: what a value built from that
+    /// callable's parameters is at a call site. Outside such a call it
+    /// answers nothing, so the site's other witnesses answer as they do
+    /// without one. The registry resolves it before a reducer sees it.
+    ///
+    /// Kept at the END for bincode variant-index stability.
+    Called(Box<ReturnExpr>),
     /// The inner value, unless it is `undef`: a slot's initial value read as
     /// its getter's return (Mojo `has parent => undef` starts empty and is set
     /// later, so its `undef` is no claim about what the getter returns).
@@ -1129,9 +1151,14 @@ impl ReturnExpr {
                     args: args.iter().map(|a| a.map_of(f)).collect(),
                 },
             }),
-            ReturnExpr::Concrete(_) | ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::ReceiverOr(_) => {
-                self.clone()
-            }
+            // `Called` reads its inner expression under the call; the
+            // registry resolves it there, not here.
+            ReturnExpr::Concrete(_)
+            | ReturnExpr::Receiver
+            | ReturnExpr::Arg(_)
+            | ReturnExpr::ReceiverOr(_)
+            | ReturnExpr::Passed { .. }
+            | ReturnExpr::Called(_) => self.clone(),
         }
     }
 
@@ -1139,12 +1166,16 @@ impl ReturnExpr {
     /// resolve first.
     pub fn reads_attachments(&self) -> bool {
         match self {
-            ReturnExpr::Of(_) => true,
+            ReturnExpr::Of(_) | ReturnExpr::Called(_) => true,
             ReturnExpr::UnionOnArgs { branches } => branches.iter().any(|(_, e)| e.reads_attachments()),
             ReturnExpr::New(inner) | ReturnExpr::Defined(inner) => inner.reads_attachments(),
             ReturnExpr::Operator(ParametricOp::RowOf(r) | ParametricOp::ParamOf { of: r, .. }) => r.reads_attachments(),
             ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().any(ReturnExpr::reads_attachments),
-            ReturnExpr::Concrete(_) | ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::ReceiverOr(_) => false,
+            ReturnExpr::Concrete(_)
+            | ReturnExpr::Receiver
+            | ReturnExpr::Arg(_)
+            | ReturnExpr::ReceiverOr(_)
+            | ReturnExpr::Passed { .. } => false,
         }
     }
 }
