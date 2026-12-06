@@ -332,12 +332,8 @@ fn loops_that_grow_what_they_hold() {
             "{ depth: Numeric, plane: μT1. { depth: Numeric, plane: T1, row: μT2. { depth: Numeric, i, j, k, plane: T1, row: T2, under: T2 } } }",
         ),
         ("loop_in_recursion", "μT1. { base: Numeric, step: T1, sub: T1 }"),
-        // A write of a value into itself holds the value as it stood at the
-        // write.
-        (
-            "self_ref_write",
-            "{ name: String, r: { name: String, r: { name: String, r: { name: String, r, … }, … }, … }, … }",
-        ),
+        // A write of a value into itself holds the value itself.
+        ("self_ref_write", "μT1. { name: String, r: T1, … }"),
         ("walk_down", "{ i, leaf: Numeric, prev: μT1. { i, leaf: Numeric, prev: T1 }, … }"),
         (
             "combos",

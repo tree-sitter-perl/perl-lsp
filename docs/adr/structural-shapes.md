@@ -162,9 +162,13 @@ folded, with the index. The deltas sit beside the place, on
 when that value may be a shape (`InferredType::may_be_shape`), so a
 place holding an object reads as if they were not there. Within the
 fold a delta grows only the shape standing at its own site. A
-right-hand side that reads the place it writes (`$s->{r} = $s`) is a
-cycle the registry's guard cuts, which leaves the base the delta grows
-as the shape before the write. A nested write through a hash key is
+right-hand side that reads the place it writes (`$s->{r} = $s`) reads
+the reference the write lands in, so it reaches the write again: a
+cycle being solved, which answers the name of the place's value, and the
+place holds itself (`μT1. { r: T1, … }`, below). A write whose own place
+stands under it as such a name (`$self->{k} ||= {}` beside `$self->{k}{$n}
+= …`) grows nothing from it, and the frame the name belongs to closes over
+the grown arm. A nested write through a hash key is
 also filed under the slot's `SlotWrites` bucket (`SlotValue::Extends`),
 so a root that reads as an object grows `Member{class, slot}`, decided
 at the read. Neither the base nor the value is baked: imported shapes
@@ -262,7 +266,8 @@ wire form writes a list once and refers to it after. A rendering names a
 list it reaches twice (`{ a: S1, b: S1 } where S1 = …`).
 
 A shape that holds itself (`$n = { prev => $n }` round a loop, a parser's
-node holding the node below it, two subs returning each other's shapes) is a
+node holding the node below it, two subs returning each other's shapes, a
+hash stored into itself) is a
 recursive type: `μT1. { lhs: T1, rhs: … }`. It is stored as the equations of
 its cycle, `Rec(Recursion { defs, root })`: one shape a def, each referring
 to the others by `RecVar(index)`, the value being `defs[root]`. Every
@@ -293,10 +298,16 @@ Three rules keep it one value however it was reached
   back-reference as a value or forget to open one: there is nothing else to
   call. Reading deeper than the source text spells is a step per read, so
   no reader unrolls.
-- **A cycle being solved has a name, never a value.** A callable reached
-  again on its own path, a loop's join reached from its own arm, and a
-  cross-file fan-out reached from one of its files answer
-  `Pending { pass }`: a registry-only value, the name of the frame's answer.
+- **A cycle being solved has a name, never a value.** Every frame reached
+  again on its own path that asks a value — a callable calling itself, a
+  loop's join reached from its own arm, a place read inside its own write's
+  right-hand side — and a cross-file fan-out for a callable reached from
+  one of its files answer `Pending { pass }`: a registry-only value, the
+  name of the frame's answer. (A frame asking how something ends answers
+  the least fixed point instead, `docs/adr/cfg-tier.md` §Effects. A class
+  ladder's fan-out for a stored member is skipped where it recurs: the
+  ladder takes its first rung that answers, so a name there would stand in
+  place of what the asking file holds itself.)
   What holds it holds the name; what reads into it reads the frame's answer
   so far (`so_far`, the seed of a fixpoint pass). When the frame answers it
   closes the name (`QueryState::close_pass`) over its own answer and over

@@ -1907,3 +1907,26 @@ fn a_shape_flowing_round_a_loop_keeps_its_keys() {
     let t = fa.sub_return_type_at_arity("f", None).expect("typed");
     assert_eq!(keys_of(&t), ["a", "b"], "{t:?}");
 }
+
+/// A hash stored into itself holds itself: the read of the place inside its
+/// own write's right-hand side is the value being solved, so the store is a
+/// recursion, read through as deep as the read goes.
+#[test]
+fn a_hash_stored_into_itself_is_a_recursion() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa(
+        "sub mk { my $n = { head => 1 }; $n->{tail} = $n; return $n }\n\
+         my $t = mk()->{tail};\n\
+         sub deep { return mk()->{tail}{tail}{tail}{head} }\n\
+         sub nested { my $n = { x => 1 }; $n->{me}{again} = $n; return $n }\n",
+    );
+    let mk = fa.sub_return_type_at_arity("mk", None).expect("typed");
+    assert_eq!(format_type_shape(&mk), "μT1. { head: Numeric, tail: T1, … }");
+    assert_eq!(mk.key_value("tail"), Some(Some(mk.clone())));
+    let t = fa.inferred_type_via_bag("$t", Point::new(2, 0)).expect("typed");
+    assert_eq!(format_type_shape(&t), "μT1. { head: Numeric, tail: T1, … }");
+    assert_eq!(fa.sub_return_type_at_arity("deep", None), Some(InferredType::Numeric));
+    // Stored a level down, the hold is a level down.
+    let nested = fa.sub_return_type_at_arity("nested", None).expect("typed");
+    assert_eq!(format_type_shape(&nested), "μT1. { x: Numeric, me: { again: T1 }, … }");
+}

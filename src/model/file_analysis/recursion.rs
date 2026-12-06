@@ -170,6 +170,20 @@ impl InferredType {
         }
     }
 
+    /// What a write can grow this value from: a pass as far as it is
+    /// solved, and a pass not solved at all as no value standing there.
+    /// `None` when nothing stands.
+    pub fn standing(self, order: &dyn TypeOrder) -> Option<InferredType> {
+        match self {
+            InferredType::Pending { so_far, .. } => so_far.map(|t| *t),
+            InferredType::Union(arms) if arms.iter().any(InferredType::is_pending) => {
+                let read: Vec<InferredType> = arms.0.into_iter().filter_map(|a| a.standing(order)).collect();
+                super::types::join_all(&read, order)
+            }
+            t => Some(t),
+        }
+    }
+
     /// [`Self::so_far`], owned.
     pub fn into_so_far(self) -> InferredType {
         match self.so_far() {

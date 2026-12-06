@@ -1117,7 +1117,9 @@ impl QueryState {
     /// (`query_rec`): a file that could not answer locally says only that
     /// name, which is no answer of its own (`own_answer`), and one whose
     /// answer holds the fan-out's holds the name. Any other fan-out is
-    /// skipped there, and the frame that owns it walks the remaining files.
+    /// skipped there, and the frame that owns it walks the remaining files:
+    /// a class ladder takes its first rung that answers, so a name there
+    /// would stand in place of what the asking bag holds itself.
     fn fan_out_node(
         &mut self,
         q: Option<&ReducerQuery>,
@@ -2267,21 +2269,16 @@ impl ReducerRegistry {
                 if q.attachment.asks_effects() {
                     return std::sync::Arc::new(ReducedValue::Effects(super::types::Ends::empty()));
                 }
-                // A callable's cycle on itself, and a loop's on its join,
-                // answers the frame's name: what holds it holds the frame's
-                // value, which the frame closes over when it answers, and
-                // what reads into it reads nothing, as from any value not
-                // yet known (a join's passes then say what a read adds,
-                // `rechase_recurring`).
-                if state.open_joins.contains(&at) {
-                    let name = state.frame_name(at);
-                    return std::sync::Arc::new(ReducedValue::Type(InferredType::pending(name, None)));
-                }
-                if q.attachment.answers_a_return() {
-                    let name = state.frame_name(at);
-                    return std::sync::Arc::new(ReducedValue::Type(InferredType::pending(name, None)));
-                }
-                return std::sync::Arc::new(ReducedValue::None);
+                // Every other cycle is a value being solved — a callable
+                // calling itself, a loop's join reached from its own arm, a
+                // place read inside its own write's right-hand side (`$n->{t}
+                // = $n` holds the reference it writes into) — and answers the
+                // frame's name: what holds it holds the frame's value, which
+                // the frame closes over when it answers, and what reads into
+                // it reads nothing, as from any value not yet known (a join's
+                // passes then say what a read adds, `rechase_recurring`).
+                let name = state.frame_name(at);
+                return std::sync::Arc::new(ReducedValue::Type(InferredType::pending(name, None)));
             }
         };
         // A cycle closed at this frame or beneath it is part of this key's
@@ -3735,8 +3732,9 @@ impl ReducerRegistry {
 
     /// The value a write stores, read where the write is folded. The
     /// right-hand side is an expression, so it reads every place in it at its
-    /// own point: one that reads the place it writes reads it before the
-    /// statement, without this write.
+    /// own point: one that reads the place it writes (`$n->{t} = $n`) reaches
+    /// this write again, a cycle that answers the name of the value being
+    /// solved, so the place holds itself.
     fn written_value(
         &self,
         bag: &WitnessBag,
@@ -3819,8 +3817,11 @@ impl ReducerRegistry {
                 .and_then(|ladder| state.in_opaque_frame(|state| self.class_fallback(bag, &base_q, state, &ladder))),
             v => Some(v),
         };
+        // A cycle through the write itself (`$self->{k} ||= {}` beside
+        // `$self->{k}{$n} = …`) stands under it as a pass, which the write
+        // grows nothing from: the frame it names closes over the grown arm.
         match answer? {
-            ReducedValue::Type(t) => Some(t),
+            ReducedValue::Type(t) => t.standing(class_order(q)),
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }

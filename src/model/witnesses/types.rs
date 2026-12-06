@@ -369,11 +369,9 @@ impl WitnessAttachment {
         )
     }
 
-    /// Does this attachment answer what a callable returns? Its cycle on
-    /// itself is the callable calling itself, whose value is a
-    /// back-reference to the answer (a parser's `prim` holding the `prim`
-    /// below it). A storage location's cycle is a read of what it held
-    /// before, which its fold reads as an absence.
+    /// Does this attachment answer what a callable returns? A cross-file
+    /// fan-out asking it, reached again on its own path, answers its name
+    /// (`fan_out_node`): the callable calling itself across files.
     pub fn answers_a_return(&self) -> bool {
         matches!(
             self,
