@@ -56,7 +56,7 @@ local function hint_has(name, search, type_str)
   if not t.ok(name, #hints > 0, "no inlay hints") then return end
   local found = false
   for _, h in ipairs(hints) do
-    local label = type(h.label) == "string" and h.label or (h.label[1] and h.label[1].value or "")
+    local label = lsp.hint_label(h)
     if label:find(type_str, 1, true) then found = true; break end
   end
   if t.ok(name, found, "no hint mentioning '" .. type_str .. "'") then t.pass(name) end
@@ -82,6 +82,37 @@ end)
 
 t.test("inlay hint: $items shows the tuple type", function()
   hint_has("inlay hint: $items shows the tuple type", "my %$items = make_items", "Sequence<")
+end)
+
+-- A label piece naming a declaration in another file carries its location.
+local function hint_links(name, search, piece, file)
+  local line = b.find_line(buf, search)
+  if not t.ok(name, line, "couldn't find line matching '" .. search .. "'") then return end
+  local hints = lsp.inlay_hints(buf, line, line)
+  for _, h in ipairs(hints) do
+    if type(h.label) == "table" then
+      for _, part in ipairs(h.label) do
+        if part.value == piece and part.location then
+          if t.ok(name, part.location.uri:find(file, 1, true),
+            "'" .. piece .. "' links to " .. part.location.uri .. ", not " .. file) then
+            t.pass(name)
+          end
+          return
+        end
+      end
+    end
+  end
+  t.ok(name, false, "no hint piece '" .. piece .. "' with a location; got: "
+    .. table.concat(vim.tbl_map(lsp.hint_label, hints), " | "))
+end
+
+t.test("inlay hint: a back-reference links to the sub it is the return of", function()
+  hint_links("inlay hint: a back-reference links to the sub it is the return of",
+    "my %$chain = make_chain", "make_chain()", "TestExporter.pm")
+end)
+
+t.test("inlay hint: a class name links to the class", function()
+  hint_links("inlay hint: a class name links to the class", "my %$hired = hire", "BaseWorker", "BaseWorker.pm")
 end)
 
 -- ── 3. Hash key completion from imported module ──────────────────────

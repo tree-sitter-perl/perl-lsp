@@ -107,6 +107,7 @@ impl FileAnalysis {
             export_tags,
             reexport_modules,
             lib_roots,
+            origin: None,
             referenced_identities: Vec::new(),
             type_provenance,
             witnesses,

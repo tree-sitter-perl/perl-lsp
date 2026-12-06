@@ -127,7 +127,9 @@ pub trait LanguageDriver: Send + Sync {
     /// so server-side open-doc builds attribute like indexed ones.
     fn analyze_with_path(&self, source: &str, path: Option<&Path>) -> FileAnalysis {
         let _file = crate::util::timings::current_file_scope(path);
-        self.analyze(source)
+        let mut fa = self.analyze(source);
+        fa.set_origin(path);
+        fa
     }
     /// Completion trigger characters for this language — the LSP
     /// `completionProvider` slot, so the client auto-fires completion (e.g.
@@ -432,7 +434,8 @@ impl LanguageDriver for PackDriver {
     /// phase's body.
     fn analyze_with_path(&self, source: &str, path: Option<&Path>) -> FileAnalysis {
         let _file = crate::util::timings::current_file_scope(path);
-        let fa = self.analyze_pipeline(source, path);
+        let mut fa = self.analyze_pipeline(source, path);
+        fa.set_origin(path);
         let module = fa.pack.file_module.as_ref().map(|m| serde_json::to_string(m).expect("module serializes"));
         crate::build::equiv_dump::record(source.as_bytes(), module.as_deref(), &fa);
         fa

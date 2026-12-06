@@ -1269,7 +1269,120 @@ pub(crate) fn format_type_with(ty: &InferredType, vocab: TypeVocab) -> String {
 }
 
 pub(crate) fn format_type_in(ty: &InferredType, vocab: TypeVocab, detail: TypeDetail) -> String {
+    type_label_in(ty, vocab, detail).to_string()
+}
+
+/// A type's rendering as its parts: the text of `format_type_in`, with each
+/// piece that names something declared carrying what it names.
+pub(crate) fn type_label_in(ty: &InferredType, vocab: TypeVocab, detail: TypeDetail) -> TypeLabel {
     TypeRender::new(vocab, detail).render(ty)
+}
+
+/// A rendered type, in the order it reads: what a human surface writes,
+/// piece by piece. Its text is its parts' text in order (`Display`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TypeLabel(Vec<LabelPart>);
+
+/// A piece of a [`TypeLabel`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LabelPart {
+    Text(String),
+    /// Text that names something declared: a class, or the variable or
+    /// callable a recursion's back-reference is the value of.
+    Named { text: String, target: LabelTarget },
+}
+
+/// What a [`LabelPart::Named`] names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LabelTarget {
+    /// The declaration a recursion's back-reference is written by
+    /// (`DefName`), as the pass that closed it saw it.
+    Site(super::DeclSite),
+    /// The class a value of this type dispatches on
+    /// (`FileAnalysis::dispatch_class_of`): a `ClassName`, or a `Row`
+    /// whose moniker the index resolves.
+    Class(InferredType),
+}
+
+impl TypeLabel {
+    pub fn text(text: impl Into<String>) -> TypeLabel {
+        TypeLabel(vec![LabelPart::Text(text.into())])
+    }
+
+    pub fn named(text: impl Into<String>, target: LabelTarget) -> TypeLabel {
+        TypeLabel(vec![LabelPart::Named { text: text.into(), target }])
+    }
+
+    /// A class's name, naming the class.
+    fn class(name: &str) -> TypeLabel {
+        TypeLabel::named(name, LabelTarget::Class(InferredType::ClassName(name.to_string())))
+    }
+
+    pub fn parts(&self) -> &[LabelPart] {
+        &self.0
+    }
+
+    /// Whether any piece names something.
+    pub fn names_any(&self) -> bool {
+        self.0.iter().any(|p| matches!(p, LabelPart::Named { .. }))
+    }
+
+    pub fn push_str(&mut self, text: &str) {
+        match self.0.last_mut() {
+            Some(LabelPart::Text(t)) => t.push_str(text),
+            _ => self.0.push(LabelPart::Text(text.to_string())),
+        }
+    }
+
+    pub fn push(&mut self, other: TypeLabel) {
+        let mut parts = other.0.into_iter();
+        if let Some(first) = parts.next() {
+            match first {
+                LabelPart::Text(t) => self.push_str(&t),
+                named => self.0.push(named),
+            }
+        }
+        self.0.extend(parts);
+    }
+
+    /// `self`, then `other`.
+    pub fn then(mut self, other: TypeLabel) -> TypeLabel {
+        self.push(other);
+        self
+    }
+
+    /// `self`, then `text`.
+    pub fn then_str(mut self, text: &str) -> TypeLabel {
+        self.push_str(text);
+        self
+    }
+
+    fn join(labels: impl IntoIterator<Item = TypeLabel>, sep: &str) -> TypeLabel {
+        let mut out = TypeLabel::default();
+        for (i, l) in labels.into_iter().enumerate() {
+            if i > 0 {
+                out.push_str(sep);
+            }
+            out.push(l);
+        }
+        out
+    }
+
+    /// `open`, the `inner` labels joined by `sep`, `close`.
+    fn wrapped(open: &str, inner: impl IntoIterator<Item = TypeLabel>, sep: &str, close: &str) -> TypeLabel {
+        TypeLabel::text(open).then(TypeLabel::join(inner, sep)).then_str(close)
+    }
+}
+
+impl std::fmt::Display for TypeLabel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for p in &self.0 {
+            match p {
+                LabelPart::Text(t) | LabelPart::Named { text: t, .. } => f.write_str(t)?,
+            }
+        }
+        Ok(())
+    }
 }
 
 /// How much of a shape a rendering writes.
@@ -1291,7 +1404,7 @@ pub enum TypeDetail {
 /// `{ type: String, of: T1 }`. What `--dump-package` prints beside the
 /// label, which elides.
 pub(crate) fn format_type_shape(ty: &InferredType) -> String {
-    TypeRender::new(&EngineWords, TypeDetail::Whole).render(ty)
+    TypeRender::new(&EngineWords, TypeDetail::Whole).render(ty).to_string()
 }
 
 /// One rendering of a type. A value that holds itself is never unrolled: a
@@ -1316,8 +1429,8 @@ struct TypeRender<'v> {
     /// shape of a recursion (by its defs and its place in them).
     reached: std::collections::HashMap<(usize, u32), u32>,
     /// The name of each one reached more than once, once it has one.
-    names: std::collections::HashMap<(usize, u32), String>,
-    defs: Vec<(String, String)>,
+    names: std::collections::HashMap<(usize, u32), TypeLabel>,
+    defs: Vec<(String, TypeLabel)>,
     /// The recursions the rendering is inside, innermost last: what a
     /// back-reference refers into.
     inside: Vec<super::Recursion>,
@@ -1346,21 +1459,26 @@ impl<'v> TypeRender<'v> {
         }
     }
 
-    fn render(mut self, ty: &InferredType) -> String {
+    fn render(mut self, ty: &InferredType) -> TypeLabel {
         // A value that is a recursion read one level out is written as the
         // recursion.
         let held = super::types::Held::new(ty.clone());
         self.count(held.term());
         let mut out = self.fmt(held.term());
         if !self.defs.is_empty() {
-            let defs: Vec<String> = self.defs.iter().map(|(n, d)| format!("{n} = {d}")).collect();
-            out = format!("{} where {}", out, defs.join("; "));
+            let defs = std::mem::take(&mut self.defs);
+            out.push_str(" where ");
+            out.push(TypeLabel::join(defs.into_iter().map(|(n, d)| TypeLabel::text(format!("{n} = ")).then(d)), "; "));
         }
         out
     }
 
     fn tag(&self, t: &str) -> String {
         self.vocab.tag(t).unwrap_or_else(|| t.to_string())
+    }
+
+    fn tag_label(&self, t: &str) -> TypeLabel {
+        TypeLabel::text(self.tag(t))
     }
 
     fn first_reach(&mut self, key: (usize, u32)) -> bool {
@@ -1438,7 +1556,7 @@ impl<'v> TypeRender<'v> {
     }
 
     /// A list's text: in place where the value holds it once, else its name.
-    fn shared(&mut self, addr: usize, nests: bool, text: impl FnOnce(&mut Self) -> String) -> String {
+    fn shared(&mut self, addr: usize, nests: bool, text: impl FnOnce(&mut Self) -> TypeLabel) -> TypeLabel {
         if !nests || self.reached.get(&(addr, LIST)).copied().unwrap_or(0) < 2 {
             return text(self);
         }
@@ -1446,41 +1564,46 @@ impl<'v> TypeRender<'v> {
             return name.clone();
         }
         let name = format!("S{}", self.defs.len() + 1);
-        self.names.insert((addr, LIST), name.clone());
+        self.names.insert((addr, LIST), TypeLabel::text(name.clone()));
         // Listed in the order the names are first written, outermost first.
         let at = self.defs.len();
-        self.defs.push((name.clone(), String::new()));
+        self.defs.push((name.clone(), TypeLabel::default()));
         self.defs[at].1 = text(self);
-        name
+        TypeLabel::text(name)
     }
 
     /// A shape of a recursion: written out where the text first reaches
     /// it, and by its name after — in a label the name of what the shape is
-    /// the value of, with no binder, else a binder's. One the text reaches
-    /// once has no name to give.
-    fn fmt_def(&mut self, r: super::Recursion, i: u32) -> String {
+    /// the value of, with no binder, naming its declaration where the
+    /// recursion knows it; else a binder's. One the text reaches once has
+    /// no name to give.
+    fn fmt_def(&mut self, r: super::Recursion, i: u32) -> TypeLabel {
         let key = (r.defs().addr(), i);
         if self.elided() && !self.open.contains(&key) {
-            return "…".to_string();
+            return TypeLabel::text("…");
         }
         if let Some(name) = self.names.get(&key) {
             return name.clone();
         }
         let named = self.reached.get(&key).copied().unwrap_or(0) > 1;
         let friendly = (named && !self.whole())
-            .then(|| r.name_of(i).and_then(|n| self.vocab.back_reference(n)))
+            .then(|| r.name_of(i).and_then(|n| self.vocab.back_reference(&n.name).map(|text| (text, n.site.clone()))))
             .flatten()
-            .filter(|f| self.friendly.get(f).is_none_or(|k| *k == key));
-        let name = match friendly {
-            Some(f) => {
+            .filter(|(f, _)| self.friendly.get(f).is_none_or(|k| *k == key));
+        let binder = match friendly {
+            Some((f, site)) => {
                 self.friendly.insert(f.clone(), key);
-                self.names.insert(key, f);
+                let name = match site {
+                    Some(site) => TypeLabel::named(f, LabelTarget::Site(site)),
+                    None => TypeLabel::text(f),
+                };
+                self.names.insert(key, name);
                 None
             }
             None => named.then(|| {
                 self.recursions += 1;
                 let name = format!("T{}", self.recursions);
-                self.names.insert(key, name.clone());
+                self.names.insert(key, TypeLabel::text(name.clone()));
                 name
             }),
         };
@@ -1490,50 +1613,50 @@ impl<'v> TypeRender<'v> {
         let body = self.fmt(&def);
         self.open.pop();
         self.inside.pop();
-        match name {
-            Some(name) => format!("μ{name}. {body}"),
+        match binder {
+            Some(name) => TypeLabel::text(format!("μ{name}. ")).then(body),
             None => body,
         }
     }
 
-    fn fmt(&mut self, ty: &InferredType) -> String {
+    fn fmt(&mut self, ty: &InferredType) -> TypeLabel {
         crate::model::stack::with_stack_headroom(|| self.fmt_node(ty))
     }
 
-    fn fmt_node(&mut self, ty: &InferredType) -> String {
+    fn fmt_node(&mut self, ty: &InferredType) -> TypeLabel {
         match ty {
-            InferredType::ClassName(name) => name.clone(),
-            InferredType::FirstParam { package } => package.clone(),
-            InferredType::HashRef => self.tag("HashRef"),
+            InferredType::ClassName(name) => TypeLabel::class(name),
+            InferredType::FirstParam { package } => TypeLabel::class(package),
+            InferredType::HashRef => self.tag_label("HashRef"),
             // A label with no key to write names the kind of value.
-            InferredType::HashWithKeys { keys, .. } if !self.whole() && keys.is_empty() => self.tag("HashRef"),
-            InferredType::HashWithKeys { .. } if self.elided() => "{…}".to_string(),
+            InferredType::HashWithKeys { keys, .. } if !self.whole() && keys.is_empty() => self.tag_label("HashRef"),
+            InferredType::HashWithKeys { .. } if self.elided() => TypeLabel::text("{…}"),
             InferredType::HashWithKeys { keys, open } => {
                 let nests = self.whole() && keys.iter().any(|(_, v)| v.as_ref().is_some_and(|t| holds_list(t.term())));
                 self.shared(keys.addr(), nests, |r| {
                     let shown = r.keys_shown();
                     r.depth += 1;
-                    let mut parts: Vec<String> = keys
+                    let mut parts: Vec<TypeLabel> = keys
                         .iter()
                         .take(shown)
                         .map(|(k, v)| match v {
-                            Some(t) if r.writes_values() => format!("{k}: {}", r.fmt(t.term())),
-                            _ => k.clone(),
+                            Some(t) if r.writes_values() => TypeLabel::text(format!("{k}: ")).then(r.fmt(t.term())),
+                            _ => TypeLabel::text(k.clone()),
                         })
                         .collect();
                     r.depth -= 1;
                     if *open || keys.len() > shown {
-                        parts.push("…".to_string());
+                        parts.push(TypeLabel::text("…"));
                     }
-                    format!("{{ {} }}", parts.join(", "))
+                    TypeLabel::wrapped("{ ", parts, ", ", " }")
                 })
             }
-            InferredType::ArrayRef => self.tag("ArrayRef"),
-            InferredType::CodeRef { .. } => self.tag("CodeRef"),
-            InferredType::Regexp => self.tag("Regexp"),
-            InferredType::Numeric => self.tag("Numeric"),
-            InferredType::String | InferredType::RefTagOf { .. } => self.tag("String"),
-            InferredType::Parametric(p) => format_parametric_with(p, self.vocab),
+            InferredType::ArrayRef => self.tag_label("ArrayRef"),
+            InferredType::CodeRef { .. } => self.tag_label("CodeRef"),
+            InferredType::Regexp => self.tag_label("Regexp"),
+            InferredType::Numeric => self.tag_label("Numeric"),
+            InferredType::String | InferredType::RefTagOf { .. } => self.tag_label("String"),
+            InferredType::Parametric(p) => parametric_label(p, self.vocab),
             InferredType::Sequence(elems) => {
                 // Angle brackets, not `[...]` — markdown renderers treat
                 // bracketed text as link syntax and either swallow it
@@ -1543,37 +1666,40 @@ impl<'v> TypeRender<'v> {
                 // a wall of element types.
                 let nests = elems.iter().take(SEQUENCE_SHOWN).any(|t| holds_list(t.term()));
                 self.shared(elems.addr(), nests, |r| {
-                    let mut parts: Vec<String> = elems.iter().take(SEQUENCE_SHOWN).map(|e| r.fmt(e.term())).collect();
+                    let mut parts: Vec<TypeLabel> = elems.iter().take(SEQUENCE_SHOWN).map(|e| r.fmt(e.term())).collect();
                     if elems.len() > SEQUENCE_SHOWN {
-                        parts.push("…".to_string());
+                        parts.push(TypeLabel::text("…"));
                     }
-                    format!("{}<{}>", r.tag("Sequence"), parts.join(", "))
+                    TypeLabel::wrapped(&format!("{}<", r.tag("Sequence")), parts, ", ", ">")
                 })
             }
             InferredType::TypeConstraintOf(inner) => match inner {
-                Some(i) => format!("{}<{}>", self.tag("TypeConstraint"), self.fmt(i)),
-                None => self.tag("TypeConstraint"),
+                Some(i) => TypeLabel::wrapped(&format!("{}<", self.tag("TypeConstraint")), [self.fmt(i)], "", ">"),
+                None => self.tag_label("TypeConstraint"),
             },
             InferredType::Branded { base, marks } => {
                 let marks: Vec<String> = marks.iter().map(|m| format!("{}={}", m.key, m.value)).collect();
-                format!("{}<{}>", self.fmt(base), marks.join(", "))
+                self.fmt(base).then_str(&format!("<{}>", marks.join(", ")))
             }
             // A language with its own word for the null value writes an
             // optional as a union with it (php `?string` reads `string|null`).
             InferredType::Optional(inner) => match self.vocab.tag("Undef") {
-                Some(null) => format!("{}|{}", self.fmt(inner), null),
-                None => format!("{}<{}>", self.tag("Maybe"), self.fmt(inner)),
+                Some(null) => self.fmt(inner).then_str(&format!("|{null}")),
+                None => TypeLabel::wrapped(&format!("{}<", self.tag("Maybe")), [self.fmt(inner)], "", ">"),
             },
-            InferredType::Undef => self.tag("Undef"),
-            InferredType::Bool => self.tag("Bool"),
-            InferredType::Unknown | InferredType::Pending { .. } => self.tag("unknown"),
-            InferredType::Never => self.tag("never"),
-            InferredType::Union(arms) => arms.iter().map(|a| self.fmt(a)).collect::<Vec<_>>().join("|"),
-            InferredType::Open(known) => format!("{}|…", self.fmt(known)),
+            InferredType::Undef => self.tag_label("Undef"),
+            InferredType::Bool => self.tag_label("Bool"),
+            InferredType::Unknown | InferredType::Pending { .. } => self.tag_label("unknown"),
+            InferredType::Never => self.tag_label("never"),
+            InferredType::Union(arms) => {
+                let arms: Vec<TypeLabel> = arms.iter().map(|a| self.fmt(a)).collect();
+                TypeLabel::join(arms, "|")
+            }
+            InferredType::Open(known) => self.fmt(known).then_str("|…"),
             InferredType::Rec(r) => self.fmt_def(r.clone(), r.root()),
             InferredType::RecVar(i) => match self.inside.last().cloned() {
                 Some(r) => self.fmt_def(r, i.get()),
-                None => self.tag("unknown"),
+                None => self.tag_label("unknown"),
             },
         }
     }
@@ -1613,21 +1739,25 @@ pub(crate) fn format_type_root(ty: &InferredType) -> String {
 }
 
 pub(super) fn format_parametric_type(p: &ParametricType) -> String {
-    format_parametric_with(p, &EngineWords)
+    parametric_label(p, &EngineWords).to_string()
 }
 
 /// Presentation keeps the args (`b: Box<Widget>`) even though dispatch
 /// projects the base; the args render through the same vocabulary. The
 /// dispatch KEY is `exact_spelling`, which never takes a vocabulary.
-pub(super) fn format_parametric_with(p: &ParametricType, vocab: TypeVocab) -> String {
+pub(super) fn parametric_label(p: &ParametricType, vocab: TypeVocab) -> TypeLabel {
     match p {
         ParametricType::ResultSet { base, row } => {
-            format!("{}<{}>", base, row)
+            let row = TypeLabel::named(row.to_string(), LabelTarget::Class(row.row_type()));
+            TypeLabel::class(base).then_str("<").then(row).then_str(">")
         }
-        ParametricType::Row { moniker, .. } => format!("Row<{}>", moniker),
+        ParametricType::Row { moniker, .. } => {
+            let row = TypeLabel::named(moniker.clone(), LabelTarget::Class(InferredType::Parametric(p.clone())));
+            TypeLabel::text("Row<").then(row).then_str(">")
+        }
         ParametricType::Instance { base, args } => {
-            let parts: Vec<String> = args.iter().map(|a| format_type_with(a, vocab)).collect();
-            format!("{}<{}>", base, parts.join(", "))
+            let args = args.iter().map(|a| type_label_in(a, vocab, TypeDetail::Label));
+            TypeLabel::class(base).then(TypeLabel::wrapped("<", args, ", ", ">"))
         }
     }
 }

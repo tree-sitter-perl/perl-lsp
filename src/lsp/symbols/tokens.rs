@@ -1,6 +1,7 @@
 //! Semantic tokens and inlay hints.
 
 use super::*;
+use crate::model::file_analysis::{LabelPart, LabelTarget};
 
 // ---- Semantic tokens ----
 
@@ -36,24 +37,65 @@ pub fn semantic_token_modifiers() -> Vec<SemanticTokenModifier> {
     ]
 }
 
-/// The inlay hints for `range` (`FileAnalysis::type_hints`).
+/// The inlay hints for `range` (`FileAnalysis::type_hints`). A label with a
+/// piece that names something the editor can jump to goes out as parts,
+/// each such piece carrying where it is declared; any other as its text.
 pub fn inlay_hints(
     analysis: &FileAnalysis,
+    origin: &crate::index::open_docs::FileKey,
     range: Range,
-    module_index: Option<&dyn crate::model::file_analysis::CrossFileLookup>,
+    module_index: Option<&dyn CrossFileLookup>,
 ) -> Vec<InlayHint> {
+    let mut classes: HashMap<String, Option<Location>> = HashMap::new();
+    let mut locate = |target: &LabelTarget| -> Option<Location> {
+        match target {
+            LabelTarget::Site(site) => Some(Location {
+                uri: Url::from_file_path(&site.file).ok()?,
+                range: span_to_range(site.span),
+            }),
+            LabelTarget::Class(ty) => {
+                let class = analysis.dispatch_class_of(ty, module_index)?;
+                classes
+                    .entry(class)
+                    .or_insert_with_key(|class| {
+                        let def = crate::index::resolve::class_definitions(analysis, origin, module_index, class).into_iter().next()?;
+                        Some(Location { uri: def.to_url()?, range: span_to_range(def.span) })
+                    })
+                    .clone()
+            }
+        }
+    };
     analysis
         .type_hints(position_to_point(range.start)..=position_to_point(range.end), module_index)
         .into_iter()
-        .map(|h| InlayHint {
-            position: point_to_position(h.at),
-            label: InlayHintLabel::String(h.label),
-            kind: Some(InlayHintKind::TYPE),
-            text_edits: None,
-            tooltip: None,
-            padding_left: Some(true),
-            padding_right: None,
-            data: None,
+        .map(|h| {
+            let mut parts: Vec<InlayHintLabelPart> = Vec::new();
+            for p in h.label.parts() {
+                let (text, location) = match p {
+                    LabelPart::Text(text) => (text, None),
+                    LabelPart::Named { text, target } => (text, locate(target)),
+                };
+                match parts.last_mut() {
+                    // A piece that goes nowhere reads as the text around it.
+                    Some(last) if last.location.is_none() && location.is_none() => last.value.push_str(text),
+                    _ => parts.push(InlayHintLabelPart { value: text.clone(), location, ..Default::default() }),
+                }
+            }
+            let label = if parts.iter().any(|p| p.location.is_some()) {
+                InlayHintLabel::LabelParts(parts)
+            } else {
+                InlayHintLabel::String(h.label.to_string())
+            };
+            InlayHint {
+                position: point_to_position(h.at),
+                label,
+                kind: Some(InlayHintKind::TYPE),
+                text_edits: None,
+                tooltip: None,
+                padding_left: Some(true),
+                padding_right: None,
+                data: None,
+            }
         })
         .collect()
 }

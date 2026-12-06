@@ -18,6 +18,7 @@ fn ends_of(fa: &FileAnalysis, name: &str) -> Ends {
 /// "nothing" as the top.
 fn raw_effects(fa: &FileAnalysis, att: &WitnessAttachment) -> ReducedValue {
     let ctx = BagContext {
+        file: None,
         scopes: &fa.scopes,
         symbols: fa.symbols(),
         package_framework: &fa.packages,

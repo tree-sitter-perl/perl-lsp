@@ -1414,7 +1414,10 @@ impl LanguageServer for Backend {
             None => return self.not_ready_or_null(uri),
         };
         let range = params.range;
-        let hints = self.run_query(move |cx| symbols::inlay_hints(&analysis, range, Some(cx.lookup()))).await?;
+        let uri = uri.clone();
+        let hints = self
+            .run_query(move |cx| symbols::inlay_hints(&analysis, &cx.open_docs().key_of(&uri), range, Some(cx.lookup())))
+            .await?;
         if hints.is_empty() {
             Ok(None)
         } else {

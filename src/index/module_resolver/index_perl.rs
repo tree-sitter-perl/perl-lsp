@@ -346,9 +346,10 @@ pub fn index_workspace_with_index(
                     let tree = crate::util::ghost_stats::timed("walk.parse", || parser.parse(&source, None))?;
                     let parse_dur = t_parse.map(|s| s.elapsed()).unwrap_or_default();
                     let t_build = if timing { Some(std::time::Instant::now()) } else { None };
-                    let analysis = crate::util::ghost_stats::timed("walk.build", || {
+                    let mut analysis = crate::util::ghost_stats::timed("walk.build", || {
                         crate::build::builder::build(&tree, source.as_bytes())
                     });
+                    analysis.set_origin(Some(path));
                     let build_dur = t_build.map(|s| s.elapsed()).unwrap_or_default();
                     if timing {
                         crate::util::timings::record_built(

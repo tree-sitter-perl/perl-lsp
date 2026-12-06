@@ -26,7 +26,7 @@ mod plugin_facts;
 pub use plugin_facts::*;
 mod types;
 mod recursion;
-pub use recursion::{close_pass, DefIndex, Naming, RecName, Recursion};
+pub use recursion::{close_pass, DeclSite, DefIndex, DefName, Naming, RecName, Recursion};
 pub use types::*;
 mod dispatch;
 pub use dispatch::*;
@@ -155,6 +155,13 @@ pub struct FileAnalysis {
     /// "resolves to a real directory" is the question that actually matters.
     #[serde(default)]
     pub lib_roots: Vec<String>,
+
+    /// The file this is the analysis of, when it was built from one
+    /// (`set_origin`): what a recursion closed in this file's bag names its
+    /// declarations in (`DeclSite`). A query never reads it to decide
+    /// anything.
+    #[serde(default)]
+    origin: Option<std::path::PathBuf>,
 
     /// Every class or package identity this file's references name that it
     /// does not declare itself, sorted. Minted once in `new` from the refs:

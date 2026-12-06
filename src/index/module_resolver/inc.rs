@@ -276,7 +276,8 @@ pub(super) fn parse_one_provider(
     let parse_dur = t_parse.map(|s| s.elapsed()).unwrap_or_default();
 
     let t_build = if timing { Some(std::time::Instant::now()) } else { None };
-    let analysis = crate::build::builder::build(&tree, source.as_bytes());
+    let mut analysis = crate::build::builder::build(&tree, source.as_bytes());
+    analysis.set_origin(Some(&path));
     let build_dur = t_build.map(|s| s.elapsed()).unwrap_or_default();
     crate::util::timings::record_built(module_name, parse_dur, build_dur);
 

@@ -60,6 +60,20 @@ A variable gets no hint when any of these holds:
   return, and seeing it is how a reader notices a fall-through they didn't
   mean.
 
+## Links
+
+A label is rendered as parts (`TypeLabel`): text, and pieces that name
+something declared (`LabelPart::Named`) — a recursion's back-reference
+(`$n`, `tree()`) by the site its name carries, a class (`Shop::Item`, a
+`Row<Product>`'s row, a ResultSet's base) by the class its type dispatches
+on. Every string surface reads the same walk's text, so a label cannot say
+one thing on the wire and another in hover. The adapter sends a hint whose
+pieces locate as `InlayHintLabel::LabelParts`, each named piece carrying its
+`location` (ctrl/cmd-click jumps there), and every other hint as a plain
+string. A class locates through `class_definitions` — goto-type-definition's
+projection — once per class per request, eagerly: the request has the index
+in hand and the lookup is a candidate-table read plus a symbols scan.
+
 ## Not yet
 
 - `TODO(pack-initializer-kind)`: packs mint no `Initializer`, so their

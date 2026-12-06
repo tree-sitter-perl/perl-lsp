@@ -205,9 +205,12 @@ def answer(server, scene, pos):
             "context": {"diagnostics": here, "only": ["quickfix"]}}))
     if action == "inlay":
         lines = read(server.root, scene["file"]).count("\n")
-        return flatten(server.ask("textDocument/inlayHint", {
+        hints = server.ask("textDocument/inlayHint", {
             "textDocument": doc,
-            "range": {"start": {"line": 0, "character": 0}, "end": {"line": lines, "character": 0}}}))
+            "range": {"start": {"line": 0, "character": 0}, "end": {"line": lines, "character": 0}}})
+        # A label sent as parts reads as their text in order.
+        return flatten([h["label"] if isinstance(h["label"], str) else "".join(p["value"] for p in h["label"])
+                        for h in hints or []])
     if action in HIERARCHY:
         prepare, method, pick = HIERARCHY[action]
         roots = server.ask(prepare, at)

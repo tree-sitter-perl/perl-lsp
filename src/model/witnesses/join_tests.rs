@@ -61,6 +61,7 @@ fn read(bag: &WitnessBag, point: Point) -> ReducedValue {
     }];
     let packages: std::collections::HashMap<String, PackageFacts> = Default::default();
     let ctx = BagContext {
+        file: None,
         scopes: &scopes,
         symbols: &[],
         package_framework: &packages,

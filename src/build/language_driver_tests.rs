@@ -371,6 +371,7 @@ struct op { BASEOP };
     // whose fields are never hinted either.
     let full = crate::lsp::symbols::inlay_hints(
         &fa,
+        &crate::index::open_docs::FileKey::Path(Default::default()),
         tower_lsp::lsp_types::Range {
             start: tower_lsp::lsp_types::Position { line: 0, character: 0 },
             end: tower_lsp::lsp_types::Position { line: 2, character: 0 },

@@ -1068,7 +1068,7 @@ pub(super) struct QueryState {
     holder_table: Vec<Holder>,
     /// What each holder's answer is the value of (`RecName`), by its id:
     /// what a recursion its pass closes into is written by.
-    holder_names: Vec<Option<crate::model::file_analysis::RecName>>,
+    holder_names: Vec<Option<crate::model::file_analysis::DefName>>,
     holder_ids: std::collections::HashMap<Holder, u32, ahash::RandomState>,
     /// `Holder::Candidate`'s answers, by index; `None` once remembered.
     unsettled_candidates: Vec<Option<UnsettledCandidate>>,
@@ -1112,16 +1112,21 @@ impl<'a> Closing<'a> {
 }
 
 /// What the value `q` asks for is the value of, read against `q`'s own bag.
-fn recursion_name(q: &ReducerQuery) -> Option<crate::model::file_analysis::RecName> {
-    q.attachment.recursion_name(q.context.map_or(&[][..], |ctx| ctx.symbols))
+fn recursion_name(q: &ReducerQuery) -> Option<crate::model::file_analysis::DefName> {
+    match q.context {
+        Some(ctx) => q.attachment.recursion_name(ctx.symbols, ctx.file),
+        None => q.attachment.recursion_name(&[], None),
+    }
 }
 
-/// What a fan-out that answers a return is the return of.
-fn fan_out_name(key: &FanOutKey) -> Option<crate::model::file_analysis::RecName> {
+/// What a fan-out that answers a return is the return of. A fan-out spans
+/// files, so it names no one declaration.
+fn fan_out_name(key: &FanOutKey) -> Option<crate::model::file_analysis::DefName> {
+    use crate::model::file_analysis::{DefName, RecName};
     match &key.0 {
-        FanOut::Class(attachment) => attachment.recursion_name(&[]),
+        FanOut::Class(attachment) => attachment.recursion_name(&[], None),
         FanOut::Free { names, ask: FreeAsk::Returns { constructs: None } } => {
-            names.first().map(|n| crate::model::file_analysis::RecName::Returns(n.clone()))
+            names.first().map(|n| DefName::new(RecName::Returns(n.clone()), None))
         }
         FanOut::Free { .. } => None,
     }
@@ -1292,7 +1297,7 @@ impl QueryState {
         value: &ReducedValue,
         taint: u32,
         holder: impl Fn() -> Holder,
-        name: impl FnOnce() -> Option<crate::model::file_analysis::RecName>,
+        name: impl FnOnce() -> Option<crate::model::file_analysis::DefName>,
     ) {
         let named = self.frame_names.keys().max().copied();
         if let (Some(named), ReducedValue::Type(t)) = (named, value) {
@@ -1339,7 +1344,7 @@ impl QueryState {
         }
     }
 
-    fn holder_id(&mut self, h: Holder, name: impl FnOnce() -> Option<crate::model::file_analysis::RecName>) -> u32 {
+    fn holder_id(&mut self, h: Holder, name: impl FnOnce() -> Option<crate::model::file_analysis::DefName>) -> u32 {
         if let Some(&id) = self.holder_ids.get(&h) {
             return id;
         }
@@ -1367,7 +1372,7 @@ impl QueryState {
         name: u32,
         body: Option<InferredType>,
         closing: &Closing,
-        answer: Option<crate::model::file_analysis::RecName>,
+        answer: Option<crate::model::file_analysis::DefName>,
     ) -> Option<InferredType> {
         let mut holders = self.holders.remove(&name).unwrap_or_default();
         // One answer reaches a pass's list more than once: when it is
@@ -2930,6 +2935,7 @@ impl ReducerRegistry {
                 |full: &std::sync::Arc<crate::model::file_analysis::FileAnalysis>,
                  state: &mut _| {
                     let cached_ctx = BagContext {
+                        file: full.origin(),
                         scopes: &full.scopes,
                         symbols: full.symbols(),
                         package_framework: &full.packages,
@@ -3305,6 +3311,7 @@ impl ReducerRegistry {
                 if super::verify_absent_conclusions() {
                     let full = idx.bag_present(cached);
                     let local_ctx = BagContext {
+                        file: full.origin(),
                         scopes: &full.scopes,
                         symbols: full.symbols(),
                         package_framework: &full.packages,
@@ -5176,6 +5183,7 @@ impl ReducerRegistry {
         let ask = |full: &Arc<FileAnalysis>, sym: SymbolId, state: &mut QueryState| {
             state.pins.push(Arc::clone(full));
             let cached_ctx = BagContext {
+                file: full.origin(),
                 scopes: &full.scopes,
                 symbols: full.symbols(),
                 package_framework: &full.packages,
