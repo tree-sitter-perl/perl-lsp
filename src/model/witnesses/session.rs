@@ -52,6 +52,8 @@ struct CandidateKey {
     attachment: WitnessAttachment,
     receiver: Option<String>,
     arity: Option<u32>,
+    /// `CallArgs::types_key`.
+    args: Option<super::reducers::ArgTypes>,
     point: Option<ReadPoint>,
     framework: FrameworkFact,
 }
@@ -68,6 +70,8 @@ pub struct ConsultVerdictKey {
     pub attachment: WitnessAttachment,
     pub receiver: Option<String>,
     pub arity: Option<u32>,
+    /// `CallArgs::types_key`.
+    pub args: Option<super::reducers::ArgTypes>,
     pub framework: FrameworkFact,
 }
 
@@ -80,6 +84,7 @@ impl ConsultVerdictKey {
             attachment: q.attachment.clone(),
             receiver: q.keyed().receiver.as_ref().map(|t| format!("{t:?}")),
             arity: q.keyed().arity_hint,
+            args: q.keyed().args.types_key(),
             framework: q.framework,
         }
     }
@@ -488,6 +493,7 @@ pub(super) fn remember_candidate_verdict(
             attachment: key.attachment.clone(),
             receiver: key.receiver.clone(),
             arity: key.arity,
+            args: key.args.clone(),
             point: None,
             framework: key.framework,
         };
@@ -502,6 +508,7 @@ fn candidate_key(path: u32, q: &ReducerQuery) -> CandidateKey {
         attachment: q.attachment.clone(),
         receiver: q.keyed().receiver.as_ref().map(|t| format!("{t:?}")),
         arity: q.keyed().arity_hint,
+        args: q.keyed().args.types_key(),
         point: q.keyed().point,
         framework: q.framework,
     }

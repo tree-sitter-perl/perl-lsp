@@ -55,7 +55,7 @@ pub type SharedSeq = Shared<Held>;
 /// value of its own, because it is never handed one. [`Held::new`] is the
 /// one way in, and holds a value that is a recursion read one level out as
 /// that recursion, so a shape is spelled one way however it was reached.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Held(Box<InferredType>);
 
@@ -309,6 +309,18 @@ impl<T: Ord + HoldsShared> Ord for Shared<T> {
     }
 }
 
+/// Consistent with `PartialEq`: by content, except that a list nesting
+/// shared lists hashes only its length, since hashing through shared parts
+/// would walk a shape once per path to it.
+impl<T: std::hash::Hash + HoldsShared> std::hash::Hash for Shared<T> {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.0.len().hash(h);
+        if !self.nests() {
+            self.0.hash(h)
+        }
+    }
+}
+
 impl<T: PartialEq + HoldsShared> PartialEq for Shared<T> {
     fn eq(&self, other: &Self) -> bool {
         if std::sync::Arc::ptr_eq(&self.0, &other.0) {
@@ -416,7 +428,7 @@ pub enum MarkScope {
     Class,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum InferredType {
     /// `$p = Point->new(...)` — variable is an instance of ClassName.
     ClassName(String),
@@ -626,7 +638,7 @@ pub enum InferredType {
 /// Which builtin minted a [`InferredType::RefTagOf`] — what its string can
 /// say: `ref` a reftype token or a class, `reftype` only a token, `blessed`
 /// only a class.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Hash, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum RefTagFn {
     Ref,
     RefType,
@@ -646,7 +658,7 @@ impl RefTagFn {
 /// The arms of an [`InferredType::Union`]. The field is private so the
 /// canonical form is the constructor's job, not every caller's: the one
 /// way in is [`join`].
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct UnionArms(pub(super) Vec<InferredType>);
 
@@ -682,7 +694,7 @@ impl UnionArms {
 /// **Match invariant: never `_ => …` arms.** Every consumer
 /// explicitly handles every variant. The compiler enforces this
 /// when the (deferred) `Plugin` escape hatch lands.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ParametricType {
     /// DBIC `$schema->resultset('Foo')` shape. `base` is the
     /// resolved resultset class (default
@@ -731,7 +743,7 @@ pub enum ParametricType {
 /// What a `resultset(...)` argument names, decided where it is read: a
 /// package name (qualified, or a package the file declares) is the row
 /// CLASS; anything else is a source MONIKER the schema registered.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum RowSource {
     Class(String),
     Moniker { moniker: String, schema: Option<String> },
@@ -1398,12 +1410,16 @@ impl InferredType {
     }
 
     /// A new value of this value's class: the class and its class marks,
-    /// none of this value's own.
-    pub fn constructed(self) -> InferredType {
+    /// none of this value's own. A `ref`/`blessed` string's class is the
+    /// one it names (`bless {}, ref $x`); a value naming no class builds
+    /// nothing.
+    pub fn constructed(self) -> Option<InferredType> {
         let class = self.class_marks();
         match self {
-            InferredType::Branded { base, .. } => InferredType::branded(*base, class),
-            other => other,
+            InferredType::Branded { base, .. } => Some(InferredType::branded(*base, class)),
+            InferredType::RefTagOf { names, .. } => names.and_then(|c| c.constructed()),
+            other if other.class_name().is_some() || other.as_parametric().is_some() => Some(other),
+            _ => None,
         }
     }
 
