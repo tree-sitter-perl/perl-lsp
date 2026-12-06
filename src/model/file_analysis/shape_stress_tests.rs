@@ -543,6 +543,27 @@ fn tower(depth: usize, leaf: InferredType) -> InferredType {
     })
 }
 
+/// A pass whose answer does not hold its own name is no recursion: each
+/// hold of the name is the answer, joined in where the name was one of the
+/// values a holder may be, put in its slot where a shape held it, and gone
+/// where the pass answered nothing.
+#[test]
+fn a_pass_whose_answer_does_not_hold_it_closes_by_substitution() {
+    let n = InferredType::pending(7, None);
+    let foo = InferredType::ClassName("Foo".into());
+    let bar = InferredType::ClassName("Bar".into());
+    let either = join(&foo, &n, &Unordered);
+    let slot = tower(2, n.clone());
+    let closed = close_pass(7, Some(&bar), &[&n, &either, &slot], &Unordered);
+    assert_eq!(closed.value, Some(bar.clone()));
+    assert_eq!(closed.holders[0], Some(bar.clone()));
+    assert_eq!(closed.holders[1], Some(join(&foo, &bar, &Unordered)));
+    assert_eq!(closed.holders[2], Some(tower(2, bar.clone())));
+    let nothing = close_pass(7, None, &[&n, &either], &Unordered);
+    assert_eq!(nothing.value, None);
+    assert_eq!(nothing.holders, vec![None, Some(foo)]);
+}
+
 /// Every walk over a value goes as deep as the value does, on whatever
 /// stack it is given: comparison, printing, the wire, the node walks, the
 /// join, rendering, closing a pass over it, and dropping it.

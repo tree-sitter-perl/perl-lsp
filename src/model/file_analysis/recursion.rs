@@ -352,6 +352,26 @@ pub struct Closed {
 /// a holder holds that recursion; all of them are settled on one graph, so
 /// what they share is walked once.
 pub fn close_pass(pass: u32, body: Option<&InferredType>, holders: &[&InferredType], order: &dyn TypeOrder) -> Closed {
+    // A body that does not hold its own name makes no recursion. A holder
+    // that holds the name only among the values it may be (`A | N`) then
+    // takes the body in its place by the lattice's join, with no graph to
+    // settle; one that holds it inside a slot is read on the graph.
+    if !body.is_some_and(|b| b.passes_named().contains(&pass)) {
+        let at_head = holders
+            .iter()
+            .map(|h| match h.without_pass(pass) {
+                None => Some(body.cloned()),
+                Some(rest) if rest.passes_named().contains(&pass) => None,
+                Some(rest) => Some(Some(match body {
+                    Some(b) => super::types::join(&rest, b, order),
+                    None => rest,
+                })),
+            })
+            .collect::<Option<Vec<_>>>();
+        if let Some(holders) = at_head {
+            return Closed { value: body.cloned(), holders };
+        }
+    }
     let mut ignore = |_: &dyn Fn() -> Widening| {};
     let mut g = Graph::new(order, &mut ignore);
     let root = match body {
