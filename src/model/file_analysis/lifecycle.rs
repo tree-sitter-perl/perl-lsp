@@ -749,7 +749,8 @@ impl FileAnalysis {
                                     crate::model::witnesses::FrameworkFact::Plain,
                                 ), Some(&ctx))
                                 .with_arity(arity.map(|n| n as u32))
-                                .with_receiver(Some(recv.clone()));
+                                .with_receiver(Some(recv.clone()))
+                                .with_args(crate::model::witnesses::CallArgs::passed(Vec::new()));
                             let reg = crate::model::witnesses::ReducerRegistry::with_defaults();
                             crate::util::ghost_stats::count(
                                 match reg.query(&self.witnesses, &q) {
