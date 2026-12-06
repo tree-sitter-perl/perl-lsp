@@ -36,7 +36,8 @@ pub fn query_sub_return_type(
         let att = WitnessAttachment::Symbol(sym.id);
         let q = ReducerQuery::new(&att, FrameworkFact::Plain, context)
             .with_arity(arity_hint)
-            .with_receiver(receiver.clone());
+            .with_receiver(receiver.clone())
+            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new()));
         match reg.query(bag, &q) {
             ReducedValue::Type(t) => return Some(t),
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
@@ -57,7 +58,8 @@ pub fn query_sub_return_type(
                 .or_else(|| Some(InferredType::ClassName(class.clone())));
             let q = ReducerQuery::new(&att, FrameworkFact::Plain, context)
                 .with_arity(arity_hint)
-                .with_receiver(effective_receiver);
+                .with_receiver(effective_receiver)
+                .with_args(crate::model::witnesses::CallArgs::passed(Vec::new()));
             match reg.query(bag, &q) {
                 ReducedValue::Type(t) => return Some(t),
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
