@@ -1269,7 +1269,7 @@ impl ReducerRegistry {
                         framework: q.framework,
                         arity_hint: None,
                         receiver: None,
-                        args: Vec::new(),
+                        args: Default::default(),
                         context: q.context,
                     };
                     let set: Vec<(String, String)> = match &*self.query_rec(bag, &sub_q, state) {
