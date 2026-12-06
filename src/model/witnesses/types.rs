@@ -381,6 +381,34 @@ impl WitnessAttachment {
         )
     }
 
+    /// What a value this attachment answers is the value of, for a
+    /// recursion closed on it to be written by (`RecName`): a variable, or
+    /// what a callable returns. `symbols` are those of the attachment's own
+    /// bag; a symbol not among them names nothing.
+    pub fn recursion_name(&self, symbols: &[crate::model::file_analysis::Symbol]) -> Option<crate::model::file_analysis::RecName> {
+        use crate::model::file_analysis::{Binding, RecName, SymKind};
+        let symbol = |sid: &SymbolId| symbols.get(sid.0 as usize).filter(|s| s.id == *sid);
+        match self {
+            WitnessAttachment::Variable { name, .. } => Some(RecName::Variable(name.clone())),
+            WitnessAttachment::Place(place) | WitnessAttachment::Join { place, .. } if place.path.is_empty() => {
+                match &place.root {
+                    Binding::Lexical(sid) => symbol(sid).map(|s| RecName::Variable(s.name.clone())),
+                    Binding::Package(_, name) => Some(RecName::Variable(name.clone())),
+                    Binding::Receiver(_) | Binding::Arguments(_) => None,
+                }
+            }
+            WitnessAttachment::Symbol(sid) | WitnessAttachment::SymbolReturnArm(sid) => {
+                symbol(sid).and_then(|s| match s.kind {
+                    SymKind::Sub | SymKind::Method => Some(RecName::Returns(s.name.clone())),
+                    SymKind::Variable => Some(RecName::Variable(s.name.clone())),
+                    _ => None,
+                })
+            }
+            WitnessAttachment::Member { name, aspect: MemberAspect::Returns, .. } => Some(RecName::Returns(name.clone())),
+            _ => None,
+        }
+    }
+
     /// The binding whose whole value this attachment states facts about.
     pub fn variable_binding(&self) -> Option<&crate::model::file_analysis::Binding> {
         match self {

@@ -554,14 +554,56 @@ fn a_pass_whose_answer_does_not_hold_it_closes_by_substitution() {
     let bar = InferredType::ClassName("Bar".into());
     let either = join(&foo, &n, &Unordered);
     let slot = tower(2, n.clone());
-    let closed = close_pass(7, Some(&bar), &[&n, &either, &slot], &Unordered);
+    let closed = close_pass(7, Some(&bar), &[&n, &either, &slot], &Default::default(), &Unordered);
     assert_eq!(closed.value, Some(bar.clone()));
     assert_eq!(closed.holders[0], Some(bar.clone()));
     assert_eq!(closed.holders[1], Some(join(&foo, &bar, &Unordered)));
     assert_eq!(closed.holders[2], Some(tower(2, bar.clone())));
-    let nothing = close_pass(7, None, &[&n, &either], &Unordered);
+    let nothing = close_pass(7, None, &[&n, &either], &Default::default(), &Unordered);
     assert_eq!(nothing.value, None);
     assert_eq!(nothing.holders, vec![None, Some(foo)]);
+}
+
+/// A recursion's shape is named by what the closing pass said it is the
+/// value of: the answer's name, or a holder's. Two names for one shape are
+/// no name, and a label then writes the binder.
+#[test]
+fn a_closed_shape_is_named_by_the_one_value_it_is() {
+    let words = |name: &RecName| match name {
+        RecName::Variable(v) => v.clone(),
+        RecName::Returns(f) => format!("{f}()"),
+    };
+    struct Words<'a>(&'a dyn Fn(&RecName) -> String);
+    impl TypeWords for Words<'_> {
+        fn tag(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn back_reference(&self, name: &RecName) -> Option<String> {
+            Some((self.0)(name))
+        }
+    }
+    let label = |t: &InferredType| format_type_in(t, &Words(&words), TypeDetail::Label);
+    let list = |pass: u32| InferredType::HashWithKeys {
+        keys: vec![
+            ("head".to_string(), Some(Held::new(InferredType::Numeric))),
+            ("tail".to_string(), Some(Held::raw(InferredType::pending(pass, None)))),
+        ]
+        .into(),
+        open: false,
+    };
+    let named = |answer: Option<RecName>, holders: Vec<Option<RecName>>| Naming { answer, holders };
+    let n = RecName::Variable("$n".into());
+    let m = RecName::Variable("$m".into());
+    let by_answer = close_pass(7, Some(&list(7)), &[], &named(Some(n.clone()), vec![]), &Unordered).value.expect("closed");
+    assert_eq!(label(&by_answer), "{ head: Numeric, tail: $n }");
+    let held = list(7);
+    let by_holder = close_pass(7, Some(&list(7)), &[&held], &named(None, vec![Some(m.clone())]), &Unordered);
+    assert_eq!(label(by_holder.holders[0].as_ref().expect("held")), "{ head: Numeric, tail: $m }");
+    let twice = close_pass(7, Some(&list(7)), &[&held], &named(Some(n), vec![Some(m)]), &Unordered).value.expect("closed");
+    assert_eq!(label(&twice), "μT1. { head: Numeric, tail: T1 }");
+    // The name is no part of the type.
+    assert_eq!(twice, by_answer);
+    assert_eq!(format_type_shape(&by_answer), "μT1. { head: Numeric, tail: T1 }");
 }
 
 /// Every walk over a value goes as deep as the value does, on whatever
@@ -601,14 +643,14 @@ fn a_walk_is_as_deep_as_its_value_on_any_stack() {
             assert!(format_type_shape(&joined).len() > JOINED);
 
             let looped = tower(DEPTH, InferredType::pending(7, None));
-            let closed = close_pass(7, Some(&looped), &[&looped], &Unordered);
+            let closed = close_pass(7, Some(&looped), &[&looped], &Default::default(), &Unordered);
             let value = closed.value.expect("the pass holds itself");
             assert!(!value.names_a_pass());
             assert!(closed.holders[0].as_ref() == Some(&value));
             assert!(wire(&value) > DEPTH);
             assert!(format_type_shape(&value).len() > DEPTH);
             let short_loop = tower(JOINED, InferredType::pending(7, None));
-            let short_value = close_pass(7, Some(&short_loop), &[], &Unordered).value.expect("the pass holds itself");
+            let short_value = close_pass(7, Some(&short_loop), &[], &Default::default(), &Unordered).value.expect("the pass holds itself");
             assert!(join(&short_value, &short, &Unordered).is_known());
 
             drop((a, b, other, swapped, joined, looped, closed.holders, value, short_value));
@@ -636,7 +678,8 @@ fn a_label_writes_a_shapes_keys_and_elides_past_its_room() {
     assert_eq!(label("wide"), "{ a: Numeric, b: Numeric, c: Numeric, d: Numeric, … }");
     assert_eq!(label("deep"), "{ name: String, limits: { depth: Numeric, burst: {…} } }");
     assert_eq!(shape(&fa, "deep"), "{ name: String, limits: { depth: Numeric, burst: { size: Numeric } } }");
-    assert_eq!(label("node"), "μT1. { job: String, next: T1 }");
+    // What a value holds of itself is written by what it is the value of.
+    assert_eq!(label("node"), "{ job: String, next: node() }");
     // A recursion that starts past the label's room is elided with it.
     assert_eq!(label("far"), "{ a: { b: … } }");
     assert_eq!(label("none"), "HashRef");

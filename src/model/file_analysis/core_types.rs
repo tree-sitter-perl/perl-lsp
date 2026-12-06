@@ -1511,7 +1511,7 @@ impl Symbol {
     /// member hover, inlay hints, and signature help all render through it, so
     /// the pointer stars can't vanish on some surfaces and not others.
     pub fn display_type(&self, ty: &InferredType) -> String {
-        self.display_type_with(ty, &|_| None)
+        self.display_type_with(ty, &super::completion::EngineWords)
     }
 
     /// `display_type` through a language's type vocabulary

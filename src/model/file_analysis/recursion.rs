@@ -16,10 +16,80 @@ use std::collections::{BTreeMap, HashMap};
 /// holds a value complete in itself. Built only by [`Graph`], so the defs
 /// are minimal and in canonical order, and the fields stay private: nothing
 /// outside this module can make one, or read into one without opening it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Recursion {
     defs: Shared<InferredType>,
     root: u32,
+    names: DefNames,
+}
+
+impl std::fmt::Debug for Recursion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Recursion").field("defs", &self.defs).field("root", &self.root).finish()
+    }
+}
+
+/// What a shape of a recursion is the value of, as the pass that closed the
+/// cycle knew it: a variable, or what a callable returns. A human surface
+/// writes a back-reference by it (`tail: $n`); the spelling is the
+/// language's (`LanguageConventions::back_reference`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum RecName {
+    /// A variable, by its name as the extractor minted it (sigil and all).
+    Variable(String),
+    /// What the callable of this name returns.
+    Returns(String),
+}
+
+/// The name of each def of a recursion, by its place in `defs`; empty when
+/// none has one. Presentation only: two recursions that differ only in
+/// their names are one type, so names never split a union, a memo entry or
+/// a hash bucket — every comparison here is `Equal`.
+///
+/// Shared like the defs, so the wire writes a recursion's names once
+/// however many terms hold it.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+struct DefNames(Option<Shared<Option<RecName>>>);
+
+impl super::types::HoldsShared for Option<RecName> {
+    fn holds_shared(&self) -> bool {
+        false
+    }
+}
+
+impl DefNames {
+    fn of(names: Vec<Option<RecName>>) -> DefNames {
+        DefNames(names.iter().any(Option::is_some).then(|| Shared::new(names)))
+    }
+
+    fn get(&self, i: u32) -> Option<&RecName> {
+        self.0.as_ref()?.get(i as usize)?.as_ref()
+    }
+}
+
+impl PartialEq for DefNames {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for DefNames {}
+
+impl PartialOrd for DefNames {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for DefNames {
+    fn cmp(&self, _: &Self) -> std::cmp::Ordering {
+        std::cmp::Ordering::Equal
+    }
+}
+
+impl std::hash::Hash for DefNames {
+    fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
 }
 
 /// A shape of the enclosing [`Recursion`], by its place in `defs`.
@@ -41,13 +111,19 @@ impl Recursion {
         self.root
     }
 
+    /// What the def at `i` is the value of, where the pass that closed it
+    /// knew one.
+    pub(super) fn name_of(&self, i: u32) -> Option<&RecName> {
+        self.names.get(i)
+    }
+
     /// The shape at the root, each slot that refers into the cycle holding
     /// the cycle read from there: one level, which is all a read needs.
     pub(super) fn open(&self) -> InferredType {
         let def = &self.defs[self.root as usize];
         def.map_slots(&mut |s| match s.term() {
             InferredType::RecVar(i) => {
-                Some(Held::raw(InferredType::Rec(Recursion { defs: self.defs.clone(), root: i.0 })))
+                Some(Held::raw(InferredType::Rec(Recursion { defs: self.defs.clone(), root: i.0, names: self.names.clone() })))
             }
             _ => None,
         })
@@ -267,7 +343,7 @@ pub(super) fn fold(value: InferredType) -> Held {
         }
         if let InferredType::Rec(r) = s.term() {
             found = (0..r.defs.len() as u32)
-                .map(|root| Recursion { defs: r.defs.clone(), root })
+                .map(|root| Recursion { defs: r.defs.clone(), root, names: r.names.clone() })
                 .find(|r| r.opens_to(&value));
         }
     });
@@ -337,6 +413,14 @@ fn join_held(x: &Held, y: &Held, order: &dyn TypeOrder, trace: &mut dyn FnMut(&d
     Held::new(join_traced(&x.open(), &y.open(), order, trace))
 }
 
+/// What a closing pass's values are the values of: its answer, and each of
+/// its holders by its place in the holders.
+#[derive(Default)]
+pub struct Naming {
+    pub answer: Option<RecName>,
+    pub holders: Vec<Option<RecName>>,
+}
+
 /// What a pass that has closed settled on, and what held its name.
 pub struct Closed {
     /// The pass's value: `None` when it answered nothing but itself.
@@ -351,7 +435,17 @@ pub struct Closed {
 /// the pass's value, so the answer is the recursion its own holds make, and
 /// a holder holds that recursion; all of them are settled on one graph, so
 /// what they share is walked once.
-pub fn close_pass(pass: u32, body: Option<&InferredType>, holders: &[&InferredType], order: &dyn TypeOrder) -> Closed {
+///
+/// `names` says what the answer and each holder are the values of, where
+/// the asker knows (`Naming`): a shape of the recursion they settle into
+/// is named by them.
+pub fn close_pass(
+    pass: u32,
+    body: Option<&InferredType>,
+    holders: &[&InferredType],
+    names: &Naming,
+    order: &dyn TypeOrder,
+) -> Closed {
     // A body that does not hold its own name makes no recursion. A holder
     // that holds the name only among the values it may be (`A | N`) then
     // takes the body in its place by the lattice's join, with no graph to
@@ -379,7 +473,11 @@ pub fn close_pass(pass: u32, body: Option<&InferredType>, holders: &[&InferredTy
         None => g.push(Source::Term(nothing(), None)),
     };
     g.env.insert(pass, root);
+    g.name(root, names.answer.as_ref());
     let held: Vec<usize> = holders.iter().map(|h| g.term_node(h, None)).collect();
+    for (&h, name) in held.iter().zip(&names.holders) {
+        g.name(h, name.as_ref());
+    }
     let mut roots = vec![root];
     roots.extend(&held);
     let settled = g.settle(&roots);
@@ -391,9 +489,10 @@ pub fn close_pass(pass: u32, body: Option<&InferredType>, holders: &[&InferredTy
 
 /// The canonical recursion of each def of `defs`, which a rewrite changed:
 /// two of its shapes may now be the same value.
-pub(super) fn recanon(defs: &Shared<InferredType>) -> Vec<InferredType> {
+pub(super) fn recanon(defs: &Shared<InferredType>, of: &Recursion) -> Vec<InferredType> {
     let mut ignore = |_: &dyn Fn() -> Widening| {};
     let mut g = Graph::new(&Unordered, &mut ignore);
+    g.def_names.insert(defs.addr(), of.names.clone());
     let roots: Vec<usize> = (0..defs.len() as u32).map(|i| g.def_node(defs, i)).collect();
     let settled = g.settle(&roots);
     let mut read = Readback::new(&g, &settled);
@@ -417,6 +516,8 @@ struct Node {
     /// A value with no recursion in it: never read into unless joined.
     atom: bool,
     expanding: bool,
+    /// What the node is the value of, where something said.
+    names: Vec<RecName>,
 }
 
 /// The values under settlement as a graph: a node per shape, an edge per
@@ -438,6 +539,8 @@ struct Graph<'o, 't> {
     env: HashMap<u32, usize, ahash::RandomState>,
     /// Lists found to hold a recursion or a closing pass, or none.
     recursive: HashMap<usize, bool, ahash::RandomState>,
+    /// Each recursion's names, by its defs.
+    def_names: HashMap<usize, DefNames, ahash::RandomState>,
 }
 
 struct Settled {
@@ -449,6 +552,9 @@ struct Settled {
     kids: Vec<Vec<u32>>,
     /// Each class's label, ranked by the label's own order.
     label: Vec<u32>,
+    /// What each class is the value of: the one name its nodes were given,
+    /// and none where they were given none or several.
+    name: Vec<Option<RecName>>,
 }
 
 impl<'o, 't> Graph<'o, 't> {
@@ -462,17 +568,30 @@ impl<'o, 't> Graph<'o, 't> {
             joins: Default::default(),
             env: Default::default(),
             recursive: Default::default(),
+            def_names: Default::default(),
         }
     }
 
     fn push(&mut self, source: Source) -> usize {
-        self.nodes.push(Node { source, skel: None, atom: false, expanding: false });
+        self.nodes.push(Node { source, skel: None, atom: false, expanding: false, names: Vec::new() });
         self.nodes.len() - 1
+    }
+
+    /// Say what node `id` is the value of.
+    fn name(&mut self, id: usize, name: Option<&RecName>) {
+        if let Some(name) = name {
+            if !self.nodes[id].names.contains(name) {
+                self.nodes[id].names.push(name.clone());
+            }
+        }
     }
 
     fn term_node(&mut self, term: &InferredType, ctx: Option<&Shared<InferredType>>) -> usize {
         match term {
-            InferredType::Rec(r) => self.def_node(&r.defs, r.root),
+            InferredType::Rec(r) => {
+                self.def_names.entry(r.defs.addr()).or_insert_with(|| r.names.clone());
+                self.def_node(&r.defs, r.root)
+            }
             InferredType::RecVar(i) => {
                 let defs = ctx.expect("a back-reference stands inside its recursion").clone();
                 self.def_node(&defs, i.0)
@@ -497,6 +616,8 @@ impl<'o, 't> Graph<'o, 't> {
         }
         let id = self.push(Source::Def(defs.clone(), i));
         self.defs.insert(key, id);
+        let name = self.def_names.get(&defs.addr()).and_then(|n| n.get(i)).cloned();
+        self.name(id, name.as_ref());
         id
     }
 
@@ -775,7 +896,17 @@ impl<'o, 't> Graph<'o, 't> {
         }
         let class_kids = rep.iter().map(|id| kids[id].iter().map(|&k| class[k]).collect()).collect();
         let label = rep.iter().map(|id| label_of[id]).collect();
-        Settled { class, rep, kids: class_kids, label }
+        let mut names: Vec<Vec<&RecName>> = vec![Vec::new(); count];
+        for &id in &live {
+            let of = &mut names[class[id] as usize];
+            for n in &self.nodes[id].names {
+                if !of.contains(&n) {
+                    of.push(n);
+                }
+            }
+        }
+        let name = names.into_iter().map(|n| if let [only] = n[..] { Some(only.clone()) } else { None }).collect();
+        Settled { class, rep, kids: class_kids, label, name }
     }
 }
 
@@ -788,7 +919,7 @@ struct Readback<'g, 'o, 't> {
     cyclic: Vec<bool>,
     terms: Vec<Option<InferredType>>,
     /// Each cycle's recursion: its defs, and where each class stands in them.
-    recursions: HashMap<u32, (Shared<InferredType>, HashMap<u32, u32, ahash::RandomState>), ahash::RandomState>,
+    recursions: HashMap<u32, (Shared<InferredType>, HashMap<u32, u32, ahash::RandomState>, DefNames), ahash::RandomState>,
 }
 
 impl<'g, 'o, 't> Readback<'g, 'o, 't> {
@@ -882,8 +1013,8 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
             if self.is_atom(class) {
                 self.skel(class).clone()
             } else if self.cyclic[class as usize] {
-                let (defs, at) = self.recursion(self.scc[class as usize]);
-                InferredType::Rec(Recursion { defs, root: at[&class] })
+                let (defs, at, names) = self.recursion(self.scc[class as usize]);
+                InferredType::Rec(Recursion { defs, root: at[&class], names })
             } else {
                 self.filled(class, &mut |r, kid| r.term(kid))
             }
@@ -905,7 +1036,7 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
     /// from is the one whose reading is least: no two shapes of a minimal
     /// cycle read alike, so the order depends on the cycle alone, never on
     /// which shape a value reached it by.
-    fn recursion(&mut self, scc: u32) -> (Shared<InferredType>, HashMap<u32, u32, ahash::RandomState>) {
+    fn recursion(&mut self, scc: u32) -> (Shared<InferredType>, HashMap<u32, u32, ahash::RandomState>, DefNames) {
         if let Some(known) = self.recursions.get(&scc) {
             return known.clone();
         }
@@ -967,8 +1098,9 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
                 })
             })
             .collect();
-        self.recursions.insert(scc, (defs.clone(), at.clone()));
-        (defs, at)
+        let names = DefNames::of(order.iter().map(|&c| self.s.name[c as usize].clone()).collect());
+        self.recursions.insert(scc, (defs.clone(), at.clone(), names.clone()));
+        (defs, at, names)
     }
 }
 

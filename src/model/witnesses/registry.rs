@@ -1066,6 +1066,9 @@ pub(super) struct QueryState {
     /// Each remembered answer that has held a pass, once, so a pass's list
     /// is a list of small ids that dedup without hashing a key.
     holder_table: Vec<Holder>,
+    /// What each holder's answer is the value of (`RecName`), by its id:
+    /// what a recursion its pass closes into is written by.
+    holder_names: Vec<Option<crate::model::file_analysis::RecName>>,
     holder_ids: std::collections::HashMap<Holder, u32, ahash::RandomState>,
     /// `Holder::Candidate`'s answers, by index; `None` once remembered.
     unsettled_candidates: Vec<Option<UnsettledCandidate>>,
@@ -1108,10 +1111,26 @@ impl<'a> Closing<'a> {
     }
 }
 
+/// What the value `q` asks for is the value of, read against `q`'s own bag.
+fn recursion_name(q: &ReducerQuery) -> Option<crate::model::file_analysis::RecName> {
+    q.attachment.recursion_name(q.context.map_or(&[][..], |ctx| ctx.symbols))
+}
+
+/// What a fan-out that answers a return is the return of.
+fn fan_out_name(key: &FanOutKey) -> Option<crate::model::file_analysis::RecName> {
+    match &key.0 {
+        FanOut::Class(attachment) => attachment.recursion_name(&[]),
+        FanOut::Free { names, ask: FreeAsk::Returns { constructs: None } } => {
+            names.first().map(|n| crate::model::file_analysis::RecName::Returns(n.clone()))
+        }
+        FanOut::Free { .. } => None,
+    }
+}
+
 /// A pass's answer so far with its own holds closed: what a read into the
 /// pass reads, at any depth.
 fn settled_so_far(name: u32, so_far: &InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
-    crate::model::file_analysis::close_pass(name, Some(so_far), &[], order).value
+    crate::model::file_analysis::close_pass(name, Some(so_far), &[], &Default::default(), order).value
 }
 
 impl QueryState {
@@ -1153,7 +1172,7 @@ impl QueryState {
                         Some(ReducedValue::Type(t)) => t.without_pass(name),
                         Some(ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None) | None => None,
                     };
-                    s.close_pass_over(name, body, closing).map(ReducedValue::Type)
+                    s.close_pass_over(name, body, closing, fan_out_name(&key)).map(ReducedValue::Type)
                 }
                 (_, _) => v,
             }
@@ -1167,7 +1186,7 @@ impl QueryState {
             }
         };
         if let Some(v) = &v {
-            self.note_holder(v, taint, || Holder::FanOut(memo_key.clone()));
+            self.note_holder(v, taint, || Holder::FanOut(memo_key.clone()), || fan_out_name(&memo_key.0));
         }
         self.fan_out_memo
             .insert(memo_key, (std::sync::Arc::new(v.clone().unwrap_or(ReducedValue::None)), effect, taint));
@@ -1268,13 +1287,19 @@ impl QueryState {
 
     /// Note a remembered answer under each open pass it holds by name. Only
     /// one cut at or above a frame that has a name can hold one.
-    fn note_holder(&mut self, value: &ReducedValue, taint: u32, holder: impl Fn() -> Holder) {
+    fn note_holder(
+        &mut self,
+        value: &ReducedValue,
+        taint: u32,
+        holder: impl Fn() -> Holder,
+        name: impl FnOnce() -> Option<crate::model::file_analysis::RecName>,
+    ) {
         let named = self.frame_names.keys().max().copied();
         if let (Some(named), ReducedValue::Type(t)) = (named, value) {
             if taint <= named {
                 let passes = t.passes_named();
                 if !passes.is_empty() {
-                    let id = self.holder_id(holder());
+                    let id = self.holder_id(holder(), name);
                     for pass in passes {
                         self.holders.entry(pass).or_default().push(id);
                     }
@@ -1308,18 +1333,19 @@ impl QueryState {
             key: key.clone(),
             value: std::sync::Arc::new(value.clone()),
         }));
-        let id = self.holder_id(Holder::Candidate(at));
+        let id = self.holder_id(Holder::Candidate(at), || None);
         for pass in named {
             self.holders.entry(pass).or_default().push(id);
         }
     }
 
-    fn holder_id(&mut self, h: Holder) -> u32 {
+    fn holder_id(&mut self, h: Holder, name: impl FnOnce() -> Option<crate::model::file_analysis::RecName>) -> u32 {
         if let Some(&id) = self.holder_ids.get(&h) {
             return id;
         }
         let id = self.holder_table.len() as u32;
         self.holder_table.push(h.clone());
+        self.holder_names.push(name());
         self.holder_ids.insert(h, id);
         id
     }
@@ -1333,10 +1359,16 @@ impl QueryState {
             ReducedValue::None => None,
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) => return result,
         };
-        self.close_pass_over(name, body, &Closing::of(q)).map_or_else(|| no_answer(q), ReducedValue::Type)
+        self.close_pass_over(name, body, &Closing::of(q), recursion_name(q)).map_or_else(|| no_answer(q), ReducedValue::Type)
     }
 
-    fn close_pass_over(&mut self, name: u32, body: Option<InferredType>, closing: &Closing) -> Option<InferredType> {
+    fn close_pass_over(
+        &mut self,
+        name: u32,
+        body: Option<InferredType>,
+        closing: &Closing,
+        answer: Option<crate::model::file_analysis::RecName>,
+    ) -> Option<InferredType> {
         let mut holders = self.holders.remove(&name).unwrap_or_default();
         // One answer reaches a pass's list more than once: when it is
         // remembered, and again from each inner pass it held that closed
@@ -1366,7 +1398,11 @@ impl QueryState {
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
             })
             .collect();
-        let closed = crate::model::file_analysis::close_pass(name, body.as_ref(), &values, closing.order);
+        let naming = crate::model::file_analysis::Naming {
+            answer,
+            holders: held.iter().map(|&(id, _)| self.holder_names[id as usize].clone()).collect(),
+        };
+        let closed = crate::model::file_analysis::close_pass(name, body.as_ref(), &values, &naming, closing.order);
         // The value may itself hold a pass open above this one, and then so
         // does each holder now.
         let outer = closed.value.as_ref().map(InferredType::passes_named).unwrap_or_default();
@@ -1490,6 +1526,7 @@ impl QueryState {
             passes_named: 0,
             holders: std::collections::HashMap::new(),
             holder_table: Vec::new(),
+            holder_names: Vec::new(),
             holder_ids: Default::default(),
             unsettled_candidates: Vec::new(),
             assumed: Vec::new(),
@@ -2384,7 +2421,7 @@ impl ReducerRegistry {
         if taint == Taint::PATH && q.attachment.asks_effects() {
             state.assumed.push((cut, memo_key.clone()));
         }
-        state.note_holder(&result, taint, || Holder::Answer(memo_key.clone()));
+        state.note_holder(&result, taint, || Holder::Answer(memo_key.clone()), || recursion_name(q));
         state.memo.insert(memo_key, (std::sync::Arc::clone(&result), effect, taint));
         QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
         result

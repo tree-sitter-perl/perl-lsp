@@ -1930,3 +1930,56 @@ fn a_hash_stored_into_itself_is_a_recursion() {
     let nested = fa.sub_return_type_at_arity("nested", None).expect("typed");
     assert_eq!(format_type_shape(&nested), "μT1. { x: Numeric, me: { again: T1 }, … }");
 }
+
+/// A label writes a reference back to a recursion's shape by what the shape
+/// is the value of — the variable that stores into itself, the sub that
+/// returns itself — and hover keeps the formal binder a line below. Written
+/// whole, the binder stays.
+#[test]
+fn a_label_names_a_recursion_by_what_it_is_the_value_of() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa(
+        "sub tree { return { val => 1, kids => [ tree(), tree() ] } }\n\
+         my $n = { head => 1 };\n$n->{tail} = $n;\n\
+         sub w { my $h = { leaf => 1 }; for my $i (1..3) { $h = { prev => $h, i => $i }; } return $h }\n",
+    );
+    let tree = fa.sub_return_type_at_arity("tree", None).expect("typed");
+    assert_eq!(fa.render_type(&tree), "{ val: Numeric, kids: Sequence<tree(), tree()> }");
+    assert_eq!(fa.render_type_brief(&tree), "{ val, kids }");
+    assert_eq!(fa.render_type_formal(&tree).as_deref(), Some("μT1. { val: Numeric, kids: Sequence<T1, T1> }"));
+    assert_eq!(format_type_shape(&tree), "μT1. { val: Numeric, kids: Sequence<T1, T1> }");
+    let n = fa.inferred_type_via_bag("$n", Point::new(3, 0)).expect("typed");
+    assert_eq!(fa.render_type(&n), "{ head: Numeric, tail: $n, … }");
+    assert_eq!(format_type_shape(&n), "μT1. { head: Numeric, tail: T1, … }");
+    // A loop's recurrence on a variable is that variable's value.
+    let w = fa.sub_return_type_at_arity("w", None).expect("typed");
+    assert_eq!(fa.render_type(&w), "{ i, leaf: Numeric, prev: $h }");
+    // A type with no recursion has no formal line.
+    assert_eq!(fa.render_type_formal(&InferredType::Numeric), None);
+}
+
+/// A shape that joins recursions closed on different names has no one name
+/// to write, so its label keeps the binder; and the names never make two
+/// equal recursions unequal.
+#[test]
+fn a_recursion_with_no_one_name_keeps_its_binder() {
+    use std::hash::{BuildHasher, BuildHasherDefault};
+    let fa = build_fa(
+        "my $a = { x => 1 }; $a->{s} = $a;\n\
+         my $b = { y => 1 }; $b->{s} = $b;\n\
+         my $c = { x => 1 }; $c->{s} = $c;\n\
+         my $flag = 1;\n\
+         my $x = $flag ? $a : $b;\n",
+    );
+    let read = |v: &str| fa.inferred_type_via_bag(v, Point::new(5, 0)).expect("typed");
+    let (a, c) = (read("$a"), read("$c"));
+    assert_eq!(fa.render_type(&a), "{ x: Numeric, s: $a, … }");
+    assert_eq!(fa.render_type(&c), "{ x: Numeric, s: $c, … }");
+    // Equal shapes closed on different variables are one type.
+    assert_eq!(a, c);
+    let hash = |t: &InferredType| BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(t);
+    assert_eq!(hash(&a), hash(&c));
+    assert_eq!(a.cmp(&c), std::cmp::Ordering::Equal);
+    // Unlike recursions join into one that is neither variable's value.
+    assert_eq!(fa.render_type(&read("$x")), "μT1. { s: T1, x: Numeric, y: Numeric, … }");
+}

@@ -337,11 +337,30 @@ hints, signatures, completion detail, all through
 `FileAnalysis::render_type` — is one line beside code, so it writes a
 shape's first four keys with their value types and two levels of shapes
 inside one another, and `…` for what it left out: `{ name: String, limits:
-{ depth: Numeric, burst: {…} }, … }`. A value that holds itself keeps its
-binder (`μT1. { job: String, next: T1 }`); a recursion that would start
-past the label's room is elided with it. A shape with no key to write
-reads `HashRef`. `--dump-package`'s `bag_return_shape` writes the whole
-value, naming what it shares.
+{ depth: Numeric, burst: {…} }, … }`. A recursion that would start past the
+label's room is elided with it. A shape with no key to write reads
+`HashRef`. `--dump-package`'s `bag_return_shape` writes the whole value,
+naming what it shares.
+
+A value that holds itself is written in the language's own terms where the
+recursion knows what its shape is the value of: `{ head: Numeric, tail: $n }`
+for a hash stored into `$n`, `{ val: Numeric, kids: Sequence<tree(), tree()> }`
+for a sub returning its own calls. The name is minted where the cycle
+closes (`close_pass`'s `Naming`): the registry names the frame the pass
+closes at and every remembered answer that held the pass by the attachment
+each answers (`WitnessAttachment::recursion_name` — a variable, a place's
+root variable, a loop's join on one, a callable's return), the settlement
+gives each class of the graph the one name its nodes were given, and none
+where they were given none or several, and the recursion carries the names
+beside its defs (`Recursion::names`). They are presentation only: they take
+no part in `==`, ordering or hashing, so a memo entry or a union never
+splits on them, and two equal recursions reached from `$n` and `$m` are one
+value whose name is whichever was kept. A shape with no one name (one that
+joins recursions closed on different variables) keeps its binder
+(`μT1. { s: T1, x: Numeric, y: Numeric, … }`). The spelling is the
+language's (`LanguageConventions::back_reference`); a label writes the
+back-reference with no binder, hover adds the formal form on a line of its
+own (`*recursive: μT1. …*`), and the whole rendering is always formal.
 
 ### Whose keys a held value carries
 

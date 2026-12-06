@@ -64,6 +64,9 @@ pub struct LanguageConventions {
     /// The language's own word for an engine type tag (`Bool` → php
     /// `bool`); `None` keeps the engine's.
     type_display: fn(&str) -> Option<&'static str>,
+    /// How a human surface writes a reference back to a recursion's shape
+    /// by what it is the value of (`tail: $n`, `kids: Sequence<tree()>`).
+    back_reference: fn(&crate::model::file_analysis::RecName) -> String,
     /// What a construction's reference to its constructor is keyed by.
     pub construction: ConstructionKey,
     /// The namespaces its classes hold their members in
@@ -132,6 +135,7 @@ impl LanguageConventions {
             lattice,
             special_variable: no_special_variable,
             type_display,
+            back_reference: named_as_written,
             construction,
             member_spaces,
             free_names,
@@ -151,6 +155,23 @@ impl LanguageConventions {
     pub fn type_label(&self, tag: &str) -> Option<&'static str> {
         (self.type_display)(tag)
     }
+
+    /// How a human surface writes a back-reference to the shape `name` is
+    /// the value of.
+    pub fn back_reference(&self, name: &crate::model::file_analysis::RecName) -> String {
+        (self.back_reference)(name)
+    }
+}
+
+/// A variable as its extractor minted it (Perl's and PHP's `$n` carry the
+/// sigil, Python's `n` has none), and a callable's return as a call to it.
+/// Every language served today writes both so.
+fn named_as_written(name: &crate::model::file_analysis::RecName) -> String {
+    use crate::model::file_analysis::RecName;
+    match name {
+        RecName::Variable(v) => v.clone(),
+        RecName::Returns(f) => format!("{f}()"),
+    }
 }
 
 fn no_special_variable(_: &str) -> bool {
@@ -169,6 +190,7 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     lattice: LatticeRules::new(&[Subsumption::ObjectAbsorbsHash, Subsumption::BoolIntoNumeric, Subsumption::ClassNameIsClass]),
     special_variable: is_special_variable,
     type_display: engine_type_words,
+    back_reference: named_as_written,
     // `Foo->new` calls its constructor by name.
     construction: ConstructionKey::Constructor,
     // A call reaches a sub, never a `field` of the same name.
@@ -214,6 +236,7 @@ static UNREGISTERED: LanguageConventions =
         lattice: LatticeRules::new(&[]),
         special_variable: no_special_variable,
         type_display: engine_type_words,
+        back_reference: named_as_written,
         construction: ConstructionKey::Constructor,
         member_spaces: MemberSpaces::PER_FAMILY,
         free_names: FreeNameLookup::Global,

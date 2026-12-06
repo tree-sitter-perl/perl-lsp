@@ -1223,16 +1223,45 @@ fn cross_file_resolved(sub_info: &SubInfo<'_>, idx: Option<&dyn CrossFileLookup>
     }
 }
 
-/// A language's spelling for an engine type tag
-/// (`LanguageConventions::type_label`): `Some` renders the language's own word, `None` keeps the
-/// engine's. Class names never pass through it — they are identities, not
-/// vocabulary — so the map is consulted per TAG at render time instead of
-/// re-tokenizing the rendered label (rule #13).
-pub type TypeVocab<'a> = &'a dyn Fn(&str) -> Option<String>;
+/// A language's words for a rendering, consulted per part at render time
+/// instead of re-tokenizing the rendered label (rule #13).
+pub trait TypeWords {
+    /// The language's spelling for an engine type tag
+    /// (`LanguageConventions::type_label`): `Some` renders the language's
+    /// own word, `None` keeps the engine's. Class names never pass through
+    /// it — they are identities, not vocabulary.
+    fn tag(&self, tag: &str) -> Option<String>;
+
+    /// How a label writes a reference back to the recursion's shape that
+    /// `name` is the value of (`LanguageConventions::back_reference`);
+    /// `None` writes the formal binder (`μT1. … T1`).
+    fn back_reference(&self, _name: &super::RecName) -> Option<String> {
+        None
+    }
+}
+
+/// A tag map alone: back-references stay formal.
+impl<F: Fn(&str) -> Option<String>> TypeWords for F {
+    fn tag(&self, tag: &str) -> Option<String> {
+        self(tag)
+    }
+}
+
+pub type TypeVocab<'a> = &'a dyn TypeWords;
+
+/// The engine's own words: every tag as the engine names it, every
+/// back-reference formal.
+pub struct EngineWords;
+
+impl TypeWords for EngineWords {
+    fn tag(&self, _: &str) -> Option<String> {
+        None
+    }
+}
 
 /// The engine's own rendering — every tag spelled as the engine names it.
 pub(crate) fn format_inferred_type(ty: &InferredType) -> String {
-    format_type_with(ty, &|_| None)
+    format_type_with(ty, &EngineWords)
 }
 
 pub(crate) fn format_type_with(ty: &InferredType, vocab: TypeVocab) -> String {
@@ -1262,11 +1291,14 @@ pub enum TypeDetail {
 /// `{ type: String, of: T1 }`. What `--dump-package` prints beside the
 /// label, which elides.
 pub(crate) fn format_type_shape(ty: &InferredType) -> String {
-    TypeRender::new(&|_| None, TypeDetail::Whole).render(ty)
+    TypeRender::new(&EngineWords, TypeDetail::Whole).render(ty)
 }
 
-/// One rendering of a type. A value that holds itself is written with its
-/// binder (`μT1. { head: Numeric, tail: T1 }`) and never unrolled.
+/// One rendering of a type. A value that holds itself is never unrolled: a
+/// label writes a reference back to a shape by what the shape is the value
+/// of, where the recursion knows and the language spells it
+/// (`{ head: Numeric, tail: $n }`), and otherwise — and always written
+/// whole — with its binder (`μT1. { head: Numeric, tail: T1 }`).
 ///
 /// Written whole, a shape the value holds more than once is written once
 /// and named (`S1`, listed after `where`), so the text is linear in the
@@ -1288,8 +1320,11 @@ struct TypeRender<'v> {
     defs: Vec<(String, String)>,
     /// The recursions the rendering is inside, innermost last: what a
     /// back-reference refers into.
-    inside: Vec<super::types::Shared<InferredType>>,
+    inside: Vec<super::Recursion>,
     recursions: usize,
+    /// Each back-reference written by what its shape is the value of, by
+    /// the text: two shapes written alike would read as one.
+    friendly: std::collections::HashMap<String, (usize, u32)>,
 }
 
 /// A shared list's key in the tables: no recursion has this many shapes.
@@ -1307,6 +1342,7 @@ impl<'v> TypeRender<'v> {
             defs: Vec::new(),
             inside: Vec::new(),
             recursions: 0,
+            friendly: Default::default(),
         }
     }
 
@@ -1324,7 +1360,7 @@ impl<'v> TypeRender<'v> {
     }
 
     fn tag(&self, t: &str) -> String {
-        (self.vocab)(t).unwrap_or_else(|| t.to_string())
+        self.vocab.tag(t).unwrap_or_else(|| t.to_string())
     }
 
     fn first_reach(&mut self, key: (usize, u32)) -> bool {
@@ -1358,25 +1394,26 @@ impl<'v> TypeRender<'v> {
             InferredType::Union(arms) => arms.iter().for_each(|t| self.count(t)),
             InferredType::TypeConstraintOf(Some(t)) | InferredType::Optional(t) | InferredType::Open(t) => self.count(t),
             InferredType::Branded { base, .. } => self.count(base),
-            InferredType::Rec(r) => self.count_def(r.defs().clone(), r.root()),
+            InferredType::Rec(r) => self.count_def(r.clone(), r.root()),
             InferredType::RecVar(i) => {
-                if let Some(defs) = self.inside.last().cloned() {
-                    self.count_def(defs, i.get());
+                if let Some(r) = self.inside.last().cloned() {
+                    self.count_def(r, i.get());
                 }
             }
             _ => {}
         }
     }
 
-    fn count_def(&mut self, defs: super::types::Shared<InferredType>, i: u32) {
-        let key = (defs.addr(), i);
+    fn count_def(&mut self, r: super::Recursion, i: u32) {
+        let key = (r.defs().addr(), i);
         if self.elided() && !self.open.contains(&key) {
             return;
         }
         if self.first_reach(key) {
-            self.inside.push(defs.clone());
+            let def = r.defs()[i as usize].clone();
+            self.inside.push(r);
             self.open.push(key);
-            self.count(&defs[i as usize]);
+            self.count(&def);
             self.open.pop();
             self.inside.pop();
         }
@@ -1417,11 +1454,12 @@ impl<'v> TypeRender<'v> {
         name
     }
 
-    /// A shape of a recursion: written out under its binder where the text
-    /// first reaches it, by the binder's name after. One the text reaches
-    /// once has no name to bind.
-    fn fmt_def(&mut self, defs: super::types::Shared<InferredType>, i: u32) -> String {
-        let key = (defs.addr(), i);
+    /// A shape of a recursion: written out where the text first reaches
+    /// it, and by its name after — in a label the name of what the shape is
+    /// the value of, with no binder, else a binder's. One the text reaches
+    /// once has no name to give.
+    fn fmt_def(&mut self, r: super::Recursion, i: u32) -> String {
+        let key = (r.defs().addr(), i);
         if self.elided() && !self.open.contains(&key) {
             return "…".to_string();
         }
@@ -1429,15 +1467,27 @@ impl<'v> TypeRender<'v> {
             return name.clone();
         }
         let named = self.reached.get(&key).copied().unwrap_or(0) > 1;
-        let name = named.then(|| {
-            self.recursions += 1;
-            let name = format!("T{}", self.recursions);
-            self.names.insert(key, name.clone());
-            name
-        });
-        self.inside.push(defs.clone());
+        let friendly = (named && !self.whole())
+            .then(|| r.name_of(i).and_then(|n| self.vocab.back_reference(n)))
+            .flatten()
+            .filter(|f| self.friendly.get(f).is_none_or(|k| *k == key));
+        let name = match friendly {
+            Some(f) => {
+                self.friendly.insert(f.clone(), key);
+                self.names.insert(key, f);
+                None
+            }
+            None => named.then(|| {
+                self.recursions += 1;
+                let name = format!("T{}", self.recursions);
+                self.names.insert(key, name.clone());
+                name
+            }),
+        };
+        let def = r.defs()[i as usize].clone();
+        self.inside.push(r);
         self.open.push(key);
-        let body = self.fmt(&defs[i as usize]);
+        let body = self.fmt(&def);
         self.open.pop();
         self.inside.pop();
         match name {
@@ -1510,7 +1560,7 @@ impl<'v> TypeRender<'v> {
             }
             // A language with its own word for the null value writes an
             // optional as a union with it (php `?string` reads `string|null`).
-            InferredType::Optional(inner) => match (self.vocab)("Undef") {
+            InferredType::Optional(inner) => match self.vocab.tag("Undef") {
                 Some(null) => format!("{}|{}", self.fmt(inner), null),
                 None => format!("{}<{}>", self.tag("Maybe"), self.fmt(inner)),
             },
@@ -1520,9 +1570,9 @@ impl<'v> TypeRender<'v> {
             InferredType::Never => self.tag("never"),
             InferredType::Union(arms) => arms.iter().map(|a| self.fmt(a)).collect::<Vec<_>>().join("|"),
             InferredType::Open(known) => format!("{}|…", self.fmt(known)),
-            InferredType::Rec(r) => self.fmt_def(r.defs().clone(), r.root()),
+            InferredType::Rec(r) => self.fmt_def(r.clone(), r.root()),
             InferredType::RecVar(i) => match self.inside.last().cloned() {
-                Some(defs) => self.fmt_def(defs, i.get()),
+                Some(r) => self.fmt_def(r, i.get()),
                 None => self.tag("unknown"),
             },
         }
@@ -1563,7 +1613,7 @@ pub(crate) fn format_type_root(ty: &InferredType) -> String {
 }
 
 pub(super) fn format_parametric_type(p: &ParametricType) -> String {
-    format_parametric_with(p, &|_| None)
+    format_parametric_with(p, &EngineWords)
 }
 
 /// Presentation keeps the args (`b: Box<Widget>`) even though dispatch

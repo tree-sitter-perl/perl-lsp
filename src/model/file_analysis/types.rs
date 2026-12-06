@@ -2228,7 +2228,7 @@ impl Held {
                 if !rw.recursions.contains_key(&defs.addr()) {
                     // Shapes the rewrite made alike are one shape, so the
                     // recursion is settled again.
-                    let now = rewrite_all(defs, rw).map(|defs| super::recursion::recanon(&Shared::new(defs)));
+                    let now = rewrite_all(defs, rw).map(|defs| super::recursion::recanon(&Shared::new(defs), r));
                     rw.recursions.insert(defs.addr(), now);
                 }
                 rw.recursions[&defs.addr()].as_ref().map(|now| Held::raw(now[r.root() as usize].clone()))
