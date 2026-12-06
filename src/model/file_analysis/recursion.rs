@@ -16,14 +16,14 @@ use std::collections::{BTreeMap, HashMap};
 /// holds a value complete in itself. Built only by [`Graph`], so the defs
 /// are minimal and in canonical order, and the fields stay private: nothing
 /// outside this module can make one, or read into one without opening it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Recursion {
     defs: Shared<InferredType>,
     root: u32,
 }
 
 /// A shape of the enclosing [`Recursion`], by its place in `defs`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct DefIndex(u32);
 
 impl DefIndex {
