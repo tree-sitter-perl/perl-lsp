@@ -415,11 +415,16 @@ impl<'a> Builder<'a> {
                         Some(WitnessPayload::ReturnExpr(crate::model::witnesses::ReturnExpr::New(Box::new(re))))
                     }
                     // Fixed class: string / bareword / __PACKAGE__ / `ref` of a
-                    // non-invocant.
-                    Some(c) => Some(match self.bless_class_spelled(*c) {
-                        Some(class) => WitnessPayload::InferredType(InferredType::ClassName(class)),
-                        None => WitnessPayload::ReturnExpr(self.bless_class_value(*c)),
-                    }),
+                    // non-invocant. A class held as a value is also read under
+                    // the call (`push_bless_class_read`).
+                    Some(c) => {
+                        let c = *c;
+                        self.push_bless_class_read(node, c);
+                        Some(match self.bless_class_spelled(c) {
+                            Some(class) => WitnessPayload::InferredType(InferredType::ClassName(class)),
+                            None => WitnessPayload::ReturnExpr(self.bless_class_value(c)),
+                        })
+                    }
                     // One-arg `bless {}` blesses into the CURRENT package (not the
                     // receiver — Perl's one-arg bless uses __PACKAGE__).
                     None => self
