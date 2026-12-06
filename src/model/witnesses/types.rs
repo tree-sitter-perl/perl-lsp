@@ -555,6 +555,8 @@ impl ReturnExpr {
             }
             ReturnExpr::Of(a) => f(a),
             ReturnExpr::New(inner) => inner.for_each_attachment_mut(f),
+            ReturnExpr::Passed { known, .. } => known.iter_mut().for_each(|t| t.for_each_attachment_mut(f)),
+            ReturnExpr::Called(inner) => inner.for_each_attachment_mut(f),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) => {}
         }
     }
@@ -1097,6 +1099,26 @@ pub enum ReturnExpr {
     ///
     /// Kept at the END for bincode variant-index stability.
     New(Box<ReturnExpr>),
+    /// An argument window (Perl's `@_`): the values the call passes — its
+    /// receiver first where it has one, then its arguments — from slot
+    /// `from` on, with the first `known.len()` of them as the callee states
+    /// them itself (its invocant head). `from: None` is a window whose
+    /// position no longer follows the call (a `shift` that may not have
+    /// run). The registry resolves it against the call the query entered
+    /// the window's callable through (`CallArgs::binds`); one left here had
+    /// no such call, and answers nothing, so the window's own witnesses
+    /// answer as they do without one (`docs/adr/return-expr.md` §Parameters).
+    ///
+    /// Kept at the END for bincode variant-index stability.
+    Passed { from: Option<u32>, known: Vec<InferredType> },
+    /// The inner expression, read under the call the chase entered the
+    /// callable around this witness with: what a value built from that
+    /// callable's parameters is at a call site. Outside such a call it
+    /// answers nothing, so the site's other witnesses answer as they do
+    /// without one. The registry resolves it before a reducer sees it.
+    ///
+    /// Kept at the END for bincode variant-index stability.
+    Called(Box<ReturnExpr>),
 }
 
 impl ReturnExpr {
@@ -1120,7 +1142,7 @@ impl ReturnExpr {
     /// resolve first.
     pub fn reads_attachments(&self) -> bool {
         match self {
-            ReturnExpr::Of(_) => true,
+            ReturnExpr::Of(_) | ReturnExpr::Called(_) => true,
             ReturnExpr::UnionOnArgs { branches } => branches.iter().any(|(_, e)| e.reads_attachments()),
             ReturnExpr::New(inner) => inner.reads_attachments(),
             _ => false,
