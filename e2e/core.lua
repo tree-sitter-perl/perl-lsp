@@ -218,7 +218,7 @@ end)
 local function hint_labels(line)
   local out = {}
   for _, h in ipairs(lsp.inlay_hints(buf, line, line)) do
-    table.insert(out, type(h.label) == "string" and h.label or (h.label[1] and h.label[1].value or ""))
+    table.insert(out, lsp.hint_label(h))
   end
   return out
 end
@@ -260,7 +260,7 @@ t.test("inlay hint: $db_config shows its keyed shape", function()
   if not t.ok(N, #hints > 0, "no inlay hints returned") then return end
   local found = false
   for _, h in ipairs(hints) do
-    local label = type(h.label) == "string" and h.label or (h.label[1] and h.label[1].value or "")
+    local label = lsp.hint_label(h)
     if label:find("{ host, port, name }", 1, true) then found = true; break end
   end
   if t.ok(N, found, "no hint spelling the shape") then t.pass(N) end
@@ -274,7 +274,7 @@ t.test("inlay hint: sub get_config shows → its keyed shape", function()
   if not t.ok(N, #hints > 0, "no inlay hints returned") then return end
   local found = false
   for _, h in ipairs(hints) do
-    local label = type(h.label) == "string" and h.label or (h.label[1] and h.label[1].value or "")
+    local label = lsp.hint_label(h)
     if label:find("{ host, port, name }", 1, true) then found = true; break end
   end
   if t.ok(N, found, "no return type hint for get_config") then t.pass(N) end

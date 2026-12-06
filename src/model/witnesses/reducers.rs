@@ -400,6 +400,10 @@ impl ReadPoint {
 /// can't answer, chasing `Member{P, m}` per parent. Both are
 /// `None`/empty for in-file callers.
 pub struct BagContext<'a> {
+    /// The bag's file, where its analysis knows it
+    /// (`FileAnalysis::origin`): what a recursion closed here names its
+    /// declarations in.
+    pub file: Option<&'a std::path::Path>,
     pub scopes: &'a [Scope],
     /// The bag's file's symbols: a variable place's binding names its
     /// declaration. Empty for a copy whose symbols were evicted.

@@ -126,7 +126,8 @@ impl Backend {
                         if let Ok(source) = crate::util::text::read_source(&path) {
                             let mut parser = crate::index::module_resolver::create_parser();
                             if let Some(tree) = parser.parse(&source, None) {
-                                let analysis = crate::build::builder::build(&tree, source.as_bytes());
+                                let mut analysis = crate::build::builder::build(&tree, source.as_bytes());
+                                analysis.set_origin(Some(&path));
                                 let arc = Arc::new(analysis);
                                 // A save can name a module nothing asked for yet.
                                 module_index.request_demand_of(&arc);

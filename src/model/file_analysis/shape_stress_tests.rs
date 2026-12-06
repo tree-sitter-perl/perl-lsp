@@ -591,9 +591,9 @@ fn a_closed_shape_is_named_by_the_one_value_it_is() {
         .into(),
         open: false,
     };
-    let named = |answer: Option<RecName>, holders: Vec<Option<RecName>>| Naming { answer, holders };
-    let n = RecName::Variable("$n".into());
-    let m = RecName::Variable("$m".into());
+    let named = |answer: Option<DefName>, holders: Vec<Option<DefName>>| Naming { answer, holders };
+    let n = DefName::new(RecName::Variable("$n".into()), None);
+    let m = DefName::new(RecName::Variable("$m".into()), None);
     let by_answer = close_pass(7, Some(&list(7)), &[], &named(Some(n.clone()), vec![]), &Unordered).value.expect("closed");
     assert_eq!(label(&by_answer), "{ head: Numeric, tail: $n }");
     let held = list(7);

@@ -29,7 +29,7 @@ local function hint_has(name, pattern, type_str, start)
   if not t.ok(name, #hints > 0, "no inlay hints") then return end
   local found = false
   for _, h in ipairs(hints) do
-    local label = type(h.label) == "string" and h.label or (h.label[1] and h.label[1].value or "")
+    local label = lsp.hint_label(h)
     if label:find(type_str, 1, true) then found = true; break end
   end
   if t.ok(name, found, "no hint mentioning '" .. type_str .. "'") then t.pass(name) end
@@ -81,7 +81,7 @@ t.test("hint: sub new in Widget shows → Self", function()
   if not t.ok(N, #hints > 0, "no inlay hints") then return end
   local found = false
   for _, h in ipairs(hints) do
-    local label = type(h.label) == "string" and h.label or (h.label[1] and h.label[1].value or "")
+    local label = lsp.hint_label(h)
     -- `bless {}, $class` builds on whatever class `new` is called on.
     if label == "→ Self" then found = true; break end
   end

@@ -239,9 +239,13 @@ fn parse_file(path: &str) -> Result<(String, tree_sitter::Tree, file_analysis::F
     let driver = lock_for_file(std::path::Path::new(path));
     let mut parser = driver.make_parser();
     let tree = parser.parse(&source, None).ok_or_else(|| format!("Parse failed: {}", path))?;
-    let analysis = driver
-        .analyze_from_tree(&tree, &source)
-        .unwrap_or_else(|| driver.analyze_with_path(&source, Some(std::path::Path::new(path))));
+    let analysis = match driver.analyze_from_tree(&tree, &source) {
+        Some(mut fa) => {
+            fa.set_origin(Some(std::path::Path::new(path)));
+            fa
+        }
+        None => driver.analyze_with_path(&source, Some(std::path::Path::new(path))),
+    };
     Ok((source, tree, analysis))
 }
 

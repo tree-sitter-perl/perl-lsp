@@ -128,6 +128,15 @@ function M.inlay_hints(buf, start_line, end_line)
   return result or {}
 end
 
+--- An inlay hint's label as the editor shows it: a label sent as parts
+--- reads as their values in order.
+function M.hint_label(h)
+  if type(h.label) == "string" then return h.label end
+  local out = {}
+  for _, part in ipairs(h.label) do table.insert(out, part.value) end
+  return table.concat(out)
+end
+
 --- Get signature help at a position.
 function M.signature_label(buf, line, col)
   local result = M.request(buf, "textDocument/signatureHelp", M.pos_params(buf, line, col))

@@ -128,6 +128,7 @@ fn slot_type(fa: &FileAnalysis, class: &str, key: &str) -> Option<InferredType> 
     };
     let att = WitnessAttachment::holds_of(class.to_string(), crate::model::file_analysis::MemberSpaces::PER_FAMILY.values, key.to_string());
     let ctx = BagContext {
+        file: None,
         scopes: &fa.scopes,
         symbols: fa.symbols(),
         package_framework: &fa.packages,
@@ -1945,7 +1946,7 @@ fn a_label_names_a_recursion_by_what_it_is_the_value_of() {
     );
     let tree = fa.sub_return_type_at_arity("tree", None).expect("typed");
     assert_eq!(fa.render_type(&tree), "{ val: Numeric, kids: Sequence<tree(), tree()> }");
-    assert_eq!(fa.render_type_brief(&tree), "{ val, kids }");
+    assert_eq!(fa.render_type_brief(&tree).to_string(), "{ val, kids }");
     assert_eq!(fa.render_type_formal(&tree).as_deref(), Some("μT1. { val: Numeric, kids: Sequence<T1, T1> }"));
     assert_eq!(format_type_shape(&tree), "μT1. { val: Numeric, kids: Sequence<T1, T1> }");
     let n = fa.inferred_type_via_bag("$n", Point::new(3, 0)).expect("typed");
@@ -1982,4 +1983,70 @@ fn a_recursion_with_no_one_name_keeps_its_binder() {
     assert_eq!(a.cmp(&c), std::cmp::Ordering::Equal);
     // Unlike recursions join into one that is neither variable's value.
     assert_eq!(fa.render_type(&read("$x")), "μT1. { s: T1, x: Numeric, y: Numeric, … }");
+}
+
+/// An inlay label's pieces name what they name: a back-reference the
+/// declaration its recursion was closed on (in the file the analysis is
+/// of), a class the class. Its text is the label's text.
+#[test]
+fn a_hint_label_names_its_declarations() {
+    use crate::model::file_analysis::{DeclSite, LabelPart, LabelTarget, TypeLabel};
+    let src = "sub tree { return [ 1, tree() ] }\n\
+               sub mk { my $n = { head => 1 }; $n->{tail} = $n; return [$n, $n] }\n\
+               package Shop::Item;\nsub new { bless {}, shift }\npackage main;\n\
+               sub item { return Shop::Item->new }\n";
+    let hints = |fa: &FileAnalysis| -> Vec<TypeLabel> {
+        fa.type_hints(Point::new(0, 0)..=Point::new(99, 0), None).into_iter().map(|h| h.label).collect()
+    };
+    let file = std::path::Path::new("/w/lib/Foo.pm");
+    let site = |row, column, len| {
+        LabelTarget::Site(DeclSite {
+            file: file.to_path_buf(),
+            span: Span { start: Point::new(row, column), end: Point::new(row, column + len) },
+        })
+    };
+    let named = |text: &str, target| LabelPart::Named { text: text.into(), target };
+    let text = |t: &str| LabelPart::Text(t.into());
+    let mut fa = build_fa(src);
+    fa.set_origin(Some(file));
+    let labels = hints(&fa);
+    let texts: Vec<String> = labels.iter().map(TypeLabel::to_string).collect();
+    assert_eq!(texts, ["→ Sequence<Numeric, tree()>", "→ Sequence<{ head, tail, … }, $n>", "→ Self", "→ Shop::Item"]);
+    assert_eq!(labels[0].parts(), [text("→ Sequence<Numeric, "), named("tree()", site(0, 4, 4)), text(">")]);
+    assert_eq!(labels[1].parts(), [text("→ Sequence<{ head, tail, … }, "), named("$n", site(1, 12, 2)), text(">")]);
+    let class = LabelTarget::Class(InferredType::ClassName("Shop::Item".into()));
+    assert_eq!(labels[3].parts(), [text("→ "), named("Shop::Item", class)]);
+
+    // An analysis that does not know its file names no site: the same
+    // text, the back-references plain.
+    let fa = build_fa(src);
+    let labels = hints(&fa);
+    assert_eq!(labels.iter().map(TypeLabel::to_string).collect::<Vec<_>>(), texts);
+    assert_eq!(labels[0].parts(), [text("→ Sequence<Numeric, tree()>")]);
+    assert!(labels[3].names_any());
+}
+
+/// A recursion closed in another file names its declaration there.
+#[test]
+fn a_hint_back_reference_names_the_file_it_closed_in() {
+    use crate::model::file_analysis::{LabelPart, LabelTarget};
+    let mut lib = build_fa(
+        "package Foo;\nuse Exporter 'import';\nour @EXPORT_OK = qw(mk);\n\
+         sub mk { my $n = { head => 1 }; $n->{tail} = $n; return [$n, $n] }\n1;\n",
+    );
+    lib.set_origin(Some(std::path::Path::new("/w/lib/Foo.pm")));
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.register_workspace_module(std::path::PathBuf::from("/w/lib/Foo.pm"), std::sync::Arc::new(lib));
+    let mut app = build_fa("use Foo qw(mk);\nmy $y = mk();\n");
+    app.set_origin(Some(std::path::Path::new("/w/app.pl")));
+    let hints = app.type_hints(Point::new(0, 0)..=Point::new(99, 0), Some(&idx));
+    let [hint] = &hints[..] else { panic!("one hint: {hints:?}") };
+    assert_eq!(hint.label.to_string(), ": Sequence<{ head, tail, … }, $n>");
+    let site = hint.label.parts().iter().find_map(|p| match p {
+        LabelPart::Named { text, target: LabelTarget::Site(site) } if text == "$n" => Some(site),
+        _ => None,
+    });
+    let site = site.expect("`$n` names its declaration");
+    assert_eq!(site.file, std::path::Path::new("/w/lib/Foo.pm"));
+    assert_eq!(site.span.start, Point::new(3, 12));
 }

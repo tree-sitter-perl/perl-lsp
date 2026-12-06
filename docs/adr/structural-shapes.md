@@ -362,6 +362,15 @@ language's (`LanguageConventions::back_reference`); a label writes the
 back-reference with no binder, hover adds the formal form on a line of its
 own (`*recursive: μT1. …*`), and the whole rendering is always formal.
 
+A name carries where it is declared (`DefName::site`, a `DeclSite`) when the
+attachment names one declaration — a lexical, a callable — in a bag whose
+analysis knows its file (`FileAnalysis::origin`, set where the analysis is
+built from a file, read through `BagContext::file`). The site is the file the
+recursion closed in, so a value read in another file still points home. Two
+sites for one name keep the name and drop the site: the text never depends
+on which site was seen first. A name minted with no file, no symbol, or by a
+fan-out over files (`Member`, a free callable's candidates) has no site.
+
 ### Whose keys a held value carries
 
 A key's identity is `(owner, name)`, and the owner is nominal: the sub

@@ -373,6 +373,7 @@ pub fn bake_conclusion_map(
         // The file's OWN context, index deliberately withheld. Without this
         // the bake could not walk even a local parent chain.
         let local_ctx = crate::model::witnesses::BagContext {
+            file: fa.origin(),
             scopes: &fa.scopes,
             symbols: fa.symbols(),
             package_framework: &fa.packages,
@@ -1244,6 +1245,7 @@ mod bake_probe {
                 .map(|c| (c.clone(), fa.declared_parents(c).to_vec()))
                 .collect();
             let local_ctx = crate::model::witnesses::BagContext {
+                file: fa.origin(),
                 scopes: &fa.scopes,
                 symbols: fa.symbols(),
                 package_framework: &fa.packages,

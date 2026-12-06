@@ -473,6 +473,7 @@ fn a_parentless_bridged_class_does_not_get_its_absence_trusted() {
 fn residuals_for(fa: &FileAnalysis, class: &str, name: &str) -> Option<Vec<ConclusionKey>> {
     let registry = ReducerRegistry::with_defaults();
     let ctx = crate::model::witnesses::reducers::BagContext {
+        file: None,
         scopes: &fa.scopes,
         symbols: fa.symbols(),
         package_framework: &fa.packages,
@@ -805,6 +806,7 @@ fn memo_hits_replay_the_residuals_they_skip() {
 fn returns_under(fa: &FileAnalysis, class: &str, name: &str, receiver: &str) -> ReducedValue {
     let registry = ReducerRegistry::with_defaults();
     let ctx = crate::model::witnesses::reducers::BagContext {
+        file: None,
         scopes: &fa.scopes,
         symbols: fa.symbols(),
         package_framework: &fa.packages,

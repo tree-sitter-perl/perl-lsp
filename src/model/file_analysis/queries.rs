@@ -10,6 +10,17 @@ impl FileAnalysis {
         &self.pack.names
     }
 
+    /// The file this is the analysis of, when its builder was told.
+    pub fn origin(&self) -> Option<&std::path::Path> {
+        self.origin.as_deref()
+    }
+
+    /// Say which file this is the analysis of — before any query runs on
+    /// it, since a recursion its bag closes names its declarations by it.
+    pub fn set_origin(&mut self, file: Option<&std::path::Path>) {
+        self.origin = file.map(std::path::Path::to_path_buf);
+    }
+
     /// The names this file is loaded as — what an import path completes
     /// to — by its language's `FileIdentity`, given the names it is
     /// registered under. `registered` is the registration's own record,
@@ -386,6 +397,7 @@ impl FileAnalysis {
         index: crate::model::witnesses::IndexReads<'a>,
     ) -> crate::model::witnesses::BagContext<'a> {
         crate::model::witnesses::BagContext {
+            file: self.origin(),
             scopes: &self.scopes,
             symbols: self.symbols(),
             package_framework: &self.packages,

@@ -383,28 +383,47 @@ impl WitnessAttachment {
 
     /// What a value this attachment answers is the value of, for a
     /// recursion closed on it to be written by (`RecName`): a variable, or
-    /// what a callable returns. `symbols` are those of the attachment's own
-    /// bag; a symbol not among them names nothing.
-    pub fn recursion_name(&self, symbols: &[crate::model::file_analysis::Symbol]) -> Option<crate::model::file_analysis::RecName> {
-        use crate::model::file_analysis::{Binding, RecName, SymKind};
+    /// what a callable returns — with the declaration's site in `file`,
+    /// where the attachment names one declaration. `symbols` are those of
+    /// the attachment's own bag (`file`'s); a symbol not among them names
+    /// nothing.
+    pub fn recursion_name(
+        &self,
+        symbols: &[crate::model::file_analysis::Symbol],
+        file: Option<&std::path::Path>,
+    ) -> Option<crate::model::file_analysis::DefName> {
+        use crate::model::file_analysis::{Binding, DeclSite, DefName, RecName, SymKind, Symbol};
         let symbol = |sid: &SymbolId| symbols.get(sid.0 as usize).filter(|s| s.id == *sid);
+        let at = |s: &Symbol| file.map(|f| DeclSite { file: f.to_path_buf(), span: s.selection_span });
+        let declared = |s: &Symbol, name: RecName| DefName::new(name, at(s));
         match self {
-            WitnessAttachment::Variable { name, .. } => Some(RecName::Variable(name.clone())),
+            WitnessAttachment::Variable { name, scope } => {
+                // The one variable of this name the scope declares; a
+                // redeclaration leaves the name without a site.
+                let mut decls = symbols.iter().filter(|s| s.kind == SymKind::Variable && s.scope == *scope && s.name == *name);
+                let site = match (decls.next(), decls.next()) {
+                    (Some(s), None) => at(s),
+                    _ => None,
+                };
+                Some(DefName::new(RecName::Variable(name.clone()), site))
+            }
             WitnessAttachment::Place(place) | WitnessAttachment::Join { place, .. } if place.path.is_empty() => {
                 match &place.root {
-                    Binding::Lexical(sid) => symbol(sid).map(|s| RecName::Variable(s.name.clone())),
-                    Binding::Package(_, name) => Some(RecName::Variable(name.clone())),
+                    Binding::Lexical(sid) => symbol(sid).map(|s| declared(s, RecName::Variable(s.name.clone()))),
+                    Binding::Package(_, name) => Some(DefName::new(RecName::Variable(name.clone()), None)),
                     Binding::Receiver(_) | Binding::Arguments(_) => None,
                 }
             }
             WitnessAttachment::Symbol(sid) | WitnessAttachment::SymbolReturnArm(sid) => {
                 symbol(sid).and_then(|s| match s.kind {
-                    SymKind::Sub | SymKind::Method => Some(RecName::Returns(s.name.clone())),
-                    SymKind::Variable => Some(RecName::Variable(s.name.clone())),
+                    SymKind::Sub | SymKind::Method => Some(declared(s, RecName::Returns(s.name.clone()))),
+                    SymKind::Variable => Some(declared(s, RecName::Variable(s.name.clone()))),
                     _ => None,
                 })
             }
-            WitnessAttachment::Member { name, aspect: MemberAspect::Returns, .. } => Some(RecName::Returns(name.clone())),
+            WitnessAttachment::Member { name, aspect: MemberAspect::Returns, .. } => {
+                Some(DefName::new(RecName::Returns(name.clone()), None))
+            }
             _ => None,
         }
     }

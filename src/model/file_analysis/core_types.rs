@@ -1517,28 +1517,29 @@ impl Symbol {
     /// `display_type` through a language's type vocabulary
     /// (`FileAnalysis::display_type_of` supplies the file's).
     pub fn display_type_with(&self, ty: &InferredType, vocab: super::completion::TypeVocab) -> String {
-        self.display_type_in(ty, vocab, super::completion::TypeDetail::Label)
+        self.display_type_in(ty, vocab, super::completion::TypeDetail::Label).to_string()
     }
 
-    /// `display_type_with` writing a shape at `detail`.
+    /// `display_type_with` writing a shape at `detail`, as its parts.
     pub fn display_type_in(
         &self,
         ty: &InferredType,
         vocab: super::completion::TypeVocab,
         detail: super::completion::TypeDetail,
-    ) -> String {
+    ) -> super::completion::TypeLabel {
+        use super::completion::{LabelTarget, TypeLabel};
         // A template instance displays its full spelling (`Box<Widget>`)
         // — presentation keeps the args even though dispatch keys the
         // base. Other flavors keep the dispatch-class display.
         let base = match ty.as_parametric() {
-            Some(p @ ParametricType::Instance { .. }) => super::completion::format_parametric_with(p, vocab),
-            _ => ty
-                .class_name()
-                .map(String::from)
-                .unwrap_or_else(|| super::completion::format_type_in(ty, vocab, detail)),
+            Some(p @ ParametricType::Instance { .. }) => super::completion::parametric_label(p, vocab),
+            _ => match ty.class_name() {
+                Some(class) => TypeLabel::named(class, LabelTarget::Class(InferredType::ClassName(class.to_string()))),
+                None => super::completion::type_label_in(ty, vocab, detail),
+            },
         };
         let stars: String = self.deref_stack.iter().map(|s| s.render()).collect();
-        format!("{}{}", base, stars)
+        base.then_str(&stars)
     }
 
     /// This callable's declared parameter arity, from whichever source carries

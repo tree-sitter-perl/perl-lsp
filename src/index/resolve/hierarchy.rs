@@ -62,6 +62,47 @@ pub fn analysis_for_key(
     module_index.and_then(|idx| idx.cached_by_path(path).map(|cm| idx.whole_present(&cm)))
 }
 
+/// Every definition site of a named class/package — the origin file's
+/// own declaration plus every visible candidate file's (a package is a SET
+/// of files; the reopened-package case keeps all of them). Falls back to
+/// the resolved module file's top exactly like goto-def on a `use`
+/// statement, never to a name-only guess. What goto-type-definition jumps
+/// to, and what an inlay hint's class name links to.
+pub fn class_definitions(
+    origin: &FileAnalysis,
+    origin_key: &FileKey,
+    idx: Option<&dyn CrossFileLookup>,
+    class: &str,
+) -> Vec<RefLocation> {
+    // A `Module` symbol is a `use` line: it names the class, never defines it.
+    let wanted = |k: &SymKind| matches!(k, SymKind::Class | SymKind::Package);
+    let mut out: Vec<RefLocation> = Vec::new();
+    for s in origin.symbols().iter().filter(|s| s.name == class && wanted(&s.kind)) {
+        out.push(RefLocation::at(origin_key.clone(), s.selection_span, AccessKind::Declaration));
+    }
+    if let Some(idx) = idx {
+        for cached in idx.visible_def_candidates(class) {
+            // A name scan over symbols: the symbols axis is all it reads.
+            let present = idx.symbols_present(&cached);
+            for s in present.symbols().iter().filter(|s| s.name == class && wanted(&s.kind)) {
+                out.push(RefLocation::at(FileKey::Path(cached.path.clone()), s.selection_span, AccessKind::Declaration));
+            }
+        }
+        if out.is_empty() {
+            // The module resolves to a file but its package symbol
+            // isn't scanned (e.g. a name-keyed @INC module whose file
+            // the candidates table doesn't carry): the file top is the
+            // honest goto-def parity answer.
+            if let Some(path) = idx.module_path_cached(class) {
+                out.push(RefLocation::at(FileKey::Path(path), Span { start: tree_sitter::Point::new(0, 0), end: tree_sitter::Point::new(0, 0), }, AccessKind::Declaration).with_rewrite(SiteRewrite::Skip));
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|l| seen.insert((key_for_sort(&l.key), l.span)));
+    out
+}
+
 impl<'a> CandidateSet<'a> {
     /// goto-type-definition: the definition of the class the VALUE at the
     /// cursor carries — `$obj` jumps to the package its inferred type
@@ -113,47 +154,9 @@ impl<'a> CandidateSet<'a> {
         None
     }
 
-    /// Every definition site of a named class/package — the origin file's
-    /// own declaration plus every visible candidate file's (a package is a
-    /// SET of files; the reopened-package case keeps all of them). Falls
-    /// back to the resolved module file's top exactly like goto-def on a
-    /// `use` statement, never to a name-only guess.
+    /// Every definition site of a named class/package (`class_definitions`).
     pub(super) fn type_defs_of(&self, class: &str) -> Vec<RefLocation> {
-        let wanted =
-            |k: &SymKind| matches!(k, SymKind::Class | SymKind::Package | SymKind::Module);
-        let mut out: Vec<RefLocation> = Vec::new();
-        for s in self
-            .origin
-            .symbols()
-            .iter()
-            .filter(|s| s.name == class && wanted(&s.kind))
-        {
-            out.push(self.origin_decl(s.selection_span));
-        }
-        if let Some(idx) = self.idx() {
-            for cached in idx.visible_def_candidates(class) {
-                let whole = idx.whole_present(&cached);
-                for s in whole
-                    .symbols()
-                    .iter()
-                    .filter(|s| s.name == class && wanted(&s.kind))
-                {
-                    out.push(RefLocation::at(FileKey::Path(cached.path.clone()), s.selection_span, AccessKind::Declaration));
-                }
-            }
-            if out.is_empty() {
-                // The module resolves to a file but its package symbol
-                // isn't scanned (e.g. a name-keyed @INC module whose file
-                // the candidates table doesn't carry): the file top is the
-                // honest goto-def parity answer.
-                if let Some(path) = idx.module_path_cached(class) {
-                    out.push(RefLocation::at(FileKey::Path(path), Span { start: tree_sitter::Point::new(0, 0), end: tree_sitter::Point::new(0, 0), }, AccessKind::Declaration).with_rewrite(SiteRewrite::Skip));
-                }
-            }
-        }
-        let mut seen = std::collections::HashSet::new();
-        out.retain(|l| seen.insert((key_for_sort(&l.key), l.span)));
-        out
+        class_definitions(self.origin, &self.origin_key, self.idx(), class)
     }
 
     /// The class the cursor denotes for hierarchy purposes: an explicit

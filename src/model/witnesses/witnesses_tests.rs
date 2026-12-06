@@ -780,6 +780,7 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     let scopes: Vec<Scope> = Vec::new();
     let consumers: Vec<String> = Vec::new();
     let ctx = BagContext {
+        file: None,
         scopes: &scopes,
         symbols: &[],
         package_framework: &package_framework,
@@ -1252,6 +1253,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
         },
     ];
     let ctx = BagContext {
+        file: None,
         scopes: &scopes,
         symbols: &[],
         package_framework: &packages,

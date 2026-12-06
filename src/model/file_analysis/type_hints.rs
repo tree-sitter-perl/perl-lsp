@@ -4,11 +4,12 @@
 
 use super::*;
 
-/// One hint at the end of a declaration's name.
+/// One hint at the end of a declaration's name. Its label's pieces name
+/// what they name (`TypeLabel`); its text is what the editor shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeHint {
     pub at: Point,
-    pub label: String,
+    pub label: TypeLabel,
 }
 
 /// What a callable hands back relative to the receiver it is called on.
@@ -52,7 +53,7 @@ impl FileAnalysis {
         hints
     }
 
-    fn variable_hint(&self, sym: &Symbol, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
+    fn variable_hint(&self, sym: &Symbol, module_index: Option<&dyn CrossFileLookup>) -> Option<TypeLabel> {
         // The receiver's class is the enclosing one: it says nothing.
         if sym.flags.contains(SymbolFlags::RECEIVER) {
             return None;
@@ -87,14 +88,14 @@ impl FileAnalysis {
         if spelled || sym.sigil_states(&ty) {
             return None;
         }
-        Some(format!(": {}", self.display_type_brief_of(sym, &ty)))
+        Some(TypeLabel::text(": ").then(self.display_type_brief_of(sym, &ty)))
     }
 
     fn return_hint(
         &self,
         sym: &Symbol,
         module_index: Option<&dyn CrossFileLookup>,
-    ) -> Option<String> {
+    ) -> Option<TypeLabel> {
         // Plugin-made callables return their own plumbing (Mojo helper
         // proxies, DBIC wrappers); hover carries what is useful.
         if sym.namespace.is_framework() {
@@ -111,9 +112,9 @@ impl FileAnalysis {
         }
         let rt = self.symbol_return_type_via_bag_ctx(sym.id, None, module_index).filter(InferredType::is_known)?;
         Some(match self.return_relation_with(sym, &rt, module_index) {
-            Some(ReturnRelation::Receiver(receiver)) => format!("→ {receiver}"),
-            Some(ReturnRelation::ReceiversClass) => "→ Self".to_string(),
-            None => format!("→ {}", self.render_type_brief(&rt)),
+            Some(ReturnRelation::Receiver(receiver)) => TypeLabel::text(format!("→ {receiver}")),
+            Some(ReturnRelation::ReceiversClass) => TypeLabel::text("→ Self"),
+            None => TypeLabel::text("→ ").then(self.render_type_brief(&rt)),
         })
     }
 

@@ -385,7 +385,7 @@ if (capabilities.inlayHintProvider) L.registerInlayHintsProvider(LANGUAGE, {
     return {
       hints: (r ?? []).map(h => ({
         position: { lineNumber: h.position.line + 1, column: h.position.character + 1 },
-        label: typeof h.label === 'string' ? h.label : h.label.map(part => part.value).join(''),
+        label: typeof h.label === 'string' ? h.label : h.label.map(part => ({ label: part.value, location: part.location && toLocation(part.location) })),
         kind: h.kind,
         paddingLeft: h.paddingLeft,
         paddingRight: h.paddingRight,

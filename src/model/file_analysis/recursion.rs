@@ -41,6 +41,40 @@ pub enum RecName {
     Returns(String),
 }
 
+/// Where what a [`RecName`] names is declared: the declaration's name in
+/// the file whose analysis closed the recursion. A recursion read in
+/// another file still names this one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DeclSite {
+    pub file: std::path::PathBuf,
+    pub span: super::Span,
+}
+
+/// A [`RecName`] with the site of its declaration, where the pass that
+/// minted it knew one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DefName {
+    pub name: RecName,
+    pub site: Option<DeclSite>,
+}
+
+impl DefName {
+    pub fn new(name: RecName, site: Option<DeclSite>) -> DefName {
+        DefName { name, site }
+    }
+}
+
+/// Add `name` to `names`, a shape's names by their text: one text is one
+/// name however many sites said it, and keeps a site only while they agree
+/// — the text a label writes never depends on which site was seen first.
+fn add_name(names: &mut Vec<DefName>, name: &DefName) {
+    match names.iter_mut().find(|n| n.name == name.name) {
+        Some(known) if known.site != name.site => known.site = None,
+        Some(_) => {}
+        None => names.push(name.clone()),
+    }
+}
+
 /// The name of each def of a recursion, by its place in `defs`; empty when
 /// none has one. Presentation only: two recursions that differ only in
 /// their names are one type, so names never split a union, a memo entry or
@@ -50,20 +84,20 @@ pub enum RecName {
 /// however many terms hold it.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
-struct DefNames(Option<Shared<Option<RecName>>>);
+struct DefNames(Option<Shared<Option<DefName>>>);
 
-impl super::types::HoldsShared for Option<RecName> {
+impl super::types::HoldsShared for Option<DefName> {
     fn holds_shared(&self) -> bool {
         false
     }
 }
 
 impl DefNames {
-    fn of(names: Vec<Option<RecName>>) -> DefNames {
+    fn of(names: Vec<Option<DefName>>) -> DefNames {
         DefNames(names.iter().any(Option::is_some).then(|| Shared::new(names)))
     }
 
-    fn get(&self, i: u32) -> Option<&RecName> {
+    fn get(&self, i: u32) -> Option<&DefName> {
         self.0.as_ref()?.get(i as usize)?.as_ref()
     }
 }
@@ -113,7 +147,7 @@ impl Recursion {
 
     /// What the def at `i` is the value of, where the pass that closed it
     /// knew one.
-    pub(super) fn name_of(&self, i: u32) -> Option<&RecName> {
+    pub(super) fn name_of(&self, i: u32) -> Option<&DefName> {
         self.names.get(i)
     }
 
@@ -417,8 +451,8 @@ fn join_held(x: &Held, y: &Held, order: &dyn TypeOrder, trace: &mut dyn FnMut(&d
 /// its holders by its place in the holders.
 #[derive(Default)]
 pub struct Naming {
-    pub answer: Option<RecName>,
-    pub holders: Vec<Option<RecName>>,
+    pub answer: Option<DefName>,
+    pub holders: Vec<Option<DefName>>,
 }
 
 /// What a pass that has closed settled on, and what held its name.
@@ -517,7 +551,7 @@ struct Node {
     atom: bool,
     expanding: bool,
     /// What the node is the value of, where something said.
-    names: Vec<RecName>,
+    names: Vec<DefName>,
 }
 
 /// The values under settlement as a graph: a node per shape, an edge per
@@ -554,7 +588,7 @@ struct Settled {
     label: Vec<u32>,
     /// What each class is the value of: the one name its nodes were given,
     /// and none where they were given none or several.
-    name: Vec<Option<RecName>>,
+    name: Vec<Option<DefName>>,
 }
 
 impl<'o, 't> Graph<'o, 't> {
@@ -578,11 +612,9 @@ impl<'o, 't> Graph<'o, 't> {
     }
 
     /// Say what node `id` is the value of.
-    fn name(&mut self, id: usize, name: Option<&RecName>) {
+    fn name(&mut self, id: usize, name: Option<&DefName>) {
         if let Some(name) = name {
-            if !self.nodes[id].names.contains(name) {
-                self.nodes[id].names.push(name.clone());
-            }
+            add_name(&mut self.nodes[id].names, name);
         }
     }
 
@@ -896,16 +928,13 @@ impl<'o, 't> Graph<'o, 't> {
         }
         let class_kids = rep.iter().map(|id| kids[id].iter().map(|&k| class[k]).collect()).collect();
         let label = rep.iter().map(|id| label_of[id]).collect();
-        let mut names: Vec<Vec<&RecName>> = vec![Vec::new(); count];
+        let mut names: Vec<Vec<DefName>> = vec![Vec::new(); count];
         for &id in &live {
-            let of = &mut names[class[id] as usize];
             for n in &self.nodes[id].names {
-                if !of.contains(&n) {
-                    of.push(n);
-                }
+                add_name(&mut names[class[id] as usize], n);
             }
         }
-        let name = names.into_iter().map(|n| if let [only] = n[..] { Some(only.clone()) } else { None }).collect();
+        let name = names.into_iter().map(|mut n| if n.len() == 1 { n.pop() } else { None }).collect();
         Settled { class, rep, kids: class_kids, label, name }
     }
 }
