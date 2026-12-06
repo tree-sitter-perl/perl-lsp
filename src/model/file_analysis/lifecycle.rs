@@ -759,7 +759,7 @@ impl FileAnalysis {
                                 ),
                                 arity_hint: arity.map(|n| n as u32),
                                 receiver: Some(recv.clone()),
-                                args: Vec::new(),
+                                args: crate::model::witnesses::CallArgs::passed(Vec::new()),
                                 context: Some(&ctx),
                             };
                             let reg = crate::model::witnesses::ReducerRegistry::with_defaults();

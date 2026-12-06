@@ -145,9 +145,7 @@ impl<'a> Builder<'a> {
     /// `shift`, `__PACKAGE__`, etc. resolve identically).
     pub(super) fn bless_class_of(&self, class_node: Node<'a>) -> Option<String> {
         let class_node = crate::cst::peel_groups(class_node);
-        // `__PACKAGE__` parses as a func0op call (not a bareword), which
-        // `invocant_type_at_node`'s bareword arm doesn't catch.
-        if let Some(class) = self.token_class(class_node) {
+        if let Some(class) = self.bless_class_spelled(class_node) {
             return Some(class);
         }
         // TODO(bless-reads-ref-tag): the registry now lowers `ref $x` to
@@ -167,11 +165,44 @@ impl<'a> Builder<'a> {
                 .named_child(0)
                 .and_then(|operand| self.resolve_invocant_class_tree(operand));
         }
-        if let Some(s) = self.literal_arg_string(class_node) {
-            if !s.is_empty() {
-                return Some(s);
-            }
-        }
         self.resolve_invocant_class_tree(class_node)
+    }
+
+    /// The class a `bless`'s class argument spells in the source — a
+    /// string / bareword / `__PACKAGE__` — rather than holds as a value.
+    pub(super) fn bless_class_spelled(&self, class_node: Node<'a>) -> Option<String> {
+        let class_node = crate::cst::peel_groups(class_node);
+        // `__PACKAGE__` parses as a func0op call (not a bareword), which
+        // `invocant_type_at_node`'s bareword arm doesn't catch.
+        if let Some(class) = self.token_class(class_node) {
+            return Some(class);
+        }
+        self.literal_arg_string(class_node).filter(|s| !s.is_empty())
+    }
+
+    /// A `bless` whose class argument is a value, not a spelling (`bless
+    /// {…}, ref $obj`): under a call into the sub around it, the class that
+    /// value names, read from the bag with the call's arguments bound
+    /// (`ReturnExpr::Called`). The build-time reading stays as the answer
+    /// outside a call.
+    pub(super) fn push_bless_class_read(&mut self, bless_node: Node<'a>, class_node: Node<'a>) {
+        use crate::model::witnesses::{ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        if self.bless_class_spelled(class_node).is_some() {
+            return;
+        }
+        let class_node = crate::cst::peel_groups(class_node);
+        self.emit_expr_witness(class_node);
+        let span = node_to_span(bless_node);
+        let w = Witness {
+            attachment: WitnessAttachment::Expr(span),
+            source: WitnessSource::Builder("bless_class".into()),
+            payload: WitnessPayload::ReturnExpr(ReturnExpr::Called(Box::new(ReturnExpr::New(Box::new(
+                ReturnExpr::Of(WitnessAttachment::Expr(node_to_span(class_node))),
+            ))))),
+            span,
+        };
+        if !self.bag.for_attachment(&w.attachment).iter().any(|o| o.payload == w.payload) {
+            self.push_witness(w);
+        }
     }
 }

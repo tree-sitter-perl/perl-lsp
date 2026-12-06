@@ -518,7 +518,7 @@ impl FileAnalysis {
             framework: FrameworkFact::Plain,
             arity_hint: None,
             receiver: receiver.clone(),
-            args: Vec::new(),
+            args: crate::model::witnesses::CallArgs::passed(Vec::new()),
             context: Some(&ctx),
         };
         let primary = match reg.query(&self.witnesses, &q) {
@@ -551,7 +551,7 @@ impl FileAnalysis {
                 framework: FrameworkFact::Plain,
                 arity_hint: arity,
                 receiver,
-                args: Vec::new(),
+                args: Default::default(),
                 context: Some(&ctx),
             };
             match reg.query(&self.witnesses, &mq) {
@@ -595,7 +595,7 @@ impl FileAnalysis {
             framework: FrameworkFact::Plain,
             arity_hint: None,
             receiver: None,
-            args: Vec::new(),
+            args: Default::default(),
             context: Some(&ctx),
         };
         match reg.query(&self.witnesses, &q) {
