@@ -2607,18 +2607,21 @@ fn ref_of_an_unblessed_value_stays_a_string() {
 fn a_bless_into_a_string_that_names_no_class_builds_no_string() {
     // `ref $obj` of a plain parameter spells a class no one has named yet:
     // the blessed value is unknown, never the string. A string that does
-    // name one (`ref` of a value held here) still builds that class.
+    // name one (`ref` of a value held here, or of the argument a call
+    // passes) still builds that class.
     let fa = build_fa_from_source(
         "package Cart;\nsub new { bless { items => [] }, shift }\npackage main;\n\
          sub copy_of { my ($obj) = @_; return bless { %$obj }, ref $obj }\n\
          sub kind_of { my ($obj, $kind) = @_; return bless {}, $kind }\n\
          sub twin { my $c = Cart->new; return bless {}, ref $c }\n\
-         my $c2 = copy_of(Cart->new);\n1;\n",
+         my $c2 = copy_of(Cart->new);\nmy $c3 = copy_of();\n1;\n",
     );
+    let at = |var: &str| fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row: 8, column: 0 }), None);
     assert_eq!(fa.sub_return_type_at_arity("copy_of", None), None);
     assert_eq!(fa.sub_return_type_at_arity("kind_of", None), None);
     assert_eq!(fa.sub_return_type_at_arity("twin", None), Some(InferredType::ClassName("Cart".into())));
-    assert_eq!(fa.inferred_type_via_bag_ctx("$c2", crate::model::witnesses::ReadPoint::position(Point { row: 7, column: 0 }), None), None);
+    assert_eq!(at("$c2"), Some(InferredType::ClassName("Cart".into())), "the call's argument names the class");
+    assert_eq!(at("$c3"), None, "a call that passes nothing names no class");
 }
 
 #[test]
