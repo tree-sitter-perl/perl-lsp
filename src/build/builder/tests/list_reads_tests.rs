@@ -337,3 +337,27 @@ fn a_ternary_assigned_to_an_array_is_each_arms_values() {
     let fa = build_fa("my ($c) = @_;\nmy @t = $c ? (1) : (1, 2);\nmy $n = 1;\n");
     assert_eq!(at(&fa, "@t", 2), "Sequence<Numeric>|Sequence<Numeric, Numeric>");
 }
+
+/// A write lands on whichever list the place holds: past a branch that
+/// left two, each grows.
+#[test]
+fn a_push_lands_on_every_list_the_place_may_hold() {
+    let src = "\
+package main;
+my ($c) = @_;
+my @a; if ($c) { push @a, 1; } push @a, 'a';
+my @b; if ($c) { push @b, 1; } else { push @b, 2, 3; } push @b, 'a';
+my @u = $c ? (1) : (1, 2); push @u, 'a';
+my $n = 1;
+";
+    let fa = build_fa(src);
+    let got: Vec<String> = ["@a", "@b", "@u"].iter().map(|v| at(&fa, v, 6)).collect();
+    assert_eq!(
+        got,
+        [
+            "Sequence<Numeric, String>|Sequence<String>",
+            "Sequence<Numeric, Numeric, String>|Sequence<Numeric, String>",
+            "Sequence<Numeric, Numeric, String>|Sequence<Numeric, String>",
+        ]
+    );
+}
