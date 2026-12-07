@@ -80,3 +80,22 @@ fn a_list_returned_to_one_value_is_its_last() {
     assert_eq!(type_after(&src, "my $x", "$x"), Some(InferredType::String));
     assert_eq!(type_after(&src, "my ($p)", "$p"), class("W"));
 }
+
+/// A deref's block gives the one reference it derefs: the call ending it
+/// is read in scalar demand, never void (BMO Bug.pm `@{$self->comments}`).
+#[test]
+fn a_call_ending_a_deref_block_is_read_as_one_value() {
+    let src = "package W;
+sub new { bless {}, shift }
+sub list {
+    my ($self) = @_;
+    return 'void' unless defined wantarray;
+    return [W->new];
+}
+package main;
+my $w = W->new;
+my ($first) = @{$w->list};
+1;
+";
+    assert_eq!(type_after(src, "my ($first)", "$first"), class("W"));
+}

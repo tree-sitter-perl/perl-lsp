@@ -28,6 +28,9 @@ impl<'a> Builder<'a> {
             let field_is = |f: Field| parent.field(f) == Some(node);
             match parent.kind_of() {
                 Kind::ReturnExpression => return Some(SiteDemand::Caller),
+                // A deref's block (`@{ f() }`, `${ f() }`) gives the
+                // reference it derefs: its last statement is read as one value.
+                Kind::ExpressionStatement if self.ends_deref_block(parent) => return scalar,
                 Kind::ExpressionStatement => {
                     return Some(match self.is_tail_statement(parent) {
                         true => SiteDemand::Caller,
@@ -89,6 +92,15 @@ impl<'a> Builder<'a> {
                 _ => return None,
             }
         }
+    }
+
+    /// Whether `stmt` is the last statement of a deref's block.
+    fn ends_deref_block(&self, stmt: Node<'a>) -> bool {
+        self.syntax
+            .parent(stmt)
+            .filter(|b| b.is(Kind::Block) && crate::cst::last_element(*b) == Some(stmt))
+            .and_then(|b| self.syntax.parent(b))
+            .is_some_and(|holder| holder.is(Kind::Varname))
     }
 
     /// Whether `expr`'s right operand runs only on one outcome of its left
