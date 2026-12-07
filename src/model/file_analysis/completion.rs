@@ -1495,7 +1495,7 @@ impl<'v> TypeRender<'v> {
             InferredType::Sequence(seq) if seq.prefix().is_empty() && seq.suffix().is_empty() && seq.rest().len() == 1 => {
                 CarrierKind::List
             }
-            InferredType::Sequence(seq) if seq.rest().is_empty() && !seq.prefix().is_empty() => CarrierKind::Tuple,
+            InferredType::Sequence(seq) if seq.rest().is_empty() => CarrierKind::Tuple,
             InferredType::HashWithKeys { keys, rest: Some(rest), .. }
                 if keys.is_empty()
                     && !(matches!(rest.key.term(), InferredType::Unknown)

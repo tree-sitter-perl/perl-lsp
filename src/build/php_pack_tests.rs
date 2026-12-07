@@ -6174,7 +6174,7 @@ function f() {
     assert_eq!(shown("w"), "string");
     assert_eq!(shown("a"), "array{0: int|float, k: string, 1: int|float}");
     assert_eq!(shown("l"), "array{int|float, string}");
-    assert_eq!(shown("e"), "array");
+    assert_eq!(shown("e"), "array{}");
 }
 
 #[test]
@@ -6206,8 +6206,7 @@ class Item {}
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 18, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["c", "l", "q", "m", "n", "r", "t"].iter().map(|v| shown(v)).collect();
-    // `[]` is a list nothing is known of, and an append keeps it one.
-    assert_eq!(got, ["array{host: Item|string, port: int|float}", "array{int|float, string}", "array", "array{a: int|float|string, …}", "array{int|float, string}", "array{a: int|float, …}", "array{a: array{b: int|float, c: string}}"]);
+    assert_eq!(got, ["array{host: Item|string, port: int|float}", "array{int|float, string}", "list<Item>", "array{a: int|float|string, …}", "array{int|float, string}", "array{a: int|float, …}", "array{a: array{b: int|float, c: string}}"]);
 }
 
 #[test]

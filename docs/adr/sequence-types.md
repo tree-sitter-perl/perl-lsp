@@ -213,8 +213,9 @@ edit writes below. What a delta does to the list it lands on
 - `shift` drops the first prefix slot (the `Tail(1)` read), `pop` the
   last slot of an exact list or the suffix.
 
-A bare `my @a` / `my %h` declares the empty list or map, so the writes
-after it grow from nothing. Whether a write ran is the CFG's: past a
+A bare `my @a` / `my %h` declares the empty list or map, and an empty
+literal (`[]`, `{}`, PHP's `[]`, Python's `[]` and `{}`) is one, so the
+writes after it grow from nothing; an escape opens it. Whether a write ran is the CFG's: past a
 branch or loop holding it a join folds the arms. At a loop head, list
 arms merge structurally (`merge_list_arms`, pick 25) instead of staying
 union arms, so `my @q; for (…) { push @q, User->new }` settles on a list
