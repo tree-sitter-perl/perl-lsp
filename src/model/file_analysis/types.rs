@@ -2689,7 +2689,10 @@ pub(super) fn merge_seqs(
             )
         })
         .collect();
-    if prefix.is_empty()
+    // `ArrayRef` is a reference to a list of anything; a list of values
+    // read nowhere is still values, never a reference to them.
+    if form == ListForm::Ref
+        && prefix.is_empty()
         && suffix.is_empty()
         && rest.len() == 1
         && *rest[0].open() == InferredType::Unknown

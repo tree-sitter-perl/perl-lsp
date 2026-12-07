@@ -410,6 +410,10 @@ fn sequences_absorb_or_stay_arms_below_the_cap() {
     // A list's values and a reference to one never merge.
     let values = tuple(ListForm::Values, &[N, S]);
     assert!(matches!(join(&ab, &values, &Unordered), InferredType::Union(arms) if arms.len() == 2));
+    // No values or one nothing types is a list of values, never a reference.
+    let lengths: Vec<InferredType> = (0..6).map(|n| tuple(ListForm::Values, &vec![InferredType::Unknown; n])).collect();
+    let merged = join_all(&lengths, &Unordered).unwrap();
+    assert!(matches!(&merged, InferredType::Sequence(s) if s.form == ListForm::Values), "{merged:?}");
 }
 
 #[test]
