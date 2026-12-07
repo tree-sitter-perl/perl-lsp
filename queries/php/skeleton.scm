@@ -452,6 +452,37 @@
   .
   [(string . (string_content) @drill.key .) (encapsed_string . (string_content) @drill.key .) (integer) @drill.key]
   .) @expr.drill
+; Any other key drills nothing on a read; written, it may be any entry.
+; `$a[]` names no entry: written, it appends.
+((subscript_expression . (_) @drill.base . (_) @drill.computed .) @expr.drill
+ (#not-is-kind? @drill.computed string encapsed_string integer))
+((subscript_expression . (_) @drill.base .) @expr.drill @drill.append)
+
+; ---- list edits at an end: `array_push($a, v, w)` appends each value ----
+((function_call_expression
+   function: (name) @_f
+   arguments: (arguments . (argument (_) @edit.list) (argument (_) @edit.value))) @edit.append
+ (#eq? @_f "array_push"))
+((function_call_expression
+   function: (name) @_f
+   arguments: (arguments . (argument (_) @edit.list) .)) @edit.shift
+ (#eq? @_f "array_shift"))
+((function_call_expression
+   function: (name) @_f
+   arguments: (arguments . (argument (_) @edit.list) .)) @edit.pop
+ (#eq? @_f "array_pop"))
+; TODO(list-edit-calls): `array_unshift`, `array_splice`, `sort` and the
+; other functions that take the array by reference reshape it; until the
+; operations layer of the array-types stack states each one's delta (and a
+; by-reference parameter of a callee this file declares opens what it is
+; passed), they leave it as it was.
+
+; ---- escapes: an array is copied on pass and assignment; only a
+; by-reference position hands the variable itself on ----
+(reference_assignment_expression right: (variable_name (name) @flow.escape))
+(foreach_statement . (variable_name (name) @flow.escape) (by_ref))
+(foreach_statement . (variable_name (name) @flow.escape) (pair (by_ref)))
+(anonymous_function_use_clause (by_ref (variable_name (name) @flow.escape)))
 
 ; Parentheses hold the value they wrap.
 ((parenthesized_expression (_) @expr.wrapper.inner) @expr.wrapper

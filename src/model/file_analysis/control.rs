@@ -1140,6 +1140,18 @@ impl Reach {
     }
 }
 
+/// A write to a part of a variable (`$a['k'] = v`, `xs.append(v)`): the
+/// variable's name and the scope it is written in, where the write lands,
+/// and the tokens it spans. It changes what the variable holds, so a
+/// construct holding it joins the variable past it, as a rebind does.
+#[derive(Debug, Clone)]
+pub struct PartWrite {
+    pub name: String,
+    pub scope: super::ScopeId,
+    pub at: Point,
+    pub token: Span,
+}
+
 /// A write to a lexical variable, where it lands.
 #[derive(Debug, Clone, Copy)]
 pub struct BoundWrite {
@@ -1448,6 +1460,7 @@ impl super::FileAnalysis {
         guards: GuardFacts,
         place_cut: Option<&super::PlaceDisturbanceIndex>,
         stores: Vec<MemberStore>,
+        parts: &[PartWrite],
     ) {
         use super::{Binding, Place};
         use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
@@ -1492,14 +1505,36 @@ impl super::FileAnalysis {
         for w in effect_arms.into_iter().chain(mirrors) {
             self.witnesses.push(w);
         }
-        let writes: Vec<BoundWrite> = self
+        // A rebind joins, and so does a write to a part of a variable: an
+        // arm's value is the place at its end, its deltas laid over what
+        // came in. An arm ending where the write lands (`x = a if c else b`'s
+        // `b`) is part of the value written, not around the write.
+        let rows: Vec<PartWrite> = self
             .flow_edges
             .iter()
-            .filter_map(|fe| match self.variable_binding_of(&fe.target_name, fe.target_at, fe.target_scope).0 {
-                Binding::Lexical(sym) => Some(BoundWrite { sym, at: fe.target_at, scope: fe.target_scope, reassigns: fe.reassigns, value: fe.stored_value() }),
+            .map(|fe| PartWrite {
+                name: fe.target_name.clone(),
+                scope: fe.target_scope,
+                at: fe.target_at,
+                token: fe.target_token.unwrap_or(Span { start: fe.source.start, end: fe.target_at }),
+            })
+            .chain(parts.iter().cloned())
+            .collect();
+        let whole = self.flow_edges.len();
+        let writes: Vec<BoundWrite> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| match self.variable_binding_of(&w.name, w.at, w.scope).0 {
+                Binding::Lexical(sym) => Some(match self.flow_edges.get(i) {
+                    Some(fe) => BoundWrite { sym, at: w.at, scope: w.scope, reassigns: fe.reassigns, value: fe.stored_value() },
+                    // A part write stores no whole value: past a
+                    // later-running body the variable may be what it left.
+                    None => BoundWrite { sym, at: w.at, scope: w.scope, reassigns: false, value: None },
+                }),
                 _ => None,
             })
             .collect();
+        debug_assert!(whole <= rows.len());
         // The Perl builder makes these regions as it lowers them.
         self.witnesses.confine_writes(&confined_writes(&self.scopes, self.symbols(), &view.bodies, &writes));
         for w in body_joins(&self.scopes, self.symbols(), &view.bodies, self.refs(), &writes) {
@@ -1509,7 +1544,7 @@ impl super::FileAnalysis {
         for w in states {
             self.witnesses.push(w);
         }
-        if view.constructs.is_empty() || (self.flow_edges.is_empty() && guards.seeds.is_empty() && stores.is_empty()) {
+        if view.constructs.is_empty() || (rows.is_empty() && guards.seeds.is_empty() && stores.is_empty()) {
             return;
         }
         let mut minted: HashSet<(Place, Span, JoinRole)> = HashSet::new();
@@ -1522,36 +1557,31 @@ impl super::FileAnalysis {
                 }
             }
         };
-        let bound: Vec<(Place, super::ScopeId)> = self
-            .flow_edges
+        let bound: Vec<(Place, super::ScopeId)> = rows
             .iter()
-            .map(|fe| {
-                let (binding, home) = self.variable_binding_of(&fe.target_name, fe.target_at, fe.target_scope);
+            .map(|w| {
+                let (binding, home) = self.variable_binding_of(&w.name, w.at, w.scope);
                 (Place::variable(binding), home)
             })
             .collect();
         // Where each place is written: the points a try's body may unwind
         // from.
-        // An arm ending where the write lands (`x = a if c else b`'s `b`)
-        // is part of the value written, not around the write.
-        let tokens = |fe: &super::FlowEdge| fe.target_token.unwrap_or(Span { start: fe.source.start, end: fe.target_at });
         let mut writes_of: HashMap<&Place, Vec<Written>> = HashMap::new();
-        for ((place, _), fe) in bound.iter().zip(&self.flow_edges) {
-            writes_of.entry(place).or_default().push(Written { at: fe.target_at, tokens: tokens(fe) });
+        for ((place, _), w) in bound.iter().zip(&rows) {
+            writes_of.entry(place).or_default().push(Written { at: w.at, tokens: w.token });
         }
         for (store, _) in &stores {
             writes_of.entry(&store.place).or_default().push(Written { at: store.at, tokens: store.token });
         }
-        for ((place, home), fe) in bound.iter().zip(&self.flow_edges) {
-            let at = fe.target_at;
+        for ((place, home), w) in bound.iter().zip(&rows) {
+            let at = w.at;
             let bound_from = match place.root {
                 Binding::Lexical(sid) => Some(self.symbols[sid.0 as usize].span.start),
                 _ => None,
             };
-            let written = tokens(fe);
-            let site = WriteSite { place, at, scope: fe.target_scope, home: *home, bound_from, written, writes: &writes_of[place] };
+            let site = WriteSite { place, at, scope: w.scope, home: *home, bound_from, written: w.token, writes: &writes_of[place] };
             for (scope, join, lands, arms) in self.write_joins(&plan, &site, &mut minted) {
-                let att = WitnessAttachment::Variable { name: fe.target_name.clone(), scope };
+                let att = WitnessAttachment::Variable { name: w.name.clone(), scope };
                 lands_at(&att, &join, &lands, &mut joins);
                 joins.extend(arms);
             }

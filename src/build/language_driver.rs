@@ -1164,6 +1164,7 @@ fn remap_spans(
         super_parents: _,
         var_reads,
         var_writes,
+        key_writes,
         label_refs,
         flow_edges,
         moved_from,
@@ -1277,6 +1278,10 @@ fn remap_spans(
         for (_, key) in arg_keys.iter_mut() {
             *key = rspan(*key);
         }
+    }
+    for w in key_writes.iter_mut() {
+        w.span = rspan(w.span);
+        w.rhs_span = w.rhs_span.map(rspan);
     }
     for (_, _, span) in var_writes.iter_mut() {
         *span = rspan(*span);

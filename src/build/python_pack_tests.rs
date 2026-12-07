@@ -2855,3 +2855,53 @@ def f(b: list[int]):
     assert_eq!(shown("w"), "");
     assert_eq!(shown("t"), "tuple[Numeric, String]");
 }
+
+#[test]
+fn part_writes_are_deltas_joined_past_their_constructs() {
+    let src = "\
+def f(x, k, items):
+    c = {'host': 'db'}
+    c['port'] = 1
+    if x:
+        c['host'] = Item()
+    q = []
+    for i in items:
+        q.append(Item())
+    l = [1, 'a']
+    l.pop()
+    m = {'a': 1}
+    m[k] = 'x'
+    e = {'a': 1}
+    g(e)
+    t = [1, 'a']
+    t[0] = Item()
+    pass
+
+class Item: pass
+";
+    let fa = py_in(src, None);
+    let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(16, 4)).map(|t| fa.render_type(&t)).unwrap_or_default();
+    let got: Vec<String> = ["c", "q", "l", "m", "e", "t"].iter().map(|v| shown(v)).collect();
+    // `[]` is a list nothing is known of, and an append keeps it one.
+    assert_eq!(got, ["{ host: Item|String, port: Numeric }", "ArrayRef", "tuple[Numeric]", "{ a: Numeric|String, … }", "{ a: Numeric, … }", "tuple[Item, String]"]);
+}
+
+#[test]
+fn a_part_write_through_a_member_grows_the_member() {
+    let src = "\
+class A:
+    def __init__(self):
+        self.opts = {'a': 1}
+
+    def set(self):
+        self.opts['b'] = 'x'
+
+    def get(self):
+        o = self.opts
+        return o
+";
+    let fa = py_in(src, None);
+    let shown = fa.inferred_type_via_bag("o", Point::new(9, 8)).map(|t| fa.render_type(&t)).unwrap_or_default();
+    // `set` may not have run: `b` is hoped for.
+    assert_eq!(shown, "{ a: Numeric, b: Hopefully<String> }");
+}

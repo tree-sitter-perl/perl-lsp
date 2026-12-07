@@ -327,6 +327,7 @@ fn family(cap: Capture) -> Family {
         | C::Domain(_)
         | C::Shape(_)
         | C::Drill(_)
+        | C::Edit(_)
         | C::TypeAnnot(..)
         | C::AnonAggMember
         | C::Receiver

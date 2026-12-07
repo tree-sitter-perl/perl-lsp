@@ -270,6 +270,9 @@ spelled! {
         /// A statement whose statements run in sequence where it stands (a
         /// bare block): it leaves where one of them does.
         Block = "block",
+        /// A name whose value a read hands on by reference (php's `&$a`,
+        /// any python argument): whoever holds it may write any key.
+        Escape = "escape",
     }
 }
 
@@ -729,8 +732,17 @@ spelled! {
 spelled! {
     /// A `@expr.drill`'s parts: the collection (`base`), and a literal
     /// `key`, a zero-based `index` (negative from the end) or a one-based
-    /// `ordinal` (R's `x[[1]]`).
-    pub enum DrillCap { Base = "base", Key = "key", Index = "index", Ordinal = "ordinal" }
+    /// `ordinal` (R's `x[[1]]`). A `computed` key or index (`xs[i]`)
+    /// drills nothing on a read; written, it may land on any entry. An
+    /// `append` subscript names no entry (php's `$a[] = v`).
+    pub enum DrillCap { Base = "base", Key = "key", Index = "index", Ordinal = "ordinal", Computed = "computed", Append = "append" }
+}
+
+spelled! {
+    /// A call that edits a list at one of its ends, by what it does: the
+    /// `list` it edits and, for an append, each `value` it adds (one match
+    /// per value). The call is the edit's capture.
+    pub enum EditCap { Append = "append", Shift = "shift", Pop = "pop", List = "list", Value = "value" }
 }
 
 spelled! {
@@ -900,6 +912,7 @@ pub enum Capture {
     Domain(DomainCap),
     Shape(ShapeCap),
     Drill(DrillCap),
+    Edit(EditCap),
     Cmd(CmdCap),
     /// A pointer/reference declarator chain, peeled to its leaf.
     NestedTarget,
@@ -1070,6 +1083,7 @@ impl Capture {
             ["domain", k] => C::Domain(DomainCap::parse(k)?),
             ["shape", k] => C::Shape(ShapeCap::parse(k)?),
             ["drill", k] => C::Drill(DrillCap::parse(k)?),
+            ["edit", k] => C::Edit(EditCap::parse(k)?),
             ["cmd"] => C::Cmd(CmdCap::Name),
             ["cmd", k] if !k.is_empty() => C::Cmd(CmdCap::parse(k)?),
             ["nested", "target"] => C::NestedTarget,
@@ -1154,6 +1168,7 @@ impl fmt::Display for Capture {
             C::Domain(k) => write!(f, "domain.{k}"),
             C::Shape(k) => write!(f, "shape.{k}"),
             C::Drill(k) => write!(f, "drill.{k}"),
+            C::Edit(k) => write!(f, "edit.{k}"),
             C::Cmd(k) => family(f, "cmd", k.spelling()),
             C::NestedTarget => f.write_str("nested.target"),
             C::Qualifier => f.write_str("qualifier"),
