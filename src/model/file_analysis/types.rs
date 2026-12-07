@@ -49,6 +49,139 @@ impl<T> Drop for Shared<T> {
 pub type SharedKeys = Shared<(String, Option<Held>)>;
 pub type SharedSeq = Shared<Held>;
 
+/// Whether a container is its values spread into a list (`@a`, `%h`,
+/// `(1, 2)`, `return @rows`) or a reference to one (`[..]`, `{..}`, `\@a`).
+/// Set where the value is produced; the two never merge in a join, and only
+/// values give more than one value where a list is read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(into = "u8", try_from = "u8")]
+pub enum ListForm {
+    #[default]
+    Ref,
+    Values,
+}
+
+// One byte on the wire, not an enum tag's four: every shape carries one.
+impl From<ListForm> for u8 {
+    fn from(f: ListForm) -> u8 {
+        f as u8
+    }
+}
+
+impl TryFrom<u8> for ListForm {
+    type Error = String;
+    fn try_from(b: u8) -> Result<ListForm, String> {
+        match b {
+            0 => Ok(ListForm::Ref),
+            1 => Ok(ListForm::Values),
+            _ => Err(format!("no list form {b}")),
+        }
+    }
+}
+
+/// A positional container: a prefix of slots, then a rest group repeated any
+/// number of times, then a suffix (`docs/adr/sequence-types.md`). The slots
+/// are one shared list, prefix then rest group then suffix, so a walk over a
+/// sequence's slots is one walk over one list. No rest group means the length
+/// is exact.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(into = "SeqWire", from = "SeqWire")]
+pub struct Seq {
+    slots: SharedSeq,
+    rest: u32,
+    suffix: u32,
+    pub form: ListForm,
+}
+
+/// [`Seq`] on the wire: an exact tuple, the common one, spends one byte on
+/// its layout.
+#[derive(Serialize, Deserialize)]
+struct SeqWire {
+    slots: SharedSeq,
+    layout: Option<(u32, u32)>,
+    form: ListForm,
+}
+
+impl From<Seq> for SeqWire {
+    fn from(s: Seq) -> SeqWire {
+        let layout = (s.rest != 0 || s.suffix != 0).then_some((s.rest, s.suffix));
+        SeqWire { slots: s.slots, layout, form: s.form }
+    }
+}
+
+impl From<SeqWire> for Seq {
+    fn from(w: SeqWire) -> Seq {
+        // A layout past its slots is no layout this code wrote: read it exact
+        // rather than slice out of bounds.
+        let (rest, suffix) = w.layout.filter(|(r, s)| (*r as usize) + (*s as usize) <= w.slots.len()).unwrap_or((0, 0));
+        Seq { slots: w.slots, rest, suffix, form: w.form }
+    }
+}
+
+impl Seq {
+    /// An exact tuple of `slots`.
+    pub fn tuple(slots: SharedSeq, form: ListForm) -> Seq {
+        Seq { slots, rest: 0, suffix: 0, form }
+    }
+
+    /// A prefix, a rest group (empty for none) and a suffix.
+    pub fn new(prefix: Vec<Held>, rest: Vec<Held>, suffix: Vec<Held>, form: ListForm) -> Seq {
+        let (r, s) = (rest.len() as u32, suffix.len() as u32);
+        let slots = prefix.into_iter().chain(rest).chain(suffix).collect::<Vec<_>>();
+        Seq { slots: SharedSeq::new(slots), rest: r, suffix: s, form }
+    }
+
+    /// This sequence's layout over other slots, in the same order.
+    pub fn with_slots(&self, slots: SharedSeq) -> Seq {
+        debug_assert_eq!(slots.len(), self.slots.len());
+        Seq { slots, rest: self.rest, suffix: self.suffix, form: self.form }
+    }
+
+    /// Every slot: prefix, rest group, suffix.
+    pub fn slots(&self) -> &SharedSeq {
+        &self.slots
+    }
+
+    pub fn slots_mut(&mut self) -> &mut SharedSeq {
+        &mut self.slots
+    }
+
+    pub fn prefix(&self) -> &[Held] {
+        &self.slots[..self.slots.len() - (self.rest + self.suffix) as usize]
+    }
+
+    /// The group the rest repeats; empty when the length is exact.
+    pub fn rest(&self) -> &[Held] {
+        let end = self.slots.len() - self.suffix as usize;
+        &self.slots[end - self.rest as usize..end]
+    }
+
+    pub fn suffix(&self) -> &[Held] {
+        &self.slots[self.slots.len() - self.suffix as usize..]
+    }
+
+    /// No rest group: the length is the slot count.
+    pub fn is_exact(&self) -> bool {
+        self.rest == 0
+    }
+}
+
+/// What a keyed shape holds at a key it does not name: a key type and a
+/// value type (`HashRef[Int]` is a rest of (Str, Int); a spread or a computed
+/// key leaves one of (unknown, unknown)).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct KeyRest {
+    pub key: Held,
+    pub value: Held,
+}
+
+impl KeyRest {
+    /// A rest nothing types: the key set is not all known.
+    pub fn unknown() -> KeyRest {
+        KeyRest { key: Held::new(InferredType::Unknown), value: Held::new(InferredType::Unknown) }
+    }
+}
+
 /// What a shape holds at a key or an index. A slot on a cycle holds the
 /// cycle as a recursion, and the one way to the value is [`Held::open`],
 /// which reads it one level out: a reader cannot take a recursion for a
@@ -476,16 +609,14 @@ pub enum InferredType {
     /// the safety net for the future `Plugin` escape hatch variant.
     /// See `docs/adr/parametric-types.md`.
     Parametric(ParametricType),
-    /// Positional container — `my @arr = (...)` or
-    /// `push @arr, ...` contributions accumulated walk-side. The
-    /// `Vec` stores per-index types; `element_at(i)` projects.
-    /// Tuple shape only (no homogeneous/heterogeneous classification).
+    /// Positional container — `my @arr = (...)`, `[1, 'x']`, a call's
+    /// passed arguments: a prefix, a rest group and a suffix ([`Seq`]).
     ///
     /// Placed at the END of the enum so bincode-serialized cache
     /// blobs keep their existing variant indices stable. Inserting
     /// new variants in the middle would shift every subsequent
     /// variant's wire-format index and silently misread old blobs.
-    Sequence(SharedSeq),
+    Sequence(Seq),
     /// A Type::Tiny / Types::Standard constraint *object* —
     /// `InstanceOf['Foo']`, `ArrayRef[Int]`, … — carrying the type it
     /// constrains values to. The constraint is a value in its own right:
@@ -521,16 +652,17 @@ pub enum InferredType {
     },
     /// `{ host => 'x', port => 5432 }` — a hash literal with literal
     /// keys, each carrying its value's type when inferable (`None` =
-    /// key present, value type unknown). `open` = a spread (`%$other`)
-    /// or dynamic key makes the key set open-ended, so an unknown key
-    /// is not a claimable miss. `->{key}` narrows via
+    /// key present, value type unknown). `rest` types the keys it does not
+    /// name: a spread (`%$other`) or a dynamic key leaves a rest nothing
+    /// types, so an unknown key is not a claimable miss. `->{key}` narrows via
     /// [`InferredType::key_value_type`]; nesting recurses naturally
     /// (the value's own `HashWithKeys` rides in the box). Kept at the
     /// END for bincode variant-index stability (bump
     /// `EXTRACT_VERSION`).
     HashWithKeys {
         keys: SharedKeys,
-        open: bool,
+        rest: Option<KeyRest>,
+        form: ListForm,
     },
     /// `Optional(Box<T>)` — value-or-undef (Type::Tiny `Maybe[T]` /
     /// `Optional[T]`). Produced when an arm/branch fold sees `{T, undef}`:
@@ -1212,8 +1344,8 @@ impl InferredType {
     /// the value opens.
     pub fn joined_with_unseen(self) -> Self {
         let opened = self.rewrite(&mut |_| None, &mut |t| match t {
-            InferredType::HashWithKeys { keys, open: false } => {
-                Some(InferredType::HashWithKeys { keys: keys.clone(), open: true })
+            InferredType::HashWithKeys { keys, rest: None, form } => {
+                Some(InferredType::HashWithKeys { keys: keys.clone(), rest: Some(KeyRest::unknown()), form: *form })
             }
             _ => None,
         });
@@ -1513,7 +1645,11 @@ impl InferredType {
     /// the end (Perl `$arr[-1]`). `None` for any non-Sequence type or
     /// out-of-bounds index.
     pub fn element(&self, i: i32) -> Option<InferredType> {
-        let InferredType::Sequence(elems) = self else { return None };
+        let InferredType::Sequence(seq) = self else { return None };
+        if !seq.is_exact() {
+            return None;
+        }
+        let elems = seq.slots();
         let n = elems.len() as i32;
         let idx = if i < 0 { n + i } else { i };
         if idx < 0 || idx >= n { return None; }
@@ -1660,7 +1796,7 @@ impl InferredType {
     /// was written, so any read is of a key it lacks.
     pub fn closed_keys_lacking(&self, key: &str) -> Option<Vec<String>> {
         match self {
-            InferredType::HashWithKeys { keys, open: false }
+            InferredType::HashWithKeys { keys, rest: None, .. }
                 if !keys.iter().any(|(k, _)| k == key) =>
             {
                 Some(keys.iter().map(|(k, _)| k.clone()).collect())
@@ -2163,7 +2299,9 @@ fn join_precise(
         (None, None) => {}
     }
     match (a, b) {
-        (T::HashWithKeys { keys: ka, open: oa }, T::HashWithKeys { keys: kb, open: ob }) => {
+        (T::HashWithKeys { keys: ka, rest: ra, form: fa }, T::HashWithKeys { keys: kb, rest: rb, form: fb }) => {
+            let rest = join_key_rests(ra.as_ref(), rb.as_ref(), order, trace);
+            let form = (*fa).max(*fb);
             // Two shapes that each share their parts meet the same pair of
             // lists once per path to it: joined once, remembered for the
             // rest of the outermost join. The entry holds both lists, so
@@ -2171,7 +2309,7 @@ fn join_precise(
             let pair = (ka.nests() && kb.nests()).then(|| (ka.addr(), kb.addr()));
             let _scope = SharedJoins::enter();
             if let Some(keys) = pair.and_then(SharedJoins::get) {
-                return Some(T::HashWithKeys { keys, open: *oa || *ob });
+                return Some(T::HashWithKeys { keys, rest, form });
             }
             let mut keys: Vec<(String, Option<Held>)> = ka.iter().cloned().collect();
             for (k, vb) in kb.iter() {
@@ -2190,7 +2328,7 @@ fn join_precise(
             if let Some(pair) = pair {
                 SharedJoins::put(pair, (ka.clone(), kb.clone(), keys.clone()));
             }
-            Some(T::HashWithKeys { keys, open: *oa || *ob })
+            Some(T::HashWithKeys { keys, rest, form })
         }
         _ if a.is_hash_shaped() && b.is_hash_shaped() => Some(T::HashRef),
         // TODO(sequence-join-elementwise): two tuples of one arity join slot
@@ -2207,6 +2345,23 @@ fn join_precise(
     }
 }
 
+/// The rest of two keyed shapes joined: either side's when only one has
+/// one, each half joined when both do.
+fn join_key_rests(
+    a: Option<&KeyRest>,
+    b: Option<&KeyRest>,
+    order: &dyn TypeOrder,
+    trace: &mut dyn FnMut(&dyn Fn() -> Widening),
+) -> Option<KeyRest> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(KeyRest {
+            key: super::recursion::join_slots(&a.key, &b.key, order, trace),
+            value: super::recursion::join_slots(&a.value, &b.value, order, trace),
+        }),
+        (a, b) => a.or(b).cloned(),
+    }
+}
+
 /// One rewrite over a value: `pre` replaces a node without descending,
 /// `post` a node whose parts are already rewritten; both answer values,
 /// never a recursion. A shared list is rewritten once per rewrite however
@@ -2215,7 +2370,10 @@ fn join_precise(
 struct Rewrite<'f> {
     pre: &'f mut dyn FnMut(&InferredType) -> Option<InferredType>,
     post: &'f mut dyn FnMut(&InferredType) -> Option<InferredType>,
-    done: std::collections::HashMap<(usize, bool), Option<InferredType>, ahash::RandomState>,
+    /// By the shared list a node holds: each node met holding it (a node is
+    /// more than its list, so the node is the key's second half) and what it
+    /// rewrote to.
+    done: std::collections::HashMap<usize, Vec<(InferredType, Option<InferredType>)>, ahash::RandomState>,
     /// Each recursion rewritten, by its defs: what each def is now.
     recursions: std::collections::HashMap<usize, Option<Vec<InferredType>>, ahash::RandomState>,
 }
@@ -2273,26 +2431,33 @@ impl InferredType {
             return Some(t);
         }
         let shared = match self {
-            T::HashWithKeys { keys, open } if keys.nests() => Some((keys.addr(), *open)),
-            T::Sequence(elems) if elems.nests() => Some((elems.addr(), false)),
+            T::HashWithKeys { keys, .. } if keys.nests() => Some(keys.addr()),
+            T::Sequence(seq) if seq.slots().nests() => Some(seq.slots().addr()),
             _ => None,
         };
-        if let Some(done) = shared.and_then(|k| rw.done.get(&k)) {
-            return done.clone();
+        if let Some(done) = shared.and_then(|k| rw.done.get(&k)).and_then(|met| met.iter().find(|(node, _)| node == self)) {
+            return done.1.clone();
         }
         let parts: Option<T> = match self {
-            T::HashWithKeys { keys, open } => {
+            T::HashWithKeys { keys, rest, form } => {
                 let new: Vec<Option<Held>> = keys.iter().map(|(_, v)| v.as_ref().and_then(|s| s.rewrite_in(rw))).collect();
-                new.iter().any(Option::is_some).then(|| T::HashWithKeys {
+                let new_rest = rest.as_ref().map(|r| (r.key.rewrite_in(rw), r.value.rewrite_in(rw)));
+                let rest_changed = new_rest.as_ref().is_some_and(|(k, v)| k.is_some() || v.is_some());
+                (rest_changed || new.iter().any(Option::is_some)).then(|| T::HashWithKeys {
                     keys: keys.iter().zip(new).map(|((k, v), n)| (k.clone(), n.or_else(|| v.clone()))).collect(),
-                    open: *open,
+                    rest: rest.as_ref().zip(new_rest).map(|(r, (k, v))| KeyRest {
+                        key: k.unwrap_or_else(|| r.key.clone()),
+                        value: v.unwrap_or_else(|| r.value.clone()),
+                    }),
+                    form: *form,
                 })
             }
-            T::Sequence(elems) => {
+            T::Sequence(seq) => {
+                let elems = seq.slots();
                 let new: Vec<Option<Held>> = elems.iter().map(|s| s.rewrite_in(rw)).collect();
-                new.iter()
-                    .any(Option::is_some)
-                    .then(|| T::Sequence(elems.iter().zip(new).map(|(s, n)| n.unwrap_or_else(|| s.clone())).collect()))
+                new.iter().any(Option::is_some).then(|| {
+                    T::Sequence(seq.with_slots(elems.iter().zip(new).map(|(s, n)| n.unwrap_or_else(|| s.clone())).collect()))
+                })
             }
             T::Parametric(ParametricType::Instance { base, args }) => {
                 rewrite_all(args, rw).map(|args| T::Parametric(ParametricType::Instance { base: base.clone(), args }))
@@ -2333,7 +2498,7 @@ impl InferredType {
             None => parts,
         };
         if let Some(k) = shared {
-            rw.done.insert(k, out.clone());
+            rw.done.entry(k).or_default().push((self.clone(), out.clone()));
         }
         out
     }
@@ -2355,11 +2520,13 @@ impl InferredType {
             return true;
         }
         with_stack_headroom(|| match self {
-            T::HashWithKeys { keys, .. } => {
-                (!keys.nests() || seen.insert(keys.addr()))
-                    && keys.iter().filter_map(|(_, v)| v.as_ref()).any(|s| s.any_node_in(f, seen))
+            T::HashWithKeys { keys, rest, .. } => {
+                rest.as_ref().is_some_and(|r| r.key.any_node_in(f, seen) || r.value.any_node_in(f, seen))
+                    || (!keys.nests() || seen.insert(keys.addr()))
+                        && keys.iter().filter_map(|(_, v)| v.as_ref()).any(|s| s.any_node_in(f, seen))
             }
-            T::Sequence(elems) => {
+            T::Sequence(seq) => {
+                let elems = seq.slots();
                 (!elems.nests() || seen.insert(elems.addr())) && elems.iter().any(|s| s.any_node_in(f, seen))
             }
             T::Parametric(ParametricType::Instance { args, .. }) => args.iter().any(|t| t.any_node_in(f, seen)),

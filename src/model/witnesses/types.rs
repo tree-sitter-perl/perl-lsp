@@ -973,7 +973,7 @@ pub enum Composite {
     /// keys carry their values' types (a value no type names leaves its
     /// key untyped); `open` when a spread or a computed key means the
     /// keys are not all known.
-    Hash { keys: Vec<(String, WitnessAttachment)>, open: bool },
+    Hash { keys: Vec<(String, WitnessAttachment)>, open: bool, form: crate::model::file_analysis::ListForm },
     /// `[e, …]`: a tuple of its elements' types, or `ArrayRef` when any
     /// element has none (a tuple has no untyped slot).
     Array(Vec<WitnessAttachment>),

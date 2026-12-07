@@ -23,7 +23,11 @@ impl<'a> Builder<'a> {
     /// closed}`). A spread element (`%$other`, `%other`) or a dynamic key
     /// opens it — the key set is no longer exhaustive, so consumers can't
     /// treat unknown keys as misses.
-    pub(super) fn hash_literal_payload(&mut self, node: Node<'a>) -> crate::model::witnesses::WitnessPayload {
+    pub(super) fn hash_literal_payload(
+        &mut self,
+        node: Node<'a>,
+        form: crate::model::file_analysis::ListForm,
+    ) -> crate::model::witnesses::WitnessPayload {
         use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
         // A spread occupies ONE list slot but flattens to an even count
         // at runtime, so pairing skips it as a unit.
@@ -55,7 +59,7 @@ impl<'a> Builder<'a> {
             self.emit_expr_witness(v_node);
             keys.push((key, WitnessAttachment::Expr(node_to_span(v_node))));
         }
-        WitnessPayload::Composite(Box::new(Composite::Hash { keys, open }))
+        WitnessPayload::Composite(Box::new(Composite::Hash { keys, open, form }))
     }
 
     /// `(e1, e2, …)` in ARRAY context: a tuple of its elements' values, so
@@ -196,7 +200,7 @@ impl<'a> Builder<'a> {
             }
             Kind::Number => Some(WitnessPayload::InferredType(InferredType::Numeric)),
             Kind::AnonymousHashExpression => {
-                Some(self.hash_literal_payload(node))
+                Some(self.hash_literal_payload(node, crate::model::file_analysis::ListForm::Ref))
             }
             // Drill expressions edge to their base with a projection step,
             // so `$config->{db}` resolves at QUERY time through whatever the

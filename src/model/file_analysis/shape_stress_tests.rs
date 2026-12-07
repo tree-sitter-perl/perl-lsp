@@ -539,7 +539,8 @@ const SMALL_STACK: usize = 256 * 1024;
 fn tower(depth: usize, leaf: InferredType) -> InferredType {
     (0..depth).rev().fold(leaf, |under, i| InferredType::HashWithKeys {
         keys: vec![(format!("n{i}"), Some(Held::new(under))), ("v".to_string(), Some(Held::new(InferredType::Numeric)))].into(),
-        open: false,
+        rest: None,
+        form: crate::model::file_analysis::ListForm::Ref,
     })
 }
 
@@ -589,7 +590,8 @@ fn a_closed_shape_is_named_by_the_one_value_it_is() {
             ("tail".to_string(), Some(Held::raw(InferredType::pending(pass, None)))),
         ]
         .into(),
-        open: false,
+        rest: None,
+        form: crate::model::file_analysis::ListForm::Ref,
     };
     let named = |answer: Option<DefName>, holders: Vec<Option<DefName>>| Naming { answer, holders };
     let n = DefName::new(RecName::Variable("$n".into()), None);

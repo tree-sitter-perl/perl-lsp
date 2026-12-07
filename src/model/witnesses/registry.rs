@@ -1844,7 +1844,10 @@ fn passed_window(
     if past.is_empty() {
         return unresolved();
     }
-    ReturnExpr::Concrete(InferredType::Sequence(known.iter().cloned().chain(past).collect()))
+    ReturnExpr::Concrete(InferredType::Sequence(crate::model::file_analysis::Seq::tuple(
+        known.iter().cloned().chain(past).collect(),
+        crate::model::file_analysis::ListForm::Values,
+    )))
 }
 
 fn receiver_key(r: &Option<InferredType>) -> Option<String> {
@@ -4438,8 +4441,8 @@ impl ReducerRegistry {
                                 ProjectionStep::ConstrainedInner => t.constrained_inner().cloned(),
                                 ProjectionStep::Element => match t {
                                     // An element is any of the sequence's values.
-                                    crate::model::file_analysis::InferredType::Sequence(elems) => {
-                                        let values: Vec<InferredType> = elems.iter().map(|e| e.open().into_owned()).collect();
+                                    crate::model::file_analysis::InferredType::Sequence(seq) => {
+                                        let values: Vec<InferredType> = seq.slots().iter().map(|e| e.open().into_owned()).collect();
                                         crate::model::file_analysis::join_all(&values, class_order(q))
                                     }
                                     // A parametric container's TRAILING argument is
@@ -4579,7 +4582,12 @@ impl ReducerRegistry {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
                             payload: WitnessPayload::InferredType(
-                                crate::model::file_analysis::InferredType::Sequence(types.into()),
+                                crate::model::file_analysis::InferredType::Sequence(
+                                    crate::model::file_analysis::Seq::tuple(
+                                        types.into(),
+                                        crate::model::file_analysis::ListForm::Values,
+                                    ),
+                                ),
                             ),
                             span: w.span,
                         });
@@ -4596,18 +4604,24 @@ impl ReducerRegistry {
                         })
                     };
                     let value = match &**c {
-                        super::Composite::Hash { keys, open } => Some(InferredType::HashWithKeys {
+                        super::Composite::Hash { keys, open, form } => Some(InferredType::HashWithKeys {
                             keys: crate::model::file_analysis::SharedKeys::new(
                                 keys.iter().map(|(k, v)| (k.clone(), part(v).map(crate::model::file_analysis::Held::new))).collect(),
                             ),
-                            open: *open,
+                            rest: open.then(crate::model::file_analysis::KeyRest::unknown),
+                            form: *form,
                         }),
                         super::Composite::Array(elems) => Some(
                             elems
                                 .iter()
                                 .map(&mut part)
                                 .collect::<Option<Vec<_>>>()
-                                .map_or(InferredType::ArrayRef, |v| InferredType::Sequence(v.into())),
+                                .map_or(InferredType::ArrayRef, |v| {
+                                    InferredType::Sequence(crate::model::file_analysis::Seq::tuple(
+                                        v.into(),
+                                        crate::model::file_analysis::ListForm::Ref,
+                                    ))
+                                }),
                         ),
                         super::Composite::Bitwise { left, right } => {
                             let strings = part(left).is_some_and(|t| t.is_string()) && part(right).is_some_and(|t| t.is_string());

@@ -1503,7 +1503,8 @@ impl<'v> TypeRender<'v> {
                     self.depth -= 1;
                 }
             }
-            InferredType::Sequence(elems) => {
+            InferredType::Sequence(seq) => {
+                let elems = seq.slots();
                 if self.first_reach((elems.addr(), LIST)) {
                     elems.iter().take(SEQUENCE_SHOWN).for_each(|t| self.count(t.term()));
                 }
@@ -1631,7 +1632,7 @@ impl<'v> TypeRender<'v> {
             // A label with no key to write names the kind of value.
             InferredType::HashWithKeys { keys, .. } if !self.whole() && keys.is_empty() => self.tag_label("HashRef"),
             InferredType::HashWithKeys { .. } if self.elided() => TypeLabel::text("{…}"),
-            InferredType::HashWithKeys { keys, open } => {
+            InferredType::HashWithKeys { keys, rest, .. } => {
                 let nests = self.whole() && keys.iter().any(|(_, v)| v.as_ref().is_some_and(|t| holds_list(t.term())));
                 self.shared(keys.addr(), nests, |r| {
                     let shown = r.keys_shown();
@@ -1645,7 +1646,7 @@ impl<'v> TypeRender<'v> {
                         })
                         .collect();
                     r.depth -= 1;
-                    if *open || keys.len() > shown {
+                    if rest.is_some() || keys.len() > shown {
                         parts.push(TypeLabel::text("…"));
                     }
                     TypeLabel::wrapped("{ ", parts, ", ", " }")
@@ -1657,7 +1658,8 @@ impl<'v> TypeRender<'v> {
             InferredType::Numeric => self.tag_label("Numeric"),
             InferredType::String | InferredType::RefTagOf { .. } => self.tag_label("String"),
             InferredType::Parametric(p) => parametric_label(p, self.vocab),
-            InferredType::Sequence(elems) => {
+            InferredType::Sequence(seq) => {
+                let elems = seq.slots();
                 // Angle brackets, not `[...]` — markdown renderers treat
                 // bracketed text as link syntax and either swallow it
                 // or render it as a broken link. Matches the
@@ -1666,7 +1668,16 @@ impl<'v> TypeRender<'v> {
                 // a wall of element types.
                 let nests = elems.iter().take(SEQUENCE_SHOWN).any(|t| holds_list(t.term()));
                 self.shared(elems.addr(), nests, |r| {
-                    let mut parts: Vec<TypeLabel> = elems.iter().take(SEQUENCE_SHOWN).map(|e| r.fmt(e.term())).collect();
+                    let rest = seq.prefix().len()..seq.prefix().len() + seq.rest().len();
+                    let mut parts: Vec<TypeLabel> = elems
+                        .iter()
+                        .take(SEQUENCE_SHOWN)
+                        .enumerate()
+                        .map(|(i, e)| {
+                            let label = r.fmt(e.term());
+                            if !rest.is_empty() && i + 1 == rest.end { label.then_str("…") } else { label }
+                        })
+                        .collect();
                     if elems.len() > SEQUENCE_SHOWN {
                         parts.push(TypeLabel::text("…"));
                     }

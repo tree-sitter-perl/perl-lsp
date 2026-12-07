@@ -9,25 +9,24 @@ integration).
 
 ## Decisions worth keeping
 
-### `Sequence(Vec<InferredType>)` is an `InferredType` variant
+### `Sequence(Seq)` is an `InferredType` variant
 
 ```rust
-pub enum InferredType {
-    // … existing variants
-    Sequence(Vec<InferredType>),
-}
-
-impl InferredType {
-    pub fn element_at(&self, i: i32) -> Option<&InferredType>;
+pub struct Seq {
+    slots: SharedSeq, // prefix, then the rest group, then the suffix
+    rest: u32,        // how many slots the rest group is; 0 = exact length
+    suffix: u32,
+    pub form: ListForm, // values (`@a`, `(1, 2)`) or a reference (`[…]`)
 }
 ```
 
-One variant covers `@arr` and `[a, b, c]` — no Array vs ArrayRef
-carrier distinction. Perl's list-vs-scalar context is a property
-of the *expression's evaluation context*, not the contained data.
-The spike ships tuple shape only; the residual phases extend the
-payload to the full lattice (`Empty` / `Homogeneous` / `Tuple` /
-`CycleTuple` / `Heterogeneous`).
+A positional container is a prefix, a rest group repeated any number of
+times, and a suffix. The slots are one shared list, so a walk over a
+sequence's parts is one walk over one list; `prefix()`, `rest()` and
+`suffix()` slice it. `form` is set where the value is produced: a list,
+`@a` and `return @rows` are values, `[…]` and `\@a` are a reference; it
+is what a list read counts by. `ArrayRef` stays the one spelling of an
+array nothing is known about.
 
 Placed at the END of `InferredType` so cached-blob bincode variant
 indices stay stable; new variants always go at the end and bump

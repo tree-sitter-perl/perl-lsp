@@ -119,7 +119,10 @@ impl<'a> Builder<'a> {
             variable: "@_".into(),
             scope,
             constraint_span: span,
-            inferred_type: InferredType::Sequence(window.clone().into()),
+            inferred_type: InferredType::Sequence(crate::model::file_analysis::Seq::tuple(
+                window.clone().into(),
+                crate::model::file_analysis::ListForm::Values,
+            )),
         });
         self.push_witness(Witness {
             attachment: WitnessAttachment::Variable { name: "@_".into(), scope },

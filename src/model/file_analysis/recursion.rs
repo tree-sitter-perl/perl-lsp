@@ -7,7 +7,7 @@
 //! minimal (no two of its shapes are the same value) and written in one
 //! order, so two values are the same type exactly when they are equal.
 
-use super::types::{join_traced, InferredType, ParametricType, Shared, Held, TypeOrder, UnionArms, Unordered, Widening};
+use super::types::{join_traced, InferredType, KeyRest, ParametricType, Shared, Held, TypeOrder, UnionArms, Unordered, Widening};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -185,8 +185,14 @@ impl InferredType {
     pub(super) fn for_each_slot<'a>(&'a self, f: &mut dyn FnMut(&'a Held)) {
         use InferredType as T;
         match self {
-            T::HashWithKeys { keys, .. } => keys.iter().filter_map(|(_, v)| v.as_ref()).for_each(|s| f(s)),
-            T::Sequence(elems) => elems.iter().for_each(|s| f(s)),
+            T::HashWithKeys { keys, rest, .. } => {
+                keys.iter().filter_map(|(_, v)| v.as_ref()).for_each(|s| f(s));
+                if let Some(r) = rest {
+                    f(&r.key);
+                    f(&r.value);
+                }
+            }
+            T::Sequence(seq) => seq.slots().iter().for_each(|s| f(s)),
             T::Union(arms) => arms.iter().for_each(|a| a.for_each_slot(f)),
             T::Optional(t) | T::Open(t) | T::TypeConstraintOf(Some(t)) => t.for_each_slot(f),
             T::Branded { base, .. } => base.for_each_slot(f),
@@ -204,18 +210,25 @@ impl InferredType {
             new.iter().any(Option::is_some).then(|| ts.iter().zip(new).map(|(t, n)| n.unwrap_or_else(|| t.clone())).collect())
         }
         match self {
-            T::HashWithKeys { keys, open } => {
+            T::HashWithKeys { keys, rest, form } => {
                 let new: Vec<Option<Held>> = keys.iter().map(|(_, v)| v.as_ref().and_then(|s| f(s))).collect();
-                new.iter().any(Option::is_some).then(|| T::HashWithKeys {
+                let new_rest = rest.as_ref().map(|r| (f(&r.key), f(&r.value)));
+                let rest_changed = new_rest.as_ref().is_some_and(|(k, v)| k.is_some() || v.is_some());
+                (rest_changed || new.iter().any(Option::is_some)).then(|| T::HashWithKeys {
                     keys: keys.iter().zip(new).map(|((k, v), n)| (k.clone(), n.or_else(|| v.clone()))).collect(),
-                    open: *open,
+                    rest: rest.as_ref().zip(new_rest).map(|(r, (k, v))| KeyRest {
+                        key: k.unwrap_or_else(|| r.key.clone()),
+                        value: v.unwrap_or_else(|| r.value.clone()),
+                    }),
+                    form: *form,
                 })
             }
-            T::Sequence(elems) => {
+            T::Sequence(seq) => {
+                let elems = seq.slots();
                 let new: Vec<Option<Held>> = elems.iter().map(|s| f(s)).collect();
-                new.iter()
-                    .any(Option::is_some)
-                    .then(|| T::Sequence(elems.iter().zip(new).map(|(s, n)| n.unwrap_or_else(|| s.clone())).collect()))
+                new.iter().any(Option::is_some).then(|| {
+                    T::Sequence(seq.with_slots(elems.iter().zip(new).map(|(s, n)| n.unwrap_or_else(|| s.clone())).collect()))
+                })
             }
             T::Union(arms) => all(arms, f).map(|arms| T::Union(UnionArms(arms))),
             T::Optional(t) => t.map_slots(f).map(|t| T::Optional(Box::new(t))),
@@ -688,7 +701,10 @@ impl<'o, 't> Graph<'o, 't> {
             T::Pending { pass, so_far } => {
                 self.env.contains_key(pass) || so_far.as_deref().is_some_and(|t| self.is_recursive(t))
             }
-            T::HashWithKeys { keys, .. } => {
+            T::HashWithKeys { keys, rest, .. } => {
+                if rest.as_ref().is_some_and(|r| self.is_recursive(r.key.term()) || self.is_recursive(r.value.term())) {
+                    return true;
+                }
                 if let Some(&known) = self.recursive.get(&keys.addr()) {
                     return known;
                 }
@@ -696,7 +712,8 @@ impl<'o, 't> Graph<'o, 't> {
                 self.recursive.insert(keys.addr(), found);
                 found
             }
-            T::Sequence(elems) => {
+            T::Sequence(seq) => {
+                let elems = seq.slots();
                 if let Some(&known) = self.recursive.get(&elems.addr()) {
                     return known;
                 }

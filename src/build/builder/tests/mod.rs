@@ -11,12 +11,12 @@ fn build_fa(source: &str) -> FileAnalysis {
 
 /// `{}` — a closed shape with no keys yet.
 fn empty_hash_shape() -> InferredType {
-    InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), open: false }
+    InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: None, form: crate::model::file_analysis::ListForm::Ref }
 }
 
 /// `{}` after it escaped: any key may have been written.
 fn escaped_empty_hash_shape() -> InferredType {
-    InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), open: true }
+    InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: Some(crate::model::file_analysis::KeyRest::unknown()), form: crate::model::file_analysis::ListForm::Ref }
 }
 
 mod core_tests;

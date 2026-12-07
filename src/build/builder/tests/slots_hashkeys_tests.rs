@@ -572,7 +572,7 @@ my $open = { %$config, extra => 'x' };
         .expect("$config typed");
     let db_ty = cfg.key_value("db").expect("db key present").expect("db value typed");
     assert!(
-        matches!(db_ty, InferredType::HashWithKeys { open: false, .. }),
+        matches!(db_ty, InferredType::HashWithKeys { rest: None, .. }),
         "nested literal rides the value slot: {:?}",
         db_ty,
     );
@@ -599,7 +599,7 @@ my $open = { %$config, extra => 'x' };
         .inferred_type_via_bag("$open", Point::new(5, 0))
         .expect("$open typed");
     assert!(
-        matches!(open, InferredType::HashWithKeys { open: true, .. }),
+        matches!(open, InferredType::HashWithKeys { rest: Some(_), .. }),
         "spread flips open: {:?}",
         open,
     );
@@ -626,14 +626,14 @@ $dyn->{$ENV{K}} = 1;
     // Before the write: the literal's own closed single-key shape.
     let t0 = fa.inferred_type_via_bag("$ext", Point::new(1, 0)).expect("$ext typed");
     assert!(
-        matches!(&t0, InferredType::HashWithKeys { keys, open: false } if keys.len() == 1),
+        matches!(&t0, InferredType::HashWithKeys { keys, rest: None, .. } if keys.len() == 1),
         "pre-write shape: {:?}",
         t0,
     );
 
     // After: extended, still closed, value typed from the RHS.
     let t1 = fa.inferred_type_via_bag("$ext", Point::new(3, 0)).expect("$ext typed");
-    let InferredType::HashWithKeys { keys, open: false } = &t1 else {
+    let InferredType::HashWithKeys { keys, rest: None, .. } = &t1 else {
         panic!("post-write shape: {:?}", t1)
     };
     assert_eq!(keys.len(), 2, "{:?}", keys);
@@ -645,7 +645,7 @@ $dyn->{$ENV{K}} = 1;
     // Conditional write → open.
     let tc = fa.inferred_type_via_bag("$cond", Point::new(6, 0)).expect("$cond typed");
     assert!(
-        matches!(tc, InferredType::HashWithKeys { open: true, .. }),
+        matches!(tc, InferredType::HashWithKeys { rest: Some(_), .. }),
         "conditional write opens: {:?}",
         tc,
     );
@@ -653,7 +653,7 @@ $dyn->{$ENV{K}} = 1;
     // Dynamic key → open.
     let td = fa.inferred_type_via_bag("$dyn", Point::new(8, 0)).expect("$dyn typed");
     assert!(
-        matches!(td, InferredType::HashWithKeys { open: true, .. }),
+        matches!(td, InferredType::HashWithKeys { rest: Some(_), .. }),
         "dynamic key opens: {:?}",
         td,
     );
@@ -685,10 +685,10 @@ sub b {
 ";
     let fa = build_fa(src);
     let t = fa.inferred_type_via_bag("$h", Point::new(8, 0)).expect("$h typed");
-    let InferredType::HashWithKeys { keys, open: false } = &t else { panic!("shape: {:?}", t) };
+    let InferredType::HashWithKeys { keys, rest: None, .. } = &t else { panic!("shape: {:?}", t) };
     let names: Vec<&str> = keys.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(names, ["a", "list", "n", "o", "arr"]);
-    let Some(InferredType::HashWithKeys { keys: inner, open: false }) = keys[0].1.as_deref() else {
+    let Some(InferredType::HashWithKeys { keys: inner, rest: None, .. }) = keys[0].1.as_deref() else {
         panic!("inner shape: {:?}", keys[0].1)
     };
     assert_eq!(inner.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["x", "y"]);
@@ -768,21 +768,22 @@ sub a {
     let InferredType::HashWithKeys { keys, .. } = &h else { panic!("$h: {:?}", h) };
     let key = |name: &str| keys.iter().find(|(k, _)| k == name).and_then(|(_, v)| v.as_deref());
     let Some(InferredType::Sequence(list)) = key("list") else { panic!("list: {:?}", key("list")) };
-    assert_eq!(keys_of(&list[0]), ["n", "m"]);
+    assert_eq!(keys_of(&list.slots()[0]), ["n", "m"]);
     let new = key("new").expect("new vivified");
     assert_eq!(new.closed_keys_lacking("deep"), None, "{:?}", new);
-    let InferredType::HashWithKeys { keys: deep, open: false } = new else { panic!("new: {:?}", new) };
+    let InferredType::HashWithKeys { keys: deep, rest: None, .. } = new else { panic!("new: {:?}", new) };
     assert_eq!(deep[0].1.as_deref(), Some(&InferredType::String));
     let Some(InferredType::Sequence(rows)) = key("rows") else { panic!("rows: {:?}", key("rows")) };
-    assert_eq!(keys_of(&rows[0]), ["id"]);
+    assert_eq!(keys_of(&rows.slots()[0]), ["id"]);
     // An untyped value still makes the slot: a tuple has no untyped slot,
     // so it holds `Unknown`.
-    assert_eq!(key("cells"), Some(&InferredType::Sequence(vec![InferredType::Unknown].into())));
+    assert_eq!(key("cells"), Some(&InferredType::Sequence(crate::model::file_analysis::Seq::tuple(vec![InferredType::Unknown].into(), crate::model::file_analysis::ListForm::Ref))));
     // A write past the end leaves holes a tuple can't hold: it's an array.
     assert_eq!(key("sparse"), Some(&InferredType::ArrayRef));
     assert_eq!(key("tail"), Some(&InferredType::ArrayRef));
     let v = at("$v").expect("$v typed");
-    let InferredType::Sequence(slots) = &v else { panic!("$v: {:?}", v) };
+    let InferredType::Sequence(seq) = &v else { panic!("$v: {:?}", v) };
+    let slots = seq.slots();
     assert_eq!(slots.len(), 4, "{:?}", slots);
     assert_eq!(keys_of(&slots[0]), ["a", "b"]);
     assert_eq!(slots[2], InferredType::Numeric);
@@ -805,7 +806,7 @@ my %spread = (default => 1, @_);
     let fa = build_fa(src);
     let t = fa.inferred_type_via_bag("%config", Point::new(1, 0)).expect("%config typed");
     assert!(
-        matches!(&t, InferredType::HashWithKeys { keys, open: false } if keys.len() == 2),
+        matches!(&t, InferredType::HashWithKeys { keys, rest: None, .. } if keys.len() == 2),
         "literal-list shape: {:?}",
         t,
     );
@@ -813,7 +814,7 @@ my %spread = (default => 1, @_);
     assert_eq!(v, InferredType::String, "container-form read projects");
     let t2 = fa.inferred_type_via_bag("%config", Point::new(3, 0)).expect("%config typed");
     assert!(
-        matches!(&t2, InferredType::HashWithKeys { keys, open: false } if keys.len() == 3),
+        matches!(&t2, InferredType::HashWithKeys { keys, rest: None, .. } if keys.len() == 3),
         "write extends: {:?}",
         t2,
     );
@@ -821,7 +822,7 @@ my %spread = (default => 1, @_);
     assert_eq!(a, InferredType::Numeric, "extended key value type");
     let sp = fa.inferred_type_via_bag("%spread", Point::new(5, 0)).expect("%spread typed");
     assert!(
-        matches!(sp, InferredType::HashWithKeys { open: true, .. }),
+        matches!(sp, InferredType::HashWithKeys { rest: Some(_), .. }),
         "array spread opens: {:?}",
         sp,
     );
@@ -847,7 +848,7 @@ my $s = { a => 1 };
             .inferred_type_via_bag(var, Point::new(line, 0))
             .unwrap_or_else(|| panic!("{var} typed"));
         assert!(
-            matches!(t, InferredType::HashWithKeys { open: true, .. }),
+            matches!(t, InferredType::HashWithKeys { rest: Some(_), .. }),
             "slice write opens {var}: {:?}",
             t,
         );
@@ -871,7 +872,8 @@ $c->[0] = 'maybe' if $ENV{X};
 ";
     let fa = build_fa(src);
     let t = fa.inferred_type_via_bag("$t", Point::new(3, 0)).expect("$t typed");
-    let InferredType::Sequence(elems) = &t else { panic!("{:?}", t) };
+    let InferredType::Sequence(seq) = &t else { panic!("{:?}", t) };
+    let elems = seq.slots();
     assert_eq!(
         elems.as_slice(),
         &[InferredType::String, InferredType::String, InferredType::Numeric],
@@ -883,6 +885,7 @@ $c->[0] = 'maybe' if $ENV{X};
     assert_eq!(b, InferredType::Numeric);
     let c = fa.inferred_type_via_bag("$c", Point::new(7, 0)).expect("$c typed");
     let InferredType::Sequence(ce) = &c else { panic!("{:?}", c) };
+    let ce = ce.slots();
     assert_eq!(ce.as_slice(), &[InferredType::Numeric], "conditional write unmodeled");
 }
 
@@ -1459,7 +1462,7 @@ sub f {
 1;
 ");
     let p = tree_sitter::Point::new(4, 0);
-    assert_eq!(fa.inferred_type_via_bag("@list", p), Some(Sequence(vec![Numeric, Numeric, Numeric].into())));
+    assert_eq!(fa.inferred_type_via_bag("@list", p), Some(Sequence(crate::model::file_analysis::Seq::tuple(vec![Numeric, Numeric, Numeric].into(), crate::model::file_analysis::ListForm::Values))));
     assert_eq!(fa.inferred_type_via_bag("$t", p), Some(Numeric));
     assert_eq!(fa.inferred_type_via_bag("$s", p), Some(Numeric));
 }

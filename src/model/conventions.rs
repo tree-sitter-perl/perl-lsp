@@ -533,7 +533,7 @@ pub fn sigil_states(sigil: char, ty: &crate::model::file_analysis::InferredType)
         // A known key set isn't shown in the hint, so it adds nothing.
         InferredType::HashRef | InferredType::HashWithKeys { .. } => sigil == Sigil::Hash.char(),
         InferredType::ArrayRef => sigil == Sigil::Array.char(),
-        InferredType::Sequence(elems) => sigil == Sigil::Array.char() && elems.is_empty(),
+        InferredType::Sequence(seq) => sigil == Sigil::Array.char() && seq.slots().is_empty(),
         _ => false,
     }
 }
