@@ -287,10 +287,10 @@ fn subs_that_hold_their_own_answer() {
         ("by_write", "μT1. { val: Numeric, down: { deeper: T1, … }, … }"),
         ("ping", "μT1. { pong: { ping: Hopefully<T1>, s: String }, n: Numeric }"),
         ("pong", "μT1. { ping: Hopefully<{ pong: T1, n: Numeric }>, s: String }"),
-        // Two tuples of unlike length stay two arms below the union cap,
-        // with or without a recursion in them.
+        // Two tuples of unlike length stay two arms below the union cap.
         ("tuple", "μT1. Sequence<Numeric>|Sequence<Numeric, T1>"),
-        ("ra", "μT1. { b: { tag: String, c: Sequence<unknown, String>|Sequence<T1, String>, … } }"),
+        // Two of one length are one tuple, slot by slot.
+        ("ra", "{ b: μT1. { tag: String, c: Sequence<{ b: T1 }|…, String>, … } }"),
         // Nothing but itself is no value.
         ("only_itself", "-"),
         ("only_each_other_a", "-"),
@@ -344,6 +344,104 @@ fn loops_that_grow_what_they_hold() {
     }
 }
 
+/// Subs that hold each other round a loop that grows what they return
+/// (`stress/shapes/lib/Mutual.pm`): each answer is a recursion a few shapes
+/// long, reached in a few passes round the loop. Asked afresh, then as a
+/// pass over the file's subs under one memo scope reaches them.
+#[test]
+fn subs_that_hold_each_other_round_a_loop() {
+    let fa = build(include_str!("../../../stress/shapes/lib/Mutual.pm"));
+    let subs = [("prim", 400), ("expr", 400), ("item", 1_500), ("climb", 5_000), ("tree", 1_200)];
+    let fresh: Vec<InferredType> = subs
+        .iter()
+        .map(|&(sub, work)| {
+            let t = ask(&fa, sub, work).unwrap_or_else(|| panic!("{sub} untyped"));
+            assert!(wire(&t) < 2_000, "{sub}: {} bytes", wire(&t));
+            t
+        })
+        .collect();
+    for (sub, expected) in [
+        (
+            "expr",
+            "μT1. { lhs: Hopefully<T1>, params: Hopefully<μT2. { lhs: Hopefully<T2>, params: Hopefully<T2>, rhs: Hopefully<{ params: T2 }> }>, rhs: Hopefully<{ params: T2, … }> }",
+        ),
+        (
+            "tree",
+            "μT1. { lhs: Hopefully<T1>, params: Hopefully<μT2. { lhs: Hopefully<T1>, list: Hopefully<Sequence<T1>>, params: Hopefully<T2>, rhs: Hopefully<T1>, type: Hopefully<String> }>, rhs: Hopefully<T1> }",
+        ),
+    ] {
+        assert_eq!(shape(&fa, sub), expected, "{sub}");
+    }
+    let _scope = crate::model::witnesses::FoldMemoScope::enter();
+    for (&(sub, work), fresh) in subs.iter().zip(&fresh) {
+        let t = ask(&fa, sub, work).unwrap_or_else(|| panic!("{sub} untyped"));
+        assert!(wire(&t) <= wire(fresh).max(2_000), "{sub}: {} bytes", wire(&t));
+    }
+}
+
+/// A write that grows a value which may be a pass still being solved
+/// leaves it that pass too: the grown shape beside the pass's name.
+#[test]
+fn a_shape_grown_from_a_pass_is_still_the_pass() {
+    let n = InferredType::pending(7, Some(tower(1, InferredType::Numeric)));
+    assert_eq!(n.passes_standing(), Some(InferredType::pending(7, None)));
+    let either = InferredType::Union(UnionArms(vec![tower(1, InferredType::String), n.clone(), InferredType::pending(9, None)]));
+    assert_eq!(
+        either.passes_standing(),
+        Some(InferredType::Union(UnionArms(vec![InferredType::pending(7, None), InferredType::pending(9, None)]))),
+    );
+    assert_eq!(tower(1, InferredType::Numeric).passes_standing(), None);
+    // What stands is every arm as far as it is solved.
+    let stands = either.standing(&Unordered).expect("stands");
+    assert!(!stands.names_a_pass(), "{stands:?}");    // A list that may be a pass spreads as far as the pass is solved, never
+    // as one value held by the pass's name.
+    use crate::model::file_analysis::{ListForm, Seq};
+    let values = |slots: &[InferredType]| InferredType::Sequence(Seq::tuple(slots.to_vec().into(), ListForm::Values));
+    let one = values(&[InferredType::Numeric]);
+    let InferredType::Sequence(seq) = &one else { unreachable!() };
+    let unsolved = InferredType::Union(UnionArms(vec![one.clone(), InferredType::pending(7, None)]));
+    assert_eq!(unsolved.spread(&Unordered).as_ref(), Some(seq));
+    assert_eq!(InferredType::pending(7, Some(one.clone())).spread(&Unordered).as_ref(), Some(seq));
+    assert_eq!(InferredType::pending(7, None).spread(&Unordered), None);
+}
+
+/// Two recursions through a list join into the recursion through the
+/// joined list: the lists are one arm by their layouts, decided before
+/// either slot is solved, so the join is the same value however often it
+/// is made.
+#[test]
+fn recursions_through_a_list_join_by_its_layout() {
+    use crate::model::file_analysis::{ListForm, Seq};
+    let list_of = |pass: u32, extra: Option<Held>| InferredType::HashWithKeys {
+        keys: [
+            Some((
+                "kids".to_string(),
+                Some(Held::new(InferredType::Sequence(Seq::tuple(
+                    vec![Held::raw(InferredType::pending(pass, None))].into(),
+                    ListForm::Ref,
+                )))),
+            )),
+            extra.map(|v| ("v".to_string(), Some(v))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .into(),
+        rest: None,
+        form: ListForm::Ref,
+    };
+    let close = |body: InferredType| close_pass(7, Some(&body), &[], &Default::default(), &Unordered).value.expect("closed");
+    let bare = close(list_of(7, None));
+    let valued = close(list_of(7, Some(Held::new(InferredType::Numeric))));
+    let both = close(list_of(7, Some(Held::new(InferredType::Numeric).hoped(true))));
+    assert_eq!(format_type_shape(&both), "μT1. { kids: Sequence<T1>, v: Hopefully<Numeric> }");
+    let joined = join(&bare, &valued, &Unordered);
+    assert_eq!(joined, both);
+    assert_eq!(join(&joined, &valued, &Unordered), joined);
+    assert_eq!(join(&joined, &bare, &Unordered), joined);
+    assert_eq!(join(&valued, &bare, &Unordered), joined);
+}
+
 /// A long run of literals, each holding the one before it four times, and a
 /// run of writes each one key deeper.
 #[test]
@@ -393,7 +491,7 @@ fn unlike_recursions_in_one_value() {
         ("lf", "μT1. { f: Sequence<T1> }"),
         (
             "any",
-            "String|Sequence<String, μT1. Sequence<String, T1…>…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, f: Hopefully<μT2. Sequence<{ f: T2 }>>, next: Hopefully<μT3. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, next: Hopefully<T3> }> }",
+            "String|Sequence<String, Sequence<String>|Sequence<String, μT1. Sequence<String>|Sequence<String, T1>>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2, T2>, T2>…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, f: Hopefully<μT3. Sequence<{ f: T3 }>>, next: Hopefully<μT4. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, next: Hopefully<T4> }> }",
         ),
         (
             "ternaries",

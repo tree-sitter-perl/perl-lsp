@@ -170,8 +170,18 @@ impl InferredType {
                     Seq::new(Vec::new(), pair.to_vec(), Vec::new(), ListForm::Values)
                 })
             }
+            // A spread reads the list, and a read into a pass still being
+            // solved reads it as far as it is solved: a pass among the
+            // values this may be gives the values it has so far, and one
+            // not solved at all gives none yet. Taken for one value, the
+            // list's values would be held in a slot by the pass's name.
+            InferredType::Pending { so_far: Some(t), .. } => t.spread(order),
             InferredType::Union(arms) => {
-                let spreads: Vec<Seq> = arms.iter().map(|a| a.spread(order)).collect::<Option<_>>()?;
+                let unsolved = |a: &&InferredType| matches!(a, InferredType::Pending { so_far: None, .. });
+                let spreads: Vec<Seq> = arms.iter().filter(|a| !unsolved(a)).map(|a| a.spread(order)).collect::<Option<_>>()?;
+                if spreads.is_empty() {
+                    return None;
+                }
                 let refs: Vec<&Seq> = spreads.iter().collect();
                 Some(match merge_seqs(&refs, order, &mut |_| {}) {
                     InferredType::Sequence(s) => s,

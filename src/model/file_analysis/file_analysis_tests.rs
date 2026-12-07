@@ -394,14 +394,17 @@ fn sequences_absorb_or_stay_arms_below_the_cap() {
     let abc = tuple(ListForm::Ref, &[N, S, N]);
     // Neither admits the other: two arms, both lengths intact.
     assert!(matches!(join(&ab, &abc, &Unordered), InferredType::Union(arms) if arms.len() == 2));
-    // A list of the slots' join admits the tuple.
-    let list = InferredType::Sequence(Seq::new(
-        vec![],
-        vec![Held::new(join(&N, &S, &Unordered))],
-        vec![],
-        ListForm::Ref,
-    ));
+    // A list admits a tuple: one of the slots' join is the answer as it is.
+    let list_of = |slot: &InferredType| InferredType::Sequence(Seq::new(vec![], vec![Held::new(slot.clone())], vec![], ListForm::Ref));
+    let list = list_of(&join(&N, &S, &Unordered));
     assert_eq!(join(&list, &ab, &Unordered), list);
+    // By its layout, whatever its slots hold: the tuple's join in.
+    assert_eq!(join(&list_of(&N), &ab, &Unordered), list);
+    assert_eq!(join(&ab, &list_of(&N), &Unordered), list);
+    // Two tuples of one length are one tuple, slot by slot.
+    let ba = tuple(ListForm::Ref, &[S, N]);
+    let either = join(&N, &S, &Unordered);
+    assert_eq!(join(&ab, &ba, &Unordered), tuple(ListForm::Ref, &[either.clone(), either]));
     // `ArrayRef` admits every sequence.
     assert_eq!(
         join(&InferredType::ArrayRef, &abc, &Unordered),

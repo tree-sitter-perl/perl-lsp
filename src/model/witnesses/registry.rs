@@ -3825,6 +3825,14 @@ impl ReducerRegistry {
         // Grown shapes, keyed by the raw index of the delta they stand at.
         let mut grown: Vec<(usize, InferredType)> = Vec::new();
         let mut current: Option<InferredType> = None;
+        // The passes the value under the segment may be, which the shape
+        // grown from it still may be (`InferredType::passes_standing`).
+        let mut passes: Option<InferredType> = None;
+        let order = class_order(q);
+        let beside = |t: InferredType, passes: &Option<InferredType>| match passes {
+            Some(p) => crate::model::file_analysis::join(&t, p, order),
+            None => t,
+        };
         let mut last_effective: Option<usize> = None;
         let mut prev: Option<Point> = None;
         for (i, d) in deltas {
@@ -3836,9 +3844,9 @@ impl ReducerRegistry {
             };
             if fresh {
                 if let (Some(t), Some(j)) = (current.take(), last_effective.take()) {
-                    grown.push((j, t));
+                    grown.push((j, beside(t, &passes)));
                 }
-                current = self.extension_base(bag, q, state, raw, &grown, at);
+                (current, passes) = self.extension_base(bag, q, state, raw, &grown, at);
             }
             prev = Some(at);
             // A place's write grows the shape standing under it and nothing
@@ -3873,7 +3881,7 @@ impl ReducerRegistry {
             }
         }
         if let (Some(t), Some(j)) = (current, last_effective) {
-            grown.push((j, t));
+            grown.push((j, beside(t, &passes)));
         }
         grown
     }
@@ -3942,6 +3950,7 @@ impl ReducerRegistry {
     /// there answers from every other witness of the place plus the shapes
     /// earlier segments grew. A `Holds` member reads its whole value, the class
     /// ladder included, since the slot's other writes may live elsewhere.
+    /// Beside it, the passes that value may be, by name.
     fn extension_base(
         &self,
         bag: &WitnessBag,
@@ -3950,7 +3959,7 @@ impl ReducerRegistry {
         raw: &[&Witness],
         grown: &[(usize, InferredType)],
         at: Point,
-    ) -> Option<InferredType> {
+    ) -> (Option<InferredType>, Option<InferredType>) {
         let grown = Self::grown_witnesses(q.attachment, raw, grown);
         let base_q = q.derive(q.attachment).with_arity(None).with_receiver(None).with_args(CallArgs::default());
         let base_q = match q.attachment.is_temporal() {
@@ -3968,9 +3977,12 @@ impl ReducerRegistry {
         // A cycle through the write itself (`$self->{k} ||= {}` beside
         // `$self->{k}{$n} = …`) stands under it as a pass, which the write
         // grows nothing from: the frame it names closes over the grown arm.
-        match answer? {
-            ReducedValue::Type(t) => t.standing(class_order(q)),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        match answer {
+            Some(ReducedValue::Type(t)) => {
+                let passes = t.passes_standing();
+                (t.standing(class_order(q)), passes)
+            }
+            Some(ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None) | None => (None, None),
         }
     }
 

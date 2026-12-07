@@ -164,6 +164,15 @@ impl Seq {
     pub fn is_exact(&self) -> bool {
         self.rest == 0
     }
+
+    /// How the slots lie: prefix, rest group and suffix lengths. An exact
+    /// length is all prefix.
+    fn layout(&self) -> (usize, usize, usize) {
+        match self.is_exact() {
+            true => (self.slots.len(), 0, 0),
+            false => (self.prefix().len(), self.rest as usize, self.suffix as usize),
+        }
+    }
 }
 
 /// What a keyed shape holds at a key it does not name: a key type and a
@@ -2554,13 +2563,17 @@ fn join_precise(
             })
         }
         _ if a.is_hash_shaped() && b.is_hash_shaped() => Some(T::HashRef),
-        // Sequences absorb, never merge eagerly: one that admits the other
-        // is the answer, and two that don't stay arms with their lengths
-        // intact (`(A, B) | (A, B, C)`). Past the union cap [`from_arms`]
-        // merges them.
+        // Sequences absorb, never merge eagerly: one whose layout admits
+        // the other's takes it in slot by slot, and two that don't stay
+        // arms with their lengths intact (`(A, B) | (A, B, C)`). Past the
+        // union cap [`from_arms`] merges them. By the layouts alone, never
+        // by what the slots hold: a recursion's join is made on the heads
+        // before any slot is solved (`recursion::Graph::join_skel`), so a
+        // head that waited on its slots would be one head there and
+        // another once they are known.
         (T::Sequence(sa), T::Sequence(sb)) => {
-            let merged = merge_seqs(&[sa, sb], order, trace);
-            (merged == *a || merged == *b).then_some(merged)
+            let (merged, _) = merged_layout(&[sa, sb]);
+            (merged == sa.layout() || merged == sb.layout()).then(|| merge_seqs(&[sa, sb], order, trace))
         }
         _ if a.is_array_shaped() && b.is_array_shaped() => Some(T::ArrayRef),
         (T::Bool, T::Numeric) | (T::Numeric, T::Bool) if order.holds(Subsumption::BoolIntoNumeric) => {
@@ -2617,6 +2630,23 @@ fn join_keys(
     SharedKeys::new(keys)
 }
 
+/// The layout [`merge_seqs`] gives `seqs` (prefix, rest group and suffix
+/// lengths, `Seq::layout`), and whether the rest merges group slot by
+/// group slot. Read off the sides' layouts alone.
+fn merged_layout(seqs: &[&Seq]) -> ((usize, usize, usize), bool) {
+    let n0 = seqs[0].slots().len();
+    if seqs.iter().all(|s| s.is_exact() && s.slots().len() == n0) {
+        return ((n0, 0, 0), false);
+    }
+    let p = seqs.iter().map(|s| s.prefix().len()).min().unwrap_or(0);
+    let x = seqs.iter().map(|s| s.suffix().len()).min().unwrap_or(0);
+    let mut holding = seqs.iter().filter(|s| s.slots().len() > p + x);
+    let group = holding.clone().next().map_or(0, |s| s.rest().len());
+    let groupwise = group > 0
+        && holding.all(|s| s.rest().len() == group && s.prefix().len() == p && s.suffix().len() == x);
+    ((p, if groupwise { group } else { 1 }, x), groupwise)
+}
+
 /// Sequences merged into one: what a single container's own slots use, and
 /// what a join widens sequence arms to past the union cap. The result is
 /// order-free in its inputs, so a fold over arms answers the same in any
@@ -2646,15 +2676,13 @@ pub(super) fn merge_seqs(
             super::recursion::join_slots(&acc, s, order, trace)
         })
     };
-    let n0 = seqs[0].slots().len();
-    if seqs.iter().all(|s| s.is_exact() && s.slots().len() == n0) {
-        let slots: Vec<Held> = (0..n0)
+    let ((p, group, x), groupwise) = merged_layout(seqs);
+    if group == 0 {
+        let slots: Vec<Held> = (0..p)
             .map(|i| fold(&mut seqs.iter().map(|s| &s.slots()[i]), trace))
             .collect();
         return InferredType::Sequence(Seq::tuple(SharedSeq::new(slots), form));
     }
-    let p = seqs.iter().map(|s| s.prefix().len()).min().unwrap_or(0);
-    let x = seqs.iter().map(|s| s.suffix().len()).min().unwrap_or(0);
     fn middle<'s>(s: &'s Seq, p: usize, x: usize) -> &'s [Held] {
         &s.slots()[p..s.slots().len() - x]
     }
@@ -2663,11 +2691,6 @@ pub(super) fn merge_seqs(
         .copied()
         .filter(|s| !middle(s, p, x).is_empty())
         .collect();
-    let group = holding.first().map_or(0, |s| s.rest().len());
-    let groupwise = group > 0
-        && holding
-            .iter()
-            .all(|s| s.rest().len() == group && s.prefix().len() == p && s.suffix().len() == x);
     let prefix: Vec<Held> = (0..p)
         .map(|i| fold(&mut seqs.iter().map(|s| &s.slots()[i]), trace))
         .collect();

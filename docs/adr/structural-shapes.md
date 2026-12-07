@@ -174,7 +174,12 @@ cycle being solved, which answers the name of the place's value, and the
 place holds itself (`μT1. { r: T1, … }`, below). A write whose own place
 stands under it as such a name (`$self->{k} ||= {}` beside `$self->{k}{$n}
 = …`) grows nothing from it, and the frame the name belongs to closes over
-the grown arm. A nested write through a hash key is
+the grown arm. A value that may be a pass beside what stands (`{..} | N`)
+grows from what stands and from the pass as far as it is solved, and is
+still the pass afterwards (`InferredType::passes_standing`): the grown
+shape holds a copy of the pass's answer so far, and only the name beside
+it lets the pass close over that copy. Without the name each pass holds
+the last one's copy a level deeper and no two passes agree. A nested write through a hash key is
 also filed under the slot's `SlotWrites` bucket (`SlotValue::Extends`),
 so a root that reads as an object grows `Member{class, slot}`, decided
 at the read. Neither the base nor the value is baked: imported shapes

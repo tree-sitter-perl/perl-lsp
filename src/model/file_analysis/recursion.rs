@@ -319,6 +319,31 @@ impl InferredType {
         }
     }
 
+    /// The passes among the values this may be, each by its name alone:
+    /// what a value grown from [`Self::standing`] still may be. The grown
+    /// shape holds a copy of each pass's answer so far, and a copy says
+    /// nothing of the pass: without the name beside it, the next pass holds
+    /// that copy one level deeper and no two passes agree.
+    pub fn passes_standing(&self) -> Option<InferredType> {
+        let named = |t: &InferredType| match t {
+            InferredType::Pending { pass, .. } => Some(InferredType::pending(*pass, None)),
+            _ => None,
+        };
+        match self {
+            InferredType::Union(arms) => {
+                let mut passes: Vec<InferredType> = arms.iter().filter_map(named).collect();
+                passes.sort();
+                passes.dedup();
+                match passes.len() {
+                    0 => None,
+                    1 => passes.pop(),
+                    _ => Some(InferredType::Union(UnionArms(passes))),
+                }
+            }
+            t => named(t),
+        }
+    }
+
     /// [`Self::so_far`], owned.
     pub fn into_so_far(self) -> InferredType {
         match self.so_far() {
