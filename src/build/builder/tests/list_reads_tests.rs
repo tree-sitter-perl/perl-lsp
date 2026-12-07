@@ -145,6 +145,44 @@ fn a_qw_list_is_a_tuple_of_its_words() {
     assert_eq!(at(&fa, "$n", 3), "String");
 }
 
+/// A loop variable, `$_`, and a `sort` block's `$a`/`$b` each hold an
+/// element of what they iterate.
+#[test]
+fn iteration_binds_each_element() {
+    let src = "\
+package Foo; sub new { bless {}, shift } sub name { 'n' }
+package main;
+my @xs = (Foo->new, Foo->new);
+my $r = [1, 2];
+my $h = { items => [Foo->new] };
+for my $x (@xs) {
+    $x;
+}
+for my $n (@$r) {
+    $n;
+}
+for my $i (@{ $h->{items} }) {
+    $i;
+}
+for (@xs) {
+    $_;
+}
+my @m = map { $_ } @xs;
+my @s = sort { $a; $b } @$r;
+";
+    let fa = build_fa(src);
+    let at = |v: &str, row: usize, col: usize| {
+        fa.inferred_type_via_bag(v, Point::new(row, col)).as_ref().map_or_else(|| "-".into(), format_type_shape)
+    };
+    assert_eq!(at("$x", 6, 4), "Foo");
+    assert_eq!(at("$n", 9, 4), "Numeric");
+    assert_eq!(at("$i", 12, 4), "Foo");
+    assert_eq!(at("$_", 15, 4), "Foo");
+    assert_eq!(at("$_", 17, 15), "Foo");
+    assert_eq!(at("$a", 18, 16), "Numeric");
+    assert_eq!(at("$b", 18, 19), "Numeric");
+}
+
 /// A rest slot that is open ends in its own `…`: it is grouped, so the
 /// rest's mark reads apart from it.
 #[test]

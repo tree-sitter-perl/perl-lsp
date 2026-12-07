@@ -2770,3 +2770,23 @@ def f(a: list[int], b: dict[str, int], c: tuple[int, str], d: tuple[int, ...], *
     assert_eq!(shown("kw"), "dict[String, Numeric]");
 }
 
+
+/// A loop variable holds an element of a list, a key of a dict.
+#[cfg(feature = "python")]
+#[test]
+fn a_loop_binds_elements_and_a_dicts_keys() {
+    let src = "\
+def f(xs: list[int], d: dict[str, int]):
+    for x in xs:
+        x
+    for k in d:
+        k
+    ys = [y for y in xs]
+";
+    let fa = py_in(src, None);
+    let shown = |v: &str, row, col| fa.inferred_type_via_bag(v, Point::new(row, col)).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(shown("x", 2, 8), "Numeric");
+    assert_eq!(shown("k", 4, 8), "String");
+    assert_eq!(shown("y", 5, 10), "Numeric");
+}
+

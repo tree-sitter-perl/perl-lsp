@@ -4480,6 +4480,7 @@ impl ReducerRegistry {
                                 ProjectionStep::ConstrainedInner => t.constrained_inner().cloned(),
                                 ProjectionStep::Element => t.any_element(class_order(q)),
                                 ProjectionStep::Key => t.any_key(class_order(q)),
+                                ProjectionStep::ElementOrKey => t.any_entry(class_order(q)),
                                 ProjectionStep::ParamOf { member, index } => {
                                     // The dispatch class picks the callee; the
                                     // callee's bag says whether the position

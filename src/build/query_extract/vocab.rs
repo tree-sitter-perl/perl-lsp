@@ -239,6 +239,15 @@ spelled! {
         /// A rebind with no direct inflowing value: a loop variable, which
         /// takes each element of the `Source` beside it in turn.
         Rebind = "rebind",
+        /// The collection a loop iterates: its `Rebind` takes an element of
+        /// it each pass (`foreach ($xs as $x)`, `for x in xs`).
+        Element = "element",
+        /// The same collection, whose `Rebind` takes its key each pass
+        /// (`foreach ($m as $k => $v)`'s `$k`).
+        Key = "key",
+        /// The collection of a loop that iterates a map's keys and a list's
+        /// elements (Python's `for k in d`).
+        ElementOrKey = "element_or_key",
         /// A bind that resets the name with no value flowing in — an
         /// uninitialized declaration (Perl's `my $x;`, `local $x;`).
         Clear = "clear",

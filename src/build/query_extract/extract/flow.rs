@@ -181,6 +181,29 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             if resets {
                 reset(&mut out.witnesses, (pack.shape_name)(&e.text), cur_scope, at);
             }
+            // A loop variable holds a piece of what the loop iterates.
+            let iterated = [
+                (FlowCap::Element, crate::model::witnesses::ProjectionStep::Element),
+                (FlowCap::Key, crate::model::witnesses::ProjectionStep::Key),
+                (FlowCap::ElementOrKey, crate::model::witnesses::ProjectionStep::ElementOrKey),
+            ]
+            .into_iter()
+            .find_map(|(cap, step)| ad.in_match(e.match_id, Capture::Flow(cap)).map(|c| (c.span(), step)));
+            if let Some((collection, step)) = iterated {
+                // With no write node the variable holds an element through
+                // its scope: a comprehension's is read before the `for` that
+                // binds it.
+                let at = match resets {
+                    true => at,
+                    false => out.scopes[cur_scope.0 as usize].span.start,
+                };
+                out.witnesses.push(Witness {
+                    attachment: WitnessAttachment::Variable { name: (pack.shape_name)(&e.text), scope: cur_scope },
+                    source: WitnessSource::Builder("iteration".into()),
+                    payload: WitnessPayload::Projected { base: WitnessAttachment::Expr(collection), step },
+                    span: Span { start: at, end: at },
+                });
+            }
             f.flow_rebinds.push(((pack.shape_name)(&e.text), cur_scope, at, ix));
         }
         Capture::AnonAggMember => {

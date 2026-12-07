@@ -6101,3 +6101,28 @@ fn a_declared_array_is_a_map() {
     assert_eq!(shown("b"), "array|null");
     assert_eq!(shown("c"), "array");
 }
+
+/// A `foreach` value holds an element of what it iterates, its key a key.
+#[cfg(feature = "php")]
+#[test]
+fn a_foreach_binds_elements_and_keys() {
+    let src = "<?php
+class Clock { function tick() {} }
+function f(Clock ...$clocks) {
+    foreach ($clocks as $c) {
+        $c;
+    }
+    foreach ($clocks as $i => $d) {
+        $d;
+    }
+}
+";
+    let fa = php(src);
+    let shown = |v: &str, row, column| {
+        fa.inferred_type_via_bag(v, tree_sitter::Point { row, column }).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    assert_eq!(shown("c", 4, 8), "Clock");
+    assert_eq!(shown("d", 7, 8), "Clock");
+    assert_eq!(shown("i", 7, 8), "int|float");
+}
+

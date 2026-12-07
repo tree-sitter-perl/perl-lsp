@@ -52,6 +52,7 @@ impl<'a> Builder<'a> {
                 )) {
                     self.add_fold_range(node);
                     self.push_scope(ScopeKind::Block, node_to_span(node), None);
+                    self.bind_callback_topics(node);
                     self.walk_block_package_scoped_then(node, |b| { b.pop_scope(); });
                     return;
                 }
@@ -1742,6 +1743,7 @@ impl<'a> Builder<'a> {
                         }
                     }
                     self.write_iteration(&var_name, list_node, values);
+                    self.bind_element(&var_name, list_node, var_node.start_position());
                 }
 
                 self.queue_children_then(node, |b| { b.pop_scope(); });
@@ -1749,8 +1751,57 @@ impl<'a> Builder<'a> {
             }
         }
 
-        // No loop variable — just visit children normally
+        // No loop variable: the body iterates with `$_`.
+        if let (Some(list_node), Some(body)) = (node.field(Field::List), node.field(Field::Block).or_else(|| node.field(Field::Body))) {
+            let topic = crate::model::conventions::TOPIC_VARIABLE;
+            self.push_scope(ScopeKind::ForLoop { var: topic.to_string() }, node_to_span(body), None);
+            self.bind_element(topic, list_node, body.start_position());
+            self.queue_children_then(node, |b| { b.pop_scope(); });
+            return;
+        }
         self.queue_children(node);
+    }
+
+    /// A `map` / `grep` block's `$_`, a `sort` block's `$a` and `$b`: each
+    /// an element of the list the call is given. (`map EXPR, LIST` opens no
+    /// scope to bind them in.)
+    fn bind_callback_topics(&mut self, block: Node<'a>) {
+        let Some(call) = self.syntax.parent(block) else { return };
+        if call.field(Field::Callback) != Some(block) {
+            return;
+        }
+        let Some(list) = call.field(Field::List) else { return };
+        let names: &[&str] = match call.kind_of() {
+            Kind::MapGrepExpression => &[crate::model::conventions::TOPIC_VARIABLE],
+            Kind::SortExpression => &crate::model::conventions::SORT_OPERANDS,
+            _ => return,
+        };
+        for name in names {
+            self.bind_element(name, list, block.start_position());
+        }
+    }
+
+    /// `name`, in the scope being visited, holds each element of `iterable`
+    /// from `at` on: a loop variable, `$_` in a loop or a `map`/`grep`
+    /// block, `$a`/`$b` in a `sort` block. Iterating a dereference
+    /// (`@$xs`, `@{$self->{items}}`) iterates the reference's elements.
+    pub(super) fn bind_element(&mut self, name: &str, iterable: Node<'a>, at: Point) {
+        use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let iterable = match crate::cst::deref_sigil(self.syntax, iterable) {
+            Some(crate::model::conventions::Sigil::Array) => crate::cst::deref_operand_expr(iterable).unwrap_or(iterable),
+            _ => iterable,
+        };
+        self.emit_expr_witness(iterable);
+        let scope = self.current_scope();
+        self.push_witness(Witness {
+            attachment: WitnessAttachment::Variable { name: name.to_string(), scope },
+            source: WitnessSource::Builder("iteration".into()),
+            payload: WitnessPayload::Projected {
+                base: WitnessAttachment::Expr(node_to_span(iterable)),
+                step: ProjectionStep::Element,
+            },
+            span: Span { start: at, end: at },
+        });
     }
 
     /// Statement-modifier loop: `EXPR for LIST` / `EXPR foreach LIST`.

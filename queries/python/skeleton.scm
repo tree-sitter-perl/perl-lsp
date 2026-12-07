@@ -120,7 +120,8 @@
 ; `for` that binds it), and never the names of the code around it.
 [(list_comprehension) (set_comprehension) (dictionary_comprehension) (generator_expression)] @scope.sub
 (for_in_clause
-  left: (identifier) @flow.rebind @flow.assign)
+  left: (identifier) @flow.rebind
+  right: (_) @flow.element_or_key)
 (for_in_clause
   left: [(pattern_list (identifier) @flow.rebind) (tuple_pattern (identifier) @flow.rebind)] @flow.assign)
 (for_in_clause
@@ -338,11 +339,16 @@
   type: (type) @type.annot
   !right)
 
-; `for x in items:` — the loop var rebinds per element (a Rebind, no inflowing
-; type yet): each pass replaces what it held, so the narrowing cutoff ends a
-; region at the loop and nothing a pass wrote reaches the next.
+; `for x in items:` — the loop var rebinds per element: each pass replaces
+; what it held with an element of `items` (a key, where `items` is a dict),
+; so the narrowing cutoff ends a region at the loop and nothing a pass wrote
+; reaches the next.
 (for_statement
-  left: (identifier) @flow.rebind @flow.assign)
+  left: (identifier) @flow.rebind @flow.assign
+  right: (_) @flow.element_or_key)
+; TODO(loop-tuple-targets): `for k, v in pairs:` binds each name to that
+; slot of an element; today they rebind untyped. Rule: the n-th name holds
+; ArrayIndex(n) of the element. Owner: array-types stack, operations layer.
 (for_statement
   left: [(pattern_list (identifier) @flow.rebind) (tuple_pattern (identifier) @flow.rebind)] @flow.assign)
 

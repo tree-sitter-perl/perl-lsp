@@ -447,6 +447,13 @@ pub fn is_argument_array(name: &str) -> bool {
 /// The argument array's spelling.
 pub const ARGUMENT_ARRAY: &str = "@_";
 
+/// The topic: what a loop without a variable, and a `map` / `grep` block,
+/// binds to each element.
+pub const TOPIC_VARIABLE: &str = "$_";
+
+/// What a `sort` block binds to the two elements it compares.
+pub const SORT_OPERANDS: [&str; 2] = ["$a", "$b"];
+
 /// A variable Perl itself defines (perlvar): punctuation (`$_`, `$@`, `@_`),
 /// digit (`$0`, `$1`), caret (`${^W}`) and the identifiers Perl forces into
 /// `main` (`%ENV`, `@ARGV`, `%SIG`, ...). Such a name never needs a
