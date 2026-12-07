@@ -393,7 +393,8 @@ fn a_shape_grown_from_a_pass_is_still_the_pass() {
     assert_eq!(tower(1, InferredType::Numeric).passes_standing(), None);
     // What stands is every arm as far as it is solved.
     let stands = either.standing(&Unordered).expect("stands");
-    assert!(!stands.names_a_pass(), "{stands:?}");    // A list that may be a pass spreads as far as the pass is solved, never
+    assert!(!stands.names_a_pass(), "{stands:?}");
+    // A list that may be a pass spreads as far as the pass is solved, never
     // as one value held by the pass's name.
     use crate::model::file_analysis::{ListForm, Seq};
     let values = |slots: &[InferredType]| InferredType::Sequence(Seq::tuple(slots.to_vec().into(), ListForm::Values));

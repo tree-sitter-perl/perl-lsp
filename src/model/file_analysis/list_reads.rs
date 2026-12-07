@@ -152,7 +152,7 @@ impl InferredType {
     /// one: a list of values, or a hash's pairs (a key and any of its
     /// values, as many pairs as it has keys when every key is proven, else
     /// a rest of pairs).
-    fn spread(&self, order: &dyn TypeOrder) -> Option<Seq> {
+    pub(crate) fn spread(&self, order: &dyn TypeOrder) -> Option<Seq> {
         match self {
             InferredType::Sequence(s) if s.form == ListForm::Values => Some(s.clone()),
             InferredType::HashWithKeys { keys, rest, form: ListForm::Values } => {
