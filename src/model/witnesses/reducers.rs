@@ -1071,11 +1071,23 @@ impl WitnessReducer for JoinFold {
                 _ => None,
             })
             .collect();
-        match crate::model::file_analysis::join_all(&arms, class_order(q)) {
+        match join_arms_at(q.attachment, &arms, class_order(q)) {
             Some(t) => ReducedValue::Type(t),
             None => ReducedValue::None,
         }
     }
+}
+
+/// The arms of a join folded: at a loop head, list arms merge structurally
+/// (pick 25), so the value coming in and each pass's appends are one list
+/// and the passes settle; anywhere else, the lattice join.
+pub(super) fn join_arms_at(att: &WitnessAttachment, arms: &[InferredType], order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
+    if let WitnessAttachment::Join { role: super::JoinRole::Head, .. } = att {
+        if let Some(t) = crate::model::file_analysis::merge_list_arms(arms, order) {
+            return Some(t);
+        }
+    }
+    crate::model::file_analysis::join_all(arms, order)
 }
 
 // ---- Effect fold ----

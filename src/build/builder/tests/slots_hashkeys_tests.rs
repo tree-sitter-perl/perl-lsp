@@ -607,10 +607,11 @@ my $open = { %$config, extra => 'x' };
     );
 }
 
-/// Mutation extension: an unconditional `$v->{k} = …` write EXTENDS a
-/// closed shape (the key joins the list, value typed from the RHS,
-/// `open` preserved); a conditional or dynamic-key write switches the
-/// shape open. Reads before the write keep the original shape.
+/// Mutation extension: a `$v->{k} = …` write EXTENDS a closed shape (the
+/// key joins the list, value typed from the RHS, `open` preserved); past a
+/// conditional write the join keeps the key as one some path holds; a
+/// dynamic-key write opens the shape. Reads before the write keep the
+/// original shape.
 #[test]
 fn mutation_extension_on_closed_shapes() {
     let src = "\
@@ -644,13 +645,10 @@ $dyn->{$ENV{K}} = 1;
     let after = fa.inferred_type_via_bag("$after", Point::new(4, 0)).expect("$after typed");
     assert_eq!(after, InferredType::Numeric, "read drills the extended key");
 
-    // Conditional write → open.
+    // Conditional write → the key is one some path holds.
     let tc = fa.inferred_type_via_bag("$cond", Point::new(6, 0)).expect("$cond typed");
-    assert!(
-        matches!(tc, InferredType::HashWithKeys { rest: Some(_), .. }),
-        "conditional write opens: {:?}",
-        tc,
-    );
+    assert!(matches!(tc, InferredType::HashWithKeys { rest: None, .. }), "conditional write: {:?}", tc);
+    assert_eq!(tc.key_value("maybe"), Some(Some(InferredType::Hopefully(Box::new(InferredType::Numeric)))));
 
     // Dynamic key → open.
     let td = fa.inferred_type_via_bag("$dyn", Point::new(8, 0)).expect("$dyn typed");
@@ -780,9 +778,11 @@ sub a {
     // An untyped value still makes the slot: a tuple has no untyped slot,
     // so it holds `Unknown`.
     assert_eq!(key("cells"), Some(&InferredType::Sequence(crate::model::file_analysis::Seq::tuple(vec![InferredType::Unknown].into(), crate::model::file_analysis::ListForm::Ref))));
-    // A write past the end leaves holes a tuple can't hold: it's an array.
-    assert_eq!(key("sparse"), Some(&InferredType::ArrayRef));
-    assert_eq!(key("tail"), Some(&InferredType::ArrayRef));
+    // A write past the end leaves holes a tuple can't hold: a list of
+    // what it holds.
+    let list = InferredType::list_of(InferredType::Numeric, crate::model::file_analysis::ListForm::Ref);
+    assert_eq!(key("sparse"), Some(&list));
+    assert_eq!(key("tail"), Some(&list));
     let v = at("$v").expect("$v typed");
     let InferredType::Sequence(seq) = &v else { panic!("$v: {:?}", v) };
     let slots = seq.slots();
@@ -857,10 +857,9 @@ my $s = { a => 1 };
     }
 }
 
-/// Sequence slot writes: a direct unconditional `$v->[N] = …` retypes
-/// the in-bounds slot from the RHS; a write at exactly `len` appends;
-/// a conditional write changes nothing (out-of-scope widening — no
-/// open flag on Sequence, no array-index diagnostic to protect).
+/// Sequence slot writes: a direct `$v->[N] = …` retypes the in-bounds slot
+/// from the RHS; a write at exactly `len` appends; past a conditional write
+/// the join holds both lists, one the write changed and one it did not.
 #[test]
 fn sequence_index_writes_retype_and_append() {
     let src = "\
@@ -886,9 +885,7 @@ $c->[0] = 'maybe' if $ENV{X};
     let b = fa.inferred_type_via_bag("$b", Point::new(5, 0)).expect("$b typed");
     assert_eq!(b, InferredType::Numeric);
     let c = fa.inferred_type_via_bag("$c", Point::new(7, 0)).expect("$c typed");
-    let InferredType::Sequence(ce) = &c else { panic!("{:?}", c) };
-    let ce = ce.slots();
-    assert_eq!(ce.as_slice(), &[InferredType::Numeric], "conditional write unmodeled");
+    assert_eq!(crate::model::file_analysis::format_type_shape(&c), "Sequence<Numeric>|Sequence<String>", "both paths");
 }
 
 /// Sub-return literals narrow at call sites: `cfg()->{host}` → String.

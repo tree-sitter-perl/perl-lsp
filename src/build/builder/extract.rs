@@ -112,24 +112,36 @@ impl<'a> Builder<'a> {
         if crate::cst::list_assignment_target_of(self.syntax, container).is_some() {
             return true;
         }
+        self.builtin_editing(container).is_some_and(crate::model::builtins::modifies_its_array_argument)
+    }
+
+    /// The builtin handed `container` first (`push @{$h->{k}}, …`).
+    fn builtin_editing(&self, container: Node<'a>) -> Option<&'a str> {
         let call = match self.syntax.parent(container) {
             Some(list) if crate::cst::is_list_literal(list) => {
                 if crate::cst::nth_element(list, 0) != Some(container) {
-                    return false;
+                    return None;
                 }
                 self.syntax.parent(list)
             }
             other => other,
-        };
-        let Some(call) = call else { return false };
-        let name = match call.kind_of() {
+        }?;
+        match call.kind_of() {
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
                 call.field(Field::Function).and_then(|f| f.utf8_text(self.source).ok())
             }
             Kind::Func1opCallExpression => call.child(0).and_then(|k| k.utf8_text(self.source).ok()),
             _ => None,
-        };
-        name.is_some_and(crate::model::builtins::modifies_its_array_argument)
+        }
+    }
+
+    /// An element whose array a builtin edits at an end (`push @{$h->{k}},
+    /// v`): the edit records itself (`record_list_edit`).
+    fn edited_at_an_end(&self, elem: Node<'a>) -> bool {
+        crate::cst::deref_container_of(self.syntax, elem)
+            .and_then(|c| self.builtin_editing(c))
+            .and_then(crate::model::builtins::list_end_edit)
+            .is_some()
     }
 
     /// Record a `$var->{key} = …` write for the mutation-extension
@@ -157,7 +169,6 @@ impl<'a> Builder<'a> {
             rhs_span: None,
             rhs_slot: None,
             replaces: false,
-            conditional: true,
         });
     }
 
@@ -230,7 +241,7 @@ impl<'a> Builder<'a> {
     /// list binder's (`mint_flow_edges_via_query`), which gives it its slot's
     /// value the way it does a variable target's.
     pub(super) fn record_in_place_write(&mut self, elem: Node<'a>) {
-        if crate::cst::list_assignment_target_of(self.syntax, elem).is_none() {
+        if crate::cst::list_assignment_target_of(self.syntax, elem).is_none() && !self.edited_at_an_end(elem) {
             self.record_key_write(elem, None, None, false, self.current_scope());
         }
     }
@@ -242,6 +253,23 @@ impl<'a> Builder<'a> {
         rhs_slot: Option<i32>,
         replaces: bool,
         scope: crate::model::file_analysis::ScopeId,
+    ) {
+        self.record_key_write_through(left, rhs, rhs_slot, replaces, scope, None, None);
+    }
+
+    /// [`Self::record_key_write`] with one more hop past the element (`push
+    /// @{$h->{k}}, v` appends below `k`), made by `write` when it is not the
+    /// element's own assignment.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_key_write_through(
+        &mut self,
+        left: Node<'a>,
+        rhs: Option<Node<'a>>,
+        rhs_slot: Option<i32>,
+        replaces: bool,
+        scope: crate::model::file_analysis::ScopeId,
+        tail: Option<crate::model::file_analysis::WriteKey>,
+        write: Option<Node<'a>>,
     ) {
         use crate::model::file_analysis::{KeyWrite, WriteKey};
         let mut innermost = left;
@@ -297,6 +325,9 @@ impl<'a> Builder<'a> {
         }
         // The RHS types the written key only when the path reaches it.
         let typed = path.len() == outer_hops.len() && path.last().map_or(true, WriteKey::is_static);
+        if let Some(tail) = tail.filter(|_| typed) {
+            path.push(tail);
+        }
         self.key_writes.push(KeyWrite {
             var_text,
             key,
@@ -306,8 +337,14 @@ impl<'a> Builder<'a> {
             rhs_span: if typed { rhs.map(node_to_span) } else { None },
             rhs_slot,
             replaces: replaces && typed,
-            conditional: super::control::arm_around(self.syntax, self.source, left, super::control::ArmBound::Sub).is_some(),
         });
+        // The CFG joins past every construct holding the write: the
+        // assignment that makes it, or the element expression itself.
+        let write = write.unwrap_or_else(|| {
+            self.syntax.parent(left).filter(|p| p.is(Kind::AssignmentExpression) && p.field(Field::Left) == Some(left)).unwrap_or(left)
+        });
+        let var = self.key_writes.last().expect("pushed above").var_text.clone();
+        self.part_writes.push((write, var));
     }
 
     /// What one element hop writes: a static hash key or index, or a

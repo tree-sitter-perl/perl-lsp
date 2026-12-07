@@ -928,10 +928,12 @@ fn test_block_code_deref_infers_coderef() {
 
 #[test]
 fn test_no_numeric_on_array_variable() {
-    // @arr + 1 should NOT push Numeric on @arr
+    // @arr + 1 should NOT push Numeric on @arr: it stays the empty list
+    // its bare declaration states.
     let fa = build_fa("my @arr;\nmy $n = @arr + 1;\nmy $z;");
     let ty = fa.inferred_type_via_bag("@arr", Point::new(2, 0));
-    assert_eq!(ty, None, "@arr should not get Numeric constraint");
+    let empty = InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), Vec::new(), ListForm::Values));
+    assert_eq!(ty, Some(empty), "@arr should not get Numeric constraint");
 }
 
 // ---- Builtin type inference tests ----

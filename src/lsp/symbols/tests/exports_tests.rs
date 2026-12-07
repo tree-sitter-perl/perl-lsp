@@ -1114,7 +1114,8 @@ class Point {
 /// Closed-shape hash-key typo diagnostic: a READ of a key the closed
 /// literal doesn't define is hinted. An unconditional write EXTENDS
 /// the shape (the written key reads silently; other unknowns still
-/// hint); a conditional write opens it; an escape (call arg / alias /
+/// hint); past a conditional write the key is one some path holds and
+/// other unknowns still hint; an escape (call arg / alias /
 /// invocant / sigil deref) opens it AT the escape span — reads before
 /// it still hint. Reassignment suppresses (the one remaining gate
 /// clause); open shapes and known keys stay silent.
@@ -1156,8 +1157,8 @@ my $maybe = $open->{whatever};
         .collect();
     assert_eq!(
         keys.len(),
-        3,
-        "the typo, the post-extension unknown, and the pre-escape typo: {:?}",
+        4,
+        "the typo, the post-extension unknown, the unknown past a conditional write, and the pre-escape typo: {:?}",
         keys,
     );
     assert!(keys[0].contains("'typo'"), "{:?}", keys);
@@ -1168,8 +1169,9 @@ my $maybe = $open->{whatever};
         "extended shape names the written key: {:?}",
         keys,
     );
+    assert!(keys[2].contains("'anything'") && keys[2].contains("maybe"), "{:?}", keys);
     assert!(
-        keys[2].contains("'typo_pre'"),
+        keys[3].contains("'typo_pre'"),
         "read BEFORE the escape still hints: {:?}",
         keys,
     );
