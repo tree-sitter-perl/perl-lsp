@@ -123,7 +123,8 @@
   left: (identifier) @flow.rebind
   right: (_) @flow.element_or_key)
 (for_in_clause
-  left: [(pattern_list (identifier) @flow.rebind) (tuple_pattern (identifier) @flow.rebind)] @flow.assign)
+  left: [(pattern_list (identifier) @flow.rebind) (tuple_pattern (identifier) @flow.rebind)] @flow.unpack
+  right: (_) @flow.element_or_key)
 (for_in_clause
   left: [(identifier) @def.assigned.name @def.assigned
          (pattern_list (identifier) @def.assigned.name @def.assigned)
@@ -346,11 +347,10 @@
 (for_statement
   left: (identifier) @flow.rebind @flow.assign
   right: (_) @flow.element_or_key)
-; TODO(loop-tuple-targets): `for k, v in pairs:` binds each name to that
-; slot of an element; today they rebind untyped. Rule: the n-th name holds
-; ArrayIndex(n) of the element. Owner: array-types stack, operations layer.
+; `for k, v in pairs:` — each name holds its slot of the element.
 (for_statement
-  left: [(pattern_list (identifier) @flow.rebind) (tuple_pattern (identifier) @flow.rebind)] @flow.assign)
+  left: [(pattern_list (identifier) @flow.rebind) (tuple_pattern (identifier) @flow.rebind)] @flow.assign @flow.unpack
+  right: (_) @flow.element_or_key)
 
 ; ---- calls: a call's value is an Invoke of its callee on its arguments. The
 ; argument list rides the callee's match, its arguments are the @arity.arg
@@ -426,6 +426,9 @@
     value: (_) @shape.value)) @expr.shape.map
 (dictionary (pair value: (_) @shape.value)) @expr.shape.map
 (dictionary (dictionary_splat (_) @shape.value) @shape.merge) @expr.shape.map
+; A comprehension makes any number of entries, each like its body.
+(list_comprehension body: (_) @shape.each) @expr.shape.list
+(dictionary_comprehension body: (pair key: (_) @shape.each_key value: (_) @shape.each)) @expr.shape.map
 
 ; ---- subscript reads: a literal key or index drills ----
 (subscript
@@ -454,10 +457,41 @@
    arguments: (argument_list . (integer) @_i .)) @edit.shift
  (#eq? @_m "pop")
  (#eq? @_i "0"))
-; TODO(list-edit-calls): `extend`, `insert`, `update`, `setdefault`,
-; `clear` and a `pop` past the first slot reshape what they are called on;
-; until the operations layer of the array-types stack states each one's
-; delta, they leave it as it was.
+; `extend` adds a list's values at the end, `insert` a value at a position
+; it computes, a `pop` at any other index takes one out there; `clear`
+; empties a list or a dict, `update` merges a dict's keys, `setdefault` gives
+; a key a value where it has none, `sort` and `reverse` reorder. A `pop` of a
+; key takes it out as `del` does, which leaves the shape as it was.
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list . (_) @edit.value .)) @edit.extend
+ (#eq? @_m "extend"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list . (_) . (_) @edit.value .)) @edit.insert
+ (#eq? @_m "insert"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list . (integer) @_i .)) @edit.insert
+ (#eq? @_m "pop")
+ (#not-eq? @_i "0"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list) @_args) @edit.clear
+ (#eq? @_m "clear")
+ (#eq? @_args "()"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list . (_) @edit.value .)) @edit.merge
+ (#eq? @_m "update"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list . (string . (string_start) . (string_content) @edit.key . (string_end) .) . (_) @edit.value .)) @edit.default
+ (#eq? @_m "setdefault"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list)) @edit.reorder
+ (#any-of? @_m "sort" "reverse"))
 
 ; ---- escapes: a value is handed on by reference wherever it is passed,
 ; aliased, stored or returned ----

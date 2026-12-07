@@ -6127,6 +6127,7 @@ function f(Clock ...$clocks) {
     assert_eq!(shown("i", 7, 8), "int|float");
 }
 
+#[cfg(feature = "php")]
 #[test]
 fn a_foreach_reads_the_iteration_protocol() {
     let src = "<?php
@@ -6150,6 +6151,7 @@ function f(Bag $b, Cursor $c) {
     assert_eq!(shown("y", 9, 8), "Item");
 }
 
+#[cfg(feature = "php")]
 #[test]
 fn literals_have_shapes_and_subscripts_drill() {
     let src = "<?php
@@ -6177,6 +6179,7 @@ function f() {
     assert_eq!(shown("e"), "array{}");
 }
 
+#[cfg(feature = "php")]
 #[test]
 fn part_writes_are_deltas_joined_past_their_constructs() {
     let src = "<?php
@@ -6209,6 +6212,7 @@ class Item {}
     assert_eq!(got, ["array{host: Item|string, port: int|float}", "array{int|float, string}", "list<Item>", "array{a: int|float|string, …}", "array{int|float, string}", "array{a: int|float, …}", "array{a: array{b: int|float, c: string}}"]);
 }
 
+#[cfg(feature = "php")]
 #[test]
 fn a_part_write_through_a_property_grows_the_property() {
     let src = "<?php
@@ -6223,4 +6227,26 @@ class A {
     // `set` may not have run: `b` is hoped for, and the declaration
     // leaves room for writes this file does not see.
     assert_eq!(shown, "array{a: int|float, b: Hopefully<string>}|…");
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn list_edit_calls_are_deltas() {
+    let src = "<?php
+function f($xs) {
+    $u = [1];
+    array_unshift($u, 'a');
+    $s = [1, 2];
+    array_splice($s, 1, 0, ['x']);
+    $o = [2, 'b'];
+    sort($o);
+    $z = 0;
+}
+";
+    let fa = php(src);
+    let shown = |v: &str| {
+        fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    let got: Vec<String> = ["u", "s", "o"].iter().map(|v| shown(v)).collect();
+    assert_eq!(got, ["array{string, int|float}", "list<int|float|string>", "array{int|float|string, int|float|string}"]);
 }

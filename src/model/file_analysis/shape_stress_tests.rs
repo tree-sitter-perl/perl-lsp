@@ -328,9 +328,12 @@ fn loops_that_grow_what_they_hold() {
         // An array literal round a loop joins with the empty array before
         // it, at the loop head: a list of what it holds.
         ("double", "μT1. Sequence<T1…>"),
-        ("push_copy", "ArrayRef"),
+        // Each pass pushes a copy one longer than the last: at the loop
+        // head the copies merge too, so the list settles.
+        ("push_copy", "Sequence<Numeric, μT1. Sequence<Numeric, μT2. Sequence<Numeric, T2…>…>|Sequence<Numeric, T1…>…>"),
         ("push_self", "ArrayRef"),
-        ("self_ref_array", "ArrayRef"),
+        // A slot written with a reference to its own list holds the list.
+        ("self_ref_array", "μT1. Sequence<T1, Numeric, unknown…>"),
         // Each loop leaves what it adds: the innermost every key, the
         // middle one its row, the outer its plane.
         (
@@ -343,7 +346,7 @@ fn loops_that_grow_what_they_hold() {
         ("walk_down", "Hopefully<μT1. { i, leaf: Hopefully<Numeric>, prev: Hopefully<T1> }>"),
         (
             "combos",
-            "{ stack: ArrayRef, top: μT1. { pair: Hopefully<Sequence<T1, unknown>>, under: Hopefully<T1>, v: Numeric|… }, flags: Numeric|… }",
+            "{ stack: Sequence<Sequence<μT1. { pair: Hopefully<μT2. Sequence<T1, unknown>>, under: Hopefully<μT3. { pair: Hopefully<T2>, under: Hopefully<T3>, v: Numeric|… }>, v: Numeric|…, … }, unknown, unknown>…>, top: μT4. { pair: Hopefully<Sequence<T4, unknown>>, under: Hopefully<T4>, v: Numeric|… }, flags: Numeric|… }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");

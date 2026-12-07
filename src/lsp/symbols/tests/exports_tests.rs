@@ -1157,8 +1157,8 @@ my $maybe = $open->{whatever};
         .collect();
     assert_eq!(
         keys.len(),
-        4,
-        "the typo, the post-extension unknown, the unknown past a conditional write, and the pre-escape typo: {:?}",
+        5,
+        "the typo, the post-extension unknown, the unknown past a conditional write, the pre-escape typo, and the key a merge lacks: {:?}",
         keys,
     );
     assert!(keys[0].contains("'typo'"), "{:?}", keys);
@@ -1175,6 +1175,9 @@ my $maybe = $open->{whatever};
         "read BEFORE the escape still hints: {:?}",
         keys,
     );
+    // A spread merges what it spreads: `{ %$base, extra => 1 }` holds `a`
+    // and `extra` and no other key.
+    assert!(keys[4].contains("'whatever'") && keys[4].contains("a, extra"), "{:?}", keys);
 }
 
 /// The literal-hash spelling gets the same diagnostic: container-form

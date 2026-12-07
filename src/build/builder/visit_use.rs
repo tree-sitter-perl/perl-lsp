@@ -1514,7 +1514,7 @@ impl<'a> Builder<'a> {
         // The assignment's own value, for `return $x ||= …` and friends.
         self.emit_expr_witness(node);
         // A compound write stores the operator's result, not the RHS.
-        let value_span = if op == Some(crate::cst::AssignOp::Plain) {
+        let mut value_span = if op == Some(crate::cst::AssignOp::Plain) {
             node_to_span(right)
         } else {
             node_to_span(node)
@@ -1537,6 +1537,40 @@ impl<'a> Builder<'a> {
                     inferred = self.list_literal_payload(right);
                 }
             }
+        } else if op == Some(crate::cst::AssignOp::Plain) && self.lhs_list_targets(left).is_none() {
+            // Any other value assigned to a hash is read as its pairs, and
+            // one assigned to an array as its values: `my %h = @pairs`,
+            // `my @l = %h`.
+            use crate::model::witnesses::{Composite, HashPart, WitnessAttachment, WitnessPayload};
+            let value = WitnessAttachment::Expr(node_to_span(right));
+            match self.get_var_text_from_lhs(left) {
+                Some(vt) if vt.starts_with('%') => {
+                    inferred = Some(WitnessPayload::Composite(Box::new(Composite::Hash {
+                        parts: vec![HashPart::Spread(value)],
+                        form: crate::model::file_analysis::ListForm::Values,
+                    })));
+                }
+                Some(vt) if vt.starts_with('@') => {
+                    inferred = Some(WitnessPayload::Projected { base: value, step: crate::model::witnesses::ProjectionStep::Values });
+                }
+                _ => {}
+            }
+        }
+        // What an array or hash holds of the list it is given is that list
+        // read as the target's sigil makes it, not the list itself: it is
+        // the assignment's own value (an aggregate assignment's value is
+        // none other), and the write stores that, so a join of the
+        // variable's writes (`%by = (%by, %$b)` round a loop) joins hashes.
+        if let Some(it) = inferred.as_ref().filter(|_| self.lhs_list_targets(left).is_none()) {
+            use crate::model::witnesses::{Witness, WitnessAttachment, WitnessSource};
+            let span = node_to_span(node);
+            self.push_witness(Witness {
+                attachment: WitnessAttachment::Expr(span),
+                source: WitnessSource::Builder("expression".into()),
+                payload: it.clone(),
+                span,
+            });
+            value_span = span;
         }
         // The target's value is the edge to what the write stored, minted
         // now so walk-time readers downstream see it.

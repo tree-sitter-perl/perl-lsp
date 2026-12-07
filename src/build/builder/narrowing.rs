@@ -1318,6 +1318,14 @@ impl<'a> Builder<'a> {
                     }
                 } else if let Some(vt) = self.get_var_text_from_lhs(lhs_node) {
                     let reassigns = !lhs_node.is(Kind::VariableDeclaration);
+                    // An array or hash stores the list as its sigil reads it,
+                    // which the assignment's own value states
+                    // (`assignment_after_rhs`).
+                    if let Some(assign) = self.syntax.parent(src).filter(|p| p.is(Kind::AssignmentExpression)) {
+                        if vt.starts_with(['@', '%']) && self.has_expression_witness(node_to_span(assign)) {
+                            source_span = node_to_span(assign);
+                        }
+                    }
                     self.push_flow_edge(
                         vt,
                         write_at.unwrap_or_else(|| lhs_node.start_position()),

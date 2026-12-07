@@ -2904,3 +2904,68 @@ class A:
     // `set` may not have run: `b` is hoped for.
     assert_eq!(shown, "{ a: Numeric, b: Hopefully<String> }");
 }
+
+#[test]
+fn a_comprehension_is_a_list_or_map_of_its_body() {
+    let src = "\
+class Item:
+    pass
+
+def f():
+    xs = [Item(), Item()]
+    ys = [x for x in xs]
+    d = {x: 1 for x in ['a']}
+    return ys, d
+";
+    let fa = py_in(src, None);
+    let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(7, 4)).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(shown("ys"), "list[Item]");
+    assert_eq!(shown("d"), "dict[String, Numeric]");
+}
+
+#[test]
+fn list_edit_calls_are_deltas() {
+    let src = "\
+def f():
+    e = [1]
+    e.extend(['a'])
+    i = [1]
+    i.insert(0, 'a')
+    c = [1, 'a']
+    c.clear()
+    d = {'a': 1}
+    d.update({'b': 'x'})
+    d.setdefault('a', 'y')
+    d.setdefault('c', 2.5)
+    return 0
+";
+    let fa = py_in(src, None);
+    let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(11, 4)).map(|t| fa.render_type(&t)).unwrap_or_default();
+    let got: Vec<String> = ["e", "i", "c", "d"].iter().map(|v| shown(v)).collect();
+    assert_eq!(got, ["tuple[Numeric, String]", "list[Numeric|String]", "tuple[]", "{ a: Numeric, b: String, c: Numeric }"]);
+}
+
+/// A tuple target unpacks each element: each name holds its slot of it.
+#[test]
+fn a_loop_unpacks_tuple_targets() {
+    let src = "\
+class Item:
+    pass
+
+def f(d: dict[str, int]):
+    pairs = [('a', Item()), ('b', Item())]
+    for k, v in pairs:
+        v
+    for (a, b) in pairs:
+        a
+    ys = [w for z, w in pairs]
+    return ys
+";
+    let fa = py_in(src, None);
+    let shown = |v: &str, row, col| fa.inferred_type_via_bag(v, Point::new(row, col)).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(shown("k", 6, 8), "String");
+    assert_eq!(shown("v", 6, 8), "Item");
+    assert_eq!(shown("a", 8, 8), "String");
+    assert_eq!(shown("w", 9, 11), "Item");
+    assert_eq!(shown("ys", 10, 4), "list[Item]");
+}

@@ -4586,6 +4586,14 @@ impl ReducerRegistry {
                                 ProjectionStep::ArrayIndex(i) => t.element(*i, class_order(q)),
                                 ProjectionStep::Tail(n) => t.tail(*n as usize, class_order(q)),
                                 ProjectionStep::Splice => Some(t.splice(class_order(q))),
+                                ProjectionStep::Values => Some(InferredType::Sequence(t.spread(class_order(q)).unwrap_or_else(|| {
+                                    // Any other value is one: `my @a = $x`.
+                                    crate::model::file_analysis::Seq::tuple(
+                                        crate::model::file_analysis::SharedSeq::new(vec![crate::model::file_analysis::Held::new(t.clone())]),
+                                        crate::model::file_analysis::ListForm::Values,
+                                    )
+                                }))),
+                                ProjectionStep::Deref { hash } => t.dereferenced(*hash),
                                 // Each arm is a value the base may be once
                                 // set, so the arm distribution below IS the
                                 // strip: the null is no arm.
@@ -4730,19 +4738,49 @@ impl ReducerRegistry {
                         })
                     };
                     let value = match &**c {
-                        super::Composite::Hash { keys, open, form } => {
+                        super::Composite::Hash { parts, form } => {
+                            use crate::model::file_analysis::{join, Held, KeyRest};
+                            let order = class_order(q);
+                            let mut keys: Vec<(String, Option<Held>)> = Vec::new();
+                            let mut rest: Option<KeyRest> = None;
+                            let mut widen = |rest: &mut Option<KeyRest>, more: KeyRest| {
+                                *rest = Some(match rest.take() {
+                                    None => more,
+                                    Some(r) => KeyRest {
+                                        key: Held::new(join(&r.key.open(), &more.key.open(), order)),
+                                        value: Held::new(join(&r.value.open(), &more.value.open(), order)),
+                                    },
+                                });
+                            };
+                            // A key written later replaces one written before.
+                            let mut set = |keys: &mut Vec<(String, Option<Held>)>, k: String, v: Option<Held>| {
+                                keys.retain(|(seen, _)| *seen != k);
+                                keys.push((k, v));
+                            };
+                            for p in parts {
+                                match p {
+                                    super::HashPart::Key(k, v) => {
+                                        set(&mut keys, k.clone(), holds.then(|| part(v)).flatten().map(Held::new))
+                                    }
+                                    super::HashPart::Open => widen(&mut rest, KeyRest::unknown()),
+                                    // An identity read leaves a spread unread: its keys are values.
+                                    super::HashPart::Spread(_) if !holds => widen(&mut rest, KeyRest::unknown()),
+                                    super::HashPart::Spread(v) => match part(v).and_then(|t| t.spread_keys(order)) {
+                                        Some((spread, more)) => {
+                                            for (k, v) in spread {
+                                                set(&mut keys, k, v);
+                                            }
+                                            if let Some(more) = more {
+                                                widen(&mut rest, more);
+                                            }
+                                        }
+                                        None => widen(&mut rest, KeyRest::unknown()),
+                                    },
+                                }
+                            }
                             Some(InferredType::HashWithKeys {
-                                keys: crate::model::file_analysis::SharedKeys::new(
-                                    keys.iter()
-                                        .map(|(k, v)| {
-                                            (
-                                                k.clone(),
-                                                holds.then(|| part(v)).flatten().map(crate::model::file_analysis::Held::new),
-                                            )
-                                        })
-                                        .collect(),
-                                ),
-                                rest: open.then(crate::model::file_analysis::KeyRest::unknown),
+                                keys: crate::model::file_analysis::SharedKeys::new(keys),
+                                rest,
                                 form: *form,
                             })
                         }
@@ -4755,9 +4793,35 @@ impl ReducerRegistry {
                             crate::model::file_analysis::ListForm::Ref,
                             class_order(q),
                         ))),
+                        super::Composite::Concat(parts) => Some(InferredType::Sequence(crate::model::file_analysis::Seq::measured(
+                            parts.iter().map(|e| part(e).unwrap_or(InferredType::Unknown).concatenated(class_order(q))).collect(),
+                            crate::model::file_analysis::ListForm::Ref,
+                            class_order(q),
+                        ))),
                         super::Composite::Bitwise { left, right } => {
                             let strings = part(left).is_some_and(|t| t.is_string()) && part(right).is_some_and(|t| t.is_string());
                             (!strings).then_some(InferredType::Numeric)
+                        }
+                        super::Composite::Reference { of, hash } => Some(
+                            part(of)
+                                .and_then(|t| t.referenced(*hash))
+                                .unwrap_or(if *hash { InferredType::HashRef } else { InferredType::ArrayRef }),
+                        ),
+                        super::Composite::Each { key, value, form } => {
+                            use crate::model::file_analysis::{Held, KeyRest, Seq, SharedKeys};
+                            let value = Held::new(part(value).unwrap_or(InferredType::Unknown));
+                            Some(match key {
+                                Some(key) => InferredType::HashWithKeys {
+                                    keys: SharedKeys::new(Vec::new()),
+                                    rest: Some(KeyRest { key: Held::new(part(key).unwrap_or(InferredType::Unknown)), value }),
+                                    form: *form,
+                                },
+                                None => InferredType::Sequence(Seq::new(Vec::new(), vec![value], Vec::new(), *form)),
+                            })
+                        }
+                        super::Composite::Transform { source, op, pass } => {
+                            let pass = match pass { Some(p) => part(p), None => None };
+                            part(source).and_then(|t| t.list_op(*op, pass.as_ref(), class_order(q)))
                         }
                     };
                     if let Some(t) = value {

@@ -745,6 +745,19 @@ fn r_part_writes_grow_the_list() {
     assert_eq!(shown, "{ a: String, b: String }");
 }
 
+/// `c(...)` concatenates: a vector's values splice in, a scalar counts as
+/// one value, and an index reads the slot the splice put it in.
+#[test]
+fn r_c_concatenates_its_arguments() {
+    let src = "a <- c(1, 2)\nb <- c(a, \"s\")\nk <- b[[3]]\nlater <- 1\n";
+    let (fa, _, _) = r_fa(src);
+    let end = tree_sitter::Point { row: 3, column: 0 };
+    let shown = |v: &str| fa.inferred_type_via_bag(v, end).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(shown("a"), "Sequence<Numeric, Numeric>");
+    assert_eq!(shown("b"), "Sequence<Numeric, Numeric, String>");
+    assert_eq!(shown("k"), "String");
+}
+
 /// Which callees construct a keyed value and which import is the
 /// document's word: a named argument to any other call is no key, and a
 /// call of any other name imports nothing.

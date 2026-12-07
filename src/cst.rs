@@ -602,6 +602,20 @@ pub(crate) fn is_written_callable(node: Node) -> bool {
     }
 }
 
+/// What one pass of a `map` gives: the block's last expression, or the
+/// expression of `map EXPR, LIST`.
+pub(crate) fn map_pass_value(call: Node) -> Option<Node> {
+    let cb = call.field(Field::Callback)?;
+    if !cb.is(Kind::Block) {
+        return Some(cb);
+    }
+    let last = cb.elements().last()?;
+    if !last.is(Kind::ExpressionStatement) {
+        return None;
+    }
+    last.elements().next()
+}
+
 /// `\my @z` names the declared variable, not the declaration.
 pub(crate) fn refgen_operand(refgen: Node) -> Option<RefgenOperand> {
     let operand = refgen.elements().next()?;

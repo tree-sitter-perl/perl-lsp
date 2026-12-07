@@ -26,6 +26,7 @@ mod plugin_facts;
 pub use plugin_facts::*;
 mod types;
 mod list_reads;
+pub use list_reads::{ListOp, COMPUTED_SLOTS};
 mod recursion;
 pub use recursion::{close_pass, DeclSite, DefIndex, DefName, Naming, RecName, Recursion};
 pub use types::*;

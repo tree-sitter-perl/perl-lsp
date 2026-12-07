@@ -596,15 +596,13 @@ my $open = { %$config, extra => 'x' };
         .expect("$port typed from ->{db}->{port}");
     assert_eq!(port, InferredType::Numeric);
 
-    // Spread → open shape.
-    let open = fa
+    // A spread merges the keys of what it spreads.
+    let merged = fa
         .inferred_type_via_bag("$open", Point::new(5, 0))
         .expect("$open typed");
-    assert!(
-        matches!(open, InferredType::HashWithKeys { rest: Some(_), .. }),
-        "spread flips open: {:?}",
-        open,
-    );
+    let InferredType::HashWithKeys { keys, rest: None, .. } = &merged else { panic!("a closed merge: {merged:?}") };
+    let names: Vec<&str> = keys.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(names, ["db", "debug", "extra"]);
 }
 
 /// Mutation extension: a `$v->{k} = …` write EXTENDS a closed shape (the

@@ -2083,6 +2083,12 @@ pub trait TypeOrder {
     fn ancestry_closed(&self, _class: &str) -> bool {
         false
     }
+    /// Two lists join as their structural merge ([`merge_seqs`]) rather
+    /// than staying arms: a loop head's join, where each pass's list is one
+    /// value seen at another length.
+    fn merges_lists(&self) -> bool {
+        false
+    }
 }
 
 /// A language's rules with no class graph in hand: a class is an instance
@@ -2617,7 +2623,9 @@ fn join_precise(
         // literal types. Owner: the array-types design thread.
         (T::Sequence(sa), T::Sequence(sb)) => {
             let (merged, _) = merged_layout(&[sa, sb]);
-            (merged == sa.layout() || merged == sb.layout()).then(|| merge_seqs(&[sa, sb], order, trace))
+            // At a loop head, lists of one form merge at every depth.
+            ((order.merges_lists() && sa.form == sb.form) || merged == sa.layout() || merged == sb.layout())
+                .then(|| merge_seqs(&[sa, sb], order, trace))
         }
         _ if a.is_array_shaped() && b.is_array_shaped() => Some(T::ArrayRef),
         (T::Bool, T::Numeric) | (T::Numeric, T::Bool) if order.holds(Subsumption::BoolIntoNumeric) => {
@@ -2707,7 +2715,36 @@ pub fn merge_list_arms(arms: &[InferredType], order: &dyn TypeOrder) -> Option<I
     if seqs.len() < 2 || seqs.iter().any(|s| s.form != form) {
         return None;
     }
-    Some(merge_seqs(&seqs, order, &mut |_| {}))
+    // The passes also nest what they copy (`push @a, [@a]`): each pass's
+    // copy is a list one longer than the last, so the lists a slot may hold
+    // merge the same way, at every depth, or they grow an arm per pass.
+    Some(merge_seqs(&seqs, &LoopHead(order), &mut |_| {}))
+}
+
+/// The order a loop head joins under: the language's, where lists merge
+/// at every depth (`TypeOrder::merges_lists`).
+struct LoopHead<'o>(&'o dyn TypeOrder);
+
+impl TypeOrder for LoopHead<'_> {
+    fn isa(&self, child: &str, ancestor: &str) -> bool {
+        self.0.isa(child, ancestor)
+    }
+
+    fn common_class(&self, classes: &[&str]) -> Option<String> {
+        self.0.common_class(classes)
+    }
+
+    fn holds(&self, rule: Subsumption) -> bool {
+        self.0.holds(rule)
+    }
+
+    fn ancestry_closed(&self, class: &str) -> bool {
+        self.0.ancestry_closed(class)
+    }
+
+    fn merges_lists(&self) -> bool {
+        true
+    }
 }
 
 /// Sequences merged into one: what a single container's own slots use, and
