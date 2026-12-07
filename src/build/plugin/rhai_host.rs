@@ -16,7 +16,7 @@ use rhai::{
     Array, Dynamic, Engine, AST,
 };
 
-use crate::model::file_analysis::{HashKeyOwner, InferredType, Span};
+use crate::model::file_analysis::{HashKeyOwner, InferredType, ListForm, Span};
 use tree_sitter::Point;
 
 use super::{
@@ -105,6 +105,63 @@ pub fn make_engine() -> Engine {
             other => InferredType::Optional(Box::new(other)),
         };
         to_dynamic(lifted).unwrap_or(Dynamic::UNIT)
+    });
+
+    // A slot that may be absent (`Optional[Int]` in a `Dict` or `Tuple`):
+    // `Hopefully<T>`, which a `Maybe` (present, maybe undef) is not.
+    engine.register_fn("type_hoped", |inner: Dynamic| -> Dynamic {
+        let Ok(t) = from_dynamic::<InferredType>(&inner) else { return Dynamic::UNIT; };
+        to_dynamic(InferredType::hoped(t)).unwrap_or(Dynamic::UNIT)
+    });
+
+    // The containers a constraint states. An element no fold could read
+    // (unit) is anything: `ArrayRef[Any]` is a list of anything.
+    let ty_or_unknown = |d: &Dynamic| from_dynamic::<InferredType>(d).unwrap_or(InferredType::Unknown);
+    engine.register_fn("type_list", move |elem: Dynamic| -> Dynamic {
+        to_dynamic(InferredType::list_of(ty_or_unknown(&elem), ListForm::Ref)).unwrap_or(Dynamic::UNIT)
+    });
+    engine.register_fn("type_map", move |key: Dynamic, value: Dynamic| -> Dynamic {
+        to_dynamic(InferredType::map_of(ty_or_unknown(&key), ty_or_unknown(&value), ListForm::Ref)).unwrap_or(Dynamic::UNIT)
+    });
+    // A tuple entry by entry; a list of values (`type_values`) splices in.
+    engine.register_fn("type_tuple", move |entries: Array| -> Dynamic {
+        let entries = entries.iter().map(ty_or_unknown).collect();
+        to_dynamic(InferredType::declared_tuple(entries, ListForm::Ref)).unwrap_or(Dynamic::UNIT)
+    });
+    // A shape: each entry a `[key, type]` pair, or a map of values
+    // (`type_values`) whose value every other key holds.
+    engine.register_fn("type_shape", move |entries: Array| -> Dynamic {
+        let mut keys = Vec::new();
+        let mut rest: Option<(InferredType, InferredType)> = None;
+        for e in entries {
+            if let Some(pair) = e.clone().try_cast::<Array>() {
+                if let [k, v] = pair.as_slice() {
+                    if let Some(k) = k.clone().try_cast::<String>() {
+                        keys.push((k, ty_or_unknown(v)));
+                    }
+                }
+                continue;
+            }
+            if let InferredType::HashWithKeys { rest: Some(r), form: ListForm::Values, .. } = ty_or_unknown(&e) {
+                rest = Some((r.key.open().into_owned(), r.value.open().into_owned()));
+            }
+        }
+        to_dynamic(InferredType::shape_of(keys, rest, ListForm::Ref)).unwrap_or(Dynamic::UNIT)
+    });
+    // A container as its values (`Slurpy[ArrayRef[Str]]`): where a list is
+    // read it gives its elements, not one reference.
+    engine.register_fn("type_values", move |t: Dynamic| -> Dynamic {
+        let t = match ty_or_unknown(&t) {
+            InferredType::Sequence(mut s) => {
+                s.form = ListForm::Values;
+                InferredType::Sequence(s)
+            }
+            InferredType::HashWithKeys { keys, rest, .. } => InferredType::HashWithKeys { keys, rest, form: ListForm::Values },
+            InferredType::ArrayRef => InferredType::list_of(InferredType::Unknown, ListForm::Values),
+            InferredType::HashRef => InferredType::map_of(InferredType::String, InferredType::Unknown, ListForm::Values),
+            _ => return Dynamic::UNIT,
+        };
+        to_dynamic(t).unwrap_or(Dynamic::UNIT)
     });
 
     // Boolean rep, for `isa => Bool`.

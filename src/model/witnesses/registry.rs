@@ -2682,9 +2682,26 @@ impl ReducerRegistry {
         };
         let value = match (proven, extent) {
             (true, _) => v,
-            // The declaration is the slot's answer, not a stand-in for a
-            // value still to come, so it reads the same while a pass settles.
-            (false, Extent::Slot) => return resolve(state).map_or(v, ReducedValue::Type),
+            // A slot's writes are arms no single write decides, and a write
+            // in another file, a subclass or an out-of-line method is not
+            // seen from here: their join, where it fits the declaration and
+            // says more than it, is what the slot holds at least (`X|…`). A
+            // join that says no more, or contradicts it, reads the
+            // declaration (`declared-bounds.md` §Slots).
+            (false, Extent::Slot) => {
+                let Some(b) = resolve(state) else { return v };
+                let order = class_order(q);
+                return ReducedValue::Type(match v {
+                    ReducedValue::Type(t)
+                        if t.is_known()
+                            && t != b
+                            && crate::model::file_analysis::fit(&t, &b, order) == crate::model::file_analysis::Fit::Yes =>
+                    {
+                        crate::model::file_analysis::join(&t, &InferredType::Unknown, order)
+                    }
+                    _ => b,
+                });
+            }
             (false, Extent::Lifetime | Extent::Entry) => {
                 // Only what the declaration holds counts: a fact made before
                 // it is another binding's.

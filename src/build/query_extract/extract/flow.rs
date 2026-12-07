@@ -150,7 +150,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             // for the token-less optional-engagement narrowing. cur_scope is
             // only known here (scopes mint during this walk).
             let mut relative = None;
-            if let Some((annot, _)) = ad.annot_in_match(e.match_id) {
+            if let Some((annot, ..)) = ad.annot_in_match(e.match_id) {
                 for &scope in &target_scopes {
                     st.narrowing.annot_text_by_var.insert(((pack.shape_name)(&e.text), scope), annot.text.clone());
                 }
@@ -537,7 +537,7 @@ pub(super) fn finish(st: &mut ExtractState) {
             .get(&(name.clone(), *scope))
             .copied()
             .unwrap_or(Span { start: *at, end: *at });
-        if let Some((annot, extent)) = ad.annot_in_match(mid).map(|(a, x)| (&a.text, x)) {
+        if let Some((annot, extent, collects)) = ad.annot_in_match(mid).map(|(a, x, c)| (&a.text, x, c)) {
             // A type naming a class by where it is written is that class,
             // already an identity; any other spelling resolves at its site.
             // `auto`/`void` name nothing and state no bound
@@ -546,6 +546,13 @@ pub(super) fn finish(st: &mut ExtractState) {
                 Some((rel, class)) => class.as_ref().and_then(|c| out.relative_class(*rel, c)).map(InferredType::ClassName),
                 None => (st.pack.annot_type)(annot).map(|t| written_type_at(out, &st.pack.names, t, annot_span.start)),
             };
+            // A variadic holds what it collects: a list of the places, a map
+            // of the names.
+            let annot_type = annot_type.map(|t| match collects {
+                Collects::One => t,
+                Collects::Places => InferredType::list_of(t, crate::model::file_analysis::ListForm::Ref),
+                Collects::Names => InferredType::map_of(InferredType::String, t, crate::model::file_analysis::ListForm::Ref),
+            });
             if let (Some(t), true) = (&annot_type, field_scope_span.contains_key(&(name.clone(), *scope))) {
                 out.field_types.push((name.clone(), *scope, t.clone()));
             }

@@ -1482,16 +1482,45 @@ fn moose_isa_string_shares_the_bareword_vocabulary() {
         fa.sub_return_type_at_arity("b", Some(0)),
         Some(InferredType::Optional(Box::new(InferredType::Bool)))
     );
-    // A parameterized container folds to its base rep — the element type has
-    // no slot to ride until sequence-types lands.
-    assert_eq!(fa.sub_return_type_at_arity("ar", Some(0)), Some(InferredType::ArrayRef));
-    for attr in ["m", "o"] {
-        let t = fa.sub_return_type_at_arity(attr, Some(0));
-        assert!(
-            matches!(&t, Some(InferredType::Optional(i)) if matches!(&**i, InferredType::Numeric)),
-            "{attr}: Optional<Numeric>, got {t:?}",
-        );
-    }
+    // A parameterized container states its elements.
+    assert_eq!(
+        fa.sub_return_type_at_arity("ar", Some(0)),
+        Some(InferredType::list_of(InferredType::String, crate::model::file_analysis::ListForm::Ref))
+    );
+    let t = fa.sub_return_type_at_arity("m", Some(0));
+    assert!(
+        matches!(&t, Some(InferredType::Optional(i)) if matches!(&**i, InferredType::Numeric)),
+        "m: Optional<Numeric>, got {t:?}",
+    );
+    // `Optional` is a slot that may be absent, not a value that may be undef.
+    assert_eq!(fa.sub_return_type_at_arity("o", Some(0)), Some(InferredType::hoped(InferredType::Numeric)));
+}
+
+#[test]
+fn type_tiny_containers_state_their_elements() {
+    let fa = build_fa(
+        "package M;\nuse Moo;\nuse Types::Standard qw(ArrayRef HashRef Map Tuple Dict Optional Slurpy Str Int InstanceOf);\n\
+         has names => (is => 'ro', isa => ArrayRef[Str]);\n\
+         has counts => (is => 'ro', isa => HashRef[Int]);\n\
+         has by_id => (is => 'ro', isa => Map[Int, InstanceOf['Foo']]);\n\
+         has pair => (is => 'ro', isa => Tuple[Str, Int]);\n\
+         has head => (is => 'ro', isa => Tuple[Str, Slurpy[ArrayRef[Int]]]);\n\
+         has maybe_two => (is => 'ro', isa => Tuple[Str, Optional[Int]]);\n\
+         has conf => (is => 'ro', isa => Dict[host => Str, port => Optional[Int]]);\n\
+         has open_conf => (is => 'ro', isa => Dict[host => Str, Slurpy[HashRef[Int]]]);\n\
+         has strings => (is => 'ro', isa => 'ArrayRef[Str]');\n\
+         1;\n",
+    );
+    let shown = |name: &str| fa.sub_return_type_at_arity(name, Some(0)).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(shown("names"), "ArrayRef[String]");
+    assert_eq!(shown("strings"), "ArrayRef[String]");
+    assert_eq!(shown("counts"), "HashRef[Numeric]");
+    assert_eq!(shown("by_id"), "HashRef[Foo]");
+    assert_eq!(shown("pair"), "Sequence<String, Numeric>");
+    assert_eq!(shown("head"), "Sequence<String, Numeric…>");
+    assert_eq!(shown("maybe_two"), "Sequence<String, Numeric…>");
+    assert_eq!(shown("conf"), "{ host: String, port: Hopefully<Numeric> }");
+    assert_eq!(shown("open_conf"), "{ host: String, … }");
 }
 
 #[test]

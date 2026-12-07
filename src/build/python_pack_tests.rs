@@ -2749,3 +2749,24 @@ fn containers_display_in_pythons_words() {
     };
     assert_eq!(fa.render_type(&shape), "{ id: String }");
 }
+
+/// A subscripted container annotation states its elements, and a starred
+/// parameter's annotation is each value it collects.
+#[cfg(feature = "python")]
+#[test]
+fn container_annotations_state_their_elements() {
+    let src = "\
+def f(a: list[int], b: dict[str, int], c: tuple[int, str], d: tuple[int, ...], *args: str, **kw: int):
+    return a
+";
+    let fa = py_in(src, None);
+    let body = Point::new(1, 4);
+    let shown = |v: &str| fa.inferred_type_via_bag(v, body).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(shown("a"), "list[Numeric]");
+    assert_eq!(shown("b"), "dict[String, Numeric]");
+    assert_eq!(shown("c"), "tuple[Numeric, String]");
+    assert_eq!(shown("d"), "list[Numeric]");
+    assert_eq!(shown("args"), "list[String]");
+    assert_eq!(shown("kw"), "dict[String, Numeric]");
+}
+
