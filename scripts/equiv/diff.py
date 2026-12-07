@@ -30,7 +30,7 @@ import os
 import re
 import sys
 
-TMP = re.compile(r"/tmp/[^/\"\s']+")
+TMP = re.compile(r"/tmp/[^/\"\s'\\]+")
 ROOTS = []
 HEAD_MAP = None
 
