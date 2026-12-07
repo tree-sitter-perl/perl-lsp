@@ -79,6 +79,40 @@ the strict reading is the opt-in lints `unchecked-index` /
 lints on or off. An optional shape key (`array{a?: int}`, `NotRequired`) is
 a key whose slot holds `Hopefully<T>`, not a flag.
 
+### Reads
+
+All of them live in `model/file_analysis/list_reads.rs`.
+
+- **An index** (`Seq::element_at`): a prefix slot is proven `T`; past the
+  prefix the read reaches the rest slot at that place in the group, and
+  every suffix slot that could land there, as `Hopefully<…>`. Past either
+  end of an exact tuple it reads `Undef`. A negative index reads a suffix
+  slot as proven; past the suffix it reaches the rest and the prefix slots
+  that end could fall on, hoped for.
+- **A key** (`key_value`): a named key is proven; a key the shape does not
+  name reads its rest's value, hoped for, where the rest says more than
+  `Unknown`. Through a hoped-for container both are hoped for.
+- **`Element` / `Key`** (iteration): any slot's value, or a keyed shape's
+  values; positions are `Numeric`, a keyed shape's keys `String` joined
+  with its rest's key. The list is there when it is iterated, so neither
+  is hoped for.
+- **`Tail(n)`**: the list from slot `n` on, the slurpy target of
+  `my ($a, @rest) = …` (`Extraction::Slurpy(n)`). Past the prefix one rest
+  slot holds anything the rest or the suffix may.
+
+**Measuring.** The build records one entry per written element; the read
+measures them (`Seq::measured`). A list of values (`@a`, `return (1, 2)`,
+`return @rows`) splices its slots in, a hash of values (`%h`) its pairs,
+and a reference (`[…]`, `{…}`, `\@a`) or anything else is one value.
+After an entry of unknown length the rest are a suffix; after two, one
+rest slot holds what lies between. Array literals, paren lists and the
+argument window `@_` (`passed_window`) are all measured, so `f(@pair)`
+places its arguments where Perl does. `list_values` is the same count
+read where a list is read (`list-in-pairs`): a list of values its length,
+a hash twice its keys, one of unknown length `Even` for pairs or `Any`.
+An entry whose type says nothing counts as one
+(`TODO(unmeasured-call-entries)`).
+
 ### Walker emits on `Variable`, projection lives in `resolve_expression_type`
 
 The walker pushes one `Variable{name, scope} + InferredType(Sequence(…))`
@@ -87,7 +121,7 @@ witness per array, deferred to a post-fold pass
 resolvable by the time each contribution is queried.
 
 `resolve_expression_type` gains an `array_element_expression` arm
-that queries the array's witness and projects via `element_at`.
+that queries the array's witness and projects via `element`.
 Cursor-context completion falls back to this arm when no witness is
 recorded at the node's span; `method_call_invocant_classes` (hover,
 dispatch) reads the same witness tree-free, through

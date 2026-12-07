@@ -869,6 +869,38 @@ impl FileAnalysis {
         None
     }
 
+    /// Which read left the hoped-for value a deref's receiver holds: the
+    /// subject's own last step where it is a part (`$x->[3]->m`), else the
+    /// read the variable was last assigned from (`my $u = $users->[0]`).
+    /// `None` when the value came from anywhere else (a call's return).
+    pub fn hoped_read(&self, subject: &Place, at: Point) -> Option<HopedRead> {
+        use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
+        if let Some(step) = subject.path.iter().rev().find(|s| !matches!(s, PathStep::Deref)) {
+            return match step {
+                PathStep::Array(_) => Some(HopedRead::Index),
+                PathStep::Hash(_) | PathStep::Member(_) => Some(HopedRead::Key),
+                PathStep::Deref => None,
+            };
+        }
+        let Binding::Lexical(sid) = &subject.root else { return None };
+        let sym = self.symbols().get(sid.0 as usize)?;
+        let edge = self
+            .flow_edges
+            .iter()
+            .filter(|e| e.target_name == sym.name && e.target_scope == sym.scope && e.target_at <= at)
+            .max_by_key(|e| e.target_at)?;
+        match &edge.extraction {
+            Extraction::Positional(_) | Extraction::Slurpy(_) => Some(HopedRead::Index),
+            Extraction::KeyOf(_) => Some(HopedRead::Key),
+            Extraction::Whole => self.witnesses.iter_attachment(&WitnessAttachment::Expr(edge.source)).find_map(|w| match &w.payload {
+                WitnessPayload::Projected { step: ProjectionStep::ArrayIndex(_) | ProjectionStep::Tail(_), .. } => Some(HopedRead::Index),
+                WitnessPayload::Projected { step: ProjectionStep::HashKey(_) | ProjectionStep::ValueHop { .. }, .. } => Some(HopedRead::Key),
+                _ => None,
+            }),
+            Extraction::Cleared | Extraction::Rebind => None,
+        }
+    }
+
     /// Every scalar-receiver dereference in this file, paired with the
     /// receiver's **narrowed** type at the use point. The one lattice read
     /// the undef/Optional/shape diagnostics (D1/D2/D6,

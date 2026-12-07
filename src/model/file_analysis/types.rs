@@ -1504,6 +1504,12 @@ impl InferredType {
         matches!(self, InferredType::Optional(_) | InferredType::Undef)
     }
 
+    /// Whether a `defined` test says something of this value: it may be
+    /// undef, or it is only hoped for (`Hopefully`), which the test proves.
+    pub fn may_be_absent(&self) -> bool {
+        self.may_be_undef() || matches!(self, InferredType::Hopefully(_))
+    }
+
     /// `t` as a slot not proven present holds it ([`InferredType::Hopefully`]):
     /// nothing to mark on a value nothing names or one already undef-able
     /// (`Optional` says more), and the mark goes inside an open union's
@@ -1601,19 +1607,6 @@ impl InferredType {
         )
     }
 
-    /// How many values this gives where a list is read (a call among a
-    /// call's arguments). Every type reads as one value today: a
-    /// `Sequence` is both `return (1, 2)` and `return [1, 2]`, so it says
-    /// nothing about the count.
-    // TODO(list-values): the array-types stack answers `Exactly(n)` for a
-    // list the return arm flattens (`return @r`, `return (1, 2)`), `Even`
-    // for a flattened hash (`return %h`, which reads `HashRef` today) and
-    // `Any` for a list of unknown length, and the `list-in-pairs` lint
-    // fires on them with no change of its own.
-    pub fn list_values(&self) -> ListValues {
-        ListValues::Exactly(1)
-    }
-
     /// A structure a write can grow: a keyed hash or a tuple
     /// (`docs/adr/structural-shapes.md`).
     pub fn is_shape(&self) -> bool {
@@ -1635,11 +1628,18 @@ impl InferredType {
 
     /// What `->{key}` reads off this value: `None` for a value that is no
     /// keyed shape or has no such key, `Some(None)` for a key nothing types.
+    /// A key the shape does not name reads its rest's value, hoped for; a
+    /// key read through a shape that may be absent is hoped for too.
     pub fn key_value(&self, key: &str) -> Option<Option<InferredType>> {
         match self {
-            InferredType::HashWithKeys { keys, .. } => {
-                keys.iter().find(|(k, _)| k == key).map(|(_, t)| t.as_ref().map(|s| s.open().into_owned()))
-            }
+            InferredType::HashWithKeys { keys, rest, .. } => match keys.iter().find(|(k, _)| k == key) {
+                Some((_, t)) => Some(t.as_ref().map(|s| s.open().into_owned())),
+                None => rest
+                    .as_ref()
+                    .filter(|r| !matches!(*r.value.open(), InferredType::Unknown))
+                    .map(|r| Some(InferredType::hoped(r.value.open().into_owned()))),
+            },
+            InferredType::Hopefully(inner) => inner.key_value(key).map(|v| v.map(InferredType::hoped)),
             _ => None,
         }
     }
@@ -1753,21 +1753,6 @@ impl InferredType {
     /// rather than matching the variant (rule #10).
     pub fn is_undef(&self) -> bool {
         matches!(self, InferredType::Undef)
-    }
-
-    /// What `->[i]` reads off a `Sequence(...)`. Negative indices wrap from
-    /// the end (Perl `$arr[-1]`). `None` for any non-Sequence type or
-    /// out-of-bounds index.
-    pub fn element(&self, i: i32) -> Option<InferredType> {
-        let InferredType::Sequence(seq) = self else { return None };
-        if !seq.is_exact() {
-            return None;
-        }
-        let elems = seq.slots();
-        let n = elems.len() as i32;
-        let idx = if i < 0 { n + i } else { i };
-        if idx < 0 || idx >= n { return None; }
-        elems.get(idx as usize).map(|s| s.open().into_owned())
     }
 
     /// True if this is any object-shaped variant (ClassName,
@@ -2046,6 +2031,10 @@ pub enum Subsumption {
     /// other: Perl calls methods on, and blesses into, a class's name, so
     /// `ref $proto || $proto` is `$proto`'s class.
     ClassNameIsClass,
+    /// A list is a map keyed by position: PHP's one `array`. A sequence
+    /// meeting a keyed shape joins as the keyed shape its positions make
+    /// (`Seq::as_keyed`), so `[1, 2]` and `['k' => 2]` are one array.
+    ListIntoMap,
 }
 
 /// The subsumption rules one language declares (`LangPack::lattice`).
@@ -2512,6 +2501,16 @@ fn join_precise(
         (Some(_), None) | (None, Some(_)) => return None,
         (None, None) => {}
     }
+    if order.holds(Subsumption::ListIntoMap) {
+        match (a, b) {
+            (T::Sequence(seq), keyed @ T::HashWithKeys { form, .. }) | (keyed @ T::HashWithKeys { form, .. }, T::Sequence(seq))
+                if seq.form == *form =>
+            {
+                return join_precise(&seq.as_keyed(order), keyed, order, trace);
+            }
+            _ => {}
+        }
+    }
     match (a, b) {
         // A list's values and a reference to one are two values a read
         // tells apart (a list read counts one, the other many): two arms.
@@ -2633,7 +2632,7 @@ fn join_keys(
 ///   spelling of an array nothing is known about.
 ///
 /// The sides share one [`ListForm`]; the join never merges two forms.
-fn merge_seqs(
+pub(super) fn merge_seqs(
     seqs: &[&Seq],
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening),

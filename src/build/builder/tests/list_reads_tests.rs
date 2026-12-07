@@ -1,0 +1,118 @@
+//! Reading lists: indexes proven and hoped for, tails, measured entries,
+//! and how many values a list gives (`docs/adr/sequence-types.md` §Reads).
+
+use super::*;
+use crate::model::file_analysis::{format_type_shape, ListValues};
+
+fn at(fa: &FileAnalysis, var: &str, row: usize) -> String {
+    fa.inferred_type_via_bag(var, Point::new(row, 0)).as_ref().map_or_else(|| "-".into(), format_type_shape)
+}
+
+/// Five lengths of one list: past the union cap they merge to a proven
+/// first slot and a rest.
+const ONES: &str = "\
+sub ones { my $n = shift; return [1] if $n == 1; return [1, 1] if $n == 2; return [1, 1, 1] if $n == 3; return [1, 1, 1, 1] if $n == 4; return [1, 1, 1, 1, 1] }
+my $o = ones(3);
+my $first = $o->[0];
+my $third = $o->[2];
+my $last = $o->[-1];
+my $t = [1, 'a'];
+my $second = $t->[1];
+my $past = $t->[5];
+my $from_end = $t->[-1];
+my $before = $t->[-3];
+";
+
+#[test]
+fn a_prefix_index_is_proven_and_a_rest_index_hoped_for() {
+    let fa = build_fa(ONES);
+    assert_eq!(at(&fa, "$o", 10), "Sequence<Numeric, Numeric…>");
+    assert_eq!(at(&fa, "$first", 10), "Numeric");
+    assert_eq!(at(&fa, "$third", 10), "Hopefully<Numeric>");
+    assert_eq!(at(&fa, "$last", 10), "Hopefully<Numeric>");
+}
+
+#[test]
+fn an_exact_tuple_reads_undef_past_either_end() {
+    let fa = build_fa(ONES);
+    assert_eq!(at(&fa, "$second", 10), "String");
+    assert_eq!(at(&fa, "$from_end", 10), "String");
+    assert_eq!(at(&fa, "$past", 10), "Undef");
+    assert_eq!(at(&fa, "$before", 10), "Undef");
+}
+
+#[test]
+fn a_negative_index_reads_the_suffix_and_hopes_past_it() {
+    use crate::model::file_analysis::{Held, ListForm, Seq, Unordered};
+    use InferredType::{Numeric as N, String as S};
+    // (Numeric, then any number of Bool, then String): `[-1]` is the
+    // suffix, `[-2]` a Bool or the Numeric before the rest.
+    let seq = Seq::new(vec![Held::new(N)], vec![Held::new(InferredType::Bool)], vec![Held::new(S)], ListForm::Values);
+    assert_eq!(seq.element_at(-1, &Unordered), S);
+    assert_eq!(format_type_shape(&seq.element_at(-2, &Unordered)), "Hopefully<Numeric|Bool>");
+    assert_eq!(seq.element_at(0, &Unordered), N);
+    // Index 1 is a Bool of the rest or the String after none of it.
+    assert_eq!(format_type_shape(&seq.element_at(1, &Unordered)), "Hopefully<String|Bool>");
+}
+
+#[test]
+fn a_slurpy_target_takes_the_tail() {
+    let fa = build_fa("my ($a, @rest) = (1, 'x', 2.5);\nmy $n = 1;\n");
+    assert_eq!(at(&fa, "$a", 1), "Numeric");
+    assert_eq!(at(&fa, "@rest", 1), "Sequence<String, Numeric>");
+}
+
+#[test]
+fn an_array_among_entries_splices_its_values() {
+    let fa = build_fa(
+        "my @a = (1, 2);\nmy $r = ['x', @a, 'y'];\nmy %h = (k => 1);\nmy @flat = (%h);\nmy $n = 1;\n",
+    );
+    assert_eq!(at(&fa, "$r", 4), "Sequence<String, Numeric, Numeric, String>");
+    assert_eq!(at(&fa, "@flat", 4), "Sequence<String, Numeric>");
+}
+
+#[test]
+fn a_list_gives_its_length_and_a_reference_one_value() {
+    let fa = build_fa(
+        "sub two { my @p = (1, 2); return @p }\nsub pair_ref { return [1, 2] }\nsub pairs { my %h = (a => 1, b => 2); return %h }\n",
+    );
+    let values = |sub: &str| fa.sub_return_type_at_arity(sub, None).expect("typed").list_values();
+    assert_eq!(values("two"), ListValues::Exactly(2));
+    assert_eq!(values("pair_ref"), ListValues::Exactly(1));
+    assert_eq!(values("pairs"), ListValues::Exactly(4));
+    let ones = build_fa(ONES);
+    assert_eq!(ones.sub_return_type_at_arity("ones", None).expect("typed").list_values(), ListValues::Exactly(1));
+}
+
+#[test]
+fn a_call_giving_two_values_moves_the_pairs() {
+    let src = "\
+package Opts;
+sub new { bless {}, shift }
+sub two { my @p = (1, 2); return @p }
+sub opts { my ($self, $what, %o) = @_; return $o{caller} }
+sub run { my ($self) = @_; $self->opts(two(), caller => 1) }
+";
+    // `$what` takes `two()` as written, so `caller` is a key; the call
+    // gives two values, so `caller` lands as a value.
+    let fa = build_fa(src);
+    let misread = fa.misread_pairs(None);
+    assert_eq!(misread.len(), 1, "{misread:?}");
+    assert_eq!(misread[0].values, ListValues::Exactly(2));
+    assert_eq!(misread[0].key, "caller");
+}
+
+#[test]
+fn a_key_a_shape_does_not_name_reads_its_rest_hoped_for() {
+    use crate::model::file_analysis::{Held, KeyRest, ListForm, SharedKeys};
+    let map = InferredType::HashWithKeys {
+        keys: SharedKeys::new(vec![("id".to_string(), Some(Held::new(InferredType::Numeric)))]),
+        rest: Some(KeyRest { key: Held::new(InferredType::String), value: Held::new(InferredType::String) }),
+        form: ListForm::Ref,
+    };
+    assert_eq!(map.key_value("id"), Some(Some(InferredType::Numeric)));
+    assert_eq!(map.key_value("name"), Some(Some(InferredType::hoped(InferredType::String))));
+    let hoped = InferredType::hoped(map);
+    assert_eq!(hoped.key_value("id"), Some(Some(InferredType::hoped(InferredType::Numeric))));
+}
+

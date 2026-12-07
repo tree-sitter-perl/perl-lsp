@@ -704,8 +704,8 @@ class Widget {
 fn perl_list_return_destructures_positionally() {
     // `return (A->new, B->new)` is a positional tuple (`list_expression` in
     // value position types as `Sequence`), so `my ($q, $a) = mk()` binds
-    // each slot to its element (docs/adr/destructuring.md). A slurpy tail
-    // from a later position has no projection step and stays untyped.
+    // each slot to its element (docs/adr/destructuring.md), and a slurpy
+    // target takes the tail from its position on.
     let source = "\
 package Queue; sub new { bless {}, shift }
 package Agent; sub new { bless {}, shift }
@@ -721,5 +721,6 @@ my ($first, @rest) = mk();
     assert_eq!(analysis.inferred_type_via_bag("$a", at), Some(InferredType::ClassName("Agent".into())));
     let at2 = tree_sitter::Point { row: 6, column: 0 };
     assert_eq!(analysis.inferred_type_via_bag("$first", at2), Some(InferredType::ClassName("Queue".into())));
-    assert_eq!(analysis.inferred_type_via_bag("@rest", at2), None, "slurpy tail: no projection step, untyped");
+    let rest = analysis.inferred_type_via_bag("@rest", at2).expect("the tail");
+    assert_eq!(crate::model::file_analysis::format_type_shape(&rest), "Sequence<Agent>");
 }

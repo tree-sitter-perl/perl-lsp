@@ -953,8 +953,8 @@ my $mixed = [1, some_call()];
     let fa = build_fa(src);
     assert_eq!(
         fa.inferred_type_via_bag("$oob", Point::new(2, 0)),
-        None,
-        "out-of-range projection stays honest",
+        Some(InferredType::Undef),
+        "past the end of an exact tuple reads undef",
     );
     let m = fa.inferred_type_via_bag("$mixed", Point::new(3, 0));
     let InferredType::Sequence(seq) = m.expect("typed") else {

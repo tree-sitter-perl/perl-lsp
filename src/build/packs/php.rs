@@ -1,12 +1,12 @@
 //! PHP's pack.
 
 use crate::build::query_extract::*;
-use crate::model::file_analysis::{join_all, ClassCall, ClassSpelling, ConstructionKey, InferredType, LatticeRules, MemberSpaces, NameSpellings, NamespaceId};
+use crate::model::file_analysis::{join_all, ClassCall, ClassSpelling, ConstructionKey, InferredType, LatticeRules, MemberSpaces, Subsumption, NameSpellings, NamespaceId};
 use std::borrow::Cow;
 
-/// PHP's subsumption rules: none. `bool` is not an `int`, so `bool|int`
-/// is a union a signature spells.
-const PHP_LATTICE: LatticeRules = LatticeRules::new(&[]);
+/// PHP's subsumption rules: a list is a map (one `array`). `bool` is not
+/// an `int`, so `bool|int` is a union a signature spells.
+const PHP_LATTICE: LatticeRules = LatticeRules::new(&[Subsumption::ListIntoMap]);
 
 pub fn php_pack() -> LangPack {
     LangPack {

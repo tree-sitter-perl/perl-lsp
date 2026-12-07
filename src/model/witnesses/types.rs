@@ -1297,6 +1297,10 @@ pub enum ProjectionStep {
     /// answers nothing. Kept at the END for bincode variant-index
     /// stability (bump `EXTRACT_VERSION`).
     ConstrainedInner,
+    /// The list from index `n` on: the slurpy target of a destructure
+    /// (`my ($a, @rest) = f()`). Kept at the END for bincode variant-index
+    /// stability (bump `EXTRACT_VERSION`).
+    Tail(u32),
 }
 
 /// A sub's return type as a **deferred computation**, not a value:

@@ -1490,6 +1490,14 @@ impl RepKind {
     }
 }
 
+/// The read that leaves a value only hoped for (`Hopefully<T>`): an index
+/// the list may not reach, or a key the shape may lack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HopedRead {
+    Index,
+    Key,
+}
+
 /// A scalar-receiver dereference paired with the receiver's narrowed type
 /// at the use point — see `FileAnalysis::deref_receiver_sites`.
 #[derive(Debug, Clone)]

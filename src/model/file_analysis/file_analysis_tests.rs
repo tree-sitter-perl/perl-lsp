@@ -4202,3 +4202,30 @@ fn key_access_refs(fa: &FileAnalysis, def: SymbolId) -> Vec<usize> {
         .map(|(i, _)| i)
         .collect()
 }
+
+#[test]
+fn where_a_list_is_a_map_a_list_joins_a_keyed_shape() {
+    struct Php;
+    impl TypeOrder for Php {
+        fn isa(&self, child: &str, ancestor: &str) -> bool {
+            child == ancestor
+        }
+        fn common_class(&self, classes: &[&str]) -> Option<String> {
+            Unordered.common_class(classes)
+        }
+        fn holds(&self, rule: Subsumption) -> bool {
+            rule == Subsumption::ListIntoMap
+        }
+    }
+    let list = tuple(ListForm::Ref, &[InferredType::Numeric]);
+    let map = InferredType::HashWithKeys {
+        keys: SharedKeys::new(vec![("k".to_string(), Some(Held::new(InferredType::String)))]),
+        rest: None,
+        form: ListForm::Ref,
+    };
+    // `[1]` is `[0 => 1]`: one array holding both keys, each hoped for.
+    let joined = join(&list, &map, &Php);
+    assert_eq!(format_type_shape(&joined), "{ 0: Hopefully<Numeric>, k: Hopefully<String> }");
+    // Elsewhere a list and a map stay two arms.
+    assert!(matches!(join(&list, &map, &Unordered), InferredType::Union(_)));
+}
