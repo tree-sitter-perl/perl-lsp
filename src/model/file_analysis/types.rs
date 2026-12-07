@@ -2570,7 +2570,13 @@ fn join_precise(
         // by what the slots hold: a recursion's join is made on the heads
         // before any slot is solved (`recursion::Graph::join_skel`), so a
         // head that waited on its slots would be one head there and
-        // another once they are known.
+        // another once they are known. Two lists of one layout lose which
+        // value went with which slot: `(Int, Str) | (Str, Int)` is
+        // `(Int|Str, Int|Str)`; no read tells them apart.
+        // TODO(tuple-arm-pairing): when a guard narrows on one slot's value
+        // (`if ($t->[0] eq 'ok') { $t->[1] }`), same-layout arms must survive
+        // the join: re-split them once the slots are solved, or give slots
+        // literal types. Owner: the array-types design thread.
         (T::Sequence(sa), T::Sequence(sb)) => {
             let (merged, _) = merged_layout(&[sa, sb]);
             (merged == sa.layout() || merged == sb.layout()).then(|| merge_seqs(&[sa, sb], order, trace))

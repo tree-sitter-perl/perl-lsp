@@ -97,7 +97,7 @@ end)
 
 t.test("hover: $tags shows the qw tuple from return type", function()
   hover_has("hover: $tags shows the qw tuple from return type",
-    "$tags = $cfg->get_tags()", 0, "Sequence<String, String, String>")
+    "$tags = $cfg->get_tags()", 0, "Sequence&lt;String, String, String>")
 end)
 
 t.test("hover: $handler shows CodeRef from return type", function()
