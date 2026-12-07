@@ -273,6 +273,20 @@ sub first { my $self = shift; my $k = $self->{list}[0]; $k->baz; return }
     assert!(undef_deref_diags(src).is_empty(), "{:?}", diag_codes(&undef_deref_diags(src)));
 }
 
+/// Nor is a list one path pushed a value nothing types onto: the path
+/// that left it empty does not say what the other holds.
+#[test]
+fn d1_an_untyped_element_on_one_path_proves_no_element_undef() {
+    let src = r#"
+package H;
+use strict; use warnings;
+sub f { my ($c, $x) = @_; my @f; if ($c) { push @f, $x } my $k = $f[0]; $k->baz; return }
+sub g { my ($c, $x) = @_; my $g = []; if ($c) { $g = [$x] } my $k = $g->[0]; $k->baz; return }
+1;
+"#;
+    assert!(undef_deref_diags(src).is_empty(), "{:?}", diag_codes(&undef_deref_diags(src)));
+}
+
 /// A floor written against a value nothing types (`$o->zork // []`) says
 /// the value is a list, not that it is the empty one: its first element
 /// is no proven `undef` (Conch LegacyValidationResult.pm).

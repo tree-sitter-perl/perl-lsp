@@ -1477,6 +1477,22 @@ pub enum ProjectionStep {
     Slot(u32),
 }
 
+impl ProjectionStep {
+    /// Whether the step reads a part `t` holds and nothing types: a key
+    /// the shape names, a position the list has. Unlike a part `t` lacks,
+    /// it is a value the read may give.
+    pub(super) fn lands_untyped(&self, t: &InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> bool {
+        match self {
+            ProjectionStep::HashKey(k) => t.key_value(k) == Some(None),
+            ProjectionStep::ArrayIndex(i) => match t.without_hope() {
+                InferredType::Sequence(seq) => seq.element_at(*i, order) == InferredType::Unknown,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
 /// A sub's return type as a **deferred computation**, not a value:
 /// conceptually `(receiver, arity) -> InferredType`. `ReturnExprReducer`
 /// evaluates it against the query's `q.receiver` / `q.arity_hint`.

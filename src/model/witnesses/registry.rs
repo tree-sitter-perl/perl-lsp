@@ -4767,10 +4767,21 @@ impl ReducerRegistry {
                             // An open base may be a value nothing names, and
                             // so may what any read of it gives: `X | …` drills
                             // to `X.k | …`, never to a closed `X.k`.
-                            _ => base_ty.join_over_arms(class_order(q), |t| project(t, state)).map(|t| match base_ty.is_open() {
-                                true => crate::model::file_analysis::join(&t, &crate::model::file_analysis::InferredType::Unknown, class_order(q)),
-                                false => t,
-                            }),
+                            // So may an arm that holds the part read with
+                            // nothing typing it: the other arms' answers
+                            // are not the whole of what the read gives.
+                            _ => {
+                                let mut unseen = base_ty.is_open();
+                                let joined = base_ty.join_over_arms(class_order(q), |t| {
+                                    let part = project(t, state);
+                                    unseen |= part.is_none() && step.lands_untyped(t, class_order(q));
+                                    part
+                                });
+                                joined.map(|t| match unseen {
+                                    true => crate::model::file_analysis::join(&t, &crate::model::file_analysis::InferredType::Unknown, class_order(q)),
+                                    false => t,
+                                })
+                            }
                         };
                         if let Some(t) = projected {
                             out.push(Witness {

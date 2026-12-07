@@ -313,6 +313,25 @@ sub first { my $self = shift; my $l = $self->{list}; my $k = $self->{list}[1]; m
     assert_eq!(got, ["Sequence<H…>", "Hopefully<H>", "ArrayRef", "-"]);
 }
 
+/// An element read off a value that may be one of several lists reads
+/// each: where one holds the position with nothing typing it, the others'
+/// answers are not the whole, so a list that lacks it proves no undef.
+#[test]
+fn an_untyped_element_on_one_arm_opens_the_read() {
+    let src = "\
+package H; sub new { bless {}, shift }
+package main;
+my ($c, $x) = @_;
+my @f; if ($c) { push @f, $x } my $k = $f[0];
+my $g = []; if ($c) { $g = [$x] } my $j = $g->[0];
+my $t = []; if ($c) { $t = [H->new] } my $i = $t->[0];
+my $n = 1;
+";
+    let fa = build_fa(src);
+    let got: Vec<String> = ["$k", "$j", "$i"].iter().map(|v| at(&fa, v, 7)).collect();
+    assert_eq!(got, ["unknown", "unknown", "Maybe<H>"]);
+}
+
 /// A rest slot that is open ends in its own `…`: it is grouped, so the
 /// rest's mark reads apart from it.
 #[test]

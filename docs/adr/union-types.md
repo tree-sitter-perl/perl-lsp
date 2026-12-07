@@ -155,7 +155,11 @@ dispatches on every arm with that arm as the receiver its method sees
 every arm, and so do the query-time member reads (`member_value_type`,
 `field_value_type`). An arm that answers nothing adds no evidence, the
 same as any other `None`: `$pet->purr` on `Cat|Bird` is Cat's `purr`, the
-Bird there a runtime error rather than a type.
+Bird there a runtime error rather than a type. An arm that holds the
+part read with nothing typing it (a key the shape names, a position the
+list has) is a value the read may give, so the answer is open beside it
+(`ProjectionStep::lands_untyped`): `[] | [$x]` read at `[0]` is no proven
+`undef`.
 
 Every per-arm query runs in an opaque frame, so a conclusion bake that
 crosses files under a union poisons to a decode instead of minting a
