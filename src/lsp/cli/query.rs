@@ -1584,7 +1584,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
                 .witnesses
                 .for_attachment(&WitnessAttachment::SymbolReturnArm(sym.id))
                 .iter()
-                .filter_map(|w| match &w.payload {
+                .filter_map(|w| match w.payload.written() {
                     WitnessPayload::InferredType(t) => Some(t.clone()),
                     WitnessPayload::Edge(WitnessAttachment::Expr(span)) => {
                         analysis.expr_type_at_span(*span, Some(&module_index))

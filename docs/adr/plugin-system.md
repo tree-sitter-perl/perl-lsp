@@ -149,16 +149,16 @@ an array ref.
 
 `ByDemand` is the plugin's spelling only. The registry lowers it when the
 plugin registers (`PluginRegistry::demand_arms`), and core reads the lowered
-arms, never the manifest: each is a class-keyed member fact installed where
-the class lives, like any `Method` override's return. The scalar arm is the
-member's `Returns`, read by the call's own `Invoke`; the list arm's element is
-its `ListElement`, read by a list destructure of the call (`my ($a, $b) =
-$rs->all`), whose slots `Invoke` the member asking for that aspect. Both come
-through the receiver's class and its MRO, so another class's `all` answers for
-itself and a resultset subclass that redefines `search` states its own. A
-`ListOf` evaluated anywhere but that element read answers nothing until values
-lists are types; a list arm that is not a `ListOf`, and a free sub's arms, are
-not read.
+arms, never the manifest: each is a return arm of the class-keyed member
+(`Returns`), installed where the class lives like any `Method` override's
+return and guarded by the demand it answers (`WitnessPayload::Demanded`). A
+call reads it under the demand the call carries (`docs/adr/return-expr.md`
+§Demand), so `my ($a, $b) = $rs->all` reads the list arm and destructures it
+like any list, and `my $n = $rs->all` reads the scalar one. Both come through
+the receiver's class and its MRO, so another class's `all` answers for itself
+and a resultset subclass that redefines `search` states its own. A call whose
+demand is unknown reads the join of the arms. A free sub's arms are not read:
+its call has no class to key them by.
 
 ### Declarative manifests (the `overrides()` family)
 

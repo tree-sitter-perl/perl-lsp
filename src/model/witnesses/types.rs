@@ -228,10 +228,6 @@ pub enum MemberAspect {
     /// How calling it ends (`Ends`): the class-keyed twin of
     /// `SymbolEffects`. Kept at the END for bincode variant-index stability.
     Effects,
-    /// What one value of the list calling it yields in list demand
-    /// (`my ($a, $b) = $rs->all`). Kept at the END for bincode
-    /// variant-index stability.
-    ListElement,
 }
 
 bitflags::bitflags! {
@@ -529,6 +525,7 @@ impl WitnessPayload {
             | WitnessPayload::MayBe(_) => false,
             WitnessPayload::Gated { arm, .. } => arm.as_ref().is_some_and(|a| a.is_windowed()),
             WitnessPayload::WhereIsa { arm, .. } => arm.is_windowed(),
+            WitnessPayload::Demanded(d) => d.arm.is_windowed(),
         }
     }
 }
@@ -556,7 +553,7 @@ impl WitnessPayload {
             }
             WitnessPayload::Composite(c) => c.for_each_attachment_mut(f),
             WitnessPayload::Extend(x) => x.for_each_attachment_mut(f),
-            WitnessPayload::Invoke { callee, receiver, args } => {
+            WitnessPayload::Invoke { callee, receiver, args, .. } => {
                 match callee {
                     Callee::Value(t) => f(t),
                     Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } => {}
@@ -578,6 +575,7 @@ impl WitnessPayload {
                 }
             }
             WitnessPayload::WhereIsa { arm, .. } => arm.for_each_attachment_mut(f),
+            WitnessPayload::Demanded(d) => d.arm.for_each_attachment_mut(f),
             WitnessPayload::PassedIn(p) => {
                 f(&mut p.value);
                 if let Some((receiver, _)) = &mut p.receiver {
@@ -603,6 +601,18 @@ impl WitnessPayload {
 }
 
 impl WitnessPayload {
+    /// The payload as written, whatever demand it runs under: a return arm
+    /// guarded by its caller's demand is still that arm to a reader that
+    /// asks what the sub can hand back (key owners, dumps).
+    pub fn written(&self) -> &WitnessPayload {
+        match self {
+            WitnessPayload::Demanded(d) => d.arm.written(),
+            other => other,
+        }
+    }
+}
+
+impl WitnessPayload {
     /// Every source span this payload carries outside its attachments
     /// (`for_each_attachment_mut` reaches theirs). Exhaustive, so a span a
     /// new payload carries can't be skipped by a span rewrite.
@@ -616,6 +626,12 @@ impl WitnessPayload {
                 }
             }
             WitnessPayload::WhereIsa { arm, .. } => arm.for_each_span_mut(f),
+            WitnessPayload::Demanded(d) => {
+                if let ScalarReads::Of(s) = &mut d.reads {
+                    f(s);
+                }
+                d.arm.for_each_span_mut(f)
+            }
             WitnessPayload::PassedIn(p) => p.place.as_one.iter_mut().for_each(|c| f(&mut c.span)),
             WitnessPayload::Receives { .. }
             | WitnessPayload::InferredType(_)
@@ -818,7 +834,7 @@ pub enum WitnessPayload {
     /// `args: None` = not walked (a plugin-emitted ref): no arity, no arg
     /// types. Kept at the END for bincode variant-index stability (bump
     /// `EXTRACT_VERSION`).
-    Invoke { callee: Callee, receiver: Option<WitnessAttachment>, args: Option<Vec<CallArg>> },
+    Invoke { callee: Callee, receiver: Option<WitnessAttachment>, args: Option<Vec<CallArg>>, demand: Option<SiteDemand> },
     /// A plugin's marks on the value at this attachment: whatever the
     /// attachment answers, with `set` laid over namespace `ns`'s marks and
     /// the `drop` keys removed (`InferredType::overlay`). Applies only when
@@ -944,6 +960,91 @@ pub enum WitnessPayload {
     /// witness at all where no site answers. Kept at the END for bincode
     /// variant-index stability.
     Receives { callable: SymbolId, index: u32 },
+    /// A return arm that runs only under some of its caller's demands and
+    /// reads by that demand (`docs/adr/return-expr.md` §Demand). Opened
+    /// per read against the query's demand; a query with none reads every
+    /// arm as written. Kept at the END for bincode variant-index stability.
+    Demanded(Box<DemandedArm>),
+}
+
+/// What a caller does with a call's value: Perl's context. Closed, and
+/// minted only where the language has it; a call in another language
+/// states none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CallDemand {
+    List,
+    Scalar,
+    Void,
+}
+
+/// The demand a call site states: its own, or, for a call whose value is
+/// the callable's own value (`return $self->all`), the demand the callable
+/// was itself asked under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SiteDemand {
+    Is(CallDemand),
+    Caller,
+}
+
+/// A set of caller demands: those a return arm runs under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DemandSet(u8);
+
+impl DemandSet {
+    pub const NONE: DemandSet = DemandSet(0);
+    pub const ALL: DemandSet = DemandSet(0b111);
+
+    pub const fn of(d: CallDemand) -> DemandSet {
+        DemandSet(match d {
+            CallDemand::List => 1,
+            CallDemand::Scalar => 1 << 1,
+            CallDemand::Void => 1 << 2,
+        })
+    }
+
+    pub fn admits(self, d: CallDemand) -> bool {
+        self.0 & DemandSet::of(d).0 != 0
+    }
+
+    pub fn and(self, other: DemandSet) -> DemandSet {
+        DemandSet(self.0 & other.0)
+    }
+
+    pub fn or(self, other: DemandSet) -> DemandSet {
+        DemandSet(self.0 | other.0)
+    }
+
+    pub fn not(self) -> DemandSet {
+        DemandSet(!self.0 & DemandSet::ALL.0)
+    }
+}
+
+/// What a returned expression gives where its caller asks for one value:
+/// Perl evaluates it in the caller's context, so an array gives its count
+/// and a comma list its last value. A `Sequence` cannot say which it was
+/// (`[1, 'a']` and `(1, 'a')` read alike), so the build states it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ScalarReads {
+    /// The value itself (a scalar, a reference, a call that reads its own
+    /// demand).
+    Value,
+    /// How many values it holds (`@rows`, `%h`).
+    Count,
+    /// The value of this expression instead: the last of a comma list.
+    Of(crate::model::file_analysis::Span),
+    /// The last value of the list it gives (a slice).
+    Last,
+}
+
+/// A `WitnessPayload::Demanded` arm.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DemandedArm {
+    /// The demands the arm runs under.
+    pub runs: DemandSet,
+    /// What it gives under scalar demand.
+    pub reads: ScalarReads,
+    /// The arm as it reads under any other demand.
+    pub arm: WitnessPayload,
 }
 
 /// A `WitnessPayload::PassedIn`: one argument of a call a callback
@@ -1249,10 +1350,7 @@ pub enum Callee {
     /// A named method, looked up per `Lookup`. `constructs`: the name is a
     /// constructor by convention, so when no lookup answers (a parent this
     /// file can't see) the call is still an instance of the receiver's class.
-    /// `aspect`: the question the call asks of the member it finds — its
-    /// value (`Returns`), or one value of its list in list demand
-    /// (`ListElement`).
-    Method { name: String, lookup: Lookup, constructs: bool, aspect: MemberAspect },
+    Method { name: String, lookup: Lookup, constructs: bool },
     /// Whatever callable this attachment holds (`$cb->(…)`, `$obj->$cb(…)`):
     /// its `CodeRef` return edge is the call's value.
     Value(WitnessAttachment),
@@ -1269,8 +1367,9 @@ pub enum Callee {
     /// `name` — the next a bare spelling may name in its language (PHP's
     /// unqualified call: the namespace's function, then the global one).
     /// Kept at the END for bincode variant-index stability (bump
-    /// `EXTRACT_VERSION`).
-    Function { name: String, local: Option<SymbolId>, member_of: Option<String>, constructs: Option<String>, fallback: Option<String> },
+    /// `EXTRACT_VERSION`). `fallback` holds no capacity word: it keeps
+    /// `Invoke`, the widest payload, inside the witness row's bound.
+    Function { name: String, local: Option<SymbolId>, member_of: Option<String>, constructs: Option<String>, fallback: Option<Box<str>> },
     /// A construction (`new Foo(…)`): an instance of the class `lookup`
     /// names. It runs that class's constructor, the member flagged
     /// `CONSTRUCTOR` in its MRO, whose name the site never spells. Kept at
@@ -1370,6 +1469,12 @@ pub enum ProjectionStep {
     /// at the END for bincode variant-index stability (bump
     /// `EXTRACT_VERSION`).
     Deref { hash: bool },
+    /// The `n`-th value a list assignment's target takes (`my ($a, $b) =
+    /// …`): the `n`-th of the values `Values` reads, so a single value is
+    /// a one-value list (`my ($x) = $y`), unlike `ArrayIndex`, which reads
+    /// a list and nothing else. Kept at the END for bincode variant-index
+    /// stability (bump `EXTRACT_VERSION`).
+    Slot(u32),
 }
 
 /// A sub's return type as a **deferred computation**, not a value:

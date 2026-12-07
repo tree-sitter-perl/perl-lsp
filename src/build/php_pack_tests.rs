@@ -1158,7 +1158,7 @@ fn member_calls_and_reads_name_their_member_on_the_receiver() {
         .all()
         .iter()
         .filter_map(|w| match &w.payload {
-            WitnessPayload::Invoke { callee: Callee::Method { name, lookup, .. }, receiver, args } => Some((
+            WitnessPayload::Invoke { callee: Callee::Method { name, lookup, .. }, receiver, args, .. } => Some((
                 w.span.start.row,
                 name.clone(),
                 {
@@ -1380,7 +1380,7 @@ fn call_invokes(fa: &FileAnalysis) -> Vec<(String, Option<String>, bool, Option<
         .filter_map(|w| match &w.payload {
             WitnessPayload::Invoke { callee: Callee::Function { name, local, fallback, .. }, args, .. } => Some((
                 name.clone(),
-                fallback.clone(),
+                fallback.as_deref().map(str::to_string),
                 local.is_some(),
                 args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Spread(_))).collect()),
             )),
@@ -2100,7 +2100,7 @@ fn a_construction_calls_its_classs_constructor() {
         .all()
         .iter()
         .filter_map(|w| match &w.payload {
-            WitnessPayload::Invoke { callee: Callee::Construct { lookup }, receiver, args } => {
+            WitnessPayload::Invoke { callee: Callee::Construct { lookup }, receiver, args, .. } => {
                 // the class is the receiver's value, the one store of it
                 assert_eq!(*lookup, Lookup::Receiver);
                 let on = match receiver {

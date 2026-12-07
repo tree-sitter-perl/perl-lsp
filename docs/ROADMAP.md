@@ -98,7 +98,7 @@ opportunistically; each is a commit, not an arc.
 Multi-workspace/monorepo · cross-file rename of deps (read-only by
 `RoleMask::EDITABLE`) · effects beyond how a call ends (argument
 effects wait on the parameter key, `docs/adr/cfg-tier.md`) · full dependent inference ·
-`wantarray` returns · cross-function scalar aliasing · runtime
+cross-function scalar aliasing · runtime
 namespace extension (graph-gated).
 
 ## Reading order for someone joining

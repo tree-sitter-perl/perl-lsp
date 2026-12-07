@@ -236,6 +236,20 @@ impl InferredType {
         }
     }
 
+    /// The `n`-th value a list assignment takes of this (`ProjectionStep::Slot`):
+    /// a list's `n`-th, and any other value is a one-value list.
+    pub fn slot(&self, n: u32, order: &dyn TypeOrder) -> Option<InferredType> {
+        match self {
+            InferredType::Hopefully(inner) => inner.slot(n, order).map(InferredType::hoped),
+            InferredType::Unknown => None,
+            t => match t.spread(order) {
+                Some(seq) => InferredType::Sequence(seq).element(n as i32, order),
+                None if n == 0 => Some(t.clone()),
+                None => Some(InferredType::Undef),
+            },
+        }
+    }
+
     /// The list from index `n` on, for a value that is a list.
     pub fn tail(&self, n: usize, order: &dyn TypeOrder) -> Option<InferredType> {
         match self {

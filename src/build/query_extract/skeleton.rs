@@ -1365,9 +1365,8 @@ impl SkeletonAnalysis {
                         name: name.clone(),
                         lookup: crate::model::witnesses::Lookup::Named(class),
                         constructs: false,
-                        aspect: crate::model::witnesses::MemberAspect::Returns,
                     };
-                    bag.push(mk(WA::Expr(*span), WP::Invoke { callee, receiver: Some(place), args }, *span));
+                    bag.push(mk(WA::Expr(*span), WP::Invoke { callee, receiver: Some(place), args, demand: None }, *span));
                     continue;
                 }
                 // A member call dispatches on its receiver's type at query
@@ -1378,7 +1377,7 @@ impl SkeletonAnalysis {
                         let lookup = crate::model::witnesses::Lookup::Receiver;
                         let callee = match site.constructs {
                             true => crate::model::witnesses::Callee::Construct { lookup },
-                            false => crate::model::witnesses::Callee::Method { name: name.clone(), lookup, constructs: false, aspect: crate::model::witnesses::MemberAspect::Returns },
+                            false => crate::model::witnesses::Callee::Method { name: name.clone(), lookup, constructs: false },
                         };
                         (callee, Some(WA::Expr(recv)))
                     }
@@ -1397,7 +1396,7 @@ impl SkeletonAnalysis {
                                     local,
                                     member_of: elided_class.get(site.scope.0 as usize).cloned().flatten(),
                                     constructs: calls_construct.then(|| identity.clone()),
-                                    fallback: named.fallback().map(|q| q.identity(sep)),
+                                    fallback: named.fallback().map(|q| q.identity(sep).into()),
                                 },
                                 None,
                             )
@@ -1414,7 +1413,7 @@ impl SkeletonAnalysis {
                         ),
                     },
                 };
-                bag.push(mk(WA::Expr(*span), WP::Invoke { callee, receiver, args }, *span));
+                bag.push(mk(WA::Expr(*span), WP::Invoke { callee, receiver, args, demand: None }, *span));
             }
         }
         // ---- Local/param vars: a variable READ resolves to the nearest

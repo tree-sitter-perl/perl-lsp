@@ -2098,7 +2098,6 @@ fn callables_are_read_through_passed_callable() {
         l.contains("Kind::AnonymousSubroutineExpression") || l.contains("RefgenOperand::Code")
     });
     let allow: &[(&str, usize, &str)] = &[
-        ("build/builder/arity.rs", 1, "the arity branch a callable body opens: a node-kind list"),
         ("build/builder/emit.rs", 2, "a written callable's own Expr witness (mints its symbol)"),
         ("build/builder/extract.rs", 1, "a sub body's block: a node-kind list"),
         ("build/builder/frameworks.rs", 1, "Sub::Exporter generator values to skip: a value-shape list"),

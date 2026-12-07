@@ -1339,7 +1339,7 @@ impl FlowEdge {
             // query time (`None` for a scalar source, which has no element n).
             Extraction::Positional(n) => WitnessPayload::Projected {
                 base: WitnessAttachment::Expr(self.source),
-                step: ProjectionStep::ArrayIndex(*n as i32),
+                step: ProjectionStep::Slot(*n as u32),
             },
             // `my (@all) = …` IS the source, and a later slurpy array is
             // its tail; a hash is not the list.

@@ -1,0 +1,82 @@
+//! A call carries its caller's demand (list, scalar, void), and a sub's
+//! return arms are read under it (`docs/adr/return-expr.md` §Demand).
+
+use super::*;
+use crate::index::module_index::ModuleIndex;
+use tree_sitter::{Parser, Point};
+
+fn parse(source: &str) -> FileAnalysis {
+    let mut parser = Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(source, None).unwrap();
+    crate::build::builder::build(&tree, source.as_bytes())
+}
+
+/// The type `var` holds on the line after the line holding `needle`.
+fn type_after(src: &str, needle: &str, var: &str) -> Option<InferredType> {
+    let fa = parse(src);
+    let byte = src.find(needle).unwrap_or_else(|| panic!("{needle:?} not in source"));
+    let row = src[..byte].matches('\n').count();
+    let idx = ModuleIndex::new_for_test();
+    fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point::new(row + 1, 0)), Some(&idx))
+}
+
+fn class(name: &str) -> Option<InferredType> {
+    Some(InferredType::ClassName(name.into()))
+}
+
+const W: &str = "package W;
+sub new { bless {}, shift }
+sub pick {
+    my ($self) = @_;
+    return wantarray ? (W->new, W->new) : 'one';
+}
+sub early {
+    my ($self) = @_;
+    return 'one' unless wantarray;
+    return (W->new);
+}
+sub tail_pick { my ($self) = @_; $self->pick }
+sub fwd { my ($self) = @_; return $self->pick }
+sub rows { my ($self) = @_; my @r = (W->new); return @r }
+sub pair { my ($self) = @_; return (W->new, 'last') }
+package main;
+my $w = W->new;
+";
+
+#[test]
+fn a_wantarray_choice_answers_each_demand() {
+    let src = format!("{W}my $s = $w->pick;\nmy ($l) = $w->pick;\n1;\n");
+    assert_eq!(type_after(&src, "my $s", "$s"), Some(InferredType::String));
+    assert_eq!(type_after(&src, "my ($l)", "$l"), class("W"));
+}
+
+#[test]
+fn an_early_return_under_a_demand_test_leaves_the_rest_the_other_demand() {
+    let src = format!("{W}my $s = $w->early;\nmy ($l) = $w->early;\n1;\n");
+    assert_eq!(type_after(&src, "my $s", "$s"), Some(InferredType::String));
+    assert_eq!(type_after(&src, "my ($l)", "$l"), class("W"));
+}
+
+#[test]
+fn a_tail_call_forwards_its_callers_demand() {
+    for verb in ["tail_pick", "fwd"] {
+        let src = format!("{W}my $s = $w->{verb};\nmy ($l) = $w->{verb};\n1;\n");
+        assert_eq!(type_after(&src, "my $s", "$s"), Some(InferredType::String), "{verb} scalar");
+        assert_eq!(type_after(&src, "my ($l)", "$l"), class("W"), "{verb} list");
+    }
+}
+
+#[test]
+fn an_array_returned_to_one_value_is_its_count() {
+    let src = format!("{W}my $n = $w->rows;\nmy ($r) = $w->rows;\n1;\n");
+    assert_eq!(type_after(&src, "my $n", "$n"), Some(InferredType::Numeric));
+    assert_eq!(type_after(&src, "my ($r)", "$r"), class("W"));
+}
+
+#[test]
+fn a_list_returned_to_one_value_is_its_last() {
+    let src = format!("{W}my $x = $w->pair;\nmy ($p) = $w->pair;\n1;\n");
+    assert_eq!(type_after(&src, "my $x", "$x"), Some(InferredType::String));
+    assert_eq!(type_after(&src, "my ($p)", "$p"), class("W"));
+}

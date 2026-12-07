@@ -419,7 +419,7 @@ impl<'a> Builder<'a> {
                     self.push_witness(Witness {
                         attachment: WitnessAttachment::Symbol(sid),
                         source: WitnessSource::Plugin(plugin_id),
-                        payload: WitnessPayload::Invoke { callee: Callee::Value(value), receiver: None, args: None },
+                        payload: WitnessPayload::Invoke { callee: Callee::Value(value), receiver: None, args: None, demand: None },
                         span,
                     });
                 }

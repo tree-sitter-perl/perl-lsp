@@ -26,6 +26,10 @@ pub struct ReducerQuery<'a> {
     /// N additional args; `None` = unknown (reducer returns the default
     /// branch).
     arity_hint: Option<u32>,
+    /// What the caller does with the value (Perl's context), set by a
+    /// call's `Invoke` and forwarded by a call in tail position. `None`:
+    /// no call states one, and a demand-guarded arm reads as written.
+    demand: Option<super::CallDemand>,
     /// Receiver type for `ReturnExpr::Receiver` substitution. Set by a
     /// call's `Invoke` and by `Member{...}` chases originating from a
     /// method call with a known invocant. `None` for build-time symbol probes — `Receiver`
@@ -73,7 +77,8 @@ impl Binders {
     /// something else (`ref($self)->SUPER::new`), since a subclass caller
     /// gets another class (`QueryState::settle_invocant_read`).
     pub const INVOCANT: Binders = Binders(1 << 4);
-    pub const ALL: Binders = Binders(0b11111);
+    pub const DEMAND: Binders = Binders(1 << 5);
+    pub const ALL: Binders = Binders(0b111111);
 
     pub fn is_empty(self) -> bool {
         self.0 == 0
@@ -106,6 +111,7 @@ impl Binders {
 pub(crate) struct KeyedBinders<'q> {
     pub point: Option<ReadPoint>,
     pub arity_hint: Option<u32>,
+    pub demand: Option<super::CallDemand>,
     pub receiver: &'q Option<InferredType>,
     pub args: &'q CallArgs,
 }
@@ -122,6 +128,7 @@ impl<'a> ReducerQuery<'a> {
             point: None,
             framework,
             arity_hint: None,
+            demand: None,
             receiver: None,
             args: CallArgs::default(),
             context,
@@ -142,6 +149,7 @@ impl<'a> ReducerQuery<'a> {
             point: self.point,
             framework: self.framework,
             arity_hint: self.arity_hint,
+            demand: self.demand,
             receiver: self.receiver.clone(),
             args: self.args.clone(),
             context: self.context,
@@ -160,6 +168,24 @@ impl<'a> ReducerQuery<'a> {
     pub fn with_arity(mut self, arity_hint: Option<u32>) -> Self {
         self.arity_hint = arity_hint;
         self.passed = self.passed.without(Binders::ARITY);
+        self
+    }
+
+    pub fn with_demand(mut self, demand: Option<super::CallDemand>) -> Self {
+        self.demand = demand;
+        self.passed = self.passed.without(Binders::DEMAND);
+        self
+    }
+
+    /// The demand a call hands its callee. Its own replaces this query's;
+    /// one it forwards from its own caller (a tail call) stays this
+    /// query's binder, so the callee reading it reads the caller's.
+    pub fn handed(mut self, h: Handed) -> Self {
+        if !h.forwarded {
+            return self.with_demand(h.demand);
+        }
+        self.demand = h.demand;
+        self.passed = self.passed.union(Binders::DEMAND);
         self
     }
 
@@ -227,6 +253,11 @@ impl<'a> ReducerQuery<'a> {
         self.arity_hint
     }
 
+    pub fn demand(&self) -> Option<super::CallDemand> {
+        self.mark(Binders::DEMAND);
+        self.demand
+    }
+
     pub fn receiver(&self) -> &Option<InferredType> {
         self.mark(Binders::RECEIVER);
         &self.receiver
@@ -249,7 +280,7 @@ impl<'a> ReducerQuery<'a> {
 
     /// The binders for a memo or cycle key. Not a read.
     pub(crate) fn keyed(&self) -> KeyedBinders<'_> {
-        KeyedBinders { point: self.point, arity_hint: self.arity_hint, receiver: &self.receiver, args: &self.args }
+        KeyedBinders { point: self.point, arity_hint: self.arity_hint, demand: self.demand, receiver: &self.receiver, args: &self.args }
     }
 
     /// Collect the reads made so far.
@@ -275,6 +306,14 @@ impl<'a> ReducerQuery<'a> {
             ..self.clone()
         })
     }
+}
+
+/// The demand a call hands its callee (`docs/adr/return-expr.md` §Demand):
+/// its own, or (`forwarded`) the one its own caller put on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Handed {
+    pub demand: Option<super::CallDemand>,
+    pub forwarded: bool,
 }
 
 /// A call's argument types, shared: a memo key holding them costs a
@@ -1620,7 +1659,6 @@ impl WitnessReducer for ReturnExprReducer {
                 | WitnessAttachment::Variable { .. }
                 | WitnessAttachment::Place(_)
                 | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Holds, .. }
-                | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::ListElement, .. }
         ) && matches!(w.payload, WitnessPayload::ReturnExpr(_))
     }
 
@@ -1754,8 +1792,11 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                     row: crate::model::file_analysis::RowSource::Moniker { moniker: moniker.clone(), schema },
                 }))
             }
-            // No type is a values list yet, so a bare list states nothing.
-            ParametricOp::ListOf(_) => None,
+            // A values list of any length, each value the element.
+            ParametricOp::ListOf(elem) => Some(InferredType::list_of(
+                eval_return_expr(elem, q).unwrap_or(InferredType::Unknown),
+                crate::model::file_analysis::ListForm::Values,
+            )),
         },
         ReturnExpr::UnionOnArgs { branches } => {
             // An arity no branch guards reads the `Unguarded` branch, and

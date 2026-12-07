@@ -325,12 +325,12 @@ impl FileAnalysis {
                         payload: WitnessPayload::Invoke {
                             callee: crate::model::witnesses::Callee::Method {
                                 constructs: crate::model::conventions::is_constructor_name(&name),
-                                aspect: crate::model::witnesses::MemberAspect::Returns,
                                 name,
                                 lookup: crate::model::witnesses::Lookup::Named(class.clone()),
                             },
                             receiver: None,
                             args: None,
+                            demand: None,
                         },
                         span: gr.span,
                     });
@@ -893,7 +893,7 @@ impl FileAnalysis {
             Extraction::Positional(_) | Extraction::Slurpy(_) => Some(HopedRead::Index),
             Extraction::KeyOf(_) => Some(HopedRead::Key),
             Extraction::Whole => self.witnesses.iter_attachment(&WitnessAttachment::Expr(edge.source)).find_map(|w| match &w.payload {
-                WitnessPayload::Projected { step: ProjectionStep::ArrayIndex(_) | ProjectionStep::Tail(_), .. } => Some(HopedRead::Index),
+                WitnessPayload::Projected { step: ProjectionStep::ArrayIndex(_) | ProjectionStep::Slot(_) | ProjectionStep::Tail(_), .. } => Some(HopedRead::Index),
                 WitnessPayload::Projected { step: ProjectionStep::HashKey(_) | ProjectionStep::ValueHop { .. }, .. } => Some(HopedRead::Key),
                 _ => None,
             }),
