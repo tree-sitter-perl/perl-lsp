@@ -6126,3 +6126,25 @@ function f(Clock ...$clocks) {
     assert_eq!(shown("i", 7, 8), "int|float");
 }
 
+#[test]
+fn a_foreach_reads_the_iteration_protocol() {
+    let src = "<?php
+class Item {}
+class Cursor { function current(): Item {} }
+class Bag implements IteratorAggregate { function getIterator(): Cursor {} }
+function f(Bag $b, Cursor $c) {
+    foreach ($b as $x) {
+        $x;
+    }
+    foreach ($c as $y) {
+        $y;
+    }
+}
+";
+    let fa = php(src);
+    let shown = |v: &str, row, column| {
+        fa.inferred_type_via_bag(v, tree_sitter::Point { row, column }).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    assert_eq!(shown("x", 6, 8), "Item");
+    assert_eq!(shown("y", 9, 8), "Item");
+}

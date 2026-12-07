@@ -1976,7 +1976,7 @@ fn rendered_strings_are_not_reparsed() {
     let fns = [".split(", ".rsplit(", ".split_once(", ".rsplit_once(", ".splitn(", ".rsplitn("];
     let seen = count_lines(&files, &|l| fns.iter().any(|f| l.contains(f)));
     let allow: &[(&str, usize, &str)] = &[
-        ("model/conventions.rs", 4, "source text: a name split on its language's declared separator, class-token segments, Perl method tokens, and a `use VERSION` number"),
+        ("model/conventions.rs", 6, "source text: a name split on its language's declared separator, class-token segments, Perl method tokens, a `use VERSION` number, and an iteration document's comments and `key=N` words"),
         ("model/file_analysis/types.rs", 1, "canonical_template_spelling — a C++ instance as written in source"),
         ("model/file_analysis/use_map.rs", 2, "a WRITTEN spelling's leaf and its qualifier's head segment"),
         ("lsp/cli/positions.rs", 1, "a `file:line:col` CLI argument: what the user typed, not what we rendered"),
@@ -2840,4 +2840,15 @@ fn lane_mutators_move_their_generation() {
     }
     assert_eq!(allowed_seen, allow.len(), "an allowlisted mutator is gone: shrink the list");
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Every bundled iteration document reads: a pack's `conventions()` drops
+/// one that doesn't, so a typo would silently iterate nothing.
+#[test]
+fn bundled_iteration_documents_read() {
+    for (id, pack, _) in packs_with_grammars() {
+        if let Err(e) = crate::model::conventions::IterationProtocol::parse(pack.iteration_source) {
+            panic!("queries/{id}/iteration: {e}");
+        }
+    }
 }

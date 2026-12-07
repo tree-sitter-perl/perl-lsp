@@ -424,6 +424,9 @@ pub struct BagContext<'a> {
     /// The bag's language's member namespaces (`conventions::member_spaces_for`):
     /// where a slot no declaration names lives.
     pub member_spaces: &'a crate::model::file_analysis::MemberSpaces,
+    /// The bag's language's iteration protocol (`LanguageConventions::iteration`):
+    /// what a loop over a class value binds.
+    pub iteration: &'a crate::model::conventions::IterationProtocol,
 }
 
 /// A bag's context is the order its joins read: its isa graph (local

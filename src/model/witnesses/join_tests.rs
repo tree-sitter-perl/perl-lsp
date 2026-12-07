@@ -70,6 +70,7 @@ fn read(bag: &WitnessBag, point: Point) -> ReducedValue {
         app_surface_consumers: &[],
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
+        iteration: &crate::model::conventions::IterationProtocol::NONE,
     };
     let att = WitnessAttachment::Place(Box::new(place()));
     let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx))

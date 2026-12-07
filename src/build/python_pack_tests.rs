@@ -2325,8 +2325,19 @@ def f(p: P):
     return headers
 ";
     let fa = py_in(src, None);
+    // `CID[str]` declares the slot, and a join with `None` in it doesn't
+    // fit the declaration, so the slot reads it (`declared-bounds.md`
+    // §Slots); without one the writes are the slot's value.
     assert_eq!(
         fa.inferred_type_via_bag("headers", Point::new(10, 11)),
+        Some(InferredType::Parametric(crate::model::file_analysis::ParametricType::Instance {
+            base: "CID".into(),
+            args: vec![InferredType::String],
+        }))
+    );
+    let undeclared = py_in(&src.replace("    headers: CID[str]\n", ""), None);
+    assert_eq!(
+        undeclared.inferred_type_via_bag("headers", Point::new(9, 11)),
         Some(InferredType::Optional(Box::new(InferredType::ClassName("CID".into()))))
     );
 }
@@ -2790,3 +2801,29 @@ def f(xs: list[int], d: dict[str, int]):
     assert_eq!(shown("y", 5, 10), "Numeric");
 }
 
+#[test]
+fn a_loop_reads_the_iteration_protocol() {
+    let src = "\
+from typing import Iterator
+class Item:
+    pass
+class Cursor:
+    def __next__(self) -> Item:
+        pass
+class Bag:
+    def __iter__(self) -> Cursor:
+        pass
+def f(xs: set[int], it: Iterator[str], b: Bag):
+    for x in xs:
+        x
+    for s in it:
+        s
+    for i in b:
+        i
+";
+    let fa = py_in(src, None);
+    let shown = |v: &str, row, col| fa.inferred_type_via_bag(v, Point::new(row, col)).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(shown("x", 11, 8), "Numeric");
+    assert_eq!(shown("s", 13, 8), "String");
+    assert_eq!(shown("i", 15, 8), "Item");
+}
