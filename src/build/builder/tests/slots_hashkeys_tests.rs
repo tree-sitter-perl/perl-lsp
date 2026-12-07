@@ -1683,6 +1683,29 @@ sub c { my $x = {}; print $x->{typo}; }
     assert_eq!(typos, vec![("typo".to_string(), 3)]);
 }
 
+/// A read through a value that may be one nothing names may be one too:
+/// the first of `calls`' list is a recorded call or a `params` value
+/// nothing types, so no key is missing from it (BMO feed-stories.t).
+#[test]
+fn a_read_through_an_open_value_stays_open() {
+    let src = "\
+package C;
+sub new { bless { calls => [] }, shift }
+sub add { my ($self, $p) = @_; push @{$self->{calls}}, { method => 'x', params => $p }; }
+sub calls {
+  my ($self, $method) = @_;
+  return @{$self->{calls}} unless defined $method;
+  return map { $_->{params} } grep { $_->{method} eq $method } @{$self->{calls}};
+}
+package main;
+my ($r) = C->new->calls('p');
+print $r ? $r->{policy} : 0;
+";
+    let fa = build_fa(src);
+    let typos: Vec<String> = fa.closed_shape_key_typos(None).into_iter().map(|t| t.key).collect();
+    assert!(typos.is_empty(), "{:?}", typos);
+}
+
 /// A value call's keys are the input of the callable the value holds: an
 /// anonymous sub's own (never another anonymous sub's in the package), or
 /// a named sub's through `\&f`.

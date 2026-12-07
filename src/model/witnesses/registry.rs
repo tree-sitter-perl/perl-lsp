@@ -4681,7 +4681,13 @@ impl ReducerRegistry {
                             ProjectionStep::ConstrainedInner => {
                                 base_ty.join_over_every_arm(class_order(q), |t| project(t, state))
                             }
-                            _ => base_ty.join_over_arms(class_order(q), |t| project(t, state)),
+                            // An open base may be a value nothing names, and
+                            // so may what any read of it gives: `X | …` drills
+                            // to `X.k | …`, never to a closed `X.k`.
+                            _ => base_ty.join_over_arms(class_order(q), |t| project(t, state)).map(|t| match base_ty.is_open() {
+                                true => crate::model::file_analysis::join(&t, &crate::model::file_analysis::InferredType::Unknown, class_order(q)),
+                                false => t,
+                            }),
                         };
                         if let Some(t) = projected {
                             out.push(Witness {
