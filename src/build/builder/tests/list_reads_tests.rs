@@ -240,6 +240,22 @@ my $item = $h->{items}[1];
     assert_eq!(got, ["{ items: Sequence<User, String, Numeric> }", "String", "String"]);
 }
 
+/// A loop inside a loop solves its passes inside the outer loop's: a write
+/// in the inner one grows what the outer pass holds so far, and reaches a
+/// read past both.
+#[test]
+fn a_write_in_a_nested_loop_reaches_past_both_loops() {
+    let src = "\
+package main;
+my ($k, $j) = @_;
+my %data;
+while ($k) { while ($j) { $data{x} = 1; } }
+my $n = $data{NEW};
+";
+    let fa = build_fa(src);
+    assert_eq!(at(&fa, "%data", 4), "{ x: Hopefully<Numeric> }");
+}
+
 /// A rest slot that is open ends in its own `…`: it is grouped, so the
 /// rest's mark reads apart from it.
 #[test]

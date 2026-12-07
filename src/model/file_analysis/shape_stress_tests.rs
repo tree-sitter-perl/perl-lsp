@@ -803,3 +803,29 @@ fn a_label_writes_a_shapes_keys_and_elides_past_its_room() {
     assert_eq!(label("none"), "HashRef");
 }
 
+
+/// Accessors caching into a slot of their object, copied into a hash under
+/// slots of the same names, one branch each (`stress/shapes` `SlotCopies`):
+/// whose slot a write is depends on what its object is, never on what it
+/// holds, so finding a slot's writers does not read every earlier write.
+#[test]
+fn slot_copies_of_caching_accessors() {
+    let n = 30;
+    let mut src = String::new();
+    for i in 1..=n {
+        let next = i % n + 1;
+        src.push_str(&format!(
+            "sub k{i} {{ my ($self) = @_; return $self->{{k{i}}} if exists $self->{{k{i}}}; if ($self->{{error}}) {{ $self->{{k{i}}} = undef; return $self->{{k{i}}} }} $self->{{k{i}}} = $self->k{next}; return $self->{{k{i}}} }}\n"
+        ));
+    }
+    src.push_str("sub to_hash { my ($self, $p) = @_;\n my $h = { k1 => $self->k1 };\n");
+    for i in 1..=n {
+        src.push_str(&format!(" if ($p->{{k{i}}}) {{ $h->{{k{i}}} = $self->k{i} }}\n"));
+    }
+    src.push_str(" foreach my $f (@{ $p->{fields} }) { $h->{$f} = $self->k1 }\n return $h;\n}\n");
+    let fa = pkg(&src);
+    let t = ask(&fa, "to_hash", 4_000).expect("typed");
+    let mut want: Vec<String> = (1..=n).map(|i| format!("k{i}")).collect();
+    want.sort();
+    assert_eq!(keys_of(&t), want);
+}
