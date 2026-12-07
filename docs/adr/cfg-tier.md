@@ -164,7 +164,10 @@ is chased again with the join answering what its other arms hold, then with
 what that pass joined, until a pass adds nothing (`rechase_recurring`): `$n
 = $n->next` round three classes holds all three. One still untyped after a
 pass (`$p = $p->{up}`) leaves the join open (`X|…`,
-`docs/adr/union-types.md` §Open unions), as any untyped arm does. A
+`docs/adr/union-types.md` §Open unions), as any untyped arm does. An arm
+that comes back as the join's own pass and nothing else is chased again
+the same way, wherever its cut closed: a path round the loop that writes
+nothing, or a write under a branch that found nothing standing yet. A
 read inside the loop asked first closes the cycle at its own frame instead:
 the arm drops out of that pass, and the frame is asked again seeded with its
 last answer until it stops moving (`pass_round_loop`). In those passes the

@@ -256,6 +256,44 @@ my $n = $data{NEW};
     assert_eq!(at(&fa, "%data", 4), "{ x: Hopefully<Numeric> }");
 }
 
+/// A push under a branch, or in a loop of its own, inside a loop is run
+/// by every pass of that loop: the list past it has any number of the
+/// values pushed, whichever construct stands between the push and the
+/// loop's head.
+#[test]
+fn a_push_under_a_construct_in_a_loop_grows_each_pass() {
+    let src = "\
+package main;
+my ($c, $sth, $x) = @_;
+my @a; while ($c) { if ($c) { push @a, 1; } }
+my @b; for my $i (@$c) { push @b, 1 if $i; }
+my @d; while ($c) { push @d, 1; }
+my @e; while (my $raw = $sth->fetchrow_arrayref) { if ($raw->[2] eq 'x') { push(@e, $raw->[4]); } }
+my @g; while ($c) { if ($c) { push @g, 1; } else { push @g, 'a'; } }
+my @h; while ($c) { while ($c) { push @h, 1; } }
+my @i; while ($c) { if ($c) { if ($c) { push @i, 1; } } }
+my @j; while ($c) { unless ($c) { next; } push @j, 1; }
+my @k; push @k, $x->[4];
+my $n = 1;
+";
+    let fa = build_fa(src);
+    let got: Vec<String> = ["@a", "@b", "@d", "@e", "@g", "@h", "@i", "@j", "@k"].iter().map(|v| at(&fa, v, 11)).collect();
+    assert_eq!(
+        got,
+        [
+            "Sequence<Numeric…>",
+            "Sequence<Numeric…>",
+            "Sequence<Numeric…>",
+            "Sequence<unknown…>",
+            "Sequence<Numeric|String…>",
+            "Sequence<Numeric…>",
+            "Sequence<Numeric…>",
+            "Sequence<Numeric…>",
+            "Sequence<unknown>",
+        ]
+    );
+}
+
 /// A rest slot that is open ends in its own `…`: it is grouped, so the
 /// rest's mark reads apart from it.
 #[test]

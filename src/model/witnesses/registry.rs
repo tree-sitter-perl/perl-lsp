@@ -3991,7 +3991,7 @@ impl ReducerRegistry {
             prev = Some(at);
             // A place's write grows the shape standing under it and nothing
             // else; a slot's may create the slot's value.
-            if temporal && !current.as_ref().is_some_and(InferredType::is_shape) {
+            if temporal && !current.as_ref().is_some_and(super::takes_writes) {
                 continue;
             }
             let value = x.value.as_ref().and_then(|v| self.written_value(bag, q, state, v));
@@ -4502,6 +4502,21 @@ impl ReducerRegistry {
                         let awaited = |join: u32| state.recurs_at.iter().any(|&at| at < join);
                         if untyped && join.is_some_and(|join| cut < join && awaited(join)) {
                             crate::util::ghost_stats::count("join.recurrence_dropped");
+                            continue;
+                        }
+                        // One that came back as the join's own pass and nothing
+                        // else read the join and found nothing standing yet (a
+                        // path round the loop that writes nothing, or a write
+                        // that grows what the join holds): it is chased again
+                        // too, wherever its cut was last remembered to close.
+                        let own = state.open_joins.last().and_then(|j| state.frame_names.get(j)).is_some_and(|&name| {
+                            resolved.as_ref().is_some_and(|t| t.is_pending() && t.without_pass(name).is_none())
+                        });
+                        if own {
+                            if join == Some(cut) {
+                                state.low_cut = outer_low;
+                            }
+                            recurring.push((w, target, cut));
                             continue;
                         }
                         if untyped && join == Some(cut) {

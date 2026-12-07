@@ -101,6 +101,16 @@ impl SpanIndex {
     }
 }
 
+/// Whether some value `t` may be is one [`extend_in_place`] grows: a shape,
+/// on any arm of a union and under an open value.
+pub(super) fn takes_writes(t: &InferredType) -> bool {
+    match t {
+        InferredType::Open(inner) => takes_writes(inner),
+        InferredType::Union(arms) => arms.iter().any(takes_writes),
+        t => t.is_shape(),
+    }
+}
+
 /// `shape` after a write through `hops` (outermost key first), in place
 /// (`docs/adr/sequence-types.md` §Writes): a static key or index at the end
 /// sets that key or slot to `vtype`; a key on the way extends that key's
