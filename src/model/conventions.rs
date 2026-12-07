@@ -64,6 +64,9 @@ pub struct LanguageConventions {
     /// The language's own word for an engine type tag (`Bool` → php
     /// `bool`); `None` keeps the engine's.
     type_display: fn(&str) -> Option<&'static str>,
+    /// How the language writes a list or a keyed shape on a human surface
+    /// (`list<int>`, `tuple[int, str]`); `None` keeps the engine's.
+    carrier_display: fn(CarrierKind) -> Option<CarrierSpelling>,
     /// How a human surface writes a reference back to a recursion's shape
     /// by what it is the value of (`tail: $n`, `kids: Sequence<tree()>`).
     back_reference: fn(&crate::model::file_analysis::RecName) -> String,
@@ -125,6 +128,7 @@ impl LanguageConventions {
     pub fn of_pack(
         lattice: LatticeRules,
         type_display: fn(&str) -> Option<&'static str>,
+        carrier_display: fn(CarrierKind) -> Option<CarrierSpelling>,
         construction: ConstructionKey,
         member_spaces: crate::model::file_analysis::MemberSpaces,
         free_names: FreeNameLookup,
@@ -135,6 +139,7 @@ impl LanguageConventions {
             lattice,
             special_variable: no_special_variable,
             type_display,
+            carrier_display,
             back_reference: named_as_written,
             construction,
             member_spaces,
@@ -154,6 +159,12 @@ impl LanguageConventions {
     /// language; `None` keeps the engine's spelling.
     pub fn type_label(&self, tag: &str) -> Option<&'static str> {
         (self.type_display)(tag)
+    }
+
+    /// How a human surface writes a container of `kind`; `None` keeps the
+    /// engine's spelling.
+    pub fn carrier_spelling(&self, kind: CarrierKind) -> Option<CarrierSpelling> {
+        (self.carrier_display)(kind)
     }
 
     /// How a human surface writes a back-reference to the shape `name` is
@@ -183,6 +194,55 @@ fn engine_type_words(_: &str) -> Option<&'static str> {
     None
 }
 
+/// The containers a human surface may write in a language's own spelling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CarrierKind {
+    /// A list of any length, every slot one type (`list<int>`).
+    List,
+    /// A list of known length, a type per slot (`tuple[int, str]`).
+    Tuple,
+    /// A map from one key type to one value type (`dict[str, int]`).
+    Map,
+    /// A keyed shape, a type per named key (`array{id: int}`).
+    Shape,
+}
+
+/// How a language writes one [`CarrierKind`]: what opens and closes it,
+/// with its parts between, comma-separated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CarrierSpelling {
+    pub open: &'static str,
+    pub close: &'static str,
+    /// A map writes its key type before its value type.
+    pub writes_key: bool,
+}
+
+impl CarrierSpelling {
+    pub const fn new(open: &'static str, close: &'static str) -> Self {
+        CarrierSpelling { open, close, writes_key: false }
+    }
+
+    pub const fn keyed(open: &'static str, close: &'static str) -> Self {
+        CarrierSpelling { open, close, writes_key: true }
+    }
+}
+
+/// The engine writes every container its own way.
+pub fn engine_carriers(_: CarrierKind) -> Option<CarrierSpelling> {
+    None
+}
+
+/// Perl writes a list of one type and a map as its type libraries do
+/// (`ArrayRef[Int]`, `HashRef[Str]`); a tuple and a shape have no spelling
+/// there, so they keep the engine's.
+pub fn perl_carriers(kind: CarrierKind) -> Option<CarrierSpelling> {
+    match kind {
+        CarrierKind::List => Some(CarrierSpelling::new("ArrayRef[", "]")),
+        CarrierKind::Map => Some(CarrierSpelling::new("HashRef[", "]")),
+        CarrierKind::Tuple | CarrierKind::Shape => None,
+    }
+}
+
 /// Perl's conventions, declared beside its spellings and never registered.
 /// Its subsumption rules: an object is a blessed hash, and truth is a number
 /// (`1` / `''`).
@@ -190,6 +250,7 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     lattice: LatticeRules::new(&[Subsumption::ObjectAbsorbsHash, Subsumption::BoolIntoNumeric, Subsumption::ClassNameIsClass]),
     special_variable: is_special_variable,
     type_display: engine_type_words,
+    carrier_display: perl_carriers,
     back_reference: named_as_written,
     // `Foo->new` calls its constructor by name.
     construction: ConstructionKey::Constructor,
@@ -236,6 +297,7 @@ static UNREGISTERED: LanguageConventions =
         lattice: LatticeRules::new(&[]),
         special_variable: no_special_variable,
         type_display: engine_type_words,
+        carrier_display: engine_carriers,
         back_reference: named_as_written,
         construction: ConstructionKey::Constructor,
         member_spaces: MemberSpaces::PER_FAMILY,

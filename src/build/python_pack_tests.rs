@@ -2721,3 +2721,31 @@ fn an_unclosed_call_completes_its_labels() {
         assert_eq!(labels(body), want, "{body:?}");
     }
 }
+
+/// Python writes a list, a tuple and a dict in its own words; a keyed
+/// shape has no spelling there and keeps the engine's. (Its scalar tags
+/// keep the engine's words: only `None` is mapped.)
+#[cfg(feature = "python")]
+#[test]
+fn containers_display_in_pythons_words() {
+    use crate::model::file_analysis::{Held, KeyRest, ListForm, Seq, SharedKeys};
+    let fa = py_in("", None);
+    let held = |t: InferredType| Held::new(t);
+    let list = InferredType::Sequence(Seq::new(vec![], vec![held(InferredType::String)], vec![], ListForm::Ref));
+    assert_eq!(fa.render_type(&list), "list[String]");
+    let tuple =
+        InferredType::Sequence(Seq::new(vec![held(InferredType::String), held(InferredType::Bool)], vec![], vec![], ListForm::Ref));
+    assert_eq!(fa.render_type(&tuple), "tuple[String, Bool]");
+    let map = InferredType::HashWithKeys {
+        keys: SharedKeys::new(vec![]),
+        rest: Some(KeyRest { key: held(InferredType::String), value: held(InferredType::Bool) }),
+        form: ListForm::Ref,
+    };
+    assert_eq!(fa.render_type(&map), "dict[String, Bool]");
+    let shape = InferredType::HashWithKeys {
+        keys: SharedKeys::new(vec![("id".to_string(), Some(held(InferredType::String)))]),
+        rest: None,
+        form: ListForm::Ref,
+    };
+    assert_eq!(fa.render_type(&shape), "{ id: String }");
+}

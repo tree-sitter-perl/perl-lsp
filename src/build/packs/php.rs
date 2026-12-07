@@ -40,6 +40,7 @@ pub fn php_pack() -> LangPack {
         file_identity: FileIdentity::Classes,
         lattice: PHP_LATTICE,
         type_display: display_type,
+        carrier_display: display_carrier,
         shape_name: |raw| raw.to_string(),
         // An anonymous class is one class per place it is written: PHP
         // names it `class@anonymous` and where it stands; a closure is
@@ -115,6 +116,17 @@ fn display_type(tag: &str) -> Option<&'static str> {
         "Undef" => Some("null"),
         _ => None,
     }
+}
+
+/// PHP writes a list as `list<int>`, a tuple and a shape as `array{…}`, a
+/// map as `array<string, int>`.
+fn display_carrier(kind: crate::model::conventions::CarrierKind) -> Option<crate::model::conventions::CarrierSpelling> {
+    use crate::model::conventions::{CarrierKind, CarrierSpelling};
+    Some(match kind {
+        CarrierKind::List => CarrierSpelling::new("list<", ">"),
+        CarrierKind::Tuple | CarrierKind::Shape => CarrierSpelling::new("array{", "}"),
+        CarrierKind::Map => CarrierSpelling::keyed("array<", ">"),
+    })
 }
 
 /// A docblock's description: the text before its first tag, the `/** */`

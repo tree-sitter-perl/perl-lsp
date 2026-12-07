@@ -113,6 +113,20 @@ a hash twice its keys, one of unknown length `Even` for pairs or `Any`.
 An entry whose type says nothing counts as one
 (`TODO(unmeasured-call-entries)`).
 
+### Each language writes its containers
+
+A label asks the language how it writes a container
+(`LanguageConventions::carrier_spelling`, reached by the renderer through
+`TypeWords::carrier`), by kind: a list of one type (no prefix or suffix, a
+one-slot rest), a tuple (exact, non-empty), a map (no named keys, a typed
+rest) and a keyed shape. PHP writes `list<int>`, `array{int, string}`,
+`array<string, int>`, `array{id: int}`; Python `list[int]`,
+`tuple[int, str]`, `dict[str, int]`; Perl `ArrayRef[Int]` and
+`HashRef[Int]`. A kind a language has no spelling for keeps the engine's
+(`Sequence<…>`, `{ k: … }`), and so does every other layout (a prefix with a
+rest). The formal line hover adds beside a named recursion uses the same
+spellings, so the two differ only in their back-references.
+
 ### Walker emits on `Variable`, projection lives in `resolve_expression_type`
 
 The walker pushes one `Variable{name, scope} + InferredType(Sequence(…))`

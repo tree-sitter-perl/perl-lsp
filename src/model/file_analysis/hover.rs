@@ -35,6 +35,24 @@ impl super::completion::TypeWords for LanguageWords {
     fn back_reference(&self, name: &super::RecName) -> Option<String> {
         Some(self.0.back_reference(name))
     }
+
+    fn carrier(&self, kind: crate::model::conventions::CarrierKind) -> Option<crate::model::conventions::CarrierSpelling> {
+        self.0.carrier_spelling(kind)
+    }
+}
+
+/// A language's words with every back-reference formal: the spelling
+/// hover sets beside a label that names its recursions.
+struct FormalWords(&'static crate::model::conventions::LanguageConventions);
+
+impl super::completion::TypeWords for FormalWords {
+    fn tag(&self, tag: &str) -> Option<String> {
+        self.0.type_label(tag).map(str::to_string)
+    }
+
+    fn carrier(&self, kind: crate::model::conventions::CarrierKind) -> Option<crate::model::conventions::CarrierSpelling> {
+        self.0.carrier_spelling(kind)
+    }
 }
 
 pub(crate) fn callable_hover_tail(
@@ -81,8 +99,7 @@ impl FileAnalysis {
         if !ty.any_node(&mut |t| matches!(t, InferredType::Rec(_))) {
             return None;
         }
-        let conventions = crate::model::conventions::conventions_of(&self.language);
-        let formal = format_type_with(ty, &move |tag: &str| conventions.type_label(tag).map(str::to_string));
+        let formal = format_type_with(ty, &FormalWords(crate::model::conventions::conventions_of(&self.language)));
         (formal != self.render_type(ty)).then_some(formal)
     }
 

@@ -2,6 +2,7 @@
 //! completion query methods and their helpers.
 
 use super::*;
+use crate::model::conventions::{CarrierKind, CarrierSpelling};
 
 // ---- Completion priority constants ----
 //
@@ -1238,6 +1239,13 @@ pub trait TypeWords {
     fn back_reference(&self, _name: &super::RecName) -> Option<String> {
         None
     }
+
+    /// How the language writes a container of this kind
+    /// (`LanguageConventions::carrier_spelling`); `None` keeps the
+    /// engine's spelling.
+    fn carrier(&self, _kind: CarrierKind) -> Option<CarrierSpelling> {
+        None
+    }
 }
 
 /// A tag map alone: back-references stay formal.
@@ -1481,6 +1489,26 @@ impl<'v> TypeRender<'v> {
         TypeLabel::text(self.tag(t))
     }
 
+    /// The language's spelling for a container a type is, when it has one.
+    fn carrier_of(&self, ty: &InferredType) -> Option<(CarrierKind, CarrierSpelling)> {
+        let kind = match ty {
+            InferredType::Sequence(seq) if seq.prefix().is_empty() && seq.suffix().is_empty() && seq.rest().len() == 1 => {
+                CarrierKind::List
+            }
+            InferredType::Sequence(seq) if seq.rest().is_empty() && !seq.prefix().is_empty() => CarrierKind::Tuple,
+            InferredType::HashWithKeys { keys, rest: Some(rest), .. }
+                if keys.is_empty()
+                    && !(matches!(rest.key.term(), InferredType::Unknown)
+                        && matches!(rest.value.term(), InferredType::Unknown)) =>
+            {
+                CarrierKind::Map
+            }
+            InferredType::HashWithKeys { keys, .. } if !keys.is_empty() => CarrierKind::Shape,
+            _ => return None,
+        };
+        self.vocab.carrier(kind).map(|sp| (kind, sp))
+    }
+
     fn first_reach(&mut self, key: (usize, u32)) -> bool {
         let n = self.reached.entry(key).or_insert(0);
         *n += 1;
@@ -1496,6 +1524,13 @@ impl<'v> TypeRender<'v> {
         match ty {
             // A label's shapes are bounded by its elision and never named,
             // so each is gone through wherever it is written.
+            InferredType::HashWithKeys { rest: Some(rest), .. } if self.carrier_of(ty).is_some_and(|(k, _)| k == CarrierKind::Map) => {
+                let (_, sp) = self.carrier_of(ty).expect("guarded");
+                if sp.writes_key {
+                    self.count(rest.key.term());
+                }
+                self.count(rest.value.term());
+            }
             InferredType::HashWithKeys { keys, .. } => {
                 if self.writes_values() && !self.elided() && (!self.whole() || self.first_reach((keys.addr(), LIST))) {
                     self.depth += 1;
@@ -1642,6 +1677,15 @@ impl<'v> TypeRender<'v> {
             InferredType::ClassName(name) => TypeLabel::class(name),
             InferredType::FirstParam { package } => TypeLabel::class(package),
             InferredType::HashRef => self.tag_label("HashRef"),
+            InferredType::HashWithKeys { rest: Some(rest), .. } if self.carrier_of(ty).is_some_and(|(k, _)| k == CarrierKind::Map) => {
+                let (_, sp) = self.carrier_of(ty).expect("guarded");
+                let mut parts = Vec::new();
+                if sp.writes_key {
+                    parts.push(self.fmt_held(&rest.key));
+                }
+                parts.push(self.fmt_held(&rest.value));
+                TypeLabel::wrapped(sp.open, parts, ", ", sp.close)
+            }
             // A label with no key to write names the kind of value.
             InferredType::HashWithKeys { keys, .. } if !self.whole() && keys.is_empty() => self.tag_label("HashRef"),
             InferredType::HashWithKeys { .. } if self.elided() => TypeLabel::text("{…}"),
@@ -1664,7 +1708,10 @@ impl<'v> TypeRender<'v> {
                     if rest.is_some() || keys.len() > shown {
                         parts.push(TypeLabel::text("…"));
                     }
-                    TypeLabel::wrapped("{ ", parts, ", ", " }")
+                    match r.vocab.carrier(CarrierKind::Shape) {
+                        Some(sp) => TypeLabel::wrapped(sp.open, parts, ", ", sp.close),
+                        None => TypeLabel::wrapped("{ ", parts, ", ", " }"),
+                    }
                 })
             }
             InferredType::ArrayRef => self.tag_label("ArrayRef"),
@@ -1674,6 +1721,7 @@ impl<'v> TypeRender<'v> {
             InferredType::String | InferredType::RefTagOf { .. } => self.tag_label("String"),
             InferredType::Parametric(p) => parametric_label(p, self.vocab),
             InferredType::Sequence(seq) => {
+                let carrier = self.carrier_of(ty);
                 let elems = seq.slots();
                 // Angle brackets, not `[...]` — markdown renderers treat
                 // bracketed text as link syntax and either swallow it
@@ -1683,6 +1731,10 @@ impl<'v> TypeRender<'v> {
                 // a wall of element types.
                 let nests = elems.iter().take(SEQUENCE_SHOWN).any(|t| holds_list(t.term()));
                 self.shared(elems.addr(), nests, |r| {
+                    // A list of one type writes the type once, no `…`.
+                    if let Some((CarrierKind::List, sp)) = carrier {
+                        return TypeLabel::wrapped(sp.open, [r.fmt_held(&seq.rest()[0])], "", sp.close);
+                    }
                     let rest = seq.prefix().len()..seq.prefix().len() + seq.rest().len();
                     let mut parts: Vec<TypeLabel> = elems
                         .iter()
@@ -1700,7 +1752,10 @@ impl<'v> TypeRender<'v> {
                     if elems.len() > SEQUENCE_SHOWN {
                         parts.push(TypeLabel::text("…"));
                     }
-                    TypeLabel::wrapped(&format!("{}<", r.tag("Sequence")), parts, ", ", ">")
+                    match carrier {
+                        Some((_, sp)) => TypeLabel::wrapped(sp.open, parts, ", ", sp.close),
+                        None => TypeLabel::wrapped(&format!("{}<", r.tag("Sequence")), parts, ", ", ">"),
+                    }
                 })
             }
             InferredType::TypeConstraintOf(inner) => match inner {

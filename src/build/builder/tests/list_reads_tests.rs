@@ -116,3 +116,23 @@ fn a_key_a_shape_does_not_name_reads_its_rest_hoped_for() {
     assert_eq!(hoped.key_value("id"), Some(Some(InferredType::hoped(InferredType::Numeric))));
 }
 
+
+/// Perl writes a list of one type and a map as its type libraries do; a
+/// tuple and a shape keep the engine's spelling.
+#[test]
+fn containers_display_in_perls_words() {
+    use crate::model::file_analysis::{Held, KeyRest, ListForm, Seq, SharedKeys};
+    let fa = build_fa("my $x = 1;\n");
+    let held = |t: InferredType| Held::new(t);
+    let list = InferredType::Sequence(Seq::new(vec![], vec![held(InferredType::Numeric)], vec![], ListForm::Ref));
+    assert_eq!(fa.render_type(&list), "ArrayRef[Numeric]");
+    let tuple =
+        InferredType::Sequence(Seq::new(vec![held(InferredType::Numeric), held(InferredType::String)], vec![], vec![], ListForm::Ref));
+    assert_eq!(fa.render_type(&tuple), "Sequence<Numeric, String>");
+    let map = InferredType::HashWithKeys {
+        keys: SharedKeys::new(vec![]),
+        rest: Some(KeyRest { key: held(InferredType::String), value: held(InferredType::Numeric) }),
+        form: ListForm::Ref,
+    };
+    assert_eq!(fa.render_type(&map), "HashRef[Numeric]");
+}
