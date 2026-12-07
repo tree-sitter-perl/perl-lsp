@@ -1627,16 +1627,11 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        // Branch-arm detection: if RHS is a ternary, emit
-        // per-arm `branch_arm`-source `Edge(Expr(arm_span))`
-        // witnesses on the LHS variable, plus the arms' own
-        // Expr(span) payloads. POST visit_node — needs the
-        // arms' refs to exist so `expr_payload` can resolve
-        // `Edge(Expression(refidx))` for method-call arms.
+        // A ternary's arms are witnessed once their refs exist (a method
+        // call arm is an edge to its ref); the target reads them through
+        // its flow edge, as its sigil reads the value.
         if carries_rhs && right.is(Kind::ConditionalExpression) {
-            if let Some(vt) = self.get_var_text_from_lhs(left) {
-                self.emit_branch_arm_witnesses_for_ternary(&vt, right, at);
-            }
+            self.emit_expr_witness(right);
         }
         // `$obj->{k} = <rhs>` slot-type seed. Record key-span →
         // rhs-span so `populate_witness_bag` can mint

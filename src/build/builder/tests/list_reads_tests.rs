@@ -329,3 +329,11 @@ fn a_reference_declared_in_a_gate_calls_arguments_builds() {
     let fa = build_fa("use Text::CSV qw(csv);\nmy $rows = csv(in => 'x', keep_headers => \\my @headers);\nmy $n = 1;\n");
     assert_eq!(at(&fa, "$n", 3), "Numeric");
 }
+
+/// A ternary assigned to an array is read as the array reads any value:
+/// each arm's values, a lone value a list of one.
+#[test]
+fn a_ternary_assigned_to_an_array_is_each_arms_values() {
+    let fa = build_fa("my ($c) = @_;\nmy @t = $c ? (1) : (1, 2);\nmy $n = 1;\n");
+    assert_eq!(at(&fa, "@t", 2), "Sequence<Numeric>|Sequence<Numeric, Numeric>");
+}
