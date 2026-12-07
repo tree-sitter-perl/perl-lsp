@@ -258,6 +258,26 @@ sub f {
     assert!(diags[0].message.contains("$x"), "{}", diags[0].message);
 }
 
+/// A floor written against a value nothing types (`$o->zork // []`) says
+/// the value is a list, not that it is the empty one: its first element
+/// is no proven `undef` (Conch LegacyValidationResult.pm).
+#[test]
+fn d1_a_list_floor_against_an_unseen_value_proves_no_element_undef() {
+    let src = r#"
+package P;
+sub f {
+    my ($self) = @_;
+    if (my $v = ($self->zork // [])->[0]) {
+        return $v->name;
+    }
+    my $w = ($self->zork || [])->[0];
+    return $w->name;
+}
+1;
+"#;
+    assert!(undef_deref_diags(src).is_empty(), "{:?}", diag_codes(&undef_deref_diags(src)));
+}
+
 #[test]
 fn d1_undef_deref_after_return_if_defined() {
     // Fall-through after `return if defined $x` — $x is undef.
