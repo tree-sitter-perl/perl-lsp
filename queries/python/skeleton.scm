@@ -409,9 +409,31 @@
 (string) @expr.lit.string
 (integer) @expr.lit.number
 (float) @expr.lit.number
-(list) @expr.lit.arrayref
-(dictionary) @expr.lit.hashref
 (none) @expr.lit.null
+
+; ---- container literals: one match per entry (`@expr.shape.*`) ----
+; A list or tuple's entries are positions; `*xs` splices its values in.
+[(list) (tuple)] @expr.shape.list
+([(list (_) @shape.element) (tuple (_) @shape.element)] @expr.shape.list
+ (#not-is-kind? @shape.element list_splat comment))
+[(list (list_splat (_) @shape.value) @shape.spread) (tuple (list_splat (_) @shape.value) @shape.spread)] @expr.shape.list
+; A dict's string keys are its keys; any other key is computed, and `**d`
+; merges keys the literal can't name.
+(dictionary) @expr.shape.map
+(dictionary
+  (pair
+    key: (string . (string_start) . (string_content) @shape.key . (string_end) .)
+    value: (_) @shape.value)) @expr.shape.map
+(dictionary (pair value: (_) @shape.value)) @expr.shape.map
+(dictionary (dictionary_splat (_) @shape.value) @shape.merge) @expr.shape.map
+
+; ---- subscript reads: a literal key or index drills ----
+(subscript
+  value: (_) @drill.base
+  subscript: (string . (string_start) . (string_content) @drill.key . (string_end) .)) @expr.drill
+(subscript
+  value: (_) @drill.base
+  subscript: [(integer) @drill.index (unary_operator operator: "-" argument: (integer)) @drill.index]) @expr.drill
 
 ; Guard narrowing. An atom states what a test proves of its subject, a
 ; name or a member (`self.x`): `isinstance(x, Foo)` that it is the class

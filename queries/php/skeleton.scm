@@ -420,6 +420,38 @@
  (#has-parent? @expr.lit.null assignment_expression augmented_assignment_expression
    return_statement argument const_element property_element
    static_variable_declaration binary_expression unary_op_expression))
+; An array entry's value is read by the literal's shape; its key is text.
+(array_element_initializer [(integer) (float)] @expr.lit.number .)
+(array_element_initializer [(string) (encapsed_string)] @expr.lit.string .)
+(array_element_initializer (boolean) @expr.lit.bool .)
+(array_element_initializer (null) @expr.lit.null .)
+
+; ---- container literals: one match per entry (`@expr.shape.*`) ----
+; An entry with one child is positional, keyed by the next index; a string
+; or integer key keys its value, any other key is computed; `...$xs`
+; splices its values in.
+(array_creation_expression) @expr.shape.map
+((array_creation_expression
+  (array_element_initializer . (_) @shape.element .)) @expr.shape.map
+ (#not-is-kind? @shape.element variadic_unpacking))
+(array_creation_expression
+  (array_element_initializer
+    .
+    [(string . (string_content) @shape.key .) (encapsed_string . (string_content) @shape.key .) (integer) @shape.key]
+    .
+    (_) @shape.value .)) @expr.shape.map
+(array_creation_expression
+  (array_element_initializer . (_) . (_) @shape.value .)) @expr.shape.map
+(array_creation_expression
+  (array_element_initializer (variadic_unpacking (_) @shape.value) @shape.spread)) @expr.shape.map
+
+; ---- subscript reads: a literal key drills (an integer is a key too) ----
+(subscript_expression
+  .
+  (_) @drill.base
+  .
+  [(string . (string_content) @drill.key .) (encapsed_string . (string_content) @drill.key .) (integer) @drill.key]
+  .) @expr.drill
 
 ; Parentheses hold the value they wrap.
 ((parenthesized_expression (_) @expr.wrapper.inner) @expr.wrapper

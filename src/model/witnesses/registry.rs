@@ -4500,6 +4500,17 @@ impl ReducerRegistry {
                             match step {
                                 ProjectionStep::HashKey(k) => {
                                     t.key_value(k).flatten().or_else(|| {
+                                        // Where a list is a map, its
+                                        // positions are its keys.
+                                        let InferredType::Sequence(seq) = t.without_hope() else { return None };
+                                        let order = class_order(q);
+                                        if !order.holds(crate::model::file_analysis::Subsumption::ListIntoMap) {
+                                            return None;
+                                        }
+                                        let keyed = seq.as_keyed(order);
+                                        let keyed = if matches!(t, InferredType::Hopefully(_)) { InferredType::hoped(keyed) } else { keyed };
+                                        keyed.key_value(k).flatten()
+                                    }).or_else(|| {
                                         // Class-typed base: the structural
                                         // literal can't answer, but a typed
                                         // slot WRITE can — `Member{class,
@@ -4523,6 +4534,7 @@ impl ReducerRegistry {
                                 }
                                 ProjectionStep::ArrayIndex(i) => t.element(*i, class_order(q)),
                                 ProjectionStep::Tail(n) => t.tail(*n as usize, class_order(q)),
+                                ProjectionStep::Splice => Some(t.splice(class_order(q))),
                                 // Each arm is a value the base may be once
                                 // set, so the arm distribution below IS the
                                 // strip: the null is no arm.

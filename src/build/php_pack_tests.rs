@@ -3899,7 +3899,7 @@ function f(Holder $h) {
 #[cfg(feature = "php")]
 #[test]
 fn a_write_where_a_guard_proves_the_member_unset_is_a_lazy_init() {
-    use crate::model::file_analysis::MisplacedWriteKind::{OutsideConstructor as InClass, OutsideFamily as Outside};
+    use crate::model::file_analysis::MisplacedWriteKind::{AlreadySet, OutsideConstructor as InClass, OutsideFamily as Outside};
     let src = "<?php
 class Lazy {
     public readonly array $a;
@@ -3931,7 +3931,8 @@ function prime(Lazy $l) {
         .map(|w| (w.span.start.row, w.member, w.kind))
         .collect();
     let at = |row: usize, member: &str, kind| (row, member.to_string(), kind);
-    assert_eq!(found, [at(16, "d", InClass), at(17, "e", InClass), at(21, "a", Outside)]);
+    // `$this->d = [1]` follows `$this->d = []`, which surely set it.
+    assert_eq!(found, [at(16, "d", AlreadySet), at(17, "e", InClass), at(21, "a", Outside)]);
 }
 
 const SPACES: &str = "<?php
@@ -4144,9 +4145,9 @@ class K {
 ";
 
 /// A literal states its kind only where its value flows on: a write, a
-/// return, an argument, a declared initializer, an operand. One nothing
-/// reads that way (an array key or element, a `case` label, a parameter's
-/// default) states nothing.
+/// return, an argument, a declared initializer, an operand, an array
+/// entry's value (the literal's shape reads it). One nothing reads that way
+/// (an array key, a `case` label, a parameter's default) states nothing.
 #[cfg(feature = "php")]
 #[test]
 fn a_literal_states_its_kind_only_where_its_value_flows() {
@@ -4157,10 +4158,10 @@ fn a_literal_states_its_kind_only_where_its_value_flows() {
         let end = tree_sitter::Point { column: start.column + needle.len(), ..start };
         fa.expr_type_at_span(Span { start, end }, None)
     };
-    for flowing in ["11", "12", "14", "15", "16", "17", "18", "19", "23"] {
+    for flowing in ["11", "12", "14", "15", "16", "17", "18", "19", "21", "23"] {
         assert_eq!(lit(flowing), Some(T::Numeric), "`{flowing}` flows on");
     }
-    for idle in ["13", "20", "21", "22"] {
+    for idle in ["13", "20", "22"] {
         assert_eq!(lit(idle), None, "`{idle}` flows nowhere");
     }
 }
@@ -6147,4 +6148,31 @@ function f(Bag $b, Cursor $c) {
     };
     assert_eq!(shown("x", 6, 8), "Item");
     assert_eq!(shown("y", 9, 8), "Item");
+}
+
+#[test]
+fn literals_have_shapes_and_subscripts_drill() {
+    let src = "<?php
+function f() {
+    $a = [1, 'k' => 'x', 2];
+    $x = $a[0];
+    $y = $a['k'];
+    $z = $a[1];
+    $l = [1, 'two'];
+    $w = $l[1];
+    $e = [];
+    $e;
+}
+";
+    let fa = php(src);
+    let shown = |v: &str| {
+        fa.inferred_type_via_bag(v, tree_sitter::Point { row: 9, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    assert_eq!(shown("x"), "int|float");
+    assert_eq!(shown("y"), "string");
+    assert_eq!(shown("z"), "int|float");
+    assert_eq!(shown("w"), "string");
+    assert_eq!(shown("a"), "array{0: int|float, k: string, 1: int|float}");
+    assert_eq!(shown("l"), "array{int|float, string}");
+    assert_eq!(shown("e"), "array");
 }
