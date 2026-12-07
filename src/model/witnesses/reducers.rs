@@ -1243,6 +1243,19 @@ impl WitnessReducer for SymbolReturnArmFold {
         for w in ws {
             match &w.payload {
                 WitnessPayload::InferredType(t) => arms.push(t.clone()),
+                // Where the caller asks for a list, `return;` and `()` give
+                // no values: an empty list, not an undef (`tags::UndefArm`).
+                WitnessPayload::Fact { family, value, .. }
+                    if family == tags::FACT_UNDEF_ARM
+                        && _q.demand() == Some(super::CallDemand::List)
+                        && tags::UndefArm::from_fact_value(value) == Some(tags::UndefArm::EmptyList) =>
+                {
+                    arms.push(InferredType::Sequence(crate::model::file_analysis::Seq::tuple(
+                        Vec::<InferredType>::new().into(),
+                        crate::model::file_analysis::ListForm::Values,
+                    )));
+                    value_arms += 1;
+                }
                 WitnessPayload::Fact { family, .. } if family == tags::FACT_UNDEF_ARM => {
                     has_undef_arm = true
                 }

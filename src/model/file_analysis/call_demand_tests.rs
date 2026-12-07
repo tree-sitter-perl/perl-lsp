@@ -99,3 +99,25 @@ my ($first) = @{$w->list};
 ";
     assert_eq!(type_after(src, "my ($first)", "$first"), class("W"));
 }
+
+#[test]
+fn a_bare_return_gives_a_list_caller_no_values() {
+    let src = "package W;
+sub maybe { my ($u) = @_; return if $u; return 'x'; }
+sub undef_one { my ($u) = @_; return undef if $u; return 'x'; }
+package main;
+my ($u) = @_;
+my @none = W::maybe($u);
+my @one = W::undef_one($u);
+my $s = W::maybe($u);
+1;
+";
+    let render = |t: Option<InferredType>| t.map(|t| format_type_shape(&t));
+    // `return;` is the empty list where a list is asked, so `@none` may be empty.
+    assert_eq!(render(type_after(src, "my @none", "@none")), Some("Sequence<>|Sequence<String>".into()));
+    // `return undef` is still one value.
+    assert!(matches!(type_after(src, "my @one", "@one"), Some(InferredType::Sequence(s)) if s.is_exact() && s.slots().len() == 1));
+    // Where one value is asked, both read as undef.
+    assert_eq!(render(type_after(src, "my $s", "$s")), Some("Maybe<String>".into()));
+}
+
