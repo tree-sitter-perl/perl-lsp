@@ -294,6 +294,25 @@ my $n = 1;
     );
 }
 
+/// A slot's writes run in any order, any number of times: a push onto the
+/// list a constructor left there holds any number of the values pushed,
+/// read from the method that pushes or from another.
+#[test]
+fn a_push_onto_a_slot_holds_any_number_of_values() {
+    let src = "\
+package H;
+sub new { my $c = shift; return bless { list => [], seen => [] }, $c }
+sub add { my ($self, $x) = @_; push @{$self->{list}}, H->new; push @{$self->{seen}}, $x; my $z = $self->{list};
+  return $self }
+sub first { my $self = shift; my $l = $self->{list}; my $k = $self->{list}[1]; my $s = $self->{seen}; my $u = $self->{seen}[0];
+  return }
+";
+    let fa = build_fa(src);
+    assert_eq!(at(&fa, "$z", 3), "Sequence<H…>");
+    let got: Vec<String> = ["$l", "$k", "$s", "$u"].iter().map(|v| at(&fa, v, 5)).collect();
+    assert_eq!(got, ["Sequence<H…>", "Hopefully<H>", "ArrayRef", "-"]);
+}
+
 /// A rest slot that is open ends in its own `…`: it is grouped, so the
 /// rest's mark reads apart from it.
 #[test]

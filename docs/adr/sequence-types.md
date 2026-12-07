@@ -221,7 +221,10 @@ arms merge structurally (`merge_list_arms`, pick 25) instead of staying
 union arms, so `my @q; for (…) { push @q, User->new }` settles on a list
 of `User` in two passes; a read under a write whose base is the head
 still being solved is untyped until the head's passes say what stands
-there (`LoopPass`).
+there (`LoopPass`). A member's slot has no order of writes: its methods run
+in any order, any number of times, so its writes are laid over the
+slot's value again until they add nothing, and the lists a push
+lengthens merge as at a loop head (`lower_extensions`).
 
 A pack states the same deltas in its query document. A subscript write
 is a `@flow.place` whose `@expr.drill` names the hop: a literal key or

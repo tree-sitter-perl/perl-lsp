@@ -3957,6 +3957,7 @@ impl ReducerRegistry {
         };
         let mut last_effective: Option<usize> = None;
         let mut prev: Option<Point> = None;
+        let mut slot_writes: Vec<(&super::KeyExtension, Option<InferredType>)> = Vec::new();
         for (i, d) in deltas {
             let WitnessPayload::Extend(x) = &d.payload else { unreachable!("filtered above") };
             let at = d.span.start;
@@ -3995,6 +3996,9 @@ impl ReducerRegistry {
                 continue;
             }
             let value = x.value.as_ref().and_then(|v| self.written_value(bag, q, state, v));
+            if !temporal {
+                slot_writes.push((x, value.clone()));
+            }
             let Some(base) = current.as_mut() else {
                 // Nothing stands under the write, so it creates the container
                 // its first hop names (Perl autovivifies `$o->{s}{$k} = …`),
@@ -4018,6 +4022,29 @@ impl ReducerRegistry {
             };
             if changed {
                 last_effective = Some(i);
+            }
+        }
+        // A slot's writes run in any order and any number of times, as a
+        // loop's body does: one that grows what another left (a push onto
+        // the slot's list) is laid over the value again until it adds
+        // nothing, and lists it lengthens merge as at a loop head.
+        if let (false, Some(base)) = (temporal, current.as_mut()) {
+            let order = class_order(q);
+            for _ in 1..MAX_LOOP_PASSES {
+                let mut again = base.clone();
+                for (x, value) in &slot_writes {
+                    let mut next = base.clone();
+                    if super::extend_in_place(&mut next, &x.hops, value.as_ref(), false, order) {
+                        again = crate::model::file_analysis::join(&again, &next, order);
+                    }
+                }
+                if again == *base {
+                    break;
+                }
+                *base = match &again {
+                    InferredType::Union(arms) => crate::model::file_analysis::merge_list_arms(arms, order).unwrap_or(again),
+                    _ => again,
+                };
             }
         }
         if let (Some(t), Some(j)) = (current, last_effective) {
