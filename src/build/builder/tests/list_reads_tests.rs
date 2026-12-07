@@ -144,3 +144,13 @@ fn a_qw_list_is_a_tuple_of_its_words() {
     assert_eq!(at(&fa, "@y", 3), "Sequence<String, String>");
     assert_eq!(at(&fa, "$n", 3), "String");
 }
+
+/// A rest slot that is open ends in its own `…`: it is grouped, so the
+/// rest's mark reads apart from it.
+#[test]
+fn an_open_rest_slot_is_grouped() {
+    use crate::model::file_analysis::{Held, ListForm, Seq};
+    let open = InferredType::Open(Box::new(InferredType::Numeric));
+    let seq = Seq::new(vec![Held::new(InferredType::String)], vec![Held::new(open)], Vec::new(), ListForm::Values);
+    assert_eq!(format_type_shape(&InferredType::Sequence(seq)), "Sequence<String, (Numeric|…)…>");
+}

@@ -1743,6 +1743,12 @@ impl<'v> TypeRender<'v> {
                         .map(|(i, e)| {
                             let label = r.fmt_held(e);
                             if !rest.is_empty() && i + 1 == rest.end {
+                                // An open rest slot ends in its own `…`:
+                                // grouped, so the rest's reads apart from it.
+                                let label = match e.term() {
+                                    InferredType::Open(_) => TypeLabel::wrapped("(", [label], "", ")"),
+                                    _ => label,
+                                };
                                 label.then_str("…")
                             } else {
                                 label
