@@ -329,8 +329,9 @@ fn loops_that_grow_what_they_hold() {
         // it, at the loop head: a list of what it holds.
         ("double", "μT1. Sequence<T1…>"),
         // Each pass pushes a copy one longer than the last: at the loop
-        // head the copies merge too, so the list settles.
-        ("push_copy", "Sequence<Numeric, μT1. Sequence<Numeric, μT2. Sequence<Numeric, T2…>…>|Sequence<Numeric, T1…>…>"),
+        // head the copies merge too, so the list settles, and a copy is
+        // the list it copies.
+        ("push_copy", "μT1. Sequence<Numeric, T1…>"),
         ("push_self", "ArrayRef"),
         // A slot written with a reference to its own list holds the list.
         ("self_ref_array", "μT1. Sequence<T1, Numeric, unknown…>"),
