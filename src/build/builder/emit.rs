@@ -63,9 +63,12 @@ impl<'a> Builder<'a> {
     }
 
     /// `(e1, e2, …)` in ARRAY context: a tuple of its elements' values, so
-    /// `my ($x,$y) = @arr` can `element_at`; nothing when any element has
-    /// no type (a holey `Sequence` mis-projects).
-    pub(super) fn list_literal_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+    /// `my ($x,$y) = @arr` can `element_at`; an element nothing types is an
+    /// unknown slot.
+    pub(super) fn list_literal_payload(
+        &mut self,
+        node: Node<'a>,
+    ) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
         let mut flat: Vec<Node<'a>> = Vec::new();
         crate::cst::flatten_list(node, &mut flat);
@@ -79,16 +82,18 @@ impl<'a> Builder<'a> {
     }
 
     /// An array literal positionally: `[1, 'x']` reads `Sequence([Numeric,
-    /// String])`, so `->[N]` projects per index. Plain `ArrayRef` when any
-    /// element has no type or the literal is huge (`Sequence` is a
-    /// type-per-slot tuple, not a summary).
-    pub(super) fn array_literal_payload(&mut self, node: Node<'a>) -> crate::model::witnesses::WitnessPayload {
+    /// String])`, so `->[N]` projects per index; an element nothing types is
+    /// an unknown slot. A written literal keeps every slot, as a hash literal
+    /// keeps every key: its cost is paid only when something reads it.
+    pub(super) fn array_literal_payload(
+        &mut self,
+        node: Node<'a>,
+    ) -> crate::model::witnesses::WitnessPayload {
         use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
-        const MAX_TUPLE: usize = 64;
         let mut flat: Vec<Node<'a>> = Vec::new();
         crate::cst::flatten_list(crate::cst::literal_body(node), &mut flat);
         let elems: Vec<Node<'a>> = flat.into_iter().filter(|n| n.is_named()).collect();
-        if elems.is_empty() || elems.len() > MAX_TUPLE {
+        if elems.is_empty() {
             return WitnessPayload::InferredType(InferredType::ArrayRef);
         }
         let parts = elems

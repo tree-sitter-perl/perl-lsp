@@ -32,6 +32,53 @@ Placed at the END of `InferredType` so cached-blob bincode variant
 indices stay stable; new variants always go at the end and bump
 `EXTRACT_VERSION`.
 
+### Sequences absorb; they merge only past the union cap
+
+The containers follow the union ruling: below the cap of 4, arms that
+nothing sits above stay arms. So two sequences join in three steps
+(`types.rs::join_precise`, `merge_seqs`, `merge_sequence_arms`):
+
+1. **Absorb.** One side that admits the other is the answer: a list of
+   `Int|Str` admits the tuple `(Int, Str)`, `ArrayRef` admits every
+   sequence. "Admits" is "the structural merge of the two is this side".
+2. **Otherwise two arms**, lengths intact: `(A, B) | (A, B, C)`. Reads
+   distribute over arms, so a destructuring or an index reads the join of
+   what each arm answers.
+3. **Past the cap, merge.** Where a union of more than 4 arms widened to
+   `Unknown`, its sequence arms of one form merge into one (traced as
+   `Widening::Sequences`), so the answer stays a typed sequence.
+
+The structural merge: exact tuples of one length merge slot by slot;
+otherwise the common prefix and the common suffix merge slot by slot and
+everything between (a longer side's extra slots, every rest) is the rest,
+group slot by group slot where every side holding anything there is a rest
+of one group size over the same prefix and suffix, else one slot joining
+all of it. A slot nothing types is an `Unknown` slot, so its neighbours keep
+their types; a rest of one unknown slot and nothing else is `ArrayRef`. A
+list's values and a reference to one (`form`) never merge: they stay two
+arms. A tuple that grows a slot per loop pass or call level (`sub ones {
+$n ? (1, ones($n - 1)) : () }`) is stopped by this join, not by a cap:
+arms up to 4, then a prefix and a rest.
+
+A written literal keeps every slot, as a hash literal keeps every key: it
+is built only when something reads it. Only a prefix an operation computes
+(`map`, `x`, a range, a concatenation) is capped, at 64 slots, through one
+capped constructor.
+
+### Proven and hoped-for slots
+
+`Hopefully<T>` marks a slot not proven present: a key only some join arms
+name (`{id} | {id, name}` reads `{ id: Int, name: Hopefully<Str> }`, joined
+with the other side's rest value when it has one), and the reads that go
+past what a length proves. It dispatches, completes and hovers as `T`
+(`class_name`, `receiver_arms`), a `defined` guard strips it
+(`defined_part`), and joined with `T` it stays `Hopefully<T>`; joined with
+undef it is `Optional<T>`, which says more. It is never a setting's doing:
+the strict reading is the opt-in lints `unchecked-index` /
+`unchecked-key`, which read the mark, and the type is the same with the
+lints on or off. An optional shape key (`array{a?: int}`, `NotRequired`) is
+a key whose slot holds `Hopefully<T>`, not a flag.
+
 ### Walker emits on `Variable`, projection lives in `resolve_expression_type`
 
 The walker pushes one `Variable{name, scope} + InferredType(Sequence(…))`

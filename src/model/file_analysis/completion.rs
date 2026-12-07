@@ -1464,7 +1464,7 @@ impl<'v> TypeRender<'v> {
         // recursion.
         let held = super::types::Held::new(ty.clone());
         self.count(held.term());
-        let mut out = self.fmt(held.term());
+        let mut out = self.fmt_held(&held);
         if !self.defs.is_empty() {
             let defs = std::mem::take(&mut self.defs);
             out.push_str(" where ");
@@ -1511,7 +1511,10 @@ impl<'v> TypeRender<'v> {
             }
             InferredType::Parametric(ParametricType::Instance { args, .. }) => args.iter().for_each(|t| self.count(t)),
             InferredType::Union(arms) => arms.iter().for_each(|t| self.count(t)),
-            InferredType::TypeConstraintOf(Some(t)) | InferredType::Optional(t) | InferredType::Open(t) => self.count(t),
+            InferredType::TypeConstraintOf(Some(t))
+            | InferredType::Optional(t)
+            | InferredType::Open(t)
+            | InferredType::Hopefully(t) => self.count(t),
             InferredType::Branded { base, .. } => self.count(base),
             InferredType::Rec(r) => self.count_def(r.clone(), r.root()),
             InferredType::RecVar(i) => {
@@ -1620,6 +1623,16 @@ impl<'v> TypeRender<'v> {
         }
     }
 
+    /// A slot's value as written: its term, and the mark of a slot not
+    /// proven present around it.
+    fn fmt_held(&mut self, held: &super::types::Held) -> TypeLabel {
+        let label = self.fmt(held.term());
+        match held.is_hoped() {
+            true => TypeLabel::wrapped(&format!("{}<", self.tag("Hopefully")), [label], "", ">"),
+            false => label,
+        }
+    }
+
     fn fmt(&mut self, ty: &InferredType) -> TypeLabel {
         crate::model::stack::with_stack_headroom(|| self.fmt_node(ty))
     }
@@ -1641,7 +1654,9 @@ impl<'v> TypeRender<'v> {
                         .iter()
                         .take(shown)
                         .map(|(k, v)| match v {
-                            Some(t) if r.writes_values() => TypeLabel::text(format!("{k}: ")).then(r.fmt(t.term())),
+                            Some(t) if r.writes_values() => {
+                                TypeLabel::text(format!("{k}: ")).then(r.fmt_held(t))
+                            }
                             _ => TypeLabel::text(k.clone()),
                         })
                         .collect();
@@ -1674,8 +1689,12 @@ impl<'v> TypeRender<'v> {
                         .take(SEQUENCE_SHOWN)
                         .enumerate()
                         .map(|(i, e)| {
-                            let label = r.fmt(e.term());
-                            if !rest.is_empty() && i + 1 == rest.end { label.then_str("…") } else { label }
+                            let label = r.fmt_held(e);
+                            if !rest.is_empty() && i + 1 == rest.end {
+                                label.then_str("…")
+                            } else {
+                                label
+                            }
                         })
                         .collect();
                     if elems.len() > SEQUENCE_SHOWN {
@@ -1698,6 +1717,14 @@ impl<'v> TypeRender<'v> {
                 Some(null) => self.fmt(inner).then_str(&format!("|{null}")),
                 None => TypeLabel::wrapped(&format!("{}<", self.tag("Maybe")), [self.fmt(inner)], "", ">"),
             },
+            // Printed whether or not the lint that reads the mark is on: a
+            // setting never changes a type.
+            InferredType::Hopefully(inner) => TypeLabel::wrapped(
+                &format!("{}<", self.tag("Hopefully")),
+                [self.fmt(inner)],
+                "",
+                ">",
+            ),
             InferredType::Undef => self.tag_label("Undef"),
             InferredType::Bool => self.tag_label("Bool"),
             InferredType::Unknown | InferredType::Pending { .. } => self.tag_label("unknown"),
@@ -1745,6 +1772,7 @@ pub(crate) fn format_type_root(ty: &InferredType) -> String {
         InferredType::Rec(r) => format_type_root(&r.defs()[r.root() as usize]),
         InferredType::TypeConstraintOf(_) => "TypeConstraint".to_string(),
         InferredType::Optional(_) => "Maybe".to_string(),
+        InferredType::Hopefully(_) => "Hopefully".to_string(),
         other => format_inferred_type(other),
     }
 }

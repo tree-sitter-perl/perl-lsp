@@ -957,7 +957,18 @@ my $mixed = [1, some_call()];
         "out-of-range projection stays honest",
     );
     let m = fa.inferred_type_via_bag("$mixed", Point::new(3, 0));
-    assert_eq!(m, Some(InferredType::ArrayRef), "untypable element degrades whole literal");
+    let InferredType::Sequence(seq) = m.expect("typed") else {
+        panic!("a literal is a sequence")
+    };
+    // The call is one entry at build, measured at the read; an untyped
+    // element is an unknown slot, never the end of the literal's type.
+    assert_eq!(
+        seq.slots()
+            .iter()
+            .map(|h| h.open().into_owned())
+            .collect::<Vec<_>>(),
+        [InferredType::Numeric, InferredType::Unknown]
+    );
 }
 
 /// `with map "Prefix::$_", qw/A B/` — the string-template map over a
@@ -1739,24 +1750,30 @@ fn a_shape_wrapping_its_own_recurrence_is_a_recursion() {
     // The node under `lhs` is the node itself, however far down it is read.
     let mut node = t.clone();
     for _ in 0..40 {
-        node = node.key_value("lhs").flatten().expect("held");
+        // `lhs` is one arm's key only, so it is hoped for.
+        node = node
+            .key_value("lhs")
+            .flatten()
+            .expect("held")
+            .without_hope()
+            .clone();
         assert_eq!(node, t);
     }
     let shape = crate::model::file_analysis::format_type_shape(&t);
-    assert!(shape.starts_with("μT1. { lhs: T1, of: μT2. { "), "{shape}");
+    assert!(shape.starts_with("μT1. { lhs: Hopefully<T1>, of: Hopefully<μT2. { "), "{shape}");
     assert!(shape.len() < 400, "{shape}");
     // What `prim` returns holds `expr`'s nodes and its own alike: they are
     // one recursion, written under one binder.
     let prim = fa.sub_return_type_at_arity("prim", None).expect("typed");
     assert_eq!(
         crate::model::file_analysis::format_type_shape(&prim),
-        "μT1. { lhs: T1, of: T1, rhs: T1, type: String }"
+        "μT1. { lhs: Hopefully<T1>, of: Hopefully<T1>, rhs: Hopefully<T1>, type: String }"
     );
     // `of` holds what `prim` returns, itself a recursion read as deep as asked.
-    let mut of = t.key_value("of").flatten().expect("held");
+    let mut of = t.key_value("of").flatten().expect("held").without_hope().clone();
     for _ in 0..40 {
         assert_eq!(of.key_value("type"), Some(Some(InferredType::String)));
-        of = of.key_value("of").flatten().expect("held");
+        of = of.key_value("of").flatten().expect("held").without_hope().clone();
     }
 }
 
@@ -1773,8 +1790,14 @@ fn a_sub_holding_its_own_return_is_a_recursion() {
          sub probe { my $self = shift; my $l = $self->list; return $l->{tail}{tail}{tail}{tail}{head}; }\n1;\n",
     );
     let t = fa.sub_return_type_at_arity("list", None).expect("typed");
-    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "μT1. { head: Numeric, tail: T1 }");
-    assert_eq!(fa.sub_return_type_at_arity("probe", None), Some(InferredType::Numeric));
+    assert_eq!(
+        crate::model::file_analysis::format_type_shape(&t),
+        "μT1. { head: Numeric, tail: Hopefully<T1> }"
+    );
+    assert_eq!(
+        fa.sub_return_type_at_arity("probe", None),
+        Some(InferredType::Numeric)
+    );
     // The wire carries the binder as it is.
     let back: InferredType = bincode::deserialize(&bincode::serialize(&t).expect("serializes")).expect("deserializes");
     assert_eq!(back, t);
@@ -1825,13 +1848,20 @@ fn recursions_join_without_unrolling() {
     // One level out, a list is a shape whose tail is the list.
     assert_eq!(list.key_value("tail"), Some(Some(list.clone())));
     let both = join(&list, &names, &Unordered);
-    assert_eq!(format_type_shape(&both), "μT1. { head: Numeric, name: String, tail: T1, … }");
+    assert_eq!(
+        format_type_shape(&both),
+        "μT1. { head: Hopefully<Numeric|…>, name: Hopefully<String|…>, tail: T1, … }"
+    );
     assert_eq!(both.key_value("tail"), Some(Some(both.clone())));
     // A finite shape beside a recursion is joined level by level until it ends.
     let joined = join(&list, &finite, &Unordered);
     let under = joined.key_value("tail").flatten().expect("held");
     assert_eq!(keys_of(&under), ["extra", "head", "tail"]);
-    assert_eq!(under.key_value("tail"), Some(Some(list.clone())));
+    // `finite`'s inner shape has no `tail`, so below it the list is hoped for.
+    assert_eq!(
+        under.key_value("tail"),
+        Some(Some(InferredType::hoped(list.clone())))
+    );
 }
 
 /// A shape read twice is held twice, but it is one shape: a chain of subs
@@ -1957,7 +1987,10 @@ fn a_label_names_a_recursion_by_what_it_is_the_value_of() {
     assert_eq!(format_type_shape(&n), "μT1. { head: Numeric, tail: T1, … }");
     // A loop's recurrence on a variable is that variable's value.
     let w = fa.sub_return_type_at_arity("w", None).expect("typed");
-    assert_eq!(fa.render_type(&w), "{ i, leaf: Numeric, prev: $h }");
+    assert_eq!(
+        fa.render_type(&w),
+        "{ i, leaf: Hopefully<Numeric>, prev: Hopefully<$h> }"
+    );
     // A type with no recursion has no formal line.
     assert_eq!(fa.render_type_formal(&InferredType::Numeric), None);
 }
@@ -1985,7 +2018,10 @@ fn a_recursion_with_no_one_name_keeps_its_binder() {
     assert_eq!(hash(&a), hash(&c));
     assert_eq!(a.cmp(&c), std::cmp::Ordering::Equal);
     // Unlike recursions join into one that is neither variable's value.
-    assert_eq!(fa.render_type(&read("$x")), "μT1. { s: T1, x: Numeric, y: Numeric, … }");
+    assert_eq!(
+        fa.render_type(&read("$x")),
+        "μT1. { s: T1, x: Hopefully<Numeric|…>, y: Hopefully<Numeric|…>, … }"
+    );
 }
 
 /// An inlay label's pieces name what they name: a back-reference the

@@ -1002,8 +1002,9 @@ impl FileAnalysis {
             let (satisfied, contradicted) = match &g.predicate {
                 GuardPredicate::Defined => match &prior {
                     InferredType::Undef => (false, true),
-                    // The genuine "maybe undef" — the guard is doing its job.
-                    InferredType::Optional(_) => continue,
+                    // The genuine "maybe undef" (or a slot not proven
+                    // present) — the guard is doing its job.
+                    InferredType::Optional(_) | InferredType::Hopefully(_) => continue,
                     // Any other concrete type is definitely defined.
                     _ => (true, false),
                 },

@@ -4569,13 +4569,9 @@ impl ReducerRegistry {
                                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                             }
                         });
-                        match t {
-                            Some(t) => types.push(t),
-                            None => {
-                                types.clear();
-                                break;
-                            }
-                        }
+                        // A slot nothing types is an unknown slot; its
+                        // neighbours keep their types.
+                        types.push(t.unwrap_or(InferredType::Unknown));
                     }
                     if !types.is_empty() {
                         out.push(Witness {
@@ -4604,25 +4600,33 @@ impl ReducerRegistry {
                         })
                     };
                     let value = match &**c {
-                        super::Composite::Hash { keys, open, form } => Some(InferredType::HashWithKeys {
-                            keys: crate::model::file_analysis::SharedKeys::new(
-                                keys.iter().map(|(k, v)| (k.clone(), part(v).map(crate::model::file_analysis::Held::new))).collect(),
+                        super::Composite::Hash { keys, open, form } => {
+                            Some(InferredType::HashWithKeys {
+                                keys: crate::model::file_analysis::SharedKeys::new(
+                                    keys.iter()
+                                        .map(|(k, v)| {
+                                            (
+                                                k.clone(),
+                                                part(v).map(crate::model::file_analysis::Held::new),
+                                            )
+                                        })
+                                        .collect(),
+                                ),
+                                rest: open.then(crate::model::file_analysis::KeyRest::unknown),
+                                form: *form,
+                            })
+                        }
+                        // A slot nothing types is an unknown slot; its
+                        // neighbours keep their types.
+                        super::Composite::Array(elems) => Some(InferredType::Sequence(
+                            crate::model::file_analysis::Seq::tuple(
+                                elems
+                                    .iter()
+                                    .map(|e| part(e).unwrap_or(InferredType::Unknown))
+                                    .collect(),
+                                crate::model::file_analysis::ListForm::Ref,
                             ),
-                            rest: open.then(crate::model::file_analysis::KeyRest::unknown),
-                            form: *form,
-                        }),
-                        super::Composite::Array(elems) => Some(
-                            elems
-                                .iter()
-                                .map(&mut part)
-                                .collect::<Option<Vec<_>>>()
-                                .map_or(InferredType::ArrayRef, |v| {
-                                    InferredType::Sequence(crate::model::file_analysis::Seq::tuple(
-                                        v.into(),
-                                        crate::model::file_analysis::ListForm::Ref,
-                                    ))
-                                }),
-                        ),
+                        )),
                         super::Composite::Bitwise { left, right } => {
                             let strings = part(left).is_some_and(|t| t.is_string()) && part(right).is_some_and(|t| t.is_string());
                             (!strings).then_some(InferredType::Numeric)
