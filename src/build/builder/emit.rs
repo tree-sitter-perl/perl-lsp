@@ -271,6 +271,19 @@ impl<'a> Builder<'a> {
                 }
             }
             Kind::QuotedRegexp => Some(WitnessPayload::InferredType(InferredType::Regexp)),
+            // `qw(a b c)` is a list of its words, each a string.
+            Kind::QuotedWordList => {
+                let mut words = Vec::new();
+                crate::cst::qw_word_spans(node, self.source, &mut words);
+                Some(WitnessPayload::InferredType(InferredType::Sequence(
+                    crate::model::file_analysis::Seq::new(
+                        words.iter().map(|_| crate::model::file_analysis::Held::new(InferredType::String)).collect(),
+                        Vec::new(),
+                        Vec::new(),
+                        crate::model::file_analysis::ListForm::Values,
+                    ),
+                )))
+            }
             // `\%h` / `\@a` take a container's reference; only `\&name` is
             // code. A `\$x` or `\(...)` is a scalar ref nothing models.
             Kind::RefgenExpression => match crate::cst::refgen_operand(node) {

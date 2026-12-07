@@ -136,3 +136,11 @@ fn containers_display_in_perls_words() {
     };
     assert_eq!(fa.render_type(&map), "HashRef[Numeric]");
 }
+
+#[test]
+fn a_qw_list_is_a_tuple_of_its_words() {
+    let fa = build_fa("my $x = [qw(a b c)];\nmy @y = qw(a b);\nmy $n = $x->[1];\n");
+    assert_eq!(at(&fa, "$x", 3), "Sequence<String, String, String>");
+    assert_eq!(at(&fa, "@y", 3), "Sequence<String, String>");
+    assert_eq!(at(&fa, "$n", 3), "String");
+}
