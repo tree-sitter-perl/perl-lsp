@@ -859,7 +859,8 @@ my $s = { a => 1 };
 
 /// Sequence slot writes: a direct `$v->[N] = …` retypes the in-bounds slot
 /// from the RHS; a write at exactly `len` appends; past a conditional write
-/// the join holds both lists, one the write changed and one it did not.
+/// the slot holds what either path left there: two lists of one length
+/// join slot by slot.
 #[test]
 fn sequence_index_writes_retype_and_append() {
     let src = "\
@@ -885,7 +886,7 @@ $c->[0] = 'maybe' if $ENV{X};
     let b = fa.inferred_type_via_bag("$b", Point::new(5, 0)).expect("$b typed");
     assert_eq!(b, InferredType::Numeric);
     let c = fa.inferred_type_via_bag("$c", Point::new(7, 0)).expect("$c typed");
-    assert_eq!(crate::model::file_analysis::format_type_shape(&c), "Sequence<Numeric>|Sequence<String>", "both paths");
+    assert_eq!(crate::model::file_analysis::format_type_shape(&c), "Sequence<Numeric|String>", "both paths");
 }
 
 /// Sub-return literals narrow at call sites: `cfg()->{host}` → String.
