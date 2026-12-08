@@ -312,7 +312,10 @@ have been through, a rewrite memoizes by allocation
 (`InferredType::rewrite` / `any_node`, which every whole-value walker is
 written on), the join remembers the pairs of lists it has joined, and the
 wire form writes a list once and refers to it after. A rendering names a
-list it reaches twice (`{ a: S1, b: S1 } where S1 = …`).
+list it reaches twice (`{ a: S1, b: S1 } where S1 = …`). It names a
+recursion by its value (`TypeRender::def_key`): two that are equal are one
+name in the text, whether or not their answers share an allocation, so a
+label does not change with which answers a memo happened to share.
 
 A shape that holds itself (`$n = { prev => $n }` round a loop, a parser's
 node holding the node below it, two subs returning each other's shapes, a
@@ -379,7 +382,10 @@ Three rules keep it one value however it was reached
   agree, every pass runs to `MAX_LOOP_PASSES`, nested passes multiply, and
   the answer doubles each round. Only a part that is itself among the
   values its pass may be (`$n = $n->{prev}` round a loop) is read as the
-  reader's copy, since the pass's head is not known until the part is.
+  reader's copy, since the pass's head is not known until the part is —
+  from either end: the close may reach the part first (a remembered
+  answer that is the part is a holder, closed over before the pass), and
+  the pass's head then takes the copy where the part waits on it.
 
 There is no size or depth bound on an answer. What bounds one chase is the
 depth of the chase itself (`QUERY_REC_DEPTH_CAP`): a chain of subs longer
