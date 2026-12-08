@@ -386,6 +386,15 @@ pub(super) fn extend_in_place(
         }
         // A write lands on whichever value the place holds: each arm grows.
         InferredType::Open(inner) => extend_in_place(inner, hops, vtype, replaces, order),
+        // A part of a pass still being solved grows from what it is so far.
+        InferredType::Pending { so_far: Some(_), .. } => {
+            let mut grown = shape.so_far().into_owned();
+            let changed = extend_in_place(&mut grown, hops, vtype, replaces, order);
+            if changed {
+                *shape = grown;
+            }
+            changed
+        }
         InferredType::Union(arms) => {
             let mut changed = false;
             let grown: Vec<InferredType> = arms
