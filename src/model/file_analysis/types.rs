@@ -113,7 +113,7 @@ impl From<SeqWire> for Seq {
     fn from(w: SeqWire) -> Seq {
         // A layout past its slots is no layout this code wrote: read it exact
         // rather than slice out of bounds.
-        let (rest, suffix) = w.layout.filter(|(r, s)| (*r as usize) + (*s as usize) <= w.slots.len()).unwrap_or((0, 0));
+        let (rest, suffix) = w.layout.filter(|(r, s)| *r > 0 && (*r as usize) + (*s as usize) <= w.slots.len()).unwrap_or((0, 0));
         Seq { slots: w.slots, rest, suffix, form: w.form }
     }
 }
@@ -126,7 +126,9 @@ impl Seq {
 
     /// A prefix, a rest group (empty for none) and a suffix.
     pub fn new(prefix: Vec<Held>, rest: Vec<Held>, suffix: Vec<Held>, form: ListForm) -> Seq {
-        let (r, s) = (rest.len() as u32, suffix.len() as u32);
+        // With no rest the length is exact and every slot is the prefix:
+        // one layout per list, so a read or edit from the front finds them.
+        let (r, s) = (rest.len() as u32, if rest.is_empty() { 0 } else { suffix.len() as u32 });
         let slots = prefix.into_iter().chain(rest).chain(suffix).collect::<Vec<_>>();
         Seq { slots: SharedSeq::new(slots), rest: r, suffix: s, form }
     }

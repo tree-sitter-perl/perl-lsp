@@ -128,3 +128,14 @@ sub t { my @a = (1, 2); splice @a, 1; return @a }";
     assert_eq!(returns(src, "s"), "ArrayRef[Numeric|String]");
     assert_eq!(returns(src, "t"), "ArrayRef[Numeric]");
 }
+
+#[test]
+fn a_reversed_tuple_edits_from_its_front() {
+    // An exact list is all prefix whichever way it was built, so `shift`
+    // takes the first value `reverse` gave.
+    let src = "\
+sub z { my @r = reverse('a', 1); shift @r; my $z = $r[0]; return $z }
+sub w { my @r = reverse('a', 1); shift @r; my $w = $r[1]; return $w }";
+    assert_eq!(returns(src, "z"), "String");
+    assert_eq!(returns(src, "w"), "Undef");
+}
