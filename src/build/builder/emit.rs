@@ -365,24 +365,7 @@ impl<'a> Builder<'a> {
                 self.list_op_call_payload(node)
             }
 
-            Kind::BinaryExpression if self.call_demand(node) != Some(crate::model::witnesses::SiteDemand::Is(crate::model::witnesses::CallDemand::Scalar))
-                && matches!(self.get_operator_text(node).as_deref(), Some(".." | "...")) =>
-            {
-                Some(WitnessPayload::InferredType(InferredType::Sequence(self.range_list(node))))
-            }
-            Kind::BinaryExpression if self.call_demand(node) != Some(crate::model::witnesses::SiteDemand::Is(crate::model::witnesses::CallDemand::Scalar))
-                && self.get_operator_text(node).as_deref() == Some("x")
-                && node.field_raw(Field::Left).is_some_and(|l| matches!(l.kind_of(), Kind::ParenthesizedExpression | Kind::QuotedWordList)) =>
-            {
-                let list = node.field_raw(Field::Left)?;
-                self.emit_expr_witness(list);
-                let times = node.field(Field::Right).and_then(|n| self.literal_count(n));
-                Some(WitnessPayload::Composite(Box::new(crate::model::witnesses::Composite::Transform {
-                    source: WitnessAttachment::Expr(node_to_span(list)),
-                    op: crate::model::file_analysis::ListOp::Repeat(times),
-                    pass: None,
-                })))
-            }
+            Kind::BinaryExpression if self.is_list_building_operator(node) => self.list_building_payload(node),
             Kind::BinaryExpression
             | Kind::EqualityExpression
             | Kind::RelationalExpression
@@ -924,6 +907,40 @@ impl<'a> Builder<'a> {
             source: WitnessAttachment::Expr(node_to_span(list)),
             op,
             pass,
+        })))
+    }
+
+    /// `A .. B` or `(LIST) x N` where a list is wanted. Kept out of
+    /// `expr_payload` (with its body) so its locals do not widen the frame
+    /// a deeply nested literal recurses through.
+    #[inline(never)]
+    fn is_list_building_operator(&self, node: Node<'a>) -> bool {
+        use crate::model::witnesses::{CallDemand, SiteDemand};
+        if self.call_demand(node) == Some(SiteDemand::Is(CallDemand::Scalar)) {
+            return false;
+        }
+        match self.get_operator_text(node).as_deref() {
+            Some(".." | "...") => true,
+            Some("x") => node
+                .field_raw(Field::Left)
+                .is_some_and(|l| matches!(l.kind_of(), Kind::ParenthesizedExpression | Kind::QuotedWordList)),
+            _ => false,
+        }
+    }
+
+    #[inline(never)]
+    fn list_building_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
+        if self.get_operator_text(node).as_deref() != Some("x") {
+            return Some(WitnessPayload::InferredType(InferredType::Sequence(self.range_list(node))));
+        }
+        let list = node.field_raw(Field::Left)?;
+        self.emit_expr_witness(list);
+        let times = node.field(Field::Right).and_then(|n| self.literal_count(n));
+        Some(WitnessPayload::Composite(Box::new(Composite::Transform {
+            source: WitnessAttachment::Expr(node_to_span(list)),
+            op: crate::model::file_analysis::ListOp::Repeat(times),
+            pass: None,
         })))
     }
 
