@@ -103,7 +103,7 @@
       "semantic_area": "fq",
       "file": "Email/Stuffer.pm",
       "line": 215,
-      "col": 37,
+      "col": 38,
       "expect": {
         "all": [
           "create(%args)",
@@ -216,7 +216,7 @@
       "semantic_area": "oo",
       "file": "Mojolicious/Controller.pm",
       "line": 55,
-      "col": 33,
+      "col": 39,
       "expect": {
         "all": [
           "every_encrypted_cookie($name)",
@@ -250,7 +250,7 @@
       "semantic_area": "oo",
       "file": "Mojolicious/Controller.pm",
       "line": 61,
-      "col": 22,
+      "col": 23,
       "expect": {
         "all": [
           "cookie($name)"
