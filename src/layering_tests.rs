@@ -2288,7 +2288,7 @@ fn tree_steps_go_through_the_syntax_tree() {
         ("lsp/backend/server.rs", 1, "std::path::Path, not a tree"),
         ("lsp/cli/mod.rs", 1, "std::path::Path, not a tree"),
         ("lsp/cli/query.rs", 1, "std::path::Path, not a tree"),
-        ("lsp/cursor_context.rs", 12, "the Perl cursor detector (rule #6): one climb per request"),
+        ("lsp/cursor_context.rs", 13, "the Perl cursor detector (rule #6): one climb per request"),
         ("lsp/symbols/signature.rs", 3, "cursor time: one climb per signature-help request"),
     ];
     let drift = allowlist_drift("tree steps (cst::SyntaxForest)", &seen, allow);

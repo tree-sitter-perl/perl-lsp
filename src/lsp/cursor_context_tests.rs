@@ -338,80 +338,109 @@ fn test_tree_context_simple_var_method() {
     );
 }
 
+fn use_ctx(source: &str, point: Point) -> Option<CursorContext> {
+    use_context_at(&parse(source), source.as_bytes(), point)
+}
+
+/// The statement is the tree's: a second statement after `use` on the same
+/// line is ordinary code, not the use line's import list.
+#[test]
+fn a_statement_after_use_on_its_line_is_not_the_use_line() {
+    let source = "use strict; my $z = Shop::;";
+    assert_eq!(use_ctx(source, Point::new(0, 26)), None);
+    let source = "use strict; use Shop::";
+    assert_eq!(
+        use_ctx(source, Point::new(0, 22)),
+        Some(CursorContext::UseStatement {
+            module_prefix: "Shop::".to_string(),
+            in_import_list: false,
+            module_name: None,
+        })
+    );
+}
+
+/// A half-typed `use` swallows the next line into its statement; the next
+/// line is still code.
+#[test]
+fn the_line_after_a_half_typed_use_is_not_its_import_list() {
+    let source = "use Shop::\nmy $x = Fo;";
+    assert_eq!(use_ctx(source, Point::new(1, 10)), None);
+}
+
 #[test]
 fn test_use_context_module_prefix() {
     let source = "use Mojo::Ba";
-    let ctx = detect_cursor_context(source, Point::new(0, 12), None, None);
+    let ctx = use_ctx(source, Point::new(0, 12));
     assert_eq!(
         ctx,
-        CursorContext::UseStatement {
+        Some(CursorContext::UseStatement {
             module_prefix: "Mojo::Ba".to_string(),
             in_import_list: false,
             module_name: None,
-        }
+        })
     );
 }
 
 #[test]
 fn test_use_context_empty_prefix() {
     let source = "use ";
-    let ctx = detect_cursor_context(source, Point::new(0, 4), None, None);
+    let ctx = use_ctx(source, Point::new(0, 4));
     assert_eq!(
         ctx,
-        CursorContext::UseStatement {
+        Some(CursorContext::UseStatement {
             module_prefix: String::new(),
             in_import_list: false,
             module_name: None,
-        }
+        })
     );
 }
 
 #[test]
 fn test_use_context_import_list_qw() {
     let source = "use List::Util qw(ma";
-    let ctx = detect_cursor_context(source, Point::new(0, 20), None, None);
+    let ctx = use_ctx(source, Point::new(0, 20));
     assert_eq!(
         ctx,
-        CursorContext::UseStatement {
+        Some(CursorContext::UseStatement {
             module_prefix: String::new(),
             in_import_list: true,
             module_name: Some("List::Util".to_string()),
-        }
+        })
     );
 }
 
 #[test]
 fn test_use_context_import_list_bare_string() {
     let source = "use Foo 'ba";
-    let ctx = detect_cursor_context(source, Point::new(0, 11), None, None);
+    let ctx = use_ctx(source, Point::new(0, 11));
     assert_eq!(
         ctx,
-        CursorContext::UseStatement {
+        Some(CursorContext::UseStatement {
             module_prefix: String::new(),
             in_import_list: true,
             module_name: Some("Foo".to_string()),
-        }
+        })
     );
 }
 
 #[test]
 fn test_use_context_skips_pragmas() {
     let source = "use strict";
-    let ctx = detect_cursor_context(source, Point::new(0, 10), None, None);
-    assert_eq!(ctx, CursorContext::General);
+    let ctx = use_ctx(source, Point::new(0, 10));
+    assert_eq!(ctx, Some(CursorContext::General));
 }
 
 #[test]
 fn test_require_context_module_prefix() {
     let source = "require DBI";
-    let ctx = detect_cursor_context(source, Point::new(0, 11), None, None);
+    let ctx = use_ctx(source, Point::new(0, 11));
     assert_eq!(
         ctx,
-        CursorContext::UseStatement {
+        Some(CursorContext::UseStatement {
             module_prefix: "DBI".to_string(),
             in_import_list: false,
             module_name: None,
-        }
+        })
     );
 }
 

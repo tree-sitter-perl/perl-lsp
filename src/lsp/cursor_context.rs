@@ -181,28 +181,6 @@ pub fn detect_cursor_context(
     };
     let trimmed = before.trim_end();
 
-    // Check for use/require line — module name or import list completion
-    {
-        let line_trimmed = line.trim_start();
-        if line_trimmed.starts_with("use ") || line_trimmed.starts_with("require ") {
-            let keyword = if line_trimmed.starts_with("use ") { "use " } else { "require " };
-            let after_keyword = line_trimmed.strip_prefix(keyword).unwrap_or("");
-            // How much of the line is before the cursor?
-            let leading_ws = line.len() - line.trim_start().len();
-            let cursor_in_line = if point.column > leading_ws + keyword.len() {
-                point.column - leading_ws - keyword.len()
-            } else {
-                0
-            };
-            let before_cursor_in_after = if cursor_in_line <= after_keyword.len() {
-                &after_keyword[..cursor_in_line]
-            } else {
-                after_keyword
-            };
-            return detect_use_context(before_cursor_in_after, keyword == "require ");
-        }
-    }
-
     // Check for hash key completion: $hash{ or $self->{ (including mid-word: $var->{ho)
     {
         let check = strip_trailing_identifier(trimmed);
@@ -455,6 +433,47 @@ fn strip_trailing_identifier(s: &str) -> &str {
         }
     }
     &s[..i]
+}
+
+/// A module-name or import-list slot: the cursor inside a `use` or `require`
+/// statement whose keyword is on the cursor's line. The statement is the
+/// tree's, so `use strict; my $z = Shop::‸` is not one; a half-typed
+/// `use Shop::‸` swallows the next line into its statement, so the slot is
+/// read only from the keyword's line, never across it.
+pub fn use_context_at(tree: &Tree, source: &[u8], point: Point) -> Option<CursorContext> {
+    let check_point = if point.column > 0 { Point::new(point.row, point.column - 1) } else { point };
+    let mut node = tree.root_node().descendant_for_point_range(check_point, check_point)?;
+    let (stmt, is_require) = loop {
+        let keyword = match node.kind_of() {
+            Kind::UseStatement => Some(false),
+            Kind::RequireExpression => Some(true),
+            // `use ‸` with nothing after it yet parses as an ERROR holding
+            // the bare keyword token.
+            Kind::Error => match node.child(0).filter(|k| !k.is_named()).and_then(|k| k.utf8_text(source).ok()) {
+                Some("use") => Some(false),
+                Some("require") => Some(true),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(is_require) = keyword {
+            break (node, is_require);
+        }
+        node = node.parent()?;
+    };
+    let start = stmt.start_position();
+    if start.row != point.row || point.column < start.column {
+        return None;
+    }
+    let line = std::str::from_utf8(source).ok()?.lines().nth(point.row)?;
+    let typed = line.get(start.column..point.column.min(line.len()))?;
+    let keyword = if is_require { "require" } else { "use" };
+    let after = typed.strip_prefix(keyword)?;
+    // `use‸` is still the keyword.
+    if !after.starts_with(char::is_whitespace) {
+        return None;
+    }
+    Some(detect_use_context(after.trim_start(), is_require))
 }
 
 /// Extract the invocant token from the text before `->` or `{`.

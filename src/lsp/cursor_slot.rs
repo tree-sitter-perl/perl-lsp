@@ -332,6 +332,7 @@ fn detect_slot_tree_native(
     let ctx = cursor_context::detect_cursor_context_tree_with_index(
         tree, source.as_bytes(), point, analysis, module_index,
     )
+    .or_else(|| cursor_context::use_context_at(tree, source.as_bytes(), point))
     .unwrap_or_else(|| cursor_context::detect_cursor_context(source, point, Some(analysis), module_index));
     let typed = identifier_prefix(source, crate::build::cursor_sentinel::point_to_byte(source, point));
     slot_from_cursor_context(ctx, typed)
