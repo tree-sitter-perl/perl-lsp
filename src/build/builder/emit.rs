@@ -828,7 +828,10 @@ impl<'a> Builder<'a> {
             // `\my @z` hands on the container it declares.
             let var = operand.field(Field::Variable)?;
             if let Ok(text) = var.utf8_text(self.source) {
-                if self.escape_recorded.insert(self.binding_key_here(text, var.start_position())) {
+                // A call a pass emits after the walk has no scope stack.
+                let at = var.start_position();
+                let scope = self.scope_stack.last().copied().unwrap_or_else(|| self.scope_at_point(at));
+                if self.escape_recorded.insert(self.binding_key_in(text, at, scope)) {
                     self.record_escape_write(text.to_string(), var);
                 }
             }
