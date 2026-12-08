@@ -204,9 +204,10 @@ fn test_call_context_used_keys_with_plain_commas() {
 
 #[test]
 fn test_hash_used_keys_with_plain_commas() {
-    let source = "my $h = { 'host', 1, port => 2, 'user', 3 };";
+    let source = "my $h = { 'host', 1, port => 2, 'user', 3, };";
     let tree = parse(source);
-    let used = used_keys_in_enclosing_hash(&tree, source.as_bytes(), Point::new(0, 22));
+    let at = source.find(", }").unwrap() + 2;
+    let used = used_keys_in_enclosing_hash(&tree, source.as_bytes(), Point::new(0, at));
     let mut keys: Vec<_> = used.into_iter().collect();
     keys.sort();
     assert_eq!(keys, ["host", "port", "user"]);
@@ -624,4 +625,19 @@ fn a_subscript_in_a_literal_value_does_not_take_the_literals_keys() {
     let at = source.find(", lines").unwrap() + 2;
     let used = used_keys_in_enclosing_hash(&tree, source.as_bytes(), Point::new(0, at));
     assert!(used.contains("currency"), "a key position still sees them: {used:?}");
+}
+
+/// The key the cursor is in is being typed: it is not one already written,
+/// so retyping `port` still offers it.
+#[test]
+fn the_key_under_the_cursor_is_not_already_written() {
+    let source = "sub foo { }\nfoo(host => 'x', port => 8080);";
+    let tree = parse(source);
+    let ctx = find_call_context(&tree, source.as_bytes(), Point::new(1, 19)).unwrap();
+    assert!(ctx.used_keys.contains("host"));
+    assert!(!ctx.used_keys.contains("port"), "{:?}", ctx.used_keys);
+    assert!(!ctx.site.named_key_after(0).1.contains("port"));
+    let source = "my $h = { host => 1, port => 2 };";
+    let used = used_keys_in_enclosing_hash(&parse(source), source.as_bytes(), Point::new(0, 23));
+    assert!(used.contains("host") && !used.contains("port"), "{used:?}");
 }

@@ -131,12 +131,17 @@ fn arg_site(elements: &[Node], source: &[u8], point: Point) -> ArgSite {
         .map(|h| {
             let body = crate::cst::literal_body(*h);
             let at_key = body.id() == h.id() || count_separators_before(body, point) % 2 == 0;
-            (at_key, used_keys_in_pairs(*h, source))
+            (at_key, used_keys_in_pairs(*h, source, point))
         });
     ArgSite {
         place,
         hash,
-        keys: elements.iter().map(|e| extract_key_text(*e, source)).collect(),
+        // The key the cursor is in is being typed, not already written.
+        keys: elements
+            .iter()
+            .enumerate()
+            .map(|(i, e)| if i == place && e.start_position() <= point { None } else { extract_key_text(*e, source) })
+            .collect(),
         spans: elements.iter().map(|e| (e.start_position(), e.end_position())).collect(),
     }
 }
@@ -877,7 +882,7 @@ fn call_context<'a>(
     };
 
     let used_keys = match args_node {
-        Some(args) => used_keys_in_pairs(args, source),
+        Some(args) => used_keys_in_pairs(args, source, point),
         None => HashSet::new(),
     };
 
@@ -1282,7 +1287,7 @@ pub fn used_keys_in_enclosing_hash(tree: &Tree, source: &[u8], point: Point) -> 
             if in_value {
                 return HashSet::new();
             }
-            return used_keys_in_pairs(node, source);
+            return used_keys_in_pairs(node, source, point);
         }
         let Some(parent) = node.parent() else { break };
         node = parent;
@@ -1291,10 +1296,12 @@ pub fn used_keys_in_enclosing_hash(tree: &Tree, source: &[u8], point: Point) -> 
 }
 
 /// The keys of a pair list — call arguments or a hash literal — paired by
-/// position, so `'a', 1` names `a` exactly as `a => 1` does.
-fn used_keys_in_pairs(container: Node, source: &[u8]) -> HashSet<String> {
+/// position, so `'a', 1` names `a` exactly as `a => 1` does. The key the
+/// cursor is in is being typed, not already written.
+fn used_keys_in_pairs(container: Node, source: &[u8], point: Point) -> HashSet<String> {
     crate::cst::pair_nodes(container)
         .into_iter()
+        .filter(|(key, _)| !(key.start_position() <= point && point <= key.end_position()))
         .filter_map(|(key, _)| extract_key_text(key, source))
         .collect()
 }
