@@ -3168,10 +3168,10 @@ fn completion_tier_ladder_keeps_one_step_headroom() {
         PRIORITY_FILE_WIDE,
         PRIORITY_EXPLICIT_IMPORT,
         PRIORITY_BARE_IMPORT,
-        PRIORITY_AUTO_ADD_QW,
         PRIORITY_LESS_RELEVANT,
-        PRIORITY_UNIMPORTED,
         PRIORITY_BUILTIN,
+        PRIORITY_AUTO_ADD_QW,
+        PRIORITY_UNIMPORTED,
         PRIORITY_DYNAMIC,
         PRIORITY_CLOSURE,
     ];

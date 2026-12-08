@@ -16,15 +16,17 @@ pub const PRIORITY_FILE_WIDE: u8 = 10;
 pub const PRIORITY_EXPLICIT_IMPORT: u8 = 12;
 /// Bare `use Foo;` @EXPORT symbol (no qw list to edit).
 pub const PRIORITY_BARE_IMPORT: u8 = 15;
-/// Auto-add to existing `qw()` list.
-pub const PRIORITY_AUTO_ADD_QW: u8 = 18;
 /// Sub already used as first param (less relevant).
 pub const PRIORITY_LESS_RELEVANT: u8 = 20;
-/// Unimported module — inserts full `use` statement.
-pub const PRIORITY_UNIMPORTED: u8 = 25;
 /// Perl builtin functions (the BUILTIN resolution tier's source) — always
 /// valid, but user code outranks the language's own vocabulary.
 pub const PRIORITY_BUILTIN: u8 = 30;
+/// A name the file has not imported, joined to an existing `qw()` list.
+/// Picking it edits the imports, so it ranks below every name already in
+/// reach, builtins included.
+pub const PRIORITY_AUTO_ADD_QW: u8 = 33;
+/// A name from a module the file does not use — inserts a `use` statement.
+pub const PRIORITY_UNIMPORTED: u8 = 36;
 /// Dynamic hash keys (may not exist).
 pub const PRIORITY_DYNAMIC: u8 = 50;
 /// Pack closure-universe names (headers' file-scope symbols) — sort after
