@@ -554,6 +554,15 @@ pub fn signature_help(
 ) -> Option<SignatureHelp> {
     let point = position_to_point(pos);
 
+    // On a callee's name the cursor is naming the call: show what it
+    // takes, nothing lit. Innermost wins, so `f(g|(1))` shows `g`; a name
+    // with no known signature leaves the cursor to the call it sits in.
+    if let Some(sig) = cursor_context::find_named_call(tree, text.as_bytes(), point)
+        .and_then(|named| native_signature_help(analysis, &named, point, module_index, None))
+    {
+        return Some(sig);
+    }
+
     // Plugin query hook — runs BEFORE native sig help. Plugin can
     // show a custom sig (arrayref-wrapped handler args) OR silently
     // claim the slot to suppress native sig (cursor in an options
@@ -671,6 +680,20 @@ pub fn signature_help(
         }
     }
 
+    native_signature_help(analysis, &call_ctx, point, module_index, Some(call_ctx.active_param))
+}
+
+/// The signatures of the sub(s) a call may dispatch to (local and
+/// cross-file), with `argument` — the index of the argument the cursor is
+/// in — lighting its parameter. `None` lights none: the cursor is naming
+/// the call, not filling it.
+fn native_signature_help(
+    analysis: &FileAnalysis,
+    call_ctx: &cursor_context::CallContext,
+    point: tree_sitter::Point,
+    module_index: &ModuleIndex,
+    argument: Option<usize>,
+) -> Option<SignatureHelp> {
     // Step 2: file_analysis resolves the sub signatures (local + cross-file),
     // one per sub the call may dispatch to.
     let signatures: Vec<SignatureInformation> = analysis
@@ -734,7 +757,11 @@ pub fn signature_help(
                 label: format!("{}({})", sig_info.name, param_labels.join(", ")),
                 documentation: None,
                 parameters: Some(params),
-                active_parameter: Some(parameter_for_argument(&sig_info.params, call_ctx.active_param)),
+                // Past the last parameter is the LSP spelling of "none lit".
+                active_parameter: Some(match argument {
+                    Some(i) => parameter_for_argument(&sig_info.params, i),
+                    None => sig_info.params.len() as u32,
+                }),
             }
         })
         .collect();

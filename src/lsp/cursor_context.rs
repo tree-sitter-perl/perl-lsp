@@ -831,7 +831,21 @@ fn detect_from_error_node(
 /// Find the enclosing function/method call at the cursor, if any.
 /// Returns a CallContext with everything pre-computed from the tree.
 pub fn find_call_context(tree: &Tree, source: &[u8], point: Point) -> Option<CallContext> {
-    let (name, is_method, invocant, args_node, name_start) = find_call_at_cursor(tree, source, point)?;
+    call_context(find_call_at_cursor(tree, source, point)?, source, point)
+}
+
+/// The call whose callee's name the cursor is on (`fo|o(1)`, `foo|(1)`,
+/// `$o->me|th`), innermost first. Its argument facts describe the call as
+/// written; the cursor is in none of its arguments.
+pub fn find_named_call(tree: &Tree, source: &[u8], point: Point) -> Option<CallContext> {
+    call_context(find_call_at_cursor_from(tree, source, point, point, CallPart::Name)?, source, point)
+}
+
+fn call_context<'a>(
+    (name, is_method, invocant, args_node, name_start): (String, bool, Option<String>, Option<Node<'a>>, Option<Point>),
+    source: &'a [u8],
+    point: Point,
+) -> Option<CallContext> {
 
     let active_param = match args_node {
         Some(args) => active_slot_in_node(args, point),
@@ -902,7 +916,7 @@ fn find_call_at_cursor<'a>(
     };
 
     for pt in try_points {
-        if let Some(result) = find_call_at_cursor_from(tree, source, pt, point) {
+        if let Some(result) = find_call_at_cursor_from(tree, source, pt, point, CallPart::Arguments) {
             return Some(result);
         }
     }
@@ -925,6 +939,24 @@ fn find_call_at_cursor<'a>(
         }
     }
     None
+}
+
+/// Which part of a call the cursor must be in for the call to be the
+/// cursor's: its arguments (completion's slots, signature help's active
+/// parameter) or its callee's name (signature help shown while naming it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallPart {
+    Name,
+    Arguments,
+}
+
+impl CallPart {
+    fn holds(self, call: Node, callee: Node, cursor: Point) -> bool {
+        match self {
+            CallPart::Name => callee.start_position() <= cursor && cursor <= callee.end_position(),
+            CallPart::Arguments => in_arguments(call, callee, cursor),
+        }
+    }
 }
 
 /// Is `cursor` among the arguments of `call`, whose callee is `callee`?
@@ -955,6 +987,7 @@ fn find_call_at_cursor_from<'a>(
     source: &'a [u8],
     start_point: Point,
     cursor: Point,
+    part: CallPart,
 ) -> Option<(String, bool, Option<String>, Option<Node<'a>>, Option<Point>)> {
     let mut node = tree
         .root_node()
@@ -963,7 +996,7 @@ fn find_call_at_cursor_from<'a>(
     for _ in 0..30 {
         match node.kind_of() {
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
-                if node.field(Field::Function).is_some_and(|f| in_arguments(node, f, cursor)) =>
+                if node.field(Field::Function).is_some_and(|f| part.holds(node, f, cursor)) =>
             {
                 let fname = node.field(Field::Function)?;
                 let name = fname.utf8_text(source).ok()?;
@@ -972,7 +1005,7 @@ fn find_call_at_cursor_from<'a>(
             }
             // `$f->(…)`: the operand holds the callable.
             Kind::CoderefCallExpression
-                if crate::cst::NodeExt::elements(&node).next().is_some_and(|o| in_arguments(node, o, cursor)) =>
+                if crate::cst::NodeExt::elements(&node).next().is_some_and(|o| part.holds(node, o, cursor)) =>
             {
                 let operand = crate::cst::NodeExt::elements(&node).next()?;
                 let name = operand.utf8_text(source).ok()?;
@@ -980,7 +1013,7 @@ fn find_call_at_cursor_from<'a>(
                 return Some((name.to_string(), false, None, args, Some(operand.start_position())));
             }
             Kind::MethodCallExpression
-                if node.field(Field::Method).is_some_and(|m| in_arguments(node, m, cursor)) =>
+                if node.field(Field::Method).is_some_and(|m| part.holds(node, m, cursor)) =>
             {
                 let mname = node.field(Field::Method)?;
                 let name = mname.utf8_text(source).ok()?;
@@ -1010,7 +1043,9 @@ fn find_call_at_cursor_from<'a>(
                     });
                 return Some((name.to_string(), true, invocant, args_from_error, name_start));
             }
-            Kind::Error => {
+            // Recovery reads only arguments: a half-typed call's name is
+            // still a word, and naming needs a callee the tree states.
+            Kind::Error if part == CallPart::Arguments => {
                 if let Some(result) = parse_call_from_error(node, source, cursor) {
                     return Some(result);
                 }

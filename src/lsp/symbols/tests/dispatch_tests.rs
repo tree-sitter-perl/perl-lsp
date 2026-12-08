@@ -1400,3 +1400,35 @@ fn sig_help_a_rest_parameter_takes_every_later_argument() {
     assert_eq!(active(5, 8), Some(1), "g's @rest from an @_ unpack");
     assert_eq!(active(6, 5), Some(1), "past h's only parameter, nothing collects it");
 }
+
+/// On a callee's name the cursor is naming the call: its signature shows
+/// with no parameter lit (one past the last, the LSP spelling of none),
+/// innermost name first; on a receiver it is the enclosing call's argument.
+#[test]
+fn sig_help_on_a_callee_name_shows_it_with_nothing_lit() {
+    let src = "use v5.36;\npackage O { sub new { bless {}, shift } sub meth ($self, $y) { $y } }\nsub foo ($a, $b) { }\nsub bar ($x) { }\nmy $o = O->new;\nfoo(bar(3), 2);\nfoo($o->meth(1), 2);\n";
+    let doc = crate::index::document::Document::new(src.to_string()).unwrap();
+    let idx = ModuleIndex::new_for_test();
+    let sig = |line: u32, character: u32| {
+        let s = signature_help(&doc.analysis, &doc.tree, src, Position { line, character }, &idx).expect("sig help");
+        (s.signatures[0].label.split('(').next().unwrap().to_string(), s.active_parameter)
+    };
+    assert_eq!(sig(5, 1), ("foo".into(), Some(2)), "on foo's name");
+    assert_eq!(sig(5, 3), ("foo".into(), Some(2)), "right after foo's name");
+    assert_eq!(sig(5, 5), ("bar".into(), Some(1)), "on bar's name inside foo's arguments");
+    assert_eq!(sig(5, 8), ("bar".into(), Some(0)), "inside bar's parens");
+    assert_eq!(sig(6, 9), ("meth".into(), Some(1)), "on a method's name");
+    assert_eq!(sig(6, 5), ("foo".into(), Some(0)), "on the receiver: foo's first argument");
+}
+
+/// A name no signature is known for leaves the cursor to the call it sits
+/// in: `foo(nope(3), 2)` on `nope` is foo's first argument.
+#[test]
+fn sig_help_on_an_unknown_name_is_the_enclosing_calls() {
+    let src = "use v5.36;\nsub foo ($a, $b) { }\nfoo(nope(3), 2);\n";
+    let doc = crate::index::document::Document::new(src.to_string()).unwrap();
+    let idx = ModuleIndex::new_for_test();
+    let s = signature_help(&doc.analysis, &doc.tree, src, Position { line: 2, character: 5 }, &idx).expect("sig help");
+    assert!(s.signatures[0].label.starts_with("foo("), "{}", s.signatures[0].label);
+    assert_eq!(s.active_parameter, Some(0));
+}
