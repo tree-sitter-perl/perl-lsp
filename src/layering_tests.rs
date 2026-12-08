@@ -1926,6 +1926,8 @@ fn file_roles_are_read_from_the_record() {
           consumers read"),
         ("index/module_resolver/prepare.rs", 1, "`prepare_batch` leaves a file the index holds, in either role, to \
           its landing"),
+        ("model/file_analysis/completion.rs", 1, "`MemberPlace::in_file`: a member ranks by the role of the file \
+          declaring it, and a dependency's internal member waits for its prefix"),
     ];
     let mut drift = allowlist_drift("file role read", &seen, allow);
     let seen = count_lines(&files, &|l| l.contains("all_files.contains_key("));

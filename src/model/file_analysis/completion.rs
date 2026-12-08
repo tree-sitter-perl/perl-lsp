@@ -115,6 +115,86 @@ pub enum ImportFact {
     NewUse { module: String, name: String },
 }
 
+/// Where a receiver's member stands among the others, compared after its
+/// priority tier and before its label: what the project declares before
+/// what a dependency does, then a public name before one the runtime calls
+/// before an internal one, then the nearer class before the farther.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemberRank {
+    pub declared: FileRole,
+    pub role: NameRole,
+    /// Inheritance edges from the receiver's class to the declaring one.
+    pub depth: u16,
+}
+
+/// What a member's name says about who calls it (`SymbolFlags::INTERNAL`,
+/// `SymbolFlags::HOOK`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NameRole {
+    Public,
+    Hook,
+    Internal,
+}
+
+impl NameRole {
+    pub fn of(flags: SymbolFlags) -> Self {
+        if flags.contains(SymbolFlags::INTERNAL) {
+            NameRole::Internal
+        } else if flags.contains(SymbolFlags::HOOK) {
+            NameRole::Hook
+        } else {
+            NameRole::Public
+        }
+    }
+}
+
+/// Where a class's members are found during a receiver's walk: the file
+/// role of the analysis declaring them and the class's depth. A member's
+/// rank is this plus what its name says.
+#[derive(Debug, Clone, Copy)]
+pub struct MemberPlace {
+    pub declared: FileRole,
+    pub depth: usize,
+}
+
+impl MemberPlace {
+    /// The members another file declares, at `depth`. A file with no record
+    /// is not known to be a dependency, so its members are never the ones a
+    /// list holds back.
+    pub fn in_file(
+        module_index: Option<&dyn CrossFileLookup>,
+        path: &crate::util::canonical_path::CanonicalPath,
+        depth: usize,
+    ) -> Self {
+        MemberPlace { declared: module_index.and_then(|i| i.file_role(path)).unwrap_or(FileRole::Workspace), depth }
+    }
+
+    pub fn rank(self, flags: SymbolFlags) -> Option<MemberRank> {
+        Some(MemberRank {
+            declared: self.declared,
+            role: NameRole::of(flags),
+            depth: u16::try_from(self.depth).unwrap_or(u16::MAX),
+        })
+    }
+}
+
+impl MemberRank {
+    /// A member left out of the list until the typed prefix names it: an
+    /// internal name a dependency declares is the dependency's business.
+    pub fn waits_for_prefix(&self) -> bool {
+        self.declared == FileRole::Dependency && self.role == NameRole::Internal
+    }
+
+    /// The rank as sort text, in the order it compares.
+    pub fn sort_key(&self) -> String {
+        let declared = match self.declared {
+            FileRole::Workspace => 0,
+            FileRole::Dependency => 1,
+        };
+        format!("{declared}{}{:03}", self.role as u8, self.depth.min(999))
+    }
+}
+
 /// A completion candidate from FileAnalysis resolution (pure table lookup).
 #[derive(Debug, Clone)]
 pub struct CompletionCandidate {
@@ -139,6 +219,9 @@ pub struct CompletionCandidate {
     /// helpers/routes/DSL verbs carry their plugin-chosen icon all the way
     /// through completion without leaking plugin specifics into the core.
     pub display_override: Option<HandlerDisplay>,
+    /// Where a receiver's member stands among the others (`None` for
+    /// everything that is not a receiver's member).
+    pub member_rank: Option<MemberRank>,
 }
 
 /// Signature info for a sub/method, resolved from the symbol table.
@@ -286,6 +369,7 @@ impl FileAnalysis {
                 additional_edits: vec![],
                 import_fact: None,
                 display_override: s.presentation.display,
+                member_rank: None,
             })
             .collect()
     }
@@ -333,6 +417,7 @@ impl FileAnalysis {
                 additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
             });
         }
 
@@ -357,6 +442,7 @@ impl FileAnalysis {
                 additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
             });
         }
 
@@ -378,6 +464,7 @@ impl FileAnalysis {
                             additional_edits: vec![],
                             import_fact: None,
                             display_override: None,
+                            member_rank: None,
                         });
                     }
                 }
@@ -492,6 +579,7 @@ impl FileAnalysis {
                         additional_edits: vec![],
                         import_fact: None,
                         display_override: None,
+                        member_rank: None,
                     });
                 }
             }
@@ -536,6 +624,7 @@ impl FileAnalysis {
                 additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
             });
         }
         out
@@ -602,6 +691,7 @@ impl FileAnalysis {
                     additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
                 });
             }
         }
@@ -626,6 +716,7 @@ impl FileAnalysis {
                     additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
                 });
             }
         }
@@ -653,6 +744,7 @@ impl FileAnalysis {
                 additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
             })
             .collect()
     }
@@ -745,6 +837,7 @@ impl FileAnalysis {
                         additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
                     })
                     .collect()
             }
@@ -761,6 +854,7 @@ impl FileAnalysis {
                         additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
                     })
                     .collect()
             }
@@ -979,6 +1073,7 @@ impl FileAnalysis {
                     additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
                                 });
                             }
                         }
@@ -1041,6 +1136,7 @@ fn generate_cross_sigil_candidates(
                     additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
                 });
             }
             if decl_sigil == '@' {
@@ -1054,6 +1150,7 @@ fn generate_cross_sigil_candidates(
                     additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
                 });
                 out.push(CompletionCandidate {
                     label: format!("$#{}", bare_name),
@@ -1067,6 +1164,7 @@ fn generate_cross_sigil_candidates(
                     additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
                 });
             }
             if decl_sigil == '%' {
@@ -1080,6 +1178,7 @@ fn generate_cross_sigil_candidates(
                     additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
                 });
             }
         }
@@ -1095,6 +1194,7 @@ fn generate_cross_sigil_candidates(
                     additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
                 });
                 out.push(CompletionCandidate {
                     label: format!("@{}[]", bare_name),
@@ -1106,6 +1206,7 @@ fn generate_cross_sigil_candidates(
                     additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
                 });
             }
             if decl_sigil == '%' {
@@ -1119,6 +1220,7 @@ fn generate_cross_sigil_candidates(
                     additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
                 });
             }
         }
@@ -1134,6 +1236,7 @@ fn generate_cross_sigil_candidates(
                     additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
                 });
                 out.push(CompletionCandidate {
                     label: format!("%{}{{}}", bare_name),
@@ -1145,6 +1248,7 @@ fn generate_cross_sigil_candidates(
                     additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
                 });
             }
             if decl_sigil == '@' {
@@ -1158,6 +1262,7 @@ fn generate_cross_sigil_candidates(
                     additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
                 });
             }
         }

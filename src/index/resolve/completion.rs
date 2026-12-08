@@ -135,6 +135,7 @@ impl<'a> CandidateSet<'a> {
                             additional_edits: vec![],
                             import_fact: None,
                             display_override: None,
+                            member_rank: None,
                         });
                     }
                 }
@@ -162,6 +163,7 @@ impl<'a> CandidateSet<'a> {
                     additional_edits: vec![],
                     import_fact: None,
                     display_override: None,
+                    member_rank: None,
                 }
             }));
         }
@@ -217,6 +219,7 @@ impl<'a> CandidateSet<'a> {
                     additional_edits: vec![],
                     import_fact: None,
                     display_override: None,
+                    member_rank: None,
                 }
             })
             .collect()
@@ -257,6 +260,7 @@ impl<'a> CandidateSet<'a> {
                 additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
             });
         }
 
@@ -289,6 +293,7 @@ impl<'a> CandidateSet<'a> {
                 additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
             });
         }
         out
@@ -347,6 +352,7 @@ impl<'a> CandidateSet<'a> {
                     additional_edits: vec![],
                     import_fact: None,
                     display_override: None,
+                    member_rank: None,
                 });
             }
         };

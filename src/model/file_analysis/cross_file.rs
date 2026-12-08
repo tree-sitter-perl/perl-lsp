@@ -155,6 +155,7 @@ impl FileAnalysis {
                     additional_edits: vec![],
                     import_fact: None,
                     display_override: None,
+                    member_rank: None,
                 });
             }
         }
@@ -174,6 +175,7 @@ impl FileAnalysis {
                     additional_edits: vec![],
                     import_fact: None,
                     display_override: None,
+                    member_rank: None,
                 });
             }
         }

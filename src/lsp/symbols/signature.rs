@@ -212,6 +212,7 @@ pub(super) fn dispatch_target_completions(
             additional_edits: Vec::new(),
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
         }
     }).collect()
     })
