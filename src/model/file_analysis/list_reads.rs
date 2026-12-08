@@ -112,6 +112,25 @@ impl Seq {
         }
     }
 
+    /// The value a read of the slot at `at` gives, where `at` was a place
+    /// in a list this one has since grown from: a place that no longer
+    /// stands alone reads every slot it may have merged into.
+    pub(super) fn slot_at(&self, at: super::recursion::SlotAt, order: &dyn TypeOrder) -> Option<InferredType> {
+        use super::recursion::SlotAt;
+        let (p, r, x) = (self.prefix(), self.rest(), self.suffix());
+        let beyond = |from: &[Held]| join_all(&from.iter().chain(x).map(value).collect::<Vec<_>>(), order);
+        match at {
+            SlotAt::Prefix(i) => match p.get(i as usize) {
+                Some(h) => Some(value(h)),
+                None => beyond(r),
+            },
+            SlotAt::Rest { at, of } if r.len() == of as usize => Some(value(&r[at as usize])),
+            SlotAt::Rest { .. } => join_all(&r.iter().map(value).collect::<Vec<_>>(), order),
+            SlotAt::Suffix { at, of } if x.len() == of as usize => Some(value(&x[at as usize])),
+            SlotAt::Suffix { .. } => beyond(r),
+        }
+    }
+
     /// The list `entries` give where each is read as the values it gives
     /// (`return (1, @rows)`, `[$x, f()]`): a list of values splices in, a
     /// hash its pairs, anything else is one value. After a list of unknown
@@ -185,7 +204,7 @@ impl InferredType {
             // values this may be gives the values it has so far, and one
             // not solved at all gives none yet. Taken for one value, the
             // list's values would be held in a slot by the pass's name.
-            InferredType::Pending { so_far: Some(t), .. } => t.spread(order),
+            InferredType::Pending { so_far: Some(_), .. } => self.so_far().spread(order),
             InferredType::Union(arms) => {
                 let unsolved = |a: &&InferredType| matches!(a, InferredType::Pending { so_far: None, .. });
                 let spreads: Vec<Seq> = arms.iter().filter(|a| !unsolved(a)).map(|a| a.spread(order)).collect::<Option<_>>()?;
