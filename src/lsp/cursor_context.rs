@@ -927,15 +927,27 @@ fn find_call_at_cursor<'a>(
     None
 }
 
-/// Is `cursor` among the arguments of the call `callee` names — past the
-/// callee's last character? A cursor on the callee or on what comes before
-/// it (a method's invocant) is completing a NAME, not an argument, so that
-/// call is not the cursor's call: the walk goes on to an enclosing one
-/// (`f($o->|m(1))` is `f`'s argument). The callee is the last thing written
-/// before the arguments in every call shape, which is why one boundary
-/// serves them all.
-fn in_arguments(callee: Node, cursor: Point) -> bool {
-    cursor > callee.end_position()
+/// Is `cursor` among the arguments of `call`, whose callee is `callee`?
+/// They run from just past the callee's last character to the call's
+/// closing `)` — or, for a parenless call, to the call's end, since a
+/// cursor at the end of the last argument is still typing it. A cursor on
+/// the callee or on what comes before it (a method's invocant) is naming
+/// a callee, and one past the `)` has left the call: in both the walk goes
+/// on to an enclosing call (`f($o->|m(1))` and `f(m(1)|, 2)` are `f`'s
+/// argument). The callee is the last thing written before the arguments in
+/// every call shape, and the closer the last thing after them, which is
+/// why one pair of boundaries serves them all.
+fn in_arguments(call: Node, callee: Node, cursor: Point) -> bool {
+    // The closer is the call's last child when that is a token: every
+    // other call shape ends in a named node (its arguments or callee). A
+    // zero-width closer is one the parser recovered, not one written.
+    let closer = call
+        .child_count()
+        .checked_sub(1)
+        .and_then(|last| call.child(last))
+        .filter(|c| !c.is_named() && c.start_byte() < c.end_byte());
+    let end = closer.map_or(call.end_position(), |c| c.start_position());
+    cursor > callee.end_position() && cursor <= end
 }
 
 fn find_call_at_cursor_from<'a>(
@@ -951,7 +963,7 @@ fn find_call_at_cursor_from<'a>(
     for _ in 0..30 {
         match node.kind_of() {
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
-                if node.field(Field::Function).is_some_and(|f| in_arguments(f, cursor)) =>
+                if node.field(Field::Function).is_some_and(|f| in_arguments(node, f, cursor)) =>
             {
                 let fname = node.field(Field::Function)?;
                 let name = fname.utf8_text(source).ok()?;
@@ -960,7 +972,7 @@ fn find_call_at_cursor_from<'a>(
             }
             // `$f->(…)`: the operand holds the callable.
             Kind::CoderefCallExpression
-                if crate::cst::NodeExt::elements(&node).next().is_some_and(|o| in_arguments(o, cursor)) =>
+                if crate::cst::NodeExt::elements(&node).next().is_some_and(|o| in_arguments(node, o, cursor)) =>
             {
                 let operand = crate::cst::NodeExt::elements(&node).next()?;
                 let name = operand.utf8_text(source).ok()?;
@@ -968,7 +980,7 @@ fn find_call_at_cursor_from<'a>(
                 return Some((name.to_string(), false, None, args, Some(operand.start_position())));
             }
             Kind::MethodCallExpression
-                if node.field(Field::Method).is_some_and(|m| in_arguments(m, cursor)) =>
+                if node.field(Field::Method).is_some_and(|m| in_arguments(node, m, cursor)) =>
             {
                 let mname = node.field(Field::Method)?;
                 let name = mname.utf8_text(source).ok()?;
@@ -1129,17 +1141,12 @@ fn parse_call_from_error<'a>(
 // ---- Counting helpers ----
 
 /// Index of the positional-argument slot the cursor is sitting in,
-/// scoped to a single call-args / container node. Tree-based: counts
-/// the NAMED children (which are the positional arguments) whose end
-/// lies at-or-before the cursor. Counts fat-commas and literal commas
-/// the same way, because they're both just separators between named
-/// children in the parser — there's no text matching here.
+/// scoped to a single call-args / container node: the number of
+/// top-level separators (`,` and `=>` alike — a fat comma is a comma)
+/// the cursor has passed.
 ///
-///   `enqueue('t', [a], {})` cursor inside `[a]` → 1 named child
-///     (the string_literal `'t'`) has ended before cursor → slot 1.
-///
-///   `enqueue(t => [a], {})` cursor inside `[a]` → 1 named child
-///     (the autoquoted_bareword `t`) has ended → slot 1. Same answer.
+///   `enqueue('t', [a], {})` cursor inside `[a]` → one separator passed → slot 1.
+///   `enqueue(t => [a], {})` cursor inside `[a]` → one separator passed → slot 1.
 pub fn active_slot_in_node(node: Node, cursor: Point) -> usize {
     let scope = item_scope(node);
     // Only `list_expression` carries comma-separated slots. Single-arg
@@ -1155,21 +1162,9 @@ pub fn active_slot_in_node(node: Node, cursor: Point) -> usize {
     if !scope.is(Kind::ListExpression) {
         return 0;
     }
-    let mut count = 0;
-    let c_pos = (cursor.row, cursor.column);
-    for child in scope.elements() {
-        let e = child.end_position();
-        if (e.row, e.column) <= c_pos {
-            // Child has ended at-or-before the cursor — cursor is
-            // past this slot.
-            count += 1;
-        } else {
-            // Cursor is inside this child (or before it). Either way,
-            // this is the slot the cursor is currently in; stop.
-            break;
-        }
-    }
-    count
+    // A slot is passed once the separator after it is: an element ending
+    // at the cursor is still being written (`f(g(3)|, 2)` is in slot 0).
+    count_separators_before(scope, cursor)
 }
 
 /// tree-sitter-perl wraps multi-item container contents in an inner

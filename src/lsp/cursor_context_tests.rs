@@ -567,3 +567,19 @@ fn test_call_context_cursor_on_callee_is_not_its_argument() {
     let tree = parse(plain);
     assert!(find_call_context(&tree, plain.as_bytes(), Point::new(1, 3)).is_none(), "on the function name");
 }
+
+// A call's arguments end at its `)`; a slot is passed once its separator is.
+#[test]
+fn test_call_context_arguments_end_at_the_closer() {
+    let source = "sub foo { }\nsub bar { }\nfoo(bar(3), 2);\nfoo(1, 2);\nfoo 1, 2;";
+    let tree = parse(source);
+    let at = |row, col| find_call_context(&tree, source.as_bytes(), Point::new(row, col));
+    let ctx = at(2, 10).unwrap();
+    assert_eq!((ctx.name.as_str(), ctx.active_param), ("foo", 0), "right after `bar(3)`, before its comma");
+    let ctx = at(2, 11).unwrap();
+    assert_eq!((ctx.name.as_str(), ctx.active_param), ("foo", 1), "past the comma");
+    assert_eq!(at(2, 9).unwrap().name, "bar", "on bar's `)` is still inside bar");
+    assert!(at(3, 9).is_none(), "past foo's `)`, the call is over");
+    let ctx = at(4, 8).unwrap();
+    assert_eq!((ctx.name.as_str(), ctx.active_param), ("foo", 1), "end of a parenless call's last argument");
+}
