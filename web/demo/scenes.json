@@ -93,7 +93,9 @@
       {"id":"callers","title":"Who calls this?","note":"Incoming calls to subtotal.","file":"lib/Shop/Cart.pm","on":"sub subtotal","offset":4,"action":"incomingCalls","expect":{"text":"add_shipping"}},
       {"id":"callees","title":"What does this call?","note":"Outgoing calls from totals, across files.","file":"lib/Shop/Cart.pm","on":"sub totals","offset":4,"action":"outgoingCalls","expect":{"text":"round_cents"}},
       {"id":"subtypes","title":"Subclasses","note":"Every class that inherits from Shop::Discount.","file":"lib/Shop/Discount.pm","on":"package Shop::Discount","offset":8,"action":"subtypes","expect":{"text":"Shop::Discount::Fixed"}},
-      {"id":"class","title":"Perl 5.38 class syntax","note":"cart => is the field of the same name, declared with :param.","file":"app.pl","on":"cart => $cart","action":"definition","expect":{"lands":["lib/Shop/Order.pm","field $cart"]}}
+      {"id":"class","title":"Perl class syntax","note":"cart => is the field of the same name, declared with :param.","file":"app.pl","on":"cart => $cart","action":"definition","expect":{"lands":["lib/Shop/Order.pm","field $cart"]}},
+      {"id":"lexical-complete","title":"A lexical method","note":"my method total is private to Shop::Order: it completes only after ->&, and only inside the class.","file":"lib/Shop/Order.pm","on":"$self->&total","offset":7,"action":"complete","expect":{"text":"&total"}},
+      {"id":"lexical-def","title":"Calling it","note":"$self->&total lands on the lexical method declared above it.","file":"lib/Shop/Order.pm","on":"$self->&total","offset":9,"action":"definition","expect":{"lands":["lib/Shop/Order.pm","my method total"]}}
     ] },
     { "group": "Teach it your own DSL", "scenes": [
       {"id":"plugin-def","title":"A flag name is a link","note":"To perl 'new_checkout' is a string. The project's plugin says it names a flag, so it jumps to the declaration.","file":"flags.pl","on":"'new_checkout'","offset":2,"action":"definition","expect":{"lands":["lib/Shop/Flags.pm","feature_flag new_checkout"]}},
