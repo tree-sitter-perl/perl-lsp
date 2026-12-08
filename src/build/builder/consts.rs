@@ -73,7 +73,10 @@ impl<'a> Builder<'a> {
     /// `name` as written at `at` during the walk, where the scope in force
     /// is in hand (`scope_at_point` scans every scope).
     pub(super) fn binding_key_here(&self, name: &str, at: Point) -> Binding {
-        self.binding_key_in(name, at, self.current_scope())
+        // A pass after the walk has no scope stack: the name binds in the
+        // scope it is written in.
+        let scope = self.scope_stack.last().copied().unwrap_or_else(|| self.scope_at_point(at));
+        self.binding_key_in(name, at, scope)
     }
 
     /// Resolve a name as written at `at` in `scope`. A sigiled unqualified

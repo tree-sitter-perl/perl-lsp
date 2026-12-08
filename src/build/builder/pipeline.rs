@@ -499,6 +499,8 @@ fn build_once(
         method_call_invocant: std::collections::HashMap::new(),
         attr_projections: Vec::new(),
         escape_recorded: std::collections::HashSet::new(),
+        stored_aliases: std::collections::HashMap::new(),
+        stored_writes: Vec::new(),
         role_requires: std::collections::HashMap::new(),
         dynamic_dispatch_sites: 0,
         role_maker_modules: std::collections::HashSet::new(),
@@ -1072,6 +1074,47 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// File every write through a value read out of storage on its slot's
+    /// `SlotWrites`: the writes made through no variable (`stored_writes`),
+    /// and each write through a scalar declared holding such a value and
+    /// never reassigned (`my $h = $self->{s}; $h->{k} = …`). Whose object
+    /// each write's root is stays the slot read's to ask, with the index.
+    // TODO(accessor-result-writes): a write through `$o->m`'s result lands
+    // on slot `m`, which is where a `has` accessor keeps its value. Rule: it
+    // lands on the slot `m`'s return reads (a `reader => 'get_x'` accessor,
+    // a hand-written `sub items { $_[0]{_items} }`), and on nothing when `m`
+    // returns a fresh value. Owner: the whole-program epic (the slot writer
+    // set it certifies).
+    fn emit_stored_writes(&mut self, bindings: &[(crate::model::file_analysis::Binding, ScopeId)]) {
+        use crate::model::witnesses::{KeyExtension, SlotValue, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let values = crate::model::conventions::PERL_CONVENTIONS.member_spaces.values;
+        let mut filed: Vec<(super::StoredRoot, KeyExtension, Span)> =
+            std::mem::take(&mut self.stored_writes).into_iter().map(|w| (w.root, w.ext, w.span)).collect();
+        if !self.stored_aliases.is_empty() {
+            let reassigned: std::collections::HashSet<SymbolId> =
+                self.reassigning_refs.iter().filter_map(|&i| self.refs[i].resolved_symbol()).collect();
+            for (w, (binding, _)) in self.key_writes.iter().zip(bindings) {
+                let crate::model::file_analysis::Binding::Lexical(sym) = binding else { continue };
+                if reassigned.contains(sym) {
+                    continue;
+                }
+                let Some(root) = self.stored_aliases.get(sym) else { continue };
+                let hops = root.hops.iter().cloned().chain(std::iter::once(w.key.clone())).chain(w.path.iter().cloned()).collect();
+                let value = w.rhs_span.map(|s| crate::model::witnesses::WrittenValue { expr: WitnessAttachment::Expr(s), slot: w.rhs_slot });
+                filed.push((root.clone(), KeyExtension { hops, value, replaces: w.replaces }, w.span));
+            }
+        }
+        for (root, ext, span) in filed {
+            self.bag.push(Witness {
+                attachment: WitnessAttachment::SlotWrites { space: values, name: root.slot },
+                source: WitnessSource::Builder("stored_write".into()),
+                payload: WitnessPayload::SlotWrite { receiver: root.receiver, value: SlotValue::Extends(ext) },
+                // Zero-width at the write: invisible to reads before it.
+                span: Span { start: span.start, end: span.start },
+            });
+        }
+    }
+
     pub(super) fn populate_witness_bag(&mut self) {
         use crate::model::witnesses::{
             Witness, WitnessAttachment, WitnessPayload, WitnessSource,
@@ -1087,6 +1130,8 @@ impl<'a> Builder<'a> {
             &self.key_writes,
             &bindings,
         );
+
+        self.emit_stored_writes(&bindings);
 
         // Hash-key writes as slot values. A write whose owner the walk
         // stamped with a CLASS (a plugin's) seeds `Member{class, key, Holds}
