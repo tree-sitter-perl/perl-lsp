@@ -169,7 +169,7 @@ impl Seq {
 
     /// How the slots lie: prefix, rest group and suffix lengths. An exact
     /// length is all prefix.
-    fn layout(&self) -> (usize, usize, usize) {
+    pub(super) fn layout(&self) -> (usize, usize, usize) {
         match self.is_exact() {
             true => (self.slots.len(), 0, 0),
             false => (self.prefix().len(), self.rest as usize, self.suffix as usize),
@@ -848,9 +848,15 @@ pub enum InferredType {
     /// into it reads (`so_far`), and a slot holds it by the name alone. The
     /// pass closes over every hold when it ends, so no answer that leaves a
     /// query has one.
+    ///
+    /// With a `part`, the part of the pass's value those reads take from
+    /// it (`recursion::Read`): what a reader copied out of the answer so
+    /// far, which is that part of the final answer. A slot holds a part
+    /// with its copy, since the copy is all a later read of the slot has.
     Pending {
         pass: u32,
         so_far: Option<Box<InferredType>>,
+        part: Vec<super::recursion::Read>,
     },
     /// A slot not proven present: an index into a list's rest, a key only
     /// some of a join's arms name. It dispatches, completes and hovers as
@@ -2529,6 +2535,9 @@ fn join_precise(
     if a == b {
         return Some(a.clone());
     }
+    if let Some(node) = super::recursion::join_placeholders(a, b, order) {
+        return Some(node);
+    }
     if order.holds(Subsumption::ClassNameIsClass) {
         match (a, b) {
             (T::RefTagOf { names: Some(c), .. }, other) | (other, T::RefTagOf { names: Some(c), .. })
@@ -2962,9 +2971,11 @@ impl InferredType {
             T::Pending {
                 pass,
                 so_far: Some(t),
+                part,
             } => t.rewrite_in(rw).map(|t| T::Pending {
                 pass: *pass,
                 so_far: Some(Box::new(t)),
+                part: part.clone(),
             }),
             T::ClassName(_)
             | T::FirstParam { .. }
