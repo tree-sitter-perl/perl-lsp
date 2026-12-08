@@ -1273,6 +1273,15 @@ pub fn used_keys_in_enclosing_hash(tree: &Tree, source: &[u8], point: Point) -> 
         else { return HashSet::new() };
     for _ in 0..16 {
         if node.is(Kind::AnonymousHashExpression) {
+            // A cursor inside one of the literal's values (`{ a => $h{‸} }`)
+            // is some other slot: the literal's keys say nothing about it.
+            let in_value = crate::cst::pair_nodes(node)
+                .into_iter()
+                .map(|(_, value)| value)
+                .any(|v| v.start_position() <= check_point && check_point < v.end_position());
+            if in_value {
+                return HashSet::new();
+            }
             return used_keys_in_pairs(node, source);
         }
         let Some(parent) = node.parent() else { break };

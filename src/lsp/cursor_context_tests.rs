@@ -612,3 +612,16 @@ fn test_call_context_arguments_end_at_the_closer() {
     let ctx = at(4, 8).unwrap();
     assert_eq!((ctx.name.as_str(), ctx.active_param), ("foo", 1), "end of a parenless call's last argument");
 }
+
+/// A subscript inside one of a literal's values is its own slot: the
+/// literal's keys must not hide the subscript's (`currency` here is both).
+#[test]
+fn a_subscript_in_a_literal_value_does_not_take_the_literals_keys() {
+    let source = "bless { currency => $args{currency}, lines => $args{} };";
+    let tree = parse(source);
+    let at = source.find("$args{}").unwrap() + 6;
+    assert!(used_keys_in_enclosing_hash(&tree, source.as_bytes(), Point::new(0, at)).is_empty());
+    let at = source.find(", lines").unwrap() + 2;
+    let used = used_keys_in_enclosing_hash(&tree, source.as_bytes(), Point::new(0, at));
+    assert!(used.contains("currency"), "a key position still sees them: {used:?}");
+}
