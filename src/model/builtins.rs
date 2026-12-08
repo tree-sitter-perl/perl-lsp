@@ -363,6 +363,28 @@ pub fn list_end_edit(name: &str) -> Option<crate::model::file_analysis::WriteKey
     }
 }
 
+/// The builtins handed a container itself, never its count: the edits
+/// (`shift @q`) and the views (`keys %h`).
+pub fn takes_the_container_itself(name: &str) -> bool {
+    modifies_its_array_argument(name) || builtin_list_op(name).is_some()
+}
+
+/// Which end of the array it is handed a builtin takes off and gives back
+/// (`shift @q` its first slot, `pop @q` its last), as an index.
+pub fn takes_list_end(name: &str) -> Option<i32> {
+    match name {
+        "shift" => Some(0),
+        "pop" => Some(-1),
+        _ => None,
+    }
+}
+
+/// The builtins whose value is their operand read as one value
+/// (`scalar @a` is the count).
+pub fn gives_operand_as_one_value(name: &str) -> bool {
+    name == "scalar"
+}
+
 /// The builtins that take the element they are handed out of its container
 /// (`delete $h{k}`), leaving the slot without a value.
 pub fn removes_its_element_argument(name: &str) -> bool {

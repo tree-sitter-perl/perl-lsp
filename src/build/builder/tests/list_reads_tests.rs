@@ -544,3 +544,29 @@ sub walk { my ($s, $d) = @_; return ('leaf', $s) unless $d; my @r = $s->walk($d 
     assert_eq!((at(&fa, "$first", 3), at(&fa, "$second", 3)), fresh);
     assert_eq!(fresh.0, "String|…");
 }
+
+const TAKES: &str = "\
+my @q = ('tea', 2);
+my $word = shift @q;
+my @r = ('tea', 2);
+my $last = pop(@r);
+my @s = (1, 2);
+my $n = @s;
+my $m = scalar @s;
+print \"@s\";
+";
+
+#[test]
+fn shift_and_pop_give_the_slot_they_take() {
+    // The take reads the list as it stood before its own edit.
+    let fa = build_fa(TAKES);
+    assert_eq!(at(&fa, "$word", 8), "String");
+    assert_eq!(at(&fa, "$last", 8), "Numeric");
+}
+
+#[test]
+fn a_list_read_as_one_value_is_its_count() {
+    let fa = build_fa(TAKES);
+    assert_eq!(at(&fa, "$n", 8), "Numeric");
+    assert_eq!(at(&fa, "$m", 8), "Numeric");
+}
