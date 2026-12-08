@@ -910,9 +910,7 @@ impl<'a> Builder<'a> {
         })))
     }
 
-    /// `A .. B` or `(LIST) x N` where a list is wanted. Kept out of
-    /// `expr_payload` (with its body) so its locals do not widen the frame
-    /// a deeply nested literal recurses through.
+    /// `A .. B` or `(LIST) x N` where a list is wanted.
     #[inline(never)]
     fn is_list_building_operator(&self, node: Node<'a>) -> bool {
         use crate::model::witnesses::{CallDemand, SiteDemand};
@@ -1049,7 +1047,9 @@ impl<'a> Builder<'a> {
             return;
         }
         self.expr_type_depth += 1;
-        let out = self.emit_expr_witness_inner(node);
+        // A nested literal re-enters here once per level, and a debug
+        // build's `expr_payload` frame is tens of KiB.
+        let out = crate::model::stack::with_stack_headroom(|| self.emit_expr_witness_inner(node));
         self.expr_type_depth -= 1;
         out
     }
