@@ -366,6 +366,20 @@ Three rules keep it one value however it was reached
   `lattice.pass_name_outlived_pass` in a measured one. A candidate file's
   answer is remembered across queries (the session memo, a sweep's
   verdicts) only once it names nothing.
+- **A read into a pass is a part of the pass.** Reading the answer so far
+  opens it one level (`InferredType::so_far` / `standing`): its head, each
+  slot that holds a shape held as `Pending { pass, part }` — that slot of
+  the pass, by its place in the head (`recursion::Read`: a key, a hash's
+  rest, a list slot by its layout), with the reader's copy beside the name
+  for the next read down. So a spread (`[ @left, @right ]`), a dereference,
+  a key or an element of the answer so far, and the shape a nested write
+  grows from, all hold parts of the pass, and the pass closes over a part
+  by reading the same slot of its own answer (`Source::Read`). A bare copy
+  in a slot is the round before held one level deeper: the rounds never
+  agree, every pass runs to `MAX_LOOP_PASSES`, nested passes multiply, and
+  the answer doubles each round. Only a part that is itself among the
+  values its pass may be (`$n = $n->{prev}` round a loop) is read as the
+  reader's copy, since the pass's head is not known until the part is.
 
 There is no size or depth bound on an answer. What bounds one chase is the
 depth of the chase itself (`QUERY_REC_DEPTH_CAP`): a chain of subs longer

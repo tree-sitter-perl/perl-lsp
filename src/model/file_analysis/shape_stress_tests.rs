@@ -348,6 +348,22 @@ fn loops_that_grow_what_they_hold() {
     }
 }
 
+/// Loops that hold a read of what they have built so far
+/// (`stress/shapes/lib/Reads.pm`): a spread, a dereference, a key or an
+/// element of the answer so far is that part of the pass, so each time
+/// round holds the pass and not one more copy of the round before, and the
+/// rounds agree. A copy held in the name's place is an answer twice as
+/// big each round and a loop that never settles.
+#[test]
+fn loops_that_hold_a_read_of_what_they_hold() {
+    let fa = build(include_str!("../../../stress/shapes/lib/Reads.pm"));
+    for sub in ["spread_twice", "deref_twice", "key_twice", "element_twice", "spread_in_recursion", "parse"] {
+        let t = ask(&fa, sub, 3_000);
+        let bytes = t.as_ref().map_or(0, wire);
+        assert!(bytes < 4_000, "{sub}: {bytes} bytes");
+    }
+}
+
 /// Subs that hold each other round a loop that grows what they return
 /// (`stress/shapes/lib/Mutual.pm`): each answer is a recursion a few shapes
 /// long, reached in a few passes round the loop. Asked afresh, then as a

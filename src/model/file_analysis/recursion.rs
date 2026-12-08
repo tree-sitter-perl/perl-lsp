@@ -7,7 +7,7 @@
 //! minimal (no two of its shapes are the same value) and written in one
 //! order, so two values are the same type exactly when they are equal.
 
-use super::types::{join_traced, InferredType, KeyRest, ParametricType, Shared, Held, TypeOrder, UnionArms, Unordered, Widening};
+use super::types::{join_traced, InferredType, KeyRest, ListForm, ParametricType, Shared, Held, TypeOrder, UnionArms, Unordered, Widening};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -124,6 +124,111 @@ impl Ord for DefNames {
 
 impl std::hash::Hash for DefNames {
     fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
+}
+
+/// One slot of a value's head, by its place there: the part of a pass a
+/// read into the pass holds (`InferredType::Pending::part`). The pass
+/// closes over the part by reading the same slot of its answer
+/// (`Graph::expand_node`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Read {
+    Key(String),
+    RestKey,
+    RestValue,
+    Slot(ListForm, SlotAt),
+}
+
+/// A slot's place in a list's layout, counted inside its own region; a
+/// rest or suffix slot with the length of the region it was read in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum SlotAt {
+    Prefix(u32),
+    Rest { at: u32, of: u32 },
+    Suffix { at: u32, of: u32 },
+}
+
+impl Read {
+    /// What the slot holds in `t`, over each value `t` may be. A value
+    /// that has grown since the slot was read may hold it elsewhere: a key
+    /// in its rest, a list slot wherever its layout merged it.
+    fn of(&self, t: &InferredType, order: &dyn TypeOrder) -> Option<InferredType> {
+        use InferredType as T;
+        let value = |h: &Held| h.open().into_owned();
+        match (t, self) {
+            (T::Union(arms), _) => {
+                let read: Vec<T> = arms.iter().filter_map(|a| self.of(a, order)).collect();
+                super::types::join_all(&read, order)
+            }
+            (T::Optional(t) | T::Open(t) | T::Hopefully(t), _) => self.of(t, order),
+            (T::HashWithKeys { keys, rest, .. }, Read::Key(k)) => match keys.iter().find(|(name, _)| name == k) {
+                Some((_, v)) => v.as_ref().map(value),
+                None => rest.as_ref().map(|r| value(&r.value)),
+            },
+            (T::HashWithKeys { rest, .. }, Read::RestKey) => rest.as_ref().map(|r| value(&r.key)),
+            (T::HashWithKeys { rest, .. }, Read::RestValue) => rest.as_ref().map(|r| value(&r.value)),
+            (T::Sequence(seq), Read::Slot(form, at)) if seq.form == *form => seq.slot_at(*at, order),
+            _ => None,
+        }
+    }
+}
+
+impl InferredType {
+    /// This value, the answer so far of `pass` (or the part of it `part`
+    /// reads), as a read into the pass sees it: its head, each slot that
+    /// holds a shape held as that slot of the pass. What the reader does
+    /// with a slot (copies it out, holds it deeper, spreads it into a
+    /// list) is then done to a part of the pass, which the pass closes
+    /// over; a bare copy would be held a level deeper every pass, and no
+    /// two passes would agree. A slot's copy is opened the same way when
+    /// it is read in turn.
+    fn opened_as(&self, pass: u32, part: &[Read]) -> InferredType {
+        use InferredType as T;
+        fn shaped(t: &T) -> bool {
+            match t {
+                T::HashWithKeys { .. } | T::Sequence(_) => true,
+                T::Union(arms) => arms.iter().any(shaped),
+                T::Optional(t) | T::Open(t) | T::Hopefully(t) => shaped(t),
+                _ => false,
+            }
+        }
+        let named = |h: &Held, read: Read| -> Held {
+            let copy = h.open();
+            if !shaped(&copy) {
+                return h.clone();
+            }
+            let part = part.iter().cloned().chain([read]).collect();
+            Held::new(T::Pending { pass, so_far: Some(Box::new(copy.into_owned())), part }).hoped(h.is_hoped())
+        };
+        match self {
+            T::HashWithKeys { keys, rest, form } => T::HashWithKeys {
+                keys: keys.iter().map(|(k, v)| (k.clone(), v.as_ref().map(|h| named(h, Read::Key(k.clone()))))).collect(),
+                rest: rest.as_ref().map(|r| KeyRest { key: named(&r.key, Read::RestKey), value: named(&r.value, Read::RestValue) }),
+                form: *form,
+            },
+            T::Sequence(seq) => {
+                let (p, r, x) = seq.layout();
+                let slots: Vec<Held> = seq
+                    .slots()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, h)| {
+                        let at = match i {
+                            i if i < p => SlotAt::Prefix(i as u32),
+                            i if i < p + r => SlotAt::Rest { at: (i - p) as u32, of: r as u32 },
+                            i => SlotAt::Suffix { at: (i - p - r) as u32, of: x as u32 },
+                        };
+                        named(h, Read::Slot(seq.form, at))
+                    })
+                    .collect();
+                T::Sequence(seq.with_slots(slots.into()))
+            }
+            T::Union(arms) => T::Union(UnionArms(arms.iter().map(|a| a.opened_as(pass, part)).collect())),
+            T::Optional(t) => T::Optional(Box::new(t.opened_as(pass, part))),
+            T::Open(t) => T::Open(Box::new(t.opened_as(pass, part))),
+            T::Hopefully(t) => T::Hopefully(Box::new(t.opened_as(pass, part))),
+            t => t.clone(),
+        }
+    }
 }
 
 /// A shape of the enclosing [`Recursion`], by its place in `defs`.
@@ -283,7 +388,7 @@ impl InferredType {
     pub fn so_far(&self) -> std::borrow::Cow<'_, InferredType> {
         use std::borrow::Cow;
         match self {
-            InferredType::Pending { so_far: Some(t), .. } => Cow::Owned((**t).clone()),
+            InferredType::Pending { pass, so_far: Some(t), part } => Cow::Owned(t.opened_as(*pass, part)),
             InferredType::Pending { so_far: None, .. } => Cow::Owned(InferredType::Unknown),
             InferredType::Union(arms) if arms.iter().any(InferredType::is_pending) => {
                 let read: Vec<InferredType> = arms.iter().map(|a| a.so_far().into_owned()).collect();
@@ -311,7 +416,7 @@ impl InferredType {
     pub fn standing(self, order: &dyn TypeOrder) -> Option<InferredType> {
         match self {
             // A pass solved inside another stands on what the outer one holds so far.
-            InferredType::Pending { so_far, .. } => so_far.and_then(|t| t.standing(order)),
+            InferredType::Pending { pass, so_far, part } => so_far.and_then(|t| t.opened_as(pass, &part).standing(order)),
             InferredType::Union(arms) if arms.iter().any(InferredType::is_pending) => {
                 let read: Vec<InferredType> = arms.0.into_iter().filter_map(|a| a.standing(order)).collect();
                 super::types::join_all(&read, order)
@@ -327,7 +432,7 @@ impl InferredType {
     /// that copy one level deeper and no two passes agree.
     pub fn passes_standing(&self) -> Option<InferredType> {
         let named = |t: &InferredType| match t {
-            InferredType::Pending { pass, .. } => Some(InferredType::pending(*pass, None)),
+            InferredType::Pending { pass, part, .. } => Some(InferredType::Pending { pass: *pass, so_far: None, part: part.clone() }),
             _ => None,
         };
         match self {
@@ -357,14 +462,14 @@ impl InferredType {
     /// the pass hands the cycle that comes back round to it. What holds it
     /// holds the pass by name; what reads into it reads `so_far`.
     pub fn pending(pass: u32, so_far: Option<InferredType>) -> InferredType {
-        InferredType::Pending { pass, so_far: so_far.map(Box::new) }
+        InferredType::Pending { pass, so_far: so_far.map(Box::new), part: Vec::new() }
     }
 
     /// This value without the pass `pass` among the values it may be: a
     /// pass's own answer says nothing of itself (`μN. A | N` is `μN. A`).
     /// `None` when it was only that.
     pub fn without_pass(&self, pass: u32) -> Option<InferredType> {
-        let own = |t: &InferredType| matches!(t, InferredType::Pending { pass: p, .. } if *p == pass);
+        let own = |t: &InferredType| matches!(t, InferredType::Pending { pass: p, part, .. } if *p == pass && part.is_empty());
         match self {
             t if own(t) => None,
             InferredType::Union(arms) if arms.iter().any(own) => {
@@ -391,11 +496,12 @@ impl InferredType {
     }
 
     /// A value about to be held: a pass among the values it may be is held
-    /// by name, not as the pass has solved it so far.
+    /// by name, not as the pass has solved it so far. A part of one keeps
+    /// its copy (`InferredType::Pending`).
     fn held(self) -> InferredType {
         fn seeded(t: &InferredType) -> bool {
             match t {
-                InferredType::Pending { so_far, .. } => so_far.is_some(),
+                InferredType::Pending { so_far, part, .. } => so_far.is_some() && part.is_empty(),
                 InferredType::Union(arms) => arms.iter().any(seeded),
                 InferredType::Optional(t) | InferredType::Open(t) | InferredType::Hopefully(t) => {
                     seeded(t)
@@ -407,7 +513,7 @@ impl InferredType {
             return self;
         }
         match self {
-            InferredType::Pending { pass, .. } => InferredType::Pending { pass, so_far: None },
+            InferredType::Pending { pass, part, .. } if part.is_empty() => InferredType::Pending { pass, so_far: None, part },
             InferredType::Union(arms) => {
                 let mut arms: Vec<InferredType> = arms.0.into_iter().map(InferredType::held).collect();
                 arms.sort();
@@ -451,18 +557,52 @@ const PAIR: u32 = NODE | 1 << 30;
 /// The value of a pass that answered nothing, as a node of the graph: no
 /// value at all, which no slot holds and no join gains from.
 fn nothing() -> InferredType {
-    InferredType::Pending { pass: u32::MAX, so_far: None }
+    InferredType::Pending { pass: u32::MAX, so_far: None, part: Vec::new() }
 }
 
 fn placeholder(pass: u32) -> Held {
-    Held::raw(InferredType::Pending { pass, so_far: None })
+    Held::raw(placeholder_value(pass))
+}
+
+fn placeholder_value(pass: u32) -> InferredType {
+    InferredType::Pending { pass, so_far: None, part: Vec::new() }
 }
 
 fn placeholder_of(s: &Held) -> Option<u32> {
-    match s.term() {
-        InferredType::Pending { pass, .. } if pass & NODE != 0 => Some(*pass),
+    placeholder_in(s.term())
+}
+
+fn placeholder_in(t: &InferredType) -> Option<u32> {
+    match t {
+        InferredType::Pending { pass, .. } if pass & NODE != 0 && *pass != u32::MAX => Some(*pass),
         _ => None,
     }
+}
+
+/// The join of two graph nodes met as values: a read of a skeleton joins
+/// the slots it reads (`Graph::expand_node`), and their join is a node of
+/// the graph, as it is where two slots join (`join_held`). `None` outside
+/// a skeleton join, or for any other pair.
+pub(super) fn join_placeholders(a: &InferredType, b: &InferredType, order: &dyn TypeOrder) -> Option<InferredType> {
+    // One part of one pass, copied twice, is that part with either copy.
+    if let (
+        InferredType::Pending { pass, so_far: Some(x), part },
+        InferredType::Pending { pass: other, so_far: Some(y), part: other_part },
+    ) = (a, b)
+    {
+        return (pass == other && part == other_part && !part.is_empty()).then(|| InferredType::Pending {
+            pass: *pass,
+            so_far: Some(Box::new(super::types::join(x, y, order))),
+            part: part.clone(),
+        });
+    }
+    let (a, b) = (placeholder_in(a)?, placeholder_in(b)?);
+    PAIRS.with(|pairs| {
+        let mut pairs = pairs.borrow_mut();
+        let pairs = pairs.as_mut()?;
+        pairs.push((a, b));
+        Some(placeholder_value(PAIR | (pairs.len() as u32 - 1)))
+    })
 }
 
 thread_local! {
@@ -600,6 +740,8 @@ enum Source {
     Def(Shared<InferredType>, u32),
     /// The join of other nodes.
     Join(Vec<usize>),
+    /// What a read takes from a node.
+    Read(usize, Read),
 }
 
 struct Node {
@@ -629,6 +771,13 @@ struct Graph<'o, 't> {
     terms: HashMap<(usize, usize), usize, ahash::RandomState>,
     defs: HashMap<(usize, u32), usize, ahash::RandomState>,
     joins: HashMap<Vec<usize>, usize, ahash::RandomState>,
+    reads: HashMap<(usize, Read), usize, ahash::RandomState>,
+    /// What each read's reader took, as far as its pass was solved then.
+    copies: HashMap<usize, InferredType, ahash::RandomState>,
+    /// Every value a skeleton was made of. `terms` knows a slot by where
+    /// its term lies, and a copy's rest slots lie in the copy: freed, the
+    /// next value to lie there would be taken for the same node.
+    kept: Vec<InferredType>,
     /// The passes being closed over, each the node of its value.
     env: HashMap<u32, usize, ahash::RandomState>,
     /// Lists found to hold a recursion or a closing pass, or none.
@@ -660,6 +809,9 @@ impl<'o, 't> Graph<'o, 't> {
             terms: Default::default(),
             defs: Default::default(),
             joins: Default::default(),
+            reads: Default::default(),
+            copies: Default::default(),
+            kept: Vec::new(),
             env: Default::default(),
             recursive: Default::default(),
             def_names: Default::default(),
@@ -679,6 +831,9 @@ impl<'o, 't> Graph<'o, 't> {
     }
 
     fn term_node(&mut self, term: &InferredType, ctx: Option<&Shared<InferredType>>) -> usize {
+        if let Some(node) = self.closing(term) {
+            return node;
+        }
         match term {
             InferredType::Rec(r) => {
                 self.def_names.entry(r.defs.addr()).or_insert_with(|| r.names.clone());
@@ -688,7 +843,6 @@ impl<'o, 't> Graph<'o, 't> {
                 let defs = ctx.expect("a back-reference stands inside its recursion").clone();
                 self.def_node(&defs, i.0)
             }
-            InferredType::Pending { pass, .. } if self.env.contains_key(pass) => self.env[pass],
             _ => {
                 let key = (ctx.map_or(0, Shared::addr), term as *const InferredType as usize);
                 if let Some(&id) = self.terms.get(&key) {
@@ -736,6 +890,44 @@ impl<'o, 't> Graph<'o, 't> {
         id
     }
 
+    /// Is `pass` the name of a node of this graph: a pass being closed
+    /// over, or a slot of a skeleton?
+    fn closes(&self, pass: u32) -> bool {
+        self.env.contains_key(&pass) || (pass & NODE != 0 && pass != u32::MAX)
+    }
+
+    /// The node a name leads to: the closing pass's value, or the part of
+    /// it the name's reads take. The reader's copy is not that part's
+    /// value: joined in, each pass's answer would hold the one before.
+    fn closing(&mut self, t: &InferredType) -> Option<usize> {
+        let InferredType::Pending { pass, part, so_far } = t else { return None };
+        if let Some(p) = placeholder_in(t) {
+            return Some((p & !NODE) as usize);
+        }
+        let mut node = *self.env.get(pass)?;
+        for read in part {
+            node = self.read_node(node, read);
+        }
+        if let (false, Some(copy)) = (part.is_empty(), so_far) {
+            let order = self.order;
+            self.copies
+                .entry(node)
+                .and_modify(|held| *held = super::types::join(held, copy, order))
+                .or_insert_with(|| (**copy).clone());
+        }
+        Some(node)
+    }
+
+    fn read_node(&mut self, of: usize, read: &Read) -> usize {
+        let key = (of, read.clone());
+        if let Some(&id) = self.reads.get(&key) {
+            return id;
+        }
+        let id = self.push(Source::Read(of, read.clone()));
+        self.reads.insert(key, id);
+        id
+    }
+
     /// Does `v` hold a recursion, or a pass being closed over, at any depth?
     fn is_recursive(&mut self, v: &InferredType) -> bool {
         crate::model::stack::with_stack_headroom(|| self.holds_a_recursion(v))
@@ -745,8 +937,8 @@ impl<'o, 't> Graph<'o, 't> {
         use InferredType as T;
         match v {
             T::Rec(_) | T::RecVar(_) => true,
-            T::Pending { pass, so_far } => {
-                self.env.contains_key(pass) || so_far.as_deref().is_some_and(|t| self.is_recursive(t))
+            T::Pending { pass, so_far, .. } => {
+                self.closes(*pass) || so_far.as_deref().is_some_and(|t| self.is_recursive(t))
             }
             T::HashWithKeys { keys, rest, .. } => {
                 if rest.as_ref().is_some_and(|r| self.is_recursive(r.key.term()) || self.is_recursive(r.value.term())) {
@@ -781,11 +973,11 @@ impl<'o, 't> Graph<'o, 't> {
     /// `v` without the closing passes among the values it may be, and the
     /// nodes of those passes: such an arm is the pass's whole value beside
     /// the others, joined in once the pass's own head is known.
-    fn without_closing(&self, v: &InferredType, through: &mut Vec<usize>) -> Option<InferredType> {
+    fn without_closing(&mut self, v: &InferredType, through: &mut Vec<usize>) -> Option<InferredType> {
         use InferredType as T;
         match v {
-            T::Pending { pass, .. } => match self.env.get(pass) {
-                Some(&node) => {
+            T::Pending { .. } => match self.closing(v) {
+                Some(node) => {
                     through.push(node);
                     None
                 }
@@ -818,7 +1010,7 @@ impl<'o, 't> Graph<'o, 't> {
     fn closes_in_head(&self, v: &InferredType) -> bool {
         use InferredType as T;
         match v {
-            T::Pending { pass, .. } => self.env.contains_key(pass),
+            T::Pending { pass, .. } => self.closes(*pass),
             T::Union(arms) => arms.iter().any(|a| self.closes_in_head(a)),
             T::Optional(t) | T::Open(t) | T::Hopefully(t) => self.closes_in_head(t),
             T::Branded { base, .. } => self.closes_in_head(base),
@@ -834,11 +1026,18 @@ impl<'o, 't> Graph<'o, 't> {
         .unwrap_or_else(|| v.clone())
     }
 
+    /// The skeleton of `v`, which the graph keeps (`Graph::kept`).
+    fn skeleton_of(&mut self, v: InferredType, ctx: Option<&Shared<InferredType>>) -> InferredType {
+        let skel = self.skeleton(&v, ctx);
+        self.kept.push(v);
+        skel
+    }
+
     /// The skeleton of a node already expanded; an atom's is made here,
     /// since only a join reads into one.
     fn open_skel(&mut self, id: usize) -> Option<InferredType> {
         let skel = self.nodes[id].skel.clone().filter(|skel| *skel != nothing())?;
-        Some(if self.nodes[id].atom { self.skeleton(&skel, None) } else { skel })
+        Some(if self.nodes[id].atom { self.skeleton_of(skel, None) } else { skel })
     }
 
     /// The join of two skeletons: the lattice's own join of the heads, the
@@ -847,28 +1046,7 @@ impl<'o, 't> Graph<'o, 't> {
         let outer = PAIRS.with(|p| p.replace(Some(Vec::new())));
         let joined = join_traced(a, b, self.order, self.trace);
         let pairs = PAIRS.with(|p| p.replace(outer)).expect("set above");
-        if pairs.is_empty() {
-            return joined;
-        }
-        fn members(p: u32, pairs: &[(u32, u32)], out: &mut Vec<usize>) {
-            if p & PAIR == PAIR {
-                let (a, b) = pairs[(p & !PAIR) as usize];
-                members(a, pairs, out);
-                members(b, pairs, out);
-            } else {
-                out.push((p & !NODE) as usize);
-            }
-        }
-        joined
-            .map_slots(&mut |s| match placeholder_of(s) {
-                Some(p) if p & PAIR == PAIR => {
-                    let mut of = Vec::new();
-                    members(p, &pairs, &mut of);
-                    Some(placeholder(NODE | self.join_node(of) as u32).hoped(s.is_hoped()))
-                }
-                _ => None,
-            })
-            .unwrap_or(joined)
+        self.without_pairs(joined, &pairs)
     }
 
     fn expand(&mut self, id: usize) {
@@ -885,31 +1063,29 @@ impl<'o, 't> Graph<'o, 't> {
             source => source,
         };
         let (skel, atom) = match source {
-            Source::Term(v, ctx) => {
-                if !self.closes_in_head(&v) {
-                    match self.is_recursive(&v) {
-                        true => (self.skeleton(&v, ctx.as_ref()), false),
-                        false => (v, true),
-                    }
-                } else {
-                    let mut through = Vec::new();
-                    let rest = self.without_closing(&v, &mut through);
-                    let mut skel = rest.map(|rest| self.skeleton(&rest, ctx.as_ref()));
-                    for node in through {
-                        self.expand(node);
-                        // A pass reached again through nothing but its own
-                        // arms adds nothing to itself.
-                        if let Some(other) = self.open_skel(node) {
-                            skel = Some(match skel {
-                                Some(skel) => self.join_skel(&skel, &other),
-                                None => other,
-                            });
-                        }
-                    }
-                    (skel.unwrap_or_else(nothing), false)
+            Source::Term(v, ctx) => self.expand_term(v, ctx),
+            Source::Def(..) => unreachable!("read as its term above"),
+            // The read the reader made of the answer so far, made of the
+            // answer: its slots are this graph's nodes, so what it answers
+            // is a term over them.
+            Source::Read(of, read) => {
+                self.expand(of);
+                let read_of = self.open_skel(of).and_then(|skel| {
+                    let order = self.order;
+                    let outer = PAIRS.with(|p| p.replace(Some(Vec::new())));
+                    let got = read.of(&skel, order);
+                    let pairs = PAIRS.with(|p| p.replace(outer)).expect("set above");
+                    Some(self.without_pairs(got?, &pairs))
+                });
+                // A part of a value that is itself among the values the
+                // value may be (`$n = $n->{prev}` round a loop) has no head
+                // to read until its own is known: it is the reader's copy,
+                // and the pass runs again while that grows.
+                match read_of.or_else(|| self.nodes[of].expanding.then(|| self.copies.get(&id).cloned()).flatten()) {
+                    Some(v) => self.expand_term(v, None),
+                    None => (nothing(), false),
                 }
             }
-            Source::Def(..) => unreachable!("read as its term above"),
             Source::Join(members) => {
                 members.iter().for_each(|&m| self.expand(m));
                 if members.iter().all(|&m| self.nodes[m].atom) {
@@ -934,6 +1110,75 @@ impl<'o, 't> Graph<'o, 't> {
         node.skel = Some(skel);
         node.atom = atom;
         node.expanding = false;
+    }
+
+    fn expand_term(&mut self, v: InferredType, ctx: Option<Shared<InferredType>>) -> (InferredType, bool) {
+        if !self.closes_in_head(&v) {
+            return match self.is_recursive(&v) {
+                true => (self.skeleton_of(v, ctx.as_ref()), false),
+                false => (v, true),
+            };
+        }
+        let mut through = Vec::new();
+        let rest = self.without_closing(&v, &mut through);
+        self.kept.push(v);
+        let mut skel = rest.map(|rest| self.skeleton_of(rest, ctx.as_ref()));
+        for node in through {
+            self.expand(node);
+            // A pass reached again through nothing but its own
+            // arms adds nothing to itself.
+            if let Some(other) = self.open_skel(node) {
+                skel = Some(match skel {
+                    Some(skel) => self.join_skel(&skel, &other),
+                    None => other,
+                });
+            }
+        }
+        (skel.unwrap_or_else(nothing), false)
+    }
+
+    /// `v` with each join of two nodes a skeleton join asked for the node
+    /// of that join.
+    fn without_pairs(&mut self, v: InferredType, pairs: &[(u32, u32)]) -> InferredType {
+        if pairs.is_empty() {
+            return v;
+        }
+        fn members(p: u32, pairs: &[(u32, u32)], out: &mut Vec<usize>) {
+            if p & PAIR == PAIR {
+                let (a, b) = pairs[(p & !PAIR) as usize];
+                members(a, pairs, out);
+                members(b, pairs, out);
+            } else {
+                out.push((p & !NODE) as usize);
+            }
+        }
+        let mut node = |p: u32, g: &mut Self| {
+            let mut of = Vec::new();
+            members(p, pairs, &mut of);
+            NODE | g.join_node(of) as u32
+        };
+        // A read answers a slot's own value, so a pair may stand among the
+        // values at the head as well as in a slot.
+        fn at_head(v: &InferredType, f: &mut dyn FnMut(u32) -> u32) -> InferredType {
+            use InferredType as T;
+            match v {
+                T::Pending { .. } => match placeholder_in(v) {
+                    Some(p) if p & PAIR == PAIR => placeholder_value(f(p)),
+                    _ => v.clone(),
+                },
+                T::Union(arms) => T::Union(UnionArms(arms.iter().map(|a| at_head(a, f)).collect())),
+                T::Optional(t) => T::Optional(Box::new(at_head(t, f))),
+                T::Open(t) => T::Open(Box::new(at_head(t, f))),
+                T::Hopefully(t) => T::Hopefully(Box::new(at_head(t, f))),
+                t => t.clone(),
+            }
+        }
+        let v = at_head(&v, &mut |p| node(p, self));
+        v.map_slots(&mut |s| match placeholder_of(s) {
+            Some(p) if p & PAIR == PAIR => Some(placeholder(node(p, self)).hoped(s.is_hoped())),
+            _ => None,
+        })
+        .unwrap_or(v)
     }
 
     fn kids_of(&self, id: usize) -> Vec<usize> {
