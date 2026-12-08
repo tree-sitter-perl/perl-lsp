@@ -51,9 +51,7 @@ impl Parse {
 /// (`rows`) or parse it, keep what the tier may hold
 /// (`IndexCore::tier_providers`), persist those path-keyed, and land them
 /// (`IndexCore::land_providers`). `strip` is the eviction switch; a copy
-/// strips only once its row is on disk. Returns the whole copies (what a
-/// descent reads — the strip drops the bag; `None` for a restamp, whose
-/// descent was asked when it first landed) and the stored ones.
+/// strips only once its row is on disk.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn land_module(
     core: &IndexCore,
@@ -64,21 +62,22 @@ pub(crate) fn land_module(
     parse: &mut Parse,
     prepared: &mut Prepared,
     strip: bool,
-) -> (Option<Providers>, Option<Providers>) {
+) -> Landing {
     let located = located_as(map, module_name);
     if let Some(held) = core.restamp_placed(&located, module_name, map_gen) {
         core.place_members(map, module_name, &located, map_gen);
-        return (None, Some(held));
+        return Landing { whole: None, stored: Some(held), returned: Vec::new() };
     }
     let parsed = parse_providers(module_name, located.clone(), parse, prepared, rows);
     let whole = core.tier_providers(parsed);
-    let (persisted, surfaces) = match &whole {
+    let (persisted, mut surfaces) = match &whole {
         Some(providers) => persist_providers(rows, providers),
         None => (false, Default::default()),
     };
+    let returned = whole.as_ref().map(|w| returned_classes(w, &mut surfaces)).unwrap_or_default();
     let stored = core.land_providers(module_name, whole.clone(), persisted, surfaces, strip, map_gen, PlacedAs::Identity, parse.door());
     core.place_members(map, module_name, &located, map_gen);
-    (whole, stored)
+    Landing { whole, stored, returned }
 }
 
 /// THE landing of one file the map loads by path (`Ask::File`: Composer's
@@ -99,10 +98,10 @@ pub(crate) fn land_file(
     parse: &mut Parse,
     prepared: &mut Prepared,
     strip: bool,
-) -> (Option<Providers>, Option<Providers>) {
+) -> Landing {
     let label = path.to_string_lossy().into_owned();
     let Some(whole) = core.tier_providers(parse_providers(&label, vec![path.clone()], parse, prepared, rows)) else {
-        return (None, None);
+        return Landing::default();
     };
     let mut names: Vec<(String, PlacedAs)> = Vec::new();
     for name in map.locate(&Ask::File(path.clone())).into_iter().filter_map(|l| l.loads_as) {
@@ -121,14 +120,45 @@ pub(crate) fn land_file(
         }
     }
     let Some(((first, first_as), rest)) = names.split_first() else {
-        return (None, None);
+        return Landing::default();
     };
-    let (persisted, surfaces) = persist_providers(rows, &whole);
+    let (persisted, mut surfaces) = persist_providers(rows, &whole);
+    let returned = returned_classes(&whole, &mut surfaces);
     let stored = core.land_providers(first, Some(whole.clone()), persisted, surfaces, strip, map_gen, *first_as, parse.door());
     for (name, placed_as) in rest {
         core.place_name(path, name, *placed_as, 0, map_gen);
     }
-    (Some(whole), stored)
+    Landing { whole: Some(whole), stored, returned }
+}
+
+/// What one landing hands its caller: the whole copies (what a descent
+/// reads — the strip drops the bag; `None` for a restamp, whose descent was
+/// asked when it first landed), the stored ones, and the classes the landed
+/// files' callables return (`Surface::returned_classes`).
+#[derive(Default)]
+pub(crate) struct Landing {
+    pub(crate) whole: Option<Providers>,
+    pub(crate) stored: Option<Providers>,
+    pub(crate) returned: Vec<String>,
+}
+
+/// The classes a landing's files return, read off each file's surface: the
+/// one its row describes, else projected from the whole copy here, once,
+/// and handed on for the landing to record. A lexical sub is no part of a
+/// surface, so its stated return is asked of the copy itself.
+fn returned_classes(whole: &Providers, surfaces: &mut crate::index::module_index::Surfaces) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for m in whole {
+        if !surfaces.contains_key(&m.path) && !m.analysis.bag_is_evicted() {
+            crate::util::ghost_stats::count("dependency.surface_projected");
+            surfaces.insert(m.path.clone(), crate::model::surface::Surface::project(&m.analysis));
+        }
+        if let Some(s) = surfaces.get(&m.path) {
+            out.extend(s.returned_classes().map(str::to_string));
+        }
+        out.extend(stated_return_classes(&m.analysis, StatedSubs::Lexical));
+    }
+    out
 }
 
 /// Persist each file of a landing, keeping the surface each row describes

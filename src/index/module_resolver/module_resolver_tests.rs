@@ -721,7 +721,7 @@ fn a_landing_reads_the_files_row_in_place_of_parsing_it() {
     let mut parser = Parse::Hub(create_parser());
 
     let core = IndexCore::new();
-    let (_, stored) = land_module(&core, Some(&conn), &inc, 1, "Row::Cached", &mut parser, &mut Prepared::new(), false);
+    let stored = land_module(&core, Some(&conn), &inc, 1, "Row::Cached", &mut parser, &mut Prepared::new(), false).stored;
     assert!(stored.is_some());
     let canon = crate::util::canonical_path::CanonicalPath::resolve(pm.clone());
     let (key, source): (String, String) = conn
@@ -735,11 +735,11 @@ fn a_landing_reads_the_files_row_in_place_of_parsing_it() {
     std::fs::write(&pm, "package Row::Cached;\nsub bb { 1 }\n1;\n").unwrap();
     std::fs::File::options().write(true).open(&pm).unwrap().set_modified(mtime).unwrap();
     let core = IndexCore::new();
-    let (whole, _) = land_module(&core, Some(&conn), &inc, 1, "Row::Cached", &mut parser, &mut Prepared::new(), false);
+    let whole = land_module(&core, Some(&conn), &inc, 1, "Row::Cached", &mut parser, &mut Prepared::new(), false).whole;
     let names: Vec<String> = whole.unwrap()[0].analysis.symbols().iter().map(|s| s.name.clone()).collect();
     assert!(names.iter().any(|n| n == "aa") && !names.iter().any(|n| n == "bb"), "{names:?}");
 
-    let (_, missed) = land_module(&core, Some(&conn), &inc, 1, "Row::Absent", &mut parser, &mut Prepared::new(), false);
+    let missed = land_module(&core, Some(&conn), &inc, 1, "Row::Absent", &mut parser, &mut Prepared::new(), false).stored;
     assert!(missed.is_none());
     let rows: i64 = conn.query_row("SELECT COUNT(*) FROM modules", [], |r| r.get(0)).unwrap();
     assert_eq!(rows, 1, "a miss is never remembered");
@@ -786,7 +786,7 @@ fn a_prepared_batch_lands_what_a_serial_one_does() {
         for ask in &batch {
             let Ask::Name(n) = ask else { unreachable!() };
             for m in landing_names(core, &map, n) {
-                let (whole, _) = land_module(core, Some(&conn), &map, 1, &m, &mut parse, prepared, false);
+                let whole = land_module(core, Some(&conn), &map, 1, &m, &mut parse, prepared, false).whole;
                 for cm in whole.into_iter().flatten() {
                     let mut syms: Vec<String> = cm.analysis.symbols().iter().map(|s| s.name.clone()).collect();
                     syms.sort();
