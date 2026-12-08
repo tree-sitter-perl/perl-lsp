@@ -426,6 +426,29 @@ fn a_shape_grown_from_a_pass_is_still_the_pass() {
     assert_eq!(InferredType::pending(7, None).spread(&Unordered), None);
 }
 
+/// A part of a pass that is itself among the values the pass may be
+/// (`$n = $n->{prev}` round a loop) is the reader's copy, and the pass's
+/// value is the same whether the close reaches the pass or the part first:
+/// a remembered answer that is the part is closed over before the pass.
+#[test]
+fn a_part_among_its_passes_values_closes_the_same_from_either_end() {
+    use crate::model::file_analysis::recursion::Read;
+    let leaf = tower(1, InferredType::String);
+    let whole = InferredType::HashWithKeys {
+        keys: vec![("prev".to_string(), Some(Held::new(leaf.clone())))].into(),
+        rest: None,
+        form: crate::model::file_analysis::ListForm::Ref,
+    };
+    let part = InferredType::Pending { pass: 7, so_far: Some(Box::new(leaf.clone())), part: vec![Read::Key("prev".to_string())] };
+    let body = InferredType::Union(UnionArms(vec![whole.clone(), part.clone()]));
+    let alone = close_pass(7, Some(&body), &[], &Default::default(), &Unordered);
+    let held = close_pass(7, Some(&body), &[&part], &Default::default(), &Unordered);
+    let value = alone.value.expect("closed");
+    assert_eq!(value, join(&whole, &leaf, &Unordered), "{}", format_type_shape(&value));
+    assert_eq!(held.value.as_ref(), Some(&value));
+    assert_eq!(held.holders, vec![Some(leaf)]);
+}
+
 /// Two recursions through a list join into the recursion through the
 /// joined list: the lists are one arm by their layouts, decided before
 /// either slot is solved, so the join is the same value however often it
@@ -514,9 +537,11 @@ fn unlike_recursions_in_one_value() {
             "any",
             "String|Sequence<String, Sequence<String>|Sequence<String, μT1. Sequence<String>|Sequence<String, T1>>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2, T2>, T2>…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, f: Hopefully<μT3. Sequence<{ f: T3 }>>, next: Hopefully<μT4. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, next: Hopefully<T4> }> }",
         ),
+        // The recursions `again` holds are the ones `v` holds, so the
+        // text names them once, though each lies in its own answer.
         (
             "ternaries",
-            "{ v: Sequence<String, (Sequence<String>|Sequence<String, μT1. Sequence<String>|Sequence<String, T1>>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2, T2>, T2>|…)…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<μT3. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T3> }>, … }, again: μT4. Maybe<{ v: Sequence<String, (Sequence<String>|Sequence<String, μT5. Sequence<String>|Sequence<String, T5>>|Sequence<String, μT6. Sequence<String>|Sequence<String, T6, T6>, T6>|…)…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<μT7. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T7> }>, … }, again: T4 }> }",
+            "{ v: Sequence<String, (Sequence<String>|Sequence<String, μT1. Sequence<String>|Sequence<String, T1>>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2, T2>, T2>|…)…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<μT3. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T3> }>, … }, again: μT4. Maybe<{ v: Sequence<String, (Sequence<String>|Sequence<String, T1>|Sequence<String, T2, T2>|…)…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T3>, … }, again: T4 }> }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");

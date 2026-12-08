@@ -774,6 +774,8 @@ struct Graph<'o, 't> {
     reads: HashMap<(usize, Read), usize, ahash::RandomState>,
     /// What each read's reader took, as far as its pass was solved then.
     copies: HashMap<usize, InferredType, ahash::RandomState>,
+    /// The reads whose own value waits on the head they read.
+    awaiting: std::collections::HashSet<usize, ahash::RandomState>,
     /// Every value a skeleton was made of. `terms` knows a slot by where
     /// its term lies, and a copy's rest slots lie in the copy: freed, the
     /// next value to lie there would be taken for the same node.
@@ -812,6 +814,7 @@ impl<'o, 't> Graph<'o, 't> {
             reads: Default::default(),
             copies: Default::default(),
             kept: Vec::new(),
+            awaiting: Default::default(),
             env: Default::default(),
             recursive: Default::default(),
             def_names: Default::default(),
@@ -1069,7 +1072,9 @@ impl<'o, 't> Graph<'o, 't> {
             // answer: its slots are this graph's nodes, so what it answers
             // is a term over them.
             Source::Read(of, read) => {
+                self.awaiting.insert(id);
                 self.expand(of);
+                self.awaiting.remove(&id);
                 let read_of = self.open_skel(of).and_then(|skel| {
                     let order = self.order;
                     let outer = PAIRS.with(|p| p.replace(Some(Vec::new())));
@@ -1126,8 +1131,15 @@ impl<'o, 't> Graph<'o, 't> {
         for node in through {
             self.expand(node);
             // A pass reached again through nothing but its own
-            // arms adds nothing to itself.
-            if let Some(other) = self.open_skel(node) {
+            // arms adds nothing to itself. A part reached while it waits
+            // on the head it reads is the reader's copy, as that head is
+            // to a part reached from it: the same value whichever of the
+            // two the walk came to first.
+            let other = match self.open_skel(node) {
+                None if self.awaiting.contains(&node) => self.copy_skel(node),
+                other => other,
+            };
+            if let Some(other) = other {
                 skel = Some(match skel {
                     Some(skel) => self.join_skel(&skel, &other),
                     None => other,
@@ -1135,6 +1147,16 @@ impl<'o, 't> Graph<'o, 't> {
             }
         }
         (skel.unwrap_or_else(nothing), false)
+    }
+
+    /// The head of the copy the reader of `read` took. The copy is set
+    /// aside meanwhile: a copy that leads back to its own read adds
+    /// nothing to itself.
+    fn copy_skel(&mut self, read: usize) -> Option<InferredType> {
+        let copy = self.copies.remove(&read)?;
+        let (skel, atom) = self.expand_term(copy.clone(), None);
+        self.copies.insert(read, copy);
+        (skel != nothing()).then(|| if atom { self.skeleton_of(skel, None) } else { skel })
     }
 
     /// `v` with each join of two nodes a skeleton join asked for the node
