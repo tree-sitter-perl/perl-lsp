@@ -1378,9 +1378,20 @@ impl QueryState {
         PathAnswers { memo, fan_outs }
     }
 
-    /// Drop what the pass remembered through `at`, and take back what
-    /// `set_aside_answers_through` set aside.
-    fn restore_answers_through(&mut self, at: u32, aside: PathAnswers) {
+    /// Take back what `set_aside_answers_through` set aside. A pass that
+    /// ran on the fixed point read the seed the frame answers, so what it
+    /// remembered through `at` stands, ahead of what earlier passes said;
+    /// any other pass's is dropped.
+    fn restore_answers_through(&mut self, at: u32, aside: PathAnswers, fixed: bool) {
+        if fixed {
+            for (k, v) in aside.memo {
+                self.memo.entry(k).or_insert(v);
+            }
+            for (k, v) in aside.fan_outs {
+                self.fan_out_memo.entry(k).or_insert(v);
+            }
+            return;
+        }
         self.memo.retain(|_, (_, _, taint)| *taint > at);
         self.fan_out_memo.retain(|_, (_, _, taint)| *taint > at);
         self.memo.extend(aside.memo);
@@ -2690,9 +2701,9 @@ impl ReducerRegistry {
             let body = self.query_rec_body(bag, q, pos, state);
             let next = self.apply_brand_overlays(bag, q, body, state);
             state.frame_seeds.remove(&pos);
-            state.restore_answers_through(pos, aside);
             state.recurs_at.remove(&pos);
             let ReducedValue::Type(t) = next else {
+                state.restore_answers_through(pos, aside, false);
                 state.short = true;
                 crate::util::ghost_stats::count_by("frame.recurrence_passes", rounds);
                 return next;
@@ -2700,12 +2711,15 @@ impl ReducerRegistry {
             // A pass that answers only its own recurrence adds nothing: it
             // ran on the fixed point.
             let Some(t) = t.without_pass(name) else {
+                state.restore_answers_through(pos, aside, true);
                 solved = true;
                 break;
             };
             let joined = crate::model::file_analysis::join(&seed, &t, order);
             let joined_so_far = settled_so_far(name, &joined, order);
-            if joined_so_far == so_far {
+            let fixed = joined_so_far == so_far;
+            state.restore_answers_through(pos, aside, fixed);
+            if fixed {
                 solved = true;
                 break;
             }
@@ -5326,7 +5340,6 @@ impl ReducerRegistry {
                         .collect();
                     state.low_cut = outer_low.min(state.low_cut);
                     state.join_seeds.remove(&join);
-                    state.restore_answers_through(join, aside);
                     // A pass that leaves an arm untyped makes the join
                     // untyped; one that adds nothing the seed holds is the
                     // fixed point. A union widens past its arm cap and an
@@ -5340,6 +5353,8 @@ impl ReducerRegistry {
                         super::reducers::join_arms_at(q.attachment, &[std::slice::from_ref(&seed), &named].concat(), order)
                     });
                     let next = next.map(|next| (settled_so_far(name, &next, order), next));
+                    let fixed = next.as_ref().is_some_and(|(next_so_far, _)| *next_so_far == so_far);
+                    state.restore_answers_through(join, aside, fixed);
                     match next {
                         Some((next_so_far, next)) if next_so_far != so_far && rounds < MAX_LOOP_PASSES => {
                             seed = next;

@@ -524,3 +524,23 @@ fn a_list_assignment_into_an_accessors_slot_builds() {
     let fa = build_fa("package C; sub new { bless {}, shift } sub stash { $_[0]{s} //= {} }\nsub f { my $c = shift; (my $u, $c->stash->{back}) = (1, 2); $u }\n");
     assert!(fa.symbols().iter().any(|s| s.name == "f"));
 }
+
+/// A read inside a recursion answers the same asked first or after the
+/// recursion has been solved under one memo: what the memo keeps from the
+/// passes is the fixed point's, never the first pass's.
+#[test]
+fn a_read_inside_a_solved_recursion_is_its_fixed_points() {
+    let src = "\
+package W;
+sub new { bless {}, shift }
+sub walk { my ($s, $d) = @_; return ('leaf', $s) unless $d; my @r = $s->walk($d - 1); my $first = $r[0]; my $second = $r[1];
+  return ($first, $s, $second) }
+1;
+";
+    let fa = build_fa(src);
+    let fresh = (at(&fa, "$first", 3), at(&fa, "$second", 3));
+    let _scope = crate::model::witnesses::FoldMemoScope::enter();
+    let _ = fa.sub_return_type_at_arity("walk", None);
+    assert_eq!((at(&fa, "$first", 3), at(&fa, "$second", 3)), fresh);
+    assert_eq!(fresh.0, "String|…");
+}
