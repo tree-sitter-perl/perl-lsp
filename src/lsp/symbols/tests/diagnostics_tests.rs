@@ -1525,3 +1525,39 @@ fn unchecked_reads_fire_only_when_enabled_and_unguarded() {
     assert_eq!(key.len(), 1, "{:?}", key.iter().map(|d| &d.message).collect::<Vec<_>>());
     assert_eq!(key[0].range.start.line, 25);
 }
+
+/// A list or hash read out of a stored place is open to writes no file in
+/// hand makes: its length is a lower bound, its keys a subset.
+const STORED_READS_SRC: &str = r#"package Basket;
+use Mojo::Base -base;
+has items => sub { [] };
+sub new_conf { my $class = shift; return bless { conf => { a => 1 } }, $class }
+sub first_name {
+    my ($self) = @_;
+    $self->items->[0]->name;
+    my $items = $self->items;
+    $items->[0]->name;
+    my $h = $self->{conf};
+    my $missing = $h->{nokey};
+    my @l = (1);
+    my $past = $l[3];
+    return $past->w;
+}
+1;
+"#;
+
+#[test]
+fn a_read_past_a_stored_list_or_hash_is_not_a_proven_miss() {
+    let analysis = parse_analysis(STORED_READS_SRC);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = collect_diagnostics(&analysis, &module_index, Default::default());
+    let found: Vec<(String, u32)> = diags
+        .iter()
+        .filter_map(|d| match &d.code {
+            Some(NumberOrString::String(c)) if c == "undef-deref" || c == "unknown-hash-key" => Some((c.clone(), d.range.start.line)),
+            _ => None,
+        })
+        .collect();
+    // Only the list written where it is read is known to end.
+    assert_eq!(found, [("undef-deref".to_string(), 13)]);
+}

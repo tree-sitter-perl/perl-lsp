@@ -2901,8 +2901,9 @@ class A:
 ";
     let fa = py_in(src, None);
     let shown = fa.inferred_type_via_bag("o", Point::new(9, 8)).map(|t| fa.render_type(&t)).unwrap_or_default();
-    // `set` may not have run: `b` is hoped for.
-    assert_eq!(shown, "{ a: Numeric, b: Hopefully<String> }");
+    // `set` may not have run: `b` is hoped for, and a read out of a member
+    // is open to writes this file does not see.
+    assert_eq!(shown, "{ a: Numeric, b: Hopefully<String>, … }");
 }
 
 #[test]
@@ -2968,4 +2969,22 @@ def f(d: dict[str, int]):
     assert_eq!(shown("a", 8, 8), "String");
     assert_eq!(shown("w", 9, 11), "Item");
     assert_eq!(shown("ys", 10, 4), "list[Item]");
+}
+
+#[test]
+fn an_open_tuple_read_out_of_a_member_ends_as_an_open_shape_does() {
+    let src = "\
+class A:
+    def __init__(self):
+        self.pair = ('a', 1)
+        self.opts = {'a': 1}
+
+    def get(self):
+        p = self.pair
+        o = self.opts
+        return o
+";
+    let fa = py_in(src, None);
+    let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(8, 8)).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!((shown("p"), shown("o")), ("tuple[String, Numeric, …]".to_string(), "{ a: Numeric, … }".to_string()));
 }

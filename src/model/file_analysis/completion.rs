@@ -1448,6 +1448,12 @@ struct TypeRender<'v> {
     friendly: std::collections::HashMap<String, (usize, u32)>,
 }
 
+/// Written slots, then any number of values nothing types: a tuple code
+/// out of sight may have added to.
+fn open_tuple(seq: &super::Seq) -> bool {
+    !seq.prefix().is_empty() && seq.suffix().is_empty() && matches!(seq.rest(), [one] if matches!(*one.term(), InferredType::Unknown))
+}
+
 /// A shared list's key in the tables: no recursion has this many shapes.
 const LIST: u32 = u32::MAX;
 
@@ -1495,7 +1501,7 @@ impl<'v> TypeRender<'v> {
             InferredType::Sequence(seq) if seq.prefix().is_empty() && seq.suffix().is_empty() && seq.rest().len() == 1 => {
                 CarrierKind::List
             }
-            InferredType::Sequence(seq) if seq.rest().is_empty() => CarrierKind::Tuple,
+            InferredType::Sequence(seq) if seq.rest().is_empty() || open_tuple(seq) => CarrierKind::Tuple,
             InferredType::HashWithKeys { keys, rest: Some(rest), .. }
                 if keys.is_empty()
                     && !(matches!(rest.key.term(), InferredType::Unknown)
@@ -1736,11 +1742,17 @@ impl<'v> TypeRender<'v> {
                         return TypeLabel::wrapped(sp.open, [r.fmt_held(&seq.rest()[0])], "", sp.close);
                     }
                     let rest = seq.prefix().len()..seq.prefix().len() + seq.rest().len();
+                    // A tuple with room past its slots ends as the
+                    // language's open shape does.
+                    let open_end = carrier.is_some() && open_tuple(seq);
                     let mut parts: Vec<TypeLabel> = elems
                         .iter()
                         .take(SEQUENCE_SHOWN)
                         .enumerate()
                         .map(|(i, e)| {
+                            if open_end && i + 1 == rest.end {
+                                return TypeLabel::text("…");
+                            }
                             let label = r.fmt_held(e);
                             if !rest.is_empty() && i + 1 == rest.end {
                                 // An open rest slot ends in its own `…`:

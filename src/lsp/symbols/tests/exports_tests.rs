@@ -1218,7 +1218,7 @@ my $silent = $taken{anything};
 /// re-keyed to the grandparent — a hop the candidate fan-out's on-path skip
 /// must not take with it.
 #[test]
-fn test_unknown_key_diagnostic_through_parent_file_ancestry() {
+fn a_slot_shape_reads_open_through_parent_file_ancestry() {
     let module = |name: &str, src: &str| {
         Some(std::sync::Arc::new(crate::index::module_index::CachedModule::new(
             crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from(format!("/fake/{name}.pm"))),
@@ -1247,18 +1247,20 @@ sub new { my $class = shift; my $self = Grand->new(); $self->{_area} = { _layout
         "\
 package Kid;
 our @ISA = qw(Base);
-sub draw { my $self = shift; return $self->{_area}->{_typo} }
+sub draw { my $self = shift; my $area = $self->{_area}; return $area->{_typo} }
 1;
 ",
     );
+    let area = analysis.inferred_type_via_bag_ctx("$area", crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 2, column: 60 }), Some(&idx));
+    assert_eq!(area.as_ref().map(crate::model::file_analysis::format_type_shape).as_deref(), Some("{ _layout: Numeric, … }"));
+    // A slot is open to writes no file in hand makes, so a key Base
+    // never wrote is not a typo.
     let diags = collect_diagnostics(&analysis, &idx, DiagnosticOptions::default());
-    let keys: Vec<&str> = diags
-        .iter()
-        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unknown-hash-key"))
-        .map(|d| d.message.as_str())
-        .collect();
-    assert_eq!(keys.len(), 1, "the typo against Base's slot shape: {:?}", keys);
-    assert!(keys[0].contains("'_typo'") && keys[0].contains("_layout"), "{:?}", keys);
+    assert!(
+        !diags.iter().any(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unknown-hash-key")),
+        "{:?}",
+        diags
+    );
 }
 
 /// Expression-base spelling: `cfg()->{kye}` hints off the producer's
