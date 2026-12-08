@@ -350,6 +350,11 @@ impl<'a> Builder<'a> {
                 Some(WitnessPayload::Edge(WitnessAttachment::Expr(node_to_span(operand))))
             }
 
+            // TODO(scalar-reverse): `reverse` read as one value joins its
+            // operands into one reversed string (`my $s = reverse $x`); it is
+            // typed as the list whatever the demand. Rule: under a scalar
+            // demand the list operator gives what the builtin table says it
+            // gives as one value.
             // `map` / `grep` / `sort` over a list, `keys` / `values` /
             // `each` / `reverse` over what they are given: a list made from
             // that one, at the read.

@@ -31,6 +31,11 @@ impl<'a> Builder<'a> {
                 // A deref's block (`@{ f() }`, `${ f() }`) gives the
                 // reference it derefs: its last statement is read as one value.
                 Kind::ExpressionStatement if self.ends_deref_block(parent) => return scalar,
+                // TODO(block-value-demand): a statement ending a `do` /
+                // `eval` block takes the demand of the `do` / `eval` itself,
+                // one ending a `map` callback is list and a `grep` / `sort`
+                // block scalar; today it reads as void. Nothing reads a block's
+                // value yet, so nothing answers wrong; it lands with the read.
                 Kind::ExpressionStatement => {
                     return Some(match self.is_tail_statement(parent) {
                         true => SiteDemand::Caller,
