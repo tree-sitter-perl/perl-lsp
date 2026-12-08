@@ -524,6 +524,11 @@ fn completion_items_native(
                 let invocant_text = receiver.receiver_text.as_deref().unwrap_or("");
                 analysis.complete_methods(invocant_text, point, Some(module_index))
             });
+            if receiver.receiver_text.as_deref().is_some_and(|t| analysis.invocant_names_class(t, point, Some(module_index))) {
+                for rank in member_cands.iter_mut().filter_map(|c| c.member_rank.as_mut()) {
+                    rank.on_class_receiver();
+                }
+            }
             held_back = hold_back_members(&mut member_cands, prefix);
             member_cands
         }

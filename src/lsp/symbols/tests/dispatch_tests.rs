@@ -1432,3 +1432,29 @@ fn sig_help_on_an_unknown_name_is_the_enclosing_calls() {
     assert!(s.signatures[0].label.starts_with("foo("), "{}", s.signatures[0].label);
     assert_eq!(s.active_parameter, Some(0));
 }
+
+/// On a receiver that is a class, the class's own methods (a constructor,
+/// a sub whose invocant is `$class`) come first; on an instance, the list
+/// keeps its usual order.
+#[test]
+fn a_class_receiver_lists_class_methods_first() {
+    let ranked = |src_with_marker: &str| -> Vec<String> {
+        let at = src_with_marker.find('^').expect("marker");
+        let src = src_with_marker.replacen('^', "", 1);
+        let before = &src[..at];
+        let line = before.matches('\n').count() as u32;
+        let character = (at - before.rfind('\n').map_or(0, |i| i + 1)) as u32;
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(&src, None).unwrap();
+        let analysis = served(&tree, &src);
+        let idx = ModuleIndex::new_for_test();
+        let mut items = completion_items_for_test(&analysis, &tree, &src, Position { line, character }, &idx, None);
+        items.sort_by(|a, b| a.sort_text.cmp(&b.sort_text));
+        items.into_iter().map(|i| i.label).filter(|l| ["alpha", "from_text", "new", "zeta"].contains(&l.as_str())).collect()
+    };
+    let class = "package Shop;\nsub new { my $class = shift; bless {}, $class }\nsub from_text { my ($class, $t) = @_; $class->new }\nsub alpha { my $self = shift; }\nsub zeta { my ($self) = @_; }\n";
+    assert_eq!(ranked(&format!("{class}package main;\nShop->^;\n")), ["from_text", "new", "alpha", "zeta"]);
+    assert_eq!(ranked(&format!("{class}package Shop;\n__PACKAGE__->^;\n")), ["from_text", "new", "alpha", "zeta"]);
+    assert_eq!(ranked(&format!("{class}package main;\nmy $s = Shop->new;\n$s->^;\n")), ["alpha", "from_text", "new", "zeta"]);
+}

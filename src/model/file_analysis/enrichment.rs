@@ -283,7 +283,7 @@ impl FileAnalysis {
                     attributes: Vec::new(),
                     // A plugin names what it emits as Perl names it, so the
                     // name says what the builder's mint says it does.
-                    flags: crate::model::conventions::sub_name_flags(gs.kind, &gs.name),
+                    flags: crate::model::conventions::sub_flags(gs.kind, &gs.name, &gs.detail),
                     member_space: None,
                     declared_with: None,
                     deref_stack: Vec::new(),

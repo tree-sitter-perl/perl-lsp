@@ -116,11 +116,18 @@ pub enum ImportFact {
 }
 
 /// Where a receiver's member stands among the others, compared after its
-/// priority tier and before its label: what the project declares before
-/// what a dependency does, then a public name before one the runtime calls
-/// before an internal one, then the nearer class before the farther.
+/// priority tier and before its label: on a class receiver, the class's
+/// own methods first; then what the project declares before what a
+/// dependency does, then a public name before one the runtime calls before
+/// an internal one, then the nearer class before the farther.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemberRank {
+    /// Called on the class, not an instance (`SymbolFlags::STATIC`, or a
+    /// constructor).
+    pub class_level: bool,
+    /// The receiver is a class and this member is the class's: set by the
+    /// asker that knows the receiver (`MemberRank::on_class_receiver`).
+    pub fits_receiver: bool,
     pub declared: FileRole,
     pub role: NameRole,
     /// Inheritance edges from the receiver's class to the declaring one.
@@ -171,6 +178,8 @@ impl MemberPlace {
 
     pub fn rank(self, flags: SymbolFlags) -> Option<MemberRank> {
         Some(MemberRank {
+            class_level: flags.intersects(SymbolFlags::STATIC | SymbolFlags::CONSTRUCTOR),
+            fits_receiver: false,
             declared: self.declared,
             role: NameRole::of(flags),
             depth: u16::try_from(self.depth).unwrap_or(u16::MAX),
@@ -185,13 +194,20 @@ impl MemberRank {
         self.declared == FileRole::Dependency && self.role == NameRole::Internal
     }
 
+    /// Ranked for a receiver that is a class: its class-level members
+    /// come first.
+    pub fn on_class_receiver(&mut self) {
+        self.fits_receiver = self.class_level;
+    }
+
     /// The rank as sort text, in the order it compares.
     pub fn sort_key(&self) -> String {
         let declared = match self.declared {
             FileRole::Workspace => 0,
             FileRole::Dependency => 1,
         };
-        format!("{declared}{}{:03}", self.role as u8, self.depth.min(999))
+        let fits = u8::from(!self.fits_receiver);
+        format!("{fits}{declared}{}{:03}", self.role as u8, self.depth.min(999))
     }
 }
 
