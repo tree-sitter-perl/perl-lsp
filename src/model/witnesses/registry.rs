@@ -441,9 +441,9 @@ struct Taint;
 
 impl Taint {
     const CLEAN: u32 = u32::MAX;
-    /// Shaped by a frame above the answer's own. Which frame is not kept, so
-    /// a reuse claims the shallowest one it could be: the root, whose answer
-    /// is a fresh query by definition.
+    /// Shaped by a frame above the answer's own. The per-query memo keeps
+    /// which (`QueryState::memo`); every other reuse claims the shallowest
+    /// one it could be: the root, whose answer is a fresh query by definition.
     const PATH: u32 = 1;
     /// The depth cap fired beneath it: no frame above is complete either.
     const TRUNCATED: u32 = 0;
@@ -456,6 +456,12 @@ impl Taint {
 /// and a bag moved or cloned keeps its generation, so the passes over one
 /// analysis share answers wherever its bag lives.
 type FoldMemoKey = (VisitedKey, FrameworkFact, Option<super::reducers::CallArgsKey>, usize);
+
+/// A per-query memo entry filed under the frame that shaped it.
+enum CutEntry {
+    Memo(PathMemoKey),
+    FanOut((FanOutKey, Option<super::reducers::ArgTypes>)),
+}
 
 /// What the fold memo may hold before it empties: entries die with their
 /// generation, but within one a file can store an answer per attachment, and
@@ -1048,12 +1054,16 @@ pub(super) struct QueryState {
     /// A memo hit skips the subtree, and with it the `note_exit` calls it
     /// would have made, so the entry carries them and the hit replays them.
     ///
-    /// The taint is the `low_cut` a hit replays (`Taint`): `CLEAN` for a
-    /// value no frame above it shaped, which is what a fresh query of the key
-    /// computes. Any other value depends on the path it was reached from, so
-    /// it may be reused inside this query (the memo always has) but never by
-    /// another one.
+    /// The taint is the `low_cut` a hit replays: `CLEAN` for a value no
+    /// frame above it shaped, which is what a fresh query of the key
+    /// computes; for one a frame above shaped, that frame's path position,
+    /// re-filed when the frame closes (`refile_cut_at`). A hit then cuts the
+    /// reader where a fresh walk would have, so the frames above the one it
+    /// depends on stay whole.
     memo: super::QueryMap<PathMemoKey, MemoEntry>,
+    /// The memo and fan-out entries a frame on the path shaped, by its
+    /// position: re-filed when it closes.
+    cut_at: super::QueryMap<u32, Vec<CutEntry>>,
     /// Frames on the current path: the next frame's position. Starts at 1, so
     /// the root is position 1 and 0 lies above every frame.
     path_len: u32,
@@ -1245,7 +1255,7 @@ impl QueryState {
                 (_, _) => v,
             }
         });
-        let Framed { value: v, effect, taint, .. } = match framed {
+        let Framed { value: v, effect, taint, cut, .. } = match framed {
             Ok(framed) => framed,
             Err(at) => {
                 returns?;
@@ -1256,8 +1266,9 @@ impl QueryState {
         if let Some(v) = &v {
             self.note_holder(v, taint, || Holder::FanOut(memo_key.clone()), || fan_out_name(&memo_key.0));
         }
+        let stored = self.remembered_taint(taint, cut, CutEntry::FanOut(memo_key.clone()));
         self.fan_out_memo
-            .insert(memo_key, (std::sync::Arc::new(v.clone().unwrap_or(ReducedValue::None)), effect, taint));
+            .insert(memo_key, (std::sync::Arc::new(v.clone().unwrap_or(ReducedValue::None)), effect, stored));
         v
     }
 
@@ -1296,6 +1307,7 @@ impl QueryState {
         let (taint, cut) = self.leave_frame(pos, outer_low, truncations_before);
         self.forget_assumed(pos);
         let short = self.short;
+        self.refile_cut_at(pos, taint, cut, short);
         self.short |= outer_short;
         Ok(Framed { value: v, effect, taint, cut, short })
     }
@@ -1307,6 +1319,53 @@ impl QueryState {
     fn replay_hit(&mut self, q: Option<&ReducerQuery>, effect: &ChaseTrace, taint: u32) {
         self.low_cut = self.low_cut.min(taint);
         self.replay(q, effect);
+    }
+
+    /// The taint an answer is remembered under: a path answer keeps the
+    /// position of the frame it depends on, and is filed there to leave
+    /// with it.
+    fn remembered_taint(&mut self, taint: u32, cut: u32, entry: CutEntry) -> u32 {
+        if taint != Taint::PATH {
+            return taint;
+        }
+        self.cut_at.entry(cut).or_default().push(entry);
+        cut
+    }
+
+    /// The frame at `pos` has closed with `taint` (its subtree cut at
+    /// `cut`). What it shaped and still holds was computed in the pass the
+    /// frame kept (earlier passes' answers were dropped), so an answer that
+    /// names no pass now depends on what the frame depended on: nothing
+    /// above when the frame closed clean, the frame it was cut at otherwise
+    /// (`promote_solved`'s rule). One naming a pass, or beneath a pass that
+    /// ended short, may read other than a fresh walk would, and claims the
+    /// root.
+    fn refile_cut_at(&mut self, pos: u32, taint: u32, cut: u32, short: bool) {
+        let Some(entries) = self.cut_at.remove(&pos) else { return };
+        let settled = match taint {
+            Taint::PATH => cut,
+            taint => taint,
+        };
+        for entry in entries {
+            let slot = match &entry {
+                CutEntry::Memo(key) => self.memo.get_mut(key).map(|(v, _, t)| (&**v, t)),
+                CutEntry::FanOut(key) => self.fan_out_memo.get_mut(key).map(|(v, _, t)| (&**v, t)),
+            };
+            let Some((value, t)) = slot.filter(|(_, t)| **t == pos) else { continue };
+            let named = matches!(value, ReducedValue::Type(v) if v.names_a_pass());
+            if short || named {
+                match &entry {
+                    CutEntry::Memo(key) => drop(self.memo.remove(key)),
+                    CutEntry::FanOut(key) => drop(self.fan_out_memo.remove(key)),
+                }
+                continue;
+            }
+            let next = settled;
+            *t = next;
+            if next != Taint::PATH && next != Taint::CLEAN && next != Taint::TRUNCATED {
+                self.cut_at.entry(next).or_default().push(entry);
+            }
+        }
     }
 
     /// Set aside every remembered answer that depends on the path at or
@@ -1600,7 +1659,7 @@ impl QueryState {
 
     /// The frame at `pos` has closed: an effect answer computed assuming it
     /// had no way of ending is no answer once it has one, so it leaves the
-    /// memo (a type answer cut there is only short, and stays).
+    /// memo.
     fn forget_assumed(&mut self, pos: u32) {
         if self.assumed.is_empty() {
             return;
@@ -1642,6 +1701,7 @@ impl QueryState {
             solved_marks: std::collections::HashMap::new(),
             short: false,
             short_keys: Default::default(),
+            cut_at: Default::default(),
             ends_path: Default::default(),
         }
     }
@@ -2563,7 +2623,8 @@ impl ReducerRegistry {
             state.assumed.push((cut, memo_key.clone()));
         }
         state.note_holder(&result, taint, || Holder::Answer(memo_key.clone()), || recursion_name(q));
-        state.memo.insert(memo_key, (std::sync::Arc::clone(&result), effect, taint));
+        let stored = state.remembered_taint(taint, cut, CutEntry::Memo(memo_key.clone()));
+        state.memo.insert(memo_key, (std::sync::Arc::clone(&result), effect, stored));
         QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
         result
     }
@@ -4261,7 +4322,7 @@ impl ReducerRegistry {
         at: Point,
     ) -> Result<(Option<InferredType>, bool, Option<InferredType>), LoopPass> {
         let grown = Self::grown_witnesses(q.attachment, raw, grown);
-        let base_q = q.derive(q.attachment).with_arity(None).with_demand(None).with_receiver(None).with_args(CallArgs::default());
+        let base_q = q.derive(q.attachment).with_arity(None).with_demand(None).with_args(CallArgs::default());
         let base_q = match q.attachment.is_temporal() {
             true => base_q.at(Some(ReadPoint { at, skips: q.point().and_then(|p| p.skips) })),
             false => base_q,

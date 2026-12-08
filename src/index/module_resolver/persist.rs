@@ -67,6 +67,9 @@ pub(super) fn persist_dependency(
             return Ok((true, surface));
         }
     }
+    // The bake and the projection ask the analysis, index withheld, the
+    // same questions; one memo answers each once (as `index_perl` does).
+    let _answer_memo = crate::model::witnesses::FoldMemoScope::enter();
     module_cache::save_to_db_projected(conn, &m.path.to_string_lossy(), m, module_cache::DEPENDENCY_SOURCE)
 }
 

@@ -284,13 +284,7 @@ fn subs_that_hold_their_own_answer() {
         ("list", "μT1. { head: Numeric, tail: Hopefully<T1> }"),
         ("maybe_list", "μT1. Maybe<{ head: Numeric, tail: T1 }>"),
         ("tree", "μT1. { kids: Hopefully<Sequence<T1, T1>>, left: Hopefully<T1>, right: Hopefully<T1>, val: Numeric }"),
-        // TODO(join-closes-callable-pass): a join inside a recursive callable
-        // closes the callable's pass over the arm that holds it (`next`
-        // unrolls once), so a later write's reference to the callable
-        // (`deeper`) names a binder nothing holds; a rebind does the same.
-        // Rule: a join's arm reaching an open callable frame keeps the name,
-        // and only that frame closes it.
-        ("by_write", "{ next: Hopefully<μT1. { next: Hopefully<T1>, val: Numeric }>, val: Numeric, down: { deeper: T1 }, … }"),
+        ("by_write", "μT1. { next: Hopefully<T1>, val: Numeric, down: { deeper: T1 }, … }"),
         ("ping", "μT1. { pong: { ping: Hopefully<T1>, s: String }, n: Numeric }"),
         ("pong", "μT1. { ping: Hopefully<{ pong: T1, n: Numeric }>, s: String }"),
         // Two tuples of unlike length stay two arms below the union cap.
@@ -347,7 +341,7 @@ fn loops_that_grow_what_they_hold() {
         ("walk_down", "Hopefully<μT1. { i, leaf: Hopefully<Numeric>, prev: Hopefully<T1> }>"),
         (
             "combos",
-            "{ stack: Sequence<Sequence<μT1. { pair: Hopefully<μT2. Sequence<T1, unknown>>, under: Hopefully<μT3. { pair: Hopefully<T2>, under: Hopefully<T3>, v: Numeric|… }>, v: Numeric|…, … }, unknown, unknown>…>, top: μT4. { pair: Hopefully<Sequence<T4, unknown>>, under: Hopefully<T4>, v: Numeric|… }, flags: Numeric|… }",
+            "{ stack: Sequence<Sequence<μT1. { pair: Hopefully<μT2. Sequence<T1, unknown>>, under: Hopefully<μT3. { pair: Hopefully<T2>, under: Hopefully<T3>, v: Numeric|… }>, v: Numeric|…, … }, unknown, unknown>…>, top: T3, flags: Numeric|… }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");

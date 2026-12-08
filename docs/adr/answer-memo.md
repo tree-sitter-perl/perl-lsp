@@ -53,6 +53,23 @@ a pass refused for depth, an arm left untyped) is never stored: a fresh
 question, with fewer passes open, may reach further. That mark (`short`)
 rides up the frames like the cut and is replayed by a memo hit.
 
+Within one query, an answer a frame above shaped is remembered under that
+frame's path position, and a hit replays that position as its cut, not the
+root's: a later read reusing it cuts where a fresh walk would have, so every
+frame above the one it depends on still closes clean and is stored. When the
+frame closes, its entries are re-filed by `promote_solved`'s rule
+(`refile_cut_at`): one that names no pass was computed in the pass the frame
+kept, so it now depends on what the frame depended on (nothing, when it
+closed clean); one that names a pass, or sat beneath a pass that ended
+short, leaves the memo, and a later read walks it afresh. Reusing every such
+answer as a root cut made one loop's answer, read once inside a callee's
+loop, keep every answer of the top-level read it sat under out of the memo,
+and each later read solved the whole chain again.
+
+The persist path (a workspace file's and a dependency's alike) opens one
+memo around the bake and the projections: they ask the same questions of
+the finished analysis, index withheld.
+
 ## What an entry carries
 
 An answer is not only its value. A chase also records, for the bake, the
