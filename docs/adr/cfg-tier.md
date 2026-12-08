@@ -63,7 +63,14 @@ can run anywhere its variables are bound.
   making is then one arm among several inside the body, and still holds
   outside it. Where none exists, nothing can change the variable before the
   body runs: nothing is minted, and the read sees it as made, narrowing
-  included.
+  included. A read of an element (`$q[0]`) is a read of its variable here.
+  A write to a part made inside a later-running body (`push @q, $x` in a
+  callback) is no arm: nothing says when that body runs relative to this
+  one, and its arm would read the place inside it, through its own entry,
+  so every body reading and writing one place would wait on every other.
+  It opens the join instead (`EntryOpen`): the place reads open in the
+  body, as past an escape (a list's length a lower bound, a hash's keys
+  some of its keys, a class as it was).
 - *Writes.* A write inside the body stays a region fact there (from its
   site to the body's end; one the body ends on holds nowhere in it,
   `confined_writes`), and reaches the variable wherever the body is called:

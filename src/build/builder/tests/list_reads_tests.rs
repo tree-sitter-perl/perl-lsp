@@ -380,3 +380,37 @@ my $n = 1;
         ]
     );
 }
+
+/// Callbacks writing parts of a place another callback reads: nothing says
+/// which runs first, so the reader reads the place open (`EntryOpen`).
+const CALLBACKS: &str = "\
+package Foo; sub new { bless {}, shift } sub bar { 1 }
+package main;
+my @q;
+my $first = sub {
+    my $f = $q[0];
+    my $n = scalar @q;
+};
+my $add = sub { push @q, Foo->new };
+my @w;
+my $later = sub {
+    my $g = $w[0];
+};
+$w[0] = Foo->new;
+my $t = Foo->new;
+my $log = sub {
+    push $t->{log}->@*, 1;
+    my $u = $t;
+};
+";
+
+#[test]
+fn a_part_another_callback_writes_reads_open() {
+    let fa = build_fa(CALLBACKS);
+    // Not `Undef`: the empty list it was made with may have grown.
+    assert_eq!(at(&fa, "$f", 5), "-");
+    // A part written past the making, outside any callback, is an arm.
+    assert_eq!(at(&fa, "$g", 11), "Maybe<Foo>");
+    // Opening a part keeps the class.
+    assert_eq!(at(&fa, "$u", 17), "Foo");
+}

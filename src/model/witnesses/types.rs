@@ -215,6 +215,11 @@ pub enum JoinRole {
     /// What a later-running body may leave a place holding, as seen from
     /// outside it: the place after each write the body makes.
     Writes,
+    /// An `Entry` whose place a later-running body writes parts of: what
+    /// it holds there was made where nothing says when that body runs, so
+    /// the place reads open, as past an escape. Kept at the END for bincode
+    /// variant-index stability.
+    EntryOpen,
 }
 
 /// The question a `Member` attachment asks of its member.

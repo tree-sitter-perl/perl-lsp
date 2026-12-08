@@ -1155,10 +1155,16 @@ impl WitnessReducer for JoinFold {
 /// (pick 25), so the value coming in and each pass's appends are one list
 /// and the passes settle; anywhere else, the lattice join.
 pub(super) fn join_arms_at(att: &WitnessAttachment, arms: &[InferredType], order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
-    if let WitnessAttachment::Join { role: super::JoinRole::Head, .. } = att {
-        if let Some(t) = crate::model::file_analysis::merge_list_arms(arms, order) {
-            return Some(t);
+    match att {
+        WitnessAttachment::Join { role: super::JoinRole::Head, .. } => {
+            if let Some(t) = crate::model::file_analysis::merge_list_arms(arms, order) {
+                return Some(t);
+            }
         }
+        WitnessAttachment::Join { role: super::JoinRole::EntryOpen, .. } => {
+            return crate::model::file_analysis::join_all(arms, order).map(|t| super::mutation_extension::opened(t, order));
+        }
+        _ => {}
     }
     crate::model::file_analysis::join_all(arms, order)
 }

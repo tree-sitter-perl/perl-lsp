@@ -111,6 +111,23 @@ pub(super) fn takes_writes(t: &InferredType) -> bool {
     }
 }
 
+/// `t` opened, as past an escape: whoever else may have written to it
+/// wrote parts nothing here sees, so each shape it may be is open (a list's
+/// length a lower bound, a hash's keys some of its keys). Shallow, so a
+/// shape held many times stays shared.
+pub(super) fn opened(mut t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+    fn open(t: &mut InferredType, order: &dyn crate::model::file_analysis::TypeOrder) {
+        match t {
+            InferredType::Optional(inner) | InferredType::Hopefully(inner) => open(inner, order),
+            t => {
+                extend_in_place(t, &[WriteKey::Unknown], None, false, order);
+            }
+        }
+    }
+    open(&mut t, order);
+    t
+}
+
 /// `shape` after a write through `hops` (outermost key first), in place
 /// (`docs/adr/sequence-types.md` §Writes): a static key or index at the end
 /// sets that key or slot to `vtype`; a key on the way extends that key's

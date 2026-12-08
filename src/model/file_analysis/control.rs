@@ -1164,6 +1164,9 @@ pub struct BoundWrite {
     /// The expression whose whole value the write stores, where it stores
     /// one.
     pub value: Option<Span>,
+    /// A write to a part of the variable (`$h{k} = v`, `push @q, v`): it
+    /// leaves the variable holding the value it found, grown.
+    pub part: bool,
 }
 
 /// Each later-running body by the callable scope it is the body of: the
@@ -1217,7 +1220,9 @@ fn bodies_around(
 /// text). Where such a write exists the body opens on an `Entry` join of
 /// those paths; where none does, nothing can change the variable before the
 /// body runs, so the read sees it as made, narrowing included, and nothing
-/// is minted.
+/// is minted. A part written inside a later-running body (`push @q, $x` in
+/// a callback) is no path: the place reads open there (`EntryOpen`), as
+/// past an escape.
 ///
 /// A body's write reaches the variable wherever the body is called, which
 /// is anywhere from its making on (from the variable's binding, for a body
@@ -1257,10 +1262,16 @@ pub fn body_joins(
     };
     let mut out = Vec::new();
 
-    // Reads: every body a read sits in that some write can reach first.
+    // Reads: every body a read sits in that some write can reach first. A
+    // part write inside a later-running body reaches every such body, as
+    // nothing says which runs first; it is no path of the join (its arm
+    // would read the place inside that body, through its own entry, and
+    // every body reading and writing one place would wait on every other)
+    // but opens what the body reads, as an escape does.
+    let inner_part = |w: &BoundWrite| w.part && !bodies_around(scopes, &symbols[w.sym.0 as usize], w.scope, &body_of).is_empty();
     let mut seen: HashSet<(super::SymbolId, super::ScopeId)> = HashSet::new();
     for r in refs {
-        if !matches!(r.kind, RefKind::Variable) || !matches!(r.access, super::AccessKind::Read) {
+        if !matches!(r.kind, RefKind::Variable | RefKind::ContainerAccess) || !matches!(r.access, super::AccessKind::Read) {
             continue;
         }
         let Some(sid) = r.resolved_symbol() else { continue };
@@ -1274,11 +1285,13 @@ pub fn body_joins(
                 continue;
             }
             let from = body.made_before.unwrap_or(made.start);
-            let reaches = |w: &&&BoundWrite| body.hoisted || w.at >= from;
-            if !ws.iter().filter(reaches).any(|w| w.reassigns || w.at >= from) {
+            let reaches = |w: &&&BoundWrite| !inner_part(w) && (body.hoisted || w.at >= from);
+            let opened = ws.iter().any(|w| inner_part(w));
+            if !opened && !ws.iter().filter(reaches).any(|w| w.reassigns || w.at >= from) {
                 continue;
             }
-            let join = WitnessAttachment::Join { place: Box::new(Place::variable(Binding::Lexical(sid))), of: body.span, role: JoinRole::Entry };
+            let role = if opened { JoinRole::EntryOpen } else { JoinRole::Entry };
+            let join = WitnessAttachment::Join { place: Box::new(Place::variable(Binding::Lexical(sid))), of: body.span, role };
             for payload in [WitnessPayload::Reset, WitnessPayload::Edge(join.clone())] {
                 out.push(Witness { attachment: read_of(sid), source: source(), payload, span: Span { start: body.span.start, end: made.end } });
             }
@@ -1526,10 +1539,10 @@ impl super::FileAnalysis {
             .enumerate()
             .filter_map(|(i, w)| match self.variable_binding_of(&w.name, w.at, w.scope).0 {
                 Binding::Lexical(sym) => Some(match self.flow_edges.get(i) {
-                    Some(fe) => BoundWrite { sym, at: w.at, scope: w.scope, reassigns: fe.reassigns, value: fe.stored_value() },
+                    Some(fe) => BoundWrite { sym, at: w.at, scope: w.scope, reassigns: fe.reassigns, value: fe.stored_value(), part: false },
                     // A part write stores no whole value: past a
                     // later-running body the variable may be what it left.
-                    None => BoundWrite { sym, at: w.at, scope: w.scope, reassigns: false, value: None },
+                    None => BoundWrite { sym, at: w.at, scope: w.scope, reassigns: false, value: None, part: true },
                 }),
                 _ => None,
             })
