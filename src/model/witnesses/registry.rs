@@ -1390,9 +1390,9 @@ impl QueryState {
     /// A pass refused for depth: what the frame answers then depends on the
     /// passes open around it, so its answer is cut at the outermost of them
     /// and never remembered as the key's own.
-    fn refuse_pass(&mut self) {
+    fn refuse_pass(&mut self, q: &ReducerQuery) {
         self.short = true;
-        if let Some(&outermost) = self.join_seeds.keys().chain(self.frame_seeds.keys()).min() {
+        if let Some(outermost) = self.passes_entangled(q).min() {
             self.close_cut_at(outermost);
         }
     }
@@ -1583,9 +1583,25 @@ impl QueryState {
         t
     }
 
-    /// How many passes round a loop are open on the path.
-    fn passes_open(&self) -> usize {
-        self.join_seeds.len() + self.frame_seeds.len()
+    /// The open passes the frame being answered depends on, by position:
+    /// those a cut beneath it closed at or above (its walk read their seed,
+    /// or something a frame above them shaped), and those its arguments or
+    /// receiver hold by name. A pass open on the path that the frame never
+    /// read is not one it nests in: its answer is the same with that pass
+    /// closed, and is remembered across its rounds.
+    fn passes_entangled<'s>(&'s self, q: &'s ReducerQuery) -> impl Iterator<Item = u32> + 's {
+        let low = self.low_cut;
+        let keyed = q.keyed();
+        let named: Vec<u32> =
+            keyed.args.iter().chain(keyed.receiver.iter()).filter(|t| t.names_a_pass()).flat_map(InferredType::passes_named).collect();
+        self.join_seeds.keys().chain(self.frame_seeds.keys()).copied().filter(move |pos| {
+            *pos >= low || (!named.is_empty() && self.frame_names.get(pos).is_some_and(|name| named.contains(name)))
+        })
+    }
+
+    /// How many passes round a loop the frame being answered nests in.
+    fn passes_open(&self, q: &ReducerQuery) -> usize {
+        self.passes_entangled(q).count()
     }
 
     /// A cycle guard returned for the frame at path position `at`.
@@ -2640,9 +2656,9 @@ impl ReducerRegistry {
         if !state.recurs_at.remove(&pos) {
             return first;
         }
-        if state.passes_open() >= MAX_PASS_NESTING {
+        if state.passes_open(q) >= MAX_PASS_NESTING {
             crate::util::ghost_stats::count("frame.recurrence_too_deep");
-            state.refuse_pass();
+            state.refuse_pass(q);
             return no_answer(q);
         }
         let name = state.frame_name(pos);
@@ -5275,7 +5291,7 @@ impl ReducerRegistry {
         // one is not taken: the arm stays untyped, which is sound and bounds
         // the work.
         let pass = match (join, seed) {
-            (Some(join), Some(seed)) if state.passes_open() < MAX_PASS_NESTING => Some((join, seed)),
+            (Some(join), Some(seed)) if state.passes_open(q) < MAX_PASS_NESTING => Some((join, seed)),
             _ => None,
         };
         let resolved: Vec<Option<InferredType>> = match pass {
@@ -5283,8 +5299,8 @@ impl ReducerRegistry {
                 for &(_, _, cut) in &recurring {
                     state.close_cut_at(cut);
                 }
-                if state.passes_open() >= MAX_PASS_NESTING {
-                    state.refuse_pass();
+                if state.passes_open(q) >= MAX_PASS_NESTING {
+                    state.refuse_pass(q);
                 } else {
                     state.short = true;
                 }
