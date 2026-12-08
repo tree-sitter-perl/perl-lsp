@@ -1307,7 +1307,8 @@ fn sig_help_past_a_unary_argument_is_the_enclosing_calls() {
     let pos = Position { line: 3, character: col as u32 };
     let sig = signature_help(&doc.analysis, &doc.tree, &after, pos, &idx).expect("sig help");
     assert!(sig.signatures[0].label.starts_with("make("), "{}", sig.signatures[0].label);
-    assert_eq!(sig.active_parameter, Some(2));
+    // The third argument lands in `%o`, which collects them all.
+    assert_eq!(sig.active_parameter, Some(0));
 }
 
 /// Catalyst's context calls are held on their receiver (`#receiver-isa?
@@ -1378,4 +1379,24 @@ sub later { my ($x) = @_; $x->plugin('Untyped', { c => 1 }); }
     let names: Vec<&str> = settled.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(names, vec!["Typed"], "only the Mojolicious receiver's load holds");
     assert!(settled[0].config.is_some(), "its config value is typed");
+}
+
+/// An argument past a rest parameter's place lands in it: `%opt` stays
+/// lit for every pair, `@rest` for every element, an `@_` unpack too.
+#[test]
+fn sig_help_a_rest_parameter_takes_every_later_argument() {
+    let src = "use v5.36;\nsub f ($x, %opt) { }\nsub g { my ($p, @rest) = @_; }\nsub h ($y) { }\nf(1, a => 2, b => 3);\ng(1, 2, 3);\nh(1, 2);\n";
+    let doc = crate::index::document::Document::new(src.to_string()).unwrap();
+    let idx = ModuleIndex::new_for_test();
+    let active = |line: u32, character: u32| {
+        signature_help(&doc.analysis, &doc.tree, src, Position { line, character }, &idx)
+            .expect("sig help")
+            .active_parameter
+    };
+    assert_eq!(active(4, 2), Some(0), "f's $x");
+    assert_eq!(active(4, 5), Some(1), "the first key: %opt");
+    assert_eq!(active(4, 10), Some(1), "its value: still %opt");
+    assert_eq!(active(4, 18), Some(1), "a later pair: still %opt");
+    assert_eq!(active(5, 8), Some(1), "g's @rest from an @_ unpack");
+    assert_eq!(active(6, 5), Some(1), "past h's only parameter, nothing collects it");
 }
