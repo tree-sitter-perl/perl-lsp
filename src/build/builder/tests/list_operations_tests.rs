@@ -139,3 +139,40 @@ sub w { my @r = reverse('a', 1); shift @r; my $w = $r[1]; return $w }";
     assert_eq!(returns(src, "z"), "String");
     assert_eq!(returns(src, "w"), "Undef");
 }
+
+#[test]
+fn a_range_is_one_value_per_step() {
+    // Written whole-number ends give the length; any other end leaves it
+    // unknown, so a read past the first is only hoped for.
+    let src = "\
+sub a { my @r = (1 .. 10); my $a = $r[9]; return $a }
+sub b { my @r = (1 .. 10); my $b = $r[10]; return $b }
+sub c { my ($n) = @_; my @r = (0 .. $n); my $c = $r[2]; return $c }
+sub d { my @r = ('a' .. 'e'); my $d = $r[0]; return $d }";
+    assert_eq!(returns(src, "a"), "Numeric");
+    assert_eq!(returns(src, "b"), "Undef");
+    assert_eq!(returns(src, "c"), "Hopefully<Numeric>");
+    assert_eq!(returns(src, "d"), "Hopefully<String>");
+}
+
+#[test]
+fn a_list_repeated_repeats_its_slots() {
+    // `(LIST) x N` in a list repeats the slots; with no written count, or
+    // past the cap, it is any of them, how many unknown. In scalar demand
+    // it is the string repetition it always was.
+    let src = "\
+package Item; sub new { bless {}, shift }
+package main;
+sub a { my @w = (Item->new, 'x') x 2; my $a = $w[2]; return $a }
+sub b { my @w = (Item->new) x 2; my $b = $w[2]; return $b }
+sub c { my ($n) = @_; my @w = (Item->new) x $n; my $c = $w[0]; return $c }
+sub d { my @w = (0) x 100; my $d = $w[99]; return $d }
+sub e { my $e = ('-') x 3; return $e }
+sub f { my @w = qw(a b) x 2; my $f = $w[3]; return $f }";
+    assert_eq!(returns(src, "a"), "Item");
+    assert_eq!(returns(src, "b"), "Undef");
+    assert_eq!(returns(src, "c"), "Hopefully<Item>");
+    assert_eq!(returns(src, "d"), "Hopefully<Numeric>");
+    assert_eq!(returns(src, "e"), "String");
+    assert_eq!(returns(src, "f"), "String");
+}

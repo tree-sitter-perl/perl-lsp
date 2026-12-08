@@ -365,6 +365,24 @@ impl<'a> Builder<'a> {
                 self.list_op_call_payload(node)
             }
 
+            Kind::BinaryExpression if self.call_demand(node) != Some(crate::model::witnesses::SiteDemand::Is(crate::model::witnesses::CallDemand::Scalar))
+                && matches!(self.get_operator_text(node).as_deref(), Some(".." | "...")) =>
+            {
+                Some(WitnessPayload::InferredType(InferredType::Sequence(self.range_list(node))))
+            }
+            Kind::BinaryExpression if self.call_demand(node) != Some(crate::model::witnesses::SiteDemand::Is(crate::model::witnesses::CallDemand::Scalar))
+                && self.get_operator_text(node).as_deref() == Some("x")
+                && node.field_raw(Field::Left).is_some_and(|l| matches!(l.kind_of(), Kind::ParenthesizedExpression | Kind::QuotedWordList)) =>
+            {
+                let list = node.field_raw(Field::Left)?;
+                self.emit_expr_witness(list);
+                let times = node.field(Field::Right).and_then(|n| self.literal_count(n));
+                Some(WitnessPayload::Composite(Box::new(crate::model::witnesses::Composite::Transform {
+                    source: WitnessAttachment::Expr(node_to_span(list)),
+                    op: crate::model::file_analysis::ListOp::Repeat(times),
+                    pass: None,
+                })))
+            }
             Kind::BinaryExpression
             | Kind::EqualityExpression
             | Kind::RelationalExpression
@@ -907,6 +925,32 @@ impl<'a> Builder<'a> {
             op,
             pass,
         })))
+    }
+
+    /// A whole number written in the source (`3`, `1_000`), as a count.
+    fn literal_count(&self, node: Node<'a>) -> Option<u32> {
+        if !node.is(Kind::Number) {
+            return None;
+        }
+        node.utf8_text(self.source).ok()?.replace('_', "").parse().ok()
+    }
+
+    /// `A .. B` in a list: one value per step from `A` to `B`. Its length
+    /// is computed where both ends are written whole numbers, up to the
+    /// cap a computed list keeps by position; otherwise it is unknown. Two
+    /// string literals count through strings; anything else is a number.
+    fn range_list(&self, node: Node<'a>) -> crate::model::file_analysis::Seq {
+        use crate::model::file_analysis::{Held, ListForm, Seq, COMPUTED_SLOTS};
+        let ends = (node.field(Field::Left), node.field(Field::Right));
+        let strings = |n: Option<Node<'a>>| n.is_some_and(|n| matches!(n.kind_of(), Kind::StringLiteral | Kind::InterpolatedStringLiteral));
+        let one = if strings(ends.0) && strings(ends.1) { InferredType::String } else { InferredType::Numeric };
+        let count = |n: Option<Node<'a>>| n.and_then(|n| self.literal_count(n)).map(i64::from);
+        match (count(ends.0), count(ends.1)) {
+            (Some(lo), Some(hi)) if (hi - lo + 1).max(0) as usize <= COMPUTED_SLOTS => {
+                Seq::new(vec![Held::new(one); (hi - lo + 1).max(0) as usize], Vec::new(), Vec::new(), ListForm::Values)
+            }
+            _ => Seq::new(Vec::new(), vec![Held::new(one)], Vec::new(), ListForm::Values),
+        }
     }
 
     #[inline(never)]
