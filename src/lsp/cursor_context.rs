@@ -927,6 +927,17 @@ fn find_call_at_cursor<'a>(
     None
 }
 
+/// Is `cursor` among the arguments of the call `callee` names — past the
+/// callee's last character? A cursor on the callee or on what comes before
+/// it (a method's invocant) is completing a NAME, not an argument, so that
+/// call is not the cursor's call: the walk goes on to an enclosing one
+/// (`f($o->|m(1))` is `f`'s argument). The callee is the last thing written
+/// before the arguments in every call shape, which is why one boundary
+/// serves them all.
+fn in_arguments(callee: Node, cursor: Point) -> bool {
+    cursor > callee.end_position()
+}
+
 fn find_call_at_cursor_from<'a>(
     tree: &'a Tree,
     source: &'a [u8],
@@ -939,20 +950,26 @@ fn find_call_at_cursor_from<'a>(
 
     for _ in 0..30 {
         match node.kind_of() {
-            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
+            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
+                if node.field(Field::Function).is_some_and(|f| in_arguments(f, cursor)) =>
+            {
                 let fname = node.field(Field::Function)?;
                 let name = fname.utf8_text(source).ok()?;
                 let args = node.field(Field::Arguments);
                 return Some((name.to_string(), false, None, args, Some(fname.start_position())));
             }
             // `$f->(…)`: the operand holds the callable.
-            Kind::CoderefCallExpression => {
+            Kind::CoderefCallExpression
+                if crate::cst::NodeExt::elements(&node).next().is_some_and(|o| in_arguments(o, cursor)) =>
+            {
                 let operand = crate::cst::NodeExt::elements(&node).next()?;
                 let name = operand.utf8_text(source).ok()?;
                 let args = node.field(Field::Arguments);
                 return Some((name.to_string(), false, None, args, Some(operand.start_position())));
             }
-            Kind::MethodCallExpression => {
+            Kind::MethodCallExpression
+                if node.field(Field::Method).is_some_and(|m| in_arguments(m, cursor)) =>
+            {
                 let mname = node.field(Field::Method)?;
                 let name = mname.utf8_text(source).ok()?;
                 let name_start = Some(mname.start_position());

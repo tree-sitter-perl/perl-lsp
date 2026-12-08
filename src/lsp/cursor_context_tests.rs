@@ -540,3 +540,30 @@ fn test_call_context_used_key_with_comment_before_fat_comma() {
     let ctx = find_call_context(&tree, source.as_bytes(), Point::new(2, 7)).unwrap();
     assert!(ctx.used_keys.contains("key"), "{:?}", ctx.used_keys);
 }
+
+// A cursor on a call's name or its invocant is naming the callee, not
+// filling an argument: that call is not the cursor's call, and an
+// enclosing call's argument is.
+#[test]
+fn test_call_context_cursor_on_callee_is_not_its_argument() {
+    let source = "$self->emit(shipped => 1);";
+    let tree = parse(source);
+    for col in 0..=11 {
+        assert!(
+            find_call_context(&tree, source.as_bytes(), Point::new(0, col)).is_none(),
+            "col {col} is on `$self->emit`, not in its arguments",
+        );
+    }
+    assert_eq!(find_call_context(&tree, source.as_bytes(), Point::new(0, 12)).unwrap().name, "emit");
+
+    let nested = "sub f { }\nf($o->m(1), 2);";
+    let tree = parse(nested);
+    let ctx = find_call_context(&tree, nested.as_bytes(), Point::new(1, 6)).unwrap();
+    assert_eq!((ctx.name.as_str(), ctx.active_param), ("f", 0), "on `m`: f's first argument");
+    let ctx = find_call_context(&tree, nested.as_bytes(), Point::new(1, 8)).unwrap();
+    assert_eq!(ctx.name, "m", "inside m's parens: m's call");
+
+    let plain = "sub greet { }\ngreet(1);";
+    let tree = parse(plain);
+    assert!(find_call_context(&tree, plain.as_bytes(), Point::new(1, 3)).is_none(), "on the function name");
+}
