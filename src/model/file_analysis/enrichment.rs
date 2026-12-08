@@ -281,7 +281,9 @@ impl FileAnalysis {
                     namespace: ns.clone(),
                     presentation: gs.presentation.clone(),
                     attributes: Vec::new(),
-                    flags: Default::default(),
+                    // A plugin names what it emits as Perl names it, so the
+                    // name says what the builder's mint says it does.
+                    flags: crate::model::conventions::sub_name_flags(gs.kind, &gs.name),
                     member_space: None,
                     declared_with: None,
                     deref_stack: Vec::new(),

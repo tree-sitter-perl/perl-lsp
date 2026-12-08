@@ -324,6 +324,10 @@
 ; The one method `new Foo(...)` invokes; its name belongs to the language.
 ((method_declaration name: (name) @mark.constructor)
  (#eq? @mark.constructor "__construct"))
+; A double-underscore method name is the language's: the runtime calls it
+; (`__get`, `__toString`, `__invoke`), code rarely does.
+((method_declaration name: (name) @mark.hook)
+ (#match? @mark.hook "^__"))
 ; The methods that run on an object no constructor built: a clone's copy
 ; (which may set a readonly member again) and an unserialized one.
 ((method_declaration name: (name) @mark.unconstructed)

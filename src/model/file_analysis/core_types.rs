@@ -796,6 +796,14 @@ bitflags::bitflags! {
         /// `: Foo`, a Moo `has x => (isa => Str)` accessor): showing it
         /// again says nothing new.
         const DECLARED_RETURN = 1 << 28;
+        /// Its name marks it as the declaring code's own business, not a
+        /// caller's (Perl and python `_name`): legal to call from anywhere,
+        /// but a member list leaves it to whoever asks for it by name.
+        const INTERNAL = 1 << 29;
+        /// A name its language keeps for the runtime to call (Perl's
+        /// `DESTROY`, `BUILDARGS`, `import`; python's `__eq__`; php's
+        /// `__get`): code rarely writes the call itself.
+        const HOOK = 1 << 30;
     }
 }
 

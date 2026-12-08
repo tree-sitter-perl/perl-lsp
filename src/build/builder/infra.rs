@@ -275,15 +275,10 @@ impl<'a> Builder<'a> {
         if matches!(kind, SymKind::Variable | SymKind::Field) {
             self.var_decls.entry(name.clone()).or_default().entry(scope).or_default().push(id);
         }
-        // Perl says "this constructs" with a name and nothing else, so the
-        // convention is read here, at the mint, and consumers ask the flag.
-        let flags = if matches!(kind, SymKind::Sub | SymKind::Method)
-            && crate::model::conventions::is_constructor_name(&name)
-        {
-            crate::model::file_analysis::SymbolFlags::CONSTRUCTOR
-        } else {
-            Default::default()
-        };
+        // Perl says "this constructs", "this is internal" and "the runtime
+        // calls this" with a name and nothing else, so the conventions are
+        // read here, at the mint, and consumers ask the flags.
+        let flags = crate::model::conventions::sub_name_flags(kind, &name);
         // Every symbol attaches to the current lexical scope. Package
         // context lives separately in `namespace_ranges`; the variable
         // resolver gates `our` decls by package match at lookup time

@@ -462,6 +462,37 @@ pub fn is_constructor_name(name: &str) -> bool {
     name == "new"
 }
 
+/// A sub whose leading underscore says it is its package's own business
+/// (`_build_sku`, `__helper`): Perl's only privacy is this spelling.
+pub fn is_internal_sub_name(name: &str) -> bool {
+    name.starts_with('_')
+}
+
+/// A sub Perl, or a module loading it, calls without the code naming it:
+/// the all-capitals names perl reserves for its own callbacks (`DESTROY`,
+/// `AUTOLOAD`, `CLONE`, `MODIFY_CODE_ATTRIBUTES`) and the object systems
+/// copy (`BUILDARGS`, `DEMOLISHALL`), and the two `use` calls (`import`,
+/// `unimport`). All capitals is also how a constant sub is spelled
+/// (`DEBUG`), which a member list ranks the same way.
+pub fn is_hook_sub_name(name: &str) -> bool {
+    matches!(name, "import" | "unimport")
+        || (name.starts_with(|c: char| c.is_ascii_uppercase())
+            && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+}
+
+/// What a Perl sub's name alone says about it, as the flags every minting
+/// site stamps: the builder's walk and a plugin's gated emission alike.
+pub fn sub_name_flags(kind: crate::model::file_analysis::SymKind, name: &str) -> crate::model::file_analysis::SymbolFlags {
+    use crate::model::file_analysis::{SymKind, SymbolFlags as F};
+    let mut f = F::empty();
+    if matches!(kind, SymKind::Sub | SymKind::Method) {
+        f.set(F::CONSTRUCTOR, is_constructor_name(name));
+        f.set(F::INTERNAL, is_internal_sub_name(name));
+        f.set(F::HOOK, is_hook_sub_name(name));
+    }
+    f
+}
+
 /// A syntactically valid bareword package/class name: `Foo`, `Foo::Bar`,
 /// `_Private`. The tolerant grammar hands `->new`'s invocant back as raw
 /// text, and a computed receiver — `(ref $self)->new`, the DBIC
@@ -883,6 +914,25 @@ impl<'a> MethodToken<'a> {
 mod tests {
     use super::{is_bareword_class_name, InvocantText, MethodToken, PERL_SPELLINGS};
     use crate::model::file_analysis::{ClassSpelling, NameSpellings};
+
+    #[test]
+    fn a_sub_name_states_its_role() {
+        use super::sub_name_flags;
+        use crate::model::file_analysis::{SymKind, SymbolFlags as F};
+        let role = |n: &str| sub_name_flags(SymKind::Method, n) & (F::INTERNAL | F::HOOK);
+        for hook in ["DESTROY", "AUTOLOAD", "BUILDARGS", "MODIFY_CODE_ATTRIBUTES", "DEBUG", "V2", "import", "unimport"] {
+            assert_eq!(role(hook), F::HOOK, "{hook}");
+        }
+        for internal in ["_build_sku", "__helper", "_"] {
+            assert_eq!(role(internal), F::INTERNAL, "{internal}");
+        }
+        for public in ["new", "display_name", "Price", "isA", "importer"] {
+            assert_eq!(role(public), F::empty(), "{public}");
+        }
+        assert!(sub_name_flags(SymKind::Method, "new").contains(F::CONSTRUCTOR));
+        // a variable's name says nothing
+        assert_eq!(sub_name_flags(SymKind::Variable, "_x"), F::empty());
+    }
 
     #[test]
     fn bareword_class_name_rejects_computed_receivers() {
