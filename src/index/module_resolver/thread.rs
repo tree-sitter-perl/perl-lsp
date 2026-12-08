@@ -364,7 +364,9 @@ fn descent(providers: &[Arc<CachedModule>], prefetch: bool) -> Vec<Ask> {
             asks.extend(fa.imports.iter().map(|i| i.module_name.clone()));
         }
         // `has foo => sub { Bar->new }`, plugin-emitted typed subs, return
-        // annotations: classes a chain walks through at query time.
+        // annotations: classes a chain walks through at query time. One
+        // pass, so subs answering through one another share what they solve.
+        let _pass = fa.query_pass(None);
         for sym in fa.symbols() {
             if !matches!(sym.kind, SymKind::Sub | SymKind::Method) || !matches!(sym.detail, SymbolDetail::Sub { .. }) {
                 continue;

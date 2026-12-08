@@ -983,6 +983,18 @@ struct Framed<T> {
     taint: u32,
     /// The outermost frame a cut beneath it closed at.
     cut: u32,
+    /// A pass beneath it ended short of its fixed point
+    /// (`QueryState::short`).
+    short: bool,
+}
+
+/// An answer cut at a frame above it, as computed: shared once that frame
+/// has solved its recursion (`QueryState::promote_solved`).
+struct SolvedInside {
+    cut: u32,
+    fold_key: Box<(FoldMemoStamp, FoldMemoKey)>,
+    value: std::sync::Arc<ReducedValue>,
+    effect: std::sync::Arc<ChaseTrace>,
 }
 
 /// Remembered answers a recurring arm's pass sets aside
@@ -1109,6 +1121,23 @@ pub(super) struct QueryState {
     /// Effect answers memoized while a frame on the path was assumed to have
     /// no way of ending, with that frame's position (`forget_assumed`).
     assumed: Vec<(u32, PathMemoKey)>,
+    /// Answers cut at a frame still open above them, with the outermost
+    /// frame they were cut at and their fold-memo key: once that frame has
+    /// solved its recursion, each is what a fresh query of its key computes,
+    /// and the fold memo may share it (`promote_solved`).
+    solved_inside: Vec<SolvedInside>,
+    /// Where each open frame's records in `solved_inside` begin, by
+    /// position: a pass round its recurrence forgets the records of the
+    /// pass before (`forget_solved_since`).
+    solved_marks: std::collections::HashMap<u32, usize>,
+    /// A pass round a recurrence ended short of its fixed point beneath the
+    /// frame being answered (a pass limit, a pass refused for depth, an arm
+    /// left untyped): its answer is what this path reached, which a fresh
+    /// question of its key, with fewer passes open, may pass. Carried up
+    /// like the cut mark and replayed by a memo hit (`short_keys`).
+    short: bool,
+    /// The remembered answers computed short.
+    short_keys: std::collections::HashSet<PathMemoKey, ahash::RandomState>,
     /// The expressions `expr_ends` is inside, by bag. Its own cycle guard:
     /// the effect walk follows edges `query_rec` never frames, and a span
     /// that several nodes collapse onto (a macro expansion) edges to itself.
@@ -1258,6 +1287,7 @@ impl QueryState {
         }
         let truncations_before = QUERY_REC_TRUNCATIONS.with(|c| c.get());
         let (pos, outer_low) = self.enter_frame();
+        let outer_short = std::mem::replace(&mut self.short, false);
         path(self).insert(key.clone(), pos);
         self.push_effect(q);
         let v = body(self, pos);
@@ -1265,7 +1295,9 @@ impl QueryState {
         path(self).remove(key);
         let (taint, cut) = self.leave_frame(pos, outer_low, truncations_before);
         self.forget_assumed(pos);
-        Ok(Framed { value: v, effect, taint, cut })
+        let short = self.short;
+        self.short |= outer_short;
+        Ok(Framed { value: v, effect, taint, cut, short })
     }
 
     /// A memoized subtree reached again: its taint joins the open mark, and
@@ -1300,6 +1332,7 @@ impl QueryState {
     /// passes open around it, so its answer is cut at the outermost of them
     /// and never remembered as the key's own.
     fn refuse_pass(&mut self) {
+        self.short = true;
         if let Some(&outermost) = self.join_seeds.keys().chain(self.frame_seeds.keys()).min() {
             self.close_cut_at(outermost);
         }
@@ -1529,6 +1562,42 @@ impl QueryState {
         (taint, low)
     }
 
+    /// A frame has closed whose own answer is whole (`taint` CLEAN, every cut
+    /// beneath it closed at it or deeper): each answer remembered beneath it
+    /// and cut at it or deeper was computed in the pass that reached its
+    /// fixed point, holding its name closed, so it is what a fresh query of
+    /// its key computes, and the fold memo shares it. Without this, every
+    /// question entering a recursion at another member solves it again.
+    /// An answer computed beneath a pass that ended short is left out.
+    fn promote_solved(&mut self, q: &ReducerQuery, taint: u32, mark: usize) {
+        if self.solved_inside.len() <= mark {
+            return;
+        }
+        // The frame's position is the cut a whole answer reports at it.
+        let pos = self.path_len;
+        let mut kept = Vec::new();
+        for solved in self.solved_inside.drain(mark..) {
+            if solved.cut < pos {
+                kept.push(solved);
+                continue;
+            }
+            if taint != Taint::CLEAN || matches!(&*solved.value, ReducedValue::Type(t) if t.names_a_pass()) {
+                continue;
+            }
+            crate::util::ghost_stats::count("fold_memo.solved_shared");
+            fold_memo_store(solved.fold_key, q, &solved.value, &solved.effect);
+        }
+        self.solved_inside.extend(kept);
+    }
+
+    /// A pass round the recurrence at `pos` begins: what the passes before
+    /// it computed beneath the frame read a value short of its fixed point.
+    fn forget_solved_since(&mut self, pos: u32) {
+        if let Some(&mark) = self.solved_marks.get(&pos) {
+            self.solved_inside.truncate(mark);
+        }
+    }
+
     /// The frame at `pos` has closed: an effect answer computed assuming it
     /// had no way of ending is no answer once it has one, so it leaves the
     /// memo (a type answer cut there is only short, and stays).
@@ -1569,6 +1638,10 @@ impl QueryState {
             holder_ids: Default::default(),
             unsettled_candidates: Vec::new(),
             assumed: Vec::new(),
+            solved_inside: Vec::new(),
+            solved_marks: std::collections::HashMap::new(),
+            short: false,
+            short_keys: Default::default(),
             ends_path: Default::default(),
         }
     }
@@ -2392,6 +2465,9 @@ impl ReducerRegistry {
         if let Some((cached, effect, taint)) = state.memo.get(&memo_key) {
             let (cached, effect, taint) = (std::sync::Arc::clone(cached), std::sync::Arc::clone(effect), *taint);
             state.replay_hit(Some(q), &effect, taint);
+            if state.short_keys.contains(&memo_key) {
+                state.short = true;
+            }
             QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
             return cached;
         }
@@ -2405,7 +2481,9 @@ impl ReducerRegistry {
         // A cut closing at an open join is a loop's recurrence on itself
         // (`docs/adr/cfg-tier.md` §Loops).
         let joined = matches!(q.attachment, WitnessAttachment::Join { .. });
+        let solved_mark = state.solved_inside.len();
         let framed = state.frame(Some(q), |s| &mut s.visited, &cycle_key(&key), |state, pos| {
+            state.solved_marks.insert(pos, solved_mark);
             if joined {
                 state.open_joins.push(pos);
             }
@@ -2429,9 +2507,10 @@ impl ReducerRegistry {
             if joined {
                 state.open_joins.pop();
             }
+            state.solved_marks.remove(&pos);
             std::sync::Arc::new(result)
         });
-        let Framed { value: result, effect, taint, cut } = match framed {
+        let Framed { value: result, effect, taint, cut, short } = match framed {
             Ok(framed) => framed,
             Err(at) => {
                 QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
@@ -2466,8 +2545,16 @@ impl ReducerRegistry {
         };
         // A cycle closed at this frame or beneath it is part of this key's
         // own answer: a fresh query of the key cuts in the same place.
-        if let (Some(fk), Taint::CLEAN) = (fold_key, taint) {
-            fold_memo_store(fk, q, &result, &effect);
+        state.promote_solved(q, taint, solved_mark);
+        match (fold_key, taint) {
+            (Some(fk), Taint::CLEAN) => fold_memo_store(fk, q, &result, &effect),
+            (Some(fold_key), Taint::PATH) if cut != Taint::TRUNCATED && !short => {
+                state.solved_inside.push(SolvedInside { cut, fold_key, value: std::sync::Arc::clone(&result), effect: std::sync::Arc::clone(&effect) })
+            }
+            _ => {}
+        }
+        if short {
+            state.short_keys.insert(memo_key.clone());
         }
         // Cache the off-path resolution. The query depends only on
         // `(bag, attachment, receiver-class, arity)` (all in `key`) plus
@@ -2501,9 +2588,15 @@ impl ReducerRegistry {
         let mut seed = match first {
             ReducedValue::Type(first) => match first.without_pass(name) {
                 Some(seed) => seed,
-                None => return no_answer(q),
+                None => {
+                    state.short = true;
+                    return no_answer(q);
+                }
             },
-            first => return first,
+            first => {
+                state.short = true;
+                return first;
+            }
         };
         let order = super::reducers::class_order(q);
         // What a pass hands its recurrence reads as the answer so far with
@@ -2511,8 +2604,10 @@ impl ReducerRegistry {
         // those do: the same recursion, however each pass came to hold it.
         let mut so_far = settled_so_far(name, &seed, order);
         let mut rounds = 1;
+        let mut solved = false;
         while rounds < MAX_LOOP_PASSES {
             rounds += 1;
+            state.forget_solved_since(pos);
             let aside = state.set_aside_answers_through(pos);
             state.frame_seeds.insert(pos, InferredType::pending(name, so_far.clone()));
             let body = self.query_rec_body(bag, q, pos, state);
@@ -2521,18 +2616,27 @@ impl ReducerRegistry {
             state.restore_answers_through(pos, aside);
             state.recurs_at.remove(&pos);
             let ReducedValue::Type(t) = next else {
+                state.short = true;
                 crate::util::ghost_stats::count_by("frame.recurrence_passes", rounds);
                 return next;
             };
-            // A pass that answers only its own recurrence adds nothing.
-            let Some(t) = t.without_pass(name) else { break };
+            // A pass that answers only its own recurrence adds nothing: it
+            // ran on the fixed point.
+            let Some(t) = t.without_pass(name) else {
+                solved = true;
+                break;
+            };
             let joined = crate::model::file_analysis::join(&seed, &t, order);
             let joined_so_far = settled_so_far(name, &joined, order);
             if joined_so_far == so_far {
+                solved = true;
                 break;
             }
             seed = joined;
             so_far = joined_so_far;
+        }
+        if !solved {
+            state.short = true;
         }
         crate::util::ghost_stats::count_by("frame.recurrence_passes", rounds);
         ReducedValue::Type(seed)
@@ -5120,6 +5224,8 @@ impl ReducerRegistry {
                 }
                 if state.passes_open() >= MAX_PASS_NESTING {
                     state.refuse_pass();
+                } else {
+                    state.short = true;
                 }
                 recurring.iter().map(|_| None).collect()
             }
@@ -5130,6 +5236,7 @@ impl ReducerRegistry {
                 let mut rounds = 0;
                 loop {
                     rounds += 1;
+                    state.forget_solved_since(join);
                     let aside = state.set_aside_answers_through(join);
                     state.join_seeds.insert(join, InferredType::pending(name, so_far.clone()));
                     let outer_low = std::mem::replace(&mut state.low_cut, Taint::CLEAN);
@@ -5161,7 +5268,13 @@ impl ReducerRegistry {
                             seed = next;
                             so_far = next_so_far;
                         }
+                        // The pass that adds nothing ran on the fixed point.
+                        Some((next_so_far, _)) if next_so_far == so_far => {
+                            crate::util::ghost_stats::count_by("join.recurrence_passes", rounds);
+                            break resolved;
+                        }
                         _ => {
+                            state.short = true;
                             crate::util::ghost_stats::count_by("join.recurrence_passes", rounds);
                             break resolved;
                         }

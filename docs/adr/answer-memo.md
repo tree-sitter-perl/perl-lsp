@@ -40,6 +40,19 @@ subtree cut by a cycle that closed above it, or by the depth cap, depends
 on the path it was reached from. Ladders longer than 64 rungs are not
 stored, and the memo empties past 32 MiB per thread.
 
+A recursion is the exception, once solved (`promote_solved`). An answer cut
+at a frame above it is stored when that frame closes clean: the pass that
+reached the frame's fixed point is the one whose answers the frame keeps
+(the passes before it are set aside and dropped), and the frame's name in
+each of them is closed over its answer, so each is what a fresh question of
+its key computes, the least fixed point read at another member. Without
+this, every question entering a recursion at another member (a dozen
+methods calling one `objectify` that calls them back) solves it again. An
+answer beneath a pass that ended short of its fixed point (the pass limit,
+a pass refused for depth, an arm left untyped) is never stored: a fresh
+question, with fewer passes open, may reach further. That mark (`short`)
+rides up the frames like the cut and is replayed by a memo hit.
+
 ## What an entry carries
 
 An answer is not only its value. A chase also records, for the bake, the
