@@ -609,6 +609,8 @@ impl FileAnalysis {
     fn returned_key_owners(&self, call: &Ref, index: Option<&dyn CrossFileLookup>, chase: &mut KeyChase) -> KeyOwners {
         let Some(at) = self.callee_of(call, index).and_then(|c| c.at) else { return KeyOwners::none() };
         match at {
+            // No source states what an installed keyword returns.
+            CalleeAt::Installed { .. } => KeyOwners::none(),
             CalleeAt::Here(sid) => match (index, self.content_generation()) {
                 (Some(idx), Some(content)) => {
                     shared(KeyOwnersQuestion::ReturnedHere { content, sub: sid }, idx, chase, |chase| {
