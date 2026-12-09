@@ -4147,6 +4147,10 @@ impl ReducerRegistry {
     /// earlier segments grew. A `Holds` member reads its whole value, the class
     /// ladder included, since the slot's other writes may live elsewhere.
     /// Beside it, the passes that value may be, by name.
+    ///
+    /// The base is asked under the receiver the write was: asked without
+    /// one it is another question, which meets no frame of the loop or the
+    /// callable it sits in on the path and solves each again beneath it.
     fn extension_base(
         &self,
         bag: &WitnessBag,
@@ -4157,7 +4161,7 @@ impl ReducerRegistry {
         at: Point,
     ) -> Result<(Option<InferredType>, bool, Option<InferredType>), LoopPass> {
         let grown = Self::grown_witnesses(q.attachment, raw, grown);
-        let base_q = q.derive(q.attachment).with_arity(None).with_demand(None).with_receiver(None).with_args(CallArgs::default());
+        let base_q = q.derive(q.attachment).with_arity(None).with_demand(None).with_args(CallArgs::default());
         let base_q = match q.attachment.is_temporal() {
             true => base_q.at(Some(ReadPoint { at, skips: q.point().and_then(|p| p.skips) })),
             false => base_q,
