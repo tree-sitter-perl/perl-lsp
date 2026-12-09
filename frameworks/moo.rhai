@@ -137,6 +137,78 @@ fn framework_mode_makers() {
     ]
 }
 
+// The options `has` takes after the attribute's name. Moo installs `has`
+// from `import`, so no source declares it: the keys sit on the module's
+// package line and a `has` call binds to the module that granted it.
+fn input_keys() {
+    let out = [];
+    for m in ["Moo", "Moo::Role"] {
+        out += #{ slot: #{ target: #{ Sub: #{ "package": m, name: "has" } }, place: #{ names_after: 1 } },
+                  keys: option_keys(moo_has_options()) };
+    }
+    for m in ["Moose", "Moose::Role", "Mouse", "Mouse::Role"] {
+        out += #{ slot: #{ target: #{ Sub: #{ "package": m, name: "has" } }, place: #{ names_after: 1 } },
+                  keys: option_keys(moose_has_options()) };
+    }
+    out
+}
+
+fn option_keys(options) {
+    let keys = [];
+    for opt in options {
+        keys += #{ name: opt[0], doc: opt[1] };
+    }
+    keys
+}
+
+fn moo_has_options() {
+    [
+        ["is", "`ro`, `rw`, `rwp` (private writer `_set_NAME`) or `lazy` (`ro` + `lazy` + `builder`)."],
+        ["isa", "A check run on every value: a coderef that dies on a bad one, or a type constraint."],
+        ["coerce", "A coderef that turns the value given into the value stored, run before `isa`."],
+        ["handles", "Methods to delegate to the value: a list, a hashref of local => remote, or a role."],
+        ["trigger", "A coderef called with the object and the new value whenever the value is set; `1` calls `_trigger_NAME`."],
+        ["default", "The value when none is given: a non-reference, or a coderef called with the object."],
+        ["builder", "The method that builds the value when none is given; `1` names `_build_NAME`."],
+        ["predicate", "The name of a method that says whether the value is set; `1` names `has_NAME`."],
+        ["clearer", "The name of a method that unsets the value; `1` names `clear_NAME`."],
+        ["lazy", "Build the default on first read instead of at construction."],
+        ["required", "`new` dies when the value is not given."],
+        ["reader", "The name of the read accessor, in place of the attribute's name."],
+        ["writer", "The name of a separate write accessor."],
+        ["weak_ref", "Weaken the stored reference."],
+        ["init_arg", "The key `new` takes the value by; `undef` takes none."],
+        ["moosify", "A coderef, or list of them, run on the attribute spec when Moose inflates the class."],
+    ]
+}
+
+fn moose_has_options() {
+    [
+        ["is", "`ro`, `rw` or `bare` (no accessor)."],
+        ["isa", "The type constraint every value must meet, or a class name."],
+        ["does", "A role every value must do."],
+        ["coerce", "Run the type constraint's coercion on a value given."],
+        ["handles", "Methods to delegate to the value: a list, a hashref, a regex or a role."],
+        ["trigger", "A coderef called with the object, the new value and the old whenever the value is set."],
+        ["default", "The value when none is given: a non-reference, or a coderef called with the object."],
+        ["builder", "The method that builds the value when none is given."],
+        ["lazy", "Build the default on first read instead of at construction."],
+        ["lazy_build", "`lazy`, `required`, `builder => _build_NAME`, with `clear_NAME` and `has_NAME`."],
+        ["required", "`new` dies when the value is not given."],
+        ["predicate", "The name of a method that says whether the value is set."],
+        ["clearer", "The name of a method that unsets the value."],
+        ["reader", "The name of the read accessor."],
+        ["writer", "The name of the write accessor."],
+        ["accessor", "The name of the read/write accessor."],
+        ["init_arg", "The key `new` takes the value by; `undef` takes none."],
+        ["weak_ref", "Weaken the stored reference."],
+        ["auto_deref", "Return an array or hash value as a list in list context."],
+        ["traits", "Attribute traits to apply."],
+        ["documentation", "A string the attribute carries for introspection."],
+        ["initializer", "A method or coderef called with the value at construction to set it."],
+    ]
+}
+
 // `new` returns an object of the class it was called on. Moo::Object's own
 // body says so only on paths it can type: its `->BUILDALL` arm calls a
 // method Moo generates at runtime, so without this every Moo-built value is

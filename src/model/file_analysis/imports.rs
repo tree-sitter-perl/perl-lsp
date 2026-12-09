@@ -195,6 +195,13 @@ impl<'a> ScopedImport<'a> {
 pub struct KeywordImport {
     pub package: String,
     pub keyword: String,
+    /// The module whose `use` installed it, when a `use` did.
+    #[serde(default)]
+    pub module: Option<String>,
+    /// Where the keyword's names begin among a call's values, when a
+    /// plugin states it (`has name => (is => 'ro')`: after one).
+    #[serde(default)]
+    pub names_at: Option<u32>,
 }
 
 /// Perl's import lane: every `use` / `require` statement and every framework
@@ -210,10 +217,15 @@ impl ImportTable {
         self.rows.push(import);
     }
 
-    pub fn push_keyword(&mut self, package: &str, keyword: String) {
+    pub fn push_keyword(&mut self, package: &str, keyword: String, module: Option<&str>, names_at: Option<u32>) {
         if !self.keyword(ImportScope::in_package(package), &keyword) {
-            self.keywords.push(KeywordImport { package: package.to_string(), keyword });
+            self.keywords.push(KeywordImport { package: package.to_string(), keyword, module: module.map(str::to_string), names_at });
         }
+    }
+
+    /// The keyword `keyword` a framework installed into `scope`'s package.
+    pub fn keyword_import(&self, scope: ImportScope<'_>, keyword: &str) -> Option<&KeywordImport> {
+        self.keywords.iter().find(|k| k.package == scope.package && k.keyword == keyword)
     }
 
     /// Every statement in source order. The statement, not its names: a
@@ -263,7 +275,7 @@ impl ImportTable {
 
     /// Whether a framework installed `keyword` into `scope`'s package.
     pub fn keyword(&self, scope: ImportScope<'_>, keyword: &str) -> bool {
-        self.keywords.iter().any(|k| k.package == scope.package && k.keyword == keyword)
+        self.keyword_import(scope, keyword).is_some()
     }
 
     /// Every keyword name the file's frameworks installed, in any package.
