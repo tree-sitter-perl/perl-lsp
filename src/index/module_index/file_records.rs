@@ -241,15 +241,15 @@ impl FileRecords {
     /// Every name a held file loads as: a workspace file's identities and a
     /// dependency's identity placements, never a member either declares.
     /// A name two files load as is given once per file.
-    pub(crate) fn for_each_identity(&self, mut f: impl FnMut(&str)) {
+    pub(crate) fn for_each_identity(&self, mut f: impl FnMut(&str, FileRole)) {
         for r in self.0.iter() {
             match r.role {
                 FileRole::Dependency => {
                     for p in r.loads_as.iter().filter(|p| p.placed_as == PlacedAs::Identity) {
-                        f(&p.name);
+                        f(&p.name, FileRole::Dependency);
                     }
                 }
-                FileRole::Workspace => r.identities.iter().for_each(|n| f(n)),
+                FileRole::Workspace => r.identities.iter().for_each(|n| f(n, FileRole::Workspace)),
             }
         }
     }

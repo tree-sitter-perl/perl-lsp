@@ -223,7 +223,11 @@ Members today:
   `ArgPlace` counts, or `any` for a callee that takes its callback wherever
   it is written (Lite route verbs). `when` narrows a contract to calls that
   write a literal at a place (one contract per hook name). `input_keys()`
-  addresses its hash by the same `slot`.
+  addresses its hash by the same `slot`, plus `names_after` for a keyword a
+  module's `import` installs with no sub to declare it (Moo's `has`): its
+  keys sit on the module's package line, the keyword records the module that
+  granted it and where its names begin, and a call of it binds there
+  (`CalleeAt::Installed`).
 - **`app_surface_consumers()` → `[String]`** — the receiver classes that compose
   the fictional app surface (`file_analysis::APP_SURFACE_CLASS`). Mojo helpers
   conceptually belong to the *app*, reachable from a set of receivers

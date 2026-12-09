@@ -60,6 +60,7 @@ pub(super) fn import_candidates(
                 additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
             });
         }
 
@@ -130,6 +131,7 @@ pub(super) fn import_candidates(
                     additional_edits: vec![],
                     import_fact,
                     display_override: None,
+                    member_rank: None,
                 });
             }
         }
@@ -184,6 +186,7 @@ pub(super) fn unimported_export_candidates(
                     name: name.clone(),
                 }),
                 display_override: None,
+                member_rank: None,
             });
         }
     }

@@ -36,16 +36,16 @@ pub fn pack_completion(
     // projects it onto LSP items.
     let crate::lsp::cursor_slot::DetectedSlot { mut slot, arm } =
         crate::lsp::cursor_slot::detect_slot(analysis, tree, source, point, language, path.map(|p| p.as_path()), Some(xidx), held);
-    if let crate::lsp::cursor_slot::Slot::Member { receiver, .. } = &slot {
+    if let crate::lsp::cursor_slot::Slot::Member { receiver, prefix, .. } = &slot {
         if let Some(ty) = receiver.receiver_type.as_ref() {
             // Mode A: the member items carry the operator-swap edit
             // (`p.` → `p->`) when the receiver's pointer depth wants
             // a different operator than was typed. The diagnostic
             // path (Mode B) is the universal fallback.
             if let Some(items) = symbols::member_completion_for_type(
-                analysis, ty, xidx, receiver.op_fix.clone(), receiver.offers, &receiver.words, receiver.replace, point,
+                analysis, ty, xidx, receiver.op_fix.clone(), receiver.offers, &receiver.words, receiver.replace, prefix, point,
             ) {
-                return (items, false);
+                return items;
             }
         }
     }
