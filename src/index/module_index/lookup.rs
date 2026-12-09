@@ -532,7 +532,7 @@ impl CrossFileLookup for ModuleIndex {
         &self,
         path: &std::path::Path,
         key: &crate::model::witnesses::ConsultVerdictKey,
-    ) -> Option<Arc<crate::model::witnesses::ReducedValue>> {
+    ) -> Option<(Arc<crate::model::witnesses::ReducedValue>, crate::model::witnesses::Binders)> {
         let guard = super::registration::sweep_answers_read()?;
         let sa = guard.as_ref()?;
         let stamp = self.core.shape_bumps.load(std::sync::atomic::Ordering::Relaxed);
@@ -557,13 +557,14 @@ impl CrossFileLookup for ModuleIndex {
         path: &std::path::Path,
         key: &crate::model::witnesses::ConsultVerdictKey,
         value: &crate::model::witnesses::ReducedValue,
+        read: crate::model::witnesses::Binders,
     ) {
         if let Some(guard) = super::registration::sweep_answers_read() {
             if let Some(sa) = guard.as_ref() {
                 let stamp =
                     self.core.shape_bumps.load(std::sync::atomic::Ordering::Relaxed);
                 if sa.stamp_load() == stamp {
-                    sa.insert(path, key, value);
+                    sa.insert(path, key, value, read);
                     crate::util::ghost_stats::count("sweepans.store");
                 }
             }

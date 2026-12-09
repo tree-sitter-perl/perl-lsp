@@ -762,13 +762,15 @@ pub trait CrossFileLookup {
         &self,
         path: &std::path::Path,
         key: &crate::model::witnesses::ConsultVerdictKey,
-    ) -> Option<std::sync::Arc<crate::model::witnesses::ReducedValue>>;
-    /// Remember a sweep-scoped verdict. No-op by default.
+    ) -> Option<(std::sync::Arc<crate::model::witnesses::ReducedValue>, crate::model::witnesses::Binders)>;
+    /// Remember a sweep-scoped verdict, and the binders of its key the
+    /// answer read. No-op by default.
     fn remember_sweep_consult(
         &self,
         path: &std::path::Path,
         key: &crate::model::witnesses::ConsultVerdictKey,
         value: &crate::model::witnesses::ReducedValue,
+        read: crate::model::witnesses::Binders,
     );
     /// May `cached`'s file declare a member named `name` attributed to
     /// package `class`? The rows-backed pre-filter for the ancestor walk's
@@ -1177,7 +1179,7 @@ macro_rules! lookup_defaults {
             &self,
             path: &std::path::Path,
             key: &$crate::model::witnesses::ConsultVerdictKey,
-        ) -> Option<std::sync::Arc<$crate::model::witnesses::ReducedValue>> {
+        ) -> Option<(std::sync::Arc<$crate::model::witnesses::ReducedValue>, $crate::model::witnesses::Binders)> {
             let _ = (path, key);
             None
         }
@@ -1188,8 +1190,9 @@ macro_rules! lookup_defaults {
             path: &std::path::Path,
             key: &$crate::model::witnesses::ConsultVerdictKey,
             value: &$crate::model::witnesses::ReducedValue,
+            read: $crate::model::witnesses::Binders,
         ) {
-            let _ = (path, key, value);
+            let _ = (path, key, value, read);
         }
     };
     (@one candidate_may_declare) => {

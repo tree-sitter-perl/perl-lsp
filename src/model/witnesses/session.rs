@@ -52,6 +52,9 @@ struct CandidateKey {
     attachment: WitnessAttachment,
     receiver: Option<String>,
     arity: Option<u32>,
+    /// A callable's arms can turn on the caller's demand, so two demands
+    /// are two answers.
+    demand: Option<super::CallDemand>,
     /// `CallArgs::types_key`.
     args: Option<super::reducers::ArgTypes>,
     point: Option<ReadPoint>,
@@ -69,6 +72,7 @@ pub struct ConsultVerdictKey {
     pub attachment: WitnessAttachment,
     pub receiver: Option<String>,
     pub arity: Option<u32>,
+    pub demand: Option<super::CallDemand>,
     /// `CallArgs::types_key`.
     pub args: Option<super::reducers::ArgTypes>,
 }
@@ -82,7 +86,8 @@ impl ConsultVerdictKey {
             attachment: q.attachment.clone(),
             receiver: q.keyed().receiver.as_ref().map(|t| format!("{t:?}")),
             arity: q.keyed().arity_hint,
-            args: q.keyed().args.types_key(),
+            demand: q.keyed().demand,
+            args: q.keyed().args_types_key(),
         }
     }
 }
@@ -107,7 +112,7 @@ struct SessionState {
     /// exists to delete.
     conclusion_generation: Option<i64>,
     paths: HashMap<PathBuf, u32>,
-    memo: HashMap<CandidateKey, Arc<ReducedValue>>,
+    memo: HashMap<CandidateKey, (Arc<ReducedValue>, Binders)>,
     /// `visible_def_candidates` is a clone + sort of the whole candidate
     /// vec per call; one walk asks for the same class millions of times.
     candidates: HashMap<String, Arc<Vec<Arc<CachedModule>>>>,
@@ -437,11 +442,11 @@ pub(super) fn candidate_answer(
     idx: &dyn CrossFileLookup,
     path: &Path,
     q: &ReducerQuery,
-) -> Option<Arc<ReducedValue>> {
+) -> Option<(Arc<ReducedValue>, Binders)> {
     with_session(idx, |st| {
         let id = *st.paths.get(path)?;
         let key = candidate_key(id, q);
-        let hit = st.memo.get(&key).map(Arc::clone);
+        let hit = st.memo.get(&key).cloned();
         if hit.is_some() {
             st.stats.hits += 1;
             crate::util::ghost_stats::count("session.memo_hit");
@@ -451,7 +456,8 @@ pub(super) fn candidate_answer(
     .flatten()
 }
 
-/// Remember a candidate's contribution.
+/// Remember a candidate's contribution, and the binders of the question
+/// it read to make it: a hit reads those on the asker's behalf.
 ///
 /// A value the cycle guard truncated is remembered like any other. That is
 /// the SAME acceptance `QueryState`'s own memo already makes — it stores
@@ -467,11 +473,12 @@ pub(super) fn remember_candidate_answer(
     path: &Path,
     q: &ReducerQuery,
     value: &ReducedValue,
+    read: Binders,
 ) {
     with_session(idx, |st| {
         let id = st.intern(path);
         let key = candidate_key(id, q);
-        st.memo.insert(key, Arc::new(value.clone()));
+        st.memo.insert(key, (Arc::new(value.clone()), read));
         crate::util::ghost_stats::count("session.memo_store");
     });
 }
@@ -483,6 +490,7 @@ pub(super) fn remember_candidate_verdict(
     path: &Path,
     key: &ConsultVerdictKey,
     value: &Arc<ReducedValue>,
+    read: Binders,
 ) {
     with_session(idx, |st| {
         let key = CandidateKey {
@@ -490,10 +498,11 @@ pub(super) fn remember_candidate_verdict(
             attachment: key.attachment.clone(),
             receiver: key.receiver.clone(),
             arity: key.arity,
+            demand: key.demand,
             args: key.args.clone(),
             point: None,
         };
-        st.memo.insert(key, Arc::clone(value));
+        st.memo.insert(key, (Arc::clone(value), read));
         crate::util::ghost_stats::count("session.memo_store");
     });
 }
@@ -504,7 +513,8 @@ fn candidate_key(path: u32, q: &ReducerQuery) -> CandidateKey {
         attachment: q.attachment.clone(),
         receiver: q.keyed().receiver.as_ref().map(|t| format!("{t:?}")),
         arity: q.keyed().arity_hint,
-        args: q.keyed().args.types_key(),
+        demand: q.keyed().demand,
+        args: q.keyed().args_types_key(),
         point: q.keyed().point,
     }
 }
