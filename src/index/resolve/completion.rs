@@ -135,6 +135,7 @@ impl<'a> CandidateSet<'a> {
                             additional_edits: vec![],
                             import_fact: None,
                             display_override: None,
+                            member_rank: None,
                         });
                     }
                 }
@@ -162,6 +163,7 @@ impl<'a> CandidateSet<'a> {
                     additional_edits: vec![],
                     import_fact: None,
                     display_override: None,
+                    member_rank: None,
                 }
             }));
         }
@@ -183,7 +185,7 @@ impl<'a> CandidateSet<'a> {
     /// held file loads as and the dependency map's name listing both live
     /// behind the index. In-file package names ride `complete()`'s OPEN
     /// tier instead.
-    pub fn complete_modules(&self, prefix: &str) -> Vec<(String, bool)> {
+    pub fn complete_modules(&self, prefix: &str) -> Vec<(String, Option<crate::model::file_analysis::FileRole>)> {
         let mask = self.completion_visibility();
         let mut out = Vec::new();
         if mask.contains(RoleMask::DEPENDENCY) {
@@ -194,19 +196,20 @@ impl<'a> CandidateSet<'a> {
         out
     }
 
-    /// `complete_modules` shaped into candidates: indexed modules rank
-    /// above merely-available ones. Presentation (the MODULE kind, the
+    /// `complete_modules` shaped into candidates: the project's own modules
+    /// first, then indexed dependencies, then merely-available ones. Presentation (the MODULE kind, the
     /// availability detail) rides the candidate so the one adapter
     /// projection reproduces the `use`-line / path-drill module half.
     pub fn complete_module_candidates(&self, prefix: &str) -> Vec<CompletionCandidate> {
         self.complete_modules(prefix)
             .into_iter()
-            .map(|(name, is_resolved)| {
-                let (detail, sort_priority) = if is_resolved {
-                    (Some("indexed".to_string()), 10u8)
-                } else {
-                    (Some("available".to_string()), 50u8)
+            .map(|(name, role)| {
+                let (detail, sort_priority) = match role {
+                    Some(crate::model::file_analysis::FileRole::Workspace) => ("workspace", 5u8),
+                    Some(crate::model::file_analysis::FileRole::Dependency) => ("indexed", 10u8),
+                    None => ("available", 50u8),
                 };
+                let detail = Some(detail.to_string());
                 CompletionCandidate {
                     label: name,
                     is_static: false,
@@ -217,6 +220,7 @@ impl<'a> CandidateSet<'a> {
                     additional_edits: vec![],
                     import_fact: None,
                     display_override: None,
+                    member_rank: None,
                 }
             })
             .collect()
@@ -257,13 +261,14 @@ impl<'a> CandidateSet<'a> {
                 additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
             });
         }
 
         let prefix = format!("{}::", package);
         let mut subpaths: Vec<(String, &'static str)> = Vec::new();
-        for (name, is_resolved) in self.complete_modules(&prefix) {
-            subpaths.push((name, if is_resolved { "indexed" } else { "available" }));
+        for (name, role) in self.complete_modules(&prefix) {
+            subpaths.push((name, if role.is_some() { "indexed" } else { "available" }));
         }
         for c in self.complete(&prefix, false) {
             if !matches!(c.kind, SymKind::Package | SymKind::Class) {
@@ -289,6 +294,7 @@ impl<'a> CandidateSet<'a> {
                 additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
             });
         }
         out
@@ -347,6 +353,7 @@ impl<'a> CandidateSet<'a> {
                     additional_edits: vec![],
                     import_fact: None,
                     display_override: None,
+                    member_rank: None,
                 });
             }
         };
