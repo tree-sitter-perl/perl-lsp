@@ -1227,7 +1227,17 @@ impl<'a> Builder<'a> {
         }
         let var = match held {
             Some(r) if r.is(Kind::Scalar) => r,
-            Some(_) => return,
+            // An accessor's result (`push @{ $self->items }, $x`): the
+            // values land in the slot it reads.
+            Some(r) => {
+                if let Some(root) = self.stored_root(r) {
+                    for v in one_each {
+                        let span = v.map_or_else(|| node_to_span(call), node_to_span);
+                        self.record_stored_write(root.clone(), vec![key.clone()], v, None, false, span);
+                    }
+                }
+                return;
+            }
             None if array.is(Kind::Array) => array,
             None => return,
         };
