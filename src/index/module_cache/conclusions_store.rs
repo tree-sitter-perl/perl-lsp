@@ -302,6 +302,10 @@ pub fn repair_conclusions_slice(
             // successful repair — the same silent-empty shape this whole
             // repair exists to undo.
             let fa = super::load_one_diag(conn, path, true).ok()?;
+            // The bake and the projection ask the analysis, index withheld,
+            // the same questions; one memo answers each once, as the persist
+            // paths do (`docs/adr/answer-memo.md`).
+            let _answer_memo = crate::model::witnesses::FoldMemoScope::enter();
             let blob = if bake_on {
                 super::bake_conclusions_blob(&fa, &fa.witnesses)
             } else {

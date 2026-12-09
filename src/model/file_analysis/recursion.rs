@@ -770,6 +770,47 @@ enum Source {
     Read(usize, Read),
 }
 
+/// The copies the readers of one part took, joined, and the copies that
+/// join was found to leave as it stood. A slot that holds a copy is met
+/// once per path to it, and joining two whole values is the dearest step a
+/// graph takes: a copy that changed nothing changes nothing again while the
+/// join stands, so it is joined in once. Found by making the join, never
+/// assumed, since a join does not always absorb what went into it; and
+/// compared as written, since equality leaves a recursion's names out and
+/// the join may carry them over.
+struct Copies {
+    joined: InferredType,
+    /// `joined` as written, once a copy has been compared against it.
+    written: Option<Vec<u8>>,
+    absorbed: Vec<Vec<u8>>,
+}
+
+impl Copies {
+    fn of(copy: &InferredType) -> Copies {
+        Copies { joined: copy.clone(), written: None, absorbed: Vec::new() }
+    }
+
+    fn take(&mut self, copy: &InferredType, order: &dyn TypeOrder) {
+        // The join of a value with itself is that value, as it stands.
+        if self.joined == *copy {
+            return;
+        }
+        let copy_written = bincode::serialize(copy).ok();
+        if copy_written.as_ref().is_some_and(|c| self.absorbed.contains(c)) {
+            return;
+        }
+        let joined = super::types::join(&self.joined, copy, order);
+        if self.written.is_none() {
+            self.written = bincode::serialize(&self.joined).ok();
+        }
+        let now = bincode::serialize(&joined).ok();
+        match (copy_written, &now) {
+            (Some(copy), Some(_)) if now == self.written => self.absorbed.push(copy),
+            _ => *self = Copies { joined, written: now, absorbed: Vec::new() },
+        }
+    }
+}
+
 struct Node {
     source: Source,
     /// The node's head, each slot a placeholder for the node it leads to;
@@ -799,7 +840,7 @@ struct Graph<'o, 't> {
     joins: HashMap<Vec<usize>, usize, ahash::RandomState>,
     reads: HashMap<(usize, Read), usize, ahash::RandomState>,
     /// What each read's reader took, as far as its pass was solved then.
-    copies: HashMap<usize, InferredType, ahash::RandomState>,
+    copies: HashMap<usize, Copies, ahash::RandomState>,
     /// Every value a skeleton was made of. `terms` knows a slot by where
     /// its term lies, and a copy's rest slots lie in the copy: freed, the
     /// next value to lie there would be taken for the same node.
@@ -928,6 +969,7 @@ impl<'o, 't> Graph<'o, 't> {
     fn closing(&mut self, t: &InferredType) -> Option<usize> {
         let InferredType::Pending { pass, part, so_far } = t else { return None };
         if let Some(p) = placeholder_in(t) {
+            debug_assert!(p & PAIR != PAIR, "a pair is made a node before it is read as one");
             return Some((p & !NODE) as usize);
         }
         let mut node = *self.env.get(pass)?;
@@ -936,10 +978,7 @@ impl<'o, 't> Graph<'o, 't> {
         }
         if let (false, Some(copy)) = (part.is_empty(), so_far) {
             let order = self.order;
-            self.copies
-                .entry(node)
-                .and_modify(|held| *held = super::types::join(held, copy, order))
-                .or_insert_with(|| (**copy).clone());
+            self.copies.entry(node).and_modify(|held| held.take(copy, order)).or_insert_with(|| Copies::of(copy));
         }
         Some(node)
     }
@@ -1095,6 +1134,7 @@ impl<'o, 't> Graph<'o, 't> {
             // answer: its slots are this graph's nodes, so what it answers
             // is a term over them.
             Source::Read(of, read) => {
+                debug_assert!(!self.waits(id), "a part that waits on a head is not read before the head is made");
                 self.expand(of);
                 let read_of = self.open_skel(of).and_then(|skel| {
                     let order = self.order;
@@ -1103,17 +1143,17 @@ impl<'o, 't> Graph<'o, 't> {
                     let pairs = PAIRS.with(|p| p.replace(outer)).expect("set above");
                     Some(self.without_pairs(got?, &pairs))
                 });
-                // A part of a value that is itself among the values the
-                // value may be (`$n = $n->{prev}` round a loop) has no head
-                // to read until its own is known: it is the reader's copy,
-                // and the pass runs again while that grows.
-                match read_of.or_else(|| self.nodes[of].expanding.then(|| self.copies.get(&id).cloned()).flatten()) {
+                match read_of {
                     Some(v) => self.expand_term(v, None),
                     None => (nothing(), false),
                 }
             }
             Source::Join(members) => {
-                members.iter().for_each(|&m| self.expand(m));
+                for &m in &members {
+                    if !self.waits(m) {
+                        self.expand(m);
+                    }
+                }
                 if members.iter().all(|&m| self.nodes[m].atom) {
                     let values: Vec<InferredType> = members.iter().filter_map(|&m| self.nodes[m].skel.clone()).collect();
                     let joined = values[1..].iter().fold(values[0].clone(), |acc, t| join_traced(&acc, t, self.order, self.trace));
@@ -1121,7 +1161,7 @@ impl<'o, 't> Graph<'o, 't> {
                 } else {
                     let mut skel: Option<InferredType> = None;
                     for &m in &members {
-                        if let Some(other) = self.open_skel(m) {
+                        if let Some(other) = self.head_of(m) {
                             skel = Some(match skel {
                                 Some(skel) => self.join_skel(&skel, &other),
                                 None => other,
@@ -1150,10 +1190,7 @@ impl<'o, 't> Graph<'o, 't> {
         self.kept.push(v);
         let mut skel = rest.map(|rest| self.skeleton_of(rest, ctx.as_ref()));
         for node in through {
-            self.expand(node);
-            // A pass reached again through nothing but its own
-            // arms adds nothing to itself.
-            if let Some(other) = self.open_skel(node) {
+            if let Some(other) = self.head_of(node) {
                 skel = Some(match skel {
                     Some(skel) => self.join_skel(&skel, &other),
                     None => other,
@@ -1161,6 +1198,45 @@ impl<'o, 't> Graph<'o, 't> {
             }
         }
         (skel.unwrap_or_else(nothing), false)
+    }
+
+    /// Is `id` a part of a head still being made, at any depth of reads?
+    /// It has nothing to read until that head is known.
+    fn waits(&self, id: usize) -> bool {
+        let mut at = id;
+        while let (None, Source::Read(of, _)) = (&self.nodes[at].skel, &self.nodes[at].source) {
+            if self.nodes[*of].expanding {
+                return true;
+            }
+            at = *of;
+        }
+        false
+    }
+
+    /// The head `id` adds to a value it is among the values of. A part of a
+    /// value that is itself among the values that value may be
+    /// (`$n = $n->{prev}` round a loop, `$n = $n->{a}{b}`) waits on the head
+    /// it adds to: there it is the reader's copy, and the pass runs again
+    /// while that grows. The part's own node is left to read the finished
+    /// head, so it is one value whichever of the two the walk came to
+    /// first. A node reached again through nothing but its own arms adds
+    /// nothing to itself.
+    fn head_of(&mut self, id: usize) -> Option<InferredType> {
+        if self.waits(id) {
+            return self.copy_skel(id);
+        }
+        self.expand(id);
+        self.open_skel(id)
+    }
+
+    /// The head of the copy the reader of `read` took. The copy is set
+    /// aside meanwhile: a copy that leads back to its own read adds
+    /// nothing to itself.
+    fn copy_skel(&mut self, read: usize) -> Option<InferredType> {
+        let copy = self.copies.remove(&read)?;
+        let (skel, atom) = self.expand_term(copy.joined.clone(), None);
+        self.copies.insert(read, copy);
+        (skel != nothing()).then(|| if atom { self.skeleton_of(skel, None) } else { skel })
     }
 
     /// `v` with each join of two nodes a skeleton join asked for the node
