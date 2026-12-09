@@ -430,7 +430,7 @@ impl ModuleIndex {
         if let module_resolver::Parse::Hub(p) = parse {
             *parser = p;
         }
-        out
+        (out.whole, out.stored)
     }
 
     /// `land_module` through a pack language's door.
@@ -442,7 +442,8 @@ impl ModuleIndex {
         driver: &'static dyn crate::build::language_driver::LanguageDriver,
     ) -> (Option<Providers>, Option<Providers>) {
         let mut parse = module_resolver::Parse::Pack(driver);
-        module_resolver::land_module(&self.core, None, map, self.core.map_generation(), module_name, &mut parse, &mut Default::default(), false)
+        let out = module_resolver::land_module(&self.core, None, map, self.core.map_generation(), module_name, &mut parse, &mut Default::default(), false);
+        (out.whole, out.stored)
     }
 
     /// `land_file` through a pack language's door.
@@ -454,7 +455,8 @@ impl ModuleIndex {
         driver: &'static dyn crate::build::language_driver::LanguageDriver,
     ) -> (Option<Providers>, Option<Providers>) {
         let mut parse = module_resolver::Parse::Pack(driver);
-        module_resolver::land_file(&self.core, None, map, self.core.map_generation(), path, &mut parse, &mut Default::default(), false)
+        let out = module_resolver::land_file(&self.core, None, map, self.core.map_generation(), path, &mut parse, &mut Default::default(), false);
+        (out.whole, out.stored)
     }
 
     /// The dependency map read so far, if any.
