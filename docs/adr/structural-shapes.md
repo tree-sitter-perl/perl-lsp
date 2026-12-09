@@ -382,10 +382,14 @@ Three rules keep it one value however it was reached
   agree, every pass runs to `MAX_LOOP_PASSES`, nested passes multiply, and
   the answer doubles each round. Only a part that is itself among the
   values its pass may be (`$n = $n->{prev}` round a loop) is read as the
-  reader's copy, since the pass's head is not known until the part is —
-  from either end: the close may reach the part first (a remembered
-  answer that is the part is a holder, closed over before the pass), and
-  the pass's head then takes the copy where the part waits on it.
+  reader's copy, since the pass's head is not known until the part is.
+  A part waits when any head down its reads is still being made
+  (`Graph::waits`: `$n = $n->{a}{b}` waits on the pass through a read
+  that has no copy of its own); a head it is among the values of, or
+  joined into, takes the copy (`Graph::head_of`), and the part's own node
+  is left to read the head once made. So the close answers the same
+  whichever it reaches first: a remembered answer that is the part is a
+  holder, closed over before the pass.
 
 There is no size or depth bound on an answer. What bounds one chase is the
 depth of the chase itself (`QUERY_REC_DEPTH_CAP`): a chain of subs longer
