@@ -1,0 +1,3 @@
+# Runs known to die at a bound, each under a wall (seconds) of its own.
+# case	verb	wall_seconds
+stages-2	--equiv-dump	20
