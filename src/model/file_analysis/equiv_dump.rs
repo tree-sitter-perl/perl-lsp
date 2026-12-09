@@ -15,7 +15,7 @@
 use serde_json::Value;
 
 use super::FileAnalysis;
-use crate::model::witnesses::{FrameworkFact, ReducedValue, ReducerQuery, ReducerRegistry};
+use crate::model::witnesses::{ReducedValue, ReducerQuery, ReducerRegistry};
 
 /// `HashSet` fields reachable from `FileAnalysis`. They serialize as arrays in
 /// iteration order, which differs between any two builds (each set gets its
@@ -79,7 +79,7 @@ impl FileAnalysis {
         let answers: Vec<Value> = atts
             .into_iter()
             .map(|att| {
-                let q = ReducerQuery::new(att, FrameworkFact::Plain, Some(&ctx));
+                let q = ReducerQuery::new(att, Some(&ctx));
                 let answer = match reg.query(&self.witnesses, &q) {
                     ReducedValue::Type(t) => serde_json::json!({ "type": t }),
                     ReducedValue::FactMap(m) => serde_json::json!({ "facts": m }),

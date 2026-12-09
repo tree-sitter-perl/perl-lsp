@@ -44,7 +44,7 @@ fn a_baked_conclusion_agrees_with_the_live_chase() {
             };
             let live = registry.query(
                 &fa.witnesses,
-                &ReducerQuery::new(att, FrameworkFact::Plain, None),
+                &ReducerQuery::new(att, None),
             );
             let live = match live {
                 ReducedValue::Type(t) => Some(t),
@@ -144,7 +144,7 @@ fn a_return_that_reads_the_bag_is_not_baked_as_syntax() {
     let receiver = crate::model::file_analysis::InferredType::ClassName("Z".to_string());
     let live = registry.query(
         &fa.witnesses,
-        &ReducerQuery::new(&att, FrameworkFact::Plain, None)
+        &ReducerQuery::new(&att, None)
             .with_arity(Some(1))
             .with_receiver(Some(receiver.clone())),
     );
@@ -493,7 +493,7 @@ fn residuals_for(fa: &FileAnalysis, class: &str, name: &str) -> Option<Vec<Concl
     registry
         .query_with_residuals(
             &fa.witnesses,
-            &ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx)),
+            &ReducerQuery::new(&att, Some(&ctx)),
         )
         .1
 }
@@ -822,7 +822,7 @@ fn returns_under(fa: &FileAnalysis, class: &str, name: &str, receiver: &str) -> 
     let att = WitnessAttachment::returns_of(class.to_string(), name.to_string());
     registry.query(
         &fa.witnesses,
-        &ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx))
+        &ReducerQuery::new(&att, Some(&ctx))
             .with_receiver(Some(crate::model::file_analysis::InferredType::ClassName(receiver.to_string()))),
     )
 }

@@ -436,8 +436,9 @@ impl FileAnalysis {
         point: ReadPoint,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<InferredType> {
-        let scope = self.scope_at(point.at)?;
-        crate::model::witnesses::query_place_type(&self.witnesses, &self.bag_context(module_index), place, scope, point)
+        // A point outside every scope reads nothing.
+        self.scope_at(point.at)?;
+        crate::model::witnesses::query_place_type(&self.witnesses, &self.bag_context(module_index), place, point)
     }
 
     /// Where a read of the node at `span` asks: the read point of the ref
@@ -495,7 +496,7 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<InferredType> {
         use crate::model::witnesses::{
-            FrameworkFact, ReducedValue, ReducerQuery, ReducerRegistry,
+            ReducedValue, ReducerQuery, ReducerRegistry,
             WitnessAttachment,
         };
 
@@ -533,7 +534,7 @@ impl FileAnalysis {
         } else {
             None
         };
-        let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx))
+        let q = ReducerQuery::new(&att, Some(&ctx))
             .with_receiver(receiver.clone())
             .with_args(crate::model::witnesses::CallArgs::passed(Vec::new()));
         let primary = match reg.query(&self.witnesses, &q) {
@@ -560,7 +561,7 @@ impl FileAnalysis {
             .to_string();
             let arity = self.refs[ref_idx].arg_count.map(|c| c as u32);
             let moc = WitnessAttachment::returns_of(class, method);
-            let mq = ReducerQuery::new(&moc, FrameworkFact::Plain, Some(&ctx))
+            let mq = ReducerQuery::new(&moc, Some(&ctx))
                 .with_arity(arity)
                 .with_receiver(receiver);
             match reg.query(&self.witnesses, &mq) {
@@ -591,13 +592,13 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<InferredType> {
         use crate::model::witnesses::{
-            FrameworkFact, ReducedValue, ReducerQuery, ReducerRegistry,
+            ReducedValue, ReducerQuery, ReducerRegistry,
             WitnessAttachment,
         };
         let att = WitnessAttachment::Expr(span);
         let reg = ReducerRegistry::with_defaults();
         let ctx = self.bag_context(module_index);
-        let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx));
+        let q = ReducerQuery::new(&att, Some(&ctx));
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,

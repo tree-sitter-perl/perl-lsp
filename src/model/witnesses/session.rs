@@ -27,7 +27,7 @@
 //!   answer. `QueryState` tracks the shallowest blocked depth, and the
 //!   memo declines to store when it is above the evaluation's own root.
 //! - **Full query identity in the key.** Attachment, receiver identity,
-//!   arity hint, point and framework all ride the key for the same reason
+//!   arity hint and point all ride the key for the same reason
 //!   they ride `QueryState`'s: two queries differing in any of them can
 //!   resolve differently.
 
@@ -55,7 +55,6 @@ struct CandidateKey {
     /// `CallArgs::types_key`.
     args: Option<super::reducers::ArgTypes>,
     point: Option<ReadPoint>,
-    framework: FrameworkFact,
 }
 
 /// The SESSION-independent spelling of a candidate consult: what one
@@ -72,7 +71,6 @@ pub struct ConsultVerdictKey {
     pub arity: Option<u32>,
     /// `CallArgs::types_key`.
     pub args: Option<super::reducers::ArgTypes>,
-    pub framework: FrameworkFact,
 }
 
 impl ConsultVerdictKey {
@@ -85,7 +83,6 @@ impl ConsultVerdictKey {
             receiver: q.keyed().receiver.as_ref().map(|t| format!("{t:?}")),
             arity: q.keyed().arity_hint,
             args: q.keyed().args.types_key(),
-            framework: q.framework,
         }
     }
 }
@@ -495,7 +492,6 @@ pub(super) fn remember_candidate_verdict(
             arity: key.arity,
             args: key.args.clone(),
             point: None,
-            framework: key.framework,
         };
         st.memo.insert(key, Arc::clone(value));
         crate::util::ghost_stats::count("session.memo_store");
@@ -510,7 +506,6 @@ fn candidate_key(path: u32, q: &ReducerQuery) -> CandidateKey {
         arity: q.keyed().arity_hint,
         args: q.keyed().args.types_key(),
         point: q.keyed().point,
-        framework: q.framework,
     }
 }
 
