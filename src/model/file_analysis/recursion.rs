@@ -600,14 +600,24 @@ pub(super) fn join_placeholders(a: &InferredType, b: &InferredType, order: &dyn 
     PAIRS.with(|pairs| {
         let mut pairs = pairs.borrow_mut();
         let pairs = pairs.as_mut()?;
-        pairs.push((a, b));
+        pairs.push(Pair::Nodes(a, b));
         Some(placeholder_value(PAIR | (pairs.len() as u32 - 1)))
     })
 }
 
+/// A join a skeleton join asked for: of two nodes, or of a node and a value
+/// the lattice supplied itself (a list's index type joined into a hash's
+/// rest key, the unknown rest of a shape that had none). Left as the
+/// lattice's own join, the second is a value holding a node's placeholder,
+/// which no slot reads as a node and which leaves the graph in the answer.
+enum Pair {
+    Nodes(u32, u32),
+    Value(u32, InferredType),
+}
+
 thread_local! {
     /// The slot pairs the skeleton join under way has been asked to join.
-    static PAIRS: std::cell::RefCell<Option<Vec<(u32, u32)>>> = const { std::cell::RefCell::new(None) };
+    static PAIRS: std::cell::RefCell<Option<Vec<Pair>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The join of what two slots hold. Two values that hold no recursion join
@@ -631,9 +641,25 @@ fn join_held(x: &Held, y: &Held, order: &dyn TypeOrder, trace: &mut dyn FnMut(&d
         return PAIRS.with(|pairs| {
             let mut pairs = pairs.borrow_mut();
             let pairs = pairs.as_mut().expect("skeletons are joined by the graph that made them");
-            pairs.push((a, b));
+            pairs.push(Pair::Nodes(a, b));
             placeholder(PAIR | (pairs.len() as u32 - 1)).hoped(x.is_hoped() || y.is_hoped())
         });
+    }
+    let one_node = match (placeholder_of(x), placeholder_of(y)) {
+        (Some(node), None) => Some((node, y)),
+        (None, Some(node)) => Some((node, x)),
+        _ => None,
+    };
+    if let Some((node, value)) = one_node {
+        let pair = PAIRS.with(|pairs| {
+            let mut pairs = pairs.borrow_mut();
+            let pairs = pairs.as_mut()?;
+            pairs.push(Pair::Value(node, value.term().clone()));
+            Some(placeholder(PAIR | (pairs.len() as u32 - 1)).hoped(x.is_hoped() || y.is_hoped()))
+        });
+        if let Some(pair) = pair {
+            return pair;
+        }
     }
     if matches!(x.term(), InferredType::Rec(_)) || matches!(y.term(), InferredType::Rec(_)) {
         let mut g = Graph::new(order, trace);
@@ -1139,22 +1165,28 @@ impl<'o, 't> Graph<'o, 't> {
 
     /// `v` with each join of two nodes a skeleton join asked for the node
     /// of that join.
-    fn without_pairs(&mut self, v: InferredType, pairs: &[(u32, u32)]) -> InferredType {
+    fn without_pairs(&mut self, v: InferredType, pairs: &[Pair]) -> InferredType {
         if pairs.is_empty() {
             return v;
         }
-        fn members(p: u32, pairs: &[(u32, u32)], out: &mut Vec<usize>) {
-            if p & PAIR == PAIR {
-                let (a, b) = pairs[(p & !PAIR) as usize];
-                members(a, pairs, out);
-                members(b, pairs, out);
-            } else {
-                out.push((p & !NODE) as usize);
+        fn members(p: u32, pairs: &[Pair], g: &mut Graph, out: &mut Vec<usize>) {
+            if p & PAIR != PAIR {
+                return out.push((p & !NODE) as usize);
+            }
+            match &pairs[(p & !PAIR) as usize] {
+                Pair::Nodes(a, b) => {
+                    members(*a, pairs, g, out);
+                    members(*b, pairs, g, out);
+                }
+                Pair::Value(a, value) => {
+                    members(*a, pairs, g, out);
+                    out.push(g.push(Source::Term(value.clone(), None)));
+                }
             }
         }
         let mut node = |p: u32, g: &mut Self| {
             let mut of = Vec::new();
-            members(p, pairs, &mut of);
+            members(p, pairs, g, &mut of);
             NODE | g.join_node(of) as u32
         };
         // A read answers a slot's own value, so a pair may stand among the
