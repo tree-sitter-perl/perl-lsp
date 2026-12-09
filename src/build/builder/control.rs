@@ -361,7 +361,7 @@ pub(super) fn branch_chain<'t>(source: &[u8], stmt: Node<'t>) -> Vec<CondArm<'t>
 
 /// The branch rooted at `node`: its condition, and each arm with whether
 /// the condition holds there, in source order.
-fn branch_at<'t>(source: &[u8], node: Node<'t>) -> Option<(Option<Node<'t>>, Vec<(bool, Node<'t>)>)> {
+pub(super) fn branch_at<'t>(source: &[u8], node: Node<'t>) -> Option<(Option<Node<'t>>, Vec<(bool, Node<'t>)>)> {
     use tree_sitter::StreamingIterator;
     let (query, caps) = ctl_query();
     let mut cursor = tree_sitter::QueryCursor::new();

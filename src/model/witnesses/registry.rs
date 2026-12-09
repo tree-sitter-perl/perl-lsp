@@ -28,7 +28,7 @@ use super::*;
 /// is resolving, which is a different question, not a cycle. Every other
 /// attachment ignores the point and keeps it out of the key, so the memo
 /// still collapses their diamonds.
-type VisitedKey = (usize, WitnessAttachment, Option<String>, Option<u32>, Option<ReadPoint>, bool);
+type VisitedKey = (usize, WitnessAttachment, Option<String>, Option<u32>, Option<ReadPoint>, bool, Option<super::CallDemand>);
 /// A remembered answer's key: the visited key, and the arguments the
 /// question was asked under. The cycle guard leaves the arguments out, so a
 /// callable that calls itself on ever-new argument types still meets itself.
@@ -92,7 +92,7 @@ impl FreeAsk {
 }
 /// A fan-out's identity: `VisitedKey` without the bag and the point (a
 /// fan-out is point-free).
-type FanOutKey = (FanOut, Option<String>, Option<u32>);
+type FanOutKey = (FanOut, Option<String>, Option<u32>, Option<super::CallDemand>);
 
 /// Which files a class ladder asks (`class_candidates`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -148,7 +148,7 @@ impl<'a> ClassLadder<'a> {
     fn of(att: &'a WitnessAttachment) -> Option<ClassLadder<'a>> {
         Some(match att {
             WitnessAttachment::Member { owner, name, aspect, .. } => {
-                let returns = matches!(aspect, MemberAspect::Returns | MemberAspect::ListElement);
+                let returns = matches!(aspect, MemberAspect::Returns);
                 // How a member ends is a callable's question too, and a
                 // call dispatches to the nearest definition whatever it
                 // states, so it walks like `Returns`.
@@ -172,13 +172,11 @@ impl<'a> ClassLadder<'a> {
                         MemberAspect::Returns => "moc_primary",
                         MemberAspect::Holds => "field",
                         MemberAspect::Effects => "effects",
-                        MemberAspect::ListElement => "list_element",
                     },
                     fetch_tag: match aspect {
                         MemberAspect::Returns => "mocsite.primary",
                         MemberAspect::Holds => "mocsite.field",
                         MemberAspect::Effects => "mocsite.effects",
-                        MemberAspect::ListElement => "mocsite.list_element",
                     },
                 }
             }
@@ -219,7 +217,7 @@ impl<'a> ClassLadder<'a> {
     fn keep_arity<'q>(&self, q: ReducerQuery<'q>) -> ReducerQuery<'q> {
         match self.callable {
             Some(_) => q,
-            None => q.with_arity(None),
+            None => q.with_arity(None).with_demand(None),
         }
     }
 
@@ -258,6 +256,40 @@ impl RungAnswers {
     }
 }
 
+/// A demand-guarded arm as a caller under `demand` reads it: dropped where
+/// it does not run, and read by its `ScalarReads` where one value is asked.
+/// A question no call states a demand for reads every arm as written.
+fn open_demanded(d: &super::DemandedArm, demand: Option<super::CallDemand>) -> Option<WitnessPayload> {
+    use super::{CallDemand, ProjectionStep, ScalarReads};
+    let Some(demand) = demand else { return Some(d.arm.clone()) };
+    if !d.runs.admits(demand) {
+        return None;
+    }
+    if demand != CallDemand::Scalar || matches!(d.arm, WitnessPayload::Fact { .. }) {
+        return Some(d.arm.clone());
+    }
+    Some(match (&d.arm, d.reads) {
+        (arm, ScalarReads::Value) => arm.clone(),
+        (_, ScalarReads::Count) => WitnessPayload::InferredType(InferredType::Numeric),
+        (_, ScalarReads::Of(s)) => WitnessPayload::Edge(WitnessAttachment::Expr(s)),
+        (WitnessPayload::Edge(base), ScalarReads::Last) => {
+            WitnessPayload::Projected { base: base.clone(), step: ProjectionStep::ArrayIndex(-1) }
+        }
+        (arm, ScalarReads::Last) => arm.clone(),
+    })
+}
+
+/// The key the cycle guard meets a frame by: the visited key without the
+/// demand, as it leaves the arguments out, so a callable that reaches itself
+/// under another demand (`of => $self->prim` inside `my $x = $self->prim`)
+/// closes one recursion rather than unrolling one per demand. The memos
+/// keep the demand.
+fn cycle_key(key: &VisitedKey) -> VisitedKey {
+    let mut k = key.clone();
+    k.6 = None;
+    k
+}
+
 fn visited_key(bag: &WitnessBag, q: &ReducerQuery) -> VisitedKey {
     let b = q.keyed();
     let point = b.point.filter(|_| q.attachment.is_temporal());
@@ -268,6 +300,7 @@ fn visited_key(bag: &WitnessBag, q: &ReducerQuery) -> VisitedKey {
         b.arity_hint,
         point,
         q.identity(),
+        b.demand,
     )
 }
 
@@ -859,7 +892,7 @@ fn slot_owners_lookup(bag: &WitnessBag, q: &ReducerQuery, bucket: &WitnessAttach
         return SlotOwnersLookup::Unshared;
     };
     let bucket_q = ReducerQuery::new(bucket, q.framework, q.context);
-    let fk = fold_memo_key((0, bucket.clone(), None, None, None, false), &bucket_q);
+    let fk = fold_memo_key((0, bucket.clone(), None, None, None, false, None), &bucket_q);
     with_current_memo(&stamp, |memo| {
         if memo.in_flight.contains(&fk) {
             return SlotOwnersLookup::Reentered;
@@ -1783,7 +1816,7 @@ impl ReducerRegistry {
                 }
                 WitnessPayload::MarksFrom { ns, on_class, from } if is_instance(&t, on_class) => {
                     let sub_q = q.derive(from)
-                        .with_arity(None)
+                        .with_arity(None).with_demand(None)
                         .with_receiver(None)
                         .with_args(CallArgs::default());
                     let set: Vec<(String, String)> = match &*self.query_rec(bag, &sub_q, state) {
@@ -2372,7 +2405,7 @@ impl ReducerRegistry {
         // A cut closing at an open join is a loop's recurrence on itself
         // (`docs/adr/cfg-tier.md` §Loops).
         let joined = matches!(q.attachment, WitnessAttachment::Join { .. });
-        let framed = state.frame(Some(q), |s| &mut s.visited, &key, |state, pos| {
+        let framed = state.frame(Some(q), |s| &mut s.visited, &cycle_key(&key), |state, pos| {
             if joined {
                 state.open_joins.push(pos);
             }
@@ -2786,7 +2819,7 @@ impl ReducerRegistry {
             chain.iter().try_fold(t.clone(), |receiver, method| {
                 let owner = receiver.class_name()?.to_string();
                 let att = WitnessAttachment::returns_of(owner, method.clone());
-                let sub_q = q.derive(&att).with_arity(None).with_receiver(Some(receiver));
+                let sub_q = q.derive(&att).with_arity(None).with_demand(None).with_receiver(Some(receiver));
                 state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
                     ReducedValue::Type(t) if t.is_known() => Some(t.clone()),
                     ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -2900,7 +2933,12 @@ impl ReducerRegistry {
         idx: &dyn crate::model::file_analysis::CrossFileLookup,
         ladder: &ClassLadder,
     ) -> Option<ReducedValue> {
-        let key = (FanOut::Class(q.attachment.clone()), receiver_key(q.keyed().receiver), ladder.callable.and(q.keyed().arity_hint));
+        let key = (
+            FanOut::Class(q.attachment.clone()),
+            receiver_key(q.keyed().receiver),
+            ladder.callable.and(q.keyed().arity_hint),
+            ladder.callable.and(q.keyed().demand),
+        );
         let returns = q.attachment.answers_a_return().then(|| Closing::of(q));
         state.fan_out_node(Some(q), key, q.keyed().args, returns, |state, pos| {
             self.class_candidates(bag, q, state, ctx, idx, ladder, CandidateHop::Declarers, Some(pos))
@@ -3564,7 +3602,7 @@ impl ReducerRegistry {
                     // filtered the targets included the key being
                     // chased, so it matched every time. A
                     // classifier that cannot fail is not one.
-                    let candidate_key = visited_key(&full.witnesses, q);
+                    let candidate_key = cycle_key(&visited_key(&full.witnesses, q));
                     let excused = if truncations_before
                         != QUERY_REC_TRUNCATIONS.with(|c| c.get())
                     {
@@ -4063,7 +4101,7 @@ impl ReducerRegistry {
         at: Point,
     ) -> Result<(Option<InferredType>, bool, Option<InferredType>), LoopPass> {
         let grown = Self::grown_witnesses(q.attachment, raw, grown);
-        let base_q = q.derive(q.attachment).with_arity(None).with_receiver(None).with_args(CallArgs::default());
+        let base_q = q.derive(q.attachment).with_arity(None).with_demand(None).with_receiver(None).with_args(CallArgs::default());
         let base_q = match q.attachment.is_temporal() {
             true => base_q.at(Some(ReadPoint { at, skips: q.point().and_then(|p| p.skips) })),
             false => base_q,
@@ -4331,6 +4369,7 @@ impl ReducerRegistry {
                     | WitnessPayload::WhereIsa { .. }
                     | WitnessPayload::TagGuard(_)
                     | WitnessPayload::Receives { .. }
+                    | WitnessPayload::Demanded(_)
             )
         });
         let mut opened: Vec<Option<Witness>> = Vec::with_capacity(if gated { raw.len() } else { 0 });
@@ -4347,8 +4386,9 @@ impl ReducerRegistry {
                     use crate::model::file_analysis::TypeOrder;
                     q.context.filter(|ctx| ctx.isa(class, ancestor)).map(|_| (**arm).clone())
                 }
+                WitnessPayload::Demanded(d) => open_demanded(d, q.demand()),
                 WitnessPayload::TagGuard(g) => {
-                    let tag_q = q.derive(&g.tag).at(Some(ReadPoint::position(w.span.start))).with_arity(None).with_args(CallArgs::default());
+                    let tag_q = q.derive(&g.tag).at(Some(ReadPoint::position(w.span.start))).with_arity(None).with_demand(None).with_args(CallArgs::default());
                     let read = state.in_opaque_frame(|state| match &*self.query_rec(bag, &tag_q, state) {
                         ReducedValue::Type(t) => matches!(t, InferredType::RefTagOf { site, .. } if *site == g.site),
                         ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
@@ -4537,7 +4577,7 @@ impl ReducerRegistry {
                         }
                         _ => {
                             let sub_q = q.derive(base)
-                                .with_arity(None);
+                                .with_arity(None).with_demand(None);
                             match &*self.query_rec(bag, &sub_q, state) {
                                 ReducedValue::Type(t) => Some(t.clone()),
                                 ReducedValue::FactMap(_) | ReducedValue::Effects(_)
@@ -4573,7 +4613,7 @@ impl ReducerRegistry {
                                         let owner = t.class_name()?.to_string();
                                         let att = WitnessAttachment::holds_of(owner, super::reducers::member_spaces(q).values, k.clone());
                                         let sub_q = q.derive(&att)
-                                            .with_arity(None);
+                                            .with_arity(None).with_demand(None);
                                         state.in_opaque_frame(|state| {
                                             match &*self.query_rec(bag, &sub_q, state) {
                                                 ReducedValue::Type(t) => Some(t.clone()),
@@ -4585,6 +4625,7 @@ impl ReducerRegistry {
                                 }
                                 ProjectionStep::ArrayIndex(i) => t.element(*i, class_order(q)),
                                 ProjectionStep::Tail(n) => t.tail(*n as usize, class_order(q)),
+                                ProjectionStep::Slot(n) => t.slot(*n, class_order(q)),
                                 ProjectionStep::Splice => Some(t.splice(class_order(q))),
                                 ProjectionStep::Values => Some(InferredType::Sequence(t.spread(class_order(q)).unwrap_or_else(|| {
                                     // Any other value is one: `my @a = $x`.
@@ -4619,7 +4660,7 @@ impl ReducerRegistry {
                                             index: *index,
                                         };
                                         let sub_q = q.derive(&att)
-                                            .with_arity(None)
+                                            .with_arity(None).with_demand(None)
                                             .with_receiver(Some(t.clone()));
                                         state.in_opaque_frame(|state| {
                                             match &*self.query_rec(bag, &sub_q, state) {
@@ -4650,7 +4691,7 @@ impl ReducerRegistry {
                                     spaces.in_order().find_map(|space| {
                                         let att = WitnessAttachment::holds_of(class.clone(), space, member.clone());
                                         let sub_q = q.derive(&att)
-                                            .with_arity(None)
+                                            .with_arity(None).with_demand(None)
                                             .with_receiver(Some(t.clone()));
                                         state.in_opaque_frame(|state| {
                                             match &*self.query_rec(bag, &sub_q, state) {
@@ -4706,7 +4747,7 @@ impl ReducerRegistry {
                     let mut types = Vec::with_capacity(elems.len());
                     for el in elems {
                         let sub_q = q.derive(el)
-                            .with_arity(None);
+                            .with_arity(None).with_demand(None);
                         let t = state.in_opaque_frame(|state| {
                             match &*self.query_rec(bag, &sub_q, state) {
                                 ReducedValue::Type(t) => Some(t.clone()),
@@ -4737,7 +4778,7 @@ impl ReducerRegistry {
                     // holds: asked for that alone, its elements go unread.
                     let holds = !q.identity();
                     let mut part = |att: &WitnessAttachment| {
-                        let sub_q = q.derive(att).with_arity(None);
+                        let sub_q = q.derive(att).with_arity(None).with_demand(None);
                         state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
                             ReducedValue::Type(t) => Some(t.clone()),
                             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -4874,8 +4915,8 @@ impl ReducerRegistry {
                         span: w.span,
                     });
                 }
-                WitnessPayload::Invoke { callee, receiver, args } => {
-                    if let Some(t) = self.invoke(bag, q, state, w.span.start, callee, receiver.as_ref(), args.as_deref()) {
+                WitnessPayload::Invoke { callee, receiver, args, demand } => {
+                    if let Some(t) = self.invoke(bag, q, state, w.span.start, callee, receiver.as_ref(), args.as_deref(), *demand) {
                         out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
@@ -4886,7 +4927,7 @@ impl ReducerRegistry {
                 }
                 WitnessPayload::FreeValue { table, name, fallback } => {
                     let ask = FreeAsk::Holds(*table);
-                    if let Some(t) = self.free_name(q, state, name, fallback.as_deref(), &ask, None, None, &[]) {
+                    if let Some(t) = self.free_name(q, state, name, fallback.as_deref(), &ask, None, super::reducers::Handed { demand: None, forwarded: false }, None, &[]) {
                         out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
@@ -4910,7 +4951,7 @@ impl ReducerRegistry {
                         // made on, not the one `$self` is declared in.
                         q.derive(of)
                             .at(Some(super::ReadPoint::position(w.span.start)))
-                            .with_arity(None)
+                            .with_arity(None).with_demand(None)
                     };
                     let names = state
                         .in_opaque_frame(|state| match &*self.query_rec(bag, &of_q, state) {
@@ -5067,7 +5108,7 @@ impl ReducerRegistry {
             // The enclosing call's receiver and arguments still bind inside
             // the operand (`return $self->m` typed at a `Child->outer` site,
             // `return $x->m` with `$x` a parameter): it is read in this frame.
-            let sub_q = q.derive(att).with_arity(None);
+            let sub_q = q.derive(att).with_arity(None).with_demand(None);
             match att.is_temporal() {
                 true => sub_q.at(Some(ReadPoint::position(site))),
                 false => sub_q,
@@ -5092,7 +5133,17 @@ impl ReducerRegistry {
         callee: &Callee,
         receiver: Option<&WitnessAttachment>,
         args: Option<&[CallArg]>,
+        demand: Option<super::SiteDemand>,
     ) -> Option<InferredType> {
+        // The demand the call puts on its callee: its own, or the one its
+        // own caller put on the callable it returns from.
+        // Forwarding is not a read: the callee reads it if its answer
+        // turns on it, and that read is this query's (`ReducerQuery::handed`).
+        let demand = match demand {
+            Some(super::SiteDemand::Is(d)) => super::reducers::Handed { demand: Some(d), forwarded: false },
+            Some(super::SiteDemand::Caller) => super::reducers::Handed { demand: q.keyed().demand, forwarded: true },
+            None => super::reducers::Handed { demand: None, forwarded: false },
+        };
         // A call that cannot come back has no value to look up.
         if self.invoke_ends(bag, q, state, site, callee, receiver).is_some_and(|e| !e.completes()) {
             return Some(InferredType::Never);
@@ -5136,6 +5187,7 @@ impl ReducerRegistry {
             let att = WitnessAttachment::returns_of(class.clone(), name.clone());
             let sub_q = q.derive(&att)
                 .with_arity(exact.then_some(arg_types.len() as u32))
+                .handed(demand)
                 .with_receiver(Some(InferredType::ClassName(class.clone())))
                 .with_args(CallArgs::passed(arg_types.clone()));
             let member = state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
@@ -5151,9 +5203,9 @@ impl ReducerRegistry {
         match (callee, recv) {
             (Callee::Method { lookup: Lookup::Receiver, .. }, Some(t)) => t
                 .join_over_arms(class_order(q), |arm| {
-                    self.dispatch_invoke(bag, q, state, site, callee, Some(arm.clone()), arg_types.clone(), exact)
+                    self.dispatch_invoke(bag, q, state, site, callee, Some(arm.clone()), arg_types.clone(), exact, demand)
                 }),
-            (_, recv) => self.dispatch_invoke(bag, q, state, site, callee, recv, arg_types, exact),
+            (_, recv) => self.dispatch_invoke(bag, q, state, site, callee, recv, arg_types, exact, demand),
         }
     }
 
@@ -5170,6 +5222,7 @@ impl ReducerRegistry {
         mut recv: Option<InferredType>,
         mut arg_types: Vec<InferredType>,
         exact: bool,
+        demand: super::reducers::Handed,
     ) -> Option<InferredType> {
         // The classes a lookup starts at, in the order they answer.
         let lookup_classes = |lookup: &Lookup, recv: &Option<InferredType>| -> Vec<String> {
@@ -5226,7 +5279,7 @@ impl ReducerRegistry {
                 };
                 return Some(InferredType::branded(InferredType::ClassName(class), marks));
             }
-            Callee::Method { name, lookup, aspect, .. } => {
+            Callee::Method { name, lookup, .. } => {
                 let classes = lookup_classes(lookup, &recv);
                 // A call with no typed receiver still blesses into the class
                 // it dispatched on (`Foo->new`, a plugin-declared class).
@@ -5237,18 +5290,13 @@ impl ReducerRegistry {
                 }
                 classes
                     .into_iter()
-                    .map(|package| WitnessAttachment::Member {
-                        owner: package,
-                        space: crate::model::file_analysis::NamespaceId::CALLABLES,
-                        name: name.clone(),
-                        aspect: *aspect,
-                    })
+                    .map(|package| WitnessAttachment::returns_of(package, name.clone()))
                     .collect()
             }
             Callee::Function { name, local: None, constructs, fallback, .. } => {
                 let arity = exact.then_some(arg_types.len() as u32);
                 let ask = FreeAsk::Returns { constructs: constructs.clone() };
-                return self.free_name(q, state, name, fallback.as_deref(), &ask, arity, recv, &arg_types);
+                return self.free_name(q, state, name, fallback.as_deref(), &ask, arity, demand, recv, &arg_types);
             }
             Callee::Function { local: Some(sid), .. } => vec![WitnessAttachment::Symbol(*sid)],
             Callee::Package { package, name } => vec![WitnessAttachment::returns_of(package.clone(), name.clone())],
@@ -5278,6 +5326,7 @@ impl ReducerRegistry {
         let found = lookups.into_iter().find_map(|att| {
             let sub_q = q.derive(&att)
                 .with_arity(arity)
+                .handed(demand)
                 .with_receiver(recv.clone())
                 .with_args(CallArgs::passed(arg_types.clone()));
             state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
@@ -5286,7 +5335,7 @@ impl ReducerRegistry {
             })
         });
         let found = found.or_else(|| recv.as_ref()?.as_parametric()?.method_returns(&flavor_method?));
-        let constructs = matches!(callee, Callee::Method { constructs: true, aspect: crate::model::witnesses::MemberAspect::Returns, .. });
+        let constructs = matches!(callee, Callee::Method { constructs: true, .. });
         // An invocant leaves its method as the object this call passed.
         let found = found.map(|t| settle_invocant(t, &recv, q.context));
         found.or_else(|| {
@@ -5309,6 +5358,7 @@ impl ReducerRegistry {
         fallback: Option<&str>,
         ask: &FreeAsk,
         arity_hint: Option<u32>,
+        demand: super::reducers::Handed,
         receiver: Option<InferredType>,
         args: &[InferredType],
     ) -> Option<InferredType> {
@@ -5321,7 +5371,12 @@ impl ReducerRegistry {
             return None;
         };
         let names: Vec<&str> = std::iter::once(name).chain(fallback).collect();
-        self.free_name_cross_file(ctx, &names, ask, arity_hint, receiver, args, state)
+        // The fan-out is a frame of its own, which hands no binder up, so a
+        // forwarded demand is read here, on the asker's behalf.
+        if demand.forwarded {
+            q.demand();
+        }
+        self.free_name_cross_file(ctx, &names, ask, arity_hint, demand, receiver, args, state)
     }
 
     /// The free name `names` names as the files `ctx` can see it: a module
@@ -5341,6 +5396,7 @@ impl ReducerRegistry {
         names: &[&str],
         ask: &FreeAsk,
         arity_hint: Option<u32>,
+        demand: super::reducers::Handed,
         receiver: Option<InferredType>,
         args: &[InferredType],
         state: &mut QueryState,
@@ -5353,11 +5409,12 @@ impl ReducerRegistry {
             FanOut::Free { names: names.iter().map(|n| n.to_string()).collect(), ask: ask.clone() },
             receiver_key(&receiver),
             arity_hint,
+            demand.demand,
         );
         let returns = matches!(ask, FreeAsk::Returns { .. }).then_some(Closing { order: ctx, index: Some(idx) });
         let v = state.fan_out_node(None, key, &CallArgs::passed(args.to_vec()), returns, |state, _| {
             names.iter().enumerate().find_map(|(i, name)| {
-                self.free_name_fan_out(idx, name, ask, i == 0, arity_hint, receiver.clone(), args, state)
+                self.free_name_fan_out(idx, name, ask, i == 0, arity_hint, demand, receiver.clone(), args, state)
             })
             .flatten()
             .map(ReducedValue::Type)
@@ -5382,6 +5439,7 @@ impl ReducerRegistry {
         free: &FreeAsk,
         first: bool,
         arity_hint: Option<u32>,
+        demand: super::reducers::Handed,
         receiver: Option<InferredType>,
         args: &[InferredType],
         state: &mut QueryState,
@@ -5424,6 +5482,7 @@ impl ReducerRegistry {
             let q = ReducerQuery::new(&att, framework, Some(&cached_ctx))
                 .at(point)
                 .with_arity(arity_hint)
+                .handed(demand)
                 .with_receiver(receiver.clone())
                 .with_args(CallArgs::passed(args.to_vec()));
             match &*self.query_rec(&full.witnesses, &q, state) {
@@ -5813,7 +5872,7 @@ impl ReducerRegistry {
     /// nothing, the top.
     fn ask_ends(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, att: WitnessAttachment) -> Option<Ends> {
         let sub_q = q.derive(&att)
-            .with_arity(None)
+            .with_arity(None).with_demand(None)
             .with_receiver(None)
             .with_args(CallArgs::default());
         state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
@@ -5874,7 +5933,7 @@ fn asked_from<'q>(
     ctx: &'q BagContext<'q>,
 ) -> ReducerQuery<'q> {
     let q = match from {
-        Some(from) => from.derive(att).with_arity(None).with_framework(framework).whole_as(from),
+        Some(from) => from.derive(att).with_arity(None).with_demand(None).with_framework(framework).whole_as(from),
         None => ReducerQuery::new(att, framework, None),
     };
     q.with_context(Some(ctx))

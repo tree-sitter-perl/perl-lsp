@@ -167,6 +167,9 @@ impl<'a> Builder<'a> {
         if let Some(id) = self.syntax.lift(call).map(|n| n.id()) {
             self.call_sites.push((id, CallSite { ref_idx, args }));
         }
+        if let Some(demand) = self.call_demand(call) {
+            self.method_call_demand.insert(ref_idx, demand);
+        }
     }
 
     pub(super) fn visit_method_call(&mut self, node: Node<'a>) {

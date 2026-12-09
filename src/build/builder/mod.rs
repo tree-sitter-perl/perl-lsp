@@ -82,6 +82,7 @@ macro_rules! bphase {
 pub(crate) mod pipeline;
 pub use pipeline::*;
 mod arity;
+mod demand;
 use arity::*;
 mod infra;
 mod plugin_emit;
@@ -232,10 +233,33 @@ struct FrameworkModeGrant {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TailArm {
     /// The arm yields the value at this span, whether or not it types.
-    Value(Span),
+    Value(Span, ArmDemand),
     /// The arm yields undef. Carries WHICH spelling, because `undef` and
     /// `()` diverge in list context (`crate::model::witnesses::tags::UndefArm`).
-    Undef(Span, crate::model::witnesses::tags::UndefArm),
+    Undef(Span, crate::model::witnesses::tags::UndefArm, ArmDemand),
+}
+
+/// The caller demands a return arm runs under, and what it gives where one
+/// value is asked (`docs/adr/return-expr.md` §Demand).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ArmDemand {
+    pub runs: crate::model::witnesses::DemandSet,
+    pub reads: crate::model::witnesses::ScalarReads,
+}
+
+impl ArmDemand {
+    pub fn runs(runs: crate::model::witnesses::DemandSet) -> Self {
+        ArmDemand { runs, reads: crate::model::witnesses::ScalarReads::Value }
+    }
+
+    /// The arm's payload, guarded where its demand matters.
+    pub fn guard(self, arm: crate::model::witnesses::WitnessPayload) -> crate::model::witnesses::WitnessPayload {
+        use crate::model::witnesses::{DemandSet, DemandedArm, ScalarReads, WitnessPayload};
+        if self.runs == DemandSet::ALL && self.reads == ScalarReads::Value {
+            return arm;
+        }
+        WitnessPayload::Demanded(Box::new(DemandedArm { runs: self.runs, reads: self.reads, arm }))
+    }
 }
 
 /// A value a plugin made the topic DSL's route base: the verb calls after
@@ -643,6 +667,11 @@ struct Builder<'a> {
     /// arguments were never walked. **Build-only**, like
     /// `method_call_invocant`.
     method_call_args: std::collections::HashMap<usize, Vec<crate::model::witnesses::CallArg>>,
+
+    /// Per-MethodCall-ref demand its call site states, keyed like
+    /// `method_call_args`: the `demand` of the call's `Invoke`.
+    /// **Build-only**.
+    method_call_demand: std::collections::HashMap<usize, crate::model::witnesses::SiteDemand>,
 
     /// Call node id → the call refs it minted (one per folded name of a
     /// dynamic `$o->$m`), so an assignment or a `return` binds to its

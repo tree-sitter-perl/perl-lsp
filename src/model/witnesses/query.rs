@@ -78,7 +78,7 @@ pub fn query_sub_return_type(
     // ladder an unresolved `Callee::Function` walks.
     let ctx = context?;
     let ask = super::registry::FreeAsk::Returns { constructs: None };
-    reg.free_name_cross_file(ctx, &[sub_name], &ask, arity_hint, receiver, &[], &mut QueryState::new())
+    reg.free_name_cross_file(ctx, &[sub_name], &ask, arity_hint, super::reducers::Handed { demand: None, forwarded: false }, receiver, &[], &mut QueryState::new())
 }
 
 /// How the thing `attachment` names ends — a callable's `SymbolEffects` or

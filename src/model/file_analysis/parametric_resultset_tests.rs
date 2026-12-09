@@ -1523,6 +1523,12 @@ fn users_row() -> Option<InferredType> {
     Some(InferredType::ClassName("Schema::Result::Users".into()))
 }
 
+/// A row read off a list of rows of unknown length: present only if the
+/// list reaches that far.
+fn hoped_users_row() -> Option<InferredType> {
+    users_row().map(InferredType::hoped)
+}
+
 fn users_rs() -> Option<InferredType> {
     Some(InferredType::Parametric(ParametricType::ResultSet {
         base: "DBIx::Class::ResultSet".into(),
@@ -1533,8 +1539,8 @@ fn users_rs() -> Option<InferredType> {
 #[test]
 fn all_in_list_demand_yields_rows() {
     let (src, fa) = demand_fixture("my ($a, $b) = $rs->all;\n1;\n");
-    assert_eq!(type_after(&src, &fa, "my ($a, $b)", "$a"), users_row());
-    assert_eq!(type_after(&src, &fa, "my ($a, $b)", "$b"), users_row());
+    assert_eq!(type_after(&src, &fa, "my ($a, $b)", "$a"), hoped_users_row());
+    assert_eq!(type_after(&src, &fa, "my ($a, $b)", "$b"), hoped_users_row());
 }
 
 #[test]
@@ -1547,7 +1553,7 @@ fn all_in_scalar_demand_is_a_count() {
 fn search_is_the_resultset_in_scalar_demand_and_rows_in_list_demand() {
     let (src, fa) = demand_fixture("my $r = $rs->search({ name => 'x' });\nmy ($r1) = $rs->search({ name => 'x' });\n1;\n");
     assert_eq!(type_after(&src, &fa, "my $r =", "$r"), users_rs());
-    assert_eq!(type_after(&src, &fa, "my ($r1)", "$r1"), users_row());
+    assert_eq!(type_after(&src, &fa, "my ($r1)", "$r1"), hoped_users_row());
 }
 
 #[test]
@@ -1576,7 +1582,7 @@ fn a_resultset_destructured_is_not_a_row() {
 }
 
 /// The arms key `DBIx::Class::ResultSet`'s members: another class's `all`
-/// answers for itself, in either demand.
+/// answers for itself, in either demand; its one value is a one-value list.
 #[test]
 fn another_classes_all_is_not_a_resultsets() {
     let src = "package Bag;
@@ -1590,6 +1596,6 @@ my ($a) = $bag->all;
 ";
     let fa = parse(src);
     assert_eq!(type_after(src, &fa, "my $n", "$n"), Some(InferredType::String));
-    assert_eq!(type_after(src, &fa, "my ($a)", "$a"), None);
+    assert_eq!(type_after(src, &fa, "my ($a)", "$a"), Some(InferredType::String));
 }
 
