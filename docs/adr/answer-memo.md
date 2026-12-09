@@ -188,7 +188,8 @@ expression is another question, the cycle closes at the slot, and the
 slot's class ladder is consulted where the first walk never reached it.
 The exits and the poison differ by arity and no accessor read it. Recording
 where a cycle closes as a read of the binders its key compares is the
-sound answer and makes every such callable its caller's; it is not done.
+sound answer and makes every such callable its caller's; it is not done
+(`TODO(cycle-close-binders)`, owned by the array-types stack).
 The audit scores within one bag address for a second reason of the same
 kind: a `Bound` argument frame carries the address, so two addresses of
 one bag hold separate entries computed on separate paths.

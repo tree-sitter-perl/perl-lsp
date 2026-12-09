@@ -284,6 +284,11 @@ fn open_demanded(d: &super::DemandedArm, demand: Option<super::CallDemand>) -> O
 /// under another demand (`of => $self->prim` inside `my $x = $self->prim`)
 /// closes one recursion rather than unrolling one per demand. The memos
 /// keep the demand.
+// TODO(cycle-close-binders): where a cycle closes depends on the binders this
+// key compares (a body asked with no arity from a slot write closes above the
+// slot; asked as a call it closes at it), and no read records that, so baked
+// exits can differ by arity. Rule: the closing position is a read of every
+// binder the key compares. docs/adr/answer-memo.md, "What an answer read".
 fn cycle_key(key: &VisitedKey) -> VisitedKey {
     let mut k = key.clone();
     k.6 = None;
