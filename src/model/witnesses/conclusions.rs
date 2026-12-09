@@ -23,7 +23,7 @@
 
 use super::registry::ReducerRegistry;
 use super::reducers::{CallArgs, ReducedValue, ReducerQuery};
-use super::types::{FrameworkFact, ReturnExpr, WitnessAttachment};
+use super::types::{ReturnExpr, WitnessAttachment};
 use super::WitnessBag;
 use crate::model::file_analysis::InferredType;
 use serde::{Deserialize, Serialize};
@@ -362,7 +362,7 @@ impl ConclusionMap {
                 // `ReturnExpr` semantics is a place for the baked answer to
                 // drift from the answer it is supposed to equal.
                 let att = WitnessAttachment::returns_of(String::new(), String::new());
-                let q = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+                let q = ReducerQuery::new(&att, None)
                     .with_arity(arity)
                     .with_receiver(receiver.cloned())
                     .with_args(CallArgs::passed(args.to_vec()));
@@ -1008,7 +1008,7 @@ fn bake_one_from(
     // answer that depends on neither is this file's constant. The context is
     // the file's own, with `module_index: None` — see `bake_in_context`.
     let (bare, bare_residuals, effect) =
-        registry.query_traced(bag, &ReducerQuery::new(att, FrameworkFact::Plain, ctx));
+        registry.query_traced(bag, &ReducerQuery::new(att, ctx));
     crate::util::ghost_stats::count("bake.attempted");
     let ReducedValue::Type(t) = bare else {
         crate::util::ghost_stats::count("bake.no_bare_answer");
@@ -1125,7 +1125,7 @@ fn args_leave_answer(
 ) -> bool {
     let probe_class = InferredType::ClassName("Perl::LSP::ConclusionProbe".to_string());
     let receiver = Some(probe_class.clone());
-    let q = ReducerQuery::new(att, FrameworkFact::Plain, ctx)
+    let q = ReducerQuery::new(att, ctx)
         .with_arity(Some(1))
         .with_receiver(receiver.clone())
         .with_args(CallArgs::passed(vec![probe_class]));

@@ -545,6 +545,33 @@ sub walk { my ($s, $d) = @_; return ('leaf', $s) unless $d; my @r = $s->walk($d 
     assert_eq!(fresh.0, "String|…");
 }
 
+/// A sub's return is one question whoever asks: in a framework's package,
+/// a call read through a variable and one read as an expression share the
+/// entry.
+#[test]
+fn a_subs_return_is_one_memo_entry_whoever_asks() {
+    use crate::model::witnesses::{fold_memo_entries, WitnessAttachment};
+    let src = "\
+package Tree;
+use Moo;
+sub parse { my ($self, $t) = @_; return ('leaf', $t) }
+sub top { my ($self, $t) = @_; return [ $self->parse($t) ] }
+sub inner { my ($self, $t) = @_; my @right = $self->parse($t);
+  return \\@right }
+1;
+";
+    let fa = build_fa(src);
+    assert_eq!(fa.package_framework("Tree"), Some(crate::model::witnesses::FrameworkFact::Moo));
+    let parse = fa.symbols().iter().position(|s| s.name == "parse").expect("the sub");
+    let entry = WitnessAttachment::Symbol(crate::model::file_analysis::SymbolId(parse as u32));
+    let _scope = crate::model::witnesses::FoldMemoScope::enter();
+    assert!(fa.sub_return_type_at_arity("top", None).is_some());
+    let asked_once = fold_memo_entries(&entry);
+    assert!(asked_once > 0, "the memo holds the sub's return");
+    assert_ne!(at(&fa, "@right", 5), "-");
+    assert_eq!(fold_memo_entries(&entry), asked_once, "a second asker filed the same question again");
+}
+
 const TAKES: &str = "\
 my @q = ('tea', 2);
 my $word = shift @q;

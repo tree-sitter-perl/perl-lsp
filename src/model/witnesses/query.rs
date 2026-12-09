@@ -1,13 +1,13 @@
-//! The single shared query entrypoints: scope-chain walk + framework
-//! lookup + reducer dispatch live here and nowhere else.
+//! The single shared query entrypoints: scope-chain walk + reducer
+//! dispatch live here and nowhere else.
 
 use super::*;
 
 // ---- Single shared query entrypoints ----
 //
 // Both the in-builder return fold and `FileAnalysis`'s public queries go
-// through these helpers, so the scope-chain walk + framework lookup +
-// reducer dispatch lives in exactly one place.
+// through these helpers, so the scope-chain walk + reducer dispatch
+// lives in exactly one place.
 
 /// Canonical query for "what does this sub return?". Handles local subs
 /// (resolved via the `symbols` table to a `Symbol` attachment) and
@@ -34,7 +34,7 @@ pub fn query_sub_return_type(
     });
     if let Some(sym) = local_sym {
         let att = WitnessAttachment::Symbol(sym.id);
-        let q = ReducerQuery::new(&att, FrameworkFact::Plain, context)
+        let q = ReducerQuery::new(&att, context)
             .with_arity(arity_hint)
             .with_receiver(receiver.clone())
             .with_args(crate::model::witnesses::CallArgs::passed(Vec::new()));
@@ -64,7 +64,7 @@ pub fn query_sub_return_type(
             let effective_receiver = receiver
                 .clone()
                 .or_else(|| Some(InferredType::ClassName(class.clone())));
-            let q = ReducerQuery::new(&att, FrameworkFact::Plain, context)
+            let q = ReducerQuery::new(&att, context)
                 .with_arity(arity_hint)
                 .with_receiver(effective_receiver)
                 .with_args(args);
@@ -86,7 +86,7 @@ pub fn query_sub_return_type(
 /// nothing answers is no evidence, the top (`Ends::all()`).
 pub fn query_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Option<&BagContext>) -> Ends {
     debug_assert!(attachment.asks_effects(), "an effect query asks an effect attachment");
-    let q = ReducerQuery::new(attachment, FrameworkFact::Plain, context);
+    let q = ReducerQuery::new(attachment, context);
     match ReducerRegistry::with_defaults().query(bag, &q) {
         ReducedValue::Effects(e) => e,
         ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::None => Ends::all(),
@@ -97,7 +97,7 @@ pub fn query_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Opt
 /// `Expression(ref)`) ends: what it states of itself, and for a call, how
 /// the definitions it runs end. No evidence is the top.
 pub fn query_expr_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Option<&BagContext>) -> Ends {
-    let q = ReducerQuery::new(attachment, FrameworkFact::Plain, context);
+    let q = ReducerQuery::new(attachment, context);
     ReducerRegistry::with_defaults()
         .expr_ends(bag, &q, &mut QueryState::new(), attachment)
         .unwrap_or(Ends::all())
@@ -115,7 +115,7 @@ pub fn query_declared_bound(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAtt
         BoundType::Type(t) => return Some(t.clone()),
         BoundType::Edge(edge) => edge,
     };
-    let q = ReducerQuery::new(edge, FrameworkFact::Plain, Some(ctx));
+    let q = ReducerQuery::new(edge, Some(ctx));
     match ReducerRegistry::with_defaults().query(bag, &q) {
         ReducedValue::Type(t) => Some(t),
         ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -123,25 +123,18 @@ pub fn query_declared_bound(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAtt
 }
 
 /// What `place` holds at `point`. The place names its storage, so there
-/// is no chain to walk; `scope` (where the question is asked) supplies only
-/// the framework the fold reads under.
+/// is no chain to walk.
 pub fn query_place_type(
     bag: &WitnessBag,
     ctx: &BagContext,
     place: &crate::model::file_analysis::Place,
-    scope: ScopeId,
     point: ReadPoint,
 ) -> Option<InferredType> {
     if place.path.is_empty() {
         return query_variable_place(bag, ctx, place, point);
     }
-    let framework = crate::model::file_analysis::lookup_chain(ctx.scopes, scope)
-        .scopes()
-        .find_map(|sid| ctx.scopes[sid.0 as usize].package.as_ref())
-        .and_then(|pkg| ctx.package_framework.framework_of(pkg))
-        .unwrap_or(FrameworkFact::Plain);
     let att = WitnessAttachment::Place(Box::new(place.clone()));
-    let q = ReducerQuery::new(&att, framework, Some(ctx))
+    let q = ReducerQuery::new(&att, Some(ctx))
         .at(Some(point));
     match ReducerRegistry::with_defaults().query(bag, &q) {
         ReducedValue::Type(t) => Some(t),

@@ -703,11 +703,9 @@ impl FileAnalysis {
                             (None, Some(_)) => "owner.owner_found_it",
                         });
                         // Why would anchoring at the owner LOSE an answer the
-                        // access class had? Two candidates, and they imply
-                        // different fixes: the framework fact is read off the
-                        // dispatch class (so anchoring moves it), or the chase
-                        // needs the child-anchored edges (so anchoring skips
-                        // them and no amount of context repair helps).
+                        // access class had? The chase needs the child-anchored
+                        // edges, so anchoring skips them: the counters below
+                        // say where the access class's own witness stood.
                         if a.is_some() && b.is_none() {
                             // 43 occurrences is a CANDIDATE count. How many
                             // distinct (access, owner, method) shapes is the
@@ -728,40 +726,11 @@ impl FileAnalysis {
                                     "owner.lost.local_witness_on_access"
                                 },
                             );
-                            let fw_access = self.package_framework(&cn);
-                            let fw_owner = self.package_framework(&owner);
-                            crate::util::ghost_stats::count(if fw_access == fw_owner {
-                                "owner.lost.framework_same"
-                            } else {
-                                "owner.lost.framework_differs"
-                            });
                             crate::util::ghost_stats::count(
                                 if self.packages.contains_key(owner.as_str()) {
                                     "owner.lost.owner_declared_here"
                                 } else {
                                     "owner.lost.owner_is_cross_file"
-                                },
-                            );
-                            // Owner anchor + the ACCESS class's framework: does
-                            // restoring that one fact recover the answer?
-                            let att = crate::model::witnesses::WitnessAttachment::returns_of(owner.clone(), name.to_string());
-                            let ctx = self.bag_context(module_index);
-                            let q = crate::model::witnesses::ReducerQuery::new(&att, fw_access.unwrap_or(
-                                    crate::model::witnesses::FrameworkFact::Plain,
-                                ), Some(&ctx))
-                                .with_arity(arity.map(|n| n as u32))
-                                .with_receiver(Some(recv.clone()))
-                                .with_args(crate::model::witnesses::CallArgs::passed(Vec::new()));
-                            let reg = crate::model::witnesses::ReducerRegistry::with_defaults();
-                            crate::util::ghost_stats::count(
-                                match reg.query(&self.witnesses, &q) {
-                                    crate::model::witnesses::ReducedValue::Type(_) => {
-                                        "owner.lost.recovered_by_framework"
-                                    }
-                                    crate::model::witnesses::ReducedValue::FactMap(_) | crate::model::witnesses::ReducedValue::Effects(_)
-                                    | crate::model::witnesses::ReducedValue::None => {
-                                        "owner.lost.still_lost"
-                                    }
                                 },
                             );
                         }

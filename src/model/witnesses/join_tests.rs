@@ -73,7 +73,7 @@ fn read(bag: &WitnessBag, point: Point) -> ReducedValue {
         iteration: &crate::model::conventions::IterationProtocol::NONE,
     };
     let att = WitnessAttachment::Place(Box::new(place()));
-    let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx))
+    let q = ReducerQuery::new(&att, Some(&ctx))
         .at(Some(crate::model::witnesses::reducers::ReadPoint::position(point)));
     ReducerRegistry::with_defaults().query(bag, &q)
 }

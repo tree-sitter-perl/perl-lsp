@@ -2010,12 +2010,12 @@ sub mix {
     // BranchArmFold to produce Numeric for `pick` and the arms' union
     // for `mix`.
     use crate::model::witnesses::{
-        FrameworkFact, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment,
+        ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment,
     };
     let reg = ReducerRegistry::with_defaults();
 
     let att_p = WitnessAttachment::Symbol(pick_sym.id);
-    let q_p = ReducerQuery::new(&att_p, FrameworkFact::Plain, None);
+    let q_p = ReducerQuery::new(&att_p, None);
     assert_eq!(
         reg.query(&fa.witnesses, &q_p),
         ReducedValue::Type(InferredType::Numeric),
@@ -2023,7 +2023,7 @@ sub mix {
     );
 
     let att_m = WitnessAttachment::Symbol(mix_sym.id);
-    let q_m = ReducerQuery::new(&att_m, FrameworkFact::Plain, None);
+    let q_m = ReducerQuery::new(&att_m, None);
     assert_eq!(
         reg.query(&fa.witnesses, &q_m),
         ReducedValue::Type(join(&InferredType::Numeric, &InferredType::String, &Unordered)),

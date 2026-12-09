@@ -48,7 +48,7 @@ fn ask_every_read_in_open_scope(bag: &WitnessBag, links: usize) -> (Vec<ReducedV
             let att = expr(i, 0);
             reg.query(
                 bag,
-                &ReducerQuery::new(&att, FrameworkFact::Plain, None),
+                &ReducerQuery::new(&att, None),
             )
         })
         .collect();
