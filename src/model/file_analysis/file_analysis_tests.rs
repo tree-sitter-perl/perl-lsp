@@ -405,11 +405,10 @@ fn sequences_absorb_or_stay_arms_below_the_cap() {
     let ba = tuple(ListForm::Ref, &[S, N]);
     let either = join(&N, &S, &Unordered);
     assert_eq!(join(&ab, &ba, &Unordered), tuple(ListForm::Ref, &[either.clone(), either]));
-    // `ArrayRef` admits every sequence.
-    assert_eq!(
-        join(&InferredType::ArrayRef, &abc, &Unordered),
-        InferredType::ArrayRef
-    );
+    // `ArrayRef` is a list of values nothing names: what a list held stays
+    // as what a slot may hold.
+    assert_eq!(join(&InferredType::ArrayRef, &abc, &Unordered), list_of(&join(&InferredType::Unknown, &join(&N, &S, &Unordered), &Unordered)));
+    assert_eq!(join(&InferredType::ArrayRef, &list_of(&InferredType::Unknown), &Unordered), InferredType::ArrayRef);
     // A list's values and a reference to one never merge.
     let values = tuple(ListForm::Values, &[N, S]);
     assert!(matches!(join(&ab, &values, &Unordered), InferredType::Union(arms) if arms.len() == 2));
@@ -521,7 +520,7 @@ fn a_key_one_join_arm_lacks_is_hoped_for() {
 #[test]
 fn join_of_keyed_hashes_is_commutative_and_sorted() {
     let hash = |ks: &[(&str, Option<InferredType>)]| InferredType::HashWithKeys {
-        keys: ks.iter().map(|(k, v)| (k.to_string(), v.clone().map(Held::new))).collect(),
+        keys: SharedKeys::in_order(ks.iter().map(|(k, v)| (k.to_string(), v.clone().map(Held::new))).collect()),
         rest: None,
         form: crate::model::file_analysis::ListForm::Ref,
     };
@@ -535,7 +534,7 @@ fn join_of_keyed_hashes_is_commutative_and_sorted() {
         hash(&[
             ("host", Some(InferredType::hoped(InferredType::String))),
             ("port", Some(num_or_str)),
-            ("user", None)
+            ("user", Some(InferredType::Hopefully(Box::new(InferredType::Unknown))))
         ])
     );
     let c = hash(&[("port", Some(InferredType::Numeric))]);
@@ -3918,10 +3917,10 @@ my $t = totals();
     assert_eq!(
         render_type_hints(src),
         vec![
-            "2: → { subtotal, discount, total }",
+            "2: → { discount, subtotal, total }",
             "3: → { job, next }",
             "4: → { a, b, c, d, … }",
-            "5: : { subtotal, discount, total }",
+            "5: : { discount, subtotal, total }",
         ],
     );
 }

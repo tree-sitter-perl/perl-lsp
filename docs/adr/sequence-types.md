@@ -38,13 +38,15 @@ The containers follow the union ruling: below the cap of 4, arms that
 nothing sits above stay arms. So two sequences join in three steps
 (`types.rs::join_precise`, `merge_seqs`, `merge_sequence_arms`):
 
-1. **Absorb.** One side whose layout admits the other's takes it in, slot
-   by slot: a list admits a tuple, two tuples of one length are one tuple
-   (`(Int, Str)` and `(Str, Int)` join to `(Int|Str, Int|Str)`, as two
-   hashes with one key set join key by key), `ArrayRef` admits every
-   sequence. "Admits" is "the structural merge of the two has this side's
-   layout" (prefix, rest group and suffix lengths, `merged_layout`).
-2. **Otherwise two arms**, lengths intact: `(A, B) | (A, B, C)`. Reads
+1. **Merge.** A list of no known length takes in every list of its form,
+   slot by slot, and two tuples of one length are one tuple (`(Int, Str)`
+   and `(Str, Int)` join to `(Int|Str, Int|Str)`, as two hashes with one
+   key set join key by key). `ArrayRef` is a list of any length of values
+   nothing names and joins as one: `ArrayRef` and `(Int, Str)` join to
+   `Sequence<(Int|Str|…)…>`. A list never picks the lists whose layout sits
+   inside its own: one that two others each admit would join whichever it
+   met first (`union-types.md` §The join is a lattice join).
+2. **Tuples of two lengths are two arms**, lengths intact: `(A, B) | (A, B, C)`. Reads
    distribute over arms, so a destructuring or an index reads the join of
    what each arm answers.
 3. **Past the cap, merge.** Where a union of more than 4 arms widened to
@@ -66,7 +68,7 @@ everything between (a longer side's extra slots, every rest) is the rest,
 group slot by group slot where every side holding anything there is a rest
 of one group size over the same prefix and suffix, else one slot joining
 all of it. A slot nothing types is an `Unknown` slot, so its neighbours keep
-their types; a rest of one unknown slot and nothing else is `ArrayRef`. A
+their types; a rest of one unknown slot, proven present, and nothing else is `ArrayRef`. A
 list's values and a reference to one (`form`) never merge: they stay two
 arms. A tuple that grows a slot per loop pass or call level (`sub ones {
 $n ? (1, ones($n - 1)) : () }`) is stopped by this join, not by a cap:

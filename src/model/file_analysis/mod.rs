@@ -1130,6 +1130,8 @@ mod query_pass_tests;
 #[cfg(test)]
 mod shape_stress_tests;
 #[cfg(test)]
+mod join_law_tests;
+#[cfg(test)]
 mod dispatch_tests;
 
 #[cfg(test)]

@@ -5112,7 +5112,7 @@ impl ReducerRegistry {
                                 }
                             }
                             Some(InferredType::HashWithKeys {
-                                keys: crate::model::file_analysis::SharedKeys::new(keys),
+                                keys: crate::model::file_analysis::SharedKeys::in_order(keys),
                                 rest,
                                 form: *form,
                             })

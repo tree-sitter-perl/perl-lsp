@@ -66,7 +66,7 @@ end
 
 t.test("hover: $cfg shows the keyed shape from imported get_config", function()
   hover_has("hover: $cfg shows the keyed shape from imported get_config",
-    "$cfg = get_config()", 0, "{ host: String, port: Numeric, name: String }")
+    "$cfg = get_config()", 0, "{ host: String, name: String, port: Numeric }")
 end)
 
 t.test("hover: $items shows the imported tuple type from make_items", function()
@@ -77,7 +77,7 @@ end)
 -- ── 2. Inlay hints show imported return types ────────────────────────
 
 t.test("inlay hint: $cfg shows its keyed shape", function()
-  hint_has("inlay hint: $cfg shows its keyed shape", "my %$cfg = get_config", "{ host, port, name }")
+  hint_has("inlay hint: $cfg shows its keyed shape", "my %$cfg = get_config", "{ host, name, port }")
 end)
 
 t.test("inlay hint: $items shows the tuple type", function()

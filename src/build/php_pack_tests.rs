@@ -5588,7 +5588,7 @@ function m(Logger $q) { if ($q instanceof FileLogger) { return $q; } return $q; 
     let file_logger = || T::ClassName("FileLogger".into());
     assert_eq!(
         at("x", 6, 42),
-        Some(T::Open(Box::new(T::Optional(Box::new(file_logger()))))),
+        Some(T::Open(Box::new(file_logger()))),
         "a member reads its writes, opened, within its declaration"
     );
     assert_eq!(at("n", 8, 39), Some(T::String), "a write retires an entry bound");
@@ -6176,7 +6176,7 @@ function f() {
     assert_eq!(shown("y"), "string");
     assert_eq!(shown("z"), "int|float");
     assert_eq!(shown("w"), "string");
-    assert_eq!(shown("a"), "array{0: int|float, k: string, 1: int|float}");
+    assert_eq!(shown("a"), "array{0: int|float, 1: int|float, k: string}");
     assert_eq!(shown("l"), "array{int|float, string}");
     assert_eq!(shown("e"), "array{}");
 }
