@@ -131,12 +131,17 @@ fn arg_site(elements: &[Node], source: &[u8], point: Point) -> ArgSite {
         .map(|h| {
             let body = crate::cst::literal_body(*h);
             let at_key = body.id() == h.id() || count_separators_before(body, point) % 2 == 0;
-            (at_key, used_keys_in_pairs(*h, source))
+            (at_key, used_keys_in_pairs(*h, source, point))
         });
     ArgSite {
         place,
         hash,
-        keys: elements.iter().map(|e| extract_key_text(*e, source)).collect(),
+        // The key the cursor is in is being typed, not already written.
+        keys: elements
+            .iter()
+            .enumerate()
+            .map(|(i, e)| if i == place && e.start_position() <= point { None } else { extract_key_text(*e, source) })
+            .collect(),
         spans: elements.iter().map(|e| (e.start_position(), e.end_position())).collect(),
     }
 }
@@ -180,28 +185,6 @@ pub fn detect_cursor_context(
         line
     };
     let trimmed = before.trim_end();
-
-    // Check for use/require line — module name or import list completion
-    {
-        let line_trimmed = line.trim_start();
-        if line_trimmed.starts_with("use ") || line_trimmed.starts_with("require ") {
-            let keyword = if line_trimmed.starts_with("use ") { "use " } else { "require " };
-            let after_keyword = line_trimmed.strip_prefix(keyword).unwrap_or("");
-            // How much of the line is before the cursor?
-            let leading_ws = line.len() - line.trim_start().len();
-            let cursor_in_line = if point.column > leading_ws + keyword.len() {
-                point.column - leading_ws - keyword.len()
-            } else {
-                0
-            };
-            let before_cursor_in_after = if cursor_in_line <= after_keyword.len() {
-                &after_keyword[..cursor_in_line]
-            } else {
-                after_keyword
-            };
-            return detect_use_context(before_cursor_in_after, keyword == "require ");
-        }
-    }
 
     // Check for hash key completion: $hash{ or $self->{ (including mid-word: $var->{ho)
     {
@@ -455,6 +438,47 @@ fn strip_trailing_identifier(s: &str) -> &str {
         }
     }
     &s[..i]
+}
+
+/// A module-name or import-list slot: the cursor inside a `use` or `require`
+/// statement whose keyword is on the cursor's line. The statement is the
+/// tree's, so `use strict; my $z = Shop::‸` is not one; a half-typed
+/// `use Shop::‸` swallows the next line into its statement, so the slot is
+/// read only from the keyword's line, never across it.
+pub fn use_context_at(tree: &Tree, source: &[u8], point: Point) -> Option<CursorContext> {
+    let check_point = if point.column > 0 { Point::new(point.row, point.column - 1) } else { point };
+    let mut node = tree.root_node().descendant_for_point_range(check_point, check_point)?;
+    let (stmt, is_require) = loop {
+        let keyword = match node.kind_of() {
+            Kind::UseStatement => Some(false),
+            Kind::RequireExpression => Some(true),
+            // `use ‸` with nothing after it yet parses as an ERROR holding
+            // the bare keyword token.
+            Kind::Error => match node.child(0).filter(|k| !k.is_named()).and_then(|k| k.utf8_text(source).ok()) {
+                Some("use") => Some(false),
+                Some("require") => Some(true),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(is_require) = keyword {
+            break (node, is_require);
+        }
+        node = node.parent()?;
+    };
+    let start = stmt.start_position();
+    if start.row != point.row || point.column < start.column {
+        return None;
+    }
+    let line = std::str::from_utf8(source).ok()?.lines().nth(point.row)?;
+    let typed = line.get(start.column..point.column.min(line.len()))?;
+    let keyword = if is_require { "require" } else { "use" };
+    let after = typed.strip_prefix(keyword)?;
+    // `use‸` is still the keyword.
+    if !after.starts_with(char::is_whitespace) {
+        return None;
+    }
+    Some(detect_use_context(after.trim_start(), is_require))
 }
 
 /// Extract the invocant token from the text before `->` or `{`.
@@ -831,7 +855,21 @@ fn detect_from_error_node(
 /// Find the enclosing function/method call at the cursor, if any.
 /// Returns a CallContext with everything pre-computed from the tree.
 pub fn find_call_context(tree: &Tree, source: &[u8], point: Point) -> Option<CallContext> {
-    let (name, is_method, invocant, args_node, name_start) = find_call_at_cursor(tree, source, point)?;
+    call_context(find_call_at_cursor(tree, source, point)?, source, point)
+}
+
+/// The call whose callee's name the cursor is on (`fo|o(1)`, `foo|(1)`,
+/// `$o->me|th`), innermost first. Its argument facts describe the call as
+/// written; the cursor is in none of its arguments.
+pub fn find_named_call(tree: &Tree, source: &[u8], point: Point) -> Option<CallContext> {
+    call_context(find_call_at_cursor_from(tree, source, point, point, CallPart::Name)?, source, point)
+}
+
+fn call_context<'a>(
+    (name, is_method, invocant, args_node, name_start): (String, bool, Option<String>, Option<Node<'a>>, Option<Point>),
+    source: &'a [u8],
+    point: Point,
+) -> Option<CallContext> {
 
     let active_param = match args_node {
         Some(args) => active_slot_in_node(args, point),
@@ -844,7 +882,7 @@ pub fn find_call_context(tree: &Tree, source: &[u8], point: Point) -> Option<Cal
     };
 
     let used_keys = match args_node {
-        Some(args) => used_keys_in_pairs(args, source),
+        Some(args) => used_keys_in_pairs(args, source, point),
         None => HashSet::new(),
     };
 
@@ -902,7 +940,7 @@ fn find_call_at_cursor<'a>(
     };
 
     for pt in try_points {
-        if let Some(result) = find_call_at_cursor_from(tree, source, pt, point) {
+        if let Some(result) = find_call_at_cursor_from(tree, source, pt, point, CallPart::Arguments) {
             return Some(result);
         }
     }
@@ -927,11 +965,53 @@ fn find_call_at_cursor<'a>(
     None
 }
 
+/// Which part of a call the cursor must be in for the call to be the
+/// cursor's: its arguments (completion's slots, signature help's active
+/// parameter) or its callee's name (signature help shown while naming it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallPart {
+    Name,
+    Arguments,
+}
+
+impl CallPart {
+    fn holds(self, call: Node, callee: Node, cursor: Point) -> bool {
+        match self {
+            CallPart::Name => callee.start_position() <= cursor && cursor <= callee.end_position(),
+            CallPart::Arguments => in_arguments(call, callee, cursor),
+        }
+    }
+}
+
+/// Is `cursor` among the arguments of `call`, whose callee is `callee`?
+/// They run from just past the callee's last character to the call's
+/// closing `)` — or, for a parenless call, to the call's end, since a
+/// cursor at the end of the last argument is still typing it. A cursor on
+/// the callee or on what comes before it (a method's invocant) is naming
+/// a callee, and one past the `)` has left the call: in both the walk goes
+/// on to an enclosing call (`f($o->|m(1))` and `f(m(1)|, 2)` are `f`'s
+/// argument). The callee is the last thing written before the arguments in
+/// every call shape, and the closer the last thing after them, which is
+/// why one pair of boundaries serves them all.
+fn in_arguments(call: Node, callee: Node, cursor: Point) -> bool {
+    // The closer is the call's last child when that is a token: every
+    // other call shape ends in a named node (its arguments or callee). A
+    // zero-width closer is one the parser recovered, not one written.
+    let closer = call
+        .child_count()
+        .checked_sub(1)
+        .and_then(|last| call.child(last))
+        .filter(|c| !c.is_named() && c.start_byte() < c.end_byte());
+    let end = closer.map_or(call.end_position(), |c| c.start_position());
+    cursor > callee.end_position() && cursor <= end
+}
+
 fn find_call_at_cursor_from<'a>(
     tree: &'a Tree,
     source: &'a [u8],
     start_point: Point,
     cursor: Point,
+    part: CallPart,
 ) -> Option<(String, bool, Option<String>, Option<Node<'a>>, Option<Point>)> {
     let mut node = tree
         .root_node()
@@ -939,20 +1019,26 @@ fn find_call_at_cursor_from<'a>(
 
     for _ in 0..30 {
         match node.kind_of() {
-            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
+            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
+                if node.field(Field::Function).is_some_and(|f| part.holds(node, f, cursor)) =>
+            {
                 let fname = node.field(Field::Function)?;
                 let name = fname.utf8_text(source).ok()?;
                 let args = node.field(Field::Arguments);
                 return Some((name.to_string(), false, None, args, Some(fname.start_position())));
             }
             // `$f->(…)`: the operand holds the callable.
-            Kind::CoderefCallExpression => {
+            Kind::CoderefCallExpression
+                if crate::cst::NodeExt::elements(&node).next().is_some_and(|o| part.holds(node, o, cursor)) =>
+            {
                 let operand = crate::cst::NodeExt::elements(&node).next()?;
                 let name = operand.utf8_text(source).ok()?;
                 let args = node.field(Field::Arguments);
                 return Some((name.to_string(), false, None, args, Some(operand.start_position())));
             }
-            Kind::MethodCallExpression => {
+            Kind::MethodCallExpression
+                if node.field(Field::Method).is_some_and(|m| part.holds(node, m, cursor)) =>
+            {
                 let mname = node.field(Field::Method)?;
                 let name = mname.utf8_text(source).ok()?;
                 let name_start = Some(mname.start_position());
@@ -981,7 +1067,9 @@ fn find_call_at_cursor_from<'a>(
                     });
                 return Some((name.to_string(), true, invocant, args_from_error, name_start));
             }
-            Kind::Error => {
+            // Recovery reads only arguments: a half-typed call's name is
+            // still a word, and naming needs a callee the tree states.
+            Kind::Error if part == CallPart::Arguments => {
                 if let Some(result) = parse_call_from_error(node, source, cursor) {
                     return Some(result);
                 }
@@ -1112,17 +1200,12 @@ fn parse_call_from_error<'a>(
 // ---- Counting helpers ----
 
 /// Index of the positional-argument slot the cursor is sitting in,
-/// scoped to a single call-args / container node. Tree-based: counts
-/// the NAMED children (which are the positional arguments) whose end
-/// lies at-or-before the cursor. Counts fat-commas and literal commas
-/// the same way, because they're both just separators between named
-/// children in the parser — there's no text matching here.
+/// scoped to a single call-args / container node: the number of
+/// top-level separators (`,` and `=>` alike — a fat comma is a comma)
+/// the cursor has passed.
 ///
-///   `enqueue('t', [a], {})` cursor inside `[a]` → 1 named child
-///     (the string_literal `'t'`) has ended before cursor → slot 1.
-///
-///   `enqueue(t => [a], {})` cursor inside `[a]` → 1 named child
-///     (the autoquoted_bareword `t`) has ended → slot 1. Same answer.
+///   `enqueue('t', [a], {})` cursor inside `[a]` → one separator passed → slot 1.
+///   `enqueue(t => [a], {})` cursor inside `[a]` → one separator passed → slot 1.
 pub fn active_slot_in_node(node: Node, cursor: Point) -> usize {
     let scope = item_scope(node);
     // Only `list_expression` carries comma-separated slots. Single-arg
@@ -1138,21 +1221,9 @@ pub fn active_slot_in_node(node: Node, cursor: Point) -> usize {
     if !scope.is(Kind::ListExpression) {
         return 0;
     }
-    let mut count = 0;
-    let c_pos = (cursor.row, cursor.column);
-    for child in scope.elements() {
-        let e = child.end_position();
-        if (e.row, e.column) <= c_pos {
-            // Child has ended at-or-before the cursor — cursor is
-            // past this slot.
-            count += 1;
-        } else {
-            // Cursor is inside this child (or before it). Either way,
-            // this is the slot the cursor is currently in; stop.
-            break;
-        }
-    }
-    count
+    // A slot is passed once the separator after it is: an element ending
+    // at the cursor is still being written (`f(g(3)|, 2)` is in slot 0).
+    count_separators_before(scope, cursor)
 }
 
 /// tree-sitter-perl wraps multi-item container contents in an inner
@@ -1207,7 +1278,16 @@ pub fn used_keys_in_enclosing_hash(tree: &Tree, source: &[u8], point: Point) -> 
         else { return HashSet::new() };
     for _ in 0..16 {
         if node.is(Kind::AnonymousHashExpression) {
-            return used_keys_in_pairs(node, source);
+            // A cursor inside one of the literal's values (`{ a => $h{‸} }`)
+            // is some other slot: the literal's keys say nothing about it.
+            let in_value = crate::cst::pair_nodes(node)
+                .into_iter()
+                .map(|(_, value)| value)
+                .any(|v| v.start_position() <= check_point && check_point < v.end_position());
+            if in_value {
+                return HashSet::new();
+            }
+            return used_keys_in_pairs(node, source, point);
         }
         let Some(parent) = node.parent() else { break };
         node = parent;
@@ -1216,10 +1296,12 @@ pub fn used_keys_in_enclosing_hash(tree: &Tree, source: &[u8], point: Point) -> 
 }
 
 /// The keys of a pair list — call arguments or a hash literal — paired by
-/// position, so `'a', 1` names `a` exactly as `a => 1` does.
-fn used_keys_in_pairs(container: Node, source: &[u8]) -> HashSet<String> {
+/// position, so `'a', 1` names `a` exactly as `a => 1` does. The key the
+/// cursor is in is being typed, not already written.
+fn used_keys_in_pairs(container: Node, source: &[u8], point: Point) -> HashSet<String> {
     crate::cst::pair_nodes(container)
         .into_iter()
+        .filter(|(key, _)| !(key.start_position() <= point && point <= key.end_position()))
         .filter_map(|(key, _)| extract_key_text(key, source))
         .collect()
 }
