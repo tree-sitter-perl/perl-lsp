@@ -387,6 +387,23 @@ fn tuple(form: ListForm, slots: &[InferredType]) -> InferredType {
     InferredType::Sequence(Seq::tuple(slots.to_vec().into(), form))
 }
 
+/// The join is associative: a union arm at a loop head is each of its
+/// lists, so it merges as those arms would side by side.
+#[test]
+fn a_union_arm_merges_as_each_of_its_lists() {
+    use InferredType::{Numeric as N, String as S};
+    let (a, b, c) = (tuple(ListForm::Values, &[N]), tuple(ListForm::Values, &[N, N]), tuple(ListForm::Values, &[N, S]));
+    let entered = join(&a, &b, &Unordered);
+    assert!(matches!(entered, InferredType::Union(_)), "{entered:?}");
+    let side_by_side = merge_list_arms(&[a.clone(), b.clone(), c.clone()], &Unordered);
+    assert!(matches!(side_by_side, Some(InferredType::Sequence(_))), "{side_by_side:?}");
+    assert_eq!(merge_list_arms(&[entered.clone(), c.clone()], &Unordered), side_by_side);
+    assert_eq!(merge_list_arms(&[c.clone(), entered.clone()], &Unordered), side_by_side);
+    assert_eq!(merge_list_arms(std::slice::from_ref(&entered), &Unordered), merge_list_arms(&[a, b], &Unordered));
+    let mixed = join(&entered, &S, &Unordered);
+    assert_eq!(merge_list_arms(&[mixed, c], &Unordered), None, "an arm that is no list");
+}
+
 #[test]
 fn sequences_absorb_or_stay_arms_below_the_cap() {
     use InferredType::{Numeric as N, String as S};

@@ -572,6 +572,30 @@ sub inner { my ($self, $t) = @_; my @right = $self->parse($t);
     assert_eq!(fold_memo_entries(&entry), asked_once, "a second asker filed the same question again");
 }
 
+/// A loop head entered holding two lists merges them with each pass's
+/// append as it does one list: the same value in the same rounds.
+#[test]
+fn a_head_entered_with_two_lists_settles_as_one() {
+    use crate::model::witnesses::{with_loop_stops, LoopStops, ReadPoint};
+    let src = "\
+package main;
+my ($c) = @_;
+my @u = $c ? (1) : (1, 2); while ($c) { push @u, 'a' }
+my @s = (1); while ($c) { push @s, 'a' }
+my $n = 1;
+";
+    let fa = build_fa(src);
+    let ask = |var: &str| {
+        let (t, runs) = with_loop_stops(LoopStops::On, || fa.inferred_type_via_bag_ctx(var, ReadPoint::position(Point::new(4, 0)), None));
+        (t.as_ref().map(format_type_shape), runs.iter().map(|r| r.rounds).sum::<u64>())
+    };
+    let (two, two_rounds) = ask("@u");
+    let (one, one_rounds) = ask("@s");
+    assert_eq!(two.as_deref(), Some("Sequence<Numeric, Numeric|String…>"));
+    assert_eq!(one.as_deref(), Some("Sequence<Numeric, String…>"));
+    assert_eq!(two_rounds, one_rounds);
+}
+
 const TAKES: &str = "\
 my @q = ('tea', 2);
 my $word = shift @q;
