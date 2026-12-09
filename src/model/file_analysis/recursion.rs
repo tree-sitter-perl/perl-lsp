@@ -800,8 +800,6 @@ struct Graph<'o, 't> {
     reads: HashMap<(usize, Read), usize, ahash::RandomState>,
     /// What each read's reader took, as far as its pass was solved then.
     copies: HashMap<usize, InferredType, ahash::RandomState>,
-    /// The reads whose own value waits on the head they read.
-    awaiting: std::collections::HashSet<usize, ahash::RandomState>,
     /// Every value a skeleton was made of. `terms` knows a slot by where
     /// its term lies, and a copy's rest slots lie in the copy: freed, the
     /// next value to lie there would be taken for the same node.
@@ -840,7 +838,6 @@ impl<'o, 't> Graph<'o, 't> {
             reads: Default::default(),
             copies: Default::default(),
             kept: Vec::new(),
-            awaiting: Default::default(),
             env: Default::default(),
             recursive: Default::default(),
             def_names: Default::default(),
@@ -931,6 +928,7 @@ impl<'o, 't> Graph<'o, 't> {
     fn closing(&mut self, t: &InferredType) -> Option<usize> {
         let InferredType::Pending { pass, part, so_far } = t else { return None };
         if let Some(p) = placeholder_in(t) {
+            debug_assert!(p & PAIR != PAIR, "a pair is made a node before it is read as one");
             return Some((p & !NODE) as usize);
         }
         let mut node = *self.env.get(pass)?;
@@ -1098,9 +1096,8 @@ impl<'o, 't> Graph<'o, 't> {
             // answer: its slots are this graph's nodes, so what it answers
             // is a term over them.
             Source::Read(of, read) => {
-                self.awaiting.insert(id);
+                debug_assert!(!self.waits(id), "a part that waits on a head is not read before the head is made");
                 self.expand(of);
-                self.awaiting.remove(&id);
                 let read_of = self.open_skel(of).and_then(|skel| {
                     let order = self.order;
                     let outer = PAIRS.with(|p| p.replace(Some(Vec::new())));
@@ -1108,17 +1105,17 @@ impl<'o, 't> Graph<'o, 't> {
                     let pairs = PAIRS.with(|p| p.replace(outer)).expect("set above");
                     Some(self.without_pairs(got?, &pairs))
                 });
-                // A part of a value that is itself among the values the
-                // value may be (`$n = $n->{prev}` round a loop) has no head
-                // to read until its own is known: it is the reader's copy,
-                // and the pass runs again while that grows.
-                match read_of.or_else(|| self.nodes[of].expanding.then(|| self.copies.get(&id).cloned()).flatten()) {
+                match read_of {
                     Some(v) => self.expand_term(v, None),
                     None => (nothing(), false),
                 }
             }
             Source::Join(members) => {
-                members.iter().for_each(|&m| self.expand(m));
+                for &m in &members {
+                    if !self.waits(m) {
+                        self.expand(m);
+                    }
+                }
                 if members.iter().all(|&m| self.nodes[m].atom) {
                     let values: Vec<InferredType> = members.iter().filter_map(|&m| self.nodes[m].skel.clone()).collect();
                     let joined = values[1..].iter().fold(values[0].clone(), |acc, t| join_traced(&acc, t, self.order, self.trace));
@@ -1126,7 +1123,7 @@ impl<'o, 't> Graph<'o, 't> {
                 } else {
                     let mut skel: Option<InferredType> = None;
                     for &m in &members {
-                        if let Some(other) = self.open_skel(m) {
+                        if let Some(other) = self.head_of(m) {
                             skel = Some(match skel {
                                 Some(skel) => self.join_skel(&skel, &other),
                                 None => other,
@@ -1155,17 +1152,7 @@ impl<'o, 't> Graph<'o, 't> {
         self.kept.push(v);
         let mut skel = rest.map(|rest| self.skeleton_of(rest, ctx.as_ref()));
         for node in through {
-            self.expand(node);
-            // A pass reached again through nothing but its own
-            // arms adds nothing to itself. A part reached while it waits
-            // on the head it reads is the reader's copy, as that head is
-            // to a part reached from it: the same value whichever of the
-            // two the walk came to first.
-            let other = match self.open_skel(node) {
-                None if self.awaiting.contains(&node) => self.copy_skel(node),
-                other => other,
-            };
-            if let Some(other) = other {
+            if let Some(other) = self.head_of(node) {
                 skel = Some(match skel {
                     Some(skel) => self.join_skel(&skel, &other),
                     None => other,
@@ -1173,6 +1160,35 @@ impl<'o, 't> Graph<'o, 't> {
             }
         }
         (skel.unwrap_or_else(nothing), false)
+    }
+
+    /// Is `id` a part of a head still being made, at any depth of reads?
+    /// It has nothing to read until that head is known.
+    fn waits(&self, id: usize) -> bool {
+        let mut at = id;
+        while let (None, Source::Read(of, _)) = (&self.nodes[at].skel, &self.nodes[at].source) {
+            if self.nodes[*of].expanding {
+                return true;
+            }
+            at = *of;
+        }
+        false
+    }
+
+    /// The head `id` adds to a value it is among the values of. A part of a
+    /// value that is itself among the values that value may be
+    /// (`$n = $n->{prev}` round a loop, `$n = $n->{a}{b}`) waits on the head
+    /// it adds to: there it is the reader's copy, and the pass runs again
+    /// while that grows. The part's own node is left to read the finished
+    /// head, so it is one value whichever of the two the walk came to
+    /// first. A node reached again through nothing but its own arms adds
+    /// nothing to itself.
+    fn head_of(&mut self, id: usize) -> Option<InferredType> {
+        if self.waits(id) {
+            return self.copy_skel(id);
+        }
+        self.expand(id);
+        self.open_skel(id)
     }
 
     /// The head of the copy the reader of `read` took. The copy is set
