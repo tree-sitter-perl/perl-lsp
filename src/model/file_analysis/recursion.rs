@@ -770,6 +770,47 @@ enum Source {
     Read(usize, Read),
 }
 
+/// The copies the readers of one part took, joined, and the copies that
+/// join was found to leave as it stood. A slot that holds a copy is met
+/// once per path to it, and joining two whole values is the dearest step a
+/// graph takes: a copy that changed nothing changes nothing again while the
+/// join stands, so it is joined in once. Found by making the join, never
+/// assumed, since a join does not always absorb what went into it; and
+/// compared as written, since equality leaves a recursion's names out and
+/// the join may carry them over.
+struct Copies {
+    joined: InferredType,
+    /// `joined` as written, once a copy has been compared against it.
+    written: Option<Vec<u8>>,
+    absorbed: Vec<Vec<u8>>,
+}
+
+impl Copies {
+    fn of(copy: &InferredType) -> Copies {
+        Copies { joined: copy.clone(), written: None, absorbed: Vec::new() }
+    }
+
+    fn take(&mut self, copy: &InferredType, order: &dyn TypeOrder) {
+        // The join of a value with itself is that value, as it stands.
+        if self.joined == *copy {
+            return;
+        }
+        let copy_written = bincode::serialize(copy).ok();
+        if copy_written.as_ref().is_some_and(|c| self.absorbed.contains(c)) {
+            return;
+        }
+        let joined = super::types::join(&self.joined, copy, order);
+        if self.written.is_none() {
+            self.written = bincode::serialize(&self.joined).ok();
+        }
+        let now = bincode::serialize(&joined).ok();
+        match (copy_written, &now) {
+            (Some(copy), Some(_)) if now == self.written => self.absorbed.push(copy),
+            _ => *self = Copies { joined, written: now, absorbed: Vec::new() },
+        }
+    }
+}
+
 struct Node {
     source: Source,
     /// The node's head, each slot a placeholder for the node it leads to;
@@ -799,7 +840,7 @@ struct Graph<'o, 't> {
     joins: HashMap<Vec<usize>, usize, ahash::RandomState>,
     reads: HashMap<(usize, Read), usize, ahash::RandomState>,
     /// What each read's reader took, as far as its pass was solved then.
-    copies: HashMap<usize, InferredType, ahash::RandomState>,
+    copies: HashMap<usize, Copies, ahash::RandomState>,
     /// Every value a skeleton was made of. `terms` knows a slot by where
     /// its term lies, and a copy's rest slots lie in the copy: freed, the
     /// next value to lie there would be taken for the same node.
@@ -937,10 +978,7 @@ impl<'o, 't> Graph<'o, 't> {
         }
         if let (false, Some(copy)) = (part.is_empty(), so_far) {
             let order = self.order;
-            self.copies
-                .entry(node)
-                .and_modify(|held| *held = super::types::join(held, copy, order))
-                .or_insert_with(|| (**copy).clone());
+            self.copies.entry(node).and_modify(|held| held.take(copy, order)).or_insert_with(|| Copies::of(copy));
         }
         Some(node)
     }
@@ -1196,7 +1234,7 @@ impl<'o, 't> Graph<'o, 't> {
     /// nothing to itself.
     fn copy_skel(&mut self, read: usize) -> Option<InferredType> {
         let copy = self.copies.remove(&read)?;
-        let (skel, atom) = self.expand_term(copy.clone(), None);
+        let (skel, atom) = self.expand_term(copy.joined.clone(), None);
         self.copies.insert(read, copy);
         (skel != nothing()).then(|| if atom { self.skeleton_of(skel, None) } else { skel })
     }
