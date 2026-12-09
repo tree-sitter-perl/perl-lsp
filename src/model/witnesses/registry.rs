@@ -4342,6 +4342,10 @@ impl ReducerRegistry {
     /// earlier segments grew. A `Holds` member reads its whole value, the class
     /// ladder included, since the slot's other writes may live elsewhere.
     /// Beside it, the passes that value may be, by name.
+    ///
+    /// The base is asked under the receiver the write was: asked without
+    /// one it is another question, which meets no frame of the loop or the
+    /// callable it sits in on the path and solves each again beneath it.
     fn extension_base(
         &self,
         bag: &WitnessBag,
