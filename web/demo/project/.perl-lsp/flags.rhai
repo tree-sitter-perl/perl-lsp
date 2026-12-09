@@ -22,6 +22,14 @@ fn triggers() { [ "Always" ] }
 // What hover names as the way a flag is read.
 fn lookups() { ["enabled"] }
 
+// The options a declaration takes after the name. `feature_flag` keeps them
+// whole for `enabled` to read later, so its body never names them.
+fn input_keys() {
+    [ #{ slot: #{ target: #{ Sub: #{ "package": "Shop::Flags", name: "feature_flag" } }, place: #{ any: true } },
+         keys: [ #{ name: "default", doc: "On or off when SHOP_<NAME> is unset." },
+                 #{ name: "owner", doc: "The team that owns the flag." } ] } ]
+}
+
 fn patterns() {
     [
         #{

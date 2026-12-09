@@ -1018,7 +1018,7 @@ fn a_php_import_path_completes_to_classes_not_what_they_declare() {
     assert!(idx.land_pack_file(&map, &helpers, php).1.is_some(), "the files entry lands");
     assert!(!idx.def_candidates("Acme\\tap").is_empty(), "the function is held, by name");
 
-    let mut indexed: Vec<String> = idx.complete_module_names("").into_iter().filter(|(_, held)| *held).map(|(n, _)| n).collect();
+    let mut indexed: Vec<String> = idx.complete_module_names("").into_iter().filter(|(_, role)| role.is_some()).map(|(n, _)| n).collect();
     indexed.sort();
     assert_eq!(indexed, ["Acme\\Base", "Acme\\Kit", "App\\Config"]);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1055,7 +1055,7 @@ fn a_python_import_path_completes_to_modules_not_their_members() {
     assert!(idx.land_pack_module(&map, "acme.models", python).1.is_some(), "acme.models lands");
     assert!(!idx.def_candidates("acme.models.Base").is_empty(), "its class is placed with it");
 
-    let mut indexed: Vec<String> = idx.complete_module_names("").into_iter().filter(|(_, held)| *held).map(|(n, _)| n).collect();
+    let mut indexed: Vec<String> = idx.complete_module_names("").into_iter().filter(|(_, role)| role.is_some()).map(|(n, _)| n).collect();
     indexed.sort();
     assert_eq!(indexed, ["acme.models", "app", "app.user"]);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1230,13 +1230,12 @@ fn perl_module_completion_lists_the_search_roots_unparsed() {
     idx.set_search_roots_for_test(&[ws.join("local/lib/perl5"), ws.join("lib")]);
     idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(&ws)));
     let mut got = idx.complete_module_names("");
-    got.sort();
+    got.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(
         got,
-        [("Dep::Unused".to_string(), false), ("Dep::Used".to_string(), false), ("Mine::Thing".to_string(), false)]
+        [("Dep::Unused".to_string(), None), ("Dep::Used".to_string(), None), ("Mine::Thing".to_string(), None)]
     );
-    let mut got = idx.complete_module_names("dep::u");
-    got.sort();
+    let got = idx.complete_module_names("dep::u");
     assert_eq!(got.len(), 2, "the prefix matches case-blind: {got:?}");
 
     std::fs::write(ws.join("local/lib/perl5/Dep/Later.pm"), "package X;\n1;\n").unwrap();

@@ -336,6 +336,8 @@ impl FileAnalysis {
                     additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
+                // the class this file declares constructs through it
+                member_rank: MemberPlace { declared: FileRole::Workspace, depth: 0 }.rank(SymbolFlags::empty()),
                 });
                 seen_names.insert("new".to_string());
                 break;
@@ -370,6 +372,7 @@ impl FileAnalysis {
         site: &NamingSite,
         space: Option<NamespaceId>,
         spelled: bool,
+        place: MemberPlace,
     ) {
         let class_body = self
             .symbols
@@ -403,6 +406,7 @@ impl FileAnalysis {
                     additional_edits: vec![],
                     import_fact: None,
                     display_override: None,
+                    member_rank: place.rank(sym.flags),
                 });
             }
         }
@@ -447,6 +451,7 @@ impl FileAnalysis {
                     additional_edits: vec![],
                     import_fact: None,
                     display_override: None,
+                    member_rank: place.rank(sym.flags),
                 });
             }
         }
@@ -471,6 +476,7 @@ impl FileAnalysis {
                     additional_edits: vec![],
                     import_fact: None,
                     display_override: None,
+                    member_rank: place.rank(sym.flags),
                 });
             }
         }
@@ -521,8 +527,9 @@ impl FileAnalysis {
             // a Variable inside a Sub-kind scope is a local/param. Anchored on
             // where each class's methods are declared — that IS the body scope,
             // whichever node carries it.
-            self.for_each_ancestor_class(class_name, module_index, |cls| {
-                self.collect_class_fields(cls, &mut candidates, &mut seen, &site, space, spelled);
+            self.for_each_ancestor_class_at_depth(class_name, module_index, |cls, depth| {
+                let here = MemberPlace { declared: FileRole::Workspace, depth };
+                self.collect_class_fields(cls, &mut candidates, &mut seen, &site, space, spelled, here);
                 // a class defined in ANOTHER file — pull its fields from the
                 // cached module so cross-file member completion is complete
                 // (methods already cross via collect_ancestor_methods).
@@ -530,8 +537,9 @@ impl FileAnalysis {
                     // Every file declaring `cls` — fields of a reopened class
                     // live across the set (`seen` dedups).
                     for cached in mi.visible_def_candidates(cls) {
+                        let there = MemberPlace::in_file(module_index, &cached.path, depth);
                         mi.whole_present(&cached).collect_class_fields(
-                            cls, &mut candidates, &mut seen, &site, space, spelled,
+                            cls, &mut candidates, &mut seen, &site, space, spelled, there,
                         );
                     }
                 }

@@ -168,6 +168,18 @@ fn sort_completion_items(items: &mut [CompletionItem]) {
     });
 }
 
+/// Leave out the members a list holds back until the typed word names them
+/// (`MemberRank::waits_for_prefix`): one is named once the word is a
+/// non-empty start of its label. Returns whether any was left out, which
+/// makes the list incomplete so the client asks again as the word grows.
+pub(crate) fn hold_back_members(candidates: &mut Vec<CompletionCandidate>, typed: &str) -> bool {
+    let before = candidates.len();
+    candidates.retain(|c| {
+        !c.member_rank.is_some_and(|r| r.waits_for_prefix()) || (!typed.is_empty() && c.label.starts_with(typed))
+    });
+    candidates.len() != before
+}
+
 pub(crate) fn candidate_to_completion_item(c: CompletionCandidate) -> CompletionItem {
     let additional_text_edits = if c.additional_edits.is_empty() {
         None
@@ -205,10 +217,12 @@ pub(crate) fn candidate_to_completion_item(c: CompletionCandidate) -> Completion
     // it's what a client falls back to for equal sortText anyway — so
     // spelling it here is ranking-neutral for the identifier/member/key
     // arms and lets this one projection reproduce those arms byte-for-byte).
+    // A receiver's member carries its rank between tier and label.
+    let rank = c.member_rank.map(|r| r.sort_key()).unwrap_or_default();
     let sort_text = if matches!(c.kind, FaSymKind::Handler) {
-        Some(format!(" {:03}{}", c.sort_priority, c.label))
+        Some(format!(" {:03}{}{}", c.sort_priority, rank, c.label))
     } else {
-        Some(format!("{:03}{}", c.sort_priority, c.label))
+        Some(format!("{:03}{}{}", c.sort_priority, rank, c.label))
     };
     let kind = if let Some(ref d) = c.display_override {
         handler_display_to_completion_kind(d)
@@ -491,8 +505,9 @@ fn completion_items_native(
         }
     }
 
+    let mut held_back = false;
     candidates.extend::<Vec<CompletionCandidate>>(match slot {
-        Slot::Member { ref receiver, .. } => {
+        Slot::Member { ref receiver, ref prefix, .. } => {
             // In-scope lexical methods ride every `->` completion with their
             // mandatory `&` prefix — they're excluded from the class-keyed
             // walks below, so this is their one entry (empty for pack
@@ -509,6 +524,12 @@ fn completion_items_native(
                 let invocant_text = receiver.receiver_text.as_deref().unwrap_or("");
                 analysis.complete_methods(invocant_text, point, Some(module_index))
             });
+            if receiver.receiver_text.as_deref().is_some_and(|t| analysis.invocant_names_class(t, point, Some(module_index))) {
+                for rank in member_cands.iter_mut().filter_map(|c| c.member_rank.as_mut()) {
+                    rank.on_class_receiver();
+                }
+            }
+            held_back = hold_back_members(&mut member_cands, prefix);
             member_cands
         }
         Slot::Key { ref owner } => {
@@ -693,7 +714,7 @@ fn completion_items_native(
     // Payload cap over the assembled universe (the identifier slot's
     // auto-import firehose is the workspace-scaled tier); the shared
     // finisher owns the prefix rule and the flag composition.
-    finish_completion(items, &slot, sigil_trigger.is_some(), false)
+    finish_completion(items, &slot, sigil_trigger.is_some(), held_back)
 }
 
 /// The `use Module qw(|)` "still indexing" affordance — shown while the
@@ -769,8 +790,9 @@ pub fn member_completion_for_type(
     offers: Option<crate::model::file_analysis::MemberReach>,
     words: &[String],
     replace: Option<crate::model::file_analysis::Span>,
+    typed: &str,
     point: Point,
-) -> Option<Vec<CompletionItem>> {
+) -> Option<(Vec<CompletionItem>, bool)> {
     // The access-specifier gate needs to know whether the
     // CURSOR itself is lexically inside `class`'s own body — self-access
     // sees non-public members, an external receiver doesn't.
@@ -779,7 +801,7 @@ pub fn member_completion_for_type(
         .and_then(|sc| analysis.enclosing_class_for_scope(sc));
     let on_receiver = analysis.runs_on_at(point).is_some();
     let classes = analysis.dispatch_classes_of(receiver, Some(module_index));
-    let candidates = analysis.shared_members(&classes, |class| {
+    let mut candidates = analysis.shared_members(&classes, |class| {
         analysis.complete_members_for_class(class, Some(module_index), requesting_class.as_deref(), on_receiver, offers)
     });
     // A class whose every member the operator leaves out (instance methods
@@ -788,6 +810,7 @@ pub fn member_completion_for_type(
     if candidates.is_empty() && (words.is_empty() || classes.is_empty()) {
         return None;
     }
+    let held_back = hold_back_members(&mut candidates, typed);
     let mut items: Vec<CompletionItem> = candidates
         .into_iter()
         .map(|mut c| {
@@ -805,7 +828,7 @@ pub fn member_completion_for_type(
     if let Some(span) = replace {
         super::signature::retarget_items_to_span(&mut items, span);
     }
-    Some(items)
+    Some((items, held_back))
 }
 
 // ---- Import resolution helpers ----
