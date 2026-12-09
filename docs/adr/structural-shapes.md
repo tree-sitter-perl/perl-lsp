@@ -10,12 +10,13 @@ mentions them together.
 
 ## Decisions worth keeping
 
-### `HashWithKeys { keys, open }` is an `InferredType` variant
+### `HashWithKeys { keys, rest, form }` is an `InferredType` variant
 
 ```rust
 InferredType::HashWithKeys {
-    keys: Vec<(String, Option<Box<InferredType>>)>,
-    open: bool,
+    keys: SharedKeys,          // (key, Option<Held>) in key order
+    rest: Option<KeyRest>,     // the (key, value) types of keys it does not name
+    form: ListForm,            // values (`%h`, `(k => v)`) or a reference (`{…}`)
 }
 ```
 
@@ -26,13 +27,18 @@ without claiming a type. Placed at the END of the enum (same rule as
 `Sequence`): cached-blob bincode variant indices stay stable; new
 variants go at the end and bump `EXTRACT_VERSION`.
 
-`open: false` is a CLAIM: the key set is exhaustive, an unknown key is
+`rest: None` is a CLAIM: the key set is exhaustive, an unknown key is
 a miss consumers may act on (the diagnostic, completion ranking).
-`open: true` withdraws it — a spread (`%$other`, `%other`, and array
+A rest withdraws it — a spread (`%$other`, `%other`, and array
 spreads like `@_`: `my %h = (default => 1, @_)` is the
 args-with-defaults idiom), a dynamic key, or a widening write means
-unknown keys may exist. Everything trust-shaped in this ADR exists to
-keep `open: false` honest.
+unknown keys may exist. A rest nothing types is (unknown, unknown); a declaration
+can type one (`HashRef[Int]` is a rest of (Str, Int)). Everything
+trust-shaped in this ADR exists to keep `rest: None` honest.
+
+`form` says whether the value is the pairs spread into a list (`%h`,
+`my %h = (…)`, `return %h`) or a reference to them (`{…}`); it is set where
+the value is produced and is what a list read counts by.
 
 ### One shape builder, both spellings
 
@@ -168,7 +174,12 @@ cycle being solved, which answers the name of the place's value, and the
 place holds itself (`μT1. { r: T1, … }`, below). A write whose own place
 stands under it as such a name (`$self->{k} ||= {}` beside `$self->{k}{$n}
 = …`) grows nothing from it, and the frame the name belongs to closes over
-the grown arm. A nested write through a hash key is
+the grown arm. A value that may be a pass beside what stands (`{..} | N`)
+grows from what stands and from the pass as far as it is solved, and is
+still the pass afterwards (`InferredType::passes_standing`): the grown
+shape holds a copy of the pass's answer so far, and only the name beside
+it lets the pass close over that copy. Without the name each pass holds
+the last one's copy a level deeper and no two passes agree. A nested write through a hash key is
 also filed under the slot's `SlotWrites` bucket (`SlotValue::Extends`),
 so a root that reads as an object grows `Member{class, slot}`, decided
 at the read. Neither the base nor the value is baked: imported shapes

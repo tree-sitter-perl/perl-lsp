@@ -30,6 +30,9 @@ pub struct LangPack {
     /// (`Bool` → `bool`), registered by id with the lattice; `None` keeps
     /// the engine's.
     pub type_display: fn(tag: &str) -> Option<&'static str>,
+    /// How the language writes a list or a keyed shape on a human surface,
+    /// registered with `type_display`.
+    pub carrier_display: fn(crate::model::conventions::CarrierKind) -> Option<crate::model::conventions::CarrierSpelling>,
     /// What a construction's reference to its constructor is keyed by,
     /// registered by id with the lattice: resolution reads it, no file.
     pub construction: crate::model::file_analysis::ConstructionKey,
@@ -130,6 +133,7 @@ impl LangPack {
         crate::model::conventions::LanguageConventions::of_pack(
             self.lattice.clone(),
             self.type_display,
+            self.carrier_display,
             self.construction,
             self.member_spaces.clone(),
             self.free_names,
@@ -156,6 +160,7 @@ impl LangPack {
             free_names: _,
             lattice: _,
             type_display: _,
+            carrier_display: _,
             construction: _,
             // The document's own namespace words, checked against its
             // `@space.<name>` captures (`bundled_documents_speak_the_vocabulary`).

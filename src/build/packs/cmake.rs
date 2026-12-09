@@ -15,6 +15,7 @@ pub fn cmake_pack() -> LangPack {
         file_identity: FileIdentity::Classes,
         lattice: crate::model::file_analysis::LatticeRules::new(&[]),
         type_display: |_| None,
+        carrier_display: crate::model::conventions::engine_carriers,
         shape_name: |raw| raw.to_string(),
         default_name: |_, _| None,
         annot_type: |_| None,

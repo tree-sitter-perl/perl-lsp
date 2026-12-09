@@ -1349,11 +1349,15 @@ impl FlowEdge {
                 base: WitnessAttachment::Expr(self.source),
                 step: ProjectionStep::ArrayIndex(*n as i32),
             },
-            // `my (@all) = …` IS the source; a hash is not the list, and a tail
-            // from a later position has no projection step yet.
+            // `my (@all) = …` IS the source, and a later slurpy array is
+            // its tail; a hash is not the list.
             Extraction::Slurpy(0) if self.target_name.starts_with('@') => {
                 WitnessPayload::Edge(WitnessAttachment::Expr(self.source))
             }
+            Extraction::Slurpy(n) if self.target_name.starts_with('@') => WitnessPayload::Projected {
+                base: WitnessAttachment::Expr(self.source),
+                step: ProjectionStep::Tail(*n as u32),
+            },
             Extraction::Slurpy(_) => return None,
             // The value at a literal key of the source — a keyed
             // destructure (`['k' => $v] = f()`) projecting through the

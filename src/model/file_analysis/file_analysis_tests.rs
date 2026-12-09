@@ -383,11 +383,147 @@ fn join_lifts_a_plain_arm_into_an_optional() {
     assert_eq!(join(&foo, &opt, &Unordered), opt);
 }
 
+fn tuple(form: ListForm, slots: &[InferredType]) -> InferredType {
+    InferredType::Sequence(Seq::tuple(slots.to_vec().into(), form))
+}
+
+#[test]
+fn sequences_absorb_or_stay_arms_below_the_cap() {
+    use InferredType::{Numeric as N, String as S};
+    let ab = tuple(ListForm::Ref, &[N, S]);
+    let abc = tuple(ListForm::Ref, &[N, S, N]);
+    // Neither admits the other: two arms, both lengths intact.
+    assert!(matches!(join(&ab, &abc, &Unordered), InferredType::Union(arms) if arms.len() == 2));
+    // A list admits a tuple: one of the slots' join is the answer as it is.
+    let list_of = |slot: &InferredType| InferredType::Sequence(Seq::new(vec![], vec![Held::new(slot.clone())], vec![], ListForm::Ref));
+    let list = list_of(&join(&N, &S, &Unordered));
+    assert_eq!(join(&list, &ab, &Unordered), list);
+    // By its layout, whatever its slots hold: the tuple's join in.
+    assert_eq!(join(&list_of(&N), &ab, &Unordered), list);
+    assert_eq!(join(&ab, &list_of(&N), &Unordered), list);
+    // Two tuples of one length are one tuple, slot by slot.
+    let ba = tuple(ListForm::Ref, &[S, N]);
+    let either = join(&N, &S, &Unordered);
+    assert_eq!(join(&ab, &ba, &Unordered), tuple(ListForm::Ref, &[either.clone(), either]));
+    // `ArrayRef` admits every sequence.
+    assert_eq!(
+        join(&InferredType::ArrayRef, &abc, &Unordered),
+        InferredType::ArrayRef
+    );
+    // A list's values and a reference to one never merge.
+    let values = tuple(ListForm::Values, &[N, S]);
+    assert!(matches!(join(&ab, &values, &Unordered), InferredType::Union(arms) if arms.len() == 2));
+    // No values or one nothing types is a list of values, never a reference.
+    let lengths: Vec<InferredType> = (0..6).map(|n| tuple(ListForm::Values, &vec![InferredType::Unknown; n])).collect();
+    let merged = join_all(&lengths, &Unordered).unwrap();
+    assert!(matches!(&merged, InferredType::Sequence(s) if s.form == ListForm::Values), "{merged:?}");
+}
+
+#[test]
+fn past_the_cap_sequences_merge_to_a_prefix_and_a_rest() {
+    use InferredType::Numeric as N;
+    // `ones`: (), (1), (1, 1), … — the join stops the width without a cap.
+    let arms: Vec<InferredType> = (1..=5)
+        .map(|n| tuple(ListForm::Values, &vec![N; n]))
+        .collect();
+    let (t, steps) = join_all_traced(&arms, &Unordered).unwrap();
+    assert_eq!(
+        t,
+        InferredType::Sequence(Seq::new(
+            vec![Held::new(N)],
+            vec![Held::new(N)],
+            vec![],
+            ListForm::Values
+        ))
+    );
+    assert!(matches!(&steps[..], [Widening::Sequences { members, .. }] if members.len() == 5));
+    let mut rev = arms.clone();
+    rev.reverse();
+    assert_eq!(join_all(&rev, &Unordered), Some(t));
+    // Tuples of one length merge slot by slot.
+    let five: Vec<InferredType> = ["Dog", "Cat", "Cow", "Pig", "Hen"]
+        .iter()
+        .map(|c| tuple(ListForm::Ref, &[class(c), N]))
+        .collect();
+    let InferredType::Sequence(seq) = join_all(&five, &Farm).unwrap() else {
+        panic!()
+    };
+    assert!(seq.is_exact());
+    assert_eq!(seq.slots().len(), 2);
+    assert_eq!(*seq.slots()[0].open(), class("Animal"));
+}
+
+#[test]
+fn a_hoped_for_value_joins_up_to_optional() {
+    let foo = class("Foo");
+    let hoped = InferredType::hoped(foo.clone());
+    assert_eq!(join(&hoped, &foo, &Unordered), hoped);
+    assert_eq!(
+        join(&hoped, &InferredType::Undef, &Unordered),
+        InferredType::Optional(Box::new(foo.clone()))
+    );
+    // It dispatches as what it holds, and a `defined` guard strips it.
+    assert_eq!(hoped.class_name(), Some("Foo"));
+    assert_eq!(hoped.defined_part(), Some(&foo));
+    assert_eq!(
+        InferredType::hoped(InferredType::Unknown),
+        InferredType::Unknown
+    );
+}
+
+#[test]
+fn a_key_one_join_arm_lacks_is_hoped_for() {
+    let hash = |ks: &[(&str, InferredType)], rest: Option<KeyRest>| InferredType::HashWithKeys {
+        keys: ks
+            .iter()
+            .map(|(k, v)| (k.to_string(), Some(Held::new(v.clone()))))
+            .collect(),
+        rest,
+        form: ListForm::Ref,
+    };
+    let a = hash(&[("id", InferredType::Numeric)], None);
+    let ab = hash(
+        &[
+            ("id", InferredType::Numeric),
+            ("name", InferredType::String),
+        ],
+        None,
+    );
+    assert_eq!(
+        join(&a, &ab, &Unordered),
+        hash(
+            &[
+                ("id", InferredType::Numeric),
+                ("name", InferredType::hoped(InferredType::String))
+            ],
+            None
+        )
+    );
+    // Read through the other side's rest, the key holds what the rest does too.
+    let typed_rest = KeyRest {
+        key: Held::new(InferredType::String),
+        value: Held::new(InferredType::Numeric),
+    };
+    let joined = join(&hash(&[], Some(typed_rest.clone())), &ab, &Unordered);
+    let name = join(&InferredType::String, &InferredType::Numeric, &Unordered);
+    assert_eq!(
+        joined,
+        hash(
+            &[
+                ("id", InferredType::hoped(InferredType::Numeric)),
+                ("name", InferredType::hoped(name))
+            ],
+            Some(typed_rest)
+        )
+    );
+}
+
 #[test]
 fn join_of_keyed_hashes_is_commutative_and_sorted() {
     let hash = |ks: &[(&str, Option<InferredType>)]| InferredType::HashWithKeys {
         keys: ks.iter().map(|(k, v)| (k.to_string(), v.clone().map(Held::new))).collect(),
-        open: false,
+        rest: None,
+        form: crate::model::file_analysis::ListForm::Ref,
     };
     let a = hash(&[("port", Some(InferredType::Numeric)), ("host", Some(InferredType::String))]);
     let b = hash(&[("user", None), ("port", Some(InferredType::String))]);
@@ -396,7 +532,11 @@ fn join_of_keyed_hashes_is_commutative_and_sorted() {
     let num_or_str = join(&InferredType::Numeric, &InferredType::String, &Unordered);
     assert_eq!(
         ab,
-        hash(&[("host", Some(InferredType::String)), ("port", Some(num_or_str)), ("user", None)])
+        hash(&[
+            ("host", Some(InferredType::hoped(InferredType::String))),
+            ("port", Some(num_or_str)),
+            ("user", None)
+        ])
     );
     let c = hash(&[("port", Some(InferredType::Numeric))]);
     assert_eq!(join(&ab, &c, &Unordered), join(&a, &join(&b, &c, &Unordered), &Unordered));
@@ -4068,4 +4208,31 @@ fn key_access_refs(fa: &FileAnalysis, def: SymbolId) -> Vec<usize> {
         .filter(|(_, r)| matches!(r.kind, RefKind::HashKeyAccess { .. }) && spans.contains(&r.span))
         .map(|(i, _)| i)
         .collect()
+}
+
+#[test]
+fn where_a_list_is_a_map_a_list_joins_a_keyed_shape() {
+    struct Php;
+    impl TypeOrder for Php {
+        fn isa(&self, child: &str, ancestor: &str) -> bool {
+            child == ancestor
+        }
+        fn common_class(&self, classes: &[&str]) -> Option<String> {
+            Unordered.common_class(classes)
+        }
+        fn holds(&self, rule: Subsumption) -> bool {
+            rule == Subsumption::ListIntoMap
+        }
+    }
+    let list = tuple(ListForm::Ref, &[InferredType::Numeric]);
+    let map = InferredType::HashWithKeys {
+        keys: SharedKeys::new(vec![("k".to_string(), Some(Held::new(InferredType::String)))]),
+        rest: None,
+        form: ListForm::Ref,
+    };
+    // `[1]` is `[0 => 1]`: one array holding both keys, each hoped for.
+    let joined = join(&list, &map, &Php);
+    assert_eq!(format_type_shape(&joined), "{ 0: Hopefully<Numeric>, k: Hopefully<String> }");
+    // Elsewhere a list and a map stay two arms.
+    assert!(matches!(join(&list, &map, &Unordered), InferredType::Union(_)));
 }

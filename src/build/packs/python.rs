@@ -49,6 +49,7 @@ pub fn python_pack() -> LangPack {
         // `bool` is a subclass of `int`.
         lattice: PYTHON_LATTICE,
         type_display: |tag| (tag == "Undef").then_some("None"),
+        carrier_display: display_carrier,
         shape_name: |raw| raw.to_string(),
         // A lambda is named by what Python calls it.
         default_name: |kind, _| match kind {
@@ -166,4 +167,16 @@ pub fn python_file_module(path: &Path, dirs: &MarkedDirs<'_>) -> Option<FileModu
     }
     segments.reverse();
     (!segments.is_empty()).then_some(FileModule { segments, is_package })
+}
+
+/// Python writes a list as `list[int]`, a tuple as `tuple[int, str]` and a
+/// map as `dict[str, int]`; a keyed shape has no spelling of its own.
+fn display_carrier(kind: crate::model::conventions::CarrierKind) -> Option<crate::model::conventions::CarrierSpelling> {
+    use crate::model::conventions::{CarrierKind, CarrierSpelling};
+    match kind {
+        CarrierKind::List => Some(CarrierSpelling::new("list[", "]")),
+        CarrierKind::Tuple => Some(CarrierSpelling::new("tuple[", "]")),
+        CarrierKind::Map => Some(CarrierSpelling::keyed("dict[", "]")),
+        CarrierKind::Shape => None,
+    }
 }

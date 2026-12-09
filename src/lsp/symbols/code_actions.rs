@@ -190,7 +190,7 @@ pub fn code_actions(
             continue;
         }
         // D2 guard-insertion quick-fix.
-        if matches!(&diag.code, Some(NumberOrString::String(s)) if s == "optional-deref") {
+        if matches!(&diag.code, Some(NumberOrString::String(s)) if [super::diagnostics::codes::OPTIONAL_DEREF, super::diagnostics::codes::UNCHECKED_INDEX, super::diagnostics::codes::UNCHECKED_KEY].contains(&s.as_str())) {
             if let Some(action) = make_optional_guard_action(uri, diag) {
                 actions.push(action);
             }

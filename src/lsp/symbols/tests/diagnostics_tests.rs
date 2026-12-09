@@ -1421,3 +1421,58 @@ fn nothing_is_reported_inside_unreadable_text() {
     let diags = collect_diagnostics(&readable, &module_index, Default::default());
     assert!(diags.iter().any(|d| d.message.contains("handler")));
 }
+
+// `unchecked-index` / `unchecked-key` (opt-in): an unguarded deref of a
+// value read where the list or hash may not hold one (`Hopefully<T>`).
+fn unchecked_diags(source: &str, on: DiagnosticOptions) -> Vec<Diagnostic> {
+    let analysis = parse_analysis(source);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    collect_diagnostics(&analysis, &idx, on)
+        .into_iter()
+        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c.starts_with("unchecked-")))
+        .collect()
+}
+
+const UNCHECKED_SRC: &str = r#"
+package Foo;
+sub new { bless {}, shift }
+sub name { "foo" }
+package P;
+sub foos {
+    my ($self) = @_;
+    return [Foo->new] if $self->{a};
+    return [Foo->new, Foo->new] if $self->{b};
+    return [Foo->new, Foo->new, Foo->new] if $self->{c};
+    return [Foo->new, Foo->new, Foo->new, Foo->new] if $self->{d};
+    return [Foo->new, Foo->new, Foo->new, Foo->new, Foo->new];
+}
+sub by_name {
+    my ($self) = @_;
+    return { a => Foo->new } if $self->{a};
+    return { a => Foo->new, b => Foo->new };
+}
+sub use_it {
+    my ($self) = @_;
+    my $first = $self->foos->[0];
+    my $third = $self->foos->[2];
+    my $b = $self->by_name->{b};
+    $first->name;
+    $third->name;
+    $b->name;
+    return unless defined $third;
+    return $third->name;
+}
+1;
+"#;
+
+#[test]
+fn unchecked_reads_fire_only_when_enabled_and_unguarded() {
+    assert!(unchecked_diags(UNCHECKED_SRC, DiagnosticOptions::default()).is_empty());
+    let index = unchecked_diags(UNCHECKED_SRC, DiagnosticOptions { unchecked_index: true, ..Default::default() });
+    let codes: Vec<_> = index.iter().map(|d| (d.code.clone(), d.range.start.line)).collect();
+    assert_eq!(index.len(), 1, "only the rest index, before its guard: {codes:?}");
+    assert_eq!(index[0].range.start.line, 24);
+    let key = unchecked_diags(UNCHECKED_SRC, DiagnosticOptions { unchecked_key: true, ..Default::default() });
+    assert_eq!(key.len(), 1, "{:?}", key.iter().map(|d| &d.message).collect::<Vec<_>>());
+    assert_eq!(key[0].range.start.line, 25);
+}

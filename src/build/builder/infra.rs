@@ -119,7 +119,14 @@ impl<'a> Builder<'a> {
             variable: "@_".into(),
             scope,
             constraint_span: span,
-            inferred_type: InferredType::Sequence(window.clone().into()),
+            // The head the sub states, then whatever else a call passes:
+            // the window's length is not known.
+            inferred_type: InferredType::Sequence(crate::model::file_analysis::Seq::new(
+                window.iter().cloned().map(crate::model::file_analysis::Held::new).collect(),
+                vec![crate::model::file_analysis::Held::new(InferredType::Unknown)],
+                Vec::new(),
+                crate::model::file_analysis::ListForm::Values,
+            )),
         });
         self.push_witness(Witness {
             attachment: WitnessAttachment::Variable { name: "@_".into(), scope },

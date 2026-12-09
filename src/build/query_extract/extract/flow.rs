@@ -458,7 +458,8 @@ pub(super) fn emit_keyed_shapes(st: &mut ExtractState) {
             "skeleton-shape",
             WitnessPayload::InferredType(InferredType::HashWithKeys {
                 keys: crate::model::file_analysis::SharedKeys::new(keys),
-                open: false,
+                rest: None,
+                form: crate::model::file_analysis::ListForm::Ref,
             }),
             span,
         ));
