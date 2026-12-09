@@ -410,24 +410,33 @@ impl ModuleIndex {
 
     /// Collect module names matching a prefix for completion.
     /// Returns (name, is_resolved) — resolved modules have full analysis.
-    pub fn complete_module_names(&self, prefix: &str) -> Vec<(String, bool)> {
+    pub fn complete_module_names(&self, prefix: &str) -> Vec<(String, Option<crate::model::file_analysis::FileRole>)> {
         let prefix_lower = prefix.to_lowercase();
-        let mut seen = std::collections::HashSet::new();
-        let mut results = Vec::new();
+        let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut results: Vec<(String, Option<crate::model::file_analysis::FileRole>)> = Vec::new();
 
         // Tier 1: what a held file loads as — never a member it declares,
-        // which an import path does not name.
-        self.core.records.for_each_identity(|name| {
-            if name.to_lowercase().starts_with(&prefix_lower) && !seen.contains(name) {
-                seen.insert(name.to_string());
-                results.push((name.to_string(), true));
+        // which an import path does not name. A name both tiers hold is
+        // the project's: project code shadows an installed copy.
+        self.core.records.for_each_identity(|name, role| {
+            if !name.to_lowercase().starts_with(&prefix_lower) {
+                return;
+            }
+            match at.get(name) {
+                Some(&i) if role == crate::model::file_analysis::FileRole::Workspace => results[i].1 = Some(role),
+                Some(_) => {}
+                None => {
+                    at.insert(name.to_string(), results.len());
+                    results.push((name.to_string(), Some(role)));
+                }
             }
         });
 
         // Tier 2: what the map lists (name only, no analysis yet)
         for name in self.core.available_names().iter() {
-            if name.to_lowercase().starts_with(&prefix_lower) && seen.insert(name.clone()) {
-                results.push((name.clone(), false));
+            if name.to_lowercase().starts_with(&prefix_lower) && !at.contains_key(name) {
+                at.insert(name.clone(), results.len());
+                results.push((name.clone(), None));
             }
         }
 

@@ -158,8 +158,11 @@ impl WalkBound {
 /// family). Seen-set cycle-safety; visit-at-pop so a left parent's whole
 /// ancestry precedes the right parent (the @ISA contract — edge sources
 /// are reverse-pushed to preserve their order under LIFO); the origin is
-/// never visited (depth 0 is the caller's hand). A node AT `max_depth`
-/// is visited but not expanded; a visit past `max_visits` stops the walk.
+/// never visited (depth 0 is the caller's hand). Each visit hands over the
+/// node's depth: the edges from the origin along the path that first
+/// reached it, which is the fewest unless a diamond reaches a class down a
+/// longer left path first. A node AT `max_depth` is visited but not
+/// expanded; a visit past `max_visits` stops the walk.
 ///
 /// Returns whether the walk was TRUNCATED — a node went unexpanded because a
 /// bound cut it off, so the visitor saw less than the graph holds. A caller
@@ -170,7 +173,7 @@ pub(crate) fn bounded_dfs<N: std::hash::Hash + Eq + Clone>(
     origin: N,
     bound: WalkBound,
     mut edges: impl FnMut(&N, &mut Vec<N>),
-    visit: &mut dyn FnMut(&N) -> WalkControl,
+    visit: &mut dyn FnMut(&N, usize) -> WalkControl,
 ) -> bool {
     let mut truncated = false;
     let mut seen: std::collections::HashSet<N> = std::collections::HashSet::new();
@@ -184,7 +187,7 @@ pub(crate) fn bounded_dfs<N: std::hash::Hash + Eq + Clone>(
                 return true;
             }
             visits += 1;
-            match visit(&node) {
+            match visit(&node, depth) {
                 WalkControl::Continue => {}
                 WalkControl::PruneChildren => continue,
                 WalkControl::Stop => return truncated,
@@ -227,6 +230,16 @@ impl<'a> GraphView<'a> {
         origin: Node,
         mask: EdgeKindMask,
         visit: &mut dyn FnMut(&Node) -> WalkControl,
+    ) -> bool {
+        self.walk_with_depth(origin, mask, &mut |n, _| visit(n))
+    }
+
+    /// [`Self::walk`], handing each node its depth from the origin.
+    pub fn walk_with_depth(
+        &self,
+        origin: Node,
+        mask: EdgeKindMask,
+        visit: &mut dyn FnMut(&Node, usize) -> WalkControl,
     ) -> bool {
         bounded_dfs(
             origin,

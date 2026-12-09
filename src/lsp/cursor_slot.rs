@@ -71,6 +71,8 @@ pub enum Slot {
         receiver: ReceiverCtx,
         #[allow(dead_code)]
         op: MemberOp,
+        /// The member name typed so far (`$o->_bu|` → `_bu`).
+        prefix: String,
     },
     /// `$h->{|` — keys of the owner.
     Key { owner: OwnerCtx },
@@ -266,6 +268,7 @@ pub fn detect_slot(
                     replace: Some(ctx.replace),
                 },
                 op: ctx.op,
+                prefix: identifier_prefix(source, cursor).to_string(),
             },
             arm: DetectorArm::Member,
         };
@@ -329,11 +332,13 @@ fn detect_slot_tree_native(
     let ctx = cursor_context::detect_cursor_context_tree_with_index(
         tree, source.as_bytes(), point, analysis, module_index,
     )
+    .or_else(|| cursor_context::use_context_at(tree, source.as_bytes(), point))
     .unwrap_or_else(|| cursor_context::detect_cursor_context(source, point, Some(analysis), module_index));
-    slot_from_cursor_context(ctx)
+    let typed = identifier_prefix(source, crate::build::cursor_sentinel::point_to_byte(source, point));
+    slot_from_cursor_context(ctx, typed)
 }
 
-fn slot_from_cursor_context(ctx: CursorContext) -> DetectedSlot {
+fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
     let (slot, arm) = match ctx {
         CursorContext::Variable { sigil } => {
             (Slot::Identifier { prefix: sigil.to_string() }, DetectorArm::Variable)
@@ -349,6 +354,7 @@ fn slot_from_cursor_context(ctx: CursorContext) -> DetectedSlot {
                     replace: None,
                 },
                 op: MemberOp::Arrow, // Perl method dispatch is always `->`
+                prefix: typed.to_string(),
             },
             DetectorArm::Member,
         ),

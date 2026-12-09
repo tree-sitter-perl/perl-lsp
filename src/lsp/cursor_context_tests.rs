@@ -204,9 +204,10 @@ fn test_call_context_used_keys_with_plain_commas() {
 
 #[test]
 fn test_hash_used_keys_with_plain_commas() {
-    let source = "my $h = { 'host', 1, port => 2, 'user', 3 };";
+    let source = "my $h = { 'host', 1, port => 2, 'user', 3, };";
     let tree = parse(source);
-    let used = used_keys_in_enclosing_hash(&tree, source.as_bytes(), Point::new(0, 22));
+    let at = source.find(", }").unwrap() + 2;
+    let used = used_keys_in_enclosing_hash(&tree, source.as_bytes(), Point::new(0, at));
     let mut keys: Vec<_> = used.into_iter().collect();
     keys.sort();
     assert_eq!(keys, ["host", "port", "user"]);
@@ -338,80 +339,109 @@ fn test_tree_context_simple_var_method() {
     );
 }
 
+fn use_ctx(source: &str, point: Point) -> Option<CursorContext> {
+    use_context_at(&parse(source), source.as_bytes(), point)
+}
+
+/// The statement is the tree's: a second statement after `use` on the same
+/// line is ordinary code, not the use line's import list.
+#[test]
+fn a_statement_after_use_on_its_line_is_not_the_use_line() {
+    let source = "use strict; my $z = Shop::;";
+    assert_eq!(use_ctx(source, Point::new(0, 26)), None);
+    let source = "use strict; use Shop::";
+    assert_eq!(
+        use_ctx(source, Point::new(0, 22)),
+        Some(CursorContext::UseStatement {
+            module_prefix: "Shop::".to_string(),
+            in_import_list: false,
+            module_name: None,
+        })
+    );
+}
+
+/// A half-typed `use` swallows the next line into its statement; the next
+/// line is still code.
+#[test]
+fn the_line_after_a_half_typed_use_is_not_its_import_list() {
+    let source = "use Shop::\nmy $x = Fo;";
+    assert_eq!(use_ctx(source, Point::new(1, 10)), None);
+}
+
 #[test]
 fn test_use_context_module_prefix() {
     let source = "use Mojo::Ba";
-    let ctx = detect_cursor_context(source, Point::new(0, 12), None, None);
+    let ctx = use_ctx(source, Point::new(0, 12));
     assert_eq!(
         ctx,
-        CursorContext::UseStatement {
+        Some(CursorContext::UseStatement {
             module_prefix: "Mojo::Ba".to_string(),
             in_import_list: false,
             module_name: None,
-        }
+        })
     );
 }
 
 #[test]
 fn test_use_context_empty_prefix() {
     let source = "use ";
-    let ctx = detect_cursor_context(source, Point::new(0, 4), None, None);
+    let ctx = use_ctx(source, Point::new(0, 4));
     assert_eq!(
         ctx,
-        CursorContext::UseStatement {
+        Some(CursorContext::UseStatement {
             module_prefix: String::new(),
             in_import_list: false,
             module_name: None,
-        }
+        })
     );
 }
 
 #[test]
 fn test_use_context_import_list_qw() {
     let source = "use List::Util qw(ma";
-    let ctx = detect_cursor_context(source, Point::new(0, 20), None, None);
+    let ctx = use_ctx(source, Point::new(0, 20));
     assert_eq!(
         ctx,
-        CursorContext::UseStatement {
+        Some(CursorContext::UseStatement {
             module_prefix: String::new(),
             in_import_list: true,
             module_name: Some("List::Util".to_string()),
-        }
+        })
     );
 }
 
 #[test]
 fn test_use_context_import_list_bare_string() {
     let source = "use Foo 'ba";
-    let ctx = detect_cursor_context(source, Point::new(0, 11), None, None);
+    let ctx = use_ctx(source, Point::new(0, 11));
     assert_eq!(
         ctx,
-        CursorContext::UseStatement {
+        Some(CursorContext::UseStatement {
             module_prefix: String::new(),
             in_import_list: true,
             module_name: Some("Foo".to_string()),
-        }
+        })
     );
 }
 
 #[test]
 fn test_use_context_skips_pragmas() {
     let source = "use strict";
-    let ctx = detect_cursor_context(source, Point::new(0, 10), None, None);
-    assert_eq!(ctx, CursorContext::General);
+    let ctx = use_ctx(source, Point::new(0, 10));
+    assert_eq!(ctx, Some(CursorContext::General));
 }
 
 #[test]
 fn test_require_context_module_prefix() {
     let source = "require DBI";
-    let ctx = detect_cursor_context(source, Point::new(0, 11), None, None);
+    let ctx = use_ctx(source, Point::new(0, 11));
     assert_eq!(
         ctx,
-        CursorContext::UseStatement {
+        Some(CursorContext::UseStatement {
             module_prefix: "DBI".to_string(),
             in_import_list: false,
             module_name: None,
-        }
+        })
     );
 }
 
@@ -539,4 +569,75 @@ fn test_call_context_used_key_with_comment_before_fat_comma() {
     let tree = parse(source);
     let ctx = find_call_context(&tree, source.as_bytes(), Point::new(2, 7)).unwrap();
     assert!(ctx.used_keys.contains("key"), "{:?}", ctx.used_keys);
+}
+
+// A cursor on a call's name or its invocant is naming the callee, not
+// filling an argument: that call is not the cursor's call, and an
+// enclosing call's argument is.
+#[test]
+fn test_call_context_cursor_on_callee_is_not_its_argument() {
+    let source = "$self->emit(shipped => 1);";
+    let tree = parse(source);
+    for col in 0..=11 {
+        assert!(
+            find_call_context(&tree, source.as_bytes(), Point::new(0, col)).is_none(),
+            "col {col} is on `$self->emit`, not in its arguments",
+        );
+    }
+    assert_eq!(find_call_context(&tree, source.as_bytes(), Point::new(0, 12)).unwrap().name, "emit");
+
+    let nested = "sub f { }\nf($o->m(1), 2);";
+    let tree = parse(nested);
+    let ctx = find_call_context(&tree, nested.as_bytes(), Point::new(1, 6)).unwrap();
+    assert_eq!((ctx.name.as_str(), ctx.active_param), ("f", 0), "on `m`: f's first argument");
+    let ctx = find_call_context(&tree, nested.as_bytes(), Point::new(1, 8)).unwrap();
+    assert_eq!(ctx.name, "m", "inside m's parens: m's call");
+
+    let plain = "sub greet { }\ngreet(1);";
+    let tree = parse(plain);
+    assert!(find_call_context(&tree, plain.as_bytes(), Point::new(1, 3)).is_none(), "on the function name");
+}
+
+// A call's arguments end at its `)`; a slot is passed once its separator is.
+#[test]
+fn test_call_context_arguments_end_at_the_closer() {
+    let source = "sub foo { }\nsub bar { }\nfoo(bar(3), 2);\nfoo(1, 2);\nfoo 1, 2;";
+    let tree = parse(source);
+    let at = |row, col| find_call_context(&tree, source.as_bytes(), Point::new(row, col));
+    let ctx = at(2, 10).unwrap();
+    assert_eq!((ctx.name.as_str(), ctx.active_param), ("foo", 0), "right after `bar(3)`, before its comma");
+    let ctx = at(2, 11).unwrap();
+    assert_eq!((ctx.name.as_str(), ctx.active_param), ("foo", 1), "past the comma");
+    assert_eq!(at(2, 9).unwrap().name, "bar", "on bar's `)` is still inside bar");
+    assert!(at(3, 9).is_none(), "past foo's `)`, the call is over");
+    let ctx = at(4, 8).unwrap();
+    assert_eq!((ctx.name.as_str(), ctx.active_param), ("foo", 1), "end of a parenless call's last argument");
+}
+
+/// A subscript inside one of a literal's values is its own slot: the
+/// literal's keys must not hide the subscript's (`currency` here is both).
+#[test]
+fn a_subscript_in_a_literal_value_does_not_take_the_literals_keys() {
+    let source = "bless { currency => $args{currency}, lines => $args{} };";
+    let tree = parse(source);
+    let at = source.find("$args{}").unwrap() + 6;
+    assert!(used_keys_in_enclosing_hash(&tree, source.as_bytes(), Point::new(0, at)).is_empty());
+    let at = source.find(", lines").unwrap() + 2;
+    let used = used_keys_in_enclosing_hash(&tree, source.as_bytes(), Point::new(0, at));
+    assert!(used.contains("currency"), "a key position still sees them: {used:?}");
+}
+
+/// The key the cursor is in is being typed: it is not one already written,
+/// so retyping `port` still offers it.
+#[test]
+fn the_key_under_the_cursor_is_not_already_written() {
+    let source = "sub foo { }\nfoo(host => 'x', port => 8080);";
+    let tree = parse(source);
+    let ctx = find_call_context(&tree, source.as_bytes(), Point::new(1, 19)).unwrap();
+    assert!(ctx.used_keys.contains("host"));
+    assert!(!ctx.used_keys.contains("port"), "{:?}", ctx.used_keys);
+    assert!(!ctx.site.named_key_after(0).1.contains("port"));
+    let source = "my $h = { host => 1, port => 2 };";
+    let used = used_keys_in_enclosing_hash(&parse(source), source.as_bytes(), Point::new(0, 23));
+    assert!(used.contains("host") && !used.contains("port"), "{used:?}");
 }
