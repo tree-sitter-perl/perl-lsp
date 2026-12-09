@@ -93,7 +93,7 @@ fn detect_slot_perl_method_position() {
     let point = Point::new(4, 4); // right after `$f->`
     let slot = detect_slot(&analysis, &tree, src, point, "perl", None, None, None).slot;
     match slot {
-        Slot::Member { receiver, op } => {
+        Slot::Member { receiver, op, .. } => {
             assert_eq!(op, MemberOp::Arrow);
             assert_eq!(receiver.receiver_text.as_deref(), Some("$f"));
         }
