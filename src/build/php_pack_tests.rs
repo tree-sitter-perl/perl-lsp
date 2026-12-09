@@ -478,7 +478,9 @@ class Magic { public function __call($n, $a) {} }
 trait Proxy { public function __get($n) {} }
 ");
     let flags = |name: &str| fa.symbols().iter().find(|s| s.name.ends_with(name)).unwrap().flags;
-    assert_eq!(flags("__construct"), F::CONSTRUCTOR);
+    // the runtime calls `__construct`, as it does every `__` method
+    assert_eq!(flags("__construct"), F::CONSTRUCTOR | F::HOOK);
+    assert_eq!(flags("__call"), F::HOOK);
     assert_eq!(flags("make"), F::STATIC | F::PRIVATE);
     assert_eq!(flags("find"), F::STATIC | F::PROTECTED);
     assert_eq!(flags("save"), F::ABSTRACT | F::CONTRACT);

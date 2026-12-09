@@ -1020,7 +1020,7 @@ impl CrossFileLookup for ModuleIndex {
         }
     }
 
-    fn complete_module_names(&self, prefix: &str) -> Vec<(String, bool)> {
+    fn complete_module_names(&self, prefix: &str) -> Vec<(String, Option<crate::model::file_analysis::FileRole>)> {
         self.complete_module_names(prefix)
     }
 
