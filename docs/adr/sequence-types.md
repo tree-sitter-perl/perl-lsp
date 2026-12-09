@@ -125,6 +125,21 @@ a hash twice its keys, one of unknown length `Even` for pairs or `Any`.
 An entry whose type says nothing counts as one
 (`TODO(unmeasured-call-entries)`).
 
+### A loop binds an element
+
+A loop variable holds `Projected { base: Expr(collection), step }` from
+where each pass writes it: `Element` for Perl's `for my $x (LIST)`, PHP's
+`foreach` value, C++'s range-for and R's `for`; `Key` for PHP's
+`foreach` key; `ElementOrKey` for Python, whose `for` and comprehensions
+iterate a dict's keys. A pack states it on the collection
+(`@flow.element`, `@flow.key`, `@flow.element_or_key`) beside the loop's
+`@flow.rebind`; a rebind with no write node (a comprehension's, read before
+its `for`) holds through its scope. Perl's loop with no variable binds `$_`
+in a scope of its own, a `map`/`grep` block binds `$_` and a `sort` block
+`$a` and `$b` (`conventions::TOPIC_VARIABLE`, `SORT_OPERANDS`); iterating a
+dereference (`@$xs`, `@{ $h->{items} }`) iterates the reference. `map EXPR,
+LIST` opens no scope, so its `$_` stays unbound.
+
 ### Each language writes its containers
 
 A label asks the language how it writes a container

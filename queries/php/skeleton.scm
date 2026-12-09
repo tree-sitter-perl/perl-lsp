@@ -448,16 +448,19 @@
   left: (list_literal (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled)) @flow.assign
 (assignment_expression
   left: (list_literal (pair (_) . (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled .))) @flow.assign
-; Each pass replaces what the loop variable held.
-(foreach_statement . (_) . [
+; Each pass replaces what the loop variable held: the value with an
+; element of what the loop iterates, the key with its key.
+(foreach_statement . (_) @flow.element . [
   (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled
   (by_ref (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled)
-  (pair . (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled)
+] @flow.assign)
+(foreach_statement . (_) @flow.key .
+  (pair . (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled) @flow.assign)
+(foreach_statement . (_) @flow.element .
   (pair (_) . [
     (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled
     (by_ref (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled)
-  ] .)
-] @flow.assign)
+  ] .) @flow.assign)
 ; A caught exception is an instance of the class the clause names, on
 ; entry to the clause: a write in it may retype the variable. A clause
 ; naming several (`A | B`) names no single type.
