@@ -735,6 +735,16 @@ fn r_list_entries_carry_values_and_subscripts_drill() {
     assert_eq!(fa.inferred_type_via_bag("w", end), Some(InferredType::String));
 }
 
+/// `x$k <- v` and `x[["k"]] <- v` write the part they name, in order.
+#[test]
+fn r_part_writes_grow_the_list() {
+    let src = "x <- list(a = 1)\nx$b <- \"s\"\nx[[\"a\"]] <- \"t\"\nlater <- 1\n";
+    let (fa, _, _) = r_fa(src);
+    let end = tree_sitter::Point { row: 3, column: 0 };
+    let shown = fa.inferred_type_via_bag("x", end).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(shown, "{ a: String, b: String }");
+}
+
 /// Which callees construct a keyed value and which import is the
 /// document's word: a named argument to any other call is no key, and a
 /// call of any other name imports nothing.

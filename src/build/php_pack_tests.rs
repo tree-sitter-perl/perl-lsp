@@ -6178,3 +6178,52 @@ function f() {
     assert_eq!(shown("l"), "array{int|float, string}");
     assert_eq!(shown("e"), "array");
 }
+
+#[test]
+fn part_writes_are_deltas_joined_past_their_constructs() {
+    let src = "<?php
+function f($x, $k, $obj) {
+    $c = ['host' => 'db'];
+    $c['port'] = 5432;
+    if ($x) { $c['host'] = new Item(); }
+    $l = [1];
+    $l[] = 'a';
+    $q = [];
+    foreach ($obj as $o) { $q[] = new Item(); }
+    $m = ['a' => 1];
+    $m[$k] = 'x';
+    $n = [1, 2];
+    array_push($n, 'z');
+    array_shift($n);
+    $r = ['a' => 1];
+    $s = &$r;
+    $t = ['a' => ['b' => 1]];
+    $t['a']['c'] = 'x';
+    $z = 0;
+}
+class Item {}
+";
+    let fa = php(src);
+    let shown = |v: &str| {
+        fa.inferred_type_via_bag(v, tree_sitter::Point { row: 18, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    let got: Vec<String> = ["c", "l", "q", "m", "n", "r", "t"].iter().map(|v| shown(v)).collect();
+    // `[]` is a list nothing is known of, and an append keeps it one.
+    assert_eq!(got, ["array{host: Item|string, port: int|float}", "array{int|float, string}", "array", "array{a: int|float|string, …}", "array{int|float, string}", "array{a: int|float, …}", "array{a: array{b: int|float, c: string}}"]);
+}
+
+#[test]
+fn a_part_write_through_a_property_grows_the_property() {
+    let src = "<?php
+class A {
+    private array $opts = ['a' => 1];
+    function set() { $this->opts['b'] = 'x'; }
+    function get() { $o = $this->opts; return $o; }
+}
+";
+    let fa = php(src);
+    let shown = fa.inferred_type_via_bag("o", tree_sitter::Point { row: 4, column: 40 }).map(|t| fa.render_type(&t)).unwrap_or_default();
+    // `set` may not have run: `b` is hoped for, and the declaration
+    // leaves room for writes this file does not see.
+    assert_eq!(shown, "array{a: int|float, b: Hopefully<string>}|…");
+}
