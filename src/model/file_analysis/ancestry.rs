@@ -113,7 +113,7 @@ pub(super) fn walk_ancestry(
         origin.to_string(),
         bound,
         |cur, out| out.extend(parents_of(cur)),
-        &mut |cur| match predicate(cur) {
+        &mut |cur, _| match predicate(cur) {
             WalkVerdict::Hit => {
                 hit = true;
                 WalkControl::Stop
@@ -341,16 +341,27 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
         mut visit: impl FnMut(&str) -> std::ops::ControlFlow<()>,
     ) -> bool {
-        if visit(class_name).is_break() {
+        self.for_each_ancestor_class_at_depth(class_name, module_index, |c, _| visit(c))
+    }
+
+    /// [`Self::for_each_ancestor_class_reporting_truncation`], handing each
+    /// class its inheritance depth from `class_name` (itself 0).
+    pub fn for_each_ancestor_class_at_depth(
+        &self,
+        class_name: &str,
+        module_index: Option<&dyn CrossFileLookup>,
+        mut visit: impl FnMut(&str, usize) -> std::ops::ControlFlow<()>,
+    ) -> bool {
+        if visit(class_name, 0).is_break() {
             return false;
         }
         let graph = crate::model::graph::GraphView::new(self, module_index);
-        graph.walk(
+        graph.walk_with_depth(
             crate::model::graph::Node::Class(class_name.to_string()),
             crate::model::graph::EdgeKindMask::INHERITS
                 | crate::model::graph::EdgeKindMask::APP_SURFACE,
-            &mut |n| match n {
-                crate::model::graph::Node::Class(c) => match visit(c) {
+            &mut |n, depth| match n {
+                crate::model::graph::Node::Class(c) => match visit(c, depth) {
                     std::ops::ControlFlow::Break(()) => crate::model::graph::WalkControl::Stop,
                     std::ops::ControlFlow::Continue(()) => {
                         crate::model::graph::WalkControl::Continue
@@ -1137,8 +1148,8 @@ impl FileAnalysis {
         space: Option<NamespaceId>,
         spelled: bool,
     ) {
-        self.for_each_ancestor_class(class_name, module_index, |c| {
-            self.collect_class_methods(class_name, c, module_index, candidates, seen_names, site, space, spelled);
+        self.for_each_ancestor_class_at_depth(class_name, module_index, |c, depth| {
+            self.collect_class_methods(class_name, c, depth, module_index, candidates, seen_names, site, space, spelled);
             std::ops::ControlFlow::Continue(())
         });
     }
@@ -1150,6 +1161,7 @@ impl FileAnalysis {
         &self,
         original_class: &str,
         class_name: &str,
+        depth: usize,
         module_index: Option<&dyn CrossFileLookup>,
         candidates: &mut Vec<CompletionCandidate>,
         seen_names: &mut HashSet<String>,
@@ -1173,6 +1185,10 @@ impl FileAnalysis {
                 && self.lives_in(sym, space)
         };
 
+        // The asker's own file is the project's, whatever its record says.
+        let here = MemberPlace { declared: FileRole::Workspace, depth };
+        let there = |path: &crate::util::canonical_path::CanonicalPath| MemberPlace::in_file(module_index, path, depth);
+
         // Local methods in this class
         for sym in &self.symbols {
             if matches!(sym.kind, SymKind::Sub | SymKind::Method) {
@@ -1193,6 +1209,7 @@ impl FileAnalysis {
                         additional_edits: vec![],
                         import_fact: None,
                         display_override,
+                        member_rank: here.rank(sym.flags),
                     });
                 }
             }
@@ -1222,6 +1239,7 @@ impl FileAnalysis {
                 additional_edits: vec![],
                 import_fact: None,
                 display_override,
+                member_rank: here.rank(sym.flags),
             });
             std::ops::ControlFlow::Continue(())
         });
@@ -1240,9 +1258,9 @@ impl FileAnalysis {
             // issues with the closure capturing &mut seen_names/candidates.
             // (name, label, kind, detail, display, is_static): the label is
             // read off the bridged symbol here, where it is in hand.
-            type Bridged = (String, String, SymKind, Option<SymbolDetail>, Option<HandlerDisplay>, bool);
+            type Bridged = (String, String, SymKind, Option<SymbolDetail>, Option<HandlerDisplay>, bool, Option<MemberRank>);
             let mut bridged: Vec<Bridged> = Vec::new();
-            idx.for_each_entity_bridged_to(class_name, &mut |_mod, _cached, sym| {
+            idx.for_each_entity_bridged_to(class_name, &mut |_mod, cached, sym| {
                 use std::ops::ControlFlow;
                 if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
                     return ControlFlow::Continue(());
@@ -1257,10 +1275,11 @@ impl FileAnalysis {
                     Some(sym.detail.clone()),
                     sym.presentation.display,
                     sym.flags.contains(SymbolFlags::STATIC),
+                    there(&cached.path).rank(sym.flags),
                 ));
                 ControlFlow::Continue(())
             });
-            for (name, label, kind, detail, display_override, is_static) in bridged {
+            for (name, label, kind, detail, display_override, is_static, member_rank) in bridged {
                 if seen_names.contains(&name) { continue; }
                 seen_names.insert(name.clone());
                 let is_method = kind == SymKind::Method
@@ -1278,6 +1297,7 @@ impl FileAnalysis {
                     additional_edits: vec![],
                     import_fact: None,
                     display_override,
+                    member_rank,
                 });
             }
             // (2) Real methods on class_name's own cached module — EVERY
@@ -1307,6 +1327,7 @@ impl FileAnalysis {
                         additional_edits: vec![],
                         import_fact: None,
                         display_override,
+                        member_rank: there(&cached.path).rank(sym.flags),
                     });
                 }
             }

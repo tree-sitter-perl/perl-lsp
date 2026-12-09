@@ -212,6 +212,7 @@ pub(super) fn dispatch_target_completions(
             additional_edits: Vec::new(),
                 import_fact: None,
                 display_override: None,
+                member_rank: None,
         }
     }).collect()
     })
@@ -328,6 +329,18 @@ pub(super) fn dispatch_target_items_for(
     let dispatchers: Vec<&str> = dispatcher_names.iter().map(String::as_str).collect();
     analysis.for_each_dispatch_handler_on_class(owner_class, &dispatchers, Some(module_index), emit);
     out
+}
+
+/// The parameter the argument at `index` lands in: its own place, or the
+/// rest parameter (`@rest`, `%opts`, `*args`, `...$args`) that collects
+/// every argument from its place on. Past the last parameter with no rest
+/// to collect it, the index stays past the end and no parameter lights up.
+fn parameter_for_argument<'a>(params: impl IntoIterator<Item = &'a ParamInfo>, index: usize) -> u32 {
+    params
+        .into_iter()
+        .enumerate()
+        .find(|(i, p)| *i == index || (p.pass.is_rest() && *i < index))
+        .map_or(index, |(i, _)| i) as u32
 }
 
 /// Convert a plugin's minimal `PluginSignatureHelp` to the full LSP
@@ -491,7 +504,7 @@ fn string_dispatch_signature_for(
             label: format!("{}('{}', {})", dispatcher, handler_name, labels.join(", ")),
             documentation: Some(Documentation::String(doc)),
             parameters: Some(parameters),
-            active_parameter: None,
+            active_parameter: Some(parameter_for_argument(display.iter().copied(), active_param.saturating_sub(1))),
         });
     };
 
@@ -502,10 +515,11 @@ fn string_dispatch_signature_for(
     });
 
     if signatures.is_empty() { return None; }
+    let active_parameter = signatures[0].active_parameter;
     Some(SignatureHelp {
         signatures,
         active_signature: Some(0),
-        active_parameter: Some(active_param.saturating_sub(1) as u32),
+        active_parameter,
     })
 }
 
@@ -539,6 +553,15 @@ pub fn signature_help(
     module_index: &ModuleIndex,
 ) -> Option<SignatureHelp> {
     let point = position_to_point(pos);
+
+    // On a callee's name the cursor is naming the call: show what it
+    // takes, nothing lit. Innermost wins, so `f(g|(1))` shows `g`; a name
+    // with no known signature leaves the cursor to the call it sits in.
+    if let Some(sig) = cursor_context::find_named_call(tree, text.as_bytes(), point)
+        .and_then(|named| native_signature_help(analysis, &named, point, module_index, None))
+    {
+        return Some(sig);
+    }
 
     // Plugin query hook — runs BEFORE native sig help. Plugin can
     // show a custom sig (arrayref-wrapped handler args) OR silently
@@ -657,6 +680,20 @@ pub fn signature_help(
         }
     }
 
+    native_signature_help(analysis, &call_ctx, point, module_index, Some(call_ctx.active_param))
+}
+
+/// The signatures of the sub(s) a call may dispatch to (local and
+/// cross-file), with `argument` — the index of the argument the cursor is
+/// in — lighting its parameter. `None` lights none: the cursor is naming
+/// the call, not filling it.
+fn native_signature_help(
+    analysis: &FileAnalysis,
+    call_ctx: &cursor_context::CallContext,
+    point: tree_sitter::Point,
+    module_index: &ModuleIndex,
+    argument: Option<usize>,
+) -> Option<SignatureHelp> {
     // Step 2: file_analysis resolves the sub signatures (local + cross-file),
     // one per sub the call may dispatch to.
     let signatures: Vec<SignatureInformation> = analysis
@@ -720,15 +757,20 @@ pub fn signature_help(
                 label: format!("{}({})", sig_info.name, param_labels.join(", ")),
                 documentation: None,
                 parameters: Some(params),
-                active_parameter: Some(call_ctx.active_param as u32),
+                // Past the last parameter is the LSP spelling of "none lit".
+                active_parameter: Some(match argument {
+                    Some(i) => parameter_for_argument(&sig_info.params, i),
+                    None => sig_info.params.len() as u32,
+                }),
             }
         })
         .collect();
     if !signatures.is_empty() {
+        let active_parameter = signatures[0].active_parameter;
         return Some(SignatureHelp {
             signatures,
             active_signature: Some(0),
-            active_parameter: Some(call_ctx.active_param as u32),
+            active_parameter,
         });
     }
 

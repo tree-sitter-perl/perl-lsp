@@ -1926,6 +1926,8 @@ fn file_roles_are_read_from_the_record() {
           consumers read"),
         ("index/module_resolver/prepare.rs", 1, "`prepare_batch` leaves a file the index holds, in either role, to \
           its landing"),
+        ("model/file_analysis/completion.rs", 1, "`MemberPlace::in_file`: a member ranks by the role of the file \
+          declaring it, and a dependency's internal member waits for its prefix"),
     ];
     let mut drift = allowlist_drift("file role read", &seen, allow);
     let seen = count_lines(&files, &|l| l.contains("all_files.contains_key("));
@@ -2285,7 +2287,7 @@ fn tree_steps_go_through_the_syntax_tree() {
         ("lsp/backend/server.rs", 1, "std::path::Path, not a tree"),
         ("lsp/cli/mod.rs", 1, "std::path::Path, not a tree"),
         ("lsp/cli/query.rs", 1, "std::path::Path, not a tree"),
-        ("lsp/cursor_context.rs", 12, "the Perl cursor detector (rule #6): one climb per request"),
+        ("lsp/cursor_context.rs", 13, "the Perl cursor detector (rule #6): one climb per request"),
         ("lsp/symbols/signature.rs", 3, "cursor time: one climb per signature-help request"),
     ];
     let drift = allowlist_drift("tree steps (cst::SyntaxForest)", &seen, allow);

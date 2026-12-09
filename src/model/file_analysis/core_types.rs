@@ -796,6 +796,14 @@ bitflags::bitflags! {
         /// `: Foo`, a Moo `has x => (isa => Str)` accessor): showing it
         /// again says nothing new.
         const DECLARED_RETURN = 1 << 28;
+        /// Its name marks it as the declaring code's own business, not a
+        /// caller's (Perl and python `_name`): legal to call from anywhere,
+        /// but a member list leaves it to whoever asks for it by name.
+        const INTERNAL = 1 << 29;
+        /// A name its language keeps for the runtime to call (Perl's
+        /// `DESTROY`, `BUILDARGS`, `import`; python's `__eq__`; php's
+        /// `__get`): code rarely writes the call itself.
+        const HOOK = 1 << 30;
     }
 }
 
@@ -2163,7 +2171,8 @@ pub struct ArgPlace {
 
 /// Which argument of a call a plugin's slot names, counted as an
 /// [`ArgPlace`] counts and with the receiver left out. One key in a
-/// manifest: `#{ from_start: 1 }`, `#{ from_end: 0 }`, `#{ any: true }`.
+/// manifest: `#{ from_start: 1 }`, `#{ from_end: 0 }`, `#{ any: true }`,
+/// `#{ names_after: 1 }`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SlotPlace {
@@ -2174,6 +2183,10 @@ pub enum SlotPlace {
     /// Every argument: the callee takes the value wherever it is written
     /// (a route verb's action sits before or after its name and defaults).
     Any(bool),
+    /// The names a callable takes after this many values, for a callable
+    /// no source declares (Moo installs `has`, which takes an attribute's
+    /// name and then its options).
+    NamesAfter(u32),
 }
 
 impl SlotPlace {
@@ -2183,6 +2196,7 @@ impl SlotPlace {
             SlotPlace::FromStart(n) => arg.from_start == Some(n),
             SlotPlace::FromEnd(n) => arg.from_end == Some(n),
             SlotPlace::Any(any) => any,
+            SlotPlace::NamesAfter(n) => arg.from_start.is_some_and(|k| k >= n),
         }
     }
 
@@ -2190,7 +2204,7 @@ impl SlotPlace {
     /// (`ArgPlace::as_read`) can move it into or out of this place.
     pub fn reads_counted_calls(&self, arg: &ArgPlace) -> bool {
         match self {
-            SlotPlace::FromStart(_) => arg.as_one.iter().any(|c| c.before),
+            SlotPlace::FromStart(_) | SlotPlace::NamesAfter(_) => arg.as_one.iter().any(|c| c.before),
             SlotPlace::FromEnd(_) => arg.as_one.iter().any(|c| !c.before),
             SlotPlace::Any(_) => false,
         }
