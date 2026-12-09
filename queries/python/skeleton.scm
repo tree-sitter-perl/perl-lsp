@@ -46,6 +46,20 @@
   name: (identifier) @def.sub.name
   return_type: (type)? @rettype) @def.sub
 
+; A leading underscore says a name is its module's or class's own business;
+; double underscores on both sides name what the runtime calls (`__eq__`).
+((function_definition name: (identifier) @mark.internal)
+ (#match? @mark.internal "^_")
+ (#not-match? @mark.internal "^__.*__$"))
+((class_definition
+  body: (block
+    (expression_statement
+      (assignment left: (identifier) @mark.internal))))
+ (#match? @mark.internal "^_")
+ (#not-match? @mark.internal "^__.*__$"))
+((function_definition name: (identifier) @mark.hook)
+ (#match? @mark.hook "^__.+__$"))
+
 ; The method calling the class runs; its name belongs to the language.
 ((class_definition
   body: (block

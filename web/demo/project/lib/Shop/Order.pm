@@ -1,4 +1,4 @@
-use v5.38;
+use v5.42;
 use experimental 'class';
 
 class Shop::Order;
@@ -14,8 +14,13 @@ method summary {
     return sprintf '%s owes %s', $customer, format_price( $totals->{total}, $cart->currency );
 }
 
+# A lexical method: private to this class, called as $self->&name.
+my method total {
+    return $cart->totals->{total};
+}
+
 method is_free {
-    return $cart->totals->{total} == 0;
+    return $self->&total == 0;
 }
 
 1;
