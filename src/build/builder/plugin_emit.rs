@@ -24,8 +24,32 @@ impl<'a> Builder<'a> {
             })
             .collect();
         for (plugin_id, action) in actions {
-            self.apply_emit_action(plugin_id, action);
+            match action {
+                // A keyword an `on_use` grants belongs to the module the
+                // `use` names: a call of it binds there.
+                plugin::EmitAction::FrameworkImport { keyword } => {
+                    let package = self.import_package().to_string();
+                    let names_at = self.keyword_names_at(&ctx.module_name, &keyword);
+                    self.imports.push_keyword(&package, keyword, Some(&ctx.module_name), names_at);
+                }
+                action => self.apply_emit_action(plugin_id, action),
+            }
         }
+    }
+
+    /// Where a keyword `module` installs takes its names among a call's
+    /// values, when a plugin's `input_keys()` states it
+    /// (`#{ names_after: 1 }` on `Sub{Moo, has}`).
+    pub(super) fn keyword_names_at(&self, module: &str, keyword: &str) -> Option<u32> {
+        use crate::build::plugin::OverrideTarget;
+        self.plugins.input_keys().find_map(|entry| match (&entry.slot.target, entry.slot.place) {
+            (OverrideTarget::Sub { package: Some(p), name }, crate::model::file_analysis::SlotPlace::NamesAfter(n))
+                if p == module && name == keyword =>
+            {
+                Some(n)
+            }
+            _ => None,
+        })
     }
 
     /// Record a provisional dispatch when a method call matches a plugin
@@ -624,7 +648,7 @@ impl<'a> Builder<'a> {
             }
             plugin::EmitAction::FrameworkImport { keyword } => {
                 let package = self.import_package().to_string();
-                self.imports.push_keyword(&package, keyword);
+                self.imports.push_keyword(&package, keyword, None, None);
             }
             plugin::EmitAction::Import { module_name, imported_symbols, span } => {
                 // Plugin-synthetic `use` — indistinguishable from a

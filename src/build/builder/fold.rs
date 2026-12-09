@@ -163,7 +163,7 @@ impl<'a> Builder<'a> {
         // A method call's receiver fills the first parameter (`$_[0]`).
         let member = Some(crate::model::conventions::PERL_SPELLINGS.receiver);
         for (call, args) in pending {
-            self.emit_call_arg_key_accesses(args, Gate::Deferred(call), member);
+            self.emit_call_arg_key_accesses(args, Gate::Deferred(call), member, None);
         }
     }
 
@@ -916,6 +916,10 @@ impl<'a> Builder<'a> {
     /// place, by the parameter mapping a call's keys take (`slot_at_place`),
     /// so `$minion->enqueue(t => [], { priority => 5 })` names them through
     /// its callee.
+    ///
+    /// A sub no source declares (Moo installs `has` from `import`) has its
+    /// keys at the line of the package that installs it, as its named
+    /// input: a call of the keyword binds to that module.
     pub(super) fn install_input_keys(&mut self) {
         use crate::build::plugin::OverrideTarget;
         let entries: Vec<crate::build::plugin::InputKeys> = self.plugins.input_keys().cloned().collect();
@@ -926,22 +930,36 @@ impl<'a> Builder<'a> {
                 }
                 OverrideTarget::Sub { package, name } => (package.as_deref(), name.as_str(), None),
             };
-            let Some(sub) = self.symbols.iter().find(|s| {
+            let declared = self.symbols.iter().find(|s| {
                 matches!(s.kind, SymKind::Sub | SymKind::Method) && s.name == name && s.package.as_deref() == package
-            }) else {
-                continue;
-            };
-            let SymbolDetail::Sub { params, .. } = &sub.detail else { continue };
-            // A place counted from the end, or any place, names no one
-            // parameter: its keys are the callee's names.
-            let slot = match entry.slot.place {
-                crate::model::file_analysis::SlotPlace::FromStart(place) => {
-                    crate::model::file_analysis::slot_at_place(params, receiver, place)
+            });
+            let (owner, at, scope, pkg) = match declared {
+                Some(sub) => {
+                    let SymbolDetail::Sub { params, .. } = &sub.detail else { continue };
+                    // A place counted from the end, or any place, names no
+                    // one parameter: its keys are the callee's names.
+                    let slot = match entry.slot.place {
+                        crate::model::file_analysis::SlotPlace::FromStart(place) => {
+                            crate::model::file_analysis::slot_at_place(params, receiver, place)
+                        }
+                        _ => crate::model::file_analysis::InputSlot::Named,
+                    };
+                    let owner = HashKeyOwner::input_of(sub, &self.namespace_ranges).with_slot(slot);
+                    (owner, sub.selection_span, sub.scope, sub.package.clone())
                 }
-                _ => crate::model::file_analysis::InputSlot::Named,
+                None => {
+                    let (OverrideTarget::Sub { package: Some(module), .. }, crate::model::file_analysis::SlotPlace::NamesAfter(_)) =
+                        (&entry.slot.target, entry.slot.place)
+                    else {
+                        continue;
+                    };
+                    let Some(line) = self.symbols.iter().find(|s| s.kind == SymKind::Package && *s.name == **module) else {
+                        continue;
+                    };
+                    let owner = HashKeyOwner::named_input(Some(module.clone()), name);
+                    (owner, line.selection_span, line.scope, Some(module.clone()))
+                }
             };
-            let owner = HashKeyOwner::input_of(sub, &self.namespace_ranges).with_slot(slot);
-            let (at, scope, pkg) = (sub.selection_span, sub.scope, sub.package.clone());
             for key in entry.keys {
                 if self.has_hash_key_def(&key.name, &owner) {
                     continue;
@@ -1123,7 +1141,7 @@ impl<'a> Builder<'a> {
         // holds, which is read at query time with the index in hand
         // (`held_callee`): every key binds to the call.
         for (args, operand) in std::mem::take(&mut self.pending_value_call_keys) {
-            self.emit_call_arg_key_accesses(args, Gate::Deferred(crate::model::witnesses::RefIdx(operand as u32)), None);
+            self.emit_call_arg_key_accesses(args, Gate::Deferred(crate::model::witnesses::RefIdx(operand as u32)), None, None);
         }
         for (args, call, name, here) in std::mem::take(&mut self.pending_call_arg_keys) {
             let pinned = self.refs[call].resolved_package().map(str::to_string);
@@ -1131,12 +1149,17 @@ impl<'a> Builder<'a> {
             // package's) takes what its own file says: a key the local table
             // lacks binds to the call, and its owner is read off the call
             // with the index in hand.
-            let package = pinned.or(here);
-            // A builtin or a keyword a framework installed (`has`, `extends`)
-            // is no callable taking names: the framework reads its arguments.
+            // A builtin or a keyword a framework installed (`extends`) is no
+            // callable taking names: the framework reads its arguments. A
+            // keyword whose names a plugin places is the installing module's
+            // callable (`has x => (is => 'ro')` passes Moo's `has` its `is`).
             let at = self.import_scope_at(self.refs[call].span.start);
+            let keyword = self.imports.keyword_import(at, &name);
+            let granted = keyword.filter(|k| pinned.is_none() && k.names_at.is_some()).and_then(|k| Some((k.module.clone()?, k.names_at)));
+            let stated = granted.as_ref().and_then(|(_, at)| *at);
+            let package = pinned.or_else(|| granted.map(|(module, _)| module)).or(here);
             let framework = crate::model::builtins::is_builtin(&name)
-                || self.imports.keyword(at, &name)
+                || (keyword.is_some() && stated.is_none())
                 || self.framework_read.contains(&args.id());
             let owner = HashKeyOwner::named_input(package, name);
             let elsewhere = !framework && !self.declares_input(&owner);
@@ -1145,7 +1168,7 @@ impl<'a> Builder<'a> {
             } else {
                 Gate::Strict(owner)
             };
-            self.emit_call_arg_key_accesses(args, gate, None);
+            self.emit_call_arg_key_accesses(args, gate, None, stated);
         }
     }
 
