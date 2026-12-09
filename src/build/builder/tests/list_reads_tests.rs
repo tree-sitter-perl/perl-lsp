@@ -256,6 +256,82 @@ my $n = $data{NEW};
     assert_eq!(at(&fa, "%data", 4), "{ x: Hopefully<Numeric> }");
 }
 
+/// A push under a branch, or in a loop of its own, inside a loop is run
+/// by every pass of that loop: the list past it has any number of the
+/// values pushed, whichever construct stands between the push and the
+/// loop's head.
+#[test]
+fn a_push_under_a_construct_in_a_loop_grows_each_pass() {
+    let src = "\
+package main;
+my ($c, $sth, $x) = @_;
+my @a; while ($c) { if ($c) { push @a, 1; } }
+my @b; for my $i (@$c) { push @b, 1 if $i; }
+my @d; while ($c) { push @d, 1; }
+my @e; while (my $raw = $sth->fetchrow_arrayref) { if ($raw->[2] eq 'x') { push(@e, $raw->[4]); } }
+my @g; while ($c) { if ($c) { push @g, 1; } else { push @g, 'a'; } }
+my @h; while ($c) { while ($c) { push @h, 1; } }
+my @i; while ($c) { if ($c) { if ($c) { push @i, 1; } } }
+my @j; while ($c) { unless ($c) { next; } push @j, 1; }
+my @k; push @k, $x->[4];
+my $n = 1;
+";
+    let fa = build_fa(src);
+    let got: Vec<String> = ["@a", "@b", "@d", "@e", "@g", "@h", "@i", "@j", "@k"].iter().map(|v| at(&fa, v, 11)).collect();
+    assert_eq!(
+        got,
+        [
+            "Sequence<Numeric…>",
+            "Sequence<Numeric…>",
+            "Sequence<Numeric…>",
+            "Sequence<unknown…>",
+            "Sequence<Numeric|String…>",
+            "Sequence<Numeric…>",
+            "Sequence<Numeric…>",
+            "Sequence<Numeric…>",
+            "Sequence<unknown>",
+        ]
+    );
+}
+
+/// A slot's writes run in any order, any number of times: a push onto the
+/// list a constructor left there holds any number of the values pushed,
+/// read from the method that pushes or from another.
+#[test]
+fn a_push_onto_a_slot_holds_any_number_of_values() {
+    let src = "\
+package H;
+sub new { my $c = shift; return bless { list => [], seen => [] }, $c }
+sub add { my ($self, $x) = @_; push @{$self->{list}}, H->new; push @{$self->{seen}}, $x; my $z = $self->{list};
+  return $self }
+sub first { my $self = shift; my $l = $self->{list}; my $k = $self->{list}[1]; my $s = $self->{seen}; my $u = $self->{seen}[0];
+  return }
+";
+    let fa = build_fa(src);
+    assert_eq!(at(&fa, "$z", 3), "Sequence<H…>");
+    let got: Vec<String> = ["$l", "$k", "$s", "$u"].iter().map(|v| at(&fa, v, 5)).collect();
+    assert_eq!(got, ["Sequence<H…>", "Hopefully<H>", "ArrayRef", "-"]);
+}
+
+/// An element read off a value that may be one of several lists reads
+/// each: where one holds the position with nothing typing it, the others'
+/// answers are not the whole, so a list that lacks it proves no undef.
+#[test]
+fn an_untyped_element_on_one_arm_opens_the_read() {
+    let src = "\
+package H; sub new { bless {}, shift }
+package main;
+my ($c, $x) = @_;
+my @f; if ($c) { push @f, $x } my $k = $f[0];
+my $g = []; if ($c) { $g = [$x] } my $j = $g->[0];
+my $t = []; if ($c) { $t = [H->new] } my $i = $t->[0];
+my $n = 1;
+";
+    let fa = build_fa(src);
+    let got: Vec<String> = ["$k", "$j", "$i"].iter().map(|v| at(&fa, v, 7)).collect();
+    assert_eq!(got, ["unknown", "unknown", "Maybe<H>"]);
+}
+
 /// A rest slot that is open ends in its own `…`: it is grouped, so the
 /// rest's mark reads apart from it.
 #[test]
@@ -271,4 +347,70 @@ fn a_reference_declared_in_a_gate_calls_arguments_builds() {
     // A gate call is emitted after the walk, with no scope stack.
     let fa = build_fa("use Text::CSV qw(csv);\nmy $rows = csv(in => 'x', keep_headers => \\my @headers);\nmy $n = 1;\n");
     assert_eq!(at(&fa, "$n", 3), "Numeric");
+}
+
+/// A ternary assigned to an array is read as the array reads any value:
+/// each arm's values, a lone value a list of one.
+#[test]
+fn a_ternary_assigned_to_an_array_is_each_arms_values() {
+    let fa = build_fa("my ($c) = @_;\nmy @t = $c ? (1) : (1, 2);\nmy $n = 1;\n");
+    assert_eq!(at(&fa, "@t", 2), "Sequence<Numeric>|Sequence<Numeric, Numeric>");
+}
+
+/// A write lands on whichever list the place holds: past a branch that
+/// left two, each grows.
+#[test]
+fn a_push_lands_on_every_list_the_place_may_hold() {
+    let src = "\
+package main;
+my ($c) = @_;
+my @a; if ($c) { push @a, 1; } push @a, 'a';
+my @b; if ($c) { push @b, 1; } else { push @b, 2, 3; } push @b, 'a';
+my @u = $c ? (1) : (1, 2); push @u, 'a';
+my $n = 1;
+";
+    let fa = build_fa(src);
+    let got: Vec<String> = ["@a", "@b", "@u"].iter().map(|v| at(&fa, v, 6)).collect();
+    assert_eq!(
+        got,
+        [
+            "Sequence<Numeric, String>|Sequence<String>",
+            "Sequence<Numeric, Numeric, String>|Sequence<Numeric, String>",
+            "Sequence<Numeric, Numeric, String>|Sequence<Numeric, String>",
+        ]
+    );
+}
+
+/// Callbacks writing parts of a place another callback reads: nothing says
+/// which runs first, so the reader reads the place open (`EntryOpen`).
+const CALLBACKS: &str = "\
+package Foo; sub new { bless {}, shift } sub bar { 1 }
+package main;
+my @q;
+my $first = sub {
+    my $f = $q[0];
+    my $n = scalar @q;
+};
+my $add = sub { push @q, Foo->new };
+my @w;
+my $later = sub {
+    my $g = $w[0];
+};
+$w[0] = Foo->new;
+my $t = Foo->new;
+my $log = sub {
+    push $t->{log}->@*, 1;
+    my $u = $t;
+};
+";
+
+#[test]
+fn a_part_another_callback_writes_reads_open() {
+    let fa = build_fa(CALLBACKS);
+    // Not `Undef`: the empty list it was made with may have grown.
+    assert_eq!(at(&fa, "$f", 5), "-");
+    // A part written past the making, outside any callback, is an arm.
+    assert_eq!(at(&fa, "$g", 11), "Maybe<Foo>");
+    // Opening a part keeps the class.
+    assert_eq!(at(&fa, "$u", 17), "Foo");
 }

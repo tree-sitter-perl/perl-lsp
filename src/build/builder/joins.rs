@@ -85,7 +85,7 @@ impl<'a> Builder<'a> {
             .flow_edges
             .iter()
             .filter_map(|fe| match self.binding_of(&fe.target_name, fe.target_at, fe.target_scope).0 {
-                Binding::Lexical(sym) => Some(BoundWrite { sym, at: fe.target_at, scope: fe.target_scope, reassigns: fe.reassigns, value: fe.stored_value() }),
+                Binding::Lexical(sym) => Some(BoundWrite { sym, at: fe.target_at, scope: fe.target_scope, reassigns: fe.reassigns, value: fe.stored_value(), part: false }),
                 _ => None,
             })
             // A part write stores no whole value: past a later-running
@@ -94,7 +94,7 @@ impl<'a> Builder<'a> {
                 let at = crate::cst::assignment_write_point(node);
                 let scope = self.innermost_scope_id_at(node.start_position());
                 match self.binding_of(var, at, scope).0 {
-                    Binding::Lexical(sym) => Some(BoundWrite { sym, at, scope, reassigns: false, value: None }),
+                    Binding::Lexical(sym) => Some(BoundWrite { sym, at, scope, reassigns: false, value: None, part: true }),
                     _ => None,
                 }
             }))
