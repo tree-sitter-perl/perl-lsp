@@ -93,8 +93,14 @@ impl<'a> Builder<'a> {
         let mut flat: Vec<Node<'a>> = Vec::new();
         crate::cst::flatten_list(crate::cst::literal_body(node), &mut flat);
         let elems: Vec<Node<'a>> = flat.into_iter().filter(|n| n.is_named()).collect();
+        // `[]` is the empty list: writes grow it, an escape opens it.
         if elems.is_empty() {
-            return WitnessPayload::InferredType(InferredType::ArrayRef);
+            return WitnessPayload::InferredType(InferredType::Sequence(crate::model::file_analysis::Seq::new(
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                crate::model::file_analysis::ListForm::Ref,
+            )));
         }
         let parts = elems
             .iter()

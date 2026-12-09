@@ -101,14 +101,20 @@ impl<'a> Builder<'a> {
             let access = self.determine_access(node);
             // A scalar READ anywhere but an element-access base hands the
             // reference to code that may mutate the referent (call arg,
-            // alias, invocant, deref). An escape IS an unknown-key write:
+            // alias, invocant). An escape IS an unknown-key write:
             // record it as an open-switching KeyWrite at the escape span,
             // and the mutation-extension pass widens the shape from that
             // point on — temporal, so reads BEFORE the first escape keep
             // their closed shape. One site per variable suffices.
+            // A deref reads or edits the referent where it stands: the
+            // reference escapes only when the deref is itself taken a
+            // reference of (`\@$r`).
+            let derefs_in_place = crate::cst::deref_of(self.syntax, node)
+                .is_some_and(|d| !self.syntax.parent(d).is_some_and(|p| p.is(Kind::RefgenExpression)));
             if access == AccessKind::Read
                 && text.starts_with('$')
                 && !crate::cst::is_element_access_base(self.syntax, node)
+                && !derefs_in_place
                 && self.escape_recorded.insert(self.binding_key_here(text, node.start_position()))
             {
                 self.record_escape_write(text.to_string(), node);

@@ -539,9 +539,15 @@ pub(super) fn emit_shapes(st: &mut ExtractState) {
         let expr = |s: Span| WitnessAttachment::Expr(s);
         let any_keyed = entries.iter().any(|(_, en)| matches!(en, Entry::Value(..) | Entry::Merge));
         let payload = if entries.is_empty() {
+            // An empty literal is the empty container: writes grow it, an
+            // escape opens it. Where a list is a map, the empty map is the
+            // empty list a key write makes a map.
+            use crate::model::file_analysis::{ListForm, Seq, SharedKeys, Subsumption};
+            let list = || InferredType::Sequence(Seq::new(Vec::new(), Vec::new(), Vec::new(), ListForm::Ref));
             WitnessPayload::InferredType(match kind {
-                ShapeKind::List => InferredType::ArrayRef,
-                ShapeKind::Map => InferredType::HashRef,
+                ShapeKind::List => list(),
+                ShapeKind::Map if st.pack.lattice.holds(Subsumption::ListIntoMap) => list(),
+                ShapeKind::Map => InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: None, form: ListForm::Ref },
             })
         } else if !any_keyed {
             let parts = entries
