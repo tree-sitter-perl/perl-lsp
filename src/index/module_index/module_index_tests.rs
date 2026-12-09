@@ -3449,3 +3449,22 @@ fn defining_module_skips_candidates_whose_rows_prove_absence() {
     assert!(!decoded.iter().any(|p| p.ends_with("A.pm")), "a candidate the rows rule out was rehydrated: {decoded:?}");
     let _ = std::fs::remove_file(&db);
 }
+
+/// A module name says whose file it loads from, so `use ‸` can rank the
+/// project's own modules ahead of what it depends on.
+#[test]
+fn module_names_carry_the_role_of_their_file() {
+    use crate::model::file_analysis::FileRole;
+    let idx = ModuleIndex::new_for_test();
+    crate::index::module_index::stub_index::insert_source(&idx, "Shop::Dep", "package Shop::Dep;\n1;\n");
+    let src = "package Shop::Mine;\n1;\n";
+    let tree = crate::build::builder::create_parser().parse(src, None).unwrap();
+    let fa = crate::build::builder::build_with_plugins(&tree, src.as_bytes(), crate::build::plugin::default_plugin_registry());
+    idx.insert_workspace_for_test(PathBuf::from("/ws/lib/Shop/Mine.pm"), fa);
+    let mut got = idx.complete_module_names("Shop");
+    got.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        got,
+        [("Shop::Dep".to_string(), Some(FileRole::Dependency)), ("Shop::Mine".to_string(), Some(FileRole::Workspace))]
+    );
+}

@@ -329,7 +329,8 @@ impl<'a> Builder<'a> {
             if let Some(grant) = self.framework_mode_modules.get(&module_name).cloned() {
                 self.framework_modes.insert(pkg.clone(), grant.mode);
                 for keyword in grant.imports {
-                    self.imports.push_keyword(&pkg, keyword);
+                    let names_at = self.keyword_names_at(&module_name, &keyword);
+                    self.imports.push_keyword(&pkg, keyword, Some(&module_name), names_at);
                 }
                 for alias in grant.inputs {
                     let from = HashKeyOwner::named_input(Some(pkg.clone()), alias.from).with_slot(alias.slot);

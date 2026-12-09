@@ -3308,10 +3308,10 @@ fn completion_tier_ladder_keeps_one_step_headroom() {
         PRIORITY_FILE_WIDE,
         PRIORITY_EXPLICIT_IMPORT,
         PRIORITY_BARE_IMPORT,
-        PRIORITY_AUTO_ADD_QW,
         PRIORITY_LESS_RELEVANT,
-        PRIORITY_UNIMPORTED,
         PRIORITY_BUILTIN,
+        PRIORITY_AUTO_ADD_QW,
+        PRIORITY_UNIMPORTED,
         PRIORITY_DYNAMIC,
         PRIORITY_CLOSURE,
     ];
@@ -4151,8 +4151,8 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         ) -> Option<Arc<crate::model::witnesses::ConclusionMap>> {
             Some(Arc::new(crate::model::witnesses::ConclusionMap::default()))
         }
-        fn complete_module_names(&self, _prefix: &str) -> Vec<(String, bool)> {
-            vec![("Shop::Cart".into(), true)]
+        fn complete_module_names(&self, _prefix: &str) -> Vec<(String, Option<FileRole>)> {
+            vec![("Shop::Cart".into(), Some(FileRole::Dependency))]
         }
         fn get_cached(&self, _m: &str) -> Option<Arc<CachedModule>> {
             None
@@ -4194,7 +4194,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     assert_eq!(scope.surface_fingerprint_of(other), Some(9));
     assert_eq!(scope.flush_epoch(), 7);
     assert!(!scope.class_is_bridged_to("Shop::Cart"));
-    assert_eq!(scope.complete_module_names("Shop"), vec![("Shop::Cart".to_string(), true)]);
+    assert_eq!(scope.complete_module_names("Shop"), vec![("Shop::Cart".to_string(), Some(FileRole::Dependency))]);
 }
 
 /// The key accesses a `HashKeyDef`'s occurrences reach (its references,
