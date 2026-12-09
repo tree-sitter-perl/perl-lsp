@@ -326,6 +326,7 @@ fn family(cap: Capture) -> Family {
         | C::Obs(_)
         | C::Domain(_)
         | C::Shape(_)
+        | C::Drill(_)
         | C::TypeAnnot(..)
         | C::AnonAggMember
         | C::Receiver
@@ -723,7 +724,7 @@ pub fn extract_in(
 
     // ---- post-passes, in the order their rows and witnesses land ----
     defs::join_template_params(&mut st);
-    flow::emit_keyed_shapes(&mut st);
+    flow::emit_shapes(&mut st);
     imports::finish(&mut st);
     imports::bind_reach(&mut st);
     // A parent may be written above the import that names it, so it

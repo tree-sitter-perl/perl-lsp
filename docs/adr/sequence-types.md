@@ -156,6 +156,29 @@ element alone, last (`iterable<Foo>`). Classes match by identity, so an
 unimported `Iterator` is not `typing.Iterator`. PHP's generic spellings
 arrive with docblocks, so its class rows answer nothing until then.
 
+### A pack's literals and subscripts
+
+A pack states a container literal on its node (`@expr.shape.list` or
+`@expr.shape.map`, which says what an empty one is) and each entry as a
+match of its own on that node: a literal `@shape.key` with its
+`@shape.value`, a `@shape.value` alone (a computed key, which opens the
+shape), a positional `@shape.element`, a `@shape.spread` whose `value`'s
+values splice in where it stands (`ProjectionStep::Splice`), or a
+`@shape.merge` (`**d`) whose keys the literal can't name. The extractor
+emits the same `Composite` a Perl literal does, over each entry's own `Expr`
+edge, so a literal costs one edge per entry and no type until it is read.
+Where a list is a map (`Subsumption::ListIntoMap`, PHP), a positional entry
+beside keyed ones is keyed by the next index, one past the greatest integer
+key so far; elsewhere it opens the shape.
+
+A subscript read is `@expr.drill` with its `@drill.base` and a literal
+`@drill.key`, zero-based `@drill.index` (negative from the end) or one-based
+`@drill.ordinal` (R's `x[[1]]`): a `Projected` edge to the collection, as
+Perl's `$x->{k}` and `$x->[0]` are. A key or index that is not a literal
+drills nothing. PHP writes every subscript as a key (`$a[-1]` is the key
+`-1`, not the last entry), and a key read of a list reads its positions as
+keys where the lattice makes a list a map.
+
 ### Each language writes its containers
 
 A label asks the language how it writes a container
