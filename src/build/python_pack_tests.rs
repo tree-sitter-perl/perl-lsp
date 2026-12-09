@@ -2827,3 +2827,30 @@ def f(xs: set[int], it: Iterator[str], b: Bag):
     assert_eq!(shown("s", 13, 8), "String");
     assert_eq!(shown("i", 15, 8), "Item");
 }
+
+/// A name's spelling states its role: a leading underscore marks a method
+/// or class attribute internal, double underscores on both sides name what
+/// the runtime calls. Neither is a hook and internal both.
+#[test]
+fn a_names_spelling_marks_it_internal_or_a_hook() {
+    use crate::model::file_analysis::SymbolFlags as F;
+    let m = module(&["app"], false);
+    let fa = py_in(
+        "class A:\n    _cache = {}\n    limit = 1\n    def __eq__(self, o):\n        pass\n    def _load(self):\n        pass\n    def __mangled(self):\n        pass\n    def run(self):\n        pass\n",
+        Some(&m),
+    );
+    let role = |name: &str| {
+        fa.symbols()
+            .iter()
+            .find(|s| s.name.ends_with(name) && !matches!(s.kind, crate::model::file_analysis::SymKind::Variable))
+            .unwrap()
+            .flags
+            & (F::INTERNAL | F::HOOK)
+    };
+    assert_eq!(role("_cache"), F::INTERNAL);
+    assert_eq!(role("limit"), F::empty());
+    assert_eq!(role("__eq__"), F::HOOK);
+    assert_eq!(role("_load"), F::INTERNAL);
+    assert_eq!(role("__mangled"), F::INTERNAL);
+    assert_eq!(role("run"), F::empty());
+}

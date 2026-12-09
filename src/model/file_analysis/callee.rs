@@ -31,6 +31,10 @@ pub enum CalleeAt {
     Here(SymbolId),
     /// In another file, at the declaring symbol's selection span.
     There { module: Arc<CachedModule>, span: Span },
+    /// A keyword the module the input names installs from its `import`,
+    /// with no sub any source declares (Moo's `has`): where its names
+    /// begin among a call's values, when a plugin states it.
+    Installed { names_at: Option<u32> },
 }
 
 impl Callee {
@@ -38,6 +42,7 @@ impl Callee {
     pub fn symbol(&self, origin: &FileAnalysis, index: Option<&dyn CrossFileLookup>) -> Option<Symbol> {
         match self.at.as_ref()? {
             CalleeAt::Here(id) => Some(origin.symbol(*id).clone()),
+            CalleeAt::Installed { .. } => None,
             CalleeAt::There { module, span } => index?
                 .symbols_present(module)
                 .symbols()
@@ -60,7 +65,7 @@ impl Callee {
                 let sym = fa.symbols().iter().find(|s| s.selection_span == *span)?;
                 Some(HashKeyOwner::input_of(sym, &fa.namespace_ranges))
             }),
-            None => None,
+            Some(CalleeAt::Installed { .. }) | None => None,
         };
         let mut out: Vec<HashKeyOwner> = declared.into_iter().map(|o| o.with_slot(slot)).collect();
         let input = self.input.clone().with_slot(slot);
@@ -96,6 +101,9 @@ impl Callee {
     /// (`names_start`): `Some(None)` when it takes none, `None` when its
     /// parameters are not stated.
     pub fn names_start(&self, origin: &FileAnalysis, index: Option<&dyn CrossFileLookup>) -> Option<Option<usize>> {
+        if let Some(CalleeAt::Installed { names_at }) = self.at {
+            return names_at.map(|n| Some(n as usize));
+        }
         match self.symbol(origin, index).map(|s| s.detail) {
             Some(SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. }) => names_start(&params, self.receiver),
             _ => None,
@@ -233,6 +241,13 @@ impl FileAnalysis {
         }
         if let Some((module, remote)) = index.and_then(|idx| self.imported_callable(name, call.span.start, idx)) {
             return Some(self.packaged_callee(&module, &remote, index));
+        }
+        // A keyword a `use` installed runs the module's: `has` is Moo's.
+        if let Some(k) = self.imports.keyword_import(self.import_scope_at(call.span.start), name) {
+            if let Some(module) = &k.module {
+                let at = Some(CalleeAt::Installed { names_at: k.names_at });
+                return Some(Callee { input: HashKeyOwner::named_input(Some(module.clone()), name), at, receiver: None });
+            }
         }
         if let Some(package) = call.resolved_package() {
             return Some(self.packaged_callee(package, name, index));

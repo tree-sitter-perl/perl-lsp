@@ -90,6 +90,11 @@ spelled! {
         Private = "private",
         Protected = "protected",
         Constructor = "constructor",
+        /// A name its spelling marks as internal (`SymbolFlags::INTERNAL`).
+        Internal = "internal",
+        /// A name its language keeps for the runtime to call
+        /// (`SymbolFlags::HOOK`).
+        Hook = "hook",
         /// A method run on an object no constructor built.
         Unconstructed = "unconstructed",
         Contract = "contract",
@@ -1272,6 +1277,8 @@ impl MarkCap {
             MarkCap::Private => F::PRIVATE,
             MarkCap::Protected => F::PROTECTED,
             MarkCap::Constructor => F::CONSTRUCTOR,
+            MarkCap::Internal => F::INTERNAL,
+            MarkCap::Hook => F::HOOK,
             MarkCap::Unconstructed => F::UNCONSTRUCTED,
             MarkCap::Contract => F::CONTRACT,
             MarkCap::DynamicMembers => F::DYNAMIC_MEMBERS,
