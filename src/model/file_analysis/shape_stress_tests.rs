@@ -680,6 +680,31 @@ fn tower(depth: usize, leaf: InferredType) -> InferredType {
     })
 }
 
+/// A list of hashes that may each be the list itself, where a list is a
+/// map keyed by position (PHP's one `array`): the hash joins with the list, whose index type
+/// the lattice supplies as the hash's rest key. That key joins with a slot
+/// of the graph and is a node of it; held as the lattice's own join it is
+/// a value with a node's placeholder inside, which leaves in the answer
+/// and is read as a node of the next graph it meets.
+#[test]
+fn a_slot_joined_with_a_value_the_lattice_supplies_stays_in_the_graph() {
+    use crate::model::file_analysis::{ListForm, Seq};
+    let hash = InferredType::HashWithKeys {
+        keys: vec![("value".to_string(), Some(Held::new(InferredType::String)))].into(),
+        rest: Some(KeyRest { key: Held::new(InferredType::Numeric), value: Held::new(InferredType::pending(7, None)) }),
+        form: ListForm::Ref,
+    };
+    let each = InferredType::Union(UnionArms(vec![hash, InferredType::pending(7, None)]));
+    let body = InferredType::Sequence(Seq::new(vec![], vec![Held::new(each)], vec![], ListForm::Ref));
+    let php = LatticeRules::new(&[Subsumption::ListIntoMap]);
+    let closed = close_pass(7, Some(&body), &[], &Default::default(), &php).value.expect("closed");
+    assert!(!closed.names_a_pass(), "{closed:?}");
+    wire(&closed);
+    // The answer joins with its own elements on a fresh graph.
+    let again = join(&closed, &closed.element(0, &php).expect("a list"), &php);
+    assert!(!again.names_a_pass(), "{again:?}");
+}
+
 /// A pass whose answer does not hold its own name is no recursion: each
 /// hold of the name is the answer, joined in where the name was one of the
 /// values a holder may be, put in its slot where a shape held it, and gone
