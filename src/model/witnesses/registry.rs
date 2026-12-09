@@ -2745,6 +2745,52 @@ impl ReducerRegistry {
         }
     }
 
+    /// What a pass of a loop over the class value `t` binds, by the
+    /// language's iteration protocol: a class the document names reads
+    /// its type argument, any other the return of the first method chain
+    /// that answers, each method asked of the previous return as its
+    /// receiver (so a template's element substitutes through).
+    fn iterated(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        t: &InferredType,
+        part: IteratedPart,
+    ) -> Option<InferredType> {
+        let protocol = q.context?.iteration;
+        let class = t.class_name()?;
+        if let Some(named) = protocol.class(class) {
+            let args = match t {
+                InferredType::Parametric(crate::model::file_analysis::ParametricType::Instance { args, .. }) => args.as_slice(),
+                _ => &[],
+            };
+            // A spelling that writes fewer arguments than the document
+            // names (`iterable<Foo>`) writes the element alone, last.
+            let short = args.len() <= named.element;
+            return match part {
+                IteratedPart::Element if short => args.last().cloned(),
+                IteratedPart::Element => args.get(named.element).cloned(),
+                IteratedPart::Key if short => None,
+                IteratedPart::Key => args.get(named.key?).cloned(),
+            };
+        }
+        if part == IteratedPart::Key {
+            return None;
+        }
+        protocol.through.iter().find_map(|chain| {
+            chain.iter().try_fold(t.clone(), |receiver, method| {
+                let owner = receiver.class_name()?.to_string();
+                let att = WitnessAttachment::returns_of(owner, method.clone());
+                let sub_q = q.derive(&att).with_arity(None).with_receiver(Some(receiver));
+                state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
+                    ReducedValue::Type(t) if t.is_known() => Some(t.clone()),
+                    ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                })
+            })
+        })
+    }
+
     /// The type a bound states, its alias edge chased.
     fn bound_type(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, ty: &BoundType) -> Option<InferredType> {
         match ty {
@@ -2974,6 +3020,8 @@ impl ReducerRegistry {
                         lattice: crate::model::conventions::lattice_for(&full.language),
 
                         member_spaces: crate::model::conventions::member_spaces_for(&full.language),
+
+                        iteration: &crate::model::conventions::conventions_of(&full.language).iteration,
                     };
                     let sub_q = {
                         // Cross-file: the point is CONSUMER-file coordinates,
@@ -3350,6 +3398,8 @@ impl ReducerRegistry {
                         lattice: crate::model::conventions::lattice_for(&full.language),
 
                         member_spaces: crate::model::conventions::member_spaces_for(&full.language),
+
+                        iteration: &crate::model::conventions::conventions_of(&full.language).iteration,
                     };
                     let sub_q = ladder.keep_arity(q.derive(q.attachment))
                         .with_context(Some(&local_ctx));
@@ -4478,9 +4528,15 @@ impl ReducerRegistry {
                                 // strip: the null is no arm.
                                 ProjectionStep::Defined => Some(t.clone()),
                                 ProjectionStep::ConstrainedInner => t.constrained_inner().cloned(),
-                                ProjectionStep::Element => t.any_element(class_order(q)),
-                                ProjectionStep::Key => t.any_key(class_order(q)),
-                                ProjectionStep::ElementOrKey => t.any_entry(class_order(q)),
+                                ProjectionStep::Element => t
+                                    .any_element(class_order(q))
+                                    .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Element)),
+                                ProjectionStep::Key => t
+                                    .any_key(class_order(q))
+                                    .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Key)),
+                                ProjectionStep::ElementOrKey => t
+                                    .any_entry(class_order(q))
+                                    .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Element)),
                                 ProjectionStep::ParamOf { member, index } => {
                                     // The dispatch class picks the callee; the
                                     // callee's bag says whether the position
@@ -5217,6 +5273,8 @@ impl ReducerRegistry {
                 lattice: crate::model::conventions::lattice_for(&full.language),
 
                 member_spaces: crate::model::conventions::member_spaces_for(&full.language),
+
+                iteration: &crate::model::conventions::conventions_of(&full.language).iteration,
             };
             let (att, point, framework) = match free {
                 FreeAsk::Returns { .. } => (WitnessAttachment::Symbol(sym), None, FrameworkFact::Plain),
@@ -6062,3 +6120,10 @@ mod consult_prefilter_tests;
 #[cfg(test)]
 #[path = "cut_closure_tests.rs"]
 mod cut_closure_tests;
+
+/// Which part of a pass of a loop a protocol read answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IteratedPart {
+    Element,
+    Key,
+}

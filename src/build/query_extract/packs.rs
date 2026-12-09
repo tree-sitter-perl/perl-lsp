@@ -46,6 +46,9 @@ pub struct LangPack {
     /// What a file is loaded as, registered by id with the lattice: the
     /// index reads it when it registers a project file, no file carries it.
     pub file_identity: crate::model::conventions::FileIdentity,
+    /// The language's iteration document (`queries/<lang>/iteration`):
+    /// what a loop over a class value binds. Empty for none.
+    pub iteration_source: &'static str,
     /// Shape a captured name token's text into the identity it is filed
     /// under (cpp canonicalizes template spellings). Applied to every
     /// captured name alike.
@@ -139,6 +142,8 @@ impl LangPack {
             self.free_names,
             self.family_reach,
             self.file_identity,
+            // A bundled document is checked by `bundled_iteration_documents_read`.
+            crate::model::conventions::IterationProtocol::parse(self.iteration_source).unwrap_or_default(),
         )
     }
 
@@ -167,6 +172,8 @@ impl LangPack {
             member_spaces: _,
             family_reach: _,
             file_identity: _,
+            // A document, read by its own reader.
+            iteration_source: _,
             shape_name: _,
             default_name: _,
             annot_type: _,
