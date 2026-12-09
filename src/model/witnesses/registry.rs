@@ -28,7 +28,7 @@ use super::*;
 /// is resolving, which is a different question, not a cycle. Every other
 /// attachment ignores the point and keeps it out of the key, so the memo
 /// still collapses their diamonds.
-type VisitedKey = (usize, WitnessAttachment, Option<String>, Option<u32>, Option<ReadPoint>);
+type VisitedKey = (usize, WitnessAttachment, Option<String>, Option<u32>, Option<ReadPoint>, bool);
 /// A remembered answer's key: the visited key, and the arguments the
 /// question was asked under. The cycle guard leaves the arguments out, so a
 /// callable that calls itself on ever-new argument types still meets itself.
@@ -267,6 +267,7 @@ fn visited_key(bag: &WitnessBag, q: &ReducerQuery) -> VisitedKey {
         receiver_key(b.receiver),
         b.arity_hint,
         point,
+        q.identity(),
     )
 }
 
@@ -858,7 +859,7 @@ fn slot_owners_lookup(bag: &WitnessBag, q: &ReducerQuery, bucket: &WitnessAttach
         return SlotOwnersLookup::Unshared;
     };
     let bucket_q = ReducerQuery::new(bucket, q.framework, q.context);
-    let fk = fold_memo_key((0, bucket.clone(), None, None, None), &bucket_q);
+    let fk = fold_memo_key((0, bucket.clone(), None, None, None, false), &bucket_q);
     with_current_memo(&stamp, |memo| {
         if memo.in_flight.contains(&fk) {
             return SlotOwnersLookup::Reentered;
@@ -2039,6 +2040,9 @@ pub(crate) fn materialize_reads() -> u64 {
 pub struct ReducerRegistry {
     reducers: Vec<Box<dyn WitnessReducer>>,
 }
+
+/// A write's base is the loop head it sits inside, still being solved.
+struct LoopPass;
 
 /// How many passes round a loop a recurring arm is chased at most.
 const MAX_LOOP_PASSES: u64 = 8;
@@ -3663,7 +3667,17 @@ impl ReducerRegistry {
             WitnessAttachment::Place(place) => bag.for_attachment(&WitnessAttachment::PlaceWrites(place.clone())),
             _ => Vec::new(),
         };
-        if writes.is_empty() || !self.reduce_materialized(&plain, q).may_be_shape() {
+        // A pass still being solved (a loop head read from inside the loop)
+        // may be one, which its passes say, when a write there adds to it;
+        // an escape only opens what it finds.
+        let adds = || writes.iter().any(|w| matches!(&w.payload, WitnessPayload::Extend(x) if !x.escapes()));
+        let may_grow = match self.reduce_materialized(&plain, q) {
+            ReducedValue::Type(t) => t.may_be_shape() || (t.is_pending() && adds()),
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
+        };
+        // A write to a part changes neither the classes nor the kind of
+        // what holds it.
+        if writes.is_empty() || !may_grow || q.identity() {
             return plain;
         }
         let adopted = self.owned_slot_writes(bag, q, state);
@@ -3770,7 +3784,8 @@ impl ReducerRegistry {
         q: &ReducerQuery,
         bucket_att: &WitnessAttachment,
     ) -> (std::sync::Arc<SlotOwnerIndex>, std::sync::Arc<ChaseTrace>, bool) {
-        let bucket_q = ReducerQuery::new(bucket_att, q.framework, q.context);
+        // A write's object is asked for its classes alone.
+        let bucket_q = ReducerQuery::new(bucket_att, q.framework, q.context).for_identity();
         let mut state = QueryState::new();
         let mut index = SlotOwnerIndex::default();
         let (pos, outer_low) = state.enter_frame();
@@ -3815,7 +3830,8 @@ impl ReducerRegistry {
         bucket_att: &WitnessAttachment,
         owner: &str,
     ) -> Vec<Witness> {
-        let bucket_q = ReducerQuery::new(bucket_att, q.framework, q.context);
+        // A write's object is asked for its classes alone.
+        let bucket_q = ReducerQuery::new(bucket_att, q.framework, q.context).for_identity();
         bag.for_attachment(bucket_att)
             .into_iter()
             .filter_map(|w| {
@@ -3886,7 +3902,8 @@ impl ReducerRegistry {
             .copied()
             .enumerate()
             .filter(|(_, w)| matches!(w.payload, WitnessPayload::Extend(_)))
-            .filter(|(_, w)| point.is_none_or(|p| p.reaches(w.span.start)))
+            // A write in a nested scope holds only inside it.
+            .filter(|(_, w)| point.is_none_or(|p| p.reaches(w.span.start) && (w.span.start == w.span.end || p.at <= w.span.end)))
             .collect();
         deltas.sort_by_key(|(_, w)| w.span.start);
         // Grown shapes, keyed by the raw index of the delta they stand at.
@@ -3913,7 +3930,25 @@ impl ReducerRegistry {
                 if let (Some(t), Some(j)) = (current.take(), last_effective.take()) {
                     grown.push((j, beside(t, &passes)));
                 }
-                (current, passes) = self.extension_base(bag, q, state, raw, &grown, at);
+                current = match self.extension_base(bag, q, state, raw, &grown, at) {
+                    // A pass's value read under the write stands for the
+                    // pass: the place holds it here, whatever the write adds.
+                    Ok((base, true, under)) => {
+                        passes = under;
+                        last_effective = base.is_some().then_some(i);
+                        base
+                    }
+                    Ok((base, false, under)) => {
+                        passes = under;
+                        base
+                    }
+                    // Untyped until the loop's passes say what stands here.
+                    Err(LoopPass) => {
+                        passes = None;
+                        last_effective = Some(i);
+                        Some(InferredType::Unknown)
+                    }
+                };
             }
             prev = Some(at);
             // A place's write grows the shape standing under it and nothing
@@ -3933,12 +3968,12 @@ impl ReducerRegistry {
                 continue;
             };
             let changed = if temporal {
-                super::extend_in_place(base, &x.hops, value.as_ref(), x.replaces, x.widen)
+                super::extend_in_place(base, &x.hops, value.as_ref(), x.replaces, class_order(q))
             } else {
                 let mut next = base.clone();
                 // A slot's writes are arms of one value: an arm no type names says
                 // nothing about the others.
-                super::extend_in_place(&mut next, &x.hops, value.as_ref(), false, x.widen) && {
+                super::extend_in_place(&mut next, &x.hops, value.as_ref(), false, class_order(q)) && {
                     *base = crate::model::file_analysis::join(base, &next, class_order(q));
                     true
                 }
@@ -4026,7 +4061,7 @@ impl ReducerRegistry {
         raw: &[&Witness],
         grown: &[(usize, InferredType)],
         at: Point,
-    ) -> (Option<InferredType>, Option<InferredType>) {
+    ) -> Result<(Option<InferredType>, bool, Option<InferredType>), LoopPass> {
         let grown = Self::grown_witnesses(q.attachment, raw, grown);
         let base_q = q.derive(q.attachment).with_arity(None).with_receiver(None).with_args(CallArgs::default());
         let base_q = match q.attachment.is_temporal() {
@@ -4041,16 +4076,30 @@ impl ReducerRegistry {
                 .and_then(|ladder| state.in_opaque_frame(|state| self.class_fallback(bag, &base_q, state, &ladder))),
             v => Some(v),
         };
+        let cut = state.low_cut;
+        // A cycle closing at the loop head the write is inside stands under
+        // it as nothing yet: the read is untyped, and the head's passes say
+        // what it holds (`rechase_recurring`).
+        let Some(answer) = answer else { return Ok((None, false, None)) };
+        let pass = match &answer {
+            // Only a loop head's pass: a callable's own frame closes over
+            // the grown arm by name.
+            ReducedValue::Type(InferredType::Pending { so_far, .. }) if state.open_joins.last() == Some(&cut) => match so_far {
+                None => return Err(LoopPass),
+                Some(_) => true,
+            },
+            ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
+        };
         // A cycle through the write itself (`$self->{k} ||= {}` beside
         // `$self->{k}{$n} = …`) stands under it as a pass, which the write
         // grows nothing from: the frame it names closes over the grown arm.
-        match answer {
-            Some(ReducedValue::Type(t)) => {
+        Ok(match answer {
+            ReducedValue::Type(t) => {
                 let passes = t.passes_standing();
-                (t.standing(class_order(q)), passes)
+                (t.standing(class_order(q)), pass, passes)
             }
-            Some(ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None) | None => (None, None),
-        }
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => (None, pass, None),
+        })
     }
 
     /// The first reducer's answer over an already-materialized list.
@@ -4132,7 +4181,7 @@ impl ReducerRegistry {
                     q.attachment,
                     WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }
                 );
-                let sub_q = q.derive(target);
+                let sub_q = q.derive(target).whole_as(q);
                 let sub_q = match target {
                     WitnessAttachment::Member { owner: package, aspect: crate::model::witnesses::MemberAspect::Returns, .. }
                         if redispatched =>
@@ -4471,18 +4520,20 @@ impl ReducerRegistry {
                     // Opaque throughout: this frame returns a value drilled OUT
                     // of the sub-chase's answer, never the answer itself, so no
                     // exit key beneath it names what this frame produces.
+                    // The base is drilled into: its parts are read.
+                    let whole = q.whole();
                     let base_t = state.in_opaque_frame(|state| match (base, q.context) {
                         (WitnessAttachment::Variable { name, scope }, Some(ctx)) => {
                             // The read's own point, as the Edge arm above.
                             let point = read.unwrap_or_else(|| ReadPoint::position(scope_point(ctx.scopes, *scope)));
                             self.query_variable_with_visited(
                                 bag, ctx, name, *scope, point,
-                                Some(q), state,
+                                Some(&whole), state,
                             )
                         }
                         (WitnessAttachment::Place(place), Some(ctx)) if place.is_variable() => {
                             let point = read.or_else(|| binding_scope_end(ctx, &place.root).map(ReadPoint::position));
-                            self.query_variable_place(bag, ctx, place, point, Some(q), state)
+                            self.query_variable_place(bag, ctx, place, point, Some(&whole), state)
                         }
                         _ => {
                             let sub_q = q.derive(base)
@@ -4668,6 +4719,9 @@ impl ReducerRegistry {
                 WitnessPayload::Composite(c) => {
                     // Opaque: the value is assembled here from its parts'
                     // values, never one of them.
+                    // What a container is does not depend on what it
+                    // holds: asked for that alone, its elements go unread.
+                    let holds = !q.identity();
                     let mut part = |att: &WitnessAttachment| {
                         let sub_q = q.derive(att).with_arity(None);
                         state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
@@ -4683,7 +4737,7 @@ impl ReducerRegistry {
                                         .map(|(k, v)| {
                                             (
                                                 k.clone(),
-                                                part(v).map(crate::model::file_analysis::Held::new),
+                                                holds.then(|| part(v)).flatten().map(crate::model::file_analysis::Held::new),
                                             )
                                         })
                                         .collect(),
@@ -4697,7 +4751,7 @@ impl ReducerRegistry {
                         // An array or a call among the elements gives its
                         // values (`[1, @rest]`).
                         super::Composite::Array(elems) => Some(InferredType::Sequence(crate::model::file_analysis::Seq::measured(
-                            elems.iter().map(|e| part(e).unwrap_or(InferredType::Unknown)).collect(),
+                            elems.iter().map(|e| holds.then(|| part(e)).flatten().unwrap_or(InferredType::Unknown)).collect(),
                             crate::model::file_analysis::ListForm::Ref,
                             class_order(q),
                         ))),
@@ -4901,7 +4955,7 @@ impl ReducerRegistry {
                     let passed: Option<Vec<InferredType>> = resolved.iter().map(|r| r.clone().filter(InferredType::is_known)).collect();
                     let next = passed.and_then(|ts| {
                         let named: Vec<InferredType> = ts.iter().filter_map(|t| t.without_pass(name)).collect();
-                        crate::model::file_analysis::join_all(&[std::slice::from_ref(&seed), &named].concat(), order)
+                        super::reducers::join_arms_at(q.attachment, &[std::slice::from_ref(&seed), &named].concat(), order)
                     });
                     let next = next.map(|next| (settled_so_far(name, &next, order), next));
                     match next {
@@ -5750,7 +5804,7 @@ fn asked_from<'q>(
     ctx: &'q BagContext<'q>,
 ) -> ReducerQuery<'q> {
     let q = match from {
-        Some(from) => from.derive(att).with_arity(None).with_framework(framework),
+        Some(from) => from.derive(att).with_arity(None).with_framework(framework).whole_as(from),
         None => ReducerQuery::new(att, framework, None),
     };
     q.with_context(Some(ctx))
@@ -5798,7 +5852,7 @@ impl ReducerRegistry {
         let mut t = held?;
         for w in may {
             let WitnessPayload::MayBe(target) = &w.payload else { continue };
-            let sub_q = q.derive(target).at(None).with_args(CallArgs::default());
+            let sub_q = q.derive(target).whole_as(q).at(None).with_args(CallArgs::default());
             let also = state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(t.clone()),
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,

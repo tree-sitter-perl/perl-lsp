@@ -340,6 +340,19 @@ pub fn modifies_its_array_argument(name: &str) -> bool {
     matches!(name, "pop" | "push" | "shift" | "splice" | "unshift")
 }
 
+/// What a builtin does to an end of the array it is handed first: `push`
+/// adds at the end, `shift` takes the first slot, `pop` the last. A write
+/// to a part of the array, as an element write is.
+pub fn list_end_edit(name: &str) -> Option<crate::model::file_analysis::WriteKey> {
+    use crate::model::file_analysis::WriteKey;
+    match name {
+        "push" => Some(WriteKey::Append),
+        "shift" => Some(WriteKey::Shift),
+        "pop" => Some(WriteKey::Pop),
+        _ => None,
+    }
+}
+
 /// The builtins that take the element they are handed out of its container
 /// (`delete $h{k}`), leaving the slot without a value.
 pub fn removes_its_element_argument(name: &str) -> bool {

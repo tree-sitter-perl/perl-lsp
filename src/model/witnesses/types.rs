@@ -1147,9 +1147,6 @@ pub struct KeyExtension {
     /// unknown one leaves the key untyped rather than as it was.
     #[serde(default)]
     pub replaces: bool,
-    /// The write may not have run (conditional, or reached across a scope
-    /// boundary): it opens the shape instead of growing it.
-    pub widen: bool,
 }
 
 /// The value a write stores: the right-hand side, or one element of it for
@@ -1187,6 +1184,12 @@ impl SlotValue {
 }
 
 impl KeyExtension {
+    /// The place escaped here (`f($v)`, `\$v->{k}`): anything may be
+    /// written below the first hop, so the write adds nothing it names.
+    pub fn escapes(&self) -> bool {
+        self.hops.first() == Some(&crate::model::file_analysis::WriteKey::Unknown)
+    }
+
     fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         if let Some(v) = &mut self.value {
             f(&mut v.expr);

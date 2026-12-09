@@ -249,7 +249,7 @@ conditions and stay. The join builder reads the constructs through a
 tree-free `ControlView`; nothing about them persists. The walk asks the
 same document what runs conditionally: `control::arm_around` climbs from a
 node and tries each ancestor as a match's root (an observation's extent, a
-shift or a key write that may not run), and `control::branch_chain` reads
+shift that may not run), and `control::branch_chain` reads
 an `if` chain's arms in order. Rooting each match at one node keeps the
 cost the climb's: the document read over a whole file costs what the walk's
 own patterns do.

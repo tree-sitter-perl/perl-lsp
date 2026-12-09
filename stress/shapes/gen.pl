@@ -37,6 +37,22 @@ emit('ChainRing3', chain(320, 3, '{ end => 1, back => $self->f0 }'));
     emit('ChainWrite', $body . "    return \$h;\n}\n");
 }
 
+# Accessors that cache into a slot of their object, and a sub that copies
+# each into a hash under a slot of the same name, one branch each: whose
+# slot a write is depends on what its object is, never on what it holds.
+{
+    my $n = 45;
+    my $out = '';
+    for my $i (1 .. $n) {
+        my $next = $i % $n + 1;
+        $out .= "sub k$i { my (\$self) = \@_; return \$self->{k$i} if exists \$self->{k$i}; if (\$self->{error}) { \$self->{k$i} = undef; return \$self->{k$i} } \$self->{k$i} = \$self->k$next; return \$self->{k$i} }\n";
+    }
+    $out .= "sub to_hash { my (\$self, \$p) = \@_;\n    my \$h = { k1 => \$self->k1 };\n";
+    $out .= "    if (\$p->{k$_}) { \$h->{k$_} = \$self->k$_ }\n" for 1 .. $n;
+    $out .= "    foreach my \$f (\@{ \$p->{fields} }) { \$h->{\$f} = \$self->k1 }\n    return \$h;\n}\n";
+    emit('SlotCopies', $out);
+}
+
 # A wide diamond: W subs all holding the same W subs below them, D deep.
 {
     my ($w, $d) = (12, 24);

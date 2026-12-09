@@ -49,6 +49,12 @@ pub struct ReducerQuery<'a> {
     passed: Binders,
     /// The binders read so far and not yet collected by the chase.
     reads: std::cell::Cell<Binders>,
+    /// Only what the value is as a whole is asked (its classes and its
+    /// kind, as a write's object is), which a write to one of its parts
+    /// never changes: a place reads without laying its part writes over
+    /// it. Carried only along hops whose answer is the whole value read
+    /// (`ReducerQuery::whole_as`); a derived question is a full one.
+    identity: bool,
 }
 
 /// A set of a query's binders (`ReducerQuery`).
@@ -121,6 +127,7 @@ impl<'a> ReducerQuery<'a> {
             context,
             passed: Binders::NONE,
             reads: std::cell::Cell::new(Binders::NONE),
+            identity: false,
         }
     }
 
@@ -140,6 +147,7 @@ impl<'a> ReducerQuery<'a> {
             context: self.context,
             passed: Binders::ALL,
             reads: std::cell::Cell::new(Binders::NONE),
+            identity: false,
         }
     }
 
@@ -165,6 +173,32 @@ impl<'a> ReducerQuery<'a> {
         self.args = args;
         self.passed = self.passed.without(Binders::ARGS);
         self
+    }
+
+    /// This question asks only what the value is as a whole
+    /// (`ReducerQuery::identity`).
+    pub(super) fn for_identity(mut self) -> Self {
+        self.identity = true;
+        self
+    }
+
+    /// This question, asked as `from` asks its own: a hop whose answer is
+    /// the whole value `from` reads (an edge, a variable's binding, a
+    /// join's arm) keeps whether only its identity is asked.
+    pub(super) fn whole_as(mut self, from: &ReducerQuery) -> Self {
+        self.identity = from.identity;
+        self
+    }
+
+    /// This question asking for the whole value: a drill into a part
+    /// reads its container's parts.
+    pub(super) fn whole(&self) -> Self {
+        ReducerQuery { identity: false, ..self.clone() }
+    }
+
+    /// Whether only what the value is as a whole is asked.
+    pub(super) fn identity(&self) -> bool {
+        self.identity
     }
 
     pub fn with_framework(mut self, framework: FrameworkFact) -> Self {
@@ -1071,11 +1105,23 @@ impl WitnessReducer for JoinFold {
                 _ => None,
             })
             .collect();
-        match crate::model::file_analysis::join_all(&arms, class_order(q)) {
+        match join_arms_at(q.attachment, &arms, class_order(q)) {
             Some(t) => ReducedValue::Type(t),
             None => ReducedValue::None,
         }
     }
+}
+
+/// The arms of a join folded: at a loop head, list arms merge structurally
+/// (pick 25), so the value coming in and each pass's appends are one list
+/// and the passes settle; anywhere else, the lattice join.
+pub(super) fn join_arms_at(att: &WitnessAttachment, arms: &[InferredType], order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
+    if let WitnessAttachment::Join { role: super::JoinRole::Head, .. } = att {
+        if let Some(t) = crate::model::file_analysis::merge_list_arms(arms, order) {
+            return Some(t);
+        }
+    }
+    crate::model::file_analysis::join_all(arms, order)
 }
 
 // ---- Effect fold ----
