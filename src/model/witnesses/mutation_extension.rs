@@ -421,6 +421,10 @@ fn extend_on_stack(
         // A write lands on whichever value the place holds: each arm grows.
         InferredType::Open(inner) => extend_in_place(inner, hops, vtype, replaces, order),
         // A part of a pass still being solved grows from what it is so far.
+        InferredType::Pending { pass, so_far: None, .. } => {
+            crate::model::file_analysis::asked_unsolved(*pass);
+            false
+        }
         InferredType::Pending { so_far: Some(_), .. } => {
             let mut grown = shape.so_far().into_owned();
             let changed = extend_in_place(&mut grown, hops, vtype, replaces, order);

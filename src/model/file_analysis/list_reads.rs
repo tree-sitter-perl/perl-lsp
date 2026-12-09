@@ -205,8 +205,18 @@ impl InferredType {
             // not solved at all gives none yet. Taken for one value, the
             // list's values would be held in a slot by the pass's name.
             InferredType::Pending { so_far: Some(_), .. } => self.so_far().spread(order),
+            InferredType::Pending { pass, so_far: None, .. } => {
+                super::recursion::asked_unsolved(*pass);
+                None
+            }
             InferredType::Union(arms) => {
-                let unsolved = |a: &&InferredType| matches!(a, InferredType::Pending { so_far: None, .. });
+                let unsolved = |a: &&InferredType| match a {
+                    InferredType::Pending { pass, so_far: None, .. } => {
+                        super::recursion::asked_unsolved(*pass);
+                        true
+                    }
+                    _ => false,
+                };
                 let spreads: Vec<Seq> = arms.iter().filter(|a| !unsolved(a)).map(|a| a.spread(order)).collect::<Option<_>>()?;
                 if spreads.is_empty() {
                     return None;
