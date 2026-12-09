@@ -820,6 +820,11 @@ struct Node {
     /// The node's head, each slot a placeholder for the node it leads to;
     /// an atom's is the value itself.
     skel: Option<InferredType>,
+    /// An atom's skeleton, once a join has read into it. Made once: a slot
+    /// that lies in the value itself (a hash's rest) lies somewhere new in
+    /// every copy of it, so each skeleton made would lead to nodes of its
+    /// own, and every join the atom is met in would be a join of new nodes.
+    opened: Option<InferredType>,
     /// A value with no recursion in it: never read into unless joined.
     atom: bool,
     expanding: bool,
@@ -841,6 +846,13 @@ struct Graph<'o, 't> {
     /// however many paths lead to the list that holds it.
     terms: HashMap<(usize, usize), usize, ahash::RandomState>,
     defs: HashMap<(usize, u32), usize, ahash::RandomState>,
+    /// The node of each value that holds no recursion (`value_node`).
+    atoms: HashMap<InferredType, usize, ahash::RandomState>,
+    /// The defs that stand for each recursion met, by its own defs
+    /// (`standing_for`), and each recursion that stands, by how it is
+    /// written.
+    same_as: HashMap<usize, Shared<InferredType>, ahash::RandomState>,
+    written: HashMap<Vec<u8>, Shared<InferredType>, ahash::RandomState>,
     joins: HashMap<Vec<usize>, usize, ahash::RandomState>,
     reads: HashMap<(usize, Read), usize, ahash::RandomState>,
     /// What each read's reader took, as far as its pass was solved then.
@@ -879,6 +891,9 @@ impl<'o, 't> Graph<'o, 't> {
             nodes: Vec::new(),
             terms: Default::default(),
             defs: Default::default(),
+            atoms: Default::default(),
+            same_as: Default::default(),
+            written: Default::default(),
             joins: Default::default(),
             reads: Default::default(),
             copies: Default::default(),
@@ -890,7 +905,7 @@ impl<'o, 't> Graph<'o, 't> {
     }
 
     fn push(&mut self, source: Source) -> usize {
-        self.nodes.push(Node { source, skel: None, atom: false, expanding: false, names: Vec::new() });
+        self.nodes.push(Node { source, skel: None, opened: None, atom: false, expanding: false, names: Vec::new() });
         self.nodes.len() - 1
     }
 
@@ -907,8 +922,8 @@ impl<'o, 't> Graph<'o, 't> {
         }
         match term {
             InferredType::Rec(r) => {
-                self.def_names.entry(r.defs.addr()).or_insert_with(|| r.names.clone());
-                self.def_node(&r.defs, r.root)
+                let defs = self.standing_for(r);
+                self.def_node(&defs, r.root)
             }
             InferredType::RecVar(i) => {
                 let defs = ctx.expect("a back-reference stands inside its recursion").clone();
@@ -919,11 +934,52 @@ impl<'o, 't> Graph<'o, 't> {
                 if let Some(&id) = self.terms.get(&key) {
                     return id;
                 }
-                let id = self.push(Source::Term(term.clone(), ctx.cloned()));
+                let id = self.value_node(term, ctx);
                 self.terms.insert(key, id);
                 id
             }
         }
+    }
+
+    /// The node of `value`, met where no node is known yet. A value that
+    /// holds no recursion is one value wherever it lies, so one node: two
+    /// joins that meet it at two places are then joins of the same members,
+    /// and one node solved once. A value that holds a recursion is known
+    /// only by where it lies: equality leaves a recursion's names out, and
+    /// which of two equal values a slot leads to says whose names the
+    /// answer is written by.
+    fn value_node(&mut self, value: &InferredType, ctx: Option<&Shared<InferredType>>) -> usize {
+        if self.is_recursive(value) {
+            return self.push(Source::Term(value.clone(), ctx.cloned()));
+        }
+        if let Some(&id) = self.atoms.get(value) {
+            return id;
+        }
+        let id = self.push(Source::Term(value.clone(), None));
+        self.atoms.insert(value.clone(), id);
+        id
+    }
+
+    /// The defs whose nodes are `r`'s: those of the first recursion met
+    /// that is written as `r` is. Each pass that settles a cycle writes it
+    /// into a list of its own, so the values a join meets hold the same
+    /// recursion many times over; left as nodes apart, every set of them is
+    /// a join of its own, and the sets multiply with the copies. Compared
+    /// as written, since that says the names as well, a nested recursion's
+    /// among them: two that agree are the same shapes under the same names,
+    /// so it makes no difference whose nodes a slot leads to.
+    fn standing_for(&mut self, r: &Recursion) -> Shared<InferredType> {
+        let at = r.defs.addr();
+        if let Some(defs) = self.same_as.get(&at) {
+            return defs.clone();
+        }
+        let names = self.def_names.entry(at).or_insert_with(|| r.names.clone());
+        let defs = match bincode::serialize(&(&r.defs, &*names)) {
+            Ok(written) => self.written.entry(written).or_insert_with(|| r.defs.clone()).clone(),
+            Err(_) => r.defs.clone(),
+        };
+        self.same_as.insert(at, defs.clone());
+        defs
     }
 
     fn def_node(&mut self, defs: &Shared<InferredType>, i: u32) -> usize {
@@ -1105,8 +1161,16 @@ impl<'o, 't> Graph<'o, 't> {
     /// The skeleton of a node already expanded; an atom's is made here,
     /// since only a join reads into one.
     fn open_skel(&mut self, id: usize) -> Option<InferredType> {
+        if let Some(opened) = &self.nodes[id].opened {
+            return Some(opened.clone());
+        }
         let skel = self.nodes[id].skel.clone().filter(|skel| *skel != nothing())?;
-        Some(if self.nodes[id].atom { self.skeleton_of(skel, None) } else { skel })
+        if !self.nodes[id].atom {
+            return Some(skel);
+        }
+        let opened = self.skeleton_of(skel, None);
+        self.nodes[id].opened = Some(opened.clone());
+        Some(opened)
     }
 
     /// The join of skeletons: the lattice's own join of the heads, the
@@ -1253,7 +1317,7 @@ impl<'o, 't> Graph<'o, 't> {
                 }
                 Pair::Value(a, value) => {
                     members(*a, pairs, g, out);
-                    out.push(g.push(Source::Term(value.clone(), None)));
+                    out.push(g.value_node(value, None));
                 }
             }
         }
