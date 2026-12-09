@@ -334,9 +334,10 @@ fn a_reset_operator_writes_what_assigning_undef_writes() {
         class(returns("my $h = {}; $h->{k} = Bar->new; my $r = \\$h->{k}; return $h->{k};")).as_deref(),
         Some("Bar"),
     );
-    // A reset in a branch may not run, so it opens the shape, not empties the key.
+    // A reset in a branch may not run, so the key is what it held, or a
+    // value nothing names.
     assert_eq!(
-        class(returns("my $h = {}; $h->{k} = Bar->new; delete $h->{k} if $_[0]; return $h->{k};")).as_deref(),
-        Some("Bar"),
+        returns("my $h = {}; $h->{k} = Bar->new; delete $h->{k} if $_[0]; return $h->{k};"),
+        Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))),
     );
 }

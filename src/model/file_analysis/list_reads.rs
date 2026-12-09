@@ -93,7 +93,7 @@ impl Seq {
             let values: Vec<InferredType> = self.rest().iter().chain(self.suffix()).map(present).collect();
             KeyRest { key: Held::new(InferredType::Numeric), value: Held::new(join_all(&values, order).unwrap_or(InferredType::Unknown)) }
         });
-        InferredType::HashWithKeys { keys: SharedKeys::new(keys), rest, form: self.form }
+        InferredType::HashWithKeys { keys: SharedKeys::in_order(keys), rest, form: self.form }
     }
 
     /// How many values this gives where a list is read: a reference is one.
@@ -468,10 +468,9 @@ impl InferredType {
     /// A shape of these keys (a key whose value may be absent states
     /// `Hopefully<T>`), then (with `rest`) any other key of that value.
     pub fn shape_of(keys: Vec<(String, InferredType)>, rest: Option<(InferredType, InferredType)>, form: ListForm) -> InferredType {
-        let mut keys: Vec<_> = keys.into_iter().map(|(k, v)| (k, Some(Held::new(v)))).collect();
-        keys.sort_by(|x, y| x.0.cmp(&y.0));
+        let keys: Vec<_> = keys.into_iter().map(|(k, v)| (k, Some(Held::new(v)))).collect();
         InferredType::HashWithKeys {
-            keys: SharedKeys::new(keys),
+            keys: SharedKeys::in_order(keys),
             rest: rest.map(|(k, v)| KeyRest { key: Held::new(k), value: Held::new(v) }),
             form,
         }

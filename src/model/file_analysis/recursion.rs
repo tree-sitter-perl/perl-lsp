@@ -7,7 +7,7 @@
 //! minimal (no two of its shapes are the same value) and written in one
 //! order, so two values are the same type exactly when they are equal.
 
-use super::types::{join_traced, InferredType, KeyRest, ListForm, ParametricType, Shared, Held, TypeOrder, UnionArms, Unordered, Widening};
+use super::types::{as_one_join, join_all_traced_by, join_traced, InferredType, KeyRest, ListForm, ParametricType, Shared, Held, TypeOrder, UnionArms, Unordered, Widening};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -667,10 +667,14 @@ fn join_held(x: &Held, y: &Held, order: &dyn TypeOrder, trace: &mut dyn FnMut(&d
         let joined = g.join_node(vec![a, b]);
         let settled = g.settle(&[joined]);
         let class = settled.class[joined];
-        return Held::raw(Readback::new(&g, &settled).term(class))
-            .hoped(x.is_hoped() || y.is_hoped());
+        // Folded as any value a slot takes is: the join of a recursion with
+        // a value that adds nothing to it is that recursion, opened.
+        return fold(Readback::new(&g, &settled).term(class)).hoped(x.is_hoped() || y.is_hoped());
     }
-    Held::new(join_traced(&x.open(), &y.open(), order, trace))
+    // The mark is the slot's, joined apart from what the slot holds: read
+    // back off the joined value it would be lost wherever that value
+    // carries none (an unknown one, an open one, one that may be undef).
+    Held::new(join_traced(x.term(), y.term(), order, trace)).hoped(x.is_hoped() || y.is_hoped())
 }
 
 /// What a closing pass's values are the values of: its answer, and each of
@@ -1067,13 +1071,21 @@ impl<'o, 't> Graph<'o, 't> {
         Some(if self.nodes[id].atom { self.skeleton_of(skel, None) } else { skel })
     }
 
-    /// The join of two skeletons: the lattice's own join of the heads, the
-    /// slots it would have joined left as nodes of this graph.
-    fn join_skel(&mut self, a: &InferredType, b: &InferredType) -> InferredType {
+    /// The join of skeletons: the lattice's own join of the heads, the
+    /// slots it would have joined left as nodes of this graph. One join of
+    /// them all (`as_one_join`), so a node's head is the same whatever
+    /// order its members stand in.
+    fn join_skels(&mut self, heads: Vec<InferredType>) -> Option<InferredType> {
+        let (first, rest) = heads.split_first()?;
+        if rest.is_empty() {
+            return Some(first.clone());
+        }
         let outer = PAIRS.with(|p| p.replace(Some(Vec::new())));
-        let joined = join_traced(a, b, self.order, self.trace);
+        let joined = as_one_join(self.order, self.trace, |trace| {
+            rest.iter().fold(first.clone(), |acc, head| join_traced(&acc, head, self.order, trace))
+        });
         let pairs = PAIRS.with(|p| p.replace(outer)).expect("set above");
-        self.without_pairs(joined, &pairs)
+        Some(self.without_pairs(joined, &pairs))
     }
 
     fn expand(&mut self, id: usize) {
@@ -1118,19 +1130,11 @@ impl<'o, 't> Graph<'o, 't> {
                 }
                 if members.iter().all(|&m| self.nodes[m].atom) {
                     let values: Vec<InferredType> = members.iter().filter_map(|&m| self.nodes[m].skel.clone()).collect();
-                    let joined = values[1..].iter().fold(values[0].clone(), |acc, t| join_traced(&acc, t, self.order, self.trace));
+                    let joined = join_all_traced_by(&values, self.order, self.trace).expect("a join has members");
                     (joined, true)
                 } else {
-                    let mut skel: Option<InferredType> = None;
-                    for &m in &members {
-                        if let Some(other) = self.head_of(m) {
-                            skel = Some(match skel {
-                                Some(skel) => self.join_skel(&skel, &other),
-                                None => other,
-                            });
-                        }
-                    }
-                    (skel.unwrap_or_else(nothing), false)
+                    let heads: Vec<InferredType> = members.iter().filter_map(|&m| self.head_of(m)).collect();
+                    (self.join_skels(heads).unwrap_or_else(nothing), false)
                 }
             }
         };
@@ -1150,16 +1154,9 @@ impl<'o, 't> Graph<'o, 't> {
         let mut through = Vec::new();
         let rest = self.without_closing(&v, &mut through);
         self.kept.push(v);
-        let mut skel = rest.map(|rest| self.skeleton_of(rest, ctx.as_ref()));
-        for node in through {
-            if let Some(other) = self.head_of(node) {
-                skel = Some(match skel {
-                    Some(skel) => self.join_skel(&skel, &other),
-                    None => other,
-                });
-            }
-        }
-        (skel.unwrap_or_else(nothing), false)
+        let mut heads: Vec<InferredType> = rest.map(|rest| self.skeleton_of(rest, ctx.as_ref())).into_iter().collect();
+        heads.extend(through.into_iter().filter_map(|node| self.head_of(node)));
+        (self.join_skels(heads).unwrap_or_else(nothing), false)
     }
 
     /// Is `id` a part of a head still being made, at any depth of reads?
