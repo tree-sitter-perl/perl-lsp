@@ -316,7 +316,7 @@ fn subs_that_hold_their_own_answer() {
 fn loops_that_grow_what_they_hold() {
     let fa = build(include_str!("../../../stress/shapes/lib/Loops.pm"));
     for (sub, expected) in [
-        ("wrap_in_loop", "μT1. { i, leaf: Hopefully<Numeric>, prev: Hopefully<T1> }"),
+        ("wrap_in_loop", "μT1. { i: Hopefully<Numeric>, leaf: Hopefully<Numeric>, prev: Hopefully<T1> }"),
         ("spread_self", "μT1. { k: Hopefully<T1>, seed: Hopefully<Numeric|…>, … }"),
         ("double_hash", "μT1. { l: Hopefully<T1>, leaf: Hopefully<Numeric>, r: Hopefully<T1> }"),
         // An array literal round a loop joins with the empty array before
@@ -333,12 +333,12 @@ fn loops_that_grow_what_they_hold() {
         // middle one its row, the outer its plane.
         (
             "nested_three",
-            "{ depth: Hopefully<Numeric>, plane: Hopefully<μT1. { depth: Hopefully<Numeric>, plane: Hopefully<T1>, row: Hopefully<μT2. { depth: Hopefully<Numeric>, i, j, k, plane: Hopefully<T1>, row: Hopefully<T2>, under: Hopefully<T2> }> }> }",
+            "{ depth: Hopefully<Numeric>, plane: Hopefully<μT1. { depth: Hopefully<Numeric>, plane: Hopefully<T1>, row: Hopefully<μT2. { depth: Hopefully<Numeric>, i: Hopefully<Numeric>, j: Hopefully<Numeric>, k: Hopefully<Numeric>, plane: Hopefully<T1>, row: Hopefully<T2>, under: Hopefully<T2> }> }> }",
         ),
         ("loop_in_recursion", "μT1. { base: Hopefully<Numeric>, step: Hopefully<T1>, sub: Hopefully<T1> }"),
         // A write of a value into itself holds the value itself.
         ("self_ref_write", "μT1. { name: String, r: T1, … }"),
-        ("walk_down", "Hopefully<μT1. { i, leaf: Hopefully<Numeric>, prev: Hopefully<T1> }>"),
+        ("walk_down", "Hopefully<μT1. { i: Hopefully<Numeric>, leaf: Hopefully<Numeric>, prev: Hopefully<T1> }>"),
         (
             "combos",
             "{ stack: Sequence<Sequence<μT1. { pair: Hopefully<μT2. Sequence<T1, unknown>>, under: Hopefully<μT3. { pair: Hopefully<T2>, under: Hopefully<T3>, v: Numeric|… }>, v: Numeric|…, … }, unknown, Numeric>…>, top: T3, flags: Numeric|… }",
