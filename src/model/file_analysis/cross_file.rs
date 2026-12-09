@@ -155,6 +155,7 @@ impl FileAnalysis {
                     additional_edits: vec![],
                     import_fact: None,
                     display_override: None,
+                    member_rank: None,
                 });
             }
         }
@@ -174,6 +175,7 @@ impl FileAnalysis {
                     additional_edits: vec![],
                     import_fact: None,
                     display_override: None,
+                    member_rank: None,
                 });
             }
         }
@@ -977,11 +979,11 @@ pub trait CrossFileLookup {
     /// INCLUDING packageless entrypoint scripts, which never enter the
     /// module cache.
     fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &InferredType));
-    /// Loadable module names matching `prefix` for completion, as
-    /// (name, is_resolved) — resolved modules have full analysis, the rest
-    /// are @INC-scanned availability. Defaults empty so lookups that have
-    /// no module universe stay honest without stubbing.
-    fn complete_module_names(&self, _prefix: &str) -> Vec<(String, bool)>;
+    /// Loadable module names matching `prefix` for completion, with the
+    /// role of the file a held name loads from — `None` is a name the
+    /// dependency map lists but nothing has landed. Defaults empty so
+    /// lookups that have no module universe stay honest without stubbing.
+    fn complete_module_names(&self, _prefix: &str) -> Vec<(String, Option<FileRole>)>;
     /// Completion-GATHERING mirror of `get_cached_scoped`: every registered
     /// name starting with `prefix` that has a definition candidate inside
     /// `visible` (canonical paths — the querying file's `#include` closure).
@@ -1353,7 +1355,7 @@ macro_rules! lookup_defaults {
         }
     };
     (@one complete_module_names) => {
-        fn complete_module_names(&self, _prefix: &str) -> Vec<(String, bool)> {
+        fn complete_module_names(&self, _prefix: &str) -> Vec<(String, Option<$crate::model::file_analysis::FileRole>)> {
             Vec::new()
         }
     };
@@ -1827,7 +1829,7 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     ) -> Option<std::sync::Arc<crate::model::witnesses::ConclusionMap>> {
         self.inner.conclusions_for(path)
     }
-    fn complete_module_names(&self, prefix: &str) -> Vec<(String, bool)> {
+    fn complete_module_names(&self, prefix: &str) -> Vec<(String, Option<FileRole>)> {
         self.inner.complete_module_names(prefix)
     }
     fn resolution_epoch(&self) -> u64 {
