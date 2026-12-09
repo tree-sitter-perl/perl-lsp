@@ -1,0 +1,21 @@
+# tokenizer: nested loops shifting one shared arrayref and pushing onto another.
+# Grows with the nesting depth: 2 here.
+package Lexer;
+use strict;
+use warnings;
+sub tokenize {
+  my ($tokens) = @_;
+  my $out = [];
+  while (@$tokens) {
+    my $c1 = shift @$tokens;
+    next unless $c1 eq '<';
+    while (@$tokens) {
+      my $c2 = shift @$tokens;
+      push @$tokens, '<' if $c2 eq '%';
+      push @$out, $c2;
+    }
+    push @$out, $c1;
+  }
+  return $out;
+}
+1;

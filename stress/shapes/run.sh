@@ -1,14 +1,25 @@
 #!/usr/bin/env bash
 # Runs every case of the shape stress corpus through `--check` and
 # `--heatmap`, each in a root of its own, under a wall and a memory bound.
-# A case fails when a run is killed by either bound or exits nonzero.
+# A case fails when a run is killed by either bound, exits with an error, or
+# does more work than its ceiling allows.
 #
 #   stress/shapes/run.sh [<perl-lsp binary>] [<seconds>] [<address-space bytes>]
+#
+# Work is the sum of the ghost `hop.*` counters. For a case under `curves/`
+# it is read less the same sum for `curves/floor.pm` under the same verb, so
+# it counts the shape and not the `strict`/`warnings` the installed perl
+# ships. `ceilings.tsv` bounds it per case and verb (the #-lines there say
+# how a ceiling is set); a case with no row there is not gated on work. A row for
+# `--equiv-dump` in either table is what makes a case run that verb.
+# `xfail.tsv` names the runs known to die at a bound, each with a wall of
+# its own: dying is XFAIL, finishing is XPASS and fails the suite until the
+# row is dropped.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 bin=${1:-$here/../../target/release/perl-lsp}
 wall=${2:-60}
-mem=${3:-4000000000}
+mem=${3:-2000000000}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export XDG_CACHE_HOME=$work/cache
@@ -16,32 +27,70 @@ export XDG_CACHE_HOME=$work/cache
 mkdir -p "$work/gen"
 perl "$here/gen.pl" "$work/gen" || exit 2
 
+# Third column of the row for a case and verb, or nothing.
+row() { awk -v c="$2" -v v="$3" '!/^#/ && $1 == c && $2 == v { print $3; exit }' "$1"; }
+
+declare -A floor
 fail=0
+suite_start=$(date +%s.%N)
 run_case() {
     local name=$1; shift
     local root=$work/roots/$name
     mkdir -p "$root/lib"
     cp "$@" "$root/lib/"
-    for verb in --check --heatmap; do
+    for verb in --check --heatmap --equiv-dump; do
+        local max=$(row "$here/ceilings.tsv" "$name" "$verb")
+        local known=$(row "$here/xfail.tsv" "$name" "$verb")
+        local -a cmd=("$bin" "$verb" "$root")
+        if [ "$verb" = --equiv-dump ]; then
+            [ -n "$max$known" ] || [ "$name" = floor ] || continue
+            mkdir -p "$work/dump"
+            cmd=("$bin" "$verb" "$work/dump" "$root/lib/$(basename "$1")")
+        fi
+        rm -f "$work/ghost.json"
         local start=$(date +%s.%N)
-        PERL_LSP_GHOST_STATS=1 timeout "$wall" prlimit --as="$mem" "$bin" $verb "$root" >"$work/out" 2>"$work/err"
+        # --kill-after: a run that ignores the wall's SIGTERM still ends.
+        PERL_LSP_GHOST_STATS=1 PERL_LSP_GHOST_JSON=$work/ghost.json \
+            timeout --kill-after=5 "${known:-$wall}" prlimit --as="$mem" "${cmd[@]}" >"$work/out" 2>"$work/err"
         local rc=$?
         local secs=$(echo "$(date +%s.%N) - $start" | bc)
         local leaks=$(grep -c 'lattice.pass_name_outlived_pass' "$work/err")
         local capped=$(grep -c 'query_rec.depth_cap' "$work/err")
+        # Raw hops, then frame/join recurrence passes; empty when the run died.
+        local hops= passes=-
+        [ -s "$work/ghost.json" ] && read -r hops passes < <(perl -MJSON::PP -e '
+            local $/; my $c = decode_json(<>)->{counters}; my $h = 0;
+            $h += $c->{$_} for grep { /^hop\./ } keys %$c;
+            printf "%d %s/%s\n", $h, map { $c->{"$_.recurrence_passes"} // "-" } qw(frame join)' "$work/ghost.json")
+        local net=${hops:--}
+        if [ "$name" = floor ]; then floor[$verb]=$hops
+        elif [ -n "$over_floor" ] && [ -n "$hops" ] && [ -n "${floor[$verb]:-}" ]; then net=$((hops - ${floor[$verb]}))
+        elif [ -n "$over_floor" ]; then net=-
+        fi
         # --check exits 1 when it has diagnostics to report.
         local ok=ok
-        if [ "$rc" -ge 2 ] || [ "$leaks" != 0 ]; then ok=FAIL; fail=1; fi
-        printf '%-12s %-9s %6.2fs rc=%s leaks=%s depth-cap=%s %s\n' "$name" "$verb" "$secs" "$rc" "$leaks" "$capped" "$ok"
+        if [ -n "$known" ]; then
+            if [ "$rc" -ge 2 ]; then ok=XFAIL; else ok=XPASS; fail=1; fi
+        elif [ "$rc" -ge 2 ] || [ "$leaks" != 0 ]; then ok=FAIL; fail=1
+        elif [ -n "$max" ] && { [ "$net" = - ] || [ "$net" -gt "$max" ]; }; then ok=OVER; fail=1
+        fi
+        printf '%-12s %-12s %6.2fs rc=%s leaks=%s depth-cap=%s work=%s max=%s passes=%s %s\n' \
+            "$name" "$verb" "$secs" "$rc" "$leaks" "$capped" "$net" "${max:--}" "$passes" "$ok"
     done
 }
 
-for f in "$here"/lib/*.pm "$work"/gen/*.pm; do
+# The floor first: every curve's work is read against it.
+over_floor=
+run_case floor "$here/curves/floor.pm"
+for f in "$here"/lib/*.pm "$here"/curves/*.pm "$work"/gen/*.pm; do
     name=$(basename "$f" .pm)
+    over_floor=; [ "$(dirname "$f")" = "$here/curves" ] && over_floor=1
     case $name in
+        floor) ;;
         CrossA) run_case Cross "$here/lib/CrossA.pm" "$here/lib/CrossB.pm" ;;
         CrossB) ;;
         *) run_case "$name" "$f" ;;
     esac
 done
+printf 'suite wall %.0fs\n' "$(echo "$(date +%s.%N) - $suite_start" | bc)"
 exit $fail
