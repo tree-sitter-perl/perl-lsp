@@ -720,19 +720,32 @@ impl<'a> Builder<'a> {
         }
     }
 
-    pub(super) fn emit_call_arg_key_accesses(&mut self, args_node: Node<'a>, gate: Gate, receiver: Option<crate::model::file_analysis::ReceiverParam>) {
+    pub(super) fn emit_call_arg_key_accesses(
+        &mut self,
+        args_node: Node<'a>,
+        gate: Gate,
+        receiver: Option<crate::model::file_analysis::ReceiverParam>,
+        names_at: Option<u32>,
+    ) {
         let elements = if crate::cst::is_list_literal(args_node) {
             crate::cst::list_elements(args_node)
         } else {
             vec![args_node]
         };
-        self.emit_arg_elements(&elements, &gate, receiver);
+        self.emit_arg_elements(&elements, &gate, receiver, names_at);
     }
 
     /// The keys a call's written arguments pass: each hash literal's,
     /// at its place, and the names its flat pairs pass, from where the
-    /// callee's named arguments begin.
-    pub(super) fn emit_arg_elements(&mut self, elements: &[Node<'a>], gate: &Gate, receiver: Option<crate::model::file_analysis::ReceiverParam>) {
+    /// callee's named arguments begin — its parameters say, or `stated`
+    /// for a callee no source declares (a plugin places `has`'s names).
+    pub(super) fn emit_arg_elements(
+        &mut self,
+        elements: &[Node<'a>],
+        gate: &Gate,
+        receiver: Option<crate::model::file_analysis::ReceiverParam>,
+        stated: Option<u32>,
+    ) {
         use crate::model::file_analysis::slot_at_place;
         let owner = match gate {
             Gate::Strict(o) | Gate::StrictOrDefer(o, _) => Some(o),
@@ -759,7 +772,7 @@ impl<'a> Builder<'a> {
         let places = arg_places(elements);
         let deferred_call = match gate {
             Gate::Deferred(call) => Some(*call),
-            Gate::StrictOrDefer(_, call) if params.is_none() => Some(*call),
+            Gate::StrictOrDefer(_, call) if params.is_none() && stated.is_none() => Some(*call),
             _ => None,
         };
         if let Some(call) = deferred_call {
@@ -778,7 +791,7 @@ impl<'a> Builder<'a> {
         let names_at = match params.as_deref().map(|ps| crate::model::file_analysis::names_start(ps, receiver)) {
             Some(Some(None)) => return,
             Some(Some(Some(k))) => k as u32,
-            _ => 0,
+            _ => stated.unwrap_or(0),
         };
         for (el, place) in elements.iter().zip(places) {
             if place.from_end != Some(0) && place.is_key(names_at) && !self.framework_read.contains(&el.id()) {
@@ -919,7 +932,7 @@ impl<'a> Builder<'a> {
                 elements.extend_from_slice(&all[i + 1..]);
             }
         }
-        self.emit_arg_elements(&elements, &Gate::Region(crate::model::witnesses::RefIdx(call as u32)), None);
+        self.emit_arg_elements(&elements, &Gate::Region(crate::model::witnesses::RefIdx(call as u32)), None, None);
     }
 
     /// Strict (no `found_by` broadening) check: is a HashKeyDef

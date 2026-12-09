@@ -724,3 +724,69 @@ my ($first, @rest) = mk();
     let rest = analysis.inferred_type_via_bag("@rest", at2).expect("the tail");
     assert_eq!(crate::model::file_analysis::format_type_shape(&rest), "Sequence<Agent>");
 }
+
+/// A receiver's members rank by what they are, not by spelling: the
+/// project's own before a dependency's (all local here), then a public name
+/// before one the runtime calls before an internal one, then the nearer
+/// class before the farther. Label order alone would lead with `DESTROY`,
+/// then `_helper`.
+#[test]
+fn members_rank_by_role_then_depth_before_label() {
+    let source = "\
+package Base;
+sub DESTROY { }
+sub _helper { }
+sub zeta { }
+package Kid;
+our @ISA = ('Base');
+sub _own { }
+sub alpha { }
+";
+    let analysis = parse_analysis(source);
+    let mut items: Vec<CompletionItem> = analysis
+        .complete_methods_for_class("Kid", None)
+        .into_iter()
+        .map(candidate_to_completion_item)
+        .collect();
+    items.sort_by(|a, b| a.sort_text.cmp(&b.sort_text));
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, ["alpha", "zeta", "DESTROY", "_own", "_helper"]);
+}
+
+/// A dependency's internal member waits for the typed word to name it; a
+/// project's never does. Holding one back makes the list incomplete.
+#[test]
+fn a_dependencys_internal_member_waits_for_its_prefix() {
+    use crate::model::file_analysis::{FileRole, MemberPlace, SymbolFlags as F};
+    let member = |label: &str, declared: FileRole, flags: F| CompletionCandidate {
+        label: label.into(),
+        kind: FaSymKind::Method,
+        is_static: false,
+        detail: None,
+        insert_text: None,
+        sort_priority: 0,
+        additional_edits: vec![],
+        import_fact: None,
+        display_override: None,
+        member_rank: MemberPlace { declared, depth: 1 }.rank(flags),
+    };
+    let all = || {
+        vec![
+            member("_mine", FileRole::Workspace, F::INTERNAL),
+            member("_theirs", FileRole::Dependency, F::INTERNAL),
+            member("update", FileRole::Dependency, F::empty()),
+            member("DESTROY", FileRole::Dependency, F::HOOK),
+        ]
+    };
+    let labels = |c: &[CompletionCandidate]| c.iter().map(|c| c.label.clone()).collect::<Vec<_>>();
+    for typed in ["", "u", "the"] {
+        let mut c = all();
+        assert!(hold_back_members(&mut c, typed), "{typed:?}");
+        assert_eq!(labels(&c), ["_mine", "update", "DESTROY"], "{typed:?}");
+    }
+    for typed in ["_", "_th"] {
+        let mut c = all();
+        assert!(!hold_back_members(&mut c, typed), "{typed:?}");
+        assert_eq!(c.len(), 4, "{typed:?}");
+    }
+}

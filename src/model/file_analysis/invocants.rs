@@ -985,6 +985,26 @@ impl FileAnalysis {
         }
     }
 
+    /// Whether the invocant written as `text` at `point` is a class itself,
+    /// not an instance of one — the question `invocant_text_type_in`'s
+    /// `ClassName` leaves open. A class name (unless it is a call returning
+    /// a class: `app->`), `__PACKAGE__`, and the receiver of a method called
+    /// on the class (`$class->`, `shift->` in a `STATIC` sub) are.
+    pub fn invocant_names_class(&self, text: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> bool {
+        use crate::model::conventions::InvocantText;
+        let in_class_method = || self.enclosing_callable_at(point).is_some_and(|s| s.flags.contains(SymbolFlags::STATIC));
+        match InvocantText::parse(text) {
+            InvocantText::CurrentPackage => true,
+            InvocantText::PositionalReceiver => in_class_method(),
+            InvocantText::Scalar(_) => self.is_receiver_at(text, point) && in_class_method(),
+            InvocantText::NonScalar(_) => false,
+            InvocantText::Bareword(b) => !matches!(
+                self.sub_return_type_at_arity_ctx(split_qualified(b, self.names()).1, Some(0), idx),
+                Some(InferredType::ClassName(_)),
+            ),
+        }
+    }
+
     /// The classes `invocant_text_type` dispatches to, one per value the
     /// invocant may be.
     pub fn invocant_text_classes(&self, invocant: Option<&str>, point: Point, idx: Option<&dyn CrossFileLookup>) -> ReceiverClasses {
