@@ -1957,3 +1957,59 @@ $minion->enqueue(task_x => ['arg'] => { });
         );
     }
 }
+
+/// `has` is installed by Moo's `import`: no source declares it, so the
+/// option keys moo.rhai states sit on Moo's package line, and a `has`
+/// call's keys after the attribute's name are that module's.
+const MOO_HAS_SRC: &str = r#"package Moo;
+sub import { }
+package Shop::Item;
+use Moo;
+has price => ( is => 'ro',  );
+"#;
+
+fn completion_labels_at(src: &str, line_has: &str, col_after: &str) -> Vec<String> {
+    use tower_lsp::lsp_types::Position;
+    let fa = build_fa(src);
+    let tree = parse(src);
+    let line_idx = src.lines().position(|l| l.contains(line_has)).expect("line");
+    let line = src.lines().nth(line_idx).unwrap();
+    let col = line.find(col_after).unwrap() + col_after.len();
+    let pos = Position { line: line_idx as u32, character: col as u32 };
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    crate::lsp::symbols::completion_items_for_test(&fa, &tree, src, pos, &idx, None)
+        .into_iter()
+        .map(|i| i.label.trim_end_matches(" =>").to_string())
+        .collect()
+}
+
+#[test]
+fn has_options_complete_after_the_attribute_name() {
+    let labels = completion_labels_at(MOO_HAS_SRC, "has price", "is => 'ro', ");
+    for expected in ["isa", "default", "lazy", "builder", "required"] {
+        assert!(labels.iter().any(|l| l == expected), "`{expected}` completes in a `has` option list; got {labels:?}");
+    }
+    assert!(!labels.iter().any(|l| l == "is"), "a written option is not offered again; got {labels:?}");
+}
+
+#[test]
+fn has_option_keys_are_the_granting_modules() {
+    let fa = build_fa(MOO_HAS_SRC);
+    let owner = HashKeyOwner::named_input(Some("Moo".to_string()), "has");
+    let defs = fa.hash_key_defs_for_owner(&owner);
+    let moo_line = fa.symbols().iter().find(|s| s.kind == SymKind::Package && *s.name == *"Moo").unwrap();
+    assert!(defs.iter().any(|d| d.name == "lazy" && d.selection_span == moo_line.selection_span && d.presentation.doc.is_some()),
+        "`lazy` sits on Moo's package line with its doc; got {defs:?}");
+    let key = |name: &str| {
+        fa.refs().iter().find(|r| r.target_name == name && r.span.start.row == 4 && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+    };
+    assert!(fa.key_owner(key("is").expect("`is` key ref"), None).contains(&owner), "`is` in a `has` call is Moo's `has` input");
+    assert!(key("price").is_none(), "the attribute's name, before where `has` takes names, is no key");
+}
+
+#[test]
+fn the_attribute_name_slot_offers_no_has_options() {
+    let src = MOO_HAS_SRC.replace("has price => ( is => 'ro',  );", "has ");
+    let labels = completion_labels_at(&src, "has ", "has ");
+    assert!(!labels.iter().any(|l| l == "lazy"), "the name before the options is no option; got {labels:?}");
+}

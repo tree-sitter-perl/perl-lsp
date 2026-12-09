@@ -432,10 +432,13 @@ pub fn qualify_var(sigil: char, package: &str, base: &str, names: &NameSpellings
 /// not on this list can still be the invocant (`my ($c) = @_;`) — callers
 /// that know the position (first param of a method) must not gate on this.
 pub fn is_conventional_invocant_name(name: &str) -> bool {
-    matches!(
-        name.strip_prefix('$').unwrap_or(name),
-        "self" | "class" | "this" | "proto"
-    )
+    matches!(invocant_word(name), "self" | "class" | "this" | "proto")
+}
+
+/// A scalar's name with or without its sigil: params carry `"$self"`,
+/// canonical varnames `"self"`.
+fn invocant_word(name: &str) -> &str {
+    name.strip_prefix('$').unwrap_or(name)
 }
 
 /// Perl's `@_`: each call's own arguments, so it names a different array
@@ -522,6 +525,54 @@ pub fn glob_of_variable(name: &str) -> String {
 /// rules ("`Class->new` returns `Class`") build on.
 pub fn is_constructor_name(name: &str) -> bool {
     name == "new"
+}
+
+/// A sub whose leading underscore says it is its package's own business
+/// (`_build_sku`, `__helper`): Perl's only privacy is this spelling.
+pub fn is_internal_sub_name(name: &str) -> bool {
+    name.starts_with('_')
+}
+
+/// A sub Perl, or a module loading it, calls without the code naming it:
+/// the all-capitals names perl reserves for its own callbacks (`DESTROY`,
+/// `AUTOLOAD`, `CLONE`, `MODIFY_CODE_ATTRIBUTES`) and the object systems
+/// copy (`BUILDARGS`, `DEMOLISHALL`), and the two `use` calls (`import`,
+/// `unimport`). All capitals is also how a constant sub is spelled
+/// (`DEBUG`), which a member list ranks the same way.
+pub fn is_hook_sub_name(name: &str) -> bool {
+    matches!(name, "import" | "unimport")
+        || (name.starts_with(|c: char| c.is_ascii_uppercase())
+            && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+}
+
+/// What a Perl sub's names say about it, as the flags every minting site
+/// stamps: the builder's walk and a plugin's gated emission alike. Its own
+/// name says whether it constructs, is internal, or is the runtime's to
+/// call; its invocant's name whether it is the class's method
+/// (`SymbolFlags::STATIC`): `my ($class, …) = @_` is called on a class.
+pub fn sub_flags(
+    kind: crate::model::file_analysis::SymKind,
+    name: &str,
+    detail: &crate::model::file_analysis::SymbolDetail,
+) -> crate::model::file_analysis::SymbolFlags {
+    use crate::model::file_analysis::{SymKind, SymbolDetail, SymbolFlags as F};
+    let mut f = F::empty();
+    if matches!(kind, SymKind::Sub | SymKind::Method) {
+        f.set(F::CONSTRUCTOR, is_constructor_name(name));
+        f.set(F::INTERNAL, is_internal_sub_name(name));
+        f.set(F::HOOK, is_hook_sub_name(name));
+        if let SymbolDetail::Sub { params, .. } = detail {
+            f.set(F::STATIC, params.first().is_some_and(|p| is_class_invocant_name(&p.name)));
+        }
+    }
+    f
+}
+
+/// An invocant named for a class (`$class`, `$pkg`, `$package`): Perl's
+/// convention for a method called on the class, not an instance. `$proto`
+/// is the one spelling for either, so it says nothing.
+pub fn is_class_invocant_name(name: &str) -> bool {
+    matches!(invocant_word(name), "class" | "pkg" | "package")
 }
 
 /// A syntactically valid bareword package/class name: `Foo`, `Foo::Bar`,
@@ -945,6 +996,26 @@ impl<'a> MethodToken<'a> {
 mod tests {
     use super::{is_bareword_class_name, InvocantText, MethodToken, PERL_SPELLINGS};
     use crate::model::file_analysis::{ClassSpelling, NameSpellings};
+
+    #[test]
+    fn a_sub_name_states_its_role() {
+        use super::sub_flags;
+        use crate::model::file_analysis::{SymKind, SymbolFlags as F};
+        let none = crate::model::file_analysis::SymbolDetail::None;
+        let role = |n: &str| sub_flags(SymKind::Method, n, &none) & (F::INTERNAL | F::HOOK);
+        for hook in ["DESTROY", "AUTOLOAD", "BUILDARGS", "MODIFY_CODE_ATTRIBUTES", "DEBUG", "V2", "import", "unimport"] {
+            assert_eq!(role(hook), F::HOOK, "{hook}");
+        }
+        for internal in ["_build_sku", "__helper", "_"] {
+            assert_eq!(role(internal), F::INTERNAL, "{internal}");
+        }
+        for public in ["new", "display_name", "Price", "isA", "importer"] {
+            assert_eq!(role(public), F::empty(), "{public}");
+        }
+        assert!(sub_flags(SymKind::Method, "new", &none).contains(F::CONSTRUCTOR));
+        // a variable's name says nothing
+        assert_eq!(sub_flags(SymKind::Variable, "_x", &none), F::empty());
+    }
 
     #[test]
     fn bareword_class_name_rejects_computed_receivers() {

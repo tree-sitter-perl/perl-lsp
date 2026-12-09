@@ -1307,7 +1307,8 @@ fn sig_help_past_a_unary_argument_is_the_enclosing_calls() {
     let pos = Position { line: 3, character: col as u32 };
     let sig = signature_help(&doc.analysis, &doc.tree, &after, pos, &idx).expect("sig help");
     assert!(sig.signatures[0].label.starts_with("make("), "{}", sig.signatures[0].label);
-    assert_eq!(sig.active_parameter, Some(2));
+    // The third argument lands in `%o`, which collects them all.
+    assert_eq!(sig.active_parameter, Some(0));
 }
 
 /// Catalyst's context calls are held on their receiver (`#receiver-isa?
@@ -1378,4 +1379,82 @@ sub later { my ($x) = @_; $x->plugin('Untyped', { c => 1 }); }
     let names: Vec<&str> = settled.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(names, vec!["Typed"], "only the Mojolicious receiver's load holds");
     assert!(settled[0].config.is_some(), "its config value is typed");
+}
+
+/// An argument past a rest parameter's place lands in it: `%opt` stays
+/// lit for every pair, `@rest` for every element, an `@_` unpack too.
+#[test]
+fn sig_help_a_rest_parameter_takes_every_later_argument() {
+    let src = "use v5.36;\nsub f ($x, %opt) { }\nsub g { my ($p, @rest) = @_; }\nsub h ($y) { }\nf(1, a => 2, b => 3);\ng(1, 2, 3);\nh(1, 2);\n";
+    let doc = crate::index::document::Document::new(src.to_string()).unwrap();
+    let idx = ModuleIndex::new_for_test();
+    let active = |line: u32, character: u32| {
+        signature_help(&doc.analysis, &doc.tree, src, Position { line, character }, &idx)
+            .expect("sig help")
+            .active_parameter
+    };
+    assert_eq!(active(4, 2), Some(0), "f's $x");
+    assert_eq!(active(4, 5), Some(1), "the first key: %opt");
+    assert_eq!(active(4, 10), Some(1), "its value: still %opt");
+    assert_eq!(active(4, 18), Some(1), "a later pair: still %opt");
+    assert_eq!(active(5, 8), Some(1), "g's @rest from an @_ unpack");
+    assert_eq!(active(6, 5), Some(1), "past h's only parameter, nothing collects it");
+}
+
+/// On a callee's name the cursor is naming the call: its signature shows
+/// with no parameter lit (one past the last, the LSP spelling of none),
+/// innermost name first; on a receiver it is the enclosing call's argument.
+#[test]
+fn sig_help_on_a_callee_name_shows_it_with_nothing_lit() {
+    let src = "use v5.36;\npackage O { sub new { bless {}, shift } sub meth ($self, $y) { $y } }\nsub foo ($a, $b) { }\nsub bar ($x) { }\nmy $o = O->new;\nfoo(bar(3), 2);\nfoo($o->meth(1), 2);\n";
+    let doc = crate::index::document::Document::new(src.to_string()).unwrap();
+    let idx = ModuleIndex::new_for_test();
+    let sig = |line: u32, character: u32| {
+        let s = signature_help(&doc.analysis, &doc.tree, src, Position { line, character }, &idx).expect("sig help");
+        (s.signatures[0].label.split('(').next().unwrap().to_string(), s.active_parameter)
+    };
+    assert_eq!(sig(5, 1), ("foo".into(), Some(2)), "on foo's name");
+    assert_eq!(sig(5, 3), ("foo".into(), Some(2)), "right after foo's name");
+    assert_eq!(sig(5, 5), ("bar".into(), Some(1)), "on bar's name inside foo's arguments");
+    assert_eq!(sig(5, 8), ("bar".into(), Some(0)), "inside bar's parens");
+    assert_eq!(sig(6, 9), ("meth".into(), Some(1)), "on a method's name");
+    assert_eq!(sig(6, 5), ("foo".into(), Some(0)), "on the receiver: foo's first argument");
+}
+
+/// A name no signature is known for leaves the cursor to the call it sits
+/// in: `foo(nope(3), 2)` on `nope` is foo's first argument.
+#[test]
+fn sig_help_on_an_unknown_name_is_the_enclosing_calls() {
+    let src = "use v5.36;\nsub foo ($a, $b) { }\nfoo(nope(3), 2);\n";
+    let doc = crate::index::document::Document::new(src.to_string()).unwrap();
+    let idx = ModuleIndex::new_for_test();
+    let s = signature_help(&doc.analysis, &doc.tree, src, Position { line: 2, character: 5 }, &idx).expect("sig help");
+    assert!(s.signatures[0].label.starts_with("foo("), "{}", s.signatures[0].label);
+    assert_eq!(s.active_parameter, Some(0));
+}
+
+/// On a receiver that is a class, the class's own methods (a constructor,
+/// a sub whose invocant is `$class`) come first; on an instance, the list
+/// keeps its usual order.
+#[test]
+fn a_class_receiver_lists_class_methods_first() {
+    let ranked = |src_with_marker: &str| -> Vec<String> {
+        let at = src_with_marker.find('^').expect("marker");
+        let src = src_with_marker.replacen('^', "", 1);
+        let before = &src[..at];
+        let line = before.matches('\n').count() as u32;
+        let character = (at - before.rfind('\n').map_or(0, |i| i + 1)) as u32;
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(&src, None).unwrap();
+        let analysis = served(&tree, &src);
+        let idx = ModuleIndex::new_for_test();
+        let mut items = completion_items_for_test(&analysis, &tree, &src, Position { line, character }, &idx, None);
+        items.sort_by(|a, b| a.sort_text.cmp(&b.sort_text));
+        items.into_iter().map(|i| i.label).filter(|l| ["alpha", "from_text", "new", "zeta"].contains(&l.as_str())).collect()
+    };
+    let class = "package Shop;\nsub new { my $class = shift; bless {}, $class }\nsub from_text { my ($class, $t) = @_; $class->new }\nsub alpha { my $self = shift; }\nsub zeta { my ($self) = @_; }\n";
+    assert_eq!(ranked(&format!("{class}package main;\nShop->^;\n")), ["from_text", "new", "alpha", "zeta"]);
+    assert_eq!(ranked(&format!("{class}package Shop;\n__PACKAGE__->^;\n")), ["from_text", "new", "alpha", "zeta"]);
+    assert_eq!(ranked(&format!("{class}package main;\nmy $s = Shop->new;\n$s->^;\n")), ["alpha", "from_text", "new", "zeta"]);
 }
