@@ -147,6 +147,18 @@ pub(super) fn extend_in_place(
     replaces: bool,
     order: &dyn crate::model::file_analysis::TypeOrder,
 ) -> bool {
+    // Entered from deep inside a query chase, and its own frame is large in
+    // a debug build.
+    crate::model::stack::with_stack_headroom(|| extend_on_stack(shape, hops, vtype, replaces, order))
+}
+
+fn extend_on_stack(
+    shape: &mut InferredType,
+    hops: &[WriteKey],
+    vtype: Option<&InferredType>,
+    replaces: bool,
+    order: &dyn crate::model::file_analysis::TypeOrder,
+) -> bool {
     use crate::model::file_analysis::join;
     let Some((first, rest)) = hops.split_first() else { return false };
     // What a write that may land on `old` leaves there.
