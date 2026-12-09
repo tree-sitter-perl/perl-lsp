@@ -2545,6 +2545,23 @@ impl ReducerRegistry {
         pos: u32,
         state: &mut QueryState,
     ) -> ReducedValue {
+        match self.stated_value(bag, q, pos, state) {
+            ReducedValue::Type(t) if q.attachment.is_stored_place(member_spaces(q)) => {
+                ReducedValue::Type(super::read_from_store(t, class_order(q)))
+            }
+            v => v,
+        }
+    }
+
+    /// What the attachment's own facts fold to, before a stored place's
+    /// read opens it.
+    fn stated_value(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        pos: u32,
+        state: &mut QueryState,
+    ) -> ReducedValue {
         // An expression that states it does not complete (a local jump, a
         // builtin that dies) has the value of one that never comes back,
         // whatever else it would type to.
@@ -3922,8 +3939,20 @@ impl ReducerRegistry {
     ///
     /// A `Holds` member is not temporal: its writes are arms of one value, so each
     /// grown shape JOINS the value it grew from, as the slot's other arms do.
-    #[inline(never)]
     fn lower_extensions(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        raw: &[&Witness],
+    ) -> Vec<(usize, InferredType)> {
+        // The fold and the writes it lays (`extend_in_place`, a frame per
+        // hop of a nested write) are the deepest leaf of a chase's hop.
+        crate::model::stack::with_stack_headroom(|| self.lower_extensions_on_stack(bag, q, state, raw))
+    }
+
+    #[inline(never)]
+    fn lower_extensions_on_stack(
         &self,
         bag: &WitnessBag,
         q: &ReducerQuery,
@@ -4779,7 +4808,12 @@ impl ReducerRegistry {
                                 let joined = base_ty.join_over_arms(class_order(q), |t| {
                                     let part = project(t, state);
                                     unseen |= part.is_none() && step.lands_untyped(t, class_order(q));
-                                    part
+                                    // A part of a value code out of sight
+                                    // may write is open to it as well.
+                                    match t.open_to_unseen_writes() {
+                                        true => part.map(|p| super::read_from_store(p, class_order(q))),
+                                        false => part,
+                                    }
                                 });
                                 joined.map(|t| match unseen {
                                     true => crate::model::file_analysis::join(&t, &crate::model::file_analysis::InferredType::Unknown, class_order(q)),

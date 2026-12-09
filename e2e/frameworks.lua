@@ -123,18 +123,16 @@ t.test("hover: $mojo->title() mentions String (from default)", function()
   end
 end)
 
--- TODO(open-stored-reads): the default `[]` reads as the empty list until
--- a read out of a stored slot is open (the stored-reads layer of this
--- stack); then the accessor's value is an open list again and this asks
--- for 'ArrayRef' as it did.
-t.test("hover: $mojo->items() mentions the list type (from sub default)", function()
-  local N = "hover: $mojo->items() mentions the list type (from sub default)"
+-- The default `[]` is read out of a stored slot, so the list is open:
+-- code out of sight may push to it.
+t.test("hover: $mojo->items() mentions ArrayRef (from sub default)", function()
+  local N = "hover: $mojo->items() mentions ArrayRef (from sub default)"
   local line, col = b.find_pos(buf, "$mojo->items();")
   if not t.ok(N, line, "couldn't find '$mojo->items()'") then return end
   local text = lsp.hover_text(buf, line, col + 7)
   if not t.ok(N, text, "no hover result") then return end
-  if t.ok(N, text:find("Sequence", 1, true),
-    "hover should mention 'Sequence', got: " .. text) then
+  if t.ok(N, text:find("ArrayRef", 1, true),
+    "hover should mention 'ArrayRef', got: " .. text) then
     t.pass(N)
   end
 end)
