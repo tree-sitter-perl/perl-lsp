@@ -1954,11 +1954,11 @@ fn the_chase_reads_the_index_through_its_handle() {
     let seen = count_lines(&files, &|l| l.contains("CrossFileLookup"));
     let allow: &[(&str, usize, &str)] = &[
         ("model/witnesses/index_reads.rs", 7, "the handle itself"),
-        ("model/witnesses/registry.rs", 14, "a memo scope keyed by the index it was opened on (identity only), \
+        ("model/witnesses/registry.rs", 15, "a memo scope keyed by the index it was opened on (identity only), \
           a request's scope and the key-owner entries it admits (the pinned index's identity and \
           resolution epoch, read to file an answer, never to answer one), and consult helpers handed the \
           handle's own `lookup()`, among them the two that remember a candidate's answer once its \
-          passes have closed"),
+          passes have closed and the candidate walk beneath the wrapper that holds its reads aside"),
         ("model/witnesses/session.rs", 15, "resolution sessions keyed by the index's identity; the consult \
           passes the handle's `lookup()`"),
         ("model/witnesses/closedness.rs", 5, "certificates built and checked by the consult, from the handle"),

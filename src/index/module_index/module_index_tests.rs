@@ -1794,6 +1794,46 @@ fn a_session_derives_a_cross_file_answer_once_and_answers_the_same() {
     assert_eq!(ask(), unsessioned[0]);
 }
 
+/// A remembered candidate answer stands for the consult it replaces, so it
+/// hands the asker the binders that consult read: an answer served from the
+/// memo names the receiver it was derived from exactly as the first one did.
+#[test]
+fn a_remembered_candidate_answer_reads_what_its_consult_read() {
+    use crate::model::witnesses::{
+        Binders, CallArgs, ReducerQuery, ReducerRegistry, ResolutionSession, WitnessAttachment,
+    };
+    use crate::model::file_analysis::InferredType;
+    let provider = parse_source_to_cached(
+        "package Prov;\nsub me { my $self = shift; return $self }\n1;\n",
+        "Prov",
+    );
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(provider.path.to_path_buf(), Arc::clone(&provider.analysis));
+    let caller = parse_source_to_cached("package Kid;\nuse Prov;\nour @ISA = ('Prov');\n1;\n", "Kid");
+    let lookup: &dyn crate::model::file_analysis::CrossFileLookup = &idx;
+    let fa = &caller.analysis;
+
+    let ask = || {
+        let ctx = fa.bag_context(Some(lookup));
+        let att = WitnessAttachment::returns_of("Prov".to_string(), "me".to_string());
+        let q = ReducerQuery::new(&att, Some(&ctx))
+            .with_receiver(Some(InferredType::ClassName("Kid".to_string())))
+            .with_args(CallArgs::passed(Vec::new()));
+        let (value, _, effect) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
+        (format!("{value:?}"), effect.reads)
+    };
+
+    let _s = ResolutionSession::enter(Some(lookup));
+    let (first, first_reads) = ask();
+    let (again, again_reads) = ask();
+    let stats = ResolutionSession::stats().expect("session is open");
+    assert_eq!(stats.consults, 1, "the second ask must ride the memo, or the test proves nothing");
+    assert!(first.contains("Prov"), "control: the provider answered; got {first}");
+    assert_eq!(again, first);
+    assert!(first_reads.contains(Binders::RECEIVER), "read {first_reads:?}");
+    assert_eq!(again_reads, first_reads, "the memo hit dropped the consult's reads");
+}
+
 /// The memo rides `resolution_epoch`. A registration moves it, so a
 /// remembered answer never survives the index change that could invalidate
 /// it — over-invalidation is the safe direction.

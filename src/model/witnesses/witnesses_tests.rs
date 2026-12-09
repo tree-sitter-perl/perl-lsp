@@ -1395,9 +1395,14 @@ fn call_args_key_by_value() {
     let a = CallArgs::passed(vec![InferredType::ClassName("Cart".into())]);
     let b = CallArgs::passed(vec![InferredType::ClassName("Cart".into())]);
     let c = CallArgs::passed(vec![InferredType::ClassName("Box".into())]);
-    assert_eq!(a.key(), b.key());
-    assert_ne!(a.key(), c.key());
-    assert_eq!(a.types_key(), b.types_key());
-    assert_eq!(CallArgs::default().key(), None);
-    assert_eq!(CallArgs::passed(Vec::new()).types_key(), None);
+    assert_eq!(a.key(false), b.key(false));
+    assert_ne!(a.key(false), c.key(false));
+    assert_eq!(a.types_key(false), b.types_key(false));
+    assert_eq!(CallArgs::default().key(true), None);
+    let bare = CallArgs::passed(Vec::new());
+    assert_eq!(bare.types_key(false), None);
+    // Beside a receiver the bare call binds a window: another question
+    // than what the body states.
+    assert_ne!(bare.key(true), CallArgs::default().key(true));
+    assert_ne!(bare.types_key(true), None);
 }

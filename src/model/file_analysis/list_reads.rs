@@ -393,6 +393,13 @@ impl InferredType {
                 Some(InferredType::HashWithKeys { keys: keys.clone(), rest: rest.clone(), form: ListForm::Ref })
             }
             InferredType::Open(inner) => inner.referenced(hash).map(|t| InferredType::Open(Box::new(t))),
+            // A reference taken to a pass still being solved holds the
+            // container as far as it is solved, as a spread reads it.
+            InferredType::Pending { so_far: Some(_), .. } => self.so_far().referenced(hash),
+            InferredType::Pending { pass, so_far: None, .. } => {
+                super::recursion::asked_unsolved(*pass);
+                None
+            }
             _ => None,
         }
     }

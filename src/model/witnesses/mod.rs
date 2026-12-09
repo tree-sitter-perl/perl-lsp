@@ -40,6 +40,7 @@ mod closedness;
 pub use closedness::*;
 mod index_reads;
 pub use index_reads::IndexReads;
+pub(crate) mod read_audit;
 
 // ---- Witness bag ----
 
@@ -753,3 +754,5 @@ mod join_tests;
 mod loop_stops_tests;
 #[cfg(test)]
 mod effect_tests;
+#[cfg(test)]
+mod read_marks_tests;
