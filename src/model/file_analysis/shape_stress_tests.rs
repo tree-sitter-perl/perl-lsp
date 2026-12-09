@@ -328,9 +328,13 @@ fn loops_that_grow_what_they_hold() {
         // An array literal round a loop joins with the empty array before
         // it, at the loop head: a list of what it holds.
         ("double", "μT1. Sequence<T1…>"),
-        ("push_copy", "ArrayRef"),
+        // Each pass pushes a copy one longer than the last: at the loop
+        // head the copies merge too, so the list settles, and a copy is
+        // the list it copies.
+        ("push_copy", "μT1. Sequence<Numeric, T1…>"),
         ("push_self", "ArrayRef"),
-        ("self_ref_array", "ArrayRef"),
+        // A slot written with a reference to its own list holds the list.
+        ("self_ref_array", "μT1. Sequence<T1, Numeric, unknown…>"),
         // Each loop leaves what it adds: the innermost every key, the
         // middle one its row, the outer its plane.
         (
@@ -343,10 +347,26 @@ fn loops_that_grow_what_they_hold() {
         ("walk_down", "Hopefully<μT1. { i, leaf: Hopefully<Numeric>, prev: Hopefully<T1> }>"),
         (
             "combos",
-            "{ stack: ArrayRef, top: μT1. { pair: Hopefully<Sequence<T1, unknown>>, under: Hopefully<T1>, v: Numeric|… }, flags: Numeric|… }",
+            "{ stack: Sequence<Sequence<μT1. { pair: Hopefully<μT2. Sequence<T1, unknown>>, under: Hopefully<μT3. { pair: Hopefully<T2>, under: Hopefully<T3>, v: Numeric|… }>, v: Numeric|…, … }, unknown, unknown>…>, top: μT4. { pair: Hopefully<Sequence<T4, unknown>>, under: Hopefully<T4>, v: Numeric|… }, flags: Numeric|… }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
+    }
+}
+
+/// Loops that hold a read of what they have built so far
+/// (`stress/shapes/lib/Reads.pm`): a spread, a dereference, a key or an
+/// element of the answer so far is that part of the pass, so each time
+/// round holds the pass and not one more copy of the round before, and the
+/// rounds agree. A copy held in the name's place is an answer twice as
+/// big each round and a loop that never settles.
+#[test]
+fn loops_that_hold_a_read_of_what_they_hold() {
+    let fa = build(include_str!("../../../stress/shapes/lib/Reads.pm"));
+    for sub in ["spread_twice", "deref_twice", "key_twice", "element_twice", "spread_in_recursion", "parse"] {
+        let t = ask(&fa, sub, 3_000);
+        let bytes = t.as_ref().map_or(0, wire);
+        assert!(bytes < 4_000, "{sub}: {bytes} bytes");
     }
 }
 
@@ -658,6 +678,31 @@ fn tower(depth: usize, leaf: InferredType) -> InferredType {
         rest: None,
         form: crate::model::file_analysis::ListForm::Ref,
     })
+}
+
+/// A list of hashes that may each be the list itself, where a list is a
+/// map keyed by position (PHP's one `array`): the hash joins with the list, whose index type
+/// the lattice supplies as the hash's rest key. That key joins with a slot
+/// of the graph and is a node of it; held as the lattice's own join it is
+/// a value with a node's placeholder inside, which leaves in the answer
+/// and is read as a node of the next graph it meets.
+#[test]
+fn a_slot_joined_with_a_value_the_lattice_supplies_stays_in_the_graph() {
+    use crate::model::file_analysis::{ListForm, Seq};
+    let hash = InferredType::HashWithKeys {
+        keys: vec![("value".to_string(), Some(Held::new(InferredType::String)))].into(),
+        rest: Some(KeyRest { key: Held::new(InferredType::Numeric), value: Held::new(InferredType::pending(7, None)) }),
+        form: ListForm::Ref,
+    };
+    let each = InferredType::Union(UnionArms(vec![hash, InferredType::pending(7, None)]));
+    let body = InferredType::Sequence(Seq::new(vec![], vec![Held::new(each)], vec![], ListForm::Ref));
+    let php = LatticeRules::new(&[Subsumption::ListIntoMap]);
+    let closed = close_pass(7, Some(&body), &[], &Default::default(), &php).value.expect("closed");
+    assert!(!closed.names_a_pass(), "{closed:?}");
+    wire(&closed);
+    // The answer joins with its own elements on a fresh graph.
+    let again = join(&closed, &closed.element(0, &php).expect("a list"), &php);
+    assert!(!again.names_a_pass(), "{again:?}");
 }
 
 /// A pass whose answer does not hold its own name is no recursion: each

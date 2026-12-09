@@ -1041,6 +1041,22 @@ pub enum WriteKey {
     /// which kind of container it writes (`$a[$k] = v`, `xs[i] = v`): a
     /// computed key on a map, a computed index on a list.
     AnyEntry,
+    /// A value added at the front (`unshift @a, v`, `array_unshift($a, v)`).
+    Prepend,
+    /// The values of a list added at the end (`xs.extend(ys)`).
+    Extend,
+    /// A value added at a position the write computes, or values taken out
+    /// at one (`splice`, `xs.insert(i, v)`): how many it holds is unknown.
+    Insert,
+    /// Every entry taken out (`xs.clear()`, `d.clear()`).
+    Clear,
+    /// The keys of a map merged in, a later key replacing an earlier one
+    /// (`d.update(e)`).
+    Merge,
+    /// The same values in another order (`sort($a)`, `xs.sort()`).
+    Reorder,
+    /// A key given a value only where it has none (`d.setdefault(k, v)`).
+    Default(String),
 }
 
 impl KeyWrite {

@@ -1,0 +1,141 @@
+//! The operations that make a list or hash from others (the Operations
+//! tab of the array-types design): concatenation and spread, keyed merge,
+//! list/hash conversion, `map`/`grep`/`sort`/`reverse`, `keys`/`values`/
+//! `each`, references and dereferences.
+
+use super::*;
+
+/// What `f` returns, as a hover writes it.
+fn returns(subs: &str, f: &str) -> String {
+    let fa = build_fa(&format!("package Q;\nsub new {{ bless {{}}, shift }}\n{subs}\n1;\n"));
+    let t = fa.sub_return_type_at_arity(f, None).unwrap_or_else(|| panic!("`{f}` has no return type"));
+    fa.render_type(&t)
+}
+
+#[test]
+fn concatenation_measures_each_part() {
+    let src = "sub f { my @a = (1, 'a'); my @b = (Q->new); my @c = (@a, @b); return @c }";
+    assert_eq!(returns(src, "f"), "Sequence<Numeric, String, Q>");
+}
+
+#[test]
+fn a_keyed_merge_takes_later_keys_over_earlier() {
+    let src = "sub f { my %d = (a => 1, k => 2); my %h = (%d, k => 'x'); return %h }";
+    assert_eq!(returns(src, "f"), "{ a: Numeric, k: String }");
+}
+
+#[test]
+fn a_pair_list_and_a_hash_convert_both_ways() {
+    let src = "\
+sub to_list { my %h = (a => 1); my @l = %h; return @l }
+sub to_hash { my @l = (a => 1, b => 'x'); my %h = @l; my $v = $h{zz}; return $v }
+sub one { my @l = 'x'; return @l }";
+    assert_eq!(returns(src, "to_list"), "Sequence<String, Numeric>");
+    // The pairs' keys and values, by name unknown.
+    assert_eq!(returns(src, "to_hash"), "Hopefully<Numeric|String>");
+    assert_eq!(returns(src, "one"), "Sequence<String>");
+}
+
+#[test]
+fn map_gives_each_pass_per_element() {
+    let src = "\
+sub ids { my @us = (Q->new, Q->new); my @r = map { $_->new } @us; return @r }
+sub pairs { my @xs = ('a'); my @m = map { ($_, 1) } @xs; return @m }
+sub expr { my @xs = (1, 2); my @m = map $_ * 2, @xs; return @m }
+sub seen { my @xs = ('a', 'b'); my %s = map { $_ => 1 } @xs; my $v = $s{q}; return $v }
+sub deref { my $r = [1, 2]; my @m = map { 'x' } @$r; return @m }";
+    assert_eq!(returns(src, "ids"), "Sequence<Q, Q>");
+    assert_eq!(returns(src, "pairs"), "Sequence<String, Numeric>");
+    assert_eq!(returns(src, "expr"), "Sequence<Numeric, Numeric>");
+    assert_eq!(returns(src, "seen"), "Hopefully<Numeric>");
+    assert_eq!(returns(src, "deref"), "Sequence<String, String>");
+}
+
+#[test]
+fn grep_sort_and_reverse_keep_the_elements() {
+    let src = "\
+sub greps { my @xs = (1, 2); my @r = grep { $_ } @xs; return @r }
+sub sorts { my @xs = (1, 'a'); my @r = sort @xs; return @r }
+sub revs { my @xs = (1, 'a', Q->new); my @r = reverse @xs; return @r }";
+    assert_eq!(returns(src, "greps"), "ArrayRef[Numeric]");
+    assert_eq!(returns(src, "sorts"), "Sequence<Numeric|String, Numeric|String>");
+    assert_eq!(returns(src, "revs"), "Sequence<Q, String, Numeric>");
+}
+
+#[test]
+fn keys_values_and_each_view_a_container() {
+    let src = "\
+sub ks { my %h = (a => 1, b => 'x'); my @k = keys %h; return @k }
+sub vs { my %h = (a => 1, b => 'x'); my @v = values %h; return @v }
+sub ea { my %h = (a => 1); my ($k, $v) = each %h; return $v }
+sub kref { my $h = { a => 1 }; my @k = keys %$h; return @k }
+sub kl { my @l = (1, 2); my @k = keys @l; return @k }";
+    assert_eq!(returns(src, "ks"), "Sequence<String, String>");
+    assert_eq!(returns(src, "vs"), "Sequence<Numeric|String, Numeric|String>");
+    assert_eq!(returns(src, "ea"), "Numeric");
+    assert_eq!(returns(src, "kref"), "Sequence<String>");
+    assert_eq!(returns(src, "kl"), "Sequence<Numeric, Numeric>");
+}
+
+#[test]
+fn a_reference_is_the_container_and_a_dereference_its_values() {
+    let src = "\
+sub rh { my %h = (a => 1); return \\%h }
+sub rl { my @l = (1, 'x'); my $r = \\@l; return $r->[1] }
+sub dl { my $r = [1, 'a']; my @l = @$r; return @l }
+sub dl2 { my $r = [1, 'a']; my @l = $r->@*; return @l }";
+    // Taking the reference hands the hash on: anything may be added.
+    assert_eq!(returns(src, "rh"), "{ a: Numeric, … }");
+    assert_eq!(returns(src, "rl"), "String");
+    assert_eq!(returns(src, "dl"), "Sequence<Numeric, String>");
+    assert_eq!(returns(src, "dl2"), "Sequence<Numeric, String>");
+}
+
+/// A computed list past 64 positions keeps a rest instead (pick 7); a
+/// written one keeps every slot.
+#[test]
+fn a_computed_list_past_its_room_folds_into_a_rest() {
+    let many = (0..70).map(|_| "1").collect::<Vec<_>>().join(", ");
+    let joined = format!("sub g {{ my @a = ({many}); my @b = (@a, 'x'); return @b }}");
+    assert_eq!(returns(&joined, "g"), "ArrayRef[Numeric|String]");
+    let xs = (0..40).map(|_| "1").collect::<Vec<_>>().join(", ");
+    let src = format!("sub f {{ my @xs = ({xs}); my @m = map {{ ($_, 'a') }} @xs; return @m }}");
+    assert_eq!(returns(&src, "f"), "ArrayRef[Numeric|String]");
+}
+
+/// A hash written in a branch stores the hash the list makes, so the join
+/// after the branch is of hashes.
+#[test]
+fn a_hash_assigned_a_list_stores_the_hash() {
+    let src = "sub f { my %h = (a => 1); if ($_[0]) { %h = (%h, b => 'x') } return \\%h }";
+    assert_eq!(returns(src, "f"), "{ a: Numeric, b: Hopefully<String>, … }");
+}
+
+/// `$a[N] = v` writes the slot of the named array.
+#[test]
+fn an_element_write_on_a_named_array_retypes_its_slot() {
+    let src = "sub f { my @a = (1, 2); $a[0] = 'x'; return @a }";
+    assert_eq!(returns(src, "f"), "Sequence<String, Numeric>");
+}
+
+#[test]
+fn unshift_and_splice_are_deltas() {
+    let src = "\
+sub u { my @a = (1); unshift @a, 'a', Q->new; return @a }
+sub s { my @a = (1, 2); splice @a, 1, 0, 'x'; return @a }
+sub t { my @a = (1, 2); splice @a, 1; return @a }";
+    assert_eq!(returns(src, "u"), "Sequence<String, Q, Numeric>");
+    assert_eq!(returns(src, "s"), "ArrayRef[Numeric|String]");
+    assert_eq!(returns(src, "t"), "ArrayRef[Numeric]");
+}
+
+#[test]
+fn a_reversed_tuple_edits_from_its_front() {
+    // An exact list is all prefix whichever way it was built, so `shift`
+    // takes the first value `reverse` gave.
+    let src = "\
+sub z { my @r = reverse('a', 1); shift @r; my $z = $r[0]; return $z }
+sub w { my @r = reverse('a', 1); shift @r; my $w = $r[1]; return $w }";
+    assert_eq!(returns(src, "z"), "String");
+    assert_eq!(returns(src, "w"), "Undef");
+}

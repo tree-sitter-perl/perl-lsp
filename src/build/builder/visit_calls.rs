@@ -127,11 +127,11 @@ impl<'a> Builder<'a> {
             let reassigns = access == AccessKind::Write
                 && (text.starts_with('$') || text.starts_with('%'))
                 && !crate::cst::is_element_access_base(self.syntax, node);
-            // Hash variables escape only by reference-taking (`\%h`):
-            // a bare `%h` in a call or list FLATTENS TO COPIES — the
+            // Hashes and arrays escape only by reference-taking (`\%h`,
+            // `\@a`): a bare `%h` in a call or list FLATTENS TO COPIES — the
             // callee can't add keys to the original, so it's not an
             // escape (unlike a scalar, whose value IS the shared ref).
-            if text.starts_with('%')
+            if (text.starts_with('%') || text.starts_with('@'))
                 && self.syntax.parent(node).is_some_and(|p| p.is(Kind::RefgenExpression))
                 && self.escape_recorded.insert(self.binding_key_here(text, node.start_position()))
             {
@@ -1200,8 +1200,16 @@ impl<'a> Builder<'a> {
     pub(super) fn record_list_edit(&mut self, call: Node<'a>, array: Node<'a>, key: crate::model::file_analysis::WriteKey, values: &[Node<'a>]) {
         use crate::model::file_analysis::{KeyWrite, WriteKey};
         let scope = self.current_scope();
+        // One delta per value, in the order the values stand once added:
+        // `unshift @a, 1, 2` puts 2 in front first. `splice`'s values follow
+        // its offset and length.
         let one_each: Vec<Option<Node<'a>>> = match key {
             WriteKey::Append => values.iter().copied().map(Some).collect(),
+            WriteKey::Prepend => values.iter().rev().copied().map(Some).collect(),
+            WriteKey::Insert => match values.get(2..) {
+                Some(added) if !added.is_empty() => added.iter().copied().map(Some).collect(),
+                _ => vec![None],
+            },
             _ => vec![None],
         };
         for v in values {
@@ -1228,8 +1236,12 @@ impl<'a> Builder<'a> {
         if var_text == "@_" {
             return;
         }
-        for v in one_each {
-            let span = v.map_or_else(|| node_to_span(call), node_to_span);
+        // Deltas apply in the order of where they land, so the values a
+        // `unshift` puts in front land in source order but carry the values
+        // last to first.
+        let mut lands: Vec<Span> = one_each.iter().map(|v| v.map_or_else(|| node_to_span(call), node_to_span)).collect();
+        lands.sort_by_key(|s| s.start);
+        for (v, span) in one_each.into_iter().zip(lands) {
             self.key_writes.push(KeyWrite {
                 var_text: var_text.to_string(),
                 key: key.clone(),

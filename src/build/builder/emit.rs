@@ -20,46 +20,44 @@ impl<'a> Builder<'a> {
     ///   per-arm witnesses live there.
     /// A hash literal as its structure: literal keys carry edges to their
     /// values (`{ host => 'x' }` reads `HashWithKeys{[("host", String)],
-    /// closed}`). A spread element (`%$other`, `%other`) or a dynamic key
-    /// opens it — the key set is no longer exhaustive, so consumers can't
-    /// treat unknown keys as misses.
+    /// closed}`). A spread element (`%$other`, `%other`, `@_`) merges what
+    /// it holds at the read; a dynamic key opens it.
     pub(super) fn hash_literal_payload(
         &mut self,
         node: Node<'a>,
         form: crate::model::file_analysis::ListForm,
     ) -> crate::model::witnesses::WitnessPayload {
-        use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
+        use crate::model::witnesses::{Composite, HashPart, WitnessAttachment, WitnessPayload};
         // A spread occupies ONE list slot but flattens to an even count
         // at runtime, so pairing skips it as a unit.
         let mut flat: Vec<Node<'a>> = Vec::new();
         crate::cst::flatten_list(crate::cst::literal_body(node), &mut flat);
 
-        let mut keys: Vec<(String, WitnessAttachment)> = Vec::new();
-        let mut open = false;
+        let mut parts: Vec<HashPart> = Vec::new();
         for item in crate::cst::pair_items(&flat, crate::cst::Spreads::AsUnits) {
             let (elem, v_node) = match item {
                 crate::cst::PairItem::Pair(k, v) => (k, v),
-                // Spread (`%other` / `%$ref` / `@_` / `@rest`): the key set
-                // is no longer exhaustive. Arrays included: `my %h =
-                // (default => 1, @_)` is the canonical args-with-defaults
-                // idiom. A dangling key leaves it open the same way.
-                crate::cst::PairItem::Spread(_) | crate::cst::PairItem::Dangling(_) => {
-                    open = true;
+                // Spread (`%other` / `%$ref` / `@_` / `@rest`): what it
+                // holds merges in. Arrays included: `my %h = (default => 1,
+                // @_)` is the canonical args-with-defaults idiom.
+                crate::cst::PairItem::Spread(s) => {
+                    self.emit_expr_witness(s);
+                    parts.push(HashPart::Spread(WitnessAttachment::Expr(node_to_span(s))));
+                    continue;
+                }
+                crate::cst::PairItem::Dangling(_) => {
+                    parts.push(HashPart::Open);
                     continue;
                 }
             };
-            let Some((key, is_dynamic)) = self.extract_key_text(elem) else {
-                open = true;
+            let Some((key, false)) = self.extract_key_text(elem) else {
+                parts.push(HashPart::Open);
                 continue;
             };
-            if is_dynamic {
-                open = true;
-                continue;
-            }
             self.emit_expr_witness(v_node);
-            keys.push((key, WitnessAttachment::Expr(node_to_span(v_node))));
+            parts.push(HashPart::Key(key, WitnessAttachment::Expr(node_to_span(v_node))));
         }
-        WitnessPayload::Composite(Box::new(Composite::Hash { keys, open, form }))
+        WitnessPayload::Composite(Box::new(Composite::Hash { parts, form }))
     }
 
     /// `(e1, e2, …)` in ARRAY context: a tuple of its elements' values, so
@@ -206,7 +204,8 @@ impl<'a> Builder<'a> {
         }
         match node.kind_of() {
             // Closed-under-syntax — bake.
-            Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
+            // `a => 1` quotes `a`: the key is a string as `'a'` is.
+            Kind::StringLiteral | Kind::InterpolatedStringLiteral | Kind::AutoquotedBareword => {
                 Some(WitnessPayload::InferredType(InferredType::String))
             }
             Kind::Number => Some(WitnessPayload::InferredType(InferredType::Numeric)),
@@ -297,8 +296,9 @@ impl<'a> Builder<'a> {
                     let return_edge = self.coderef_return_edge_for(node);
                     Some(WitnessPayload::InferredType(InferredType::CodeRef { return_edge }))
                 }
-                Some(crate::cst::RefgenOperand::Hash) => Some(WitnessPayload::InferredType(InferredType::HashRef)),
-                Some(crate::cst::RefgenOperand::Array) => Some(WitnessPayload::InferredType(InferredType::ArrayRef)),
+                Some(op @ (crate::cst::RefgenOperand::Hash | crate::cst::RefgenOperand::Array)) => {
+                    self.reference_payload(node, matches!(op, crate::cst::RefgenOperand::Hash))
+                }
                 _ => None,
             },
             Kind::AnonymousSubroutineExpression => {
@@ -327,6 +327,16 @@ impl<'a> Builder<'a> {
                 step: crate::model::witnesses::ProjectionStep::ArrayIndex(0),
             }),
 
+            // `map` / `grep` / `sort` over a list, `keys` / `values` /
+            // `each` / `reverse` over what they are given: a list made from
+            // that one, at the read.
+            Kind::MapGrepExpression | Kind::SortExpression => self.list_operator_payload(node),
+            Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
+                if self.list_op_call(node).is_some() =>
+            {
+                self.list_op_call_payload(node)
+            }
+
             Kind::BinaryExpression
             | Kind::EqualityExpression
             | Kind::RelationalExpression
@@ -344,6 +354,13 @@ impl<'a> Builder<'a> {
             // (scope-walking + framework-aware fold). Arrays/hashes edge the
             // same way (sigil kept), so `my ($x,$y) = @arr` can chase `@arr`
             // to its `Sequence` and `element_at`.
+            // `@$r`, `%{ $h->{k} }`, `$r->@*`: what the reference holds.
+            Kind::Array | Kind::Hash | Kind::ArrayDerefExpression | Kind::HashDerefExpression
+                if crate::cst::deref_operand_expr(node).is_some()
+                    || matches!(node.kind_of(), Kind::ArrayDerefExpression | Kind::HashDerefExpression) =>
+            {
+                self.deref_payload(node)
+            }
             Kind::Scalar | Kind::Array | Kind::Hash => {
                 let name = node.utf8_text(self.source).ok()?;
                 Some(WitnessPayload::Edge(WitnessAttachment::Variable {
@@ -782,6 +799,113 @@ impl<'a> Builder<'a> {
 
     /// The builtin a bare-word call (`die;`, `exit 1`) names: its operator
     /// token, which the grammar gives no field.
+    // The payload arms below keep their bodies out of `expr_payload`: a
+    // nested literal recurses through it `MAX_EXPR_TYPE_DEPTH` deep, so its
+    // frame is paid that many times over.
+
+    #[inline(never)]
+    fn deref_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        let operand = match node.kind_of() {
+            Kind::ArrayDerefExpression | Kind::HashDerefExpression => node.elements().next()?,
+            _ => crate::cst::deref_operand_expr(node)?,
+        };
+        self.emit_expr_witness(operand);
+        Some(WitnessPayload::Projected {
+            base: WitnessAttachment::Expr(node_to_span(operand)),
+            step: crate::model::witnesses::ProjectionStep::Deref {
+                hash: matches!(node.kind_of(), Kind::Hash | Kind::HashDerefExpression),
+            },
+        })
+    }
+
+    /// `\@a` / `\%h`: the container the operand reads, by reference.
+    #[inline(never)]
+    fn reference_payload(&mut self, node: Node<'a>, hash: bool) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        let operand = node.elements().next()?;
+        let operand = if operand.is(Kind::VariableDeclaration) {
+            // `\my @z` hands on the container it declares.
+            let var = operand.field(Field::Variable)?;
+            if let Ok(text) = var.utf8_text(self.source) {
+                // A call a pass emits after the walk has no scope stack.
+                let at = var.start_position();
+                let scope = self.scope_stack.last().copied().unwrap_or_else(|| self.scope_at_point(at));
+                if self.escape_recorded.insert(self.binding_key_in(text, at, scope)) {
+                    self.record_escape_write(text.to_string(), var);
+                }
+            }
+            var
+        } else {
+            operand
+        };
+        self.emit_expr_witness(operand);
+        Some(WitnessPayload::Composite(Box::new(crate::model::witnesses::Composite::Reference {
+            of: WitnessAttachment::Expr(node_to_span(operand)),
+            hash,
+        })))
+    }
+
+    #[inline(never)]
+    fn list_operator_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::file_analysis::ListOp;
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        let list = node.field(Field::List)?;
+        self.emit_expr_witness(list);
+        let op = match node.kind_of() {
+            Kind::SortExpression => ListOp::Sort,
+            _ => match node.child(0)?.utf8_text(self.source).ok()? {
+                "map" => ListOp::Map,
+                _ => ListOp::Grep,
+            },
+        };
+        let pass = match op {
+            ListOp::Map => {
+                let pass = crate::cst::map_pass_value(node)?;
+                // A block's value is typed inside the block, where `$_` is
+                // bound (`bind_callback_topics`).
+                if !node.field(Field::Callback).is_some_and(|c| c.is(Kind::Block)) {
+                    self.emit_expr_witness(pass);
+                }
+                Some(WitnessAttachment::Expr(node_to_span(pass)))
+            }
+            _ => None,
+        };
+        Some(WitnessPayload::Composite(Box::new(crate::model::witnesses::Composite::Transform {
+            source: WitnessAttachment::Expr(node_to_span(list)),
+            op,
+            pass,
+        })))
+    }
+
+    #[inline(never)]
+    fn list_op_call_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        let (op, operand) = self.list_op_call(node)?;
+        self.emit_expr_witness(operand);
+        Some(WitnessPayload::Composite(Box::new(crate::model::witnesses::Composite::Transform {
+            source: WitnessAttachment::Expr(node_to_span(operand)),
+            op,
+            pass: None,
+        })))
+    }
+
+    /// A call to a builtin list operator or view and the one value it is
+    /// given (`keys %h`, `reverse(@xs)`). `reverse` over several values
+    /// reverses them all, so its operand is the whole argument list.
+    fn list_op_call(&self, node: Node<'a>) -> Option<(crate::model::file_analysis::ListOp, Node<'a>)> {
+        let name = match node.kind_of() {
+            Kind::Func1opCallExpression => self.builtin_call_name(node)?,
+            _ => self.forward_callee_name(node)?,
+        };
+        let op = crate::model::builtins::builtin_list_op(&name)?;
+        let operand = match node.kind_of() {
+            Kind::Func1opCallExpression => node.elements().next()?,
+            _ => node.field(Field::Arguments)?,
+        };
+        Some((op, operand))
+    }
+
     pub(super) fn builtin_call_name(&self, node: Node<'a>) -> Option<String> {
         let token = if node.is(Kind::Function) { Some(node) } else { node.child(0) };
         token.and_then(|n| n.utf8_text(self.source).ok()).map(|t| t.trim().to_string())
@@ -809,7 +933,7 @@ impl<'a> Builder<'a> {
 
     /// One "expression"-source witness per `Expr(span)` is the contract:
     /// every emitter of one asks this first.
-    fn has_expression_witness(&self, span: Span) -> bool {
+    pub(super) fn has_expression_witness(&self, span: Span) -> bool {
         use crate::model::witnesses::{WitnessAttachment, WitnessSource};
         self.bag
             .iter_attachment(&WitnessAttachment::Expr(span))
