@@ -152,13 +152,12 @@ fn declared_constraint(pkg, name, span, parent) {
 fn type_constraint_names() {
     ["InstanceOf", "ConsumerOf", "Maybe",
      "Str", "Int", "Num", "LaxNum", "StrictNum",
-     "ArrayRef", "HashRef", "CodeRef", "RegexpRef", "Undef"]
+     "ArrayRef", "HashRef", "CodeRef", "RegexpRef", "Undef",
+     "Tuple", "Dict", "Map", "Optional", "Slurpy"]
 }
 
 // The rep a 0-arity base constant constrains to; () for names we cannot
-// express. A parameterized container (`ArrayRef[Int]`) folds to its base
-// rep — the element type has no InferredType slot to ride until
-// sequence-types lands (docs/prompt-sequence-types.md).
+// express.
 fn base_constant_type(name) {
     if name == "Str" { return type_string(); }
     if name == "Int" || name == "Num" || name == "LaxNum" || name == "StrictNum" {
@@ -182,7 +181,41 @@ fn opaque_constraint_names() {
     ["Any", "Item", "Object", "Defined", "Ref", "Value",
      "ClassName", "RoleName", "GlobRef", "FileHandle", "ScalarRef",
      "Enum", "Dict", "Tuple", "Map", "Overload", "InstanceOf",
-     "ConsumerOf", "HasMethods", "StrMatch", "Optional", "Maybe"]
+     "ConsumerOf", "HasMethods", "StrMatch", "Optional", "Maybe", "Slurpy"]
+}
+
+// What a param constrains, or () when it states nothing we can name.
+fn param_inner(p) {
+    if p.ty == () { return (); }
+    constrained_inner(p.ty)
+}
+
+// A container constructor's params folded to the container it states, or
+// () when the name is no container or its params are not its shape.
+fn container_type(name, params) {
+    if name == "ArrayRef" && params.len() == 1 { return type_list(param_inner(params[0])); }
+    if name == "HashRef" && params.len() == 1 { return type_map(type_string(), param_inner(params[0])); }
+    if name == "Map" && params.len() == 2 { return type_map(param_inner(params[0]), param_inner(params[1])); }
+    if name == "Tuple" { return type_tuple(params.map(|p| param_inner(p))); }
+    if name == "Dict" {
+        // `key => Type` pairs; a slurpy entry types every other key.
+        let entries = [];
+        let i = 0;
+        while i < params.len() {
+            let p = params[i];
+            if p.string != () && i + 1 < params.len() {
+                entries.push([p.string, param_inner(params[i + 1])]);
+                i += 2;
+            } else {
+                entries.push(param_inner(p));
+                i += 1;
+            }
+        }
+        return type_shape(entries);
+    }
+    // A slurpy container gives its values where its tuple or dict is read.
+    if name == "Slurpy" && params.len() == 1 { return type_values(param_inner(params[0])); }
+    ()
 }
 
 // Fold the constructor's params into the constrained INNER type, or () to
@@ -192,7 +225,17 @@ fn opaque_constraint_names() {
 // not expressible" — distinct from declining, which lets Moose read the name
 // as a class.
 fn type_constraint_inner(name, params) {
-    if name == "Maybe" || name == "Optional" {
+    // `Optional[T]` is a slot of a `Dict` or `Tuple` that may be absent:
+    // when present it holds a T.
+    if name == "Optional" {
+        if params.is_empty() { return type_constraint(()); }
+        let inner = param_inner(params[0]);
+        if inner == () { return type_constraint(()); }
+        return type_constraint(type_hoped(inner));
+    }
+    let container = container_type(name, params);
+    if container != () { return type_constraint(container); }
+    if name == "Maybe" {
         // `Maybe[T]` permits undef OR a T — the honest `Optional<T>`, which
         // the lattice now models. The single param is a nested constructor
         // core typed `TypeConstraintOf(T)`; project T's inner and lift.

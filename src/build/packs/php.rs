@@ -181,7 +181,10 @@ fn arm_type(arm: &str) -> Option<InferredType> {
         "null" => Some(InferredType::Undef),
         // A callable's body is not in its type.
         "callable" => Some(InferredType::CodeRef { return_edge: None }),
-        "array" | "iterable" | "object" | "mixed" | "void" | "never" | "self" | "static" | "parent" => None,
+        // An array is a map (a list is one under `ListIntoMap`), and so is
+        // what an `iterable` is read as.
+        "array" | "iterable" => Some(InferredType::HashRef),
+        "object" | "mixed" | "void" | "never" | "self" | "static" | "parent" => None,
         // A class spelling is a name, possibly qualified; anything else
         // (an intersection or DNF group) names no single class.
         _ if !arm.is_empty() && arm.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '\\') => {
