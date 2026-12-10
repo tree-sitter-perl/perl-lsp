@@ -365,7 +365,7 @@ impl ConclusionMap {
                 let q = ReducerQuery::new(&att, None)
                     .with_arity(arity)
                     .with_receiver(receiver.cloned())
-                    .with_args(CallArgs::passed(args.to_vec()));
+                    .with_args(CallArgs::passed(args.to_vec(), arity));
                 match super::reducers::eval_return_expr(re, &q) {
                     Some(t) => Outcome::Answer(t),
                     // `Receiver` with no receiver is a legitimate None (the
@@ -1128,7 +1128,7 @@ fn args_leave_answer(
     let q = ReducerQuery::new(att, ctx)
         .with_arity(Some(1))
         .with_receiver(receiver.clone())
-        .with_args(CallArgs::passed(vec![probe_class]));
+        .with_args(CallArgs::passed(vec![probe_class], Some(1)));
     let settled = super::registry::settle_invocant(t.clone(), &receiver, ctx);
     matches!(registry.query(bag, &q), ReducedValue::Type(t2) if t2 == settled)
 }

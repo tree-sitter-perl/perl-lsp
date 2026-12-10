@@ -536,7 +536,7 @@ impl FileAnalysis {
         };
         let q = ReducerQuery::new(&att, Some(&ctx))
             .with_receiver(receiver.clone())
-            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new()));
+            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), None));
         let primary = match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,

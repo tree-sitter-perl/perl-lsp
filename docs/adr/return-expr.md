@@ -87,10 +87,17 @@ lookups (`find_method_return_type` / `query_sub_return_type`)
 when no explicit invocant is supplied, so introspection queries
 on the symbol still answer the fluent-writer arm.
 
-### `UnionOnArgs` is first-match, with `None` falling through Any → Empty
+### `UnionOnArgs` picks the first guard, joining its arms; `None` falls through Any → Empty
 
 Per-call-site dispatch is strict: a concrete `q.arity_hint` runs
-through the branches in declaration order, first match wins.
+through the branches in declaration order, and the first guard that
+admits it is the band. Every arm under that same guard can return at
+that arity (`return undef unless $h; return join …` after one arity
+exit), so they join: an `undef` arm (`return;`, `return undef`,
+`return ()`, minted as `Concrete(Undef)`) makes the rest `Optional`,
+and an arm that does not type leaves the band with no answer. A broader
+guard further down is a fall-through the band's arms already left by, so
+it does not join.
 `Empty` matches `Some(0)` only; `AtLeast(N)` matches `Some(h ≥
 N)`; `Any` matches anything concrete; `None` matches none of the
 above directly.
@@ -270,6 +277,29 @@ set is closed: there is one arm type, and a demand the set lacks is no arm.
 Arity guards read the same conditions (`Builder::arity_branch_at`): the
 innermost one in force that tests the argument count, so an early
 `return X unless @_;` guards the rest of the body as `AtLeast(1)`.
+A guard tests what is left of `@_`, and a band counts the arguments past
+the invocant, so each `shift` of `@_` that runs on every path before the
+guard (none under a branch, loop, modifier, ternary, the right side of a
+short-circuit or a nested sub) beyond the invocant's moves the band up by
+one: `my ($self, $name) = (shift, shift); return … unless @_` is
+`Exact(1)`.
+
+A call's `arity_hint` is the length of the list it passes, measured where
+the call is read: a spread argument (`f(@pair)`, `f(%h)`) gives its values
+when its list is exact, and leaves the arity unknown otherwise — never a
+guess. `@_` is one more such list. The build mints it as
+`CallArg::Window` (the syntax fact: this entry is the callable's own
+argument array); under the call that entered that callable its length is
+what the call passed less the shifts the window has pulled where `@_` is
+read (`window_length`), so `sub parts { shift->_parse(x => @_) }` asked
+with no argument calls `_parse` with one, and with one, two. The frame a
+call binds says whether its types are every value it passed (`ArgTypes`'s
+whole flag, set when the arity counts them all); a window cut at an
+unmeasured spread stays open past what it holds. A window the call has
+exhausted still reads nothing rather than `undef`: its reads past the
+arguments sit under guards no read narrows (`@_ > 1 ? $_[1] : …`), and an
+`undef` there is a hard `undef-deref` warning on the getter arm. Only its
+length is known.
 
 ## Trade-offs
 

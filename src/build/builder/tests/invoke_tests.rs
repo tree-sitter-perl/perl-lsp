@@ -66,11 +66,13 @@ fn a_call_dispatches_on_its_own_arity() {
 
 #[test]
 fn a_spread_argument_leaves_the_arity_unknown() {
-    // `@v` may be empty or not: the call is neither the zero-arg getter nor a
-    // pinned arity, so it reads the union's catch-all (the fluent writer).
-    let spread = returns("my $k = Kid->new; my @v; return $k->name(@v);");
+    // `@ARGV` may be empty or not: the call is neither the zero-arg getter
+    // nor a pinned arity, so it reads the union's catch-all (the fluent writer).
+    let spread = returns("my $k = Kid->new; return $k->name(@ARGV);");
     assert_eq!(class(spread).as_deref(), Some("Kid"));
     assert_eq!(class(returns("my $k = Kid->new; return $k->name;")), None);
+    // A list measured empty where the call reads it passes nothing.
+    assert_eq!(class(returns("my $k = Kid->new; my @v; return $k->name(@v);")), None);
 }
 
 #[test]

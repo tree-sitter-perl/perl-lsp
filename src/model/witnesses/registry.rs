@@ -2606,10 +2606,14 @@ impl ReducerRegistry {
 /// arguments, `from` slots in. The slots the callee states (`known`, its
 /// invocant head) stand for the receiver, so they hold only under a call
 /// that has one; a plain call's first argument is its first slot whatever
-/// the callee guessed. A window of another callable, one whose position no
-/// longer follows the call, or a call that passes nothing past what the
-/// callee states, is left a `Passed` no reducer answers, so the window reads
-/// as it does with no call.
+/// the callee guessed. Past the values the call was counted to pass the
+/// window ends; past a spread nothing measured it goes on, unknown
+/// (`ArgTypes`). A window of another callable, one whose position no longer
+/// follows the call, or a call that passes nothing past what the callee
+/// states, is left a `Passed` no reducer answers, so the window reads as it
+/// does with no call: a read past the arguments sits under a guard no read
+/// narrows (`@_ > 1 ? $_[1] : …`), so `undef` there would be a guess. How
+/// many values it holds is `window_length`'s.
 fn passed_window(
     bag: &WitnessBag,
     q: &ReducerQuery,
@@ -2638,12 +2642,65 @@ fn passed_window(
     if past.slots().is_empty() {
         return unresolved();
     }
+    let past = if q.args().whole() || !past.is_exact() {
+        past
+    } else {
+        crate::model::file_analysis::Seq::new(
+            past.prefix().to_vec(),
+            vec![crate::model::file_analysis::Held::new(InferredType::Unknown)],
+            Vec::new(),
+            crate::model::file_analysis::ListForm::Values,
+        )
+    };
     ReturnExpr::Concrete(InferredType::Sequence(crate::model::file_analysis::Seq::new(
         known.iter().cloned().map(crate::model::file_analysis::Held::new).chain(past.prefix().iter().cloned()).collect(),
         past.rest().to_vec(),
         past.suffix().to_vec(),
         crate::model::file_analysis::ListForm::Values,
     )))
+}
+
+/// The values a spread argument gives, when its length is known: a list
+/// or a hash whose every slot is proven. A pass still being solved gives no
+/// length yet, so it measures nothing.
+fn measured_spread(t: &InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<Vec<InferredType>> {
+    if !matches!(t, InferredType::Sequence(_) | InferredType::HashWithKeys { .. }) {
+        return None;
+    }
+    let seq = t.spread(order).filter(|s| s.is_exact())?;
+    Some(seq.slots().iter().map(|h| h.open().into_owned()).collect())
+}
+
+/// How many values the argument array of `scope` holds where `read` reads
+/// it, under the call `q` entered that callable through: what the call
+/// passed, less the shifts the window there has pulled. `None` without such
+/// a call, past a spread nothing measured, or once a shift that may not have
+/// run leaves the window's position unknown.
+fn window_length(bag: &WitnessBag, q: &ReducerQuery, read: &WitnessAttachment, scope: crate::model::file_analysis::ScopeId) -> Option<usize> {
+    let WitnessAttachment::Expr(at) = read else { return None };
+    let owner = q.context?.scopes.get(scope.0 as usize)?.owner?;
+    if !q.args().binds(bag, owner) || !q.args().whole() {
+        return None;
+    }
+    let att = WitnessAttachment::Place(Box::new(crate::model::file_analysis::Place::variable(
+        crate::model::file_analysis::Binding::Arguments(scope),
+    )));
+    let from = bag
+        .for_attachment(&att)
+        .into_iter()
+        .filter(|w| w.span.start <= at.start)
+        .filter_map(|w| match &w.payload {
+            WitnessPayload::ReturnExpr(ReturnExpr::Passed { from, .. }) => Some((w.span.start, *from)),
+            _ => None,
+        })
+        .max_by_key(|(at, _)| *at)?
+        .1?;
+    let passed = crate::model::file_analysis::Seq::measured(
+        q.receiver().iter().chain(q.args().iter()).cloned().collect(),
+        crate::model::file_analysis::ListForm::Values,
+        class_order(q),
+    );
+    passed.is_exact().then(|| passed.slots().len().saturating_sub(from as usize))
 }
 
 fn receiver_key(r: &Option<InferredType>) -> Option<String> {
@@ -6373,9 +6430,30 @@ impl ReducerRegistry {
                 CallArg::One(att) => arg_types.push(
                     self.operand_type(bag, q, state, site, att).unwrap_or(InferredType::Unknown),
                 ),
-                CallArg::Spread(_) => {
-                    spread = true;
-                    break;
+                // A list whose length is known at this read gives its
+                // values in its places (`f(@pair)`, `m(x => @_)` under the
+                // call that entered the body); any other spread leaves the
+                // places after it, and the arity, unknown.
+                CallArg::Spread(att) => match self.operand_type(bag, q, state, site, att).and_then(|t| measured_spread(&t, class_order(q))) {
+                    Some(values) => arg_types.extend(values),
+                    None => {
+                        spread = true;
+                        break;
+                    }
+                },
+                // The callable's own `@_`: its values where they read, else
+                // as many unknowns as the call that entered it left there.
+                CallArg::Window { value, scope } => {
+                    match self.operand_type(bag, q, state, site, value).and_then(|t| measured_spread(&t, class_order(q))) {
+                        Some(values) => arg_types.extend(values),
+                        None => match window_length(bag, q, value, *scope) {
+                            Some(n) => arg_types.extend(std::iter::repeat_n(InferredType::Unknown, n)),
+                            None => {
+                                spread = true;
+                                break;
+                            }
+                        },
+                    }
                 }
                 CallArg::Named { .. } => {}
             }
@@ -6390,7 +6468,7 @@ impl ReducerRegistry {
                 .with_arity(exact.then_some(arg_types.len() as u32))
                 .handed(demand)
                 .with_receiver(Some(InferredType::ClassName(class.clone())))
-                .with_args(CallArgs::passed(arg_types.clone()));
+                .with_args(CallArgs::passed(arg_types.clone(), exact.then_some(arg_types.len() as u32)));
             let member = state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(t.clone()),
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -6529,7 +6607,7 @@ impl ReducerRegistry {
                 .with_arity(arity)
                 .handed(demand)
                 .with_receiver(recv.clone())
-                .with_args(CallArgs::passed(arg_types.clone()));
+                .with_args(CallArgs::passed(arg_types.clone(), arity));
             state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(t.clone()),
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -6613,7 +6691,7 @@ impl ReducerRegistry {
             demand.demand,
         );
         let returns = matches!(ask, FreeAsk::Returns { .. }).then_some(Closing { order: ctx, index: Some(idx) });
-        let v = state.fan_out_node(None, key, CallArgs::passed(args.to_vec()).types_key(receiver.is_some()), returns, |state, _| {
+        let v = state.fan_out_node(None, key, CallArgs::passed(args.to_vec(), arity_hint).types_key(receiver.is_some()), returns, |state, _| {
             names.iter().enumerate().find_map(|(i, name)| {
                 self.free_name_fan_out(idx, name, ask, i == 0, arity_hint, demand, receiver.clone(), args, state)
             })
@@ -6684,7 +6762,7 @@ impl ReducerRegistry {
                 .with_arity(arity_hint)
                 .handed(demand)
                 .with_receiver(receiver.clone())
-                .with_args(CallArgs::passed(args.to_vec()));
+                .with_args(CallArgs::passed(args.to_vec(), arity_hint));
             match &*self.query_rec(&full.witnesses, &q, state) {
                 ReducedValue::Type(t) => Some(t.clone()),
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,

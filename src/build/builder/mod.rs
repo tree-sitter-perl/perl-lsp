@@ -186,8 +186,11 @@ struct ReturnInfo {
     arity_branch: Option<ArityBranch>,
     /// Span of the inner body expression (the `EXPR` in `return EXPR`).
     /// Doubles as the `WitnessAttachment::Expr(span)` key the per-arm
-    /// fold reads. `None` for bare `return;` — those have no value.
+    /// fold reads; for a bare `return;`, the statement's own span.
     body_span: Option<Span>,
+    /// The arm returns `undef` (`return;`, `return undef`, `return ()`):
+    /// a value no `Expr` witness states, the same three the arm fold marks.
+    undef: bool,
 }
 
 

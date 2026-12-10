@@ -349,9 +349,10 @@ pub struct Handed {
 
 /// A call's argument types, shared: a memo key holding them costs a
 /// refcount, and they key by value (`Hash`/`Eq` on `InferredType`), never by
-/// a rendering.
+/// a rendering. `whole`: they are every value the call passes; otherwise a
+/// spread nothing measured follows them, so the list goes on past them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct ArgTypes(std::sync::Arc<[InferredType]>);
+pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool);
 
 impl ArgTypes {
     /// The bytes a memo entry holding these accounts for.
@@ -400,9 +401,17 @@ enum Frame {
 }
 
 impl CallArgs {
-    /// The arguments a call passes to its callee.
-    pub fn passed(types: Vec<InferredType>) -> Self {
-        CallArgs(Frame::Passed(ArgTypes(types.into())))
+    /// The arguments a call passes to its callee, as far as they are
+    /// counted: `arity` is how many it passes, when that is known, so a
+    /// call whose arity is their number passed exactly these.
+    pub fn passed(types: Vec<InferredType>, arity: Option<u32>) -> Self {
+        let whole = arity == Some(types.len() as u32);
+        CallArgs(Frame::Passed(ArgTypes(types.into(), whole)))
+    }
+
+    /// Are these every value the call passed (`ArgTypes`)?
+    pub(super) fn whole(&self) -> bool {
+        self.types().is_some_and(|t| t.1)
     }
 
     /// The frame the chase carries into the callable `sid` of `bag`; `None`
@@ -1169,6 +1178,16 @@ impl WitnessReducer for BranchArmFold {
     }
 }
 
+/// The arms one arity band returns, joined: an `undef` arm makes the
+/// others `Optional`, and every arm `undef` is `undef`.
+fn join_band(arms: Vec<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
+    let (undef, typed): (Vec<_>, Vec<_>) = arms.into_iter().partition(|t| matches!(t, InferredType::Undef));
+    if typed.is_empty() {
+        return (!undef.is_empty()).then_some(InferredType::Undef);
+    }
+    crate::model::file_analysis::join_return_arms(&typed, !undef.is_empty(), order)
+}
+
 // ---- Join fold ----
 
 /// The value of a place where control paths rejoin: the join of what it
@@ -1886,20 +1905,28 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                 arms_genuinely_agree(&guarded?, class_order(q))?;
                 eval_return_expr(rest, q)
             };
-            // First-match wins when the hint is concrete.
+            // A concrete hint picks the first guard that admits it; every
+            // arm under that same guard can return there (`return undef
+            // unless $h; return join …`), so they join. A broader guard
+            // after it is a fall-through the picked one already left by.
             if q.arity_hint().is_some() {
-                for (guard, sub) in branches {
-                    if guard.matches(q.arity_hint()) {
-                        return eval_return_expr(sub, q);
-                    }
-                }
-                return otherwise();
+                let Some(picked) = branches.iter().map(|(g, _)| *g).find(|g| g.matches(q.arity_hint())) else {
+                    return otherwise();
+                };
+                let arms: Option<Vec<InferredType>> =
+                    branches.iter().filter(|(g, _)| *g == picked).map(|(_, sub)| eval_return_expr(sub, q)).collect();
+                return join_band(arms?, class_order(q));
             }
             // Hint-less query (introspection / class-keyed lookup with no
             // call site): prefer the `Any` arm (the union's catch-all),
             // else fall back to `Empty` (the typical primary for Mojo
             // `has` getter+writer pairs and DBIC accessors). Keeps
             // per-call-site dispatch strict while answering introspection.
+            // TODO(no-arity-case-terms): a hint-less read is a dependent
+            // answer and picks one arm by convention. Rule (Veesh
+            // 2026-12-10): answer a case term over arity, one arm per band
+            // (`0 args: String; 1+: Mojo::Parameters`), once the receiver
+            // algebra's case terms exist. Owner: array-types stack.
             for (guard, sub) in branches {
                 if matches!(guard, ArgGuard::Any) {
                     return eval_return_expr(sub, q);

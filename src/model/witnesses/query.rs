@@ -37,7 +37,7 @@ pub fn query_sub_return_type(
         let q = ReducerQuery::new(&att, context)
             .with_arity(arity_hint)
             .with_receiver(receiver.clone())
-            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new()));
+            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), arity_hint));
         match reg.query(bag, &q) {
             ReducedValue::Type(t) => return Some(t),
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
@@ -58,7 +58,7 @@ pub fn query_sub_return_type(
             // binds no argument window (`$obj` of a plain `sub` is no
             // `ClassName(class)` for being asked about by name).
             let args = match receiver {
-                Some(_) => crate::model::witnesses::CallArgs::passed(Vec::new()),
+                Some(_) => crate::model::witnesses::CallArgs::passed(Vec::new(), arity_hint),
                 None => crate::model::witnesses::CallArgs::default(),
             };
             let effective_receiver = receiver
