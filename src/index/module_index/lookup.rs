@@ -565,8 +565,11 @@ impl CrossFileLookup for ModuleIndex {
                 let stamp =
                     self.core.shape_bumps.load(std::sync::atomic::Ordering::Relaxed);
                 if sa.stamp_load() == stamp {
-                    sa.insert(path, key, value, read, cost);
-                    crate::util::ghost_stats::count("sweepans.store");
+                    crate::util::ghost_stats::count(if sa.insert(path, key, value, read, cost) {
+                        "sweepans.store"
+                    } else {
+                        "sweepans.full"
+                    });
                 }
             }
         }

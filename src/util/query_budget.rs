@@ -330,6 +330,26 @@ impl CostNode {
     pub fn heap_bytes(&self) -> usize {
         std::mem::size_of::<CostNode>() + std::mem::size_of_val(&*self.deps)
     }
+
+    /// The bytes of the graph this node keeps alive that `first` has not
+    /// seen: every node reachable from it whose address `first` claims, with
+    /// its edges. A holder outliving the frames that made the graph (the
+    /// sweep tier, the overlay) passes one `first` across its entries and so
+    /// counts each node once however many answers reach it; a node `first`
+    /// declines is skipped with what lies beneath it, which the entry that
+    /// claimed it already counted.
+    pub fn graph_bytes(node: &Arc<CostNode>, mut first: impl FnMut(usize) -> bool) -> usize {
+        let mut bytes = 0usize;
+        let mut stack = vec![node];
+        while let Some(n) = stack.pop() {
+            if !first(Arc::as_ptr(n) as usize) {
+                continue;
+            }
+            bytes = bytes.saturating_add(n.heap_bytes());
+            stack.extend(n.deps.iter());
+        }
+        bytes
+    }
 }
 
 /// Shallow for the same reason: a derived `Debug` recurses through `deps`.
@@ -616,5 +636,24 @@ mod tests {
         let _q = enter();
         assert!(hit(Some(&parent)));
         assert_eq!(used().work, 7);
+    }
+
+    /// A holder counts the whole graph an answer keeps alive, and a node two
+    /// of its answers reach once.
+    #[test]
+    fn a_holder_counts_each_node_it_keeps_alive_once() {
+        let (child, parent) = {
+            let _q = enter();
+            let p = open_frame();
+            let c = open_frame();
+            charge_work(1);
+            let child = c.close(1).expect("metered");
+            (child, p.close(2).expect("metered"))
+        };
+        let mut seen = HashSet::new();
+        let whole = CostNode::graph_bytes(&parent, |p| seen.insert(p));
+        assert_eq!(whole, parent.heap_bytes() + child.heap_bytes());
+        assert_eq!(CostNode::graph_bytes(&child, |p| seen.insert(p)), 0, "already counted through the parent");
+        assert_eq!(CostNode::graph_bytes(&child, |_| true), child.heap_bytes());
     }
 }
