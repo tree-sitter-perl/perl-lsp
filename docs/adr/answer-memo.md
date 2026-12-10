@@ -327,19 +327,23 @@ asker's budget.
   never freed: per fresh reduction its answer (64 B per node of the type it
   carries) and the per-query memo entry it is filed under, and per graph
   node and pair its size. No answer is ever serialized to be measured.
-- **Defaults** (`cache_policy::query_budgets`): 32M work; bytes
-  `max(1 GiB, process × 3 / workers)`, the process giving its solver 2 GiB
-  in the server and 1 GiB on the command line, `workers` the Rayon pool,
-  and ×3 because counted-as-allocated ran about three times live bytes on
-  the blowup that sized it. Census of 2026-12-10
+- **Defaults** (`cache_policy::query_budgets`): 32M work and 1 GiB, the
+  same in every process whatever its role or worker count, because a
+  budget shapes the answers baked under it and an answer must not differ by
+  machine. 1 GiB is about 3x the largest query that finished, as
+  counted-as-allocated ran about three times live bytes on the blowup that
+  sized it. Census of 2026-12-10
   (project design notes, `loop-fixpoint/budget-census-2026-12-10.md`; 1.16M queries over
   Conch, WeBWorK, BMO, openfoodfacts, the gold files, the families and both
   blowup files): the largest query on real code did 2.59M work and 127 MiB
   (an openfoodfacts dependency's `Math::BigFloat::new`), the largest
   anywhere that finished 321 MiB; SQL::Abstract::Tree's `--equiv-dump`
   killer passes 32M work at about 300 MB RSS and was killed at 901M. None
-  of the 1.16M is cut at the defaults (counted before hits charged their
-  cost; see the open gap below).
+  of the 1.16M is cut at the defaults. A budget bounds work, not time: the
+  stress shape stages-2 (2026-12-10, 4 workers) has two queries cut by
+  bytes at 11M work, 12.5 s and 9.8 s in, each answering under a second
+  later, 23 s of the run's 38 s; SQL::Abstract::Tree's cut query is cut by
+  work 4.7 s in, of an 85 s run.
 - **A spent query answers open.** The meter is polled where the solver can
   stop: entering a frame (`query_rec`), a frame's pass rounds, the
   recursion graph's `settle` worklist and `join_skels`. Every frame still
@@ -355,30 +359,42 @@ asker's budget.
   afresh as a whole query under the same budgets (`Paid::cut_under`), and
   baked. The budgets are in `conclusion_fingerprint`, so a run under other
   budgets clears the conclusion rows rather than reading them.
-- **Determinism.** Each shared answer carries what it cost (`Paid`) and a
-  hit charges it again, as it replays the effect; a hit whose cost the
-  asker cannot afford is walked instead, and stops where a fresh walk
-  stops. So whether a query is cut does not turn on which earlier query
-  filled a memo. The solver's maps use a fixed-seed hasher (`FixedState`),
-  so the same file costs the same, run to run and at any thread count.
-  Conclusion rows and the persisted Surface carry no cost, and whether a
-  baked row is there yet turns on the persist writer's timing, so across a
-  whole-project run about 1% of queries cost differently run to run.
-- **Open gap: charged costs compound.** A stored cost includes every hit
-  its walk charged, and a hit charges it whole even when the asker already
-  paid for an answer inside it, so overlapping answers are counted once per
-  path. On DBIx::Class::ResultSet (`--check`, 2026-12-10) the largest query
-  charges 55M work and 4.0 GB, where the same query with the memo off
-  (`PERL_LSP_NO_FOLD_MEMO=1`) does 186K and 13 MB; at four workers two
-  queries there are cut by bytes, with the diagnostics unchanged. Charging
-  what a fresh walk would do needs each entry to carry the answers it
-  depends on, charged once per query.
+- **A hit charges a cold walk.** Each frame that answers a question
+  (`query_rec`, a slot-owner or key-owner build, a cross-file candidate, an
+  overlay copy) closes a `CostNode`: the work and bytes it spent itself, and
+  the nodes of the answers it was handed. Every shared answer carries its
+  node (`Paid`), and a hit charges the nodes under it that the query has
+  not paid for: a node it holds already, or a question it paid for under
+  another top-level query (its own memo would serve the second ask), is
+  skipped, while two nodes of one question under one origin are two walks
+  (a pass's rounds) and both count. A hit the asker cannot afford is walked
+  instead and stops where a cold walk stops. So a query costs what its cold
+  walk would, whichever query filled the memo and however the answers it is
+  handed overlap. The check is `PERL_LSP_BUDGET_COLD=1`, which takes a
+  shared answer only when the asking query made it, against the same run
+  without it. Measured 2026-12-10 (one thread, unbounded): SQL::Abstract::Tree
+  at 4M work, all 1729 queries charged exactly their cold walk;
+  stages-1's `--equiv-dump` total within 0.5%; clique-5 `--check` total
+  +14%, worst query +46%; DBIx::Class::ResultSet `--check` 88% of queries
+  exact, total 1.9x and worst query 13x, where the origin walked a
+  question again that a cold walk here answers once from its own memo.
+  Charging the whole stored cost instead had the largest ResultSet query at
+  55M work against 95K cold.
+- **What charges nothing.** A conclusion row, a persisted Surface's return,
+  and the resolve memo carry no node: their hit is a lookup, so the meter
+  misses the walk it replaces but not any work the query does.
+- **Determinism.** The solver's maps use a fixed-seed hasher
+  (`FixedState`), so the same file costs the same, run to run and at any
+  thread count. Whether a baked row is there yet turns on the persist
+  writer's timing, so across a whole-project run some queries cost
+  differently run to run.
 - **Tuning.** `--query-work N` / `--query-bytes N` (`unbounded` for either),
   or `PERL_LSP_QUERY_WORK` / `PERL_LSP_QUERY_BYTES` beneath them. Both
   `unbounded` is the layer off, the A/B control. `budget.cut.<lane>.<kind>`
   counts each cut query by the lane that ran out and its attachment's kind;
   `PERL_LSP_BUDGET_TRACE=<file>` writes one line per top-level query (work,
-  bytes, the lane that cut it, its attachment).
+  bytes, the lane that cut it, its milliseconds, the millisecond the cut
+  came at, its attachment).
 
 ## What stays separate
 
