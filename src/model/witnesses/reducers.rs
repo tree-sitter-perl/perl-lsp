@@ -1922,6 +1922,11 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             // else fall back to `Empty` (the typical primary for Mojo
             // `has` getter+writer pairs and DBIC accessors). Keeps
             // per-call-site dispatch strict while answering introspection.
+            // TODO(no-arity-case-terms): a hint-less read is a dependent
+            // answer and picks one arm by convention. Rule (Veesh
+            // 2026-12-10): answer a case term over arity, one arm per band
+            // (`0 args: String; 1+: Mojo::Parameters`), once the receiver
+            // algebra's case terms exist. Owner: array-types stack.
             for (guard, sub) in branches {
                 if matches!(guard, ArgGuard::Any) {
                     return eval_return_expr(sub, q);
