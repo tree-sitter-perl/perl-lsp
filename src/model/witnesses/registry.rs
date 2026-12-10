@@ -667,6 +667,16 @@ fn binders_apart(a: &BoundTo, b: &BoundTo) -> super::Binders {
         .fold(Binders::NONE, |set, (_, b)| set.union(b))
 }
 
+/// `PERL_LSP_READ_ARGS=0` keys the fold memo by the whole question only.
+/// On, a question that misses its own key is answered by a stored answer
+/// to one that agrees with it on every keyed binder that answer recorded
+/// reading (`ReadAudit`): a solve that never read its arguments is every
+/// call's whose arguments alone differ.
+pub(crate) fn read_keyed_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("PERL_LSP_READ_ARGS").as_deref() != Ok("0"))
+}
+
 /// One audited answer: its value and effect, and the question it answered.
 struct ReadAuditEntry {
     value: std::sync::Arc<ReducedValue>,
@@ -689,8 +699,12 @@ impl ReadAudit {
     /// binder that answer read.
     fn find(&self, fk: &FoldMemoKey, bag: usize) -> Option<Box<ReadAuditEntry>> {
         let asked = bound_to(fk, KEYED_BINDERS);
+        self.find_by_reads(fk, bag, &asked)
+    }
+
+    fn find_by_reads(&self, fk: &FoldMemoKey, bag: usize, asked: &BoundTo) -> Option<Box<ReadAuditEntry>> {
         self.answers.get(&audit_base(fk, bag))?.iter().find_map(|(read, by)| {
-            let hit = by.get(&bound_to(fk, *read)).filter(|hit| hit.asked != asked)?;
+            let hit = by.get(&bound_to(fk, *read)).filter(|hit| hit.asked != *asked)?;
             Some(Box::new(ReadAuditEntry {
                 value: std::sync::Arc::clone(&hit.value),
                 effect: std::sync::Arc::clone(&hit.effect),
@@ -1060,6 +1074,21 @@ fn fold_memo_probe(
         return Err(None);
     }
     let Some((MemoAnswer::Reduced(cached), effect)) = hit else {
+        // The audit is the check of this lookup: under it the found answer
+        // is scored against a fresh solve instead of served.
+        if read_keyed_on() && !super::read_audit::enabled() && !state.on_path(key) {
+            let found = with_current_memo(&stamp, |memo| memo.audit.find(&fk, key.0)).flatten();
+            if let Some(found) = found {
+                crate::util::ghost_stats::count("fold_memo.read_keyed_hit");
+                if crate::util::ghost_stats::enabled() {
+                    let apart = binders_apart(&found.asked, &bound_to(&fk, KEYED_BINDERS));
+                    crate::util::ghost_stats::count(&format!("fold_memo.read_keyed_hit.{}", super::read_audit::binder_names(apart)));
+                }
+                state.replay_hit(Some(q), &found.effect, Taint::CLEAN);
+                state.memo.insert((key.clone(), q.keyed().args_key()), (std::sync::Arc::clone(&found.value), std::sync::Arc::clone(&found.effect), Taint::CLEAN));
+                return Ok(std::sync::Arc::clone(&found.value));
+            }
+        }
         let audited = super::read_audit::enabled().then(|| with_current_memo(&stamp, |memo| memo.audit.find(&fk, key.0)).flatten()).flatten();
         return Err(Some(Box::new(FoldPending { stamp, fk, bag: key.0, audited })));
     };
@@ -1152,7 +1181,7 @@ fn fold_memo_store(
         return;
     }
     let FoldPending { stamp, fk, bag, .. } = *fk;
-    if super::read_audit::enabled() {
+    if super::read_audit::enabled() || read_keyed_on() {
         // A non-temporal attachment's key holds no point, so one whose
         // answer read the point is served to every point.
         if effect.reads.contains(super::Binders::POINT) && fk.0 .4.is_none() {
