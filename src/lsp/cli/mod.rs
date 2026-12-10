@@ -70,6 +70,46 @@ pub(crate) fn take_lang_flag(args: Vec<String>) -> Vec<String> {
     out
 }
 
+/// Take `--query-work <n>` / `--query-bytes <n>` (or `=<n>`; `unbounded` for
+/// either) out of `args`, read `PERL_LSP_QUERY_WORK` / `PERL_LSP_QUERY_BYTES`
+/// beneath them, and set the budgets every top-level query runs under —
+/// before anything queries, the server and every CLI mode alike.
+pub(crate) fn take_budget_flags(args: Vec<String>) -> Vec<String> {
+    use crate::util::query_budget::parse_limit;
+    let mut out = Vec::with_capacity(args.len());
+    let (mut work, mut bytes) = (None, None);
+    let limit = |flag: &str, v: Option<String>| -> u64 {
+        let v = v.unwrap_or_else(|| {
+            eprintln!("perl-lsp: `{flag}` needs a count or `unbounded`");
+            exit_with(2, "exit");
+        });
+        parse_limit(&v).unwrap_or_else(|| {
+            eprintln!("perl-lsp: `{flag} {v}`: not a count or `unbounded`");
+            exit_with(2, "exit");
+        })
+    };
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        for (flag, slot) in [("--query-work", &mut work), ("--query-bytes", &mut bytes)] {
+            if a == flag {
+                *slot = Some(limit(flag, it.next()));
+            } else if let Some(v) = a.strip_prefix(flag).and_then(|v| v.strip_prefix('=')) {
+                *slot = Some(limit(flag, Some(v.to_string())));
+            }
+        }
+        if !(a.starts_with("--query-work") || a.starts_with("--query-bytes")) {
+            out.push(a);
+        }
+    }
+    let env = |var: &str| std::env::var(var).ok().map(|v| limit(var, Some(v)));
+    let work = work.or_else(|| env("PERL_LSP_QUERY_WORK"));
+    let bytes = bytes.or_else(|| env("PERL_LSP_QUERY_BYTES"));
+    let server = out.len() <= 1;
+    let budgets = crate::index::cache_policy::query_budgets(server, rayon::current_num_threads(), work, bytes);
+    crate::util::query_budget::configure(budgets);
+    out
+}
+
 pub(crate) fn cli_languages() {
     let reg = crate::build::language_driver::LanguageRegistry::compiled();
     // `id` first, maturity as a trailing parenthetical: consumers that parse

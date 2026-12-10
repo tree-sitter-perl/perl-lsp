@@ -109,9 +109,39 @@ pub fn prepare_ahead_cap(workers: usize, batch_source_bytes: u64, files: usize, 
     usize::try_from(derived.min(ceiling)).unwrap_or(usize::MAX).max(stock)
 }
 
+/// The live bytes a process gives its solver: what a server can hold beside
+/// an editor, and less for a one-shot run.
+pub const SERVER_SOLVER_BYTES: u64 = 2 << 30;
+pub const CLI_SOLVER_BYTES: u64 = 1 << 30;
+
+/// The work and byte budgets of one top-level query
+/// (`docs/adr/answer-memo.md` §Query budgets). The byte budget is the
+/// process's solver bytes split across the workers that run queries at once,
+/// times 3 because a query's bytes are counted as allocated and never freed
+/// (about 3x its live bytes on the blowup that sized it), floored at
+/// `BYTE_FLOOR`. `work` / `bytes`: a value the caller was given, which wins.
+pub fn query_budgets(server: bool, workers: usize, work: Option<u64>, bytes: Option<u64>) -> crate::util::query_budget::Budgets {
+    use crate::util::query_budget::{Budgets, BYTE_FLOOR, DEFAULT_WORK};
+    let process = if server { SERVER_SOLVER_BYTES } else { CLI_SOLVER_BYTES };
+    let split = process.saturating_mul(3) / workers.max(1) as u64;
+    Budgets { work: work.unwrap_or(DEFAULT_WORK), bytes: bytes.unwrap_or(split.max(BYTE_FLOOR)) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn query_bytes_split_across_workers_floor_at_one_gib() {
+        use crate::util::query_budget::{BYTE_FLOOR, DEFAULT_WORK, UNBOUNDED};
+        assert_eq!(query_budgets(false, 4, None, None).bytes, BYTE_FLOOR);
+        assert_eq!(query_budgets(false, 2, None, None).bytes, 3 * CLI_SOLVER_BYTES / 2);
+        assert_eq!(query_budgets(true, 4, None, None).bytes, 3 * SERVER_SOLVER_BYTES / 4);
+        assert_eq!(query_budgets(true, 64, None, None).bytes, BYTE_FLOOR);
+        assert_eq!(query_budgets(true, 4, None, None).work, DEFAULT_WORK);
+        let tuned = query_budgets(false, 4, Some(UNBOUNDED), Some(7));
+        assert_eq!((tuned.work, tuned.bytes), (UNBOUNDED, 7));
+    }
 
     #[test]
     fn sweep_cap_floors_at_stock_and_scales_with_source_bytes() {

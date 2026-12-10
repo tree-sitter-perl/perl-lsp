@@ -60,7 +60,7 @@ pub fn conclusion_fingerprint() -> &'static str {
             .iter()
             .map(|f| std::env::var(f).is_ok())
             .collect();
-        fingerprint_with(CONCLUSION_SOURCE_FINGERPRINT, &set)
+        under_budgets(fingerprint_with(CONCLUSION_SOURCE_FINGERPRINT, &set), crate::util::query_budget::configured())
     })
 }
 
@@ -86,6 +86,13 @@ pub fn surface_version() -> &'static str {
 /// The env vars that change what a bake STORES. Consult-side flags do not
 /// belong here — see `conclusion_fingerprint`.
 const BAKE_STEERING_FLAGS: [&str; 2] = ["PERL_LSP_MINT_LINKS", "PERL_LSP_NO_BAKE"];
+
+/// A baked answer is the answer under the query budgets that baked it: one
+/// its budget cut is open there and may be whole under another, so a run
+/// under other budgets reads none of them.
+fn under_budgets(fp: String, budgets: crate::util::query_budget::Budgets) -> String {
+    format!("{fp}+budget={}", budgets.spelled())
+}
 
 /// Split from the env read so the property — a set flag yields a DIFFERENT
 /// fingerprint — is testable. `conclusion_fingerprint` memoizes into a
@@ -114,6 +121,21 @@ mod fingerprint_tests {
     /// `PERL_LSP_MINT_LINKS=1` left a gold row failing for every later run
     /// until the cache was wiped by hand, looking exactly like a code
     /// regression.
+    /// A tuned run never reads answers baked under other budgets, nor a
+    /// default run the tuned one's.
+    #[test]
+    fn the_query_budgets_are_in_the_fingerprint() {
+        use crate::util::query_budget::{Budgets, UNBOUNDED};
+        let default = crate::util::query_budget::configured();
+        let tuned = Budgets { work: 1000, ..default };
+        let fp = |b| under_budgets("abc".to_string(), b);
+        assert_ne!(fp(default), fp(tuned));
+        assert_ne!(fp(default), fp(Budgets { bytes: 7, ..default }));
+        assert_ne!(fp(default), fp(Budgets::UNBOUNDED));
+        assert_ne!(fp(Budgets { work: UNBOUNDED, bytes: 1 }), fp(Budgets { work: 1, bytes: UNBOUNDED }));
+        assert_eq!(fp(default), fp(default));
+    }
+
     #[test]
     fn a_bake_steering_flag_changes_the_fingerprint() {
         let plain = fingerprint_with("abc", &[false, false]);
