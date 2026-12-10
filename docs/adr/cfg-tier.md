@@ -83,6 +83,12 @@ can run anywhere its variables are bound.
   sound reading without knowing which calls run the body
   (`TODO(closure-call-writes)`: the write reaches the variable only where
   the body is called, owned by the whole-program epic).
+  A body made at a point (a closure, not a hoisted sub) that writes a
+  part of the variable (`$self->{k} = …` in a callback) joins no arm for
+  that write: the join is `WritesOpen`, whose arm is the variable where the
+  body was made, read open (a class kept, its slots some of its slots).
+  Read back through the body's own entry, every later read of the place
+  would wait on every callback that writes it (§Safe cuts).
 
 **Captures.** A body says which names it takes from outside it
 (`Scope::captures`: a `Capture { name, from, by }`, stated by the
@@ -249,6 +255,31 @@ the rounds went on to end (`frame.stop_audit.<rule>.held|early`,
 `join.stop_audit.…`): `early` is a rule that would have stopped a pass a
 later round moved, and must stay zero. `{frame,join}.rounds_at_cap` counts
 passes that ran out of rounds.
+
+### Safe cuts
+
+Three rules skip rounds whose answer is known without running them, or
+give up wider than the rounds would end. Each has an A/B switch:
+`PERL_LSP_SAFE_CUTS=0` turns all three off, a comma list (`splat`,
+`callbacks`, `append`) keeps the ones named, unset keeps all.
+
+- **Splat.** What a call passes to a parameter counts only at a call whose
+  argument holds the callable (`received`). That is a question about the
+  argument where the call is made, so it is asked as an identity question
+  in an opaque frame of its own, never under the parameter reader's
+  receiver, arguments or point: asked under them, each reader keyed its own
+  copy, and a reader inside a loop re-asked it every round. Answers are
+  unchanged.
+- **Callbacks.** A closure writing a part of a captured variable opens the
+  variable past the closure (`WritesOpen`, §Later-running bodies) instead
+  of adding an arm that reads back through the closure's entry. Answers
+  widen where such a write stored a known value: the place reads open.
+- **Append.** A push, extend or unshift whose base is the whole value of a
+  loop head still being solved runs once per pass, so the head holds what
+  entered followed by any number of what is added: the least solution of
+  `x = e | x ++ v` is `e ++ v*` (`v* ++ e` for an unshift). An exact list
+  takes that form in one write (`append_on_head`) instead of growing by
+  one slot a round until the union cap merges it. Answers are unchanged.
 
 Joins answer ordinary type queries (hover, completion, narrowing), not only
 diagnostics. A diagnostic that reports on a narrowed type asks

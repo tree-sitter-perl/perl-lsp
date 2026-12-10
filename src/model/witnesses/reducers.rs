@@ -1213,7 +1213,7 @@ pub(super) fn join_arms_at(att: &WitnessAttachment, arms: &[InferredType], order
                 return Some(t);
             }
         }
-        WitnessAttachment::Join { role: super::JoinRole::EntryOpen, .. } => {
+        WitnessAttachment::Join { role: super::JoinRole::EntryOpen | super::JoinRole::WritesOpen, .. } => {
             return crate::model::file_analysis::join_all(arms, order).map(|t| super::mutation_extension::opened(t, order));
         }
         _ => {}
