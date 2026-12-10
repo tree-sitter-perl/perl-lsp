@@ -56,7 +56,7 @@ pub(super) struct SweepAnswers {
     stamp: std::sync::atomic::AtomicU64,
     map: DashMap<
         (std::path::PathBuf, crate::model::witnesses::ConsultVerdictKey),
-        (Arc<crate::model::witnesses::ReducedValue>, crate::model::witnesses::Binders),
+        (Arc<crate::model::witnesses::ReducedValue>, crate::model::witnesses::Binders, crate::util::query_budget::Cost),
     >,
 }
 
@@ -78,7 +78,7 @@ impl SweepAnswers {
         &self,
         path: &std::path::Path,
         key: &crate::model::witnesses::ConsultVerdictKey,
-    ) -> Option<(Arc<crate::model::witnesses::ReducedValue>, crate::model::witnesses::Binders)> {
+    ) -> Option<(Arc<crate::model::witnesses::ReducedValue>, crate::model::witnesses::Binders, crate::util::query_budget::Cost)> {
         self.map
             .get(&(path.to_path_buf(), key.clone()))
             .map(|e| e.value().clone())
@@ -89,9 +89,10 @@ impl SweepAnswers {
         key: &crate::model::witnesses::ConsultVerdictKey,
         value: &crate::model::witnesses::ReducedValue,
         read: crate::model::witnesses::Binders,
+        cost: crate::util::query_budget::Cost,
     ) {
         self.map
-            .insert((path.to_path_buf(), key.clone()), (Arc::new(value.clone()), read));
+            .insert((path.to_path_buf(), key.clone()), (Arc::new(value.clone()), read, cost));
     }
 }
 
@@ -786,7 +787,11 @@ impl ModuleIndex {
         let path = &cached.path;
         let key = self.enrichment_key_memoized(cached);
         if let Some(e) = self.enriched.get(path) {
-            if e.key == key {
+            // A copy is charged to the query that reads it what building it
+            // cost, as any shared answer is; one the asker cannot afford is
+            // built again, and stops where a fresh build stops.
+            if e.key == key && crate::util::query_budget::affords(e.cost) {
+                crate::util::query_budget::charge(e.cost);
                 let hit = e.analysis.clone();
                 drop(e);
                 // LRU touch — a FIFO would let any sweep evict the hot dep
@@ -870,9 +875,17 @@ impl ModuleIndex {
             "overlay.clone_bytes",
             whole.heap_estimate().total() as u64,
         );
+        let start = crate::util::query_budget::used();
         let mut copy: FileAnalysis = (*whole).clone();
         copy.enrich_imported_types_with_keys_for(Some(self), Some(&cached.path));
         let arc = Arc::new(copy);
+        // A spent budget stopped some query of the enrichment: the copy is
+        // that query's path, neither kept nor remembered as a decline.
+        if crate::util::query_budget::spent().is_some() {
+            crate::util::ghost_stats::count("enriched_snapshot.budget_spent");
+            return None;
+        }
+        let cost = crate::util::query_budget::Cost::since(start);
         // Cycle-tainted: some dep declined mid-enrich (mutual imports), so
         // this copy baked a RAW view of that dep. Caching it would serve
         // the degraded answer until an unrelated surface change; serving
@@ -892,7 +905,7 @@ impl ModuleIndex {
         let entry_bytes = if stored.is_some() { bytes } else { 0 };
         self.enriched.insert(
             path.clone(),
-            EnrichedEntry { key, analysis: stored.clone(), bytes: entry_bytes },
+            EnrichedEntry { key, analysis: stored.clone(), bytes: entry_bytes, cost },
         );
         {
             let mut order = self.enriched_order.lock().unwrap();
@@ -1891,4 +1904,6 @@ pub(crate) struct EnrichedEntry {
     /// key: repeat queries skip the deep-copy until the key moves.
     pub analysis: Option<Arc<FileAnalysis>>,
     pub bytes: usize,
+    /// What building it cost the query that built it (`util::query_budget`).
+    pub cost: crate::util::query_budget::Cost,
 }

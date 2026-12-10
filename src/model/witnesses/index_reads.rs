@@ -156,9 +156,10 @@ impl CrossFileLookup for IndexReads<'_> {
         key: &crate::model::witnesses::ConsultVerdictKey,
         value: &crate::model::witnesses::ReducedValue,
         read: crate::model::witnesses::Binders,
+        cost: crate::util::query_budget::Cost,
     ) {
         if let Some(i) = self.inner() {
-            i.remember_sweep_consult(path, key, value, read)
+            i.remember_sweep_consult(path, key, value, read, cost)
         }
     }
 
@@ -188,7 +189,7 @@ impl CrossFileLookup for IndexReads<'_> {
         &self,
         path: &std::path::Path,
         key: &crate::model::witnesses::ConsultVerdictKey,
-    ) -> Option<(Arc<crate::model::witnesses::ReducedValue>, crate::model::witnesses::Binders)> {
+    ) -> Option<(Arc<crate::model::witnesses::ReducedValue>, crate::model::witnesses::Binders, crate::util::query_budget::Cost)> {
         self.inner().and_then(|i| i.sweep_consult_answer(path, key))
     }
     fn candidate_may_declare(&self, cached: &Arc<CachedModule>, name: &str, class: &str) -> bool {

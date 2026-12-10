@@ -78,7 +78,9 @@ pub fn query_sub_return_type(
     // ladder an unresolved `Callee::Function` walks.
     let ctx = context?;
     let ask = super::registry::FreeAsk::Returns { constructs: None };
-    reg.free_name_cross_file(ctx, &[sub_name], &ask, arity_hint, super::reducers::Handed { demand: None, forwarded: false }, receiver, &[], &mut QueryState::new())
+    let mut state = QueryState::new();
+    let t = reg.free_name_cross_file(ctx, &[sub_name], &ask, arity_hint, super::reducers::Handed { demand: None, forwarded: false }, receiver, &[], &mut state);
+    state.answer_type(t, &crate::model::file_analysis::Unordered)
 }
 
 /// How the thing `attachment` names ends — a callable's `SymbolEffects` or
@@ -98,9 +100,12 @@ pub fn query_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Opt
 /// the definitions it runs end. No evidence is the top.
 pub fn query_expr_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Option<&BagContext>) -> Ends {
     let q = ReducerQuery::new(attachment, context);
-    ReducerRegistry::with_defaults()
-        .expr_ends(bag, &q, &mut QueryState::new(), attachment)
-        .unwrap_or(Ends::all())
+    let mut state = QueryState::new();
+    let ends = ReducerRegistry::with_defaults().expr_ends(bag, &q, &mut state, attachment);
+    match state.cut_short() {
+        true => Ends::all(),
+        false => ends.unwrap_or(Ends::all()),
+    }
 }
 
 /// The type the declaration bounding `att` states, its alias edge chased:
@@ -151,7 +156,9 @@ pub fn query_variable_place(
 ) -> Option<InferredType> {
     let reg = ReducerRegistry::with_defaults();
     let mut state = QueryState::new();
-    reg.query_variable_place(bag, ctx, place, Some(point), None, &mut state)
+    let t = reg.query_variable_place(bag, ctx, place, Some(point), None, &mut state);
+    state
+        .answer_type(t, &crate::model::file_analysis::Unordered)
         .map(|t| super::registry::settle_invocant(state.leaving(t), &None, Some(ctx)))
 }
 
@@ -172,6 +179,8 @@ pub fn query_variable_type(
 ) -> Option<InferredType> {
     let reg = ReducerRegistry::with_defaults();
     let mut state = QueryState::new();
-    reg.query_variable_with_visited(bag, ctx, var, scope, point, None, &mut state)
+    let t = reg.query_variable_with_visited(bag, ctx, var, scope, point, None, &mut state);
+    state
+        .answer_type(t, &crate::model::file_analysis::Unordered)
         .map(|t| super::registry::settle_invocant(state.leaving(t), &None, Some(ctx)))
 }

@@ -93,7 +93,12 @@ pub struct WitnessBag {
 /// hashes a whole attachment several times, and under std's SipHash that
 /// was 15% of one; this hasher is seeded per process, so the keys a source
 /// file chooses still cannot aim at a bucket.
-pub(crate) type QueryMap<K, V> = HashMap<K, V, ahash::RandomState>;
+/// The solver's hasher: seeded the same in every process, so a map whose
+/// order reaches the work a query does walks it the same way every run and
+/// a budget cuts the same query in the same place (`util::query_budget`).
+pub(crate) type FixedState = std::hash::BuildHasherDefault<ahash::AHasher>;
+
+pub(crate) type QueryMap<K, V> = HashMap<K, V, FixedState>;
 
 /// One process-wide counter for every generation stamp, so two stamped
 /// stores never share a value unless their content is the same.
@@ -484,6 +489,11 @@ impl WitnessBag {
         self.index.get(att).into_iter().flatten().map(|&i| &self.witnesses[i])
     }
 
+    /// How many witnesses `att` carries: a hop's work (`util::query_budget`).
+    pub fn witness_count(&self, att: &WitnessAttachment) -> usize {
+        self.index.get(att).map_or(0, |v| v.len())
+    }
+
     /// The values written to `place` that a read at `read` sees, as the
     /// spans of the expressions written: the latest point write the read
     /// reaches, and the regions opened after it that hold the read. It is
@@ -757,3 +767,5 @@ mod loop_stops_tests;
 mod effect_tests;
 #[cfg(test)]
 mod read_marks_tests;
+#[cfg(test)]
+mod budget_tests;

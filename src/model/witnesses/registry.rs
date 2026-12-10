@@ -370,7 +370,7 @@ struct ClosedFrame {
     cuts: Vec<CutRead>,
 }
 
-type ClosedFrames = std::collections::HashMap<u32, ClosedFrame>;
+type ClosedFrames = std::collections::HashMap<u32, ClosedFrame, super::FixedState>;
 
 impl ChaseTrace {
     /// The binders this answer is a function of, among those a memo keys
@@ -413,6 +413,10 @@ pub struct ChaseEffect {
     pub reads: super::Binders,
     pub through_invocant: bool,
     pub truncated: bool,
+    /// The query's own budget ran out (`util::query_budget`): the answer is
+    /// open, and is the answer under those budgets, so unlike `truncated` it
+    /// is remembered and baked like any other.
+    pub cut: bool,
 }
 
 impl ChaseEffect {
@@ -594,7 +598,7 @@ struct FoldMemo {
     /// query that can reach an index. `Some`: a pass's, which admits exactly
     /// one bag under exactly one lookup (`FoldMemoScope::for_pass`).
     owner: Option<PassOwner>,
-    answers: super::QueryMap<MemoKey, (MemoAnswer, std::sync::Arc<ChaseTrace>)>,
+    answers: super::QueryMap<MemoKey, (MemoAnswer, std::sync::Arc<ChaseTrace>, Paid)>,
     /// Estimated bytes `answers` holds (`fold_memo_entry_bytes`).
     bytes: usize,
     /// Keys whose root query is being computed beneath the current one: a
@@ -604,6 +608,43 @@ struct FoldMemo {
     /// reading (`ReadAudit`): what a miss is served from, or under
     /// `PERL_LSP_READ_AUDIT` scored against.
     audit: ReadAudit,
+}
+
+/// What computing a shared answer spent, and whether its query's own budget
+/// cut it. A hit charges the cost again, as the effect is replayed, so whether
+/// a query is cut never turns on which query filled the memo first
+/// (`docs/adr/answer-memo.md` §Query budgets).
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Paid {
+    cost: crate::util::query_budget::Cost,
+    /// A whole query's answer, cut by that query's budget: the answer to
+    /// that question asked afresh as a whole query under those budgets, and
+    /// to nothing else.
+    cut_under: Option<crate::util::query_budget::Budgets>,
+}
+
+impl Paid {
+    pub(super) fn of(cost: crate::util::query_budget::Cost) -> Paid {
+        Paid { cost, cut_under: None }
+    }
+
+    /// The asker may take it: charging its cost leaves the asker's budget
+    /// standing, so a fresh walk would have finished it too. One that would
+    /// not is walked instead, and stops where a fresh walk stops.
+    pub(super) fn servable(self) -> bool {
+        match self.cut_under {
+            Some(budgets) => crate::util::query_budget::fresh() && crate::util::query_budget::limits() == budgets,
+            None => crate::util::query_budget::affords(self.cost),
+        }
+    }
+
+    pub(super) fn charge(self) {
+        crate::util::query_budget::charge(self.cost);
+    }
+
+    pub(super) fn cost(self) -> crate::util::query_budget::Cost {
+        self.cost
+    }
 }
 
 /// What one memo entry holds: an attachment's answer, a `SlotWrites`
@@ -696,6 +737,7 @@ struct ReadAuditEntry {
     value: std::sync::Arc<ReducedValue>,
     effect: std::sync::Arc<ChaseTrace>,
     asked: BoundTo,
+    paid: Paid,
 }
 
 /// The fold memo again, by recorded reads: each answer filed under its
@@ -723,13 +765,14 @@ impl ReadAudit {
                 value: std::sync::Arc::clone(&hit.value),
                 effect: std::sync::Arc::clone(&hit.effect),
                 asked: hit.asked.clone(),
+                paid: hit.paid,
             }))
         })
     }
 
     /// File an answer; returns the bytes the index grew by
     /// (`read_audit_entry_bytes`), net of an entry it replaced.
-    fn insert(&mut self, fk: &FoldMemoKey, bag: usize, value: &std::sync::Arc<ReducedValue>, effect: &std::sync::Arc<ChaseTrace>) -> isize {
+    fn insert(&mut self, fk: &FoldMemoKey, bag: usize, value: &std::sync::Arc<ReducedValue>, effect: &std::sync::Arc<ChaseTrace>, paid: Paid) -> isize {
         let read = effect.keyed_reads();
         let by_read = self.answers.entry(audit_base(fk, bag)).or_default();
         let at = match by_read.iter().position(|(b, _)| *b == read) {
@@ -743,6 +786,7 @@ impl ReadAudit {
             value: std::sync::Arc::clone(value),
             effect: std::sync::Arc::clone(effect),
             asked: bound_to(fk, KEYED_BINDERS),
+            paid,
         };
         let charge = read_audit_entry_bytes(fk) as isize;
         match by_read[at].1.insert(bound_to(fk, read), entry) {
@@ -1013,12 +1057,12 @@ pub(crate) fn without_fold_memo<R>(f: impl FnOnce() -> R) -> R {
 /// its memo open; `control` re-runs the pass with no memo and no resolution
 /// session, so nothing the shared arm stored can answer it.
 pub(crate) fn check_pass_equiv<T: PartialEq + std::fmt::Debug>(lane: &str, shared: &T, control: impl FnOnce() -> T) {
-    let truncations_before = QUERY_REC_TRUNCATIONS.with(|c| c.get());
+    let truncations_before = query_rec_truncations();
     let control = without_fold_memo(|| super::session::without_session(control));
     // Without the memo a long chain re-walks its prefix and hits the depth
     // cap where the shared pass does not; a capped control is incomplete,
     // so it proves nothing either way.
-    if QUERY_REC_TRUNCATIONS.with(|c| c.get()) > truncations_before {
+    if query_rec_truncations() > truncations_before {
         crate::util::ghost_stats::count("fold_memo.equiv.pass_control_truncated");
         return;
     }
@@ -1105,12 +1149,14 @@ fn fold_memo_probe(
         crate::util::ghost_stats::count("fold_memo.hit_on_path");
         return Err(None);
     }
-    let Some((MemoAnswer::Reduced(cached), effect)) = hit else {
+    let hit = hit.filter(|(_, _, paid)| paid.servable());
+    let Some((MemoAnswer::Reduced(cached), effect, paid)) = hit else {
         // The audit is the check of this lookup: under it the found answer
         // is scored against a fresh solve instead of served.
         if read_keyed_on() && !super::read_audit::enabled() && !state.on_path(key) {
             let found = with_current_memo(&stamp, |memo| memo.audit.find(&fk, key.0, SHARED_ONLY_UNDER_ONE_DEMAND)).flatten();
-            if let Some(found) = found {
+            if let Some(found) = found.filter(|found| found.paid.servable()) {
+                found.paid.charge();
                 crate::util::ghost_stats::count("fold_memo.read_keyed_hit");
                 if crate::util::ghost_stats::enabled() {
                     let apart = binders_apart(&found.asked, &bound_to(&fk, KEYED_BINDERS));
@@ -1127,6 +1173,7 @@ fn fold_memo_probe(
         return Err(Some(Box::new(FoldPending { stamp, fk, bag: key.0, audited })));
     };
     crate::util::ghost_stats::count("fold_memo.hit");
+    paid.charge();
     state.replay_hit(Some(q), &effect, Taint::CLEAN);
     state.memo.insert((key.clone(), q.keyed().args_key()), (std::sync::Arc::clone(&cached), effect, Taint::CLEAN));
     Ok(cached)
@@ -1203,6 +1250,7 @@ fn fold_memo_store(
     q: &ReducerQuery,
     result: &std::sync::Arc<ReducedValue>,
     effect: &std::sync::Arc<ChaseTrace>,
+    paid: Paid,
 ) {
     // A walk out of consult budget answers from what it already had, which
     // no cut records; the budget never comes back within a walk, so "still
@@ -1226,15 +1274,15 @@ fn fold_memo_store(
         // the memo, and clearing the memo clears it.
         FOLD_MEMO.with(|m| {
             if let Some(memo) = m.borrow_mut().as_mut().filter(|memo| stamp.matches(memo)) {
-                let grew = memo.audit.insert(&fk, bag, result, effect);
+                let grew = memo.audit.insert(&fk, bag, result, effect, paid);
                 memo.bytes = memo.bytes.saturating_add_signed(grew);
             }
         });
     }
-    fold_memo_insert(&stamp, MemoKey::Fold(fk), MemoAnswer::Reduced(std::sync::Arc::clone(result)), effect);
+    fold_memo_insert(&stamp, MemoKey::Fold(fk), MemoAnswer::Reduced(std::sync::Arc::clone(result)), effect, paid);
 }
 
-fn fold_memo_insert(stamp: &FoldMemoStamp, fk: MemoKey, answer: MemoAnswer, effect: &std::sync::Arc<ChaseTrace>) {
+fn fold_memo_insert(stamp: &FoldMemoStamp, fk: MemoKey, answer: MemoAnswer, effect: &std::sync::Arc<ChaseTrace>, paid: Paid) {
     FOLD_MEMO.with(|m| {
         if let Some(memo) = m.borrow_mut().as_mut().filter(|memo| stamp.matches(memo)) {
             let charge = fold_memo_entry_bytes(&fk, &answer, effect);
@@ -1243,8 +1291,8 @@ fn fold_memo_insert(stamp: &FoldMemoStamp, fk: MemoKey, answer: MemoAnswer, effe
                 memo.clear();
             }
             crate::util::ghost_stats::count("fold_memo.store");
-            let replaced = memo.answers.insert(fk.clone(), (answer, std::sync::Arc::clone(effect)));
-            let freed = replaced.map_or(0, |(old, old_effect)| fold_memo_entry_bytes(&fk, &old, &old_effect));
+            let replaced = memo.answers.insert(fk.clone(), (answer, std::sync::Arc::clone(effect), paid));
+            let freed = replaced.map_or(0, |(old, old_effect, _)| fold_memo_entry_bytes(&fk, &old, &old_effect));
             memo.bytes = memo.bytes + charge - freed;
         }
     });
@@ -1282,7 +1330,8 @@ fn slot_owners_lookup(bag: &WitnessBag, q: &ReducerQuery, bucket: &WitnessAttach
             return SlotOwnersLookup::Reentered;
         }
         match memo.answers.get(&MemoKey::Fold(fk.clone())) {
-            Some((MemoAnswer::SlotOwners(index), effect)) => {
+            Some((MemoAnswer::SlotOwners(index), effect, paid)) if paid.servable() => {
+                paid.charge();
                 SlotOwnersLookup::Hit(std::sync::Arc::clone(index), std::sync::Arc::clone(effect))
             }
             _ => SlotOwnersLookup::Miss(stamp, fk),
@@ -1325,6 +1374,8 @@ pub(crate) enum KeyOwnersLookup {
 pub(crate) struct KeyOwnersSlot {
     stamp: FoldMemoStamp,
     key: MemoKey,
+    /// The meter when the question was asked: the answer's cost.
+    start: crate::util::query_budget::Cost,
 }
 
 /// A key-owner question asked of another file under `idx`: answered from a
@@ -1339,8 +1390,11 @@ pub(crate) fn key_owners_lookup(
     let stamp = FoldMemoStamp { generation: None, parents_generation: None, epoch: Some(idx.resolution_epoch()) };
     let key = MemoKey::KeyOwners(question.clone());
     with_current_memo(&stamp, |memo| match memo.answers.get(&key) {
-        Some((MemoAnswer::KeyOwners(entry), _)) => KeyOwnersLookup::Hit(std::sync::Arc::clone(entry)),
-        _ => KeyOwnersLookup::Miss(KeyOwnersSlot { stamp, key }),
+        Some((MemoAnswer::KeyOwners(entry), _, paid)) if paid.servable() => {
+            paid.charge();
+            KeyOwnersLookup::Hit(std::sync::Arc::clone(entry))
+        }
+        _ => KeyOwnersLookup::Miss(KeyOwnersSlot { stamp, key, start: crate::util::query_budget::used() }),
     })
     .unwrap_or(KeyOwnersLookup::Unshared)
 }
@@ -1352,11 +1406,14 @@ pub(crate) fn key_owners_remember(
     slot: KeyOwnersSlot,
     entry: crate::model::file_analysis::KeyOwnersEntry,
 ) {
-    if slot.stamp.epoch != Some(idx.resolution_epoch()) {
+    // A spent budget stopped some frame of the query since: what it
+    // reached is its path's, never shared.
+    if slot.stamp.epoch != Some(idx.resolution_epoch()) || crate::util::query_budget::spent().is_some() {
         return;
     }
     let no_effect = std::sync::Arc::new(ChaseTrace::default());
-    fold_memo_insert(&slot.stamp, slot.key, MemoAnswer::KeyOwners(std::sync::Arc::new(entry)), &no_effect);
+    let paid = Paid::of(crate::util::query_budget::Cost::since(slot.start));
+    fold_memo_insert(&slot.stamp, slot.key, MemoAnswer::KeyOwners(std::sync::Arc::new(entry)), &no_effect, paid);
 }
 
 /// A frame's computed subtree (`QueryState::frame`).
@@ -1376,6 +1433,7 @@ struct Framed<T> {
 /// has solved its recursion (`QueryState::promote_solved`).
 struct SolvedInside {
     cut: u32,
+    paid: Paid,
     fold_key: Box<FoldPending>,
     value: std::sync::Arc<ReducedValue>,
     effect: std::sync::Arc<ChaseTrace>,
@@ -1413,6 +1471,15 @@ enum EndsWalk {
 /// when the top-level query returns, so it never leaks state across
 /// queries whose context (scopes / module_index) differs.
 pub(super) struct QueryState {
+    /// The query's work and byte meters, or a share of the enclosing
+    /// query's (`util::query_budget`).
+    budget: crate::util::query_budget::QueryGuard,
+    /// This state opened the meter: its answer is the query's, open where
+    /// the budget stopped it.
+    meter_root: bool,
+    /// Its first frame is the whole question (`for_query`), so that frame's
+    /// answer, cut by the query's own budget, is the query's answer.
+    whole_query: bool,
     visited: VisitedSet,
     /// The cross-file fan-outs on the current path, and the answers of those
     /// already walked this query (`fan_out_node`). The bag-free twins of
@@ -1481,33 +1548,33 @@ pub(super) struct QueryState {
     open_joins: Vec<u32>,
     /// What an open join answers to a recurring arm chased again
     /// (`rechase_recurring`), by its path position.
-    join_seeds: std::collections::HashMap<u32, InferredType>,
+    join_seeds: std::collections::HashMap<u32, InferredType, super::FixedState>,
     /// Frames a cycle closed at after running through a join opened above
     /// them: a read inside a loop that the loop's recurrence runs through.
-    recurs_at: std::collections::HashSet<u32>,
+    recurs_at: std::collections::HashSet<u32, super::FixedState>,
     /// What such a frame answers to its own recurrence while it is asked
     /// again (`query_rec`'s pass), by its path position.
-    frame_seeds: std::collections::HashMap<u32, InferredType>,
+    frame_seeds: std::collections::HashMap<u32, InferredType, super::FixedState>,
     /// The name a frame's value is held by beneath it, by its path
     /// position: what its own cycle answers, and its passes' seeds carry.
-    frame_names: std::collections::HashMap<u32, u32>,
+    frame_names: std::collections::HashMap<u32, u32, super::FixedState>,
     /// The mark of each named pass's first round (`round_begins`), while
     /// the rounds' questions are logged (`loop_stops`): the frame's first
     /// answer, from where its name was first handed out.
-    first_rounds: std::collections::HashMap<u32, u64>,
+    first_rounds: std::collections::HashMap<u32, u64, super::FixedState>,
     /// How many passes this query has named (`name_pass`).
     passes_named: u32,
     /// Remembered answers that hold a pass by name, by the pass, as indices
     /// into `holder_table`: when it closes, each hold becomes the pass's
     /// value (`close_pass`).
-    holders: std::collections::HashMap<u32, Vec<u32>>,
+    holders: std::collections::HashMap<u32, Vec<u32>, super::FixedState>,
     /// Each remembered answer that has held a pass, once, so a pass's list
     /// is a list of small ids that dedup without hashing a key.
     holder_table: Vec<Holder>,
     /// What each holder's answer is the value of (`RecName`), by its id:
     /// what a recursion its pass closes into is written by.
     holder_names: Vec<Option<crate::model::file_analysis::DefName>>,
-    holder_ids: std::collections::HashMap<Holder, u32, ahash::RandomState>,
+    holder_ids: std::collections::HashMap<Holder, u32, crate::model::witnesses::FixedState>,
     /// `Holder::Candidate`'s answers, by index; `None` once remembered.
     unsettled_candidates: Vec<Option<UnsettledCandidate>>,
     /// Effect answers memoized while a frame on the path was assumed to have
@@ -1521,7 +1588,7 @@ pub(super) struct QueryState {
     /// Where each open frame's records in `solved_inside` begin, by
     /// position: a pass round its recurrence forgets the records of the
     /// pass before (`forget_solved_since`).
-    solved_marks: std::collections::HashMap<u32, usize>,
+    solved_marks: std::collections::HashMap<u32, usize, super::FixedState>,
     /// A pass round a recurrence ended short of its fixed point beneath the
     /// frame being answered (a pass limit, a pass refused for depth, an arm
     /// left untyped): its answer is what this path reached, which a fresh
@@ -1529,17 +1596,17 @@ pub(super) struct QueryState {
     /// like the cut mark and replayed by a memo hit (`short_keys`).
     short: bool,
     /// The remembered answers computed short.
-    short_keys: std::collections::HashSet<PathMemoKey, ahash::RandomState>,
+    short_keys: std::collections::HashSet<PathMemoKey, crate::model::witnesses::FixedState>,
     /// The expressions `expr_ends` is inside, by bag. Its own cycle guard:
     /// the effect walk follows edges `query_rec` never frames, and a span
     /// that several nodes collapse onto (a macro expansion) edges to itself.
-    ends_path: std::collections::HashSet<(usize, WitnessAttachment), ahash::RandomState>,
+    ends_path: std::collections::HashSet<(usize, WitnessAttachment), crate::model::witnesses::FixedState>,
     /// The frames on the path, by position: each one's serial.
     path_frames: Vec<u32>,
     /// The serial the next path frame takes; never reused within a query.
     next_serial: u32,
     /// The open frames a cycle has closed at.
-    cut_frames: std::collections::HashSet<u32, ahash::RandomState>,
+    cut_frames: std::collections::HashSet<u32, crate::model::witnesses::FixedState>,
     /// Those of them that have closed since, with what each had read: what
     /// an answer cut at one owes (`EffectFrame::absorb_cut`).
     closed: ClosedFrames,
@@ -1572,6 +1639,7 @@ struct UnsettledCandidate {
     /// The binders the key holds: the passes it waits on may yet read any.
     keyed: super::Binders,
     effect: Option<std::sync::Arc<ChaseTrace>>,
+    paid: Paid,
 }
 
 /// What closing a pass reads beside the values: the order its joins are
@@ -1724,7 +1792,7 @@ impl QueryState {
             self.owe_cut_at(at, q);
             return Err(at);
         }
-        let truncations_before = QUERY_REC_TRUNCATIONS.with(|c| c.get());
+        let truncations_before = query_rec_truncations();
         let (pos, outer_low) = self.enter_frame();
         let outer_short = std::mem::replace(&mut self.short, false);
         path(self).insert(key.clone(), pos);
@@ -1982,17 +2050,19 @@ impl QueryState {
         path: &std::path::Path,
         memo_q: &ReducerQuery,
         key: &super::ConsultVerdictKey,
+        cost: crate::util::query_budget::Cost,
         value: &ReducedValue,
         read: super::Binders,
         effect: Option<std::sync::Arc<ChaseTrace>>,
     ) {
+        let paid = Paid::of(cost);
         let named = match value {
             ReducedValue::Type(t) if !self.frame_names.is_empty() => t.passes_named(),
             ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => Vec::new(),
         };
         if named.is_empty() {
-            super::session::remember_candidate_answer(idx, path, memo_q, value, read, effect);
-            idx.remember_sweep_consult(path, key, value, read);
+            super::session::remember_candidate_answer(idx, path, memo_q, value, read, effect, paid);
+            remember_sweep(idx, path, key, value, read, paid);
             return;
         }
         let at = self.unsettled_candidates.len();
@@ -2002,6 +2072,7 @@ impl QueryState {
             value: std::sync::Arc::new(value.clone()),
             keyed: memo_q.passed().intersect(KEYED_BINDERS),
             effect,
+            paid,
         }));
         let id = self.holder_id(Holder::Candidate(at), || None);
         for pass in named {
@@ -2094,8 +2165,8 @@ impl QueryState {
                     match (settled, self.unsettled_candidates[*i].take()) {
                         (true, Some(c)) => {
                             if let Some(idx) = closing.index {
-                                super::session::remember_candidate_verdict(idx, &c.path, &c.key, &now, c.keyed, c.effect.clone());
-                                idx.remember_sweep_consult(&c.path, &c.key, &now, c.keyed);
+                                super::session::remember_candidate_verdict(idx, &c.path, &c.key, &now, c.keyed, c.effect.clone(), c.paid);
+                                remember_sweep(idx, &c.path, &c.key, &now, c.keyed, c.paid);
                             }
                         }
                         (false, Some(c)) => self.unsettled_candidates[*i] = Some(UnsettledCandidate { value: now, ..c }),
@@ -2240,7 +2311,7 @@ impl QueryState {
         self.path_len -= 1;
         let low = self.low_cut;
         self.low_cut = outer_low.min(low);
-        let taint = if low == Taint::TRUNCATED || QUERY_REC_TRUNCATIONS.with(|c| c.get()) > truncations_before {
+        let taint = if low == Taint::TRUNCATED || query_rec_truncations() > truncations_before {
             Taint::TRUNCATED
         } else if low < pos {
             Taint::PATH
@@ -2275,7 +2346,7 @@ impl QueryState {
             crate::util::ghost_stats::count("fold_memo.solved_shared");
             // The frames it was cut at have all closed: it reads what they read.
             let effect = self.settled(&solved.effect);
-            fold_memo_store(solved.fold_key, q, &solved.value, &effect);
+            fold_memo_store(solved.fold_key, q, &solved.value, &effect, solved.paid);
         }
         self.solved_inside.extend(kept);
     }
@@ -2306,7 +2377,11 @@ impl QueryState {
     }
 
     pub(super) fn new() -> Self {
+        let budget = crate::util::query_budget::enter();
         QueryState {
+            budget,
+            meter_root: crate::util::query_budget::outermost(),
+            whole_query: false,
             visited: Default::default(),
             fan_outs: Default::default(),
             fan_out_memo: Default::default(),
@@ -2317,20 +2392,20 @@ impl QueryState {
             effects: vec![EffectFrame::new(0, 0, super::Binders::NONE)],
             opaque_frames: 0,
             open_joins: Vec::new(),
-            join_seeds: std::collections::HashMap::new(),
-            recurs_at: std::collections::HashSet::new(),
-            frame_seeds: std::collections::HashMap::new(),
-            frame_names: std::collections::HashMap::new(),
-            first_rounds: std::collections::HashMap::new(),
+            join_seeds: Default::default(),
+            recurs_at: Default::default(),
+            frame_seeds: Default::default(),
+            frame_names: Default::default(),
+            first_rounds: Default::default(),
             passes_named: 0,
-            holders: std::collections::HashMap::new(),
+            holders: Default::default(),
             holder_table: Vec::new(),
             holder_names: Vec::new(),
             holder_ids: Default::default(),
             unsettled_candidates: Vec::new(),
             assumed: Vec::new(),
             solved_inside: Vec::new(),
-            solved_marks: std::collections::HashMap::new(),
+            solved_marks: Default::default(),
             short: false,
             short_keys: Default::default(),
             cut_at: Default::default(),
@@ -2531,7 +2606,26 @@ impl QueryState {
     pub(super) fn for_query(q: &ReducerQuery) -> Self {
         let mut s = Self::new();
         s.effects[0].query = query_id(q);
+        s.whole_query = true;
+        if s.meter_root && crate::util::query_budget::trace_enabled() {
+            s.budget.label(format!("{:?}", q.attachment));
+        }
         s
+    }
+
+    /// The query's budget stopped it: its answer is what it proved, open
+    /// (`T|…`). A state nested in another query answers a frame of that
+    /// one's, which the asker opens.
+    pub(super) fn cut_short(&self) -> bool {
+        self.meter_root && crate::util::query_budget::spent().is_some()
+    }
+
+    /// `t` as this state's query answers it (`cut_short`).
+    pub(super) fn answer_type(&self, t: Option<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
+        if !self.cut_short() {
+            return t;
+        }
+        Some(t.map_or(InferredType::Unknown, |t| crate::model::file_analysis::join(&t, &InferredType::Unknown, order)))
     }
 
     /// The whole query's effect: its own frame, with every closed frame folded in.
@@ -2960,6 +3054,64 @@ const QUERY_REC_DEPTH_CAP: u32 = 512;
 /// What a question nothing answers gets: nothing, except a question of how
 /// something ends, whose "no evidence" is a value of its own, the top
 /// (`docs/adr/cfg-tier.md` §Effects: bottom and top are never conflated).
+/// File a candidate's verdict in the sweep tier, unless a spent budget may
+/// have stopped some frame of it: that is its query's path, no file's.
+fn remember_sweep(
+    idx: &dyn crate::model::file_analysis::CrossFileLookup,
+    path: &std::path::Path,
+    key: &super::ConsultVerdictKey,
+    value: &ReducedValue,
+    read: super::Binders,
+    paid: Paid,
+) {
+    if crate::util::query_budget::spent().is_none() {
+        idx.remember_sweep_consult(path, key, value, read, paid.cost());
+    }
+}
+
+/// Count a query its budget stopped, by the lane that ran out and the kind
+/// of attachment it asked.
+pub(super) fn note_cut(att: &WitnessAttachment) {
+    let Some(lane) = crate::util::query_budget::spent() else { return };
+    if !crate::util::ghost_stats::enabled() {
+        return;
+    }
+    let shown = format!("{att:?}");
+    let kind = shown.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("");
+    crate::util::ghost_stats::count(&format!("budget.cut.{}.{kind}", lane.name()));
+}
+
+/// `v`, what a query its budget stopped had proven, as that query answers
+/// it: joined with what nothing could name (`T|…`).
+fn opened(q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
+    match v {
+        ReducedValue::Type(t) => ReducedValue::Type(crate::model::file_analysis::join(&t, &InferredType::Unknown, class_order(q))),
+        ReducedValue::None if q.attachment.asks_effects() => ReducedValue::Effects(super::types::Ends::all()),
+        ReducedValue::None => ReducedValue::Type(InferredType::Unknown),
+        ReducedValue::Effects(_) => ReducedValue::Effects(super::types::Ends::all()),
+        v @ ReducedValue::FactMap(_) => v,
+    }
+}
+
+/// The bytes a fresh reduction charges: its answer, one node per node of
+/// the type it carries, and the per-query memo entry it is filed under.
+fn answer_bytes(v: &ReducedValue) -> u64 {
+    const NODE: u64 = 64;
+    const ENTRY: u64 = (std::mem::size_of::<PathMemoKey>() + std::mem::size_of::<MemoEntry>()) as u64;
+    let nodes = match v {
+        ReducedValue::Type(t) => {
+            let mut n = 0u64;
+            t.any_node(&mut |_| {
+                n += 1;
+                false
+            });
+            n
+        }
+        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => 0,
+    };
+    std::mem::size_of::<ReducedValue>() as u64 + nodes * NODE + ENTRY
+}
+
 fn no_answer(q: &ReducerQuery) -> ReducedValue {
     if q.attachment.asks_effects() {
         ReducedValue::Effects(super::types::Ends::all())
@@ -2988,7 +3140,7 @@ thread_local! {
 /// difference across a region: a rise means an answer computed inside it
 /// depended on how deep the region was entered.
 pub(crate) fn query_rec_truncations() -> u64 {
-    QUERY_REC_TRUNCATIONS.with(|c| c.get())
+    QUERY_REC_TRUNCATIONS.with(|c| c.get()) + crate::util::query_budget::cuts()
 }
 
 #[cfg(test)]
@@ -3251,13 +3403,19 @@ impl ReducerRegistry {
         bag: &WitnessBag,
         q: &ReducerQuery,
     ) -> (ReducedValue, Option<Vec<super::ConclusionKey>>, ChaseEffect) {
-        let truncations_before = QUERY_REC_TRUNCATIONS.with(|c| c.get());
+        let depth_cuts_before = QUERY_REC_TRUNCATIONS.with(|c| c.get());
+        let budget_cuts_before = crate::util::query_budget::cuts();
+        let outermost = !crate::util::query_budget::metering();
         let (out, effect) = self.query_effect(bag, q);
+        let budget_cut = crate::util::query_budget::cuts() != budget_cuts_before;
+        // A cut nested in another query stopped one frame of that query's,
+        // which no consumer may keep, as it may keep no depth-capped one.
         let chase = ChaseEffect {
             exits: effect.exits,
             reads: effect.reads,
             through_invocant: effect.through_invocant,
-            truncated: QUERY_REC_TRUNCATIONS.with(|c| c.get()) != truncations_before,
+            truncated: QUERY_REC_TRUNCATIONS.with(|c| c.get()) != depth_cuts_before || (budget_cut && !outermost),
+            cut: budget_cut && outermost,
         };
         if effect.poison || effect.rungs.is_empty() {
             return (out, None, chase);
@@ -3337,6 +3495,13 @@ impl ReducerRegistry {
         let out = match (*self.query_rec(bag, q, &mut state)).clone() {
             ReducedValue::Type(t) => ReducedValue::Type(state.leaving(t)),
             out => out,
+        };
+        let out = match state.cut_short() {
+            true => {
+                note_cut(&q.attachment);
+                opened(q, out)
+            }
+            false => out,
         };
         let effect = state.into_effect(q);
         if top_moc {
@@ -3470,6 +3635,17 @@ impl ReducerRegistry {
             QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
             return std::sync::Arc::new(no_answer(q));
         }
+        // The query's budget ran out: every frame still open answers what
+        // it has, and no frame opens. Marked as the depth cap marks, so no
+        // frame above is remembered past the query; the query's own answer
+        // is opened where it is made (`QueryState::cut_short`).
+        if crate::util::query_budget::spent().is_some() {
+            state.poison();
+            state.settle_pending_reads(q);
+            state.low_cut = Taint::TRUNCATED;
+            QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
+            return std::sync::Arc::new(no_answer(q));
+        }
         let key = visited_key(bag, q);
         let memo_key = (key.clone(), q.keyed().args_key());
         // Memo hit: this key was fully resolved earlier in THIS query. A
@@ -3491,6 +3667,10 @@ impl ReducerRegistry {
             }
             Err(fold_key) => fold_key,
         };
+        let start = crate::util::query_budget::used();
+        let cuts_before = crate::util::query_budget::cuts();
+        let depth_cuts_before = QUERY_REC_TRUNCATIONS.with(|c| c.get());
+        crate::util::query_budget::charge_work(bag.witness_count(&q.attachment) as u64);
         // A cut closing at an open join is a loop's recurrence on itself
         // (`docs/adr/cfg-tier.md` §Loops).
         let joined = matches!(q.attachment, WitnessAttachment::Join { .. });
@@ -3520,6 +3700,7 @@ impl ReducerRegistry {
                 None => result,
             };
             state.settle_invocant_read(q, &result);
+            crate::util::query_budget::charge_bytes(answer_bytes(&result));
             if joined {
                 state.open_joins.pop();
             }
@@ -3564,6 +3745,19 @@ impl ReducerRegistry {
                 return std::sync::Arc::new(ReducedValue::Type(InferredType::pending(name, None)));
             }
         };
+        let paid = Paid::of(crate::util::query_budget::Cost::since(start));
+        // The whole query's frame, stopped by the query's own budget and by
+        // nothing else: its answer is the query's under that budget, open,
+        // and is remembered like any whole answer.
+        let own_cut = state.whole_query
+            && state.meter_root
+            && state.path_len == 1
+            && crate::util::query_budget::cuts() != cuts_before
+            && QUERY_REC_TRUNCATIONS.with(|c| c.get()) == depth_cuts_before;
+        let result = match own_cut {
+            true => std::sync::Arc::new(opened(q, (*result).clone())),
+            false => result,
+        };
         // A cycle closed at this frame or beneath it is part of this key's
         // own answer: a fresh query of the key cuts in the same place.
         state.promote_solved(q, taint, solved_mark);
@@ -3571,9 +3765,10 @@ impl ReducerRegistry {
             pending.audit(q, &result, &state.settled(&effect), taint == Taint::CLEAN);
         }
         match (fold_key, taint) {
-            (Some(fk), Taint::CLEAN) => fold_memo_store(fk, q, &result, &state.settled(&effect)),
+            (Some(fk), Taint::CLEAN) => fold_memo_store(fk, q, &result, &state.settled(&effect), paid),
+            (Some(fk), _) if own_cut => fold_memo_store(fk, q, &result, &state.settled(&effect), Paid { cut_under: Some(crate::util::query_budget::limits()), ..paid }),
             (Some(fold_key), Taint::PATH) if cut != Taint::TRUNCATED && !short => {
-                state.solved_inside.push(SolvedInside { cut, fold_key, value: std::sync::Arc::clone(&result), effect: std::sync::Arc::clone(&effect) })
+                state.solved_inside.push(SolvedInside { cut, paid, fold_key, value: std::sync::Arc::clone(&result), effect: std::sync::Arc::clone(&effect) })
             }
             _ => {}
         }
@@ -3664,6 +3859,11 @@ impl ReducerRegistry {
         let mut solved = false;
         let mut stopped = None;
         while rounds < MAX_LOOP_PASSES {
+            // A spent budget answers no further round: what the rounds so
+            // far reached is all the frame has.
+            if crate::util::query_budget::spent().is_some() {
+                break;
+            }
             rounds += 1;
             let round = (stops != LoopStops::Off).then(|| crate::model::file_analysis::round_begins(name));
             state.forget_solved_since(pos);
@@ -4272,6 +4472,9 @@ impl ReducerRegistry {
         };
         for cached in candidates.iter() {
             state.set_open_reads_aside(q, held);
+            // What this candidate's answer costs, from here to where it is
+            // remembered: what a hit on it charges again.
+            let cand_start = crate::util::query_budget::used();
             // Rehydrate the target file's bag if its resident copy
             // was Slice-2-evicted; the cross-file chase reads its
             // witnesses (`docs/adr/memory-slice-2-lru.md`).
@@ -4314,8 +4517,9 @@ impl ReducerRegistry {
             // A hit in either memo tier reads what the answer read when it
             // was made, and the session's records what its walk did.
             if let Some(hit) =
-                super::session::candidate_answer(idx, &cached.path, &memo_q)
+                super::session::candidate_answer(idx, &cached.path, &memo_q).filter(|hit| hit.paid.servable())
             {
+                hit.paid.charge();
                 q.read(hit.read);
                 if let Some(effect) = &hit.effect {
                     state.replay(Some(q), effect);
@@ -4327,9 +4531,14 @@ impl ReducerRegistry {
             }
             // The sweep tier, behind the (cheaper) session memo: a verdict
             // another file's build already derived this sweep.
-            if let Some((hit, read)) = idx.sweep_consult_answer(&cached.path, &verdict_key) {
+            if let Some((hit, read, paid)) = idx
+                .sweep_consult_answer(&cached.path, &verdict_key)
+                .map(|(hit, read, cost)| (hit, read, Paid::of(cost)))
+                .filter(|(_, _, paid)| paid.servable())
+            {
+                paid.charge();
                 q.read(read);
-                super::session::remember_candidate_answer(idx, &cached.path, &memo_q, &hit, read, None);
+                super::session::remember_candidate_answer(idx, &cached.path, &memo_q, &hit, read, None, paid);
                 if let Some(v) = rungs.offer(ladder, (*hit).clone()) {
                     return Some(v);
                 }
@@ -4350,7 +4559,7 @@ impl ReducerRegistry {
                 crate::util::ghost_stats::count("consult.prefilter_skip");
                 if !consult_prefilter_equiv() {
                     let read = state.open_reads_since_aside(q, keyed);
-                    state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, &ReducedValue::None, read, None);
+                    state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, crate::util::query_budget::Cost::since(cand_start), &ReducedValue::None, read, None);
                     continue;
                 }
             }
@@ -4412,7 +4621,7 @@ impl ReducerRegistry {
                             // baked hit is cheap but not free, and
                             // the memo is the tier above it.
                             let read = state.open_reads_since_aside(q, keyed);
-                            state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, &v, read, None);
+                            state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, crate::util::query_budget::Cost::since(cand_start), &v, read, None);
                             match rungs.offer(ladder, v) {
                                 Some(v) => return Some(v),
                                 None => continue,
@@ -4496,7 +4705,7 @@ impl ReducerRegistry {
                                 // tier that exists to stop exactly
                                 // that.
                                 let read = state.open_reads_since_aside(q, keyed);
-                                state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, &ReducedValue::None, read, None);
+                                state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, crate::util::query_budget::Cost::since(cand_start), &ReducedValue::None, read, None);
                                 continue;
                             }
                         }
@@ -4548,7 +4757,7 @@ impl ReducerRegistry {
                                     } else {
                                         let v = ReducedValue::Type(t);
                                         let read = state.open_reads_since_aside(q, keyed);
-                                        state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, &v, read, None);
+                                        state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, crate::util::query_budget::Cost::since(cand_start), &v, read, None);
                                         match rungs.offer(ladder, v) {
                                             Some(v) => return Some(v),
                                             None => continue,
@@ -4686,7 +4895,7 @@ impl ReducerRegistry {
                 // the hard way: a candidate is asked hundreds of times per
                 // run, and skipping the memo costs more than the decode saved.
                 let read = state.open_reads_since_aside(q, keyed);
-                state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, &ReducedValue::None, read, None);
+                state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, crate::util::query_budget::Cost::since(cand_start), &ReducedValue::None, read, None);
                 continue;
             }
             crate::util::ghost_stats::count("moc.provider_fetched");
@@ -4712,7 +4921,7 @@ impl ReducerRegistry {
             // Snapshotted before the chase runs, so the classifier
             // below asks "did the cap fire during THIS chase"
             // rather than "has it ever fired on this thread".
-            let truncations_before = QUERY_REC_TRUNCATIONS.with(|c| c.get());
+            let truncations_before = query_rec_truncations();
             let full = crate::util::ghost_stats::timed(
                 "consult.bag_present", || idx.bag_present(cached));
             if std::ptr::eq(bag, &full.witnesses) {
@@ -4818,7 +5027,7 @@ impl ReducerRegistry {
                     // classifier that cannot fail is not one.
                     let candidate_key = cycle_key(&visited_key(&full.witnesses, q));
                     let excused = if truncations_before
-                        != QUERY_REC_TRUNCATIONS.with(|c| c.get())
+                        != query_rec_truncations()
                     {
                         Some("concl.follow_break_truncated")
                     } else if state.visited.contains_key(&candidate_key) {
@@ -4882,7 +5091,7 @@ impl ReducerRegistry {
                 None => v,
             };
             let read = state.open_reads_since_aside(q, keyed);
-            state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, &v, read, walk_effect);
+            state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, crate::util::query_budget::Cost::since(cand_start), &v, read, walk_effect);
             if let Some(v) = rungs.offer(ladder, v) {
                 return Some(v);
             }
@@ -4991,11 +5200,13 @@ impl ReducerRegistry {
             }
             SlotOwnersLookup::Miss(stamp, fk) => {
                 crate::util::ghost_stats::count("slot_owners.build");
-                let truncations_before = QUERY_REC_TRUNCATIONS.with(|c| c.get());
+                let truncations_before = query_rec_truncations();
+                let start = crate::util::query_budget::used();
                 let (owners, effect, settled) = slot_owners_building(&fk, || self.slot_owners(bag, q, &bucket_att));
-                let settled = settled && QUERY_REC_TRUNCATIONS.with(|c| c.get()) == truncations_before;
+                let settled = settled && query_rec_truncations() == truncations_before;
                 if settled {
-                    fold_memo_insert(&stamp, MemoKey::Fold(fk), MemoAnswer::SlotOwners(std::sync::Arc::clone(&owners)), &effect);
+                    let paid = Paid::of(crate::util::query_budget::Cost::since(start));
+                    fold_memo_insert(&stamp, MemoKey::Fold(fk), MemoAnswer::SlotOwners(std::sync::Arc::clone(&owners)), &effect, paid);
                 } else {
                     crate::util::ghost_stats::count("slot_owners.unsettled");
                 }
@@ -5042,7 +5253,7 @@ impl ReducerRegistry {
         let mut state = QueryState::new();
         let mut index = SlotOwnerIndex::default();
         let (pos, outer_low) = state.enter_frame();
-        let truncations_before = QUERY_REC_TRUNCATIONS.with(|c| c.get());
+        let truncations_before = query_rec_truncations();
         for w in bag.for_attachment(bucket_att) {
             let WitnessPayload::SlotWrite { receiver, value } = &w.payload else { continue };
             let write = value.member_payload();
