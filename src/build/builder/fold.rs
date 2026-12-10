@@ -363,7 +363,7 @@ impl<'a> Builder<'a> {
         // Zero / Exact arm are arity-discriminated.
         let mut by_scope: std::collections::HashMap<
             ScopeId,
-            Vec<(ArityBranch, Span)>,
+            Vec<(ArityBranch, Span, bool)>,
         > = std::collections::HashMap::new();
         // A `Vec` + membership set rather than a bare `HashSet`: the emission
         // loop below walks this in order, and a `HashSet` would walk it in
@@ -373,6 +373,11 @@ impl<'a> Builder<'a> {
         let mut discriminated: Vec<ScopeId> = Vec::new();
         let mut discriminated_seen: std::collections::HashSet<ScopeId> =
             std::collections::HashSet::new();
+        // An arm that returns `undef` is that value, not an `Expr` read.
+        let arm = |span: Span, undef: bool| match undef {
+            true => ReturnExpr::Concrete(InferredType::Undef),
+            false => ReturnExpr::Of(WitnessAttachment::Expr(span)),
+        };
         for ri in &self.return_infos {
             let Some(branch) = ri.arity_branch else { continue };
             if matches!(
@@ -387,7 +392,7 @@ impl<'a> Builder<'a> {
                 }
             }
             if let Some(span) = ri.body_span {
-                by_scope.entry(ri.scope).or_default().push((branch, span));
+                by_scope.entry(ri.scope).or_default().push((branch, span, ri.undef));
             }
         }
 
@@ -405,22 +410,22 @@ impl<'a> Builder<'a> {
             // exit) is what the point arms leave: the fall-through.
             let points: std::collections::HashSet<u32> = arms
                 .iter()
-                .filter_map(|(b, _)| match b {
+                .filter_map(|(b, ..)| match b {
                     ArityBranch::Zero => Some(0),
                     ArityBranch::Exact(n) => Some(*n),
                     _ => None,
                 })
                 .collect();
-            let arms: Vec<(ArityBranch, Span)> = arms
+            let arms: Vec<(ArityBranch, Span, bool)> = arms
                 .iter()
-                .map(|&(b, s)| match b {
-                    ArityBranch::AtLeast(k) if (0..k).all(|i| points.contains(&i)) => (ArityBranch::Default, s),
-                    b => (b, s),
+                .map(|&(b, s, u)| match b {
+                    ArityBranch::AtLeast(k) if (0..k).all(|i| points.contains(&i)) => (ArityBranch::Default, s, u),
+                    b => (b, s, u),
                 })
                 .collect();
             let arms = &arms;
             // Sort arms so narrow guards come before broad ones —
-            // ReturnExprReducer's UnionOnArgs picks first-match.
+            // ReturnExprReducer's UnionOnArgs picks the first guard that admits the arity (joining the arms under it).
             // Empty / Exact(N) before Default; ties broken by
             // source order (stable).
             let mut sorted: Vec<(ArgGuard, ReturnExpr)> = Vec::new();
@@ -431,26 +436,26 @@ impl<'a> Builder<'a> {
             // Pass 1a: exact-match guards (Empty / Exact) — most specific,
             // must precede the magnitude bands so a point arity claims its own
             // arm first (`unless @_` before `unless @_ > 1` at arity 0).
-            for (branch, body_span) in arms {
+            for &(branch, body_span, undef) in arms {
                 match branch {
                     ArityBranch::Zero => {
-                        sorted.push((ArgGuard::Empty, ReturnExpr::Of(WitnessAttachment::Expr(*body_span))));
+                        sorted.push((ArgGuard::Empty, arm(body_span, undef)));
                     }
                     ArityBranch::Exact(n) => {
-                        sorted.push((ArgGuard::Exact(*n), ReturnExpr::Of(WitnessAttachment::Expr(*body_span))));
+                        sorted.push((ArgGuard::Exact(n), arm(body_span, undef)));
                     }
                     _ => {}
                 }
             }
             // Pass 1b: magnitude bands (AtMost / AtLeast) — narrower than the
             // fluent Any arm, broader than an exact point.
-            for (branch, body_span) in arms {
+            for &(branch, body_span, undef) in arms {
                 match branch {
                     ArityBranch::AtMost(n) => {
-                        sorted.push((ArgGuard::AtMost(*n), ReturnExpr::Of(WitnessAttachment::Expr(*body_span))));
+                        sorted.push((ArgGuard::AtMost(n), arm(body_span, undef)));
                     }
                     ArityBranch::AtLeast(n) => {
-                        sorted.push((ArgGuard::AtLeast(*n), ReturnExpr::Of(WitnessAttachment::Expr(*body_span))));
+                        sorted.push((ArgGuard::AtLeast(n), arm(body_span, undef)));
                     }
                     _ => {}
                 }
@@ -470,22 +475,22 @@ impl<'a> Builder<'a> {
             // than the fluent class. Without an AtMost peel, `Any` stands.
             let atmost_ceiling = arms
                 .iter()
-                .filter_map(|(b, _)| match b {
+                .filter_map(|(b, ..)| match b {
                     ArityBranch::AtMost(n) => Some(*n),
                     _ => None,
                 })
                 .max();
-            let default_arm: Option<Span> = arms
+            let default_arm: Option<(Span, bool)> = arms
                 .iter()
-                .filter(|(branch, _)| matches!(branch, ArityBranch::Default))
-                .map(|(_, body_span)| *body_span)
+                .filter(|(branch, ..)| matches!(branch, ArityBranch::Default))
+                .map(|&(_, body_span, undef)| (body_span, undef))
                 .last();
-            if let Some(body_span) = default_arm {
+            if let Some((body_span, undef)) = default_arm {
                 let guard = match atmost_ceiling {
                     Some(n) => ArgGuard::AtLeast(n.saturating_add(1)),
                     None => ArgGuard::Any,
                 };
-                sorted.push((guard, ReturnExpr::Of(WitnessAttachment::Expr(body_span))));
+                sorted.push((guard, arm(body_span, undef)));
             }
             if sorted.is_empty() {
                 continue;

@@ -87,10 +87,17 @@ lookups (`find_method_return_type` / `query_sub_return_type`)
 when no explicit invocant is supplied, so introspection queries
 on the symbol still answer the fluent-writer arm.
 
-### `UnionOnArgs` is first-match, with `None` falling through Any → Empty
+### `UnionOnArgs` picks the first guard, joining its arms; `None` falls through Any → Empty
 
 Per-call-site dispatch is strict: a concrete `q.arity_hint` runs
-through the branches in declaration order, first match wins.
+through the branches in declaration order, and the first guard that
+admits it is the band. Every arm under that same guard can return at
+that arity (`return undef unless $h; return join …` after one arity
+exit), so they join: an `undef` arm (`return;`, `return undef`,
+`return ()`, minted as `Concrete(Undef)`) makes the rest `Optional`,
+and an arm that does not type leaves the band with no answer. A broader
+guard further down is a fall-through the band's arms already left by, so
+it does not join.
 `Empty` matches `Some(0)` only; `AtLeast(N)` matches `Some(h ≥
 N)`; `Any` matches anything concrete; `None` matches none of the
 above directly.

@@ -12,6 +12,8 @@ sub two { my ($self, $name) = (shift, shift); return 'got' unless @_; $self->{$n
 sub three { my $self = shift; my $a = shift; my $b = shift; return 'got' unless @_; return $self }
 sub late { my $self = shift; my $n = shift if $_[0]; return 'got' unless @_; return $self }
 sub br { my $self = shift; if ($_[0]) { shift } return 'got' unless @_; return $self }
+sub hdr { my ($self, $name) = (shift, shift); return $self if @_; return undef unless $self->{$name}; return join ', ', 'a' }
+sub one_get { my $self = shift; return $self if @_; return undef unless $self->{x}; return 'v' }
 sub parts { shift->two(x => @_) }
 sub fwd { my $self = shift; $self->one(@_) }
 sub fixed { my $self = shift; return 'none' unless @_; return 'one' if @_ == 1; return $self }
@@ -78,5 +80,17 @@ fn a_spread_of_an_unmeasured_list_gives_no_arity() {
     // `@ARGV` may hold any number of values: no arm is picked for it.
     let t = returns("my $o = P->new; return $o->fixed(@ARGV);");
     assert_ne!(t, Some(InferredType::String), "{t:?}");
+}
+
+
+#[test]
+fn returns_in_one_band_join() {
+    // Both getter returns run at the getter's arity: the answer is either.
+    let optional_string = |t: Option<InferredType>| matches!(&t, Some(InferredType::Optional(inner)) if **inner == InferredType::String);
+    let t = returns("my $o = P->new; return $o->hdr('x');");
+    assert!(optional_string(t.clone()), "two shifts: {t:?}");
+    let t = returns("my $o = P->new; return $o->one_get;");
+    assert!(optional_string(t.clone()), "one shift: {t:?}");
+    assert!(is_p(&returns("my $o = P->new; return $o->hdr('x', 1);")), "the setter arm stays its own");
 }
 

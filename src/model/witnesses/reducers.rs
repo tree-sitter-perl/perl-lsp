@@ -1178,6 +1178,16 @@ impl WitnessReducer for BranchArmFold {
     }
 }
 
+/// The arms one arity band returns, joined: an `undef` arm makes the
+/// others `Optional`, and every arm `undef` is `undef`.
+fn join_band(arms: Vec<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
+    let (undef, typed): (Vec<_>, Vec<_>) = arms.into_iter().partition(|t| matches!(t, InferredType::Undef));
+    if typed.is_empty() {
+        return (!undef.is_empty()).then_some(InferredType::Undef);
+    }
+    crate::model::file_analysis::join_return_arms(&typed, !undef.is_empty(), order)
+}
+
 // ---- Join fold ----
 
 /// The value of a place where control paths rejoin: the join of what it
@@ -1895,14 +1905,17 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                 arms_genuinely_agree(&guarded?, class_order(q))?;
                 eval_return_expr(rest, q)
             };
-            // First-match wins when the hint is concrete.
+            // A concrete hint picks the first guard that admits it; every
+            // arm under that same guard can return there (`return undef
+            // unless $h; return join …`), so they join. A broader guard
+            // after it is a fall-through the picked one already left by.
             if q.arity_hint().is_some() {
-                for (guard, sub) in branches {
-                    if guard.matches(q.arity_hint()) {
-                        return eval_return_expr(sub, q);
-                    }
-                }
-                return otherwise();
+                let Some(picked) = branches.iter().map(|(g, _)| *g).find(|g| g.matches(q.arity_hint())) else {
+                    return otherwise();
+                };
+                let arms: Option<Vec<InferredType>> =
+                    branches.iter().filter(|(g, _)| *g == picked).map(|(_, sub)| eval_return_expr(sub, q)).collect();
+                return join_band(arms?, class_order(q));
             }
             // Hint-less query (introspection / class-keyed lookup with no
             // call site): prefer the `Any` arm (the union's catch-all),
