@@ -90,7 +90,7 @@ const BAKE_STEERING_FLAGS: [&str; 2] = ["PERL_LSP_MINT_LINKS", "PERL_LSP_NO_BAKE
 /// A baked answer is the answer under the query budgets that baked it: one
 /// its budget cut is open there and may be whole under another, so a run
 /// under other budgets reads none of them.
-fn under_budgets(fp: String, budgets: crate::util::query_budget::Budgets) -> String {
+pub(super) fn under_budgets(fp: String, budgets: crate::util::query_budget::Budgets) -> String {
     format!("{fp}+budget={}", budgets.spelled())
 }
 

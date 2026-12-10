@@ -2620,11 +2620,13 @@ impl QueryState {
         self.meter_root && crate::util::query_budget::spent().is_some()
     }
 
-    /// `t` as this state's query answers it (`cut_short`).
-    pub(super) fn answer_type(&self, t: Option<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
+    /// `t` as this state's query answers it (`cut_short`); `kind` names
+    /// what it asked, for the cut counter.
+    pub(super) fn answer_type(&self, t: Option<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder, kind: &str) -> Option<InferredType> {
         if !self.cut_short() {
             return t;
         }
+        note_cut_kind(kind);
         Some(t.map_or(InferredType::Unknown, |t| crate::model::file_analysis::join(&t, &InferredType::Unknown, order)))
     }
 
@@ -3072,13 +3074,15 @@ fn remember_sweep(
 /// Count a query its budget stopped, by the lane that ran out and the kind
 /// of attachment it asked.
 pub(super) fn note_cut(att: &WitnessAttachment) {
+    note_cut_kind(att.kind_name());
+}
+
+/// `note_cut` for a query asked by name rather than by one attachment.
+pub(super) fn note_cut_kind(kind: &str) {
     let Some(lane) = crate::util::query_budget::spent() else { return };
-    if !crate::util::ghost_stats::enabled() {
-        return;
+    if crate::util::ghost_stats::enabled() {
+        crate::util::ghost_stats::count(&format!("budget.cut.{}.{kind}", lane.name()));
     }
-    let shown = format!("{att:?}");
-    let kind = shown.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("");
-    crate::util::ghost_stats::count(&format!("budget.cut.{}.{kind}", lane.name()));
 }
 
 /// `v`, what a query its budget stopped had proven, as that query answers

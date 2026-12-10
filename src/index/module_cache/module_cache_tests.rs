@@ -1929,7 +1929,7 @@ fn the_conclusion_fingerprint_is_not_stale() {
         }
     }
     assert_eq!(
-        format!("{acc:016x}"),
+        super::schema::under_budgets(format!("{acc:016x}"), crate::util::query_budget::configured()),
         conclusion_fingerprint(),
         "the compiled-in conclusion fingerprint does not match the current \
          source tree — build.rs did not re-run for some file it hashes, so \
