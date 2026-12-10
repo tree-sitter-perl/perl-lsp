@@ -424,10 +424,9 @@ impl<'a> Builder<'a> {
                 })
                 .collect();
             let arms = &arms;
-            // Sort arms so narrow guards come before broad ones —
-            // ReturnExprReducer's UnionOnArgs picks the first guard that admits the arity (joining the arms under it).
-            // Empty / Exact(N) before Default; ties broken by
-            // source order (stable).
+            // Narrow guards sort before broad ones: UnionOnArgs takes the
+            // first guard that admits the arity and joins the arms under it.
+            // Empty / Exact(N) before Default; ties keep source order.
             let mut sorted: Vec<(ArgGuard, ReturnExpr)> = Vec::new();
             // Guarded arms hold their arity even when their body doesn't type
             // yet: the read is lazy (the call's receiver, the index), and an
