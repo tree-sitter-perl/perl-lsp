@@ -21,6 +21,15 @@ pub struct WarmStub {
 /// wipes the `stubs` table; the next warm backfills from full decodes.
 const STUB_VERSION: &str = crate::util::cache_epochs::STUB;
 
+/// The stamp the `stubs` table is gated on: `STUB_VERSION`, and what steers
+/// the answers its Surfaces project (`schema::answer_steering`), so a run
+/// under other budgets or switches wipes the table rather than reading
+/// another run's returns.
+fn stub_stamp() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| format!("{STUB_VERSION}{}", super::answer_steering()))
+}
+
 /// Gate the `stubs` table on the current stub generation — call once
 /// before a stub-consuming warm scan. Check-and-clear is one IMMEDIATE
 /// transaction, like every generation gate: two gates both reading a stale
@@ -37,11 +46,11 @@ pub(super) fn validate_stub_version_in_txn(conn: &Connection) -> rusqlite::Resul
     let cur: Option<String> = conn
         .query_row(sql::META_GET.registered(), params!["stub_version"], |r| r.get(0))
         .ok();
-    if cur.as_deref() == Some(STUB_VERSION) {
+    if cur.as_deref() == Some(stub_stamp()) {
         return Ok(());
     }
     conn.execute(sql::STUBS_CLEAR.registered(), [])?;
-    conn.execute(sql::META_SET.registered(), params!["stub_version", STUB_VERSION])?;
+    conn.execute(sql::META_SET.registered(), params!["stub_version", stub_stamp()])?;
     Ok(())
 }
 
@@ -107,6 +116,6 @@ pub fn stub_version_current(conn: &Connection) -> bool {
     conn.query_row(sql::META_GET.registered(), params!["stub_version"], |r| {
         r.get::<_, String>(0)
     })
-    .map(|v| v == STUB_VERSION)
+    .map(|v| v == stub_stamp())
     .unwrap_or(false)
 }

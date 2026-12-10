@@ -70,6 +70,48 @@ pub(crate) fn take_lang_flag(args: Vec<String>) -> Vec<String> {
     out
 }
 
+/// Take `--query-work <n>` / `--query-bytes <n>` (or `=<n>`; `unbounded` for
+/// either) out of `args`, read `PERL_LSP_QUERY_WORK` / `PERL_LSP_QUERY_BYTES`
+/// beneath them, and set the budgets every top-level query runs under —
+/// before anything queries, the server and every CLI mode alike.
+pub(crate) fn take_budget_flags(args: Vec<String>) -> Vec<String> {
+    use crate::util::query_budget::parse_limit;
+    let mut out = Vec::with_capacity(args.len());
+    let (mut work, mut bytes) = (None, None);
+    let limit = |flag: &str, v: Option<String>| -> u64 {
+        let v = v.unwrap_or_else(|| {
+            eprintln!("perl-lsp: `{flag}` needs a count or `unbounded`");
+            exit_with(2, "exit");
+        });
+        parse_limit(&v).unwrap_or_else(|| {
+            eprintln!("perl-lsp: `{flag} {v}`: not a count or `unbounded`");
+            exit_with(2, "exit");
+        })
+    };
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        let mut taken = false;
+        for (flag, slot) in [("--query-work", &mut work), ("--query-bytes", &mut bytes)] {
+            if a == flag {
+                *slot = Some(limit(flag, it.next()));
+                taken = true;
+            } else if let Some(v) = a.strip_prefix(flag).and_then(|v| v.strip_prefix('=')) {
+                *slot = Some(limit(flag, Some(v.to_string())));
+                taken = true;
+            }
+        }
+        if !taken {
+            out.push(a);
+        }
+    }
+    let env = |var: &str| std::env::var(var).ok().map(|v| limit(var, Some(v)));
+    let work = work.or_else(|| env("PERL_LSP_QUERY_WORK"));
+    let bytes = bytes.or_else(|| env("PERL_LSP_QUERY_BYTES"));
+    let budgets = crate::index::cache_policy::query_budgets(work, bytes);
+    crate::util::query_budget::configure(budgets);
+    out
+}
+
 pub(crate) fn cli_languages() {
     let reg = crate::build::language_driver::LanguageRegistry::compiled();
     // `id` first, maturity as a trailing parenthetical: consumers that parse
@@ -605,4 +647,15 @@ pub(crate) fn cli_parse(path: &str) {
     }
     walk(tree.root_node(), None, 0, color);
     println!();
+}
+
+#[cfg(test)]
+mod budget_flag_tests {
+    /// Only the budget flags themselves are taken: a longer flag that merely
+    /// starts with one's name is left for its own parser.
+    #[test]
+    fn a_flag_that_only_starts_with_a_budget_flag_is_kept() {
+        let args = vec!["--query-workers".to_string(), "--query-bytesize".to_string(), "x".to_string()];
+        assert_eq!(super::take_budget_flags(args.clone()), args);
+    }
 }

@@ -52,12 +52,25 @@ static SWEEP_MEMO_PEAK: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 /// attempts ≈ keys × providers × files). Stamp-guarded like `SweepMemo`:
 /// any shape bump clears it, so a mid-sweep registration cannot serve a
 /// verdict from a previous world.
+///
+/// Byte-capped (`cache_policy::sweep_answers_cap`): each verdict carries the
+/// cost graph of its cold walk (`query_budget::CostNode`), which keeps alive
+/// nodes of frames no memo stored, and a corpus sweep asks millions. Past the
+/// cap a verdict is not kept and its next asker walks it, which is what a
+/// sweep without this tier does.
 pub(super) struct SweepAnswers {
     stamp: std::sync::atomic::AtomicU64,
     map: DashMap<
         (std::path::PathBuf, crate::model::witnesses::ConsultVerdictKey),
-        (Arc<crate::model::witnesses::ReducedValue>, crate::model::witnesses::Binders),
+        (Arc<crate::model::witnesses::ReducedValue>, crate::model::witnesses::Binders, crate::util::query_budget::Charge),
     >,
+    /// Every cost node the kept verdicts reach, by address, so a node many
+    /// verdicts share is counted once. The verdicts keep each one alive, so
+    /// an address names one node until `reset_to` drops them together.
+    nodes: dashmap::DashSet<usize>,
+    /// Estimated bytes held: the entries, the cost graphs and `nodes`.
+    bytes: std::sync::atomic::AtomicUsize,
+    cap: usize,
 }
 
 static SWEEP_ANSWERS: std::sync::RwLock<Option<SweepAnswers>> = std::sync::RwLock::new(None);
@@ -72,13 +85,15 @@ impl SweepAnswers {
     /// a stale verdict (the stamp is re-checked per access).
     pub(super) fn reset_to(&self, stamp: u64) {
         self.map.clear();
+        self.nodes.clear();
+        self.bytes.store(0, std::sync::atomic::Ordering::Relaxed);
         self.stamp.store(stamp, std::sync::atomic::Ordering::Relaxed);
     }
     pub(super) fn get(
         &self,
         path: &std::path::Path,
         key: &crate::model::witnesses::ConsultVerdictKey,
-    ) -> Option<(Arc<crate::model::witnesses::ReducedValue>, crate::model::witnesses::Binders)> {
+    ) -> Option<(Arc<crate::model::witnesses::ReducedValue>, crate::model::witnesses::Binders, crate::util::query_budget::Charge)> {
         self.map
             .get(&(path.to_path_buf(), key.clone()))
             .map(|e| e.value().clone())
@@ -89,9 +104,30 @@ impl SweepAnswers {
         key: &crate::model::witnesses::ConsultVerdictKey,
         value: &crate::model::witnesses::ReducedValue,
         read: crate::model::witnesses::Binders,
-    ) {
+        cost: crate::util::query_budget::Charge,
+    ) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.bytes.load(Relaxed) >= self.cap {
+            return false;
+        }
+        // A rough charge like the fold memo's: the slot, the path, the value.
+        const ENTRY: usize = std::mem::size_of::<(std::path::PathBuf, crate::model::witnesses::ConsultVerdictKey)>()
+            + std::mem::size_of::<(Arc<crate::model::witnesses::ReducedValue>, crate::model::witnesses::Binders, crate::util::query_budget::Charge)>()
+            + 128;
+        const NODE_SLOT: usize = 2 * std::mem::size_of::<usize>();
+        let mut new_nodes = 0usize;
+        let graph = cost.as_ref().map_or(0, |n| {
+            crate::util::query_budget::CostNode::graph_bytes(n, |p| {
+                let first = self.nodes.insert(p);
+                new_nodes += usize::from(first);
+                first
+            })
+        });
+        let bytes = ENTRY + path.as_os_str().len() + graph + new_nodes * NODE_SLOT;
+        self.bytes.fetch_add(bytes, Relaxed);
         self.map
-            .insert((path.to_path_buf(), key.clone()), (Arc::new(value.clone()), read));
+            .insert((path.to_path_buf(), key.clone()), (Arc::new(value.clone()), read, cost));
+        true
     }
 }
 
@@ -344,6 +380,9 @@ impl SweepAnswerGuard {
                     // clears, so an open never inherits a stale world.
                     stamp: std::sync::atomic::AtomicU64::new(u64::MAX),
                     map: DashMap::new(),
+                    nodes: dashmap::DashSet::new(),
+                    bytes: std::sync::atomic::AtomicUsize::new(0),
+                    cap: crate::index::cache_policy::sweep_answers_cap(),
                 });
             }
         }
@@ -786,7 +825,10 @@ impl ModuleIndex {
         let path = &cached.path;
         let key = self.enrichment_key_memoized(cached);
         if let Some(e) = self.enriched.get(path) {
-            if e.key == key {
+            // A copy charges the query that reads it what building it cold
+            // would, as any shared answer does; one the asker cannot afford
+            // is built again, and stops where a cold build stops.
+            if e.key == key && crate::util::query_budget::hit(e.cost.as_ref()) {
                 let hit = e.analysis.clone();
                 drop(e);
                 // LRU touch — a FIFO would let any sweep evict the hot dep
@@ -870,9 +912,22 @@ impl ModuleIndex {
             "overlay.clone_bytes",
             whole.heap_estimate().total() as u64,
         );
+        let frame = crate::util::query_budget::open_frame();
         let mut copy: FileAnalysis = (*whole).clone();
         copy.enrich_imported_types_with_keys_for(Some(self), Some(&cached.path));
         let arc = Arc::new(copy);
+        // A spent budget stopped some query of the enrichment: the copy is
+        // that query's path, neither kept nor remembered as a decline.
+        if crate::util::query_budget::spent().is_some() {
+            crate::util::ghost_stats::count("enriched_snapshot.budget_spent");
+            return None;
+        }
+        let cost = frame.close({
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            ("enriched", path, key).hash(&mut h);
+            h.finish()
+        });
         // Cycle-tainted: some dep declined mid-enrich (mutual imports), so
         // this copy baked a RAW view of that dep. Caching it would serve
         // the degraded answer until an unrelated surface change; serving
@@ -889,10 +944,14 @@ impl ModuleIndex {
         // to re-decline it.
         let stored: Option<Arc<FileAnalysis>> =
             if tainted || bytes > enriched_byte_cap { None } else { Some(arc) };
-        let entry_bytes = if stored.is_some() { bytes } else { 0 };
+        // The cost graph is held by a decline too: its asker is charged it.
+        let mut graph_seen = std::collections::HashSet::new();
+        let cost_bytes =
+            cost.as_ref().map_or(0, |n| crate::util::query_budget::CostNode::graph_bytes(n, |p| graph_seen.insert(p)));
+        let entry_bytes = if stored.is_some() { bytes } else { 0 } + cost_bytes;
         self.enriched.insert(
             path.clone(),
-            EnrichedEntry { key, analysis: stored.clone(), bytes: entry_bytes },
+            EnrichedEntry { key, analysis: stored.clone(), bytes: entry_bytes, cost },
         );
         {
             let mut order = self.enriched_order.lock().unwrap();
@@ -1890,5 +1949,56 @@ pub(crate) struct EnrichedEntry {
     /// `None` = a remembered DECLINE (byte-cap giant / cycle-tainted) at this
     /// key: repeat queries skip the deep-copy until the key moves.
     pub analysis: Option<Arc<FileAnalysis>>,
+    /// The copy's and the cost graph's: the graph keeps alive nodes of frames
+    /// no memo stored, so it is this entry's to count.
     pub bytes: usize,
+    /// What building it cost the query that built it (`util::query_budget`).
+    pub cost: crate::util::query_budget::Charge,
+}
+
+#[cfg(test)]
+mod sweep_answers_tests {
+    use super::*;
+    use crate::model::witnesses::{Binders, ConsultVerdictKey, ReducedValue, ReducerQuery, WitnessAttachment};
+
+    fn store(cap: usize) -> SweepAnswers {
+        SweepAnswers {
+            stamp: std::sync::atomic::AtomicU64::new(0),
+            map: DashMap::new(),
+            nodes: dashmap::DashSet::new(),
+            bytes: std::sync::atomic::AtomicUsize::new(0),
+            cap,
+        }
+    }
+
+    /// A verdict's cost graph is the store's to count, each node once, and
+    /// past its cap the store keeps no more verdicts.
+    #[test]
+    fn the_sweep_store_counts_cost_graphs_and_stops_at_its_cap() {
+        use crate::util::query_budget as qb;
+        let (child, parent) = {
+            let _q = qb::enter();
+            let p = qb::open_frame();
+            let c = qb::open_frame();
+            qb::charge_work(1);
+            let child = c.close(1).expect("metered");
+            (child, p.close(2).expect("metered"))
+        };
+        let key = |m: &str| ConsultVerdictKey::of(&ReducerQuery::new(&WitnessAttachment::returns_of("C".to_string(), m.to_string()), None));
+        let path = std::path::Path::new("/x.pm");
+        let sa = store(usize::MAX);
+        assert!(sa.insert(path, &key("a"), &ReducedValue::None, Binders::NONE, None));
+        let bare = sa.bytes.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(sa.insert(path, &key("b"), &ReducedValue::None, Binders::NONE, Some(Arc::clone(&parent))));
+        let with_graph = sa.bytes.load(std::sync::atomic::Ordering::Relaxed) - bare;
+        assert!(with_graph >= bare + parent.heap_bytes() + child.heap_bytes(), "the graph beneath the verdict is counted");
+        assert!(sa.insert(path, &key("c"), &ReducedValue::None, Binders::NONE, Some(Arc::clone(&child))));
+        let shared = sa.bytes.load(std::sync::atomic::Ordering::Relaxed) - bare - with_graph;
+        assert_eq!(shared, bare, "a node another verdict reached is not counted again");
+
+        let full = store(1);
+        assert!(full.insert(path, &key("a"), &ReducedValue::None, Binders::NONE, None));
+        assert!(!full.insert(path, &key("b"), &ReducedValue::None, Binders::NONE, None), "past the cap nothing more is kept");
+        assert!(full.get(path, &key("b")).is_none());
+    }
 }

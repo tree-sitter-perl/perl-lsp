@@ -109,6 +109,29 @@ pub fn prepare_ahead_cap(workers: usize, batch_source_bytes: u64, files: usize, 
     usize::try_from(derived.min(ceiling)).unwrap_or(usize::MAX).max(stock)
 }
 
+/// Bytes the sweep-wide verdict store (`registration::SweepAnswers`) may
+/// hold before it stops keeping verdicts. A corpus sweep asks each (query,
+/// candidate) pair from every consuming file, so the store grows with the
+/// corpus's distinct pairs and their cost graphs, not with any one file.
+const SWEEP_ANSWERS_STOCK: u64 = 512 * 1024 * 1024;
+
+/// `SWEEP_ANSWERS_STOCK`, ceilinged at half of physical RAM. A refused
+/// verdict is walked again by its next asker: a cost, never an answer.
+pub fn sweep_answers_cap() -> usize {
+    let ceiling = physical_ram_bytes().map(|ram| ram / RAM_CEILING_SHARE).unwrap_or(u64::MAX);
+    usize::try_from(SWEEP_ANSWERS_STOCK.min(ceiling)).unwrap_or(usize::MAX)
+}
+
+/// The work and byte budgets of one top-level query
+/// (`docs/adr/answer-memo.md` §Query budgets): the same in every process,
+/// whatever its role or worker count, because a budget shapes the answers
+/// baked under it and an answer must not differ by machine. `work` /
+/// `bytes`: a value the caller was given, which wins.
+pub fn query_budgets(work: Option<u64>, bytes: Option<u64>) -> crate::util::query_budget::Budgets {
+    use crate::util::query_budget::{Budgets, DEFAULT_BYTES, DEFAULT_WORK};
+    Budgets { work: work.unwrap_or(DEFAULT_WORK), bytes: bytes.unwrap_or(DEFAULT_BYTES) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

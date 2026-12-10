@@ -57,7 +57,7 @@ pub(crate) mod read_audit;
 pub struct WitnessBag {
     witnesses: Vec<Witness>,
     #[serde(skip)]
-    index: QueryMap<WitnessAttachment, Vec<usize>>,
+    index: BagMap<WitnessAttachment, Vec<usize>>,
     /// Every scope a variable name has witnesses on: the one variable's
     /// facts, wherever its writes were made.
     #[serde(skip)]
@@ -68,16 +68,16 @@ pub struct WitnessBag {
     /// more: below that the whole read is as cheap as the window, and the
     /// order would be memory every small variable pays.
     #[serde(skip)]
-    spans: QueryMap<WitnessAttachment, SpanOrder>,
+    spans: BagMap<WitnessAttachment, SpanOrder>,
     /// Each place's `MayBe` witnesses, which every read of it past their
     /// site joins in, so a read finds them without walking the rest.
     #[serde(skip)]
-    may_be: QueryMap<WitnessAttachment, Vec<usize>>,
+    may_be: BagMap<WitnessAttachment, Vec<usize>>,
     /// The `Bound` witnesses of each attachment that has any, so the
     /// registry's cap step (`cap_by_bound`) costs one probe of an empty map
     /// on a bag with no declarations.
     #[serde(skip)]
-    bounds: QueryMap<WitnessAttachment, Vec<usize>>,
+    bounds: BagMap<WitnessAttachment, Vec<usize>>,
     /// Names this bag's content: every mutation draws a fresh value from
     /// [`next_generation`], so a memo that outlives one query can tell
     /// whether the bag it answered from is still the bag being asked.
@@ -89,11 +89,22 @@ pub struct WitnessBag {
     content: Option<u64>,
 }
 
-/// The map the bag's indexes and a query's tables are keyed in. A read
-/// hashes a whole attachment several times, and under std's SipHash that
-/// was 15% of one; this hasher is seeded per process, so the keys a source
-/// file chooses still cannot aim at a bucket.
-pub(crate) type QueryMap<K, V> = HashMap<K, V, ahash::RandomState>;
+/// The map the bag's indexes are keyed in. A read hashes a whole attachment
+/// several times, and under std's SipHash that was 15% of one; this hasher
+/// is seeded per process, so the keys a source file chooses cannot aim at a
+/// bucket. Point lookups only: what walks the bag's attachments walks them
+/// in bag order (`attachments`), never in this map's.
+pub(crate) type BagMap<K, V> = HashMap<K, V, ahash::RandomState>;
+
+/// The solver's hasher, for a query's own tables: seeded the same in every
+/// process, so a table whose order reaches the work a query does walks it
+/// the same way every run and a budget cuts the same query in the same
+/// place (`util::query_budget`). The fold memo keys attachments by it too:
+/// it lives for one memo scope under its byte cap, so a collision a source
+/// file aims at slows that scope's lookups, not the bag's.
+pub(crate) type FixedState = std::hash::BuildHasherDefault<ahash::AHasher>;
+
+pub(crate) type QueryMap<K, V> = HashMap<K, V, FixedState>;
 
 /// One process-wide counter for every generation stamp, so two stamped
 /// stores never share a value unless their content is the same.
@@ -452,8 +463,18 @@ impl WitnessBag {
     /// conclusion bake walks. Reading the index rather than scanning the
     /// witness vec is what makes "absent means None" checkable: the index IS
     /// the set of keys the bag could answer.
+    ///
+    /// In bag order (each attachment at its first witness), not the index's:
+    /// the bake asks them under one memo, and the order a memo fills in
+    /// reaches what it charges and, for some answers, their exits
+    /// (`docs/adr/answer-memo.md`), so it must not move with the hasher's
+    /// seed.
     pub fn attachments(&self) -> impl Iterator<Item = &WitnessAttachment> {
-        self.index.keys()
+        self.witnesses
+            .iter()
+            .enumerate()
+            .filter(|(i, w)| self.index.get(&w.attachment).and_then(|m| m.first()) == Some(i))
+            .map(|(_, w)| &w.attachment)
     }
 
     pub fn for_attachment(&self, att: &WitnessAttachment) -> Vec<&Witness> {
@@ -482,6 +503,11 @@ impl WitnessBag {
     /// a per-hop check that usually finds nothing.
     pub fn iter_attachment<'b>(&'b self, att: &WitnessAttachment) -> impl Iterator<Item = &'b Witness> + 'b {
         self.index.get(att).into_iter().flatten().map(|&i| &self.witnesses[i])
+    }
+
+    /// How many witnesses `att` carries: a hop's work (`util::query_budget`).
+    pub fn witness_count(&self, att: &WitnessAttachment) -> usize {
+        self.index.get(att).map_or(0, |v| v.len())
     }
 
     /// The values written to `place` that a read at `read` sees, as the
@@ -757,3 +783,5 @@ mod loop_stops_tests;
 mod effect_tests;
 #[cfg(test)]
 mod read_marks_tests;
+#[cfg(test)]
+mod budget_tests;
