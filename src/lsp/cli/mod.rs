@@ -90,14 +90,17 @@ pub(crate) fn take_budget_flags(args: Vec<String>) -> Vec<String> {
     };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
+        let mut taken = false;
         for (flag, slot) in [("--query-work", &mut work), ("--query-bytes", &mut bytes)] {
             if a == flag {
                 *slot = Some(limit(flag, it.next()));
+                taken = true;
             } else if let Some(v) = a.strip_prefix(flag).and_then(|v| v.strip_prefix('=')) {
                 *slot = Some(limit(flag, Some(v.to_string())));
+                taken = true;
             }
         }
-        if !(a.starts_with("--query-work") || a.starts_with("--query-bytes")) {
+        if !taken {
             out.push(a);
         }
     }
@@ -644,4 +647,15 @@ pub(crate) fn cli_parse(path: &str) {
     }
     walk(tree.root_node(), None, 0, color);
     println!();
+}
+
+#[cfg(test)]
+mod budget_flag_tests {
+    /// Only the budget flags themselves are taken: a longer flag that merely
+    /// starts with one's name is left for its own parser.
+    #[test]
+    fn a_flag_that_only_starts_with_a_budget_flag_is_kept() {
+        let args = vec!["--query-workers".to_string(), "--query-bytesize".to_string(), "x".to_string()];
+        assert_eq!(super::take_budget_flags(args.clone()), args);
+    }
 }

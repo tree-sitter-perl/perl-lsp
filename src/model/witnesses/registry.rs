@@ -288,8 +288,10 @@ fn open_demanded(d: &super::DemandedArm, demand: Option<super::CallDemand>) -> O
 // key compares (a body asked with no arity from a slot write closes above the
 // slot; asked as a call it closes at it), and no read records that, so baked
 // exits can differ by arity. The receiver it compares is a class's Self
-// wherever the value is that class alone (`self_receiver`), so it no longer
-// tells an outside call from a self-call. Rule: the closing position is a
+// wherever the value is that class alone (`self_receiver`), so an outside
+// call and a self-call close at one position. The memo's exact key meets the
+// same gap from the other side: an answer's exits can depend on the order
+// its questions were asked (the ADR's `cursor` probe). Rule: the closing position is a
 // read of every binder the key compares. docs/adr/answer-memo.md, "What an
 // answer read".
 fn cycle_key(key: &VisitedKey) -> VisitedKey {
@@ -611,9 +613,9 @@ struct FoldMemo {
     /// read that reaches one again answers on its own path instead.
     in_flight: Vec<FoldMemoKey>,
     /// Every `Reduced` answer again, filed by the binders it recorded
-    /// reading (`ReadAudit`): what a miss is served from, or under
+    /// reading (`ReadKeyed`): what a miss is served from, or under
     /// `PERL_LSP_READ_AUDIT` scored against.
-    audit: ReadAudit,
+    by_reads: ReadKeyed,
 }
 
 /// What a cold walk of a shared answer costs (`query_budget::CostNode`), and
@@ -718,7 +720,7 @@ fn binders_apart(a: &BoundTo, b: &BoundTo) -> super::Binders {
 
 /// A question that misses its own key in the fold memo is answered by a
 /// stored answer to one that agrees with it on every keyed binder that
-/// answer recorded reading (`ReadAudit`): a solve that never read its
+/// answer recorded reading (`ReadKeyed`): a solve that never read its
 /// arguments is every call's whose arguments alone differ
 /// (`docs/adr/answer-memo.md` §Shared by recorded reads).
 /// `PERL_LSP_READ_ARGS=0` keys it by the whole question only: the A/B
@@ -739,8 +741,9 @@ pub(crate) fn read_keyed_on() -> bool {
 /// record, so a demand is never shared.
 const SHARED_ONLY_UNDER_ONE_DEMAND: super::Binders = super::Binders::DEMAND;
 
-/// One audited answer: its value and effect, and the question it answered.
-struct ReadAuditEntry {
+/// One answer filed by its reads: its value and effect, and the question it
+/// answered.
+struct ReadKeyedEntry {
     value: std::sync::Arc<ReducedValue>,
     effect: std::sync::Arc<ChaseTrace>,
     asked: BoundTo,
@@ -753,22 +756,22 @@ struct ReadAuditEntry {
 /// by a question that differs only in blanked binders is that question's
 /// answer too; the read audit (`read_audit`) checks exactly that.
 #[derive(Default)]
-struct ReadAudit {
-    answers: super::QueryMap<AuditBase, Vec<(super::Binders, super::QueryMap<BoundTo, ReadAuditEntry>)>>,
+struct ReadKeyed {
+    answers: super::QueryMap<AuditBase, Vec<(super::Binders, super::QueryMap<BoundTo, ReadKeyedEntry>)>>,
 }
 
-impl ReadAudit {
+impl ReadKeyed {
     /// An answer to another question that `fk`'s agrees with on every
     /// binder that answer read.
     /// `agree`: binders the answer must have been asked under too, read or
     /// not (`SHARED_ONLY_UNDER_ONE_DEMAND`).
-    fn find(&self, fk: &FoldMemoKey, bag: usize, agree: super::Binders) -> Option<Box<ReadAuditEntry>> {
+    fn find(&self, fk: &FoldMemoKey, bag: usize, agree: super::Binders) -> Option<Box<ReadKeyedEntry>> {
         let asked = bound_to(fk, KEYED_BINDERS);
         self.answers.get(&audit_base(fk, bag))?.iter().find_map(|(read, by)| {
             let hit = by
                 .get(&bound_to(fk, *read))
                 .filter(|hit| hit.asked != asked && binders_apart(&hit.asked, &asked).intersect(agree).is_empty())?;
-            Some(Box::new(ReadAuditEntry {
+            Some(Box::new(ReadKeyedEntry {
                 value: std::sync::Arc::clone(&hit.value),
                 effect: std::sync::Arc::clone(&hit.effect),
                 asked: hit.asked.clone(),
@@ -778,7 +781,7 @@ impl ReadAudit {
     }
 
     /// File an answer; returns the bytes the index grew by
-    /// (`read_audit_entry_bytes`), net of an entry it replaced.
+    /// (`read_keyed_entry_bytes`), net of an entry it replaced.
     fn insert(&mut self, fk: &FoldMemoKey, bag: usize, value: &std::sync::Arc<ReducedValue>, effect: &std::sync::Arc<ChaseTrace>, paid: Paid) -> isize {
         let read = effect.keyed_reads();
         let by_read = self.answers.entry(audit_base(fk, bag)).or_default();
@@ -789,13 +792,13 @@ impl ReadAudit {
                 by_read.len() - 1
             }
         };
-        let entry = ReadAuditEntry {
+        let entry = ReadKeyedEntry {
             value: std::sync::Arc::clone(value),
             effect: std::sync::Arc::clone(effect),
             asked: bound_to(fk, KEYED_BINDERS),
             paid,
         };
-        let charge = read_audit_entry_bytes(fk) as isize;
+        let charge = read_keyed_entry_bytes(fk) as isize;
         match by_read[at].1.insert(bound_to(fk, read), entry) {
             Some(_) => 0,
             None => charge,
@@ -807,7 +810,7 @@ impl FoldMemo {
     fn clear(&mut self) {
         self.answers.clear();
         self.bytes = 0;
-        self.audit.answers.clear();
+        self.by_reads.answers.clear();
     }
 }
 
@@ -819,7 +822,7 @@ struct FoldPending {
     fk: FoldMemoKey,
     /// Where the asked bag lives (`AuditBase`).
     bag: usize,
-    audited: Option<Box<ReadAuditEntry>>,
+    audited: Option<Box<ReadKeyedEntry>>,
 }
 
 impl FoldPending {
@@ -901,8 +904,8 @@ impl FoldPending {
 /// and the arguments its two keys hold. The value and the effect are the
 /// fold-memo entry's own, shared, and charged there; so is the base's
 /// attachment, which one entry per base can stand for.
-fn read_audit_entry_bytes(fk: &FoldMemoKey) -> usize {
-    const SLOT: usize = std::mem::size_of::<BoundTo>() + std::mem::size_of::<ReadAuditEntry>() + 2 * std::mem::size_of::<usize>();
+fn read_keyed_entry_bytes(fk: &FoldMemoKey) -> usize {
+    const SLOT: usize = std::mem::size_of::<BoundTo>() + std::mem::size_of::<ReadKeyedEntry>() + 2 * std::mem::size_of::<usize>();
     SLOT + 2 * fk.1.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes)
 }
 
@@ -1161,7 +1164,7 @@ fn fold_memo_probe(
         // The audit is the check of this lookup: under it the found answer
         // is scored against a fresh solve instead of served.
         if read_keyed_on() && !super::read_audit::enabled() && !state.on_path(key) {
-            let found = with_current_memo(&stamp, |memo| memo.audit.find(&fk, key.0, SHARED_ONLY_UNDER_ONE_DEMAND)).flatten();
+            let found = with_current_memo(&stamp, |memo| memo.by_reads.find(&fk, key.0, SHARED_ONLY_UNDER_ONE_DEMAND)).flatten();
             if let Some(found) = found.filter(|found| found.paid.serve()) {
                 crate::util::ghost_stats::count("fold_memo.read_keyed_hit");
                 if crate::util::ghost_stats::enabled() {
@@ -1174,7 +1177,7 @@ fn fold_memo_probe(
             }
         }
         let audited = super::read_audit::enabled()
-            .then(|| with_current_memo(&stamp, |memo| memo.audit.find(&fk, key.0, SHARED_ONLY_UNDER_ONE_DEMAND)).flatten())
+            .then(|| with_current_memo(&stamp, |memo| memo.by_reads.find(&fk, key.0, SHARED_ONLY_UNDER_ONE_DEMAND)).flatten())
             .flatten();
         return Err(Some(Box::new(FoldPending { stamp, fk, bag: key.0, audited })));
     };
@@ -1279,7 +1282,7 @@ fn fold_memo_store(
         // the memo, and clearing the memo clears it.
         FOLD_MEMO.with(|m| {
             if let Some(memo) = m.borrow_mut().as_mut().filter(|memo| stamp.matches(memo)) {
-                let grew = memo.audit.insert(&fk, bag, result, effect, paid.clone());
+                let grew = memo.by_reads.insert(&fk, bag, result, effect, paid.clone());
                 memo.bytes = memo.bytes.saturating_add_signed(grew);
             }
         });
@@ -3056,9 +3059,6 @@ fn is_subclass_of(child: &str, ancestor: &str, ctx: &BagContext) -> bool {
 /// thread's stack size or the build profile — one value serves both.
 const QUERY_REC_DEPTH_CAP: u32 = 512;
 
-/// What a question nothing answers gets: nothing, except a question of how
-/// something ends, whose "no evidence" is a value of its own, the top
-/// (`docs/adr/cfg-tier.md` §Effects: bottom and top are never conflated).
 /// File a candidate's verdict in the sweep tier, unless a spent budget may
 /// have stopped some frame of it: that is its query's path, no file's.
 fn remember_sweep(
@@ -3119,6 +3119,9 @@ fn answer_bytes(v: &ReducedValue) -> u64 {
     std::mem::size_of::<ReducedValue>() as u64 + nodes * NODE + ENTRY
 }
 
+/// What a question nothing answers gets: nothing, except a question of how
+/// something ends, whose "no evidence" is a value of its own, the top
+/// (`docs/adr/cfg-tier.md` §Effects: bottom and top are never conflated).
 fn no_answer(q: &ReducerQuery) -> ReducedValue {
     if q.attachment.asks_effects() {
         ReducedValue::Effects(super::types::Ends::all())

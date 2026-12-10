@@ -1641,6 +1641,11 @@ impl<'o, 't> Graph<'o, 't> {
             todo.extend(k.iter().copied());
             kids.insert(id, k);
         }
+        // The last `expand` may have spent the budget, leaving a head the
+        // join gave up on: nothing settles from it.
+        if crate::util::query_budget::spent().is_some() {
+            return None;
+        }
         let blank = Held::raw(InferredType::Unknown);
         let mut labels: BTreeMap<InferredType, u32> = BTreeMap::new();
         let mut class = vec![u32::MAX; self.nodes.len()];
