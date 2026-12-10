@@ -2707,6 +2707,52 @@ fn receiver_key(r: &Option<InferredType>) -> Option<String> {
     r.as_ref().map(|t| format!("{t:?}"))
 }
 
+fn recv_trace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PERL_LSP_RECV_TRACE").is_some())
+}
+
+/// `PERL_LSP_RECV_CLASS=0` hands a method the receiver value its call
+/// computed; on, a method is asked of its receiver's class (`self_receiver`).
+fn recv_class_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("PERL_LSP_RECV_CLASS").as_deref() != Ok("0"))
+}
+
+/// The receiver a method body is solved under: the symbolic `Self` of the
+/// receiver's class (`FirstParam`, settled to the caller's own value by
+/// `settle_invocant` once the answer is back), so every caller holding a
+/// value of one class meets one question. A value holding more than its
+/// class (a parametric flavor, plugin marks, a hoped term) is something a
+/// body can read beyond dispatch, so it stays the key.
+fn self_receiver(recv: Option<InferredType>) -> Option<InferredType> {
+    let count = crate::util::ghost_stats::count;
+    if !recv_class_on() {
+        return recv;
+    }
+    match recv {
+        Some(InferredType::ClassName(class)) => {
+            count("recv_class.self");
+            Some(InferredType::FirstParam { package: class })
+        }
+        Some(t @ InferredType::FirstParam { .. }) => {
+            count("recv_class.already_self");
+            Some(t)
+        }
+        Some(t) => {
+            count(match &t {
+                InferredType::Parametric(_) => "recv_class.value_key.parametric",
+                InferredType::Branded { .. } => "recv_class.value_key.branded",
+                InferredType::Hopefully(_) => "recv_class.value_key.hopefully",
+                _ if t.class_name().is_none() => "recv_class.value_key.classless",
+                _ => "recv_class.value_key.other",
+            });
+            Some(t)
+        }
+        None => None,
+    }
+}
+
 /// Receiver to substitute when a chase reaches a *fresh* method dispatch
 /// on `Member{package}` (an `Edge` into a class's
 /// method): the receiver is that call's invocant, i.e. `class`. A fluent
@@ -3355,6 +3401,14 @@ impl ReducerRegistry {
             }
             Err(fold_key) => fold_key,
         };
+        if recv_trace() {
+            if let Some(r) = &q.keyed().receiver {
+                let mut rest = key.clone();
+                rest.2 = None;
+                rest.0 = 0;
+                eprintln!("RECVTRACE\t{:?}|{:?}|{:?}\t{:?}\t{}", rest, memo_key.1, state.on_path(&key), r.class_name(), receiver_key(&Some(r.clone())).unwrap_or_default().chars().take(300).collect::<String>());
+            }
+        }
         // A cut closing at an open join is a loop's recurrence on itself
         // (`docs/adr/cfg-tier.md` §Loops).
         let joined = matches!(q.attachment, WitnessAttachment::Join { .. });
@@ -6467,9 +6521,12 @@ impl ReducerRegistry {
             let sub_q = q.derive(&att)
                 .with_arity(exact.then_some(arg_types.len() as u32))
                 .handed(demand)
-                .with_receiver(Some(InferredType::ClassName(class.clone())))
+                .with_receiver(self_receiver(Some(InferredType::ClassName(class.clone()))))
                 .with_args(CallArgs::passed(arg_types.clone(), exact.then_some(arg_types.len() as u32)));
             let member = state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
+                ReducedValue::Type(t) if recv_class_on() => {
+                    Some(settle_invocant(t.clone(), &Some(InferredType::ClassName(class.clone())), q.context))
+                }
                 ReducedValue::Type(t) => Some(t.clone()),
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
             });
@@ -6606,7 +6663,7 @@ impl ReducerRegistry {
             let sub_q = q.derive(&att)
                 .with_arity(arity)
                 .handed(demand)
-                .with_receiver(recv.clone())
+                .with_receiver(self_receiver(recv.clone()))
                 .with_args(CallArgs::passed(arg_types.clone(), arity));
             state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(t.clone()),
