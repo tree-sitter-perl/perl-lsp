@@ -287,8 +287,11 @@ fn open_demanded(d: &super::DemandedArm, demand: Option<super::CallDemand>) -> O
 // TODO(cycle-close-binders): where a cycle closes depends on the binders this
 // key compares (a body asked with no arity from a slot write closes above the
 // slot; asked as a call it closes at it), and no read records that, so baked
-// exits can differ by arity. Rule: the closing position is a read of every
-// binder the key compares. docs/adr/answer-memo.md, "What an answer read".
+// exits can differ by arity. The receiver it compares is a class's Self
+// wherever the value is that class alone (`self_receiver`), so it no longer
+// tells an outside call from a self-call. Rule: the closing position is a
+// read of every binder the key compares. docs/adr/answer-memo.md, "What an
+// answer read".
 fn cycle_key(key: &VisitedKey) -> VisitedKey {
     let mut k = key.clone();
     k.6 = None;
@@ -2707,24 +2710,20 @@ fn receiver_key(r: &Option<InferredType>) -> Option<String> {
     r.as_ref().map(|t| format!("{t:?}"))
 }
 
-fn recv_trace() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("PERL_LSP_RECV_TRACE").is_some())
-}
-
-/// `PERL_LSP_RECV_CLASS=0` hands a method the receiver value its call
-/// computed; on, a method is asked of its receiver's class (`self_receiver`).
+/// `PERL_LSP_RECV_CLASS=0` keys a method by the receiver value its call
+/// computed, the control for `self_receiver`.
 fn recv_class_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("PERL_LSP_RECV_CLASS").as_deref() != Ok("0"))
 }
 
 /// The receiver a method body is solved under: the symbolic `Self` of the
-/// receiver's class (`FirstParam`, settled to the caller's own value by
-/// `settle_invocant` once the answer is back), so every caller holding a
-/// value of one class meets one question. A value holding more than its
-/// class (a parametric flavor, plugin marks, a hoped term) is something a
-/// body can read beyond dispatch, so it stays the key.
+/// receiver's class (`FirstParam`), so a call from outside and a call the
+/// body makes through its own invocant ask one question, and a recursion
+/// closes at its first recurrence instead of once per spelling. The caller
+/// gets its own value back through `settle_self`. A value holding more than
+/// its class (a parametric flavor, plugin marks, a hoped term) is something
+/// a body can read beyond dispatch, so it stays the key.
 fn self_receiver(recv: Option<InferredType>) -> Option<InferredType> {
     let count = crate::util::ghost_stats::count;
     if !recv_class_on() {
@@ -2750,6 +2749,16 @@ fn self_receiver(recv: Option<InferredType>) -> Option<InferredType> {
             Some(t)
         }
         None => None,
+    }
+}
+
+/// An answer solved under `self_receiver(receiver)`, the Self it names
+/// settled to the caller's own `receiver`.
+fn settle_self(t: InferredType, receiver: &Option<InferredType>, ctx: Option<&BagContext>) -> InferredType {
+    if recv_class_on() {
+        settle_invocant(t, receiver, ctx)
+    } else {
+        t
     }
 }
 
@@ -3401,14 +3410,6 @@ impl ReducerRegistry {
             }
             Err(fold_key) => fold_key,
         };
-        if recv_trace() {
-            if let Some(r) = &q.keyed().receiver {
-                let mut rest = key.clone();
-                rest.2 = None;
-                rest.0 = 0;
-                eprintln!("RECVTRACE\t{:?}|{:?}|{:?}\t{:?}\t{}", rest, memo_key.1, state.on_path(&key), r.class_name(), receiver_key(&Some(r.clone())).unwrap_or_default().chars().take(300).collect::<String>());
-            }
-        }
         // A cut closing at an open join is a loop's recurrence on itself
         // (`docs/adr/cfg-tier.md` §Loops).
         let joined = matches!(q.attachment, WitnessAttachment::Join { .. });
@@ -3936,9 +3937,10 @@ impl ReducerRegistry {
             chain.iter().try_fold(t.clone(), |receiver, method| {
                 let owner = receiver.class_name()?.to_string();
                 let att = WitnessAttachment::returns_of(owner, method.clone());
-                let sub_q = q.derive(&att).with_arity(None).with_demand(None).with_receiver(Some(receiver));
+                let receiver = Some(receiver);
+                let sub_q = q.derive(&att).with_arity(None).with_demand(None).with_receiver(self_receiver(receiver.clone()));
                 state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
-                    ReducedValue::Type(t) if t.is_known() => Some(t.clone()),
+                    ReducedValue::Type(t) if t.is_known() => Some(settle_self(t.clone(), &receiver, q.context)),
                     ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                 })
             })
@@ -5413,14 +5415,18 @@ impl ReducerRegistry {
                     q.attachment,
                     WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }
                 );
-                let sub_q = q.derive(target).whole_as(q);
-                let sub_q = match target {
+                let dispatched = match target {
                     WitnessAttachment::Member { owner: package, aspect: crate::model::witnesses::MemberAspect::Returns, .. }
                         if redispatched =>
                     {
-                        sub_q.with_receiver(fresh_dispatch_receiver(q.receiver(), package, q.context))
+                        Some(fresh_dispatch_receiver(q.receiver(), package, q.context))
                     }
-                    _ => sub_q,
+                    _ => None,
+                };
+                let sub_q = q.derive(target).whole_as(q);
+                let sub_q = match &dispatched {
+                    Some(recv) => sub_q.with_receiver(self_receiver(recv.clone())),
+                    None => sub_q,
                 };
                 // A join's arm holds what the place holds where
                 // the arm leaves, a part of a variable as much as
@@ -5441,7 +5447,10 @@ impl ReducerRegistry {
                 let transparent = sole_witness && !redispatched;
                 let chase = |state: &mut QueryState| {
                     match &*self.query_rec(bag, &sub_q, state) {
-                        ReducedValue::Type(t) => Some(t.clone()),
+                        ReducedValue::Type(t) => Some(match &dispatched {
+                            Some(recv) => settle_self(t.clone(), recv, q.context),
+                            None => t.clone(),
+                        }),
                         ReducedValue::FactMap(_) | ReducedValue::Effects(_)
                         | ReducedValue::None => None,
                     }
@@ -5889,10 +5898,10 @@ impl ReducerRegistry {
                                         };
                                         let sub_q = q.derive(&att)
                                             .with_arity(None).with_demand(None)
-                                            .with_receiver(Some(t.clone()));
+                                            .with_receiver(self_receiver(Some(t.clone())));
                                         state.in_opaque_frame(|state| {
                                             match &*self.query_rec(bag, &sub_q, state) {
-                                                ReducedValue::Type(t) => Some(t.clone()),
+                                                ReducedValue::Type(u) => Some(settle_self(u.clone(), &Some(t.clone()), q.context)),
                                                 ReducedValue::FactMap(_) | ReducedValue::Effects(_)
                                                 | ReducedValue::None => None,
                                             }
@@ -5920,10 +5929,10 @@ impl ReducerRegistry {
                                         let att = WitnessAttachment::holds_of(class.clone(), space, member.clone());
                                         let sub_q = q.derive(&att)
                                             .with_arity(None).with_demand(None)
-                                            .with_receiver(Some(t.clone()));
+                                            .with_receiver(self_receiver(Some(t.clone())));
                                         state.in_opaque_frame(|state| {
                                             match &*self.query_rec(bag, &sub_q, state) {
-                                                ReducedValue::Type(t) => Some(t.clone()),
+                                                ReducedValue::Type(u) => Some(settle_self(u.clone(), &Some(t.clone()), q.context)),
                                                 ReducedValue::FactMap(_) | ReducedValue::Effects(_)
                                                 | ReducedValue::None => None,
                                             }
@@ -6524,10 +6533,7 @@ impl ReducerRegistry {
                 .with_receiver(self_receiver(Some(InferredType::ClassName(class.clone()))))
                 .with_args(CallArgs::passed(arg_types.clone(), exact.then_some(arg_types.len() as u32)));
             let member = state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
-                ReducedValue::Type(t) if recv_class_on() => {
-                    Some(settle_invocant(t.clone(), &Some(InferredType::ClassName(class.clone())), q.context))
-                }
-                ReducedValue::Type(t) => Some(t.clone()),
+                ReducedValue::Type(t) => Some(settle_self(t.clone(), &Some(InferredType::ClassName(class.clone())), q.context)),
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
             });
             if member.is_some() {
