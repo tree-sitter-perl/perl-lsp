@@ -131,10 +131,12 @@ fn a_whole_query_cut_by_its_budget_is_remembered_under_it() {
     assert!(warm_spent.work >= cold_spent.work, "a hit charges what the answer cost: {warm_spent:?} vs {cold_spent:?}");
 }
 
-/// Where a query stops never turns on what an earlier query left in the
-/// memo: each shared answer charges what it cost to make.
+/// On a file whose first walk answers each question once, a query filled
+/// into the memo by another costs and stops exactly as it does cold. Where
+/// that walk repeats a question in a cycle the charge is an overcharge and
+/// this does not hold (`docs/adr/answer-memo.md` §Query budgets).
 #[test]
-fn a_memo_hit_charges_what_its_answer_cost() {
+fn a_memo_hit_charges_the_cold_walk_where_no_question_repeats() {
     let fa = analyze(RECURSIVE);
     let (_, _, cost) = ask(&fa, Budgets::UNBOUNDED);
     for budget in [work(cost.work / 3), work(cost.work * 2 / 3), bytes(cost.bytes / 2), Budgets::UNBOUNDED] {

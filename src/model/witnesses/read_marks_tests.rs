@@ -271,3 +271,66 @@ fn a_reference_to_a_pass_holds_what_the_pass_has_so_far() {
     );
     assert_eq!(InferredType::pending(7, None).referenced(false), None);
 }
+
+/// Every answer under one memo scope is the answer a fresh, memo-less walk
+/// gives, value, residuals and effect alike, in whichever order the
+/// questions are asked. It does not hold yet: `D::cursor` asked with no
+/// arity after its arity-0/1 questions reads their stored answers, gaining a
+/// `_cursor` Holds exit and losing its residuals (36 of 864 in reverse
+/// order). `TODO(cycle-close-binders)`; `docs/adr/answer-memo.md` §What an
+/// answer read.
+#[test]
+#[ignore = "TODO(cycle-close-binders): a memo answer's exits and residuals move with ask order"]
+fn a_memo_answer_is_the_fresh_answer_in_any_ask_order() {
+    const SRC: &str = "package C;\n\
+        sub new { my $class = shift; return bless {}, $class }\n\
+        sub build { my $self = shift; return C->new }\n\
+        sub cursor { my $self = shift; return $self->{_cursor} ||= do { $self->build } }\n\
+        sub me { my ($self) = @_; return $self }\n\
+        sub tagged { my $self = shift; my $h = { owner => $self }; $h->{n} = 1; return $h }\n\
+        sub group { my $self = shift; return wantarray ? ($self) : $self }\n\
+        sub siblings { my $self = shift; return defined $self->{pos} ? $self->group->me : $self->group }\n\
+        sub parse {\n    my ($self, $s) = @_;\n    my $tokens = [];\n    foreach my $t (split //, $s) {\n        push @$tokens, $t;\n    }\n    return $tokens;\n}\n\
+        package D;\nour @ISA = ('C');\n1;\n";
+    let fa = analyze(SRC);
+    let whole = |class: &str, name: &str, ask: &Ask| {
+        let ctx = fa.bag_context(None);
+        let att = WitnessAttachment::returns_of(class.to_string(), name.to_string());
+        let q = ReducerQuery::new(&att, Some(&ctx)).with_receiver(ask.receiver.clone()).with_arity(ask.arity).with_demand(ask.demand);
+        let q = match ask.args.clone() {
+            Some(args) => q.with_args({ let n = args.len() as u32; CallArgs::passed(args, Some(n)) }),
+            None => q,
+        };
+        let (v, r, mut e) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
+        e.reads = Binders::NONE;
+        e.exits.sort();
+        format!("{v:?} {r:?} {e:?}")
+    };
+    let mut asks = Vec::new();
+    for owner in ["C", "D"] {
+        for name in ["cursor", "new", "build", "me", "tagged", "group", "siblings", "parse"] {
+            for receiver in [None, class("C"), class("D")] {
+                for arity in [None, Some(0), Some(1)] {
+                    for demand in [None, Some(CallDemand::Scalar)] {
+                        for args in [None, Some(Vec::new()), Some(vec![InferredType::String])] {
+                            asks.push((owner, name, Ask { receiver: receiver.clone(), arity, demand, args }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let fresh: Vec<String> = asks.iter().map(|(o, n, a)| whole(o, n, a)).collect();
+    let mut differ = Vec::new();
+    for reverse in [false, true] {
+        let _scope = super::registry::FoldMemoScope::enter();
+        let order: Vec<usize> = if reverse { (0..asks.len()).rev().collect() } else { (0..asks.len()).collect() };
+        for i in order {
+            let (o, n, a) = &asks[i];
+            if whole(o, n, a) != fresh[i] {
+                differ.push(format!("{}{o}::{n} arity {:?}", if reverse { "reverse " } else { "" }, a.arity));
+            }
+        }
+    }
+    assert!(differ.is_empty(), "{} of {} answers differ from fresh: {:?}", differ.len(), asks.len() * 2, &differ[..differ.len().min(8)]);
+}
