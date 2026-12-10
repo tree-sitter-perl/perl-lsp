@@ -452,6 +452,48 @@ fn extend_on_stack(
     }
 }
 
+/// An append onto the whole value of a loop head still being solved. The
+/// append runs once per pass, so the head holds the list it entered with
+/// followed by any number of what is appended: the least solution of
+/// `x = e | x ++ v` is `e ++ v*` (and of `x = e | v ++ x`, `v* ++ e`). An
+/// exact list keeps its slots and takes the added values as a rest, where
+/// the plain write lengthens the tuple by one each round. `false` (nothing
+/// done) for any other write or value, which the plain write then takes.
+pub(crate) fn append_on_head(
+    shape: &mut InferredType,
+    hops: &[WriteKey],
+    vtype: Option<&InferredType>,
+    order: &dyn crate::model::file_analysis::TypeOrder,
+) -> bool {
+    let (extend, front) = match hops {
+        [WriteKey::Append] => (false, false),
+        [WriteKey::Extend] => (true, false),
+        [WriteKey::Prepend] => (false, true),
+        _ => return false,
+    };
+    let InferredType::Sequence(seq) = shape else { return false };
+    if !seq.is_exact() {
+        return false;
+    }
+    let v = vtype.cloned().unwrap_or(InferredType::Unknown);
+    let v = match (extend, v.dereferenced(false)) {
+        (true, Some(list)) => list,
+        _ => v,
+    };
+    let elem = match v.spread(order) {
+        // Adding nothing leaves the head as it entered.
+        Some(s) if s.is_exact() && s.slots().is_empty() => return false,
+        Some(s) => s.any_element(order).unwrap_or(InferredType::Unknown),
+        None => v,
+    };
+    let entered = seq.slots().to_vec();
+    *seq = match front {
+        false => Seq::new(entered, vec![Held::new(elem)], Vec::new(), seq.form),
+        true => Seq::new(Vec::new(), vec![Held::new(elem)], entered, seq.form),
+    };
+    true
+}
+
 /// A write to a position the list can't place: it joins into every slot it
 /// may be (past the prefix, or every slot for a computed index, which may
 /// also grow the list).

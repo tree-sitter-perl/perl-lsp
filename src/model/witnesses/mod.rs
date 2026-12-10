@@ -29,6 +29,7 @@ pub use reducers::*;
 pub(crate) mod registry;
 pub use registry::*;
 mod mutation_extension;
+pub mod safe_cuts;
 pub(crate) use mutation_extension::*;
 mod query;
 pub use query::*;
