@@ -1406,3 +1406,30 @@ fn call_args_key_by_value() {
     assert_ne!(bare.key(true), CallArgs::default().key(true));
     assert_ne!(bare.types_key(true), None);
 }
+
+/// An edge into a class's method is a fresh dispatch on that class: the
+/// method is asked of the class's Self, the one key every caller of the
+/// class meets, and the answer comes back as the dispatch's own receiver.
+#[test]
+fn a_redispatch_edge_asks_the_receivers_class_as_self() {
+    let member = WitnessAttachment::returns_of("Foo".to_string(), "me".to_string());
+    let read = WitnessAttachment::Expr(span(3, 0, 3, 9));
+    let mut bag = WitnessBag::new();
+    for (attachment, payload) in [
+        (member.clone(), WitnessPayload::ReturnExpr(ReturnExpr::Receiver)),
+        (read.clone(), WitnessPayload::Edge(member.clone())),
+    ] {
+        bag.push(Witness { attachment, source: WitnessSource::Builder("test".into()), payload, span: span(0, 0, 0, 0) });
+    }
+    let reg = ReducerRegistry::with_defaults();
+    let _scope = FoldMemoScope::enter();
+    assert_eq!(
+        reg.query(&bag, &ReducerQuery::new(&read, None)),
+        ReducedValue::Type(InferredType::ClassName("Foo".into())),
+    );
+    let as_self = ReducerQuery::new(&member, None).with_receiver(Some(InferredType::FirstParam { package: "Foo".into() }));
+    let before = fold_memo_entries(&member);
+    assert_eq!(before, 1, "the edge's dispatch is filed once");
+    assert_eq!(reg.query(&bag, &as_self), ReducedValue::Type(InferredType::FirstParam { package: "Foo".into() }));
+    assert_eq!(fold_memo_entries(&member), before, "the edge asked the method under a key of its own");
+}
