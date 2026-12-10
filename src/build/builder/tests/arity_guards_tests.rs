@@ -1,0 +1,82 @@
+//! Which arm of an arity-guarded accessor a call reaches: the guard counts
+//! what is left of `@_`, and a call's arity counts the list it passes,
+//! spreads measured where the call is read.
+
+use super::*;
+
+const PRELUDE: &str = "\
+package P;
+sub new { bless {x => 1}, shift }
+sub one { my $self = shift; return 'got' unless @_; $self->{x} = shift; return $self }
+sub two { my ($self, $name) = (shift, shift); return 'got' unless @_; $self->{$name} = shift; return $self }
+sub three { my $self = shift; my $a = shift; my $b = shift; return 'got' unless @_; return $self }
+sub late { my $self = shift; my $n = shift if $_[0]; return 'got' unless @_; return $self }
+sub br { my $self = shift; if ($_[0]) { shift } return 'got' unless @_; return $self }
+sub parts { shift->two(x => @_) }
+sub fwd { my $self = shift; $self->one(@_) }
+sub fixed { my $self = shift; return 'none' unless @_; return 'one' if @_ == 1; return $self }
+package main;
+";
+
+fn returns(body: &str) -> Option<InferredType> {
+    let src = format!("{PRELUDE}sub probe {{ {body} }}\n1;\n");
+    build_fa(&src).sub_return_type_at_arity("probe", None)
+}
+
+fn is_string(t: &Option<InferredType>) -> bool {
+    matches!(t, Some(InferredType::String))
+}
+
+fn is_p(t: &Option<InferredType>) -> bool {
+    t.as_ref().and_then(|t| t.class_name()) == Some("P")
+}
+
+#[test]
+fn two_shifts_before_the_guard_make_it_the_one_argument_arm() {
+    assert!(is_string(&returns("my $o = P->new; return $o->two('x');")), "getter");
+    assert!(is_p(&returns("my $o = P->new; return $o->two('x', 1);")), "setter");
+}
+
+#[test]
+fn three_shifts_before_the_guard_make_it_the_two_argument_arm() {
+    assert!(is_string(&returns("my $o = P->new; return $o->three(1, 2);")), "getter");
+    assert!(is_p(&returns("my $o = P->new; return $o->three(1, 2, 3);")), "setter");
+}
+
+#[test]
+fn a_shift_that_may_not_run_is_not_counted() {
+    // `shift if …` and a shift in a branch may not run: the guard keeps the
+    // band the invocant's shift gives.
+    assert!(is_string(&returns("my $o = P->new; return $o->late;")), "modifier");
+    assert!(is_string(&returns("my $o = P->new; return $o->br;")), "branch");
+}
+
+#[test]
+fn one_shift_keeps_the_guard_as_written() {
+    assert!(is_p(&returns("my $o = P->new; return $o->one(1);")), "setter");
+    assert!(is_string(&returns("my $o = P->new; return $o->one;")), "getter");
+}
+
+#[test]
+fn a_forwarded_argument_window_counts_the_callers_arguments() {
+    // `parts` passes `x` and what is left of its own `@_`.
+    assert!(is_string(&returns("my $o = P->new; return $o->parts;")), "getter");
+    assert!(is_p(&returns("my $o = P->new; return $o->parts(1);")), "setter");
+    assert!(is_string(&returns("my $o = P->new; return $o->fwd;")), "plain getter");
+    assert!(is_p(&returns("my $o = P->new; return $o->fwd(1);")), "plain setter");
+}
+
+#[test]
+fn a_spread_of_a_measured_list_counts_its_values() {
+    assert_eq!(returns("my $o = P->new; my @p = (1); return $o->fixed(@p);"), Some(InferredType::String));
+    assert!(is_p(&returns("my $o = P->new; my @p = (1, 2); return $o->fixed(@p);")), "two values");
+    assert!(is_p(&returns("my $o = P->new; my %h = (a => 1); return $o->fixed(%h);")), "a hash's pairs");
+}
+
+#[test]
+fn a_spread_of_an_unmeasured_list_gives_no_arity() {
+    // `@ARGV` may hold any number of values: no arm is picked for it.
+    let t = returns("my $o = P->new; return $o->fixed(@ARGV);");
+    assert_ne!(t, Some(InferredType::String), "{t:?}");
+}
+

@@ -173,14 +173,78 @@ impl<'a> Builder<'a> {
 
     /// The arity guard a `return` runs under: the innermost condition in
     /// force that tests the argument count, else none (`Default`).
+    ///
+    /// A guard tests what is left of `@_`; a branch counts the arguments
+    /// past the invocant. So each pull off `@_` ahead of the guard beyond
+    /// the first (the invocant's) moves the branch up by one:
+    /// `my ($self, $name) = (shift, shift); return … unless @_` is the
+    /// one-argument arm.
     pub(super) fn arity_branch_at(&self, ret: Node<'a>) -> ArityBranch {
-        self.conditions_in_force(ret)
-            .into_iter()
-            .find_map(|c| {
-                let keyword = if c.holds { "if" } else { "unless" };
-                super::arity::classify_arity_condition(c.cond, self.source, keyword)
-            })
-            .unwrap_or(ArityBranch::Default)
+        let Some((branch, guard)) = self.conditions_in_force(ret).into_iter().find_map(|c| {
+            let keyword = if c.holds { "if" } else { "unless" };
+            super::arity::classify_arity_condition(c.cond, self.source, keyword).map(|b| (b, c.cond))
+        }) else {
+            return ArityBranch::Default;
+        };
+        // Counted where the guard tests `@_`, not at the arm it leaves.
+        // TODO(function-arity-offset, array-types stack): the first shift is
+        // taken for the invocant, which a call's arity does not count; a sub
+        // called as a plain function (`_stash(name => @_)`) counts it. Rule:
+        // offset by every shift, less one only where the window is headed
+        // by the invocant (`seed_arg_windows`' method judgement), which needs
+        // the band read after the walk.
+        let pulled = self.args_pulled_before(guard).saturating_sub(1);
+        match (branch, pulled) {
+            (b, 0) => b,
+            (ArityBranch::Zero, k) => ArityBranch::Exact(k),
+            (ArityBranch::Exact(n), k) => ArityBranch::Exact(n + k),
+            (ArityBranch::AtMost(n), k) => ArityBranch::AtMost(n + k),
+            (ArityBranch::AtLeast(n), k) => ArityBranch::AtLeast(n + k),
+            (ArityBranch::Default, _) => ArityBranch::Default,
+        }
+    }
+
+    /// The `shift`s of `@_` that run on every path before the statement of
+    /// its callable's body holding `node`: none under a branch, a loop, a
+    /// statement modifier, the right of a short-circuit or a nested
+    /// callable, which may not run.
+    fn args_pulled_before(&self, node: Node<'a>) -> u32 {
+        let mut stmt = node;
+        let mut body = None;
+        for p in self.syntax.ancestors(node) {
+            if crate::cst::is_callable_boundary(p.kind_of()) {
+                break;
+            }
+            if p.is(Kind::Block) && self.syntax.parent(p).is_some_and(|h| crate::cst::is_callable_boundary(h.kind_of())) {
+                body = Some(p);
+                break;
+            }
+            stmt = p;
+        }
+        let Some(body) = body else { return 0 };
+        let mut pulled = 0;
+        for before in crate::cst::NodeExt::elements(&body).take_while(|&e| e != stmt) {
+            if !before.is(Kind::ExpressionStatement) {
+                continue;
+            }
+            let mut stack = vec![before];
+            while let Some(n) = stack.pop() {
+                if crate::cst::shifts_arg_array(n, self.source) {
+                    pulled += 1;
+                    continue;
+                }
+                let kind: Kind = n.kind_of();
+                if crate::cst::is_callable_boundary(kind) || crate::cst::MODIFIER_KINDS.contains(&kind) || kind == Kind::ConditionalExpression {
+                    continue;
+                }
+                if kind == Kind::BinaryExpression && matches!(super::arity::raw_mid_op(n, self.source).as_str(), "||" | "&&" | "//" | "or" | "and") {
+                    stack.extend(n.field(Field::Left));
+                    continue;
+                }
+                stack.extend(crate::cst::NodeExt::elements(&n));
+            }
+        }
+        pulled
     }
 
     /// The condition that holds below `stmt` because `stmt` leaves on its

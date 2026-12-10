@@ -349,9 +349,10 @@ pub struct Handed {
 
 /// A call's argument types, shared: a memo key holding them costs a
 /// refcount, and they key by value (`Hash`/`Eq` on `InferredType`), never by
-/// a rendering.
+/// a rendering. `whole`: they are every value the call passes; otherwise a
+/// spread nothing measured follows them, so the list goes on past them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct ArgTypes(std::sync::Arc<[InferredType]>);
+pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool);
 
 impl ArgTypes {
     /// The bytes a memo entry holding these accounts for.
@@ -400,9 +401,17 @@ enum Frame {
 }
 
 impl CallArgs {
-    /// The arguments a call passes to its callee.
-    pub fn passed(types: Vec<InferredType>) -> Self {
-        CallArgs(Frame::Passed(ArgTypes(types.into())))
+    /// The arguments a call passes to its callee, as far as they are
+    /// counted: `arity` is how many it passes, when that is known, so a
+    /// call whose arity is their number passed exactly these.
+    pub fn passed(types: Vec<InferredType>, arity: Option<u32>) -> Self {
+        let whole = arity == Some(types.len() as u32);
+        CallArgs(Frame::Passed(ArgTypes(types.into(), whole)))
+    }
+
+    /// Are these every value the call passed (`ArgTypes`)?
+    pub(super) fn whole(&self) -> bool {
+        self.types().is_some_and(|t| t.1)
     }
 
     /// The frame the chase carries into the callable `sid` of `bag`; `None`

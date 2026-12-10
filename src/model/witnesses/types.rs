@@ -584,7 +584,7 @@ impl WitnessPayload {
                     f(t);
                 }
                 for arg in args.iter_mut().flatten() {
-                    let (CallArg::One(t) | CallArg::Spread(t) | CallArg::Named { value: t, .. }) = arg;
+                    let (CallArg::One(t) | CallArg::Spread(t) | CallArg::Named { value: t, .. } | CallArg::Window { value: t, .. }) = arg;
                     f(t);
                 }
             }
@@ -1424,6 +1424,11 @@ pub enum CallArg {
     /// Passed by name (`f(b: 2)`, `f(b=2)`): it fills no place, so the
     /// arity and the places after it count without it.
     Named { key: String, value: WitnessAttachment },
+    /// The argument array of the callable `scope` itself (`m(x => @_)`):
+    /// a spread whose length the call that entered that callable gives,
+    /// less the shifts already pulled, even where its values are unknown.
+    /// Kept at the END for bincode variant-index stability.
+    Window { value: WitnessAttachment, scope: ScopeId },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
