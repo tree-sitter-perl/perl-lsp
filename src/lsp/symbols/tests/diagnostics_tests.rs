@@ -1583,3 +1583,27 @@ fn a_read_past_a_stored_list_or_hash_is_not_a_proven_miss() {
     // Only the list written where it is read is known to end.
     assert_eq!(found, [("undef-deref".to_string(), 13)]);
 }
+
+/// An untyped entry whose syntax can give a list leaves the positions after
+/// it unknown, so no index past it reads a proven `undef`; one whose syntax
+/// gives one value keeps the list's length.
+#[test]
+fn d1_no_undef_deref_past_an_untyped_list_entry() {
+    let src = r#"
+package User; sub new { bless {}, shift } sub name { 'n' }
+package main;
+sub t4 { my ($n) = @_; my ($a, $b, $c) = (@$n, User->new); $c->name }
+sub t5 { my ($o) = @_; my @d = ($o->list, User->new); my $x = $d[2]; $x->name }
+sub t6 { my ($f) = @_; my @d = ($f->(), User->new); my $x = $d[2]; $x->name }
+sub t7 { my @d = (ext_fn(), User->new); my $x = $d[2]; $x->name }
+sub t8 { my ($h) = @_; my @d = (@$h{qw(a b)}, User->new); my $x = $d[2]; $x->name }
+sub t9 { my ($h) = @_; my @d = ($h->@*, User->new); my $x = $d[2]; $x->name }
+sub t10 { my ($s) = @_; my @d = (split(/,/, $s), User->new); my $x = $d[2]; $x->name }
+sub t11 { my @d = (localtime(), User->new); my $x = $d[2]; $x->name }
+our @G; sub t12 { my @f = (@G, User->new); my $x = $f[2]; $x->name }
+sub t13 { my ($n) = @_; my $r = [ @$n ]; $r->[3]->name }
+sub t14 { my ($s) = @_; my @d = ($s, User->new); my $y = $d[2]; $y->name }
+"#;
+    let lines: Vec<u32> = undef_deref_diags(src).iter().map(|d| d.range.start.line).collect();
+    assert_eq!(lines, [13], "only the read past `($s, User->new)` is undef");
+}

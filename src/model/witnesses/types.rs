@@ -588,7 +588,7 @@ impl WitnessPayload {
             | WitnessPayload::Bound { ty: BoundType::Edge(t), .. }
             | WitnessPayload::MayBe(t) => f(t),
             WitnessPayload::Bound { ty: BoundType::Type(t), .. } => t.for_each_attachment_mut(f),
-            WitnessPayload::Tuple(ts) => ts.iter_mut().for_each(|t| f(t)),
+            WitnessPayload::Tuple(ts) => ts.iter_mut().for_each(|t| f(&mut t.value)),
             WitnessPayload::SlotWrite { receiver, value } => {
                 f(receiver);
                 value.for_each_attachment_mut(f);
@@ -852,15 +852,12 @@ pub enum WitnessPayload {
     /// mostly-agree → that domain, truly-mixed → none. Kept at the END for
     /// bincode variant-index stability (bump `EXTRACT_VERSION`).
     DomainCompare { enum_type: Option<String> },
-    /// Positional tuple of EDGES: "the value at my attachment is a
-    /// `Sequence` whose slot i is whatever resolves at `elems[i]`". The
-    /// pack spelling of a key-less array literal (`return [$queue,
-    /// $agent]`): element types are query-time values (reads, calls, hops),
-    /// so the tuple stays edges, never a baked `Sequence`; materialization
-    /// drops it WHOLE when any slot is unresolved — a holey tuple
-    /// mis-projects (docs/adr/destructuring.md). Kept at the END for
-    /// bincode variant-index stability (bump `EXTRACT_VERSION`).
-    Tuple(Vec<WitnessAttachment>),
+    /// A list written out (`(e1, e2, …)`): the `Values`-form list its
+    /// entries give, measured where it is read (`Seq::measured`). Entry
+    /// types are query-time values (reads, calls, hops), so the list stays
+    /// edges, never a baked `Sequence`. Kept at the END for bincode
+    /// variant-index stability (bump `EXTRACT_VERSION`).
+    Tuple(Vec<ListEntry>),
     /// A WRITE to the attachment's variable at this (zero-width) site —
     /// a declaration or a plain assignment alike. `FrameworkAwareTypeFold`
     /// reads it as the cutoff every earlier belief dies at, and as the
@@ -1123,9 +1120,8 @@ pub enum Composite {
     /// it spreads, a later key replacing an earlier one, and a computed key
     /// opens it.
     Hash { parts: Vec<HashPart>, form: crate::model::file_analysis::ListForm },
-    /// `[e, …]`: a tuple of its elements' types, or `ArrayRef` when any
-    /// element has none (a tuple has no untyped slot).
-    Array(Vec<WitnessAttachment>),
+    /// `[e, …]`: the list its entries give, held by reference.
+    Array(Vec<ListEntry>),
     /// `$a |= $b` and the other bitwise assignments: two strings make a
     /// string Perl builds per character, which no caller wants typed;
     /// anything else is the number.
@@ -1155,6 +1151,21 @@ pub enum Composite {
     Concat(Vec<WitnessAttachment>),
 }
 
+/// One entry of a list written out: where its value is, and how many
+/// values its syntax gives where nothing types it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ListEntry {
+    pub value: WitnessAttachment,
+    pub gives: crate::model::file_analysis::EntryGives,
+}
+
+impl ListEntry {
+    /// An entry whose syntax gives one value (a pack's list element).
+    pub fn one(value: WitnessAttachment) -> ListEntry {
+        ListEntry { value, gives: crate::model::file_analysis::EntryGives::One }
+    }
+}
+
 /// One part of a `Composite::Hash`, in the order written.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum HashPart {
@@ -1172,7 +1183,8 @@ impl Composite {
                 HashPart::Key(_, v) | HashPart::Spread(v) => f(v),
                 HashPart::Open => {}
             }),
-            Composite::Array(elems) | Composite::Concat(elems) => elems.iter_mut().for_each(|e| f(e)),
+            Composite::Array(elems) => elems.iter_mut().for_each(|e| f(&mut e.value)),
+            Composite::Concat(elems) => elems.iter_mut().for_each(|e| f(e)),
             Composite::Reference { of, .. } => f(of),
             Composite::Each { key, value, .. } => {
                 if let Some(key) = key {

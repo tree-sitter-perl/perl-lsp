@@ -1912,8 +1912,11 @@ impl<'v> TypeRender<'v> {
                             }
                         })
                         .collect();
+                    // The slots left out are counted, so the elision never
+                    // reads as an open end; one among them ends the count.
                     if elems.len() > SEQUENCE_SHOWN {
-                        parts.push(TypeLabel::text("…"));
+                        let open = !rest.is_empty() && rest.end > SEQUENCE_SHOWN;
+                        parts.push(TypeLabel::text(format!("{} more{}", elems.len() - SEQUENCE_SHOWN, if open { "…" } else { "" })));
                     }
                     match carrier {
                         Some((_, sp)) => TypeLabel::wrapped(sp.open, parts, ", ", sp.close),

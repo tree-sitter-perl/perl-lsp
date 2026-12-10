@@ -136,11 +136,9 @@ impl Seq {
     /// hash its pairs, anything else is one value. After a list of unknown
     /// length the entries are a suffix; after two, one rest slot holds
     /// anything between them. A list a spread made is computed, and past
-    /// `COMPUTED_SLOTS` positions its slots fold into a rest.
-    // TODO(unmeasured-call-entries): an entry whose type says nothing counts
-    // as one value, so the positions after a call nothing types are taken as
-    // known. Rule: such an entry, when it is a call, opens every position
-    // after it (`T|…`) instead.
+    /// `COMPUTED_SLOTS` positions its slots fold into a rest. An entry of a
+    /// list written out reaches here through `InferredType::as_entry`, so
+    /// one nothing types counts as one value only where its syntax gives one.
     pub fn measured(entries: Vec<InferredType>, form: ListForm, order: &dyn TypeOrder) -> Seq {
         let mut prefix: Vec<Held> = Vec::new();
         let mut rest: Vec<Held> = Vec::new();
@@ -228,6 +226,20 @@ impl InferredType {
                 })
             }
             _ => None,
+        }
+    }
+
+    /// What an entry of a list written out gives, `self` being what its
+    /// value reads (`Unknown` where nothing types it): an entry whose syntax
+    /// can give a list (`EntryGives::List`) and that nothing types is a list
+    /// of unknown length, so no position after it is known. A typed entry
+    /// gives what its type gives.
+    pub fn as_entry(self, gives: super::EntryGives) -> InferredType {
+        match (self, gives) {
+            (InferredType::Unknown, super::EntryGives::List) => {
+                InferredType::Sequence(Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], Vec::new(), ListForm::Values))
+            }
+            (t, _) => t,
         }
     }
 

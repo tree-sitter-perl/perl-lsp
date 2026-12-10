@@ -63,10 +63,13 @@ slot writes) answers the same shape:
 - `join(X, Unknown) = Open(X)`; `join(Open(X), Y) = Open(join(X, Y))`
 - nothing known is not open: with no value arm the join is `Unknown`, and an
   `Undef` arm beside one nothing names says nothing of what the value is
-- an open value carries no `Optional` or `Hopefully`: the `…` may be undef
-  or missing as much as anything, so `join(Open(X), Undef) = Open(X)`. Kept,
-  the mark would be there or not by whether the unnamed arm met the undef
-  one before any known arm did
+- an open value a join makes carries no `Optional` or `Hopefully`: the `…`
+  may be undef or missing as much as anything, so `join(Open(X), Undef) =
+  Open(X)`. Kept, the mark would be there or not by whether the unnamed arm
+  met the undef one before any known arm did. A read of a place not proven
+  present marks what it reads all the same (`InferredType::hoped`, the mark
+  on the known part): `[-1]` on a stored `[Item->new, 3]` reads
+  `Hopefully<Numeric|…>`, and the next join drops the mark again
 - past the width cap the known arms widen as a closed union's do, to
   `Unknown` when no common class holds them
 

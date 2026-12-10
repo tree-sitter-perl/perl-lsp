@@ -6312,7 +6312,7 @@ impl ReducerRegistry {
                     // value is assembled here, no sub-chase names it.
                     let mut types = Vec::with_capacity(elems.len());
                     for el in elems {
-                        let sub_q = q.derive(el)
+                        let sub_q = q.derive(&el.value)
                             .with_arity(None).with_demand(None);
                         let t = state.in_opaque_frame(|state| {
                             match &*self.query_rec(bag, &sub_q, state) {
@@ -6322,7 +6322,7 @@ impl ReducerRegistry {
                         });
                         // A slot nothing types is an unknown slot; its
                         // neighbours keep their types.
-                        types.push(t.unwrap_or(InferredType::Unknown));
+                        types.push(t.unwrap_or(InferredType::Unknown).as_entry(el.gives));
                     }
                     if !types.is_empty() {
                         out.push(Witness {
@@ -6402,7 +6402,10 @@ impl ReducerRegistry {
                         // An array or a call among the elements gives its
                         // values (`[1, @rest]`).
                         super::Composite::Array(elems) => Some(InferredType::Sequence(crate::model::file_analysis::Seq::measured(
-                            elems.iter().map(|e| holds.then(|| part(e)).flatten().unwrap_or(InferredType::Unknown)).collect(),
+                            elems
+                                .iter()
+                                .map(|e| holds.then(|| part(&e.value)).flatten().unwrap_or(InferredType::Unknown).as_entry(e.gives))
+                                .collect(),
                             crate::model::file_analysis::ListForm::Ref,
                             class_order(q),
                         ))),

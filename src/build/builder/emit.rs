@@ -60,23 +60,34 @@ impl<'a> Builder<'a> {
         WitnessPayload::Composite(Box::new(Composite::Hash { parts, form }))
     }
 
-    /// `(e1, e2, …)` in ARRAY context: a tuple of its elements' values, so
-    /// `my ($x,$y) = @arr` can `element_at`; an element nothing types is an
-    /// unknown slot.
+    /// `(e1, e2, …)` in ARRAY context: the list its entries give, so
+    /// `my ($x,$y) = @arr` can `element_at`.
     pub(super) fn list_literal_payload(
         &mut self,
         node: Node<'a>,
     ) -> Option<crate::model::witnesses::WitnessPayload> {
-        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        use crate::model::witnesses::WitnessPayload;
         let mut flat: Vec<Node<'a>> = Vec::new();
         crate::cst::flatten_list(node, &mut flat);
         let named: Vec<Node<'a>> = flat.into_iter().filter(|n| n.is_named()).collect();
-        let mut elems = Vec::with_capacity(named.len());
-        for child in named {
-            self.emit_expr_witness(child);
-            elems.push(WitnessAttachment::Expr(node_to_span(child)));
-        }
+        let elems: Vec<_> = named.into_iter().map(|child| self.list_entry(child)).collect();
         (!elems.is_empty()).then_some(WitnessPayload::Tuple(elems))
+    }
+
+    /// One entry of a list written out: its value's witness, and how many
+    /// values its syntax gives where nothing types it.
+    fn list_entry(&mut self, node: Node<'a>) -> crate::model::witnesses::ListEntry {
+        self.emit_expr_witness(node);
+        crate::model::witnesses::ListEntry {
+            value: crate::model::witnesses::WitnessAttachment::Expr(node_to_span(node)),
+            gives: self.entry_gives(node),
+        }
+    }
+
+    /// [`crate::cst::entry_gives`], a builtin answered by its table row.
+    fn entry_gives(&self, node: Node<'a>) -> crate::model::file_analysis::EntryGives {
+        let builtin_one = |call: Node<'a>| self.builtin_call_name(call).is_some_and(|n| crate::model::builtins::gives_one_value(&n));
+        crate::cst::entry_gives(node, &builtin_one)
     }
 
     /// An array literal positionally: `[1, 'x']` reads `Sequence([Numeric,
@@ -87,7 +98,7 @@ impl<'a> Builder<'a> {
         &mut self,
         node: Node<'a>,
     ) -> crate::model::witnesses::WitnessPayload {
-        use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
+        use crate::model::witnesses::{Composite, WitnessPayload};
         let mut flat: Vec<Node<'a>> = Vec::new();
         crate::cst::flatten_list(crate::cst::literal_body(node), &mut flat);
         let elems: Vec<Node<'a>> = flat.into_iter().filter(|n| n.is_named()).collect();
@@ -100,13 +111,7 @@ impl<'a> Builder<'a> {
                 crate::model::file_analysis::ListForm::Ref,
             )));
         }
-        let parts = elems
-            .iter()
-            .map(|e| {
-                self.emit_expr_witness(*e);
-                WitnessAttachment::Expr(node_to_span(*e))
-            })
-            .collect();
+        let parts = elems.into_iter().map(|e| self.list_entry(e)).collect();
         WitnessPayload::Composite(Box::new(Composite::Array(parts)))
     }
 
