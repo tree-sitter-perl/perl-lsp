@@ -70,7 +70,7 @@ tower-lsp = "0.20"
 tower = { version = "0.4", default-features = false }
 futures = "0.3"
 tree-sitter = "0.25"
-ts-parser-perl = "2.1.2"
+ts-parser-perl = "2.1.3"
 ts-parser-pod = "1"
 dashmap = "6"
 ahash = "0.8"
@@ -116,7 +116,7 @@ parking_lot_core = { version = "0.9", features = ["nightly"] }
 # linked grammar's own tables, so a name the grammar lacks fails the build.
 [build-dependencies]
 tree-sitter = "0.25"
-ts-parser-perl = "2.1.2"
+ts-parser-perl = "2.1.3"
 ts-parser-pod = "1"
 
 [dev-dependencies]
