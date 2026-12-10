@@ -299,7 +299,6 @@ pub fn flush_trace() {
 /// shared answer charges the questions in it that the asking query has not
 /// paid for yet, so a query costs what its cold walk would, whichever query
 /// filled the memo and however its answers overlap.
-#[derive(Debug)]
 pub struct CostNode {
     /// The question, hashed.
     key: u64,
@@ -309,11 +308,66 @@ pub struct CostNode {
     deps: Box<[Arc<CostNode>]>,
 }
 
+/// A node's dependencies are as deep as the chase that made it (a fluent
+/// chain, a cross-file walk), so the drop glue's recursion through
+/// `deps` overflows a small stack: dropping walks the chain with a worklist,
+/// unwrapping each node this one was the last owner of.
+impl Drop for CostNode {
+    fn drop(&mut self) {
+        let mut stack: Vec<Arc<CostNode>> = std::mem::take(&mut self.deps).into_vec();
+        while let Some(n) = stack.pop() {
+            if let Some(mut owned) = Arc::into_inner(n) {
+                stack.extend(std::mem::take(&mut owned.deps).into_vec());
+            }
+        }
+    }
+}
+
+impl CostNode {
+    /// The node itself and its edges. What lies beneath is the deps' own:
+    /// a node shared by many answers is charged where it is held, not once
+    /// per answer reaching it.
+    pub fn heap_bytes(&self) -> usize {
+        std::mem::size_of::<CostNode>() + std::mem::size_of_val(&*self.deps)
+    }
+}
+
+/// Shallow for the same reason: a derived `Debug` recurses through `deps`.
+impl std::fmt::Debug for CostNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CostNode").field("key", &self.key).field("origin", &self.origin).field("own", &self.own).field("deps", &self.deps.len()).finish()
+    }
+}
+
 struct Frame {
     start: Cost,
     /// What the frames and hits beneath it spent: not its own.
     beneath: Cost,
-    deps: Vec<Arc<CostNode>>,
+    deps: Deps,
+}
+
+/// A frame's dependencies, each node once however often it was handed
+/// over: a pass's rounds re-ask the same children, and the cold-walk charge
+/// (`Paid::unpaid`) counts a node once anyway, so a repeat edge only grows
+/// the graph every shared answer keeps alive.
+#[derive(Default)]
+struct Deps {
+    nodes: Vec<Arc<CostNode>>,
+    seen: HashSet<usize, Fixed>,
+}
+
+impl Deps {
+    fn push(&mut self, n: Arc<CostNode>) {
+        if self.seen.insert(Arc::as_ptr(&n) as usize) {
+            self.nodes.push(n);
+        }
+    }
+
+    fn extend(&mut self, other: Deps) {
+        for n in other.nodes {
+            self.push(n);
+        }
+    }
 }
 
 /// One question being answered: what it spends until `close` is its own,
@@ -330,7 +384,7 @@ pub fn open_frame() -> CostFrame {
     let start = used();
     let depth = FRAMES.with(|f| {
         let mut f = f.borrow_mut();
-        f.push(Frame { start, beneath: Cost::default(), deps: Vec::new() });
+        f.push(Frame { start, beneath: Cost::default(), deps: Deps::default() });
         f.len() - 1
     });
     CostFrame { depth: Some(depth) }
@@ -343,7 +397,7 @@ impl CostFrame {
         let frame = pop_to(depth)?;
         let total = Cost::since(frame.start);
         let own = Cost { work: total.work.saturating_sub(frame.beneath.work), bytes: total.bytes.saturating_sub(frame.beneath.bytes) };
-        let node = Arc::new(CostNode { key, origin: ORIGIN.with(|o| o.get()), own, deps: frame.deps.into_boxed_slice() });
+        let node = Arc::new(CostNode { key, origin: ORIGIN.with(|o| o.get()), own, deps: frame.deps.nodes.into_boxed_slice() });
         PAID.with(|p| p.borrow_mut().mark(&node));
         FRAMES.with(|f| {
             if let Some(parent) = f.borrow_mut().last_mut() {
@@ -498,3 +552,69 @@ fn take(node: Option<&Arc<CostNode>>, forced: bool) -> bool {
 /// What a shared answer carries to charge its askers: its cold walk, or
 /// nothing when it was made outside any query.
 pub type Charge = Option<Arc<CostNode>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cost graph as deep as a long chase is charged and dropped without
+    /// recursing: on a stack a few hundred recursive drops would overflow in a
+    /// debug build, a 100k-deep chain is charged by a hit and then freed.
+    #[test]
+    fn a_deep_cost_chain_charges_and_drops_on_a_small_stack() {
+        const DEPTH: usize = 100_000;
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let root = {
+                    let _q = enter();
+                    let mut frames: Vec<CostFrame> = (0..DEPTH)
+                        .map(|_| {
+                            let f = open_frame();
+                            charge_work(1);
+                            f
+                        })
+                        .collect();
+                    let mut last = None;
+                    while let Some(f) = frames.pop() {
+                        last = f.close(frames.len() as u64);
+                    }
+                    last.expect("a metered frame closes to a node")
+                };
+                {
+                    let _q = enter();
+                    assert!(hit(Some(&root)));
+                    assert_eq!(used().work, DEPTH as u64, "a hit charges the whole chain's cold walk");
+                }
+                drop(root);
+            })
+            .expect("spawn")
+            .join()
+            .expect("charging and dropping a deep chain must not overflow the stack");
+    }
+
+    /// A frame handed one answer twice depends on it once, and the cold-walk
+    /// charge is what it was with the repeat.
+    #[test]
+    fn a_repeated_hit_is_one_dependency() {
+        let child = {
+            let _q = enter();
+            let f = open_frame();
+            charge_work(7);
+            f.close(1).expect("metered")
+        };
+        let parent = {
+            let _q = enter();
+            let f = open_frame();
+            assert!(hit(Some(&child)));
+            assert!(hit(Some(&child)));
+            reuse(Some(&child));
+            assert_eq!(used().work, 7, "a node is paid once per query");
+            f.close(2).expect("metered")
+        };
+        assert_eq!(parent.deps.len(), 1);
+        let _q = enter();
+        assert!(hit(Some(&parent)));
+        assert_eq!(used().work, 7);
+    }
+}

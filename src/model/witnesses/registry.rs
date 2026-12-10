@@ -907,9 +907,9 @@ fn read_audit_entry_bytes(fk: &FoldMemoKey) -> usize {
 }
 
 /// A rough charge for one fold-memo entry: the table's slot, the shared
-/// value, and the effect's rungs. The cap bounds the order of magnitude, not
-/// the byte.
-fn fold_memo_entry_bytes(key: &MemoKey, answer: &MemoAnswer, effect: &ChaseTrace) -> usize {
+/// value, the effect's rungs and the answer's cost node. The cap bounds the
+/// order of magnitude, not the byte.
+fn fold_memo_entry_bytes(key: &MemoKey, answer: &MemoAnswer, effect: &ChaseTrace, paid: &Paid) -> usize {
     const SLOT: usize = std::mem::size_of::<MemoKey>() + 2 * std::mem::size_of::<usize>();
     const VALUE: usize = 128;
     const RUNG: usize = 96;
@@ -922,7 +922,7 @@ fn fold_memo_entry_bytes(key: &MemoKey, answer: &MemoAnswer, effect: &ChaseTrace
         MemoKey::Fold(fk) => fk.1.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes),
         MemoKey::KeyOwners(_) => 0,
     };
-    SLOT + value + args + effect.rungs.len() * RUNG
+    SLOT + value + args + effect.rungs.len() * RUNG + paid.node.as_deref().map_or(0, crate::util::query_budget::CostNode::heap_bytes)
 }
 
 /// What a pass-scoped memo may answer for. Addresses, not ids: the scope
@@ -1290,14 +1290,14 @@ fn fold_memo_store(
 fn fold_memo_insert(stamp: &FoldMemoStamp, fk: MemoKey, answer: MemoAnswer, effect: &std::sync::Arc<ChaseTrace>, paid: Paid) {
     FOLD_MEMO.with(|m| {
         if let Some(memo) = m.borrow_mut().as_mut().filter(|memo| stamp.matches(memo)) {
-            let charge = fold_memo_entry_bytes(&fk, &answer, effect);
+            let charge = fold_memo_entry_bytes(&fk, &answer, effect, &paid);
             if memo.bytes + charge > FOLD_MEMO_BYTES_CAP {
                 crate::util::ghost_stats::count("fold_memo.clear_cap");
                 memo.clear();
             }
             crate::util::ghost_stats::count("fold_memo.store");
             let replaced = memo.answers.insert(fk.clone(), (answer, std::sync::Arc::clone(effect), paid));
-            let freed = replaced.map_or(0, |(old, old_effect, _)| fold_memo_entry_bytes(&fk, &old, &old_effect));
+            let freed = replaced.map_or(0, |(old, old_effect, old_paid)| fold_memo_entry_bytes(&fk, &old, &old_effect, &old_paid));
             memo.bytes = memo.bytes + charge - freed;
         }
     });
