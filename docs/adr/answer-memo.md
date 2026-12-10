@@ -313,6 +313,73 @@ more than 512 guards are not stored. Under `PERL_LSP_FOLD_MEMO_EQUIV=1`
 every hit is walked again with the memo off and compared
 (`key_owners.memo.equiv.agree` / `differ`).
 
+## Query budgets
+
+Every top-level query runs under a WORK meter and a BYTE meter
+(`util/query_budget.rs`). The outermost `QueryState` on a thread opens them
+and every state nested in it charges them, so a reducer re-entering the
+registry, a probe, a slot-owner build or a cross-file chase spends its
+asker's budget.
+
+- **Work** is one unit per witness on an attachment a fresh frame enters
+  (a hop), per recursion-graph node, per skeleton pair and per precise
+  lattice join. **Bytes** are what the solver allocates, counted as made and
+  never freed: per fresh reduction its answer (64 B per node of the type it
+  carries) and the per-query memo entry it is filed under, and per graph
+  node and pair its size. No answer is ever serialized to be measured.
+- **Defaults** (`cache_policy::query_budgets`): 32M work; bytes
+  `max(1 GiB, process × 3 / workers)`, the process giving its solver 2 GiB
+  in the server and 1 GiB on the command line, `workers` the Rayon pool,
+  and ×3 because counted-as-allocated ran about three times live bytes on
+  the blowup that sized it. Census of 2026-12-10
+  (project design notes, `loop-fixpoint/budget-census-2026-12-10.md`; 1.16M queries over
+  Conch, WeBWorK, BMO, openfoodfacts, the gold files, the families and both
+  blowup files): the largest query on real code did 2.59M work and 127 MiB
+  (an openfoodfacts dependency's `Math::BigFloat::new`), the largest
+  anywhere that finished 321 MiB; SQL::Abstract::Tree's `--equiv-dump`
+  killer passes 32M work at about 300 MB RSS and was killed at 901M. None
+  of the 1.16M is cut at the defaults (counted before hits charged their
+  cost; see the open gap below).
+- **A spent query answers open.** The meter is polled where the solver can
+  stop: entering a frame (`query_rec`), a frame's pass rounds, the
+  recursion graph's `settle` worklist and `join_skels`. Every frame still
+  open answers what it has; the query's own answer is that joined with
+  what nothing names (`T|…`, `opened`), and `ChaseEffect::cut` says so.
+- **Caching.** A frame the meter stopped is marked as a depth-capped one is
+  (the thread's truncation count moves, so every frame above is
+  `Taint::TRUNCATED`), and nothing that ran after the meter was spent
+  enters the answer memo, the read-keyed index, slot or key owners, the
+  session's candidate memo, the sweep tier or the enrichment overlay. A
+  WHOLE query cut by its own budget is the answer to (question, budgets):
+  it is filed like any whole answer, served only to the same question asked
+  afresh as a whole query under the same budgets (`Paid::cut_under`), and
+  baked. The budgets are in `conclusion_fingerprint`, so a run under other
+  budgets clears the conclusion rows rather than reading them.
+- **Determinism.** Each shared answer carries what it cost (`Paid`) and a
+  hit charges it again, as it replays the effect; a hit whose cost the
+  asker cannot afford is walked instead, and stops where a fresh walk
+  stops. So whether a query is cut does not turn on which earlier query
+  filled a memo. The solver's maps use a fixed-seed hasher (`FixedState`),
+  so the same file costs the same, run to run and at any thread count.
+  Conclusion rows and the persisted Surface carry no cost, and whether a
+  baked row is there yet turns on the persist writer's timing, so across a
+  whole-project run about 1% of queries cost differently run to run.
+- **Open gap: charged costs compound.** A stored cost includes every hit
+  its walk charged, and a hit charges it whole even when the asker already
+  paid for an answer inside it, so overlapping answers are counted once per
+  path. On DBIx::Class::ResultSet (`--check`, 2026-12-10) the largest query
+  charges 55M work and 4.0 GB, where the same query with the memo off
+  (`PERL_LSP_NO_FOLD_MEMO=1`) does 186K and 13 MB; at four workers two
+  queries there are cut by bytes, with the diagnostics unchanged. Charging
+  what a fresh walk would do needs each entry to carry the answers it
+  depends on, charged once per query.
+- **Tuning.** `--query-work N` / `--query-bytes N` (`unbounded` for either),
+  or `PERL_LSP_QUERY_WORK` / `PERL_LSP_QUERY_BYTES` beneath them. Both
+  `unbounded` is the layer off, the A/B control. `budget.cut.<lane>.<kind>`
+  counts each cut query by the lane that ran out and its attachment's kind;
+  `PERL_LSP_BUDGET_TRACE=<file>` writes one line per top-level query (work,
+  bytes, the lane that cut it, its attachment).
+
 ## What stays separate
 
 | Memo | Why |

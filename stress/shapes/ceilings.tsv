@@ -21,6 +21,7 @@ mutator-5	--check	230000
 stages-1	--check	56000
 stages-1	--equiv-dump	2400000
 stages-2	--check	67000
+stages-2	--equiv-dump	3500000
 tokenizer-2	--check	11000
 tokenizer-3	--check	44000
 tokenizer-4	--check	11000
