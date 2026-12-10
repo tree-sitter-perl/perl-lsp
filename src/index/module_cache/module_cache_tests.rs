@@ -1360,7 +1360,7 @@ fn load_one_diag_discriminates_failures() {
     conn.execute(
         "INSERT INTO modules (module_name, path, mtime_secs, file_size, source, \
          analysis, extract_version, deps_stamp) VALUES ('E','/empty.pm',0,0,'import',NULL,?1,0)",
-        params![EXTRACT_VERSION],
+        params![extract_version()],
     )
     .unwrap();
     assert!(matches!(
@@ -1370,7 +1370,7 @@ fn load_one_diag_discriminates_failures() {
     conn.execute(
         "INSERT INTO modules (module_name, path, mtime_secs, file_size, source, \
          analysis, extract_version, deps_stamp) VALUES ('G','/garbage.pm',0,0,'import',?1,?2,0)",
-        params![Some(vec![9u8, 9, 9, 9]), EXTRACT_VERSION],
+        params![Some(vec![9u8, 9, 9, 9]), extract_version()],
     )
     .unwrap();
     assert!(matches!(
@@ -1708,7 +1708,7 @@ fn a_deleted_files_rows_are_collectable() {
         params![
             path_str, mtime, size,
             enc.analysis, enc.bag,
-            EXTRACT_VERSION
+            extract_version()
         ],
     ).unwrap();
 
@@ -1826,7 +1826,7 @@ fn pre_split_rows_are_filtered_not_guessed() {
         "INSERT OR REPLACE INTO modules
            (module_name, path, mtime_secs, file_size, source, analysis, bag, extract_version, deps_stamp)
          VALUES (?1, ?1, 0, 0, 'workspace', ?2, NULL, ?3, 0)",
-        params![pm_str, whole_blob, EXTRACT_VERSION.wrapping_sub(1)],
+        params![pm_str, whole_blob, extract_version().wrapping_sub(1)],
     )
     .unwrap();
 
@@ -1929,8 +1929,8 @@ fn the_conclusion_fingerprint_is_not_stale() {
         }
     }
     assert_eq!(
-        super::schema::under_budgets(format!("{acc:016x}"), crate::util::query_budget::configured()),
-        conclusion_fingerprint(),
+        format!("{acc:016x}"),
+        super::schema::CONCLUSION_SOURCE_FINGERPRINT,
         "the compiled-in conclusion fingerprint does not match the current \
          source tree — build.rs did not re-run for some file it hashes, so \
          the guard is describing a tree that no longer exists"
@@ -2712,4 +2712,56 @@ fn an_answer_through_a_call_on_the_invocant_is_not_stored_as_a_constant() {
     assert!(!matches!(make, Conclusion::Value(_)), "stored as a constant: {make:?}");
     let thing = stored_return(src, "VBase", "thing");
     assert!(matches!(thing, Conclusion::Value(_)), "{thing:?}");
+}
+
+/// A Surface persisted under one run's budgets is read by no run under
+/// others, either way: its returns are answers the budget shaped
+/// (`schema::answer_steering`).
+#[test]
+fn a_surface_persisted_under_other_budgets_reads_absent() {
+    use super::schema::{surface_stamp_under, Steering};
+    let conn = test_db();
+    let path = std::path::Path::new("/surfbudget/App.pm");
+    let cached = parse_source_to_cached("package Bud::App;\nsub helper { return 'x' }\n1;\n", path);
+    assert!(save_to_db(&conn, "Bud::App", &Some(cached), "workspace").unwrap());
+    assert_eq!(
+        surface_version(),
+        surface_stamp_under(&Steering::of_process()),
+        "the persist path stamps what this process's steering spells"
+    );
+    assert!(load_surface(&conn, "/surfbudget/App.pm").is_some(), "precondition");
+    let process = Steering::of_process();
+    let tuned = process.clone().with_budgets(crate::util::query_budget::Budgets { work: 1000, ..process.budgets() });
+    assert!(
+        super::blob::load_surface_stamped(&conn, "/surfbudget/App.pm", &surface_stamp_under(&tuned)).is_none(),
+        "a run under other budgets read this run's surface"
+    );
+    let flagged = process.clone().with_flag("PERL_LSP_RECV_CLASS", "0");
+    assert!(
+        super::blob::load_surface_stamped(&conn, "/surfbudget/App.pm", &surface_stamp_under(&flagged)).is_none(),
+        "a run under another solver switch read this run's surface"
+    );
+    conn.execute("UPDATE surfaces SET version = ?1", rusqlite::params![surface_stamp_under(&tuned)]).unwrap();
+    assert!(load_surface(&conn, "/surfbudget/App.pm").is_none(), "this run read a tuned run's surface");
+}
+
+/// A default run's conclusion rows are cleared by a run under other
+/// budgets, through the gate the indexers call.
+#[test]
+fn conclusions_baked_under_other_budgets_are_cleared() {
+    use super::schema::{conclusion_fingerprint_under, Steering};
+    let conn = test_db();
+    let pm = std::env::temp_dir().join(format!("concl_budget_{}.pm", std::process::id()));
+    std::fs::write(&pm, "package CB;\nsub f { return 'x' }\n1;\n").unwrap();
+    let cached = parse_source_to_cached(&std::fs::read_to_string(&pm).unwrap(), &pm);
+    let pm_str = pm.to_string_lossy().into_owned();
+    validate_conclusion_fingerprint(&conn, conclusion_fingerprint()).unwrap();
+    save_to_db(&conn, &pm_str, &Some(cached), "workspace").unwrap();
+    validate_conclusion_fingerprint(&conn, conclusion_fingerprint()).unwrap();
+    assert!(load_conclusions(&conn, &pm_str, current_generation(&conn)).is_some(), "the same run keeps its rows");
+    let process = Steering::of_process();
+    let tuned = process.clone().with_budgets(crate::util::query_budget::Budgets { work: 1000, ..process.budgets() });
+    validate_conclusion_fingerprint(&conn, &conclusion_fingerprint_under(&tuned)).unwrap();
+    assert!(load_conclusions(&conn, &pm_str, current_generation(&conn)).is_none(), "a tuned run read the default run's bake");
+    let _ = std::fs::remove_file(&pm);
 }

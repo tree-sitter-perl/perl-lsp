@@ -530,7 +530,7 @@ pub fn load_one_diag(
     // worth doing if THIS is the dominant term.
     let mut rows: Vec<(Option<Vec<u8>>, i64, i64, Option<Vec<u8>>, bool)> =
         crate::util::ghost_stats::timed("decode.1_sql_fetch", || {
-            stmt.query_map(params![path, EXTRACT_VERSION], |row| {
+            stmt.query_map(params![path, super::extract_version()], |row| {
                 Ok((
                     row.get::<_, Option<Vec<u8>>>(0)?,
                     row.get::<_, i64>(1)?,
@@ -821,7 +821,7 @@ pub fn save_generation(conn: &Connection, g: &PersistedGeneration<'_>) -> Result
                 g.source,
                 Some(&g.blob.analysis),
                 Some(&g.blob.bag),
-                EXTRACT_VERSION,
+                super::extract_version(),
                 deps
             ],
         )?;
@@ -895,10 +895,15 @@ pub fn forget_surface(conn: &Connection, path: &str) {
 /// which is exactly what it did before this store existed. Absence is a cost
 /// here, never a wrong answer.
 pub fn load_surface(conn: &Connection, path: &str) -> Option<crate::model::surface::Surface> {
+    load_surface_stamped(conn, path, super::surface_version())
+}
+
+/// `load_surface` as a process stamping its surfaces `stamp` reads it.
+pub(super) fn load_surface_stamped(conn: &Connection, path: &str, stamp: &str) -> Option<crate::model::surface::Surface> {
     let blob: Vec<u8> = conn
         .query_row(
             sql::SURFACE_LOAD.registered(),
-            params![path, super::surface_version()],
+            params![path, stamp],
             |row| row.get(0),
         )
         .ok()?;
