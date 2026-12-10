@@ -156,6 +156,12 @@ join, so the same values widen to the same answer in any order. A widened
 answer joined again is a new join: `join(join(a, b), c)` and `join(a,
 join(b, c))` may differ where one of them crossed the cap.
 
+Inside one outermost join, a pair of shared parts is joined once: two
+keyed shapes or two lists that meet the same pair of shared part lists
+again take the first answer (`SharedJoins`). A recursion's values share
+their parts, so without that a join walks every path through them, and
+a path count grows with each level the values hold.
+
 Past the cap, the class arms collapse to their one least common class
 (`TypeOrder::common_class`), and the sequence arms of one list form merge
 structurally into one (`sequence-types.md`); if there is none, or several (multiple

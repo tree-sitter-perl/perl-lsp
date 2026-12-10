@@ -2470,8 +2470,18 @@ type JoinedKeys = std::collections::HashMap<
     crate::model::witnesses::FixedState,
 >;
 
+/// The lists one outermost [`join`] has merged, by the pair of slot lists:
+/// each entry holds both sides (so neither address is reused while it
+/// stands), whether the order merged lists of two lengths, and the merge.
+type JoinedSeqs = std::collections::HashMap<
+    (usize, usize),
+    Vec<(Seq, Seq, bool, InferredType)>,
+    crate::model::witnesses::FixedState,
+>;
+
 thread_local! {
     static SHARED_JOINS: (std::cell::Cell<u32>, std::cell::RefCell<JoinedKeys>) = Default::default();
+    static SHARED_SEQ_JOINS: std::cell::RefCell<JoinedSeqs> = Default::default();
 }
 
 impl SharedJoins {
@@ -2505,6 +2515,24 @@ impl SharedJoins {
     ) {
         SHARED_JOINS.with(|(_, joined)| joined.borrow_mut().entry(pair).or_default().push(entry));
     }
+
+    /// What a pair of lists merged to, where the layouts are the ones asked
+    /// about: two lists over one slot list differ by their layout alone.
+    fn get_seq(pair: (usize, usize), a: &Seq, b: &Seq, merges_lists: bool) -> Option<InferredType> {
+        let same = |x: &Seq, y: &Seq| x.rest == y.rest && x.suffix == y.suffix && x.form == y.form;
+        SHARED_SEQ_JOINS.with(|joined| {
+            joined
+                .borrow()
+                .get(&pair)?
+                .iter()
+                .find(|e| same(&e.0, a) && same(&e.1, b) && e.2 == merges_lists)
+                .map(|e| e.3.clone())
+        })
+    }
+
+    fn put_seq(pair: (usize, usize), entry: (Seq, Seq, bool, InferredType)) {
+        SHARED_SEQ_JOINS.with(|joined| joined.borrow_mut().entry(pair).or_default().push(entry));
+    }
 }
 
 impl Drop for SharedJoins {
@@ -2516,6 +2544,8 @@ impl Drop for SharedJoins {
                 // but the borrow must not outlive the table's contents.
                 let done = std::mem::take(&mut *joined.borrow_mut());
                 drop(done);
+                let seqs = SHARED_SEQ_JOINS.with(|joined| std::mem::take(&mut *joined.borrow_mut()));
+                drop(seqs);
             }
         });
     }
@@ -2862,7 +2892,23 @@ fn join_precise(
         (T::Sequence(sa), T::Sequence(sb)) => {
             // At a loop head, lists of one form merge at every depth.
             let tuples_apart = sa.is_exact() && sb.is_exact() && sa.slots().len() != sb.slots().len();
-            (order.merges_lists() || !tuples_apart).then(|| merge_seqs(&[sa, sb], order, trace))
+            if !order.merges_lists() && tuples_apart {
+                return None;
+            }
+            // Two lists that share their parts meet the same pair of slot
+            // lists once per path to it, as keyed shapes do: merged once,
+            // remembered for the rest of the outermost join. Unremembered,
+            // a recursion's lists are merged once per path through it.
+            let pair = (sa.slots.nests() && sb.slots.nests()).then(|| (sa.slots.addr(), sb.slots.addr()));
+            let _scope = SharedJoins::enter();
+            if let Some(merged) = pair.and_then(|p| SharedJoins::get_seq(p, sa, sb, order.merges_lists())) {
+                return Some(merged);
+            }
+            let merged = merge_seqs(&[sa, sb], order, trace);
+            if let Some(p) = pair {
+                SharedJoins::put_seq(p, (sa.clone(), sb.clone(), order.merges_lists(), merged.clone()));
+            }
+            Some(merged)
         }
         // An array nothing is known of is a list of any length of values
         // nothing names, and joins as that list does: what the other list
