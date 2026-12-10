@@ -36,8 +36,12 @@ sub parse {
 /// `Tree::parse`'s return asked as a whole query, its effect, and what the
 /// query spent.
 fn ask(fa: &FileAnalysis, budgets: Budgets) -> (ReducedValue, ChaseEffect, Cost) {
+    ask_returns(fa, "Tree", "parse", budgets)
+}
+
+fn ask_returns(fa: &FileAnalysis, package: &str, sub: &str, budgets: Budgets) -> (ReducedValue, ChaseEffect, Cost) {
     let ctx = fa.bag_context(None);
-    let att = WitnessAttachment::returns_of("Tree".to_string(), "parse".to_string());
+    let att = WitnessAttachment::returns_of(package.to_string(), sub.to_string());
     let q = ReducerQuery::new(&att, Some(&ctx));
     let (value, _, effect) = budget::with_budgets(budgets, || ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q));
     // The meter keeps the last query's count until the next one opens.
@@ -165,4 +169,32 @@ fn the_same_query_costs_the_same_every_time() {
     .join()
     .unwrap();
     assert_eq!((runs[0].0.clone(), runs[0].2), there);
+}
+
+/// Answers that share a question: `top` needs `left` and `right`, and both
+/// need `base`.
+const DIAMOND: &str = r#"
+package D;
+sub new { my ($class) = @_; return bless {}, $class }
+sub base { my ($self) = @_; my %h = (a => [1, 2], b => { c => 'x' }); return \%h }
+sub left { my ($self) = @_; my $b = $self->base; return [ $b, $b->{a} ] }
+sub right { my ($self) = @_; my $b = $self->base; return { b => $b, n => $b->{b} } }
+sub top { my ($self) = @_; return [ $self->left, $self->right, $self->base ] }
+1;
+"#;
+
+/// A hit charges each question its answer needed once per query, however
+/// the answers it is handed overlap: a query asked over a memo another
+/// query filled costs what it costs cold.
+#[test]
+fn overlapping_answers_are_charged_once() {
+    let fa = analyze(DIAMOND);
+    let (cold_value, _, cold) = ask_returns(&fa, "D", "top", Budgets::UNBOUNDED);
+    let _scope = FoldMemoScope::enter();
+    for sub in ["base", "left", "right"] {
+        let _ = ask_returns(&fa, "D", sub, Budgets::UNBOUNDED);
+    }
+    let (warm_value, _, warm) = ask_returns(&fa, "D", "top", Budgets::UNBOUNDED);
+    assert_eq!(cold_value, warm_value);
+    assert_eq!(warm, cold, "the warm query is charged its cold walk, `base` once");
 }

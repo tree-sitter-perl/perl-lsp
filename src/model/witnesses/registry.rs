@@ -313,7 +313,13 @@ fn visited_key(bag: &WitnessBag, q: &ReducerQuery) -> VisitedKey {
 }
 
 /// `(value, effect, taint)` — see `QueryState::memo`.
-type MemoEntry = (std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>, u32);
+type MemoEntry = (std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>, u32, Option<std::sync::Arc<crate::util::query_budget::CostNode>>);
+
+/// The question a cost node answers, as one query pays for it once.
+fn cost_key<T: std::hash::Hash + ?Sized>(question: &T) -> u64 {
+    use std::hash::BuildHasher;
+    super::FixedState::default().hash_one(question)
+}
 
 /// What a subtree's chase leaves for the bake: the ladder rungs it recorded at
 /// its own opaque depth, first occurrence first, and whether anything beneath
@@ -610,13 +616,13 @@ struct FoldMemo {
     audit: ReadAudit,
 }
 
-/// What computing a shared answer spent, and whether its query's own budget
-/// cut it. A hit charges the cost again, as the effect is replayed, so whether
-/// a query is cut never turns on which query filled the memo first
-/// (`docs/adr/answer-memo.md` §Query budgets).
-#[derive(Clone, Copy, Debug, Default)]
+/// What a cold walk of a shared answer costs (`query_budget::CostNode`), and
+/// whether its query's own budget cut it. A hit charges the questions in it
+/// the asker has not paid for, so whether a query is cut never turns on which
+/// query filled the memo first (`docs/adr/answer-memo.md` §Query budgets).
+#[derive(Clone, Debug, Default)]
 pub(super) struct Paid {
-    cost: crate::util::query_budget::Cost,
+    node: Option<std::sync::Arc<crate::util::query_budget::CostNode>>,
     /// A whole query's answer, cut by that query's budget: the answer to
     /// that question asked afresh as a whole query under those budgets, and
     /// to nothing else.
@@ -624,26 +630,27 @@ pub(super) struct Paid {
 }
 
 impl Paid {
-    pub(super) fn of(cost: crate::util::query_budget::Cost) -> Paid {
-        Paid { cost, cut_under: None }
+    pub(super) fn of(node: Option<std::sync::Arc<crate::util::query_budget::CostNode>>) -> Paid {
+        Paid { node, cut_under: None }
     }
 
-    /// The asker may take it: charging its cost leaves the asker's budget
-    /// standing, so a fresh walk would have finished it too. One that would
-    /// not is walked instead, and stops where a fresh walk stops.
-    pub(super) fn servable(self) -> bool {
+    /// Take the answer if the asker may: charging what is unpaid in it
+    /// leaves the asker's budget standing, so a cold walk would have
+    /// finished it too. One that would not is walked instead, and stops
+    /// where a cold walk stops.
+    pub(super) fn serve(&self) -> bool {
         match self.cut_under {
-            Some(budgets) => crate::util::query_budget::fresh() && crate::util::query_budget::limits() == budgets,
-            None => crate::util::query_budget::affords(self.cost),
+            Some(budgets) if crate::util::query_budget::fresh() && crate::util::query_budget::limits() == budgets => {
+                crate::util::query_budget::reuse(self.node.as_ref());
+                true
+            }
+            Some(_) => false,
+            None => crate::util::query_budget::hit(self.node.as_ref()),
         }
     }
 
-    pub(super) fn charge(self) {
-        crate::util::query_budget::charge(self.cost);
-    }
-
-    pub(super) fn cost(self) -> crate::util::query_budget::Cost {
-        self.cost
+    pub(super) fn node(&self) -> Option<std::sync::Arc<crate::util::query_budget::CostNode>> {
+        self.node.clone()
     }
 }
 
@@ -765,7 +772,7 @@ impl ReadAudit {
                 value: std::sync::Arc::clone(&hit.value),
                 effect: std::sync::Arc::clone(&hit.effect),
                 asked: hit.asked.clone(),
-                paid: hit.paid,
+                paid: hit.paid.clone(),
             }))
         })
     }
@@ -1149,21 +1156,20 @@ fn fold_memo_probe(
         crate::util::ghost_stats::count("fold_memo.hit_on_path");
         return Err(None);
     }
-    let hit = hit.filter(|(_, _, paid)| paid.servable());
+    let hit = hit.filter(|(answer, _, paid)| matches!(answer, MemoAnswer::Reduced(_)) && paid.serve());
     let Some((MemoAnswer::Reduced(cached), effect, paid)) = hit else {
         // The audit is the check of this lookup: under it the found answer
         // is scored against a fresh solve instead of served.
         if read_keyed_on() && !super::read_audit::enabled() && !state.on_path(key) {
             let found = with_current_memo(&stamp, |memo| memo.audit.find(&fk, key.0, SHARED_ONLY_UNDER_ONE_DEMAND)).flatten();
-            if let Some(found) = found.filter(|found| found.paid.servable()) {
-                found.paid.charge();
+            if let Some(found) = found.filter(|found| found.paid.serve()) {
                 crate::util::ghost_stats::count("fold_memo.read_keyed_hit");
                 if crate::util::ghost_stats::enabled() {
                     let apart = binders_apart(&found.asked, &bound_to(&fk, KEYED_BINDERS));
                     crate::util::ghost_stats::count(&format!("fold_memo.read_keyed_hit.{}", super::read_audit::binder_names(apart)));
                 }
                 state.replay_hit(Some(q), &found.effect, Taint::CLEAN);
-                state.memo.insert((key.clone(), q.keyed().args_key()), (std::sync::Arc::clone(&found.value), std::sync::Arc::clone(&found.effect), Taint::CLEAN));
+                state.memo.insert((key.clone(), q.keyed().args_key()), (std::sync::Arc::clone(&found.value), std::sync::Arc::clone(&found.effect), Taint::CLEAN, found.paid.node()));
                 return Ok(std::sync::Arc::clone(&found.value));
             }
         }
@@ -1173,9 +1179,8 @@ fn fold_memo_probe(
         return Err(Some(Box::new(FoldPending { stamp, fk, bag: key.0, audited })));
     };
     crate::util::ghost_stats::count("fold_memo.hit");
-    paid.charge();
     state.replay_hit(Some(q), &effect, Taint::CLEAN);
-    state.memo.insert((key.clone(), q.keyed().args_key()), (std::sync::Arc::clone(&cached), effect, Taint::CLEAN));
+    state.memo.insert((key.clone(), q.keyed().args_key()), (std::sync::Arc::clone(&cached), effect, Taint::CLEAN, paid.node()));
     Ok(cached)
 }
 
@@ -1274,7 +1279,7 @@ fn fold_memo_store(
         // the memo, and clearing the memo clears it.
         FOLD_MEMO.with(|m| {
             if let Some(memo) = m.borrow_mut().as_mut().filter(|memo| stamp.matches(memo)) {
-                let grew = memo.audit.insert(&fk, bag, result, effect, paid);
+                let grew = memo.audit.insert(&fk, bag, result, effect, paid.clone());
                 memo.bytes = memo.bytes.saturating_add_signed(grew);
             }
         });
@@ -1330,8 +1335,7 @@ fn slot_owners_lookup(bag: &WitnessBag, q: &ReducerQuery, bucket: &WitnessAttach
             return SlotOwnersLookup::Reentered;
         }
         match memo.answers.get(&MemoKey::Fold(fk.clone())) {
-            Some((MemoAnswer::SlotOwners(index), effect, paid)) if paid.servable() => {
-                paid.charge();
+            Some((MemoAnswer::SlotOwners(index), effect, paid)) if paid.serve() => {
                 SlotOwnersLookup::Hit(std::sync::Arc::clone(index), std::sync::Arc::clone(effect))
             }
             _ => SlotOwnersLookup::Miss(stamp, fk),
@@ -1374,8 +1378,8 @@ pub(crate) enum KeyOwnersLookup {
 pub(crate) struct KeyOwnersSlot {
     stamp: FoldMemoStamp,
     key: MemoKey,
-    /// The meter when the question was asked: the answer's cost.
-    start: crate::util::query_budget::Cost,
+    /// The answer's cost, from the question to where it is filed.
+    frame: crate::util::query_budget::CostFrame,
 }
 
 /// A key-owner question asked of another file under `idx`: answered from a
@@ -1390,11 +1394,10 @@ pub(crate) fn key_owners_lookup(
     let stamp = FoldMemoStamp { generation: None, parents_generation: None, epoch: Some(idx.resolution_epoch()) };
     let key = MemoKey::KeyOwners(question.clone());
     with_current_memo(&stamp, |memo| match memo.answers.get(&key) {
-        Some((MemoAnswer::KeyOwners(entry), _, paid)) if paid.servable() => {
-            paid.charge();
+        Some((MemoAnswer::KeyOwners(entry), _, paid)) if paid.serve() => {
             KeyOwnersLookup::Hit(std::sync::Arc::clone(entry))
         }
-        _ => KeyOwnersLookup::Miss(KeyOwnersSlot { stamp, key, start: crate::util::query_budget::used() }),
+        _ => KeyOwnersLookup::Miss(KeyOwnersSlot { stamp, key, frame: crate::util::query_budget::open_frame() }),
     })
     .unwrap_or(KeyOwnersLookup::Unshared)
 }
@@ -1412,7 +1415,7 @@ pub(crate) fn key_owners_remember(
         return;
     }
     let no_effect = std::sync::Arc::new(ChaseTrace::default());
-    let paid = Paid::of(crate::util::query_budget::Cost::since(slot.start));
+    let paid = Paid::of(slot.frame.close(cost_key(&slot.key)));
     fold_memo_insert(&slot.stamp, slot.key, MemoAnswer::KeyOwners(std::sync::Arc::new(entry)), &no_effect, paid);
 }
 
@@ -1443,7 +1446,7 @@ struct SolvedInside {
 /// (`QueryState::set_aside_answers_through`).
 struct PathAnswers {
     memo: Vec<(PathMemoKey, MemoEntry)>,
-    fan_outs: Vec<((FanOutKey, Option<super::reducers::ArgTypes>), MemoEntry)>,
+    fan_outs: Vec<((FanOutKey, Option<super::reducers::ArgTypes>), (std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>, u32))>,
 }
 
 /// One step of `expr_ends`'s walk. `OnlyCycle` is an expression whose every
@@ -1860,7 +1863,7 @@ impl QueryState {
         };
         for entry in entries {
             let slot = match &entry {
-                CutEntry::Memo(key) => self.memo.get_mut(key).map(|(v, _, t)| (&**v, t)),
+                CutEntry::Memo(key) => self.memo.get_mut(key).map(|(v, _, t, _)| (&**v, t)),
                 CutEntry::FanOut(key) => self.fan_out_memo.get_mut(key).map(|(v, _, t)| (&**v, t)),
             };
             let Some((value, t)) = slot.filter(|(_, t)| **t == pos) else { continue };
@@ -1885,7 +1888,7 @@ impl QueryState {
     /// (`rechase_recurring`): what it said held for the path as it stood,
     /// and the pass changes what the frame at `at` answers.
     fn set_aside_answers_through(&mut self, at: u32) -> PathAnswers {
-        let memo = self.memo.extract_if(|_, (_, _, taint)| *taint <= at).collect();
+        let memo = self.memo.extract_if(|_, (_, _, taint, _)| *taint <= at).collect();
         let fan_outs = self.fan_out_memo.extract_if(|_, (_, _, taint)| *taint <= at).collect();
         PathAnswers { memo, fan_outs }
     }
@@ -1904,7 +1907,7 @@ impl QueryState {
             }
             return;
         }
-        self.memo.retain(|_, (_, _, taint)| *taint > at);
+        self.memo.retain(|_, (_, _, taint, _)| *taint > at);
         self.fan_out_memo.retain(|_, (_, _, taint)| *taint > at);
         self.memo.extend(aside.memo);
         self.fan_out_memo.extend(aside.fan_outs);
@@ -2010,7 +2013,7 @@ impl QueryState {
         ids.dedup();
         ids.iter()
             .filter_map(|&id| match &self.holder_table[id as usize] {
-                Holder::Answer(key) => self.memo.get(key).map(|(v, _, _)| v),
+                Holder::Answer(key) => self.memo.get(key).map(|(v, _, _, _)| v),
                 Holder::FanOut(key) => self.fan_out_memo.get(key).map(|(v, _, _)| v),
                 Holder::Candidate(i) => self.unsettled_candidates[*i].as_ref().map(|c| &c.value),
             })
@@ -2050,18 +2053,18 @@ impl QueryState {
         path: &std::path::Path,
         memo_q: &ReducerQuery,
         key: &super::ConsultVerdictKey,
-        cost: crate::util::query_budget::Cost,
+        node: Option<std::sync::Arc<crate::util::query_budget::CostNode>>,
         value: &ReducedValue,
         read: super::Binders,
         effect: Option<std::sync::Arc<ChaseTrace>>,
     ) {
-        let paid = Paid::of(cost);
+        let paid = Paid::of(node);
         let named = match value {
             ReducedValue::Type(t) if !self.frame_names.is_empty() => t.passes_named(),
             ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => Vec::new(),
         };
         if named.is_empty() {
-            super::session::remember_candidate_answer(idx, path, memo_q, value, read, effect, paid);
+            super::session::remember_candidate_answer(idx, path, memo_q, value, read, effect, paid.clone());
             remember_sweep(idx, path, key, value, read, paid);
             return;
         }
@@ -2121,7 +2124,7 @@ impl QueryState {
         let mut held: Vec<(u32, std::sync::Arc<ReducedValue>)> = Vec::new();
         for &id in &holders {
             let value = match &self.holder_table[id as usize] {
-                Holder::Answer(key) => self.memo.get(key).map(|(v, _, _)| v),
+                Holder::Answer(key) => self.memo.get(key).map(|(v, _, _, _)| v),
                 Holder::FanOut(key) => self.fan_out_memo.get(key).map(|(v, _, _)| v),
                 Holder::Candidate(i) => self.unsettled_candidates[*i].as_ref().map(|c| &c.value),
             };
@@ -2165,7 +2168,7 @@ impl QueryState {
                     match (settled, self.unsettled_candidates[*i].take()) {
                         (true, Some(c)) => {
                             if let Some(idx) = closing.index {
-                                super::session::remember_candidate_verdict(idx, &c.path, &c.key, &now, c.keyed, c.effect.clone(), c.paid);
+                                super::session::remember_candidate_verdict(idx, &c.path, &c.key, &now, c.keyed, c.effect.clone(), c.paid.clone());
                                 remember_sweep(idx, &c.path, &c.key, &now, c.keyed, c.paid);
                             }
                         }
@@ -3067,7 +3070,7 @@ fn remember_sweep(
     paid: Paid,
 ) {
     if crate::util::query_budget::spent().is_none() {
-        idx.remember_sweep_consult(path, key, value, read, paid.cost());
+        idx.remember_sweep_consult(path, key, value, read, paid.node());
     }
 }
 
@@ -3655,8 +3658,9 @@ impl ReducerRegistry {
         // Memo hit: this key was fully resolved earlier in THIS query. A
         // question the cycle guard meets on the path is that frame's
         // recurrence whatever a memo holds for it (`QueryState::on_path`).
-        if let Some((cached, effect, taint)) = state.memo.get(&memo_key).filter(|_| !state.on_path(&key)) {
+        if let Some((cached, effect, taint, node)) = state.memo.get(&memo_key).filter(|_| !state.on_path(&key)) {
             let (cached, effect, taint) = (std::sync::Arc::clone(cached), std::sync::Arc::clone(effect), *taint);
+            crate::util::query_budget::reuse(node.as_ref());
             state.replay_hit(Some(q), &effect, taint);
             if state.short_keys.contains(&memo_key) {
                 state.short = true;
@@ -3671,7 +3675,7 @@ impl ReducerRegistry {
             }
             Err(fold_key) => fold_key,
         };
-        let start = crate::util::query_budget::used();
+        let cost_frame = crate::util::query_budget::open_frame();
         let cuts_before = crate::util::query_budget::cuts();
         let depth_cuts_before = QUERY_REC_TRUNCATIONS.with(|c| c.get());
         crate::util::query_budget::charge_work(bag.witness_count(&q.attachment) as u64);
@@ -3749,7 +3753,8 @@ impl ReducerRegistry {
                 return std::sync::Arc::new(ReducedValue::Type(InferredType::pending(name, None)));
             }
         };
-        let paid = Paid::of(crate::util::query_budget::Cost::since(start));
+        let node = cost_frame.close(cost_key(&memo_key));
+        let paid = Paid::of(node.clone());
         // The whole query's frame, stopped by the query's own budget and by
         // nothing else: its answer is the query's under that budget, open,
         // and is remembered like any whole answer.
@@ -3787,7 +3792,7 @@ impl ReducerRegistry {
         }
         state.note_holder(&result, taint, || Holder::Answer(memo_key.clone()), || recursion_name(q));
         let stored = state.remembered_taint(taint, cut, CutEntry::Memo(memo_key.clone()));
-        state.memo.insert(memo_key, (std::sync::Arc::clone(&result), effect, stored));
+        state.memo.insert(memo_key, (std::sync::Arc::clone(&result), effect, stored, node));
         QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
         result
     }
@@ -4478,7 +4483,7 @@ impl ReducerRegistry {
             state.set_open_reads_aside(q, held);
             // What this candidate's answer costs, from here to where it is
             // remembered: what a hit on it charges again.
-            let cand_start = crate::util::query_budget::used();
+            let mut cand_frame = Some(crate::util::query_budget::open_frame());
             // Rehydrate the target file's bag if its resident copy
             // was Slice-2-evicted; the cross-file chase reads its
             // witnesses (`docs/adr/memory-slice-2-lru.md`).
@@ -4521,9 +4526,8 @@ impl ReducerRegistry {
             // A hit in either memo tier reads what the answer read when it
             // was made, and the session's records what its walk did.
             if let Some(hit) =
-                super::session::candidate_answer(idx, &cached.path, &memo_q).filter(|hit| hit.paid.servable())
+                super::session::candidate_answer(idx, &cached.path, &memo_q).filter(|hit| hit.paid.serve())
             {
-                hit.paid.charge();
                 q.read(hit.read);
                 if let Some(effect) = &hit.effect {
                     state.replay(Some(q), effect);
@@ -4537,10 +4541,9 @@ impl ReducerRegistry {
             // another file's build already derived this sweep.
             if let Some((hit, read, paid)) = idx
                 .sweep_consult_answer(&cached.path, &verdict_key)
-                .map(|(hit, read, cost)| (hit, read, Paid::of(cost)))
-                .filter(|(_, _, paid)| paid.servable())
+                .map(|(hit, read, node)| (hit, read, Paid::of(node)))
+                .filter(|(_, _, paid)| paid.serve())
             {
-                paid.charge();
                 q.read(read);
                 super::session::remember_candidate_answer(idx, &cached.path, &memo_q, &hit, read, None, paid);
                 if let Some(v) = rungs.offer(ladder, (*hit).clone()) {
@@ -4563,7 +4566,7 @@ impl ReducerRegistry {
                 crate::util::ghost_stats::count("consult.prefilter_skip");
                 if !consult_prefilter_equiv() {
                     let read = state.open_reads_since_aside(q, keyed);
-                    state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, crate::util::query_budget::Cost::since(cand_start), &ReducedValue::None, read, None);
+                    state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)))), &ReducedValue::None, read, None);
                     continue;
                 }
             }
@@ -4625,7 +4628,7 @@ impl ReducerRegistry {
                             // baked hit is cheap but not free, and
                             // the memo is the tier above it.
                             let read = state.open_reads_since_aside(q, keyed);
-                            state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, crate::util::query_budget::Cost::since(cand_start), &v, read, None);
+                            state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)))), &v, read, None);
                             match rungs.offer(ladder, v) {
                                 Some(v) => return Some(v),
                                 None => continue,
@@ -4709,7 +4712,7 @@ impl ReducerRegistry {
                                 // tier that exists to stop exactly
                                 // that.
                                 let read = state.open_reads_since_aside(q, keyed);
-                                state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, crate::util::query_budget::Cost::since(cand_start), &ReducedValue::None, read, None);
+                                state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)))), &ReducedValue::None, read, None);
                                 continue;
                             }
                         }
@@ -4761,7 +4764,7 @@ impl ReducerRegistry {
                                     } else {
                                         let v = ReducedValue::Type(t);
                                         let read = state.open_reads_since_aside(q, keyed);
-                                        state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, crate::util::query_budget::Cost::since(cand_start), &v, read, None);
+                                        state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)))), &v, read, None);
                                         match rungs.offer(ladder, v) {
                                             Some(v) => return Some(v),
                                             None => continue,
@@ -4899,7 +4902,7 @@ impl ReducerRegistry {
                 // the hard way: a candidate is asked hundreds of times per
                 // run, and skipping the memo costs more than the decode saved.
                 let read = state.open_reads_since_aside(q, keyed);
-                state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, crate::util::query_budget::Cost::since(cand_start), &ReducedValue::None, read, None);
+                state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)))), &ReducedValue::None, read, None);
                 continue;
             }
             crate::util::ghost_stats::count("moc.provider_fetched");
@@ -5095,7 +5098,7 @@ impl ReducerRegistry {
                 None => v,
             };
             let read = state.open_reads_since_aside(q, keyed);
-            state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, crate::util::query_budget::Cost::since(cand_start), &v, read, walk_effect);
+            state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)))), &v, read, walk_effect);
             if let Some(v) = rungs.offer(ladder, v) {
                 return Some(v);
             }
@@ -5205,12 +5208,13 @@ impl ReducerRegistry {
             SlotOwnersLookup::Miss(stamp, fk) => {
                 crate::util::ghost_stats::count("slot_owners.build");
                 let truncations_before = query_rec_truncations();
-                let start = crate::util::query_budget::used();
+                let frame = crate::util::query_budget::open_frame();
                 let (owners, effect, settled) = slot_owners_building(&fk, || self.slot_owners(bag, q, &bucket_att));
                 let settled = settled && query_rec_truncations() == truncations_before;
                 if settled {
-                    let paid = Paid::of(crate::util::query_budget::Cost::since(start));
-                    fold_memo_insert(&stamp, MemoKey::Fold(fk), MemoAnswer::SlotOwners(std::sync::Arc::clone(&owners)), &effect, paid);
+                    let key = MemoKey::Fold(fk);
+                    let paid = Paid::of(frame.close(cost_key(&key)));
+                    fold_memo_insert(&stamp, key, MemoAnswer::SlotOwners(std::sync::Arc::clone(&owners)), &effect, paid);
                 } else {
                     crate::util::ghost_stats::count("slot_owners.unsettled");
                 }
