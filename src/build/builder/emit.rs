@@ -667,7 +667,8 @@ impl<'a> Builder<'a> {
 
     /// The argument operands of a call, each an `Expr` the walk types now.
     /// Grouping parens are peeled; an aggregate flattens into any number of
-    /// values, so it is a `Spread`.
+    /// values, so it is a `Spread`, and any other operand whose syntax can
+    /// give a list is measured by its value (`MayGiveList`).
     // TODO(ampersand-forwarding, array-types stack): `&name;` (no parens)
     // and `goto &name` pass the caller's `@_` as it stands, not an empty
     // list. Rule: mint their operands as one `CallArg::Window` read at the
@@ -684,6 +685,8 @@ impl<'a> Builder<'a> {
                     CallArg::Window { value: att, scope }
                 } else if crate::cst::is_flattening(a) {
                     CallArg::Spread(att)
+                } else if self.entry_gives(a) == crate::model::file_analysis::EntryGives::List {
+                    CallArg::MayGiveList(att)
                 } else {
                     CallArg::One(att)
                 }

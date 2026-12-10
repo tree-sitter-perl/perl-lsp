@@ -609,7 +609,11 @@ impl WitnessPayload {
                     f(t);
                 }
                 for arg in args.iter_mut().flatten() {
-                    let (CallArg::One(t) | CallArg::Spread(t) | CallArg::Named { value: t, .. } | CallArg::Window { value: t, .. }) = arg;
+                    let (CallArg::One(t)
+                    | CallArg::Spread(t)
+                    | CallArg::MayGiveList(t)
+                    | CallArg::Named { value: t, .. }
+                    | CallArg::Window { value: t, .. }) = arg;
                     f(t);
                 }
             }
@@ -1466,6 +1470,13 @@ pub enum CallArg {
     /// less the shifts already pulled, even where its values are unknown.
     /// Kept at the END for bincode variant-index stability.
     Window { value: WitnessAttachment, scope: ScopeId },
+    /// An operand whose syntax can give a list and that is no aggregate (a
+    /// call, a `map`, a ternary with such an arm; `cst::entry_gives`): one
+    /// place as written, which the arity counts, holding what its type gives,
+    /// and where nothing types it a list of unknown length, so the argument
+    /// window knows no position after it. Kept at the END for bincode
+    /// variant-index stability.
+    MayGiveList(WitnessAttachment),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

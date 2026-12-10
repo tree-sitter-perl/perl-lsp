@@ -158,8 +158,14 @@ so the entries after it are a suffix: `(@$n, User->new)` reads
 `Undef`. The syntax class is a fact the build mints on the entry
 (`ListEntry::gives`, `cst::entry_gives`); the build types nothing, so
 the read decides with the entry's value (`InferredType::as_entry`): a
-typed entry gives what its type gives, whatever its syntax. A pack's list
-element is one value by its language, and its spread is a `Splice` that reads an untyped value as a
+typed entry gives what its type gives, whatever its syntax. A call's
+arguments are such a list too: an operand that can give a list and is no
+aggregate is `CallArg::MayGiveList`, so the argument window of
+`third($o->list, User->new)` knows no position past the call and the
+callee's `$_[2]` is no proof of `undef`. The arity an arm is picked by
+still counts the call as written, one value: a guess the window never
+turns into a proof. A pack's list element and call argument are one value by its
+language, and its spread is a `Splice` that reads an untyped value as a
 list of unknown length, as R's `c()` reads each part.
 
 ### A loop binds an element

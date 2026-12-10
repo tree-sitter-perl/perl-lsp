@@ -6834,6 +6834,15 @@ impl ReducerRegistry {
                         },
                     }
                 }
+                // Counted as written, one place, as the arity an arm is
+                // picked by; nothing typing it, it holds a list of unknown
+                // length, so the window measured off these places knows no
+                // position after it (`passed_window`, `window_length`).
+                CallArg::MayGiveList(att) => arg_types.push(
+                    self.operand_type(bag, q, state, site, att)
+                        .unwrap_or(InferredType::Unknown)
+                        .as_entry(crate::model::file_analysis::EntryGives::List),
+                ),
                 CallArg::Named { .. } => {}
             }
         }
