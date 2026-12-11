@@ -2683,6 +2683,12 @@ fn capped(
     }
 }
 
+thread_local! {
+    /// The merged values [`InferredType::widened`] is widening, outermost
+    /// first.
+    static WIDENING: std::cell::RefCell<Vec<InferredType>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl InferredType {
     /// This value with every union in it within [`UNION_WIDTH_CAP`]: the
     /// widening a join's answer takes once, on the way out
@@ -2694,7 +2700,23 @@ impl InferredType {
         let narrow = self.rewrite(&mut |_| None, &mut |t| match t {
             T::Union(arms) if width(arms) > UNION_WIDTH_CAP => {
                 let capped = capped(arms.to_vec(), order, &mut **trace.borrow_mut());
-                // Lists merged here hold joins of their own.
+                // Lists merged here hold joins of their own. Widening them
+                // can meet this very value again (a recursion read back over
+                // the union it was merged from), and from there it would
+                // widen into itself until the budget ran out: a value already
+                // being widened is the top.
+                if WIDENING.with(|w| w.borrow().contains(&capped)) {
+                    trace.borrow_mut()(&|| Widening::Top { members: vec![capped.clone()] });
+                    return Some(T::Unknown);
+                }
+                WIDENING.with(|w| w.borrow_mut().push(capped.clone()));
+                struct Pop;
+                impl Drop for Pop {
+                    fn drop(&mut self) {
+                        WIDENING.with(|w| drop(w.borrow_mut().pop()));
+                    }
+                }
+                let _pop = Pop;
                 Some(capped.widened(order, &mut **trace.borrow_mut()))
             }
             // Nothing names the value now, so nothing says it may be absent.
@@ -3318,7 +3340,14 @@ impl InferredType {
             None => parts,
         };
         if let Some(k) = shared {
-            rw.done.entry(k).or_default().push((self.clone(), out.clone()));
+            // The memo holds an entry per node met, which a rewrite nested in
+            // a `post` (a widening's merged lists) keeps alive under the one
+            // that called it: charged as it is kept, or a deep one outgrows
+            // the query's bytes uncounted.
+            crate::util::query_budget::charge_bytes(REWRITE_MEMO_ENTRY_BYTES);
+            // Most lists are met as one node: a list that grew by the default
+            // step would hold room for four.
+            rw.done.entry(k).or_insert_with(|| Vec::with_capacity(1)).push((self.clone(), out.clone()));
         }
         out
     }
@@ -3366,6 +3395,10 @@ impl InferredType {
 
 /// The bytes a rewrite charges the query for each node it builds anew.
 const REWRITTEN_NODE_BYTES: u64 = 64;
+/// The bytes a rewrite's memo keeps per node it remembers: the node, what
+/// it rewrote to, and the list's slot in the map.
+const REWRITE_MEMO_ENTRY_BYTES: u64 = (std::mem::size_of::<(InferredType, Option<InferredType>)>()
+    + std::mem::size_of::<(usize, Vec<(InferredType, Option<InferredType>)>)>()) as u64;
 
 fn rewrite_all(ts: &[InferredType], rw: &mut Rewrite) -> Option<Vec<InferredType>> {
     let new: Vec<Option<InferredType>> = ts.iter().map(|t| t.rewrite_in(rw)).collect();

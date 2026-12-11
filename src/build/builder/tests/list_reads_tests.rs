@@ -669,6 +669,19 @@ fn an_untyped_entry_that_gives_one_value_counts_as_one() {
 }
 
 #[test]
+fn an_autoquoted_bareword_gives_one_value_by_its_syntax() {
+    let src = "my @l = (key => 1, -flag => 2);";
+    let mut parser = crate::build::builder::create_parser();
+    let tree = parser.parse(src, None).expect("parse");
+    for word in ["key", "-flag"] {
+        let at = src.find(word).unwrap();
+        let node = tree.root_node().named_descendant_for_byte_range(at, at + word.len()).unwrap();
+        assert_eq!(node.utf8_text(src.as_bytes()).unwrap(), word);
+        assert_eq!(crate::cst::entry_gives(node, &|_| false), crate::model::file_analysis::EntryGives::One, "{word}");
+    }
+}
+
+#[test]
 fn a_long_list_counts_the_slots_it_leaves_out() {
     let fa = build_fa("my ($n) = @_;\nmy $t = [1, 2, 3, 4, 5, 6];\nmy $o = [1, 2, 3, 4, 5, @$n];\nmy $z = 1;\n");
     assert_eq!(at(&fa, "$t", 3), "Sequence<Numeric, Numeric, Numeric, Numeric, 2 more>");

@@ -2012,7 +2012,8 @@ pub(crate) fn is_flattening(node: Node) -> bool {
 }
 
 /// How many values `node` gives as an entry of a list by its syntax alone:
-/// one for a scalar, an element or key read, a literal, a reference, and an
+/// one for a scalar, an element or key read, a literal (an autoquoted
+/// bareword among them: `key => 1`), a reference, and an
 /// operator that makes one value; a list of a length only its value says
 /// for anything else — a call, an array or hash, a dereference, a slice, a
 /// block's last value. `builtin_one` answers for a call of a builtin, whose
@@ -2031,6 +2032,7 @@ pub(crate) fn entry_gives<'a>(node: Node<'a>, builtin_one: &dyn Fn(Node<'a>) -> 
         | Kind::Number
         | Kind::StringLiteral
         | Kind::InterpolatedStringLiteral
+        | Kind::AutoquotedBareword
         | Kind::HeredocToken
         | Kind::QuotedRegexp
         | Kind::AnonymousArrayExpression
