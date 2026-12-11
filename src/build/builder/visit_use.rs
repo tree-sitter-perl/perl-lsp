@@ -556,11 +556,11 @@ impl<'a> Builder<'a> {
         let mut pair_values = Vec::new();
         for c in crate::cst::list_elements(list) {
             match &name {
+                // The name is a bareword or a constant string:
+                // `use constant 'X' => 1` declares `X` like `use constant X => 1`.
                 None => {
-                    if matches!(c.kind_of(), Kind::AutoquotedBareword | Kind::Bareword) {
-                        if let Ok(text) = c.utf8_text(self.source) {
-                            name = Some((text.to_string(), c));
-                        }
+                    if let Some(text) = self.extract_node_string(c) {
+                        name = Some((text, c));
                     }
                 }
                 Some(_) => {
@@ -573,7 +573,7 @@ impl<'a> Builder<'a> {
         }
         if let Some((n, name_node)) = name {
             self.write_constant(&n, list, Some(pair_values));
-            self.register_constant_symbol(&n, name_node);
+            self.register_constant_symbol(&n, node_to_span(name_node));
         }
     }
 
@@ -583,15 +583,48 @@ impl<'a> Builder<'a> {
     /// the same positional sequence (autoquoting a bareword key changes its CST
     /// node, not its role), so names come from `extract_node_string` (bareword
     /// *or* quoted string), never from a `=>`-presence gate.
+    ///
+    /// A `qw` list among the entries contributes its words as entries
+    /// (`{ A => 1, qw/B 2 C 3/ }` declares `A`, `B` and `C`, each word its
+    /// own declaration span), and a flattening element (`@list`, `%$h`) is
+    /// skipped as one unit, so the pairs after it stay aligned.
     pub(super) fn accumulate_constant_block(&mut self, hash: Node<'a>) {
-        let mut decls: Vec<(String, Node<'a>, Vec<String>)> = Vec::new();
-        for (name_node, val_node) in crate::cst::pair_nodes(hash) {
-            if let Some(n) = self.extract_node_string(name_node) {
-                decls.push((n, name_node, self.extract_string_names(val_node)));
+        enum Entry<'n> {
+            Node(Node<'n>),
+            Word(String, Span),
+        }
+        let mut children = Vec::new();
+        crate::cst::flatten_list(crate::cst::literal_body(hash), &mut children);
+        let mut entries: Vec<Entry<'a>> = Vec::new();
+        for c in children {
+            if !c.is_named() || crate::cst::is_trivia(c) || crate::cst::is_flattening(c) {
+                continue;
+            }
+            if c.is(Kind::QuotedWordList) {
+                let mut words = Vec::new();
+                crate::cst::qw_word_spans(c, self.source, &mut words);
+                entries.extend(words.into_iter().map(|(w, span)| Entry::Word(w, span)));
+            } else {
+                entries.push(Entry::Node(c));
             }
         }
-        for (name, name_node, values) in decls {
-            self.register_constant_symbol(&name, name_node);
+        let mut decls: Vec<(String, Span, Vec<String>)> = Vec::new();
+        for pair in entries.chunks(2) {
+            let name = match &pair[0] {
+                Entry::Node(n) => self.extract_node_string(*n).map(|t| (t, node_to_span(*n))),
+                Entry::Word(w, span) => Some((w.clone(), *span)),
+            };
+            let values = match pair.get(1) {
+                Some(Entry::Node(v)) => self.extract_string_names(*v),
+                Some(Entry::Word(w, _)) => vec![w.clone()],
+                None => Vec::new(),
+            };
+            if let Some((name, span)) = name {
+                decls.push((name, span, values));
+            }
+        }
+        for (name, span, values) in decls {
+            self.register_constant_symbol(&name, span);
             self.write_constant(&name, hash, Some(values));
         }
     }
@@ -706,11 +739,10 @@ impl<'a> Builder<'a> {
     }
 
     /// Register a single `use constant` name as a parameterless Sub symbol.
-    pub(super) fn register_constant_symbol(&mut self, name: &str, name_node: Node<'a>) {
+    pub(super) fn register_constant_symbol(&mut self, name: &str, span: Span) {
         if let Some(pkg) = self.current_package.clone() {
             self.declared_constants.entry(pkg).or_default().insert(name.to_string());
         }
-        let span = node_to_span(name_node);
         self.add_symbol(
             name.to_string(),
             SymKind::Sub,
