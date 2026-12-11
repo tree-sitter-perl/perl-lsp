@@ -1140,6 +1140,50 @@ fn use_constant_block_does_not_mispair_values_as_keys() {
     );
 }
 
+/// The declaration span of the constant `name` as `(row, column)`.
+fn constant_decl_at(fa: &FileAnalysis, name: &str) -> Option<(usize, usize)> {
+    fa.symbols()
+        .iter()
+        .find(|s| s.name == name && s.kind == SymKind::Sub)
+        .map(|s| (s.selection_span.start.row, s.selection_span.start.column))
+}
+
+#[test]
+fn use_constant_scalar_form_takes_a_quoted_name() {
+    // `use constant 'X' => 1` declares `X` exactly like the bareword form;
+    // the declaration is the string, not the statement.
+    let fa = build_fa("use constant 'TWO' => 2;
+use constant \"THREE\" => 3;
+use constant q{FOUR} => 4;
+");
+    assert_eq!(constant_decl_at(&fa, "TWO"), Some((0, 13)));
+    assert_eq!(constant_decl_at(&fa, "THREE"), Some((1, 13)));
+    assert_eq!(constant_decl_at(&fa, "FOUR"), Some((2, 13)));
+}
+
+#[test]
+fn use_constant_block_qw_words_are_entries() {
+    // A qw list inside the block is name/value words: each name declares a
+    // constant at its own word, across lines.
+    let fa = build_fa("use constant {\n    A => 1,\n    qw/\n        B 2\n        C 3\n    /\n};\n");
+    assert_eq!(constant_decl_at(&fa, "A"), Some((1, 4)));
+    assert_eq!(constant_decl_at(&fa, "B"), Some((3, 8)));
+    assert_eq!(constant_decl_at(&fa, "C"), Some((4, 8)));
+    assert_eq!(constant_decl_at(&fa, "2"), None, "a value word is no name");
+}
+
+#[test]
+fn use_constant_block_skips_flattening_elements_as_units() {
+    // `@list` / `%$h` between pairs flatten at runtime; the pairs after them
+    // keep their names instead of shifting onto values.
+    let fa = build_fa("use constant { A => 1, @list, B => 2, %$h, C => 3 };\n");
+    for n in ["A", "B", "C"] {
+        assert!(constant_decl_at(&fa, n).is_some(), "{n} missing");
+    }
+    assert_eq!(constant_decl_at(&fa, "1"), None);
+    assert_eq!(constant_decl_at(&fa, "2"), None);
+}
+
 #[test]
 fn use_constant_between_subs_at_file_scope() {
     // Constants declared between subs must still register.
