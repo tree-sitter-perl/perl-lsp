@@ -554,13 +554,39 @@ Cursor-time completion on text with no recorded read asks at the cursor.
 
 ## Reaching writes
 
-A read of `Variable@point` finds the value it sees by folding every witness
-on the variable and discarding those past the point or behind the latest
-write — `LiveWindow` in `FrameworkAwareTypeFold`, which the registry's edge
-chase also asks so it never chases an edge the fold will discard. That is
-reaching definitions computed at query time, once per read. A chain of
-self-reads (`$x = $x->next` × N) still costs N² hops: the value at write N
-depends on write N-1's, and the chase's memo dies with each top-level query.
+A read of `Variable@point` finds the value it sees by folding the witnesses
+on the variable that are not past the point or behind the latest write —
+`LiveWindow` in `FrameworkAwareTypeFold`, which the registry's edge chase
+also asks so it never chases an edge the fold will discard. That is
+reaching definitions computed at query time, once per read.
+
+A variable with many witnesses keeps them in source order
+(`WitnessBag::live_at`), so a read takes only its window: the latest write
+marker that holds at the point, one earlier marker that says something was
+bound before it, and what stands between. A write made in a block nested in
+the variable's own is a region to the block's end, so the latest marker is
+the latest one that still holds there (`Reaching`, the same back-chain a
+repeated use reads). Every `if` that writes a variable joins it after the
+block, and the join's untaken arm reads the variable where the `if` starts:
+N guarded writes are N such reads, and a read that folded every write of the
+variable would make the chain quadratic. A read that lays a place's part
+writes over its value drops the facts the latest write retired and those
+made past the read before lowering the rest (`LiveFloor::retires`): a write
+before it was already folded into the value the write stands for. Inside a
+loop or a later-running body being solved it lowers them all, since a
+dropped write's own base read is a question the recurrence hears. A join in
+the window that answers nothing hands its point back to the write before it,
+which the window dropped, so that read is read whole
+(`QueryState::silenced`). A frame is charged the window it reads, not the
+variable's whole life (`frame_window`), so the read after N guarded writes,
+hash or scalar, costs linear work (`stress/shapes` `guarded-hash`,
+`guarded-scalar`). `PERL_LSP_NO_LIVE_WINDOW=1` reads every witness, the A/B
+control, and `PERL_LSP_LIVE_WINDOW_EQUIV=1 cargo test` builds every file
+both ways and compares the analyses.
+
+A chain of self-reads (`$x = $x->next` × N) still costs a fold per write:
+the value at write N depends on write N-1's, and the chase's memo dies with
+each top-level query.
 
 The fix is to mint the facts at the producer (rule #11). The flow lane
 records, per read, the set of writes that reach it, with refinement nodes

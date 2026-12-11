@@ -1093,6 +1093,16 @@ pub(crate) fn fold_memo_equiv_enabled() -> bool {
     *ON.get_or_init(|| std::env::var("PERL_LSP_FOLD_MEMO_EQUIV").as_deref() == Ok("1"))
 }
 
+/// The witnesses a frame of `q` reads of its own attachment when that is
+/// fewer than all of them: a temporal read at a point takes the window live
+/// there (`WitnessBag::live_at`), whatever the variable's other writes. A
+/// hop is charged what it reads, so a read past N writes costs the window,
+/// not N.
+fn frame_window<'b>(bag: &'b WitnessBag, q: &ReducerQuery) -> Option<Vec<&'b Witness>> {
+    let point = q.keyed().point.filter(|p| p.skips.is_none())?;
+    (q.attachment.is_temporal() && !live_window_disabled()).then(|| bag.live_at(q.attachment, point.at)).flatten()
+}
+
 /// `PERL_LSP_NO_LIVE_WINDOW=1` (or `without_live_window` in tests) makes a
 /// temporal read walk every witness of its attachment instead of the ones
 /// `WitnessBag::live_at` keeps: the A/B control, and the check that the
@@ -1477,6 +1487,10 @@ enum EndsWalk {
 /// when the top-level query returns, so it never leaks state across
 /// queries whose context (scopes / module_index) differs.
 pub(super) struct QueryState {
+    /// A join read by the frame's materialization answered nothing and
+    /// handed its point back to the write before it (`materialize_raw`'s
+    /// silent joins): a windowed read then reads whole.
+    silenced: bool,
     /// The query's work and byte meters, or a share of the enclosing
     /// query's (`util::query_budget`).
     budget: crate::util::query_budget::QueryGuard,
@@ -1552,6 +1566,9 @@ pub(super) struct QueryState {
     /// The path positions of the `Join` frames open on it. A cut closing at
     /// one is a loop's recurrence on itself (`docs/adr/cfg-tier.md` §Loops).
     open_joins: Vec<u32>,
+    /// How many of `open_joins` can recur: every join but an `if`'s
+    /// (`After` / `ArmStart`), which no back edge reaches.
+    open_recurring_joins: u32,
     /// What an open join answers to a recurring arm chased again
     /// (`rechase_recurring`), by its path position.
     join_seeds: std::collections::HashMap<u32, InferredType, super::FixedState>,
@@ -1710,6 +1727,14 @@ fn settled_so_far(name: u32, so_far: &InferredType, order: &dyn crate::model::fi
 }
 
 impl QueryState {
+    /// `f`, and whether a join it read went silent.
+    fn noting_silenced<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> (T, bool) {
+        let outer = std::mem::take(&mut self.silenced);
+        let v = f(self);
+        let silenced = std::mem::replace(&mut self.silenced, outer);
+        (v, silenced)
+    }
+
     /// A cross-file fan-out as a node of its own, keyed WITHOUT the bag. Each
     /// file the fan-out reaches is consulted by a chase of its own bag, and
     /// that chase reaches this same fan-out when the file cannot answer
@@ -2385,6 +2410,7 @@ impl QueryState {
     pub(super) fn new() -> Self {
         let budget = crate::util::query_budget::enter();
         QueryState {
+            silenced: false,
             budget,
             meter_root: crate::util::query_budget::outermost(),
             whole_query: false,
@@ -2398,6 +2424,7 @@ impl QueryState {
             effects: vec![EffectFrame::new(0, 0, super::Binders::NONE)],
             opaque_frames: 0,
             open_joins: Vec::new(),
+            open_recurring_joins: 0,
             join_seeds: Default::default(),
             recurs_at: Default::default(),
             frame_seeds: Default::default(),
@@ -3564,7 +3591,12 @@ impl ReducerRegistry {
         // `Observation` anywhere in the walk is what would make the layer
         // genuinely open.
         if crate::util::ghost_stats::enabled() {
-            for w in bag.iter_attachment(&q.attachment) {
+            let live = frame_window(bag, q);
+            let read: Box<dyn Iterator<Item = &Witness>> = match &live {
+                Some(live) => Box::new(live.iter().copied()),
+                None => Box::new(bag.iter_attachment(&q.attachment)),
+            };
+            for w in read {
                 crate::util::ghost_stats::count(match &w.payload {
                     WitnessPayload::Observation(_) => "hop.OBSERVATION",
                     WitnessPayload::InferredType(_) => "hop.inferred_type",
@@ -3681,16 +3713,18 @@ impl ReducerRegistry {
         let cost_frame = crate::util::query_budget::open_frame();
         let cuts_before = crate::util::query_budget::cuts();
         let depth_cuts_before = QUERY_REC_TRUNCATIONS.with(|c| c.get());
-        crate::util::query_budget::charge_work(bag.witness_count(&q.attachment) as u64);
+        crate::util::query_budget::charge_work(frame_window(bag, q).map_or_else(|| bag.witness_count(&q.attachment), |live| live.len()) as u64);
         // A cut closing at an open join is a loop's recurrence on itself
         // (`docs/adr/cfg-tier.md` §Loops).
         let joined = matches!(q.attachment, WitnessAttachment::Join { .. });
+        let recurring = matches!(q.attachment, WitnessAttachment::Join { role, .. } if !matches!(role, super::JoinRole::After | super::JoinRole::ArmStart));
         let solved_mark = state.solved_inside.len();
         let framed = state.frame(Some(q), |s| &mut s.visited, &cycle_key(&key), |state, pos| {
             state.solved_marks.insert(pos, solved_mark);
             if joined {
                 state.open_joins.push(pos);
             }
+            state.open_recurring_joins += u32::from(recurring);
             #[cfg(test)]
             QUERY_REC_BODIES.with(|c| c.set(c.get() + 1));
             let body = self.query_rec_body(bag, q, pos, state);
@@ -3715,6 +3749,7 @@ impl ReducerRegistry {
             if joined {
                 state.open_joins.pop();
             }
+            state.open_recurring_joins -= u32::from(recurring);
             state.solved_marks.remove(&pos);
             std::sync::Arc::new(result)
         });
@@ -3933,6 +3968,20 @@ impl ReducerRegistry {
     }
 
     fn query_rec_body(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        pos: u32,
+        state: &mut QueryState,
+    ) -> ReducedValue {
+        // Whether a join went silent is a fact about one frame's read.
+        let outer = std::mem::take(&mut state.silenced);
+        let v = self.query_rec_body_framed(bag, q, pos, state);
+        state.silenced = outer;
+        v
+    }
+
+    fn query_rec_body_framed(
         &self,
         bag: &WitnessBag,
         q: &ReducerQuery,
@@ -5153,12 +5202,39 @@ impl ReducerRegistry {
             return plain;
         }
         let adopted = self.owned_slot_writes(bag, q, state);
+        // Outside a loop being solved: there a dropped write's own base read
+        // is a question about the loop's passes, which the head's solving
+        // hears whether or not the write is live at this read.
+        let floor = point
+            .filter(|p| p.skips.is_none() && state.open_recurring_joins == 0)
+            .and_then(|p| bag.live_floor(q.attachment, p.at));
+        if let Some(f) = floor {
+            let raw: Vec<&Witness> = bag
+                .iter_attachment_indexed(q.attachment)
+                .filter(|&(i, w)| !f.retires(i, w))
+                .map(|(_, w)| w)
+                .chain(adopted.iter())
+                .chain(writes.iter().copied().filter(|w| (f.latest..=f.at).contains(&w.span.start)))
+                .collect();
+            let (out, silenced) = state.noting_silenced(|state| self.lower_and_reach(bag, q, state, &raw));
+            // As in `materialize_plain`: a silent join reopens what the
+            // write before it holds.
+            if !silenced {
+                return out;
+            }
+        }
         let mut raw = bag.for_attachment(q.attachment);
         raw.extend(adopted.iter());
         raw.extend(writes);
-        let grown = self.lower_extensions(bag, q, state, &raw);
-        let grown = Self::grown_witnesses(q.attachment, &raw, &grown);
-        self.materialize_reaching(bag, q, state, Self::splice_grown(&raw, &grown))
+        self.lower_and_reach(bag, q, state, &raw)
+    }
+
+    /// The place's part writes in `raw` laid over its value, read at the
+    /// query point.
+    fn lower_and_reach(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, raw: &[&Witness]) -> Vec<Witness> {
+        let grown = self.lower_extensions(bag, q, state, raw);
+        let grown = Self::grown_witnesses(q.attachment, raw, &grown);
+        self.materialize_reaching(bag, q, state, Self::splice_grown(raw, &grown))
     }
 
     /// `materialize` without the place's own writes.
@@ -5172,7 +5248,12 @@ impl ReducerRegistry {
         // The index orders by position alone; a read that skips a statement
         // takes the full list, so the window sees which facts it skips.
         if let Some(live) = point.filter(|p| p.skips.is_none()).and_then(|p| bag.live_at(q.attachment, p.at)) {
-            return self.materialize_raw(bag, q, state, live, false);
+            let (out, silenced) = state.noting_silenced(|state| self.materialize_raw(bag, q, state, live, false));
+            // A join that answers nothing hands its point back to the write
+            // before it, which the window dropped: the whole read decides.
+            if !silenced {
+                return out;
+            }
         }
         let adopted = self.owned_slot_writes(bag, q, state);
         let mut raw = bag.for_attachment(q.attachment);
@@ -6554,6 +6635,7 @@ impl ReducerRegistry {
         }
         if !silent_joins.is_empty() {
             out.retain(|w| !(matches!(w.payload, WitnessPayload::Reset) && silent_joins.contains(&w.span.start)));
+            state.silenced = true;
         }
         out
     }

@@ -38,8 +38,16 @@ fn random_bag(seed: u64) -> WitnessBag {
         let start = at(row, g.next(3));
         let region_end = at(row + 1 + g.next(3), 0);
         let point = |w: WitnessPayload| (w, start, start);
-        let (payload, s, e) = match g.next(11) {
+        let (payload, s, e) = match g.next(13) {
             0 | 1 => point(WitnessPayload::Reset),
+            // A write made in a nested block holds to the block's end.
+            11 => (WitnessPayload::Reset, start, region_end),
+            12 => {
+                let rhs = Span { start: at(row, 5), end: at(row, 9) };
+                let target = WitnessAttachment::Expr(rhs);
+                bag.push(witness(target.clone(), WitnessPayload::InferredType(class(g.next(4))), rhs.start, rhs.end));
+                (WitnessPayload::Edge(target), start, region_end)
+            }
             2 => point(WitnessPayload::InferredType(class(g.next(4)))),
             3 => (WitnessPayload::InferredType(class(g.next(4))), start, region_end),
             4 => point(WitnessPayload::Observation(TypeObservation::HashRefAccess)),
@@ -153,6 +161,42 @@ fn a_chain_build_reads_each_write_a_bounded_number_of_times() {
     };
     let (short, long) = (cost(60), cost(120));
     assert!(long < short * 3, "60 links read {short} witnesses, 120 read {long}: superlinear");
+}
+
+fn perl_guarded(writes: usize, write: &str, read: &str) -> String {
+    let mut src = String::from("package G;\nsub f { my ($c) = @_; my %h; my $s;\n");
+    for i in 0..writes {
+        src.push_str(&format!("if ($c) {{ {} }}\n", write.replace("{i}", &i.to_string())));
+    }
+    src.push_str(&format!("return {read};\n}}\n1;\n"));
+    src
+}
+
+/// Deterministic cost pin: each `if` that writes the variable joins it
+/// after the block, and the join's untaken arm reads the variable where
+/// the `if` starts. The write inside the block holds to the block's end, a
+/// region; reading only the window keeps every join's read the size of
+/// one write, so the chain is linear in the writes.
+#[test]
+fn a_read_past_guarded_writes_reads_each_write_a_bounded_number_of_times() {
+    if live_window_equiv_enabled() || fold_memo_equiv_enabled() {
+        return;
+    }
+    for (write, read) in [("$s = 'N';", "$s"), ("$h{k{i}} = 'N';", "\\%h"), ("$h{k{i}} = 'N';", "$h{k0}")] {
+        let cost = |writes| {
+            let src = perl_guarded(writes, write, read);
+            let mut parser = tree_sitter::Parser::new();
+            parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+            let tree = parser.parse(&src, None).unwrap();
+            let fa = crate::build::builder::build(&tree, src.as_bytes());
+            let before = materialize_reads();
+            fa.sub_return_type_at_arity("f", None);
+            materialize_reads() - before
+        };
+        let (short, long) = (cost(60), cost(120));
+        assert!(short > 0, "{write}: the return read nothing");
+        assert!(long < short * 3, "{write}: 60 writes read {short} witnesses, 120 read {long}: superlinear");
+    }
 }
 
 fn perl_uses(uses: usize) -> String {

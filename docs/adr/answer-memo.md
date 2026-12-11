@@ -339,9 +339,11 @@ and every state nested in it charges them, so a reducer re-entering the
 registry, a probe, a slot-owner build or a cross-file chase spends its
 asker's budget.
 
-- **Work** is one unit per witness on an attachment a fresh frame enters
-  (a hop), per recursion-graph node, per skeleton pair and per precise
-  lattice join. **Bytes** are what the solver allocates, counted as made and
+- **Work** is one unit per witness a fresh frame reads of the attachment
+  it enters (a hop), per recursion-graph node, per skeleton pair and per
+  precise lattice join. A read of a variable at a point reads the window
+  live there, not every write the variable ever had
+  (`docs/adr/flow-narrowing.md` §Reaching writes). **Bytes** are what the solver allocates, counted as made and
   never freed: per fresh reduction its answer (64 B per node of the type it
   carries) and the per-query memo entry it is filed under, and per graph
   node and pair its size. No answer is ever serialized to be measured.
