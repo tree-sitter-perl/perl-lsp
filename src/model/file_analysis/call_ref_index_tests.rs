@@ -257,3 +257,29 @@ $u->name->baz;
         .collect();
     assert_eq!(classes, vec![None, None], "an untyped hop leaves its receiver untyped");
 }
+
+/// Enrichment truncates to the baseline and reads the table (gate verdicts
+/// type receivers) before it re-indexes: a call it appended last time must
+/// leave no index entry behind, or the call index reads past the end.
+#[test]
+fn truncating_to_the_baseline_drops_the_appended_calls_from_every_index() {
+    let mut fa = parse(
+        r#"
+sub make_b { bless {}, 'B' }
+make_b()->touch();
+"#,
+    );
+    let base = fa.refs.len();
+    let mut appended = fa.refs[ref_idx(&fa, "touch", is_method_call)].clone();
+    appended.span.start.column = 0;
+    appended.span.end.column = 1;
+    let start = appended.span.start;
+    fa.refs.push(appended);
+    fa.refs.refresh_name_target_indices(&fa.pack.names);
+    assert!(fa.refs.calls_starting_at(start).contains(&base), "the appended call is indexed");
+
+    fa.refs.truncate_to_baseline();
+    assert_eq!(fa.refs.len(), base);
+    assert!(fa.refs.calls_starting_at(start).iter().all(|&i| i < base));
+    assert!(fa.refs.by_key("touch").iter().all(|&i| i < base));
+}

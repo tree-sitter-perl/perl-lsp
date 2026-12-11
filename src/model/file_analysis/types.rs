@@ -2889,27 +2889,7 @@ fn join_precise(
         // (`if ($t->[0] eq 'ok') { $t->[1] }`), same-layout arms must survive
         // the join: re-split them once the slots are solved, or give slots
         // literal types. Owner: the array-types design thread.
-        (T::Sequence(sa), T::Sequence(sb)) => {
-            // At a loop head, lists of one form merge at every depth.
-            let tuples_apart = sa.is_exact() && sb.is_exact() && sa.slots().len() != sb.slots().len();
-            if !order.merges_lists() && tuples_apart {
-                return None;
-            }
-            // Two lists that share their parts meet the same pair of slot
-            // lists once per path to it, as keyed shapes do: merged once,
-            // remembered for the rest of the outermost join. Unremembered,
-            // a recursion's lists are merged once per path through it.
-            let pair = (sa.slots.nests() && sb.slots.nests()).then(|| (sa.slots.addr(), sb.slots.addr()));
-            let _scope = SharedJoins::enter();
-            if let Some(merged) = pair.and_then(|p| SharedJoins::get_seq(p, sa, sb, order.merges_lists())) {
-                return Some(merged);
-            }
-            let merged = merge_seqs(&[sa, sb], order, trace);
-            if let Some(p) = pair {
-                SharedJoins::put_seq(p, (sa.clone(), sb.clone(), order.merges_lists(), merged.clone()));
-            }
-            Some(merged)
-        }
+        (T::Sequence(sa), T::Sequence(sb)) => join_seqs(sa, sb, order, trace),
         // An array nothing is known of is a list of any length of values
         // nothing names, and joins as that list does: what the other list
         // holds stays as what a slot may hold (`X | …`). Taking the list
@@ -2928,6 +2908,37 @@ fn join_precise(
         _ if a.is_string() && b.is_string() => Some(T::String),
         _ => None,
     }
+}
+
+/// Two lists of one form: merged, or `None` for exact tuples of two
+/// lengths outside a loop head. Its own function so the memo's locals stay
+/// out of [`join_precise`]'s frame, which every nested join recurses
+/// through.
+fn join_seqs(
+    sa: &Seq,
+    sb: &Seq,
+    order: &dyn TypeOrder,
+    trace: &mut dyn FnMut(&dyn Fn() -> Widening),
+) -> Option<InferredType> {
+    // At a loop head, lists of one form merge at every depth.
+    let tuples_apart = sa.is_exact() && sb.is_exact() && sa.slots().len() != sb.slots().len();
+    if !order.merges_lists() && tuples_apart {
+        return None;
+    }
+    // Two lists that share their parts meet the same pair of slot lists once
+    // per path to it, as keyed shapes do: merged once, remembered for the
+    // rest of the outermost join. Unremembered, a recursion's lists are
+    // merged once per path through it.
+    let pair = (sa.slots.nests() && sb.slots.nests()).then(|| (sa.slots.addr(), sb.slots.addr()));
+    let _scope = SharedJoins::enter();
+    if let Some(merged) = pair.and_then(|p| SharedJoins::get_seq(p, sa, sb, order.merges_lists())) {
+        return Some(merged);
+    }
+    let merged = merge_seqs(&[sa, sb], order, trace);
+    if let Some(p) = pair {
+        SharedJoins::put_seq(p, (sa.clone(), sb.clone(), order.merges_lists(), merged.clone()));
+    }
+    Some(merged)
 }
 
 /// Every key either shape names. A key both name joins its values; a key

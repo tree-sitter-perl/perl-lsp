@@ -307,9 +307,33 @@ impl RefTable {
     }
 
     /// Drop everything enrichment appended, restoring the build-time prefix.
+    /// Every index drops the entries past it too: enrichment reads the
+    /// table (gate verdicts type receivers) before it re-indexes, and an
+    /// entry naming a dropped ref indexes past the end.
     pub fn truncate_to_baseline(&mut self) {
         self.touched();
-        self.refs.truncate(self.base_count);
+        let base = self.base_count;
+        if self.refs.len() <= base {
+            return;
+        }
+        self.refs.truncate(base);
+        self.by_key.retain(|_, v| {
+            v.retain(|&i| i < base);
+            !v.is_empty()
+        });
+        self.by_target.retain(|_, v| {
+            v.retain(|&i| i < base);
+            !v.is_empty()
+        });
+        self.calls_by_span.retain(|&i| i < base);
+        self.member_hops.retain(|&i| i < base);
+        let refs = &self.refs;
+        self.longest_call_chain = self
+            .calls_by_span
+            .chunk_by(|&a, &b| refs[a].span.start == refs[b].span.start)
+            .map(<[usize]>::len)
+            .max()
+            .unwrap_or(0);
     }
 
     /// Rebuild every index from the current refs. Both the name/target
