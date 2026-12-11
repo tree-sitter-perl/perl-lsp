@@ -11,6 +11,14 @@ impl<'a> Builder<'a> {
         let name = node.child(0)
             .and_then(|c| c.utf8_text(self.source).ok())
             .unwrap_or("");
+        // `__PACKAGE__` names the package it sits in: a reference to it,
+        // so goto-def lands on the `package` statement and references and
+        // rename of the package see it.
+        if name == "__PACKAGE__" {
+            if let (Some(pkg), Some(kw)) = (self.current_package.clone(), node.child(0)) {
+                self.add_ref(RefKind::PackageRef, node_to_span(kw), pkg, AccessKind::Read);
+            }
+        }
         // Rule 7: the keyword is a meaningful token and gets its own ref.
         // Without one, `ref_at` at an invocant-position builtin
         // (`shift->SUPER::new`) fell through to the ENCLOSING MethodCall —
@@ -51,11 +59,17 @@ impl<'a> Builder<'a> {
         if !names.is_empty() {
             // The `function` child wraps the `&name` form; use the varname
             // node's span so the ref lands on the identifier, not the `&`.
-            let name_span = node.named_child(0).and_then(|func_node| {
+            let varname = node.named_child(0).and_then(|func_node| {
                 // func_node is aliased as "function"; its named child is "varname".
-                func_node.named_child(0).map(node_to_span)
-            }).unwrap_or_else(|| node_to_span(node));
+                func_node.named_child(0)
+            });
+            let name_span = varname.map(node_to_span).unwrap_or_else(|| node_to_span(node));
 
+            if let Some(varname) = varname {
+                if let Ok(raw) = varname.utf8_text(self.source) {
+                    self.add_qualifier_ref(varname, raw);
+                }
+            }
             for name in names {
                 let pkg = self.resolve_call_package(&name, name_span.start);
                 self.add_bound_ref(
@@ -371,10 +385,17 @@ impl<'a> Builder<'a> {
                         // instead of falling through to the wider MethodCall ref
                         // that describes `bar`. ref_at prefers the narrower span,
                         // so the `bar` method-token goto-def (NAV-A) is untouched.
+                        // `Foo::Bar::->new` spells the class with a trailing
+                        // `::`; the reference is to `Foo::Bar`.
+                        let class = bw_text.strip_suffix(crate::model::conventions::PERL_SEP).unwrap_or(bw_text);
+                        let mut span = node_to_span(inv_node);
+                        if class.len() < bw_text.len() && span.start.row == span.end.row {
+                            span.end.column -= bw_text.len() - class.len();
+                        }
                         self.add_ref(
                             RefKind::PackageRef,
-                            node_to_span(inv_node),
-                            bw_text.to_string(),
+                            span,
+                            class.to_string(),
                             AccessKind::Read,
                         );
                     }

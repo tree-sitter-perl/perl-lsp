@@ -366,6 +366,16 @@ impl<'a> Builder<'a> {
         self.add_bound_ref(kind, span, target_name, access, None);
     }
 
+    /// A qualified name's package part is a reference to that package
+    /// (`Foo::Bar` in `Foo::Bar::baz()`): the narrowest token (rule #7)
+    /// beside the name's own tail ref, so goto-def, references and rename
+    /// of the package reach it as they reach `Foo::Bar->new`.
+    pub(super) fn add_qualifier_ref(&mut self, node: Node<'a>, text: &str) {
+        if let Some((span, qualifier)) = crate::cst::fq_qualifier_span(node, text) {
+            self.add_ref(RefKind::PackageRef, span, qualifier.to_string(), AccessKind::Read);
+        }
+    }
+
     /// `add_ref` for a ref cut from `node`, whose order is `node`'s: a span
     /// cut down to nothing (the empty tail of `%::`) sits between two nodes
     /// and names neither.

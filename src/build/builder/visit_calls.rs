@@ -136,6 +136,13 @@ impl<'a> Builder<'a> {
             // survives, mirroring the FQ-call narrowing. The full
             // `target_name` keeps the path; `qualified_var_target()` decodes
             // `(pkg, sigil+basename)` for cross-package resolution.
+            // `$Foo::Bar::x`: the qualifier names a package. Minted before
+            // the variable's ref, whose index the lines below record.
+            if crate::cst::braced_varname(node).is_none() {
+                if let Ok(raw) = node.utf8_text(self.source) {
+                    self.add_qualifier_ref(node, raw);
+                }
+            }
             if reassigns {
                 self.reassigning_refs.push(self.refs.len());
             }
@@ -353,6 +360,9 @@ impl<'a> Builder<'a> {
                 // only `baz` and the qualifier survives. `target_name` keeps
                 // the full path (the hash-key binding + provenance rely on
                 // it); resolution sites read `unqualified_target_name()`.
+                // The qualifier's PackageRef goes first: the call's own ref
+                // must stay `refs.len() - 1` for the bookkeeping below.
+                self.add_qualifier_ref(func_node, raw);
                 let ref_span = fq_tail_span(func_node, raw);
                 self.add_bound_ref(
                     RefKind::FunctionCall,
