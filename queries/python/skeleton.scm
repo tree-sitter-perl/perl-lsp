@@ -579,6 +579,7 @@
 (for_statement body: (_) @ctl.loop.body) @ctl.loop
 ; A `for` tests for a next item as it binds it.
 (for_statement left: (_) @ctl.cond) @ctl.loop
+(for_statement right: (_) @ctl.loop.list) @ctl.loop
 (while_statement alternative: (else_clause body: (_) @ctl.else)) @ctl.loop
 (for_statement alternative: (else_clause body: (_) @ctl.else)) @ctl.loop
 ; A try runs its body; where the body unwinds, an except; where it
