@@ -284,6 +284,12 @@ impl ImportTable {
         self.keywords.iter().map(|k| k.keyword.as_str()).collect()
     }
 
+    /// The keywords frameworks installed into `scope`'s package, in the
+    /// order their `use`s granted them.
+    pub fn keywords_in<'s>(&'s self, scope: ImportScope<'s>) -> impl Iterator<Item = &'s KeywordImport> + 's {
+        self.keywords.iter().filter(move |k| k.package == scope.package)
+    }
+
     /// Every keyword row, for a dump that diffs two analyses.
     pub fn keywords_as_written(&self) -> &[KeywordImport] {
         &self.keywords

@@ -21,6 +21,33 @@ pub(super) fn import_candidates(
     };
     let mut seen = std::collections::HashSet::new();
 
+    // Framework keywords (`has`/`extends` under `use Moose`, `requires`
+    // under a role maker): the `use` installed them into the package, so
+    // they are imported names with no producer sub behind them. Origin-file
+    // facts, so the OPEN tier owns them; a same-named local sub wins.
+    if mask.contains(RoleMask::OPEN) {
+        for k in origin.imports.keywords_in(origin.import_scope_at(at)) {
+            if !seen.insert(k.keyword.clone()) || !origin.symbols_named(&k.keyword).is_empty() {
+                continue;
+            }
+            out.push(CompletionCandidate {
+                label: k.keyword.clone(),
+                is_static: false,
+                kind: FaSymKind::Sub,
+                detail: Some(match &k.module {
+                    Some(m) => format!("keyword from {}", m),
+                    None => "framework keyword".to_string(),
+                }),
+                insert_text: None,
+                sort_priority: PRIORITY_EXPLICIT_IMPORT,
+                additional_edits: vec![],
+                import_fact: None,
+                display_override: None,
+                member_rank: None,
+            });
+        }
+    }
+
     for import in origin.imports.in_scope(origin.import_scope_at(at)) {
         // Every candidate file of the producer — a split exporter's surface
         // and subs span the set.

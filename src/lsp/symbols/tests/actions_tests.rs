@@ -795,16 +795,7 @@ fn a_dependencys_internal_member_waits_for_its_prefix() {
 /// none of them can be; `local $|` localizes one, so it keeps them.
 #[test]
 fn bare_sigil_offers_runtime_variables_except_in_a_new_lexical() {
-    let labels_at = |source: &str, line: u32, character: u32| -> Vec<String> {
-        let analysis = parse_analysis(source);
-        let idx = ModuleIndex::new_for_test();
-        idx.set_workspace_root(None);
-        let tree = crate::index::document::Document::new(source.to_string()).unwrap().tree;
-        completion_items_for_test(&analysis, &tree, source, Position { line, character }, &idx, None)
-            .into_iter()
-            .map(|i| i.label)
-            .collect()
-    };
+    let labels_at = completion_labels_at;
     let use_site = labels_at("my $name = 1;\nprint $", 1, 7);
     for want in ["$name", "$_", "$0", "$ENV{}", "$ARGV[]"] {
         assert!(use_site.iter().any(|l| l == want), "{want} after $; got {use_site:?}");
@@ -823,16 +814,7 @@ fn bare_sigil_offers_runtime_variables_except_in_a_new_lexical() {
 /// lexical, so it offers none of Perl's.
 #[test]
 fn typed_variable_name_offers_runtime_variables_and_no_functions() {
-    let labels_at = |source: &str, line: u32, character: u32| -> Vec<String> {
-        let analysis = parse_analysis(source);
-        let idx = ModuleIndex::new_for_test();
-        idx.set_workspace_root(None);
-        let tree = crate::index::document::Document::new(source.to_string()).unwrap().tree;
-        completion_items_for_test(&analysis, &tree, source, Position { line, character }, &idx, None)
-            .into_iter()
-            .map(|i| i.label)
-            .collect()
-    };
+    let labels_at = completion_labels_at;
     let env = labels_at("print $E", 0, 8);
     assert!(env.iter().any(|l| l == "$ENV{}"), "$E: {env:?}");
     let argv = labels_at("my $y = $AR", 0, 11);
@@ -842,4 +824,60 @@ fn typed_variable_name_offers_runtime_variables_and_no_functions() {
     assert!(!argv.iter().any(|l| l == "abs" || l == "accept"), "no functions after $: {argv:?}");
     let declaring = labels_at("my $fo", 0, 6);
     assert!(!declaring.iter().any(|l| l == "$_" || l == "$ENV{}"), "my $fo names a new lexical: {declaring:?}");
+}
+
+/// Labels offered at `line:character` of `source`, against an empty index.
+fn completion_labels_at(source: &str, line: u32, character: u32) -> Vec<String> {
+    let analysis = parse_analysis(source);
+    let idx = ModuleIndex::new_for_test();
+    idx.set_workspace_root(None);
+    let tree = crate::index::document::Document::new(source.to_string())
+        .unwrap()
+        .tree;
+    completion_items_for_test(&analysis, &tree, source, Position { line, character }, &idx, None)
+        .into_iter()
+        .map(|i| i.label)
+        .collect()
+}
+
+#[test]
+fn test_framework_keywords_complete_in_granting_package() {
+    // `use Moose` installs `has`/`extends`/... into the package: they
+    // complete there like any imported name. Each is typed up to its
+    // second letter: an empty index already offers more than the cap, so
+    // the list is narrowed by the typed prefix.
+    for keyword in ["has", "extends", "with", "around", "augment", "override"] {
+        let labels = completion_labels_at(&format!("package Foo;\nuse Moose;\n{}\n", &keyword[..2]), 2, 2);
+        assert!(labels.iter().any(|l| l == keyword), "{keyword} missing: {labels:?}");
+    }
+
+    // A role maker adds `requires`; Moo has no `augment`.
+    let labels = completion_labels_at("package Foo;\nuse Moo::Role;\nre\n", 2, 2);
+    assert!(labels.iter().any(|l| l == "requires"), "requires missing: {labels:?}");
+    let labels = completion_labels_at("package Foo;\nuse Moo::Role;\nau\n", 2, 2);
+    assert!(!labels.iter().any(|l| l == "augment"), "Moo has no augment: {labels:?}");
+}
+
+#[test]
+fn test_framework_keywords_stay_in_their_package() {
+    let labels = completion_labels_at("package Foo;\nuse Moose;\npackage Bar;\nha\n", 3, 2);
+    assert!(!labels.iter().any(|l| l == "has"), "Bar never used Moose: {labels:?}");
+}
+
+#[test]
+fn test_local_sub_shadows_framework_keyword() {
+    let source = "package Foo;\nuse Moose;\nsub has { }\nha\n";
+    let analysis = parse_analysis(source);
+    let idx = ModuleIndex::new_for_test();
+    idx.set_workspace_root(None);
+    let tree = crate::index::document::Document::new(source.to_string())
+        .unwrap()
+        .tree;
+    let items = completion_items_for_test(&analysis, &tree, source, Position { line: 3, character: 2 }, &idx, None);
+    let has: Vec<_> = items.iter().filter(|i| i.label == "has").collect();
+    assert_eq!(has.len(), 1, "one `has`, the local sub: {has:?}");
+    assert!(
+        !has[0].detail.as_deref().unwrap_or_default().contains("keyword"),
+        "the local sub wins: {has:?}"
+    );
 }
