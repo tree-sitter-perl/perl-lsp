@@ -21,7 +21,11 @@ A memo exists only while a `FoldMemoScope` is open, one per thread:
   (`Backend::run_query`) and a CLI query (`run_one`). Pins the lookup and no
   bag, so it admits no registry query, only key-owner questions (Key owners).
 
-`PERL_LSP_NO_FOLD_MEMO=1` leaves every scope closed: the A/B control.
+There is no switch that runs the binary with the scopes closed: the memo is
+the path production runs, and a run without it measures nothing anyone
+pays. The control arm of an equivalence net (`without_fold_memo`) is the one
+memo-less path, and it only ever checks answers. `--equiv-dump` asks its
+answers as one pass (`query_pass`), as the lints do.
 
 ## Key and validity
 
