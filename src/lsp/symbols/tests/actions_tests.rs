@@ -789,3 +789,56 @@ fn a_dependencys_internal_member_waits_for_its_prefix() {
         assert_eq!(c.len(), 4, "{typed:?}");
     }
 }
+
+/// Labels offered at `line:character` of `source`, against an empty index.
+fn completion_labels_at(source: &str, line: u32, character: u32) -> Vec<String> {
+    let analysis = parse_analysis(source);
+    let idx = ModuleIndex::new_for_test();
+    idx.set_workspace_root(None);
+    let tree = crate::index::document::Document::new(source.to_string())
+        .unwrap()
+        .tree;
+    completion_items_for_test(&analysis, &tree, source, Position { line, character }, &idx, None)
+        .into_iter()
+        .map(|i| i.label)
+        .collect()
+}
+
+#[test]
+fn test_framework_keywords_complete_in_granting_package() {
+    // `use Moose` installs `has`/`extends`/... into the package: they
+    // complete there like any imported name.
+    let labels = completion_labels_at("package Foo;\nuse Moose;\nha\n", 2, 2);
+    for keyword in ["has", "extends", "with", "around", "augment", "override"] {
+        assert!(labels.iter().any(|l| l == keyword), "{keyword} missing: {labels:?}");
+    }
+
+    // A role maker adds `requires`; Moo has no `augment`.
+    let labels = completion_labels_at("package Foo;\nuse Moo::Role;\nre\n", 2, 2);
+    assert!(labels.iter().any(|l| l == "requires"), "requires missing: {labels:?}");
+    assert!(!labels.iter().any(|l| l == "augment"), "Moo has no augment: {labels:?}");
+}
+
+#[test]
+fn test_framework_keywords_stay_in_their_package() {
+    let labels = completion_labels_at("package Foo;\nuse Moose;\npackage Bar;\nha\n", 3, 2);
+    assert!(!labels.iter().any(|l| l == "has"), "Bar never used Moose: {labels:?}");
+}
+
+#[test]
+fn test_local_sub_shadows_framework_keyword() {
+    let source = "package Foo;\nuse Moose;\nsub has { }\nha\n";
+    let analysis = parse_analysis(source);
+    let idx = ModuleIndex::new_for_test();
+    idx.set_workspace_root(None);
+    let tree = crate::index::document::Document::new(source.to_string())
+        .unwrap()
+        .tree;
+    let items = completion_items_for_test(&analysis, &tree, source, Position { line: 3, character: 2 }, &idx, None);
+    let has: Vec<_> = items.iter().filter(|i| i.label == "has").collect();
+    assert_eq!(has.len(), 1, "one `has`, the local sub: {has:?}");
+    assert!(
+        !has[0].detail.as_deref().unwrap_or_default().contains("keyword"),
+        "the local sub wins: {has:?}"
+    );
+}
