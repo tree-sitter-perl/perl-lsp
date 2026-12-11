@@ -8,6 +8,7 @@
 ;   @ctl.then / @ctl.else     what runs where the condition holds / fails
 ;   @ctl.loop.body            what a loop runs while its test holds
 ;   @ctl.loop.step            what runs after each pass, before the next test
+;   @ctl.loop.list            what a loop iterates: runs once, before the first test
 ;   @ctl.block.next           a block `last` and `next` leave, testing nothing
 ;   @ctl.try / @ctl.try.quiet a body and what runs where it dies
 ;   @ctl.try.body / .catch / .finally   its arms
@@ -52,8 +53,9 @@
 (cstyle_for_statement condition: (_) @ctl.cond) @ctl.loop
 (cstyle_for_statement iterator: (_) @ctl.loop.step) @ctl.loop
 (for_statement block: (_) @ctl.loop.body) @ctl.loop
-; A `foreach` tests for a next item as it binds it.
+; A `foreach` tests for a next item as it binds it, past its list, which runs once.
 (for_statement variable: (_) @ctl.cond) @ctl.loop
+(for_statement list: (_) @ctl.loop.list) @ctl.loop
 (postfix_loop_expression (do_expression) @ctl.loop.body condition: (_) @ctl.cond) @ctl.loop.once
 (postfix_loop_expression . (_) @ctl.loop.body condition: (_) @ctl.cond) @ctl.loop
 (postfix_for_expression . (_) @ctl.loop.body list: (_)) @ctl.loop

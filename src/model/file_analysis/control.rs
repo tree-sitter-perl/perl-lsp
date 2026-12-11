@@ -61,6 +61,10 @@ pub struct Construct {
     pub tail: Point,
     pub kind: ControlKind,
     pub cond: Option<Span>,
+    /// What a loop iterates: it runs once before the first test, so a
+    /// read in it sees the value entering the loop even where it is
+    /// written after the loop's variable (`for my $k (keys %$h)`).
+    pub iterates: Option<Span>,
     pub arms: Vec<Arm>,
     /// The name a jump can aim at it by, as a [`ControlView::labels`] index.
     pub label: Option<u32>,
@@ -709,11 +713,15 @@ impl<'v> JoinPlan<'v> {
 
     /// Whether a variable bound at `born` is bound afresh on each pass of
     /// `c`: bound in the test or per-pass binding (`while (my $x = ...)`,
-    /// `for x in xs`), at or after the head and ahead of the body. Nothing
-    /// carries such a binding into the next pass, so the loop joins none.
+    /// `for x in xs`), in the test or at or after the head, and ahead of the
+    /// body. Nothing carries such a binding into the next pass, so the loop
+    /// joins none.
     pub fn binds_each_pass(&self, c: &'v Construct, born: Point) -> bool {
+        let in_test = c.cond.is_some_and(|t| t.start <= born && born <= t.end);
         matches!(c.kind, ControlKind::Loop { .. })
-            && self.loop_parts(c).is_some_and(|p| p.heads[0] <= born && born < c.arms[p.body].span.start)
+            && self
+                .loop_parts(c)
+                .is_some_and(|p| (in_test || p.heads[0] <= born) && born < c.arms[p.body].span.start)
     }
 
     /// A loop's arms by role, and where its head lands, first first.
@@ -736,6 +744,10 @@ impl<'v> JoinPlan<'v> {
             None => {}
         }
         heads.extend(other.map(|e| span(e).start));
+        // Nothing tests before what the loop iterates has run.
+        if let Some(list) = c.iterates {
+            heads.iter_mut().for_each(|h| *h = (*h).max(list.end));
+        }
         heads.sort();
         heads.dedup();
         Some(LoopParts { ix, body, step, other, once, heads })
@@ -771,8 +783,9 @@ impl<'v> JoinPlan<'v> {
             // which the failed test never reaches, so the read stays short.
             // The test failing is no arm of the loop: what it proves there
             // is the loop's untaken path, as for an `if` with no `else`.
+            // A loop that iterates a list tests past it, not past its variable.
             (None, Some(cond)) => {
-                let at = past(cond);
+                let at = past(cond).max(heads[0]);
                 let stepped = step.is_some_and(|s| c.arms[s].span.start <= at);
                 let at = if stepped { cond.end } else { at };
                 out.push(JoinArm { untaken: Some(Untaken { of: c.span, tested: cond.end }), ..read(at) });
