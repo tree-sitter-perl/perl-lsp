@@ -180,6 +180,36 @@ pub(crate) fn fq_tail_span(node: Node, text: &str) -> Span {
     }
 }
 
+/// The package qualifier of a qualified name (`Foo::Bar` of
+/// `Foo::Bar::baz`, `$Foo::Bar::VERSION`, `&Foo::Bar::baz`): its span and
+/// text. The sigils before the name are not part of it. `None` for an
+/// unqualified name, a bare leading `::` (main), a name spanning lines,
+/// and Perl's pseudo-packages (`CORE::`, `CORE::GLOBAL::`, `SUPER::`),
+/// which name no `package` statement.
+pub(crate) fn fq_qualifier_span<'t>(node: Node, text: &'t str) -> Option<(Span, &'t str)> {
+    let sep = crate::model::conventions::PERL_SEP;
+    let s = node.start_position();
+    if node.end_position().row != s.row {
+        return None;
+    }
+    let body = text.trim_start_matches(['$', '@', '%', '&', '*']);
+    let lead = text.len() - body.len();
+    let qualifier = &body[..body.rfind(sep)?];
+    if qualifier.is_empty()
+        || qualifier == "CORE"
+        || qualifier.starts_with("CORE::")
+        || qualifier == "SUPER"
+        || qualifier.ends_with("::SUPER")
+    {
+        return None;
+    }
+    let span = Span {
+        start: tree_sitter::Point { row: s.row, column: s.column + lead },
+        end: tree_sitter::Point { row: s.row, column: s.column + lead + qualifier.len() },
+    };
+    Some((span, qualifier))
+}
+
 pub(crate) struct NamedChildren<'a> {
     node: Node<'a>,
     idx: usize,
