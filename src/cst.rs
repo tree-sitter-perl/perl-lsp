@@ -2011,6 +2011,80 @@ pub(crate) fn is_flattening(node: Node) -> bool {
     )
 }
 
+/// How many values `node` gives as an entry of a list by its syntax alone:
+/// one for a scalar, an element or key read, a literal (an autoquoted
+/// bareword among them: `key => 1`), a reference, and an
+/// operator that makes one value; a list of a length only its value says
+/// for anything else — a call, an array or hash, a dereference, a slice, a
+/// block's last value. `builtin_one` answers for a call of a builtin, whose
+/// table row says whether it gives one value. [`list_count`] asks the other
+/// way round (a call counts as one so a misread pair can be linted).
+pub(crate) fn entry_gives<'a>(node: Node<'a>, builtin_one: &dyn Fn(Node<'a>) -> bool) -> crate::model::file_analysis::EntryGives {
+    use crate::model::file_analysis::EntryGives::{List, One};
+    let one = |n: Option<Node<'a>>| n.is_some_and(|n| entry_gives(n, builtin_one) == One);
+    match node.kind_of() {
+        Kind::Scalar
+        | Kind::ScalarDerefExpression
+        | Kind::ArrayElementExpression
+        | Kind::HashElementExpression
+        | Kind::Arraylen
+        | Kind::ArraylenDerefExpression
+        | Kind::Number
+        | Kind::StringLiteral
+        | Kind::InterpolatedStringLiteral
+        | Kind::AutoquotedBareword
+        | Kind::HeredocToken
+        | Kind::QuotedRegexp
+        | Kind::AnonymousArrayExpression
+        | Kind::AnonymousHashExpression
+        | Kind::AnonymousSubroutineExpression
+        | Kind::AnonymousMethodExpression
+        | Kind::UnaryExpression
+        | Kind::LogicalNotExpression
+        | Kind::PreincExpression
+        | Kind::PostincExpression
+        | Kind::EqualityExpression
+        | Kind::RelationalExpression
+        | Kind::TransliterationExpression
+        | Kind::UndefExpression => One,
+        // `\(@a)` takes a reference to each value the group gives.
+        Kind::RefgenExpression => match node.elements().next() {
+            Some(operand) if is_list_literal(operand) => List,
+            _ => One,
+        },
+        Kind::BinaryExpression | Kind::LowprecLogicalExpression => match node.field(Field::Operator).map(|o| o.kind()) {
+            // The right side is read where the whole is, so it gives what
+            // the whole gives when the left side does not decide.
+            Some("||" | "//" | "&&" | "or" | "and") => {
+                if one(node.field(Field::Right)) { One } else { List }
+            }
+            // A match gives its captures, a range its values, a repeated
+            // group its values again.
+            Some("=~" | "!~" | ".." | "...") => List,
+            Some("x") if node.field(Field::Left).is_some_and(is_list_literal) => List,
+            _ => One,
+        },
+        Kind::ConditionalExpression => {
+            if one(node.field(Field::Consequent)) && one(node.field(Field::Alternative)) { One } else { List }
+        }
+        Kind::AssignmentExpression => {
+            if one(node.field(Field::Left)) { One } else { List }
+        }
+        Kind::VariableDeclaration => {
+            if one(node.field(Field::Variable)) { One } else { List }
+        }
+        Kind::FunctionCallExpression
+        | Kind::AmbiguousFunctionCallExpression
+        | Kind::Func0opCallExpression
+        | Kind::Func1opCallExpression
+            if builtin_one(node) =>
+        {
+            One
+        }
+        _ => List,
+    }
+}
+
 /// True when `node` is a `scalar` whose bare varname is a conventional
 /// invocant (`$self` / `$class` / `$this` / `$proto`), matching braced
 /// spellings (`${self}`) and rejecting derefs (`${$ref}`) by reading the

@@ -200,3 +200,98 @@ fn overlapping_answers_are_charged_once() {
     assert_eq!(cold_value, warm_value);
     assert_eq!(warm, cold, "the warm query is charged its cold walk, `base` once");
 }
+
+/// A recursive parser whose lists nest the parser's own answer, opened by
+/// entries that may give a list (`@{ $right[0][1] }`): its joins meet the
+/// same pair of nested lists once per path through them, and joined once
+/// per path they spent over ten million units and were cut. Reduced from
+/// SQL::Abstract::Tree.
+const NESTED_LISTS: &str = r#"
+package T; use strict; use warnings;
+use constant { PARSE_TOP_LEVEL => 0, PARSE_IN_EXPR => 1, PARSE_IN_PARENS => 2, PARSE_IN_FUNC => 3, PARSE_RHS => 4, PARSE_LIST_ELT => 5 };
+my ($and_or_re, $asc_desc_re, $unary_op_re, $expr_start_re, $rno_re, $expr_term_re, $rhs_term_re, $func_start_re, $binary_op_re, $all_known_re, $all_std_keywords_re, $compressable_node_re, $placeholder_re, $unrollable_ops_re);
+sub _recurse_parse {
+  my ($self, $tokens, $state) = @_;
+  my @left;
+  while (1) {
+    if (! @$tokens
+    ) {
+      return @left;
+    }
+    my $token = shift @$tokens;
+    if ($token eq '(' ) {
+      my $op = uc $token;
+      my @right = $self->_recurse_parse($tokens, PARSE_IN_EXPR);
+      for my $side (\@left, \@right) {
+        @$side = [ -MISC => [
+        ] ] if @$side > 1;
+      }
+      @left = [ $op => [ @left, (@right and $op eq $right[0][0])
+        ? @{ $right[0][1] }
+        : @right
+      ] ];
+    }
+    elsif ($token eq ',') {
+      my @right = $self->_recurse_parse($tokens, PARSE_LIST_ELT);
+      @right = [] unless @right;
+      @right = [ -MISC => [ @right ] ] if @right > 1;
+      if (!@left) {
+      }
+      else {
+        @left = [ -MISC => [
+          map { $_->[0] eq '-MISC' ? @{$_->[1]} : $_ } @left
+        ] ] if @left > 1;
+        @left = [ -LIST => [ @left, @right ] ];
+      }
+    }
+    elsif ($token =~ $binary_op_re) {
+      my $op = uc $token;
+      my @right = $self->_recurse_parse($tokens, PARSE_RHS);
+      if (($op eq 'BETWEEN' or $op eq 'NOT BETWEEN')
+            and @$tokens and $tokens->[0] =~ /\AAND\z/i) {
+        my $and = uc shift @$tokens;
+        @right = ([ $and => [ @right, $self->_recurse_parse($tokens, PARSE_RHS) ] ]);
+      }
+      push @left, [$op => [ (@left ? pop @left : ''), @right ]];
+    }
+    elsif ($token =~ $unary_op_re) {
+      my @lits = [ -LITERAL => [$token] ];
+      unshift @lits, pop @left if @left == 1;
+      unless ( $state == PARSE_RHS ) {
+        while (
+          ! (@$tokens > 1 and $tokens->[1] eq '(')
+        ) {
+          push @lits, [ -LITERAL => [ shift @$tokens ] ];
+        }
+      }
+      @lits = [ -MISC => [ @lits ] ] if @lits > 1;
+      push @left, @lits;
+    }
+    if (@left > 1) {
+      my $i = 0;
+      while ($#left > $i) {
+        if ($left[$i][0] =~ $compressable_node_re and $left[$i+1][0] =~ $compressable_node_re) {
+          splice @left, $i, 2, [ -MISC => [
+            map { $_->[0] eq '-MISC' ? @{$_->[1]} : $_ } (@left[$i, $i+1])
+          ]];
+        }
+      }
+    }
+    return @left if $state == PARSE_RHS;
+    if (@$tokens) {
+      if ($tokens->[0] =~ $asc_desc_re) {
+        @left = [ ('-' . uc (shift @$tokens)) => [ @left ] ];
+      }
+    }
+  }
+}
+1;
+"#;
+
+#[test]
+fn a_join_merges_a_pair_of_nested_lists_once() {
+    let fa = analyze(NESTED_LISTS);
+    let (value, effect, cost) = ask_returns(&fa, "T", "_recurse_parse", work(2_000_000));
+    assert!(!effect.cut, "answered inside the budget: {cost:?}");
+    assert!(matches!(value, ReducedValue::Type(_)), "{value:?}");
+}
