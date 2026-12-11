@@ -70,8 +70,11 @@ impl FileAnalysis {
     /// The answers are what make a reducer refactor checkable: it leaves the
     /// witnesses alone and changes only what they fold to. Each is asked
     /// context-free in the cross-file sense (no index) and with no point, so it
-    /// is a function of this analysis alone.
+    /// is a function of this analysis alone. They are asked as one pass, as
+    /// every production sweep over a file asks: a dump that shares nothing
+    /// between its queries measures a cost no editor pays.
     pub fn equivalence_dump(&self) -> Value {
+        let _pass = self.query_pass(None);
         let reg = ReducerRegistry::with_defaults();
         let ctx = self.bag_context(None);
         let mut atts: Vec<_> = self.witnesses.attachments().collect();
