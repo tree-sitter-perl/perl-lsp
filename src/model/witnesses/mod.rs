@@ -153,15 +153,48 @@ struct SpanOrder {
     /// the latest such stands, so a read takes one member per kind: a
     /// variable used N times costs a read the number of kinds, not N.
     repeats: Vec<Uses>,
-    /// The write markers, by the same order.
-    resets: Vec<usize>,
+    /// The write markers, by the same order. A write made in a block nested
+    /// in the variable's own is a region to the block's end, so which marker
+    /// a read meets is the latest that still holds there.
+    resets: Reaching,
     /// Witnesses whose payload is not windowed: always read.
     kept: Vec<usize>,
     /// Point facts, which every read holds wherever it is asked.
     zero_width: usize,
-    /// A witness the order can't reason about: a ranged write marker (a
-    /// write is a point) or a delta the extension lowering reads whole.
+    /// A delta the extension lowering reads whole: the order can't reason
+    /// about it.
     opaque: bool,
+}
+
+/// Where a read at `point` stands in an attachment's writes: the latest
+/// write marker that holds there, and an earlier one that does too, which
+/// says something was bound before it. Every windowed witness before the
+/// latest marker is retired there; one marker before it is all a read needs
+/// to know that.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LiveFloor {
+    /// Where the latest marker holding at the read stands.
+    pub latest: Point,
+    /// An earlier marker holding at the read (bag index).
+    pub before: usize,
+    /// Where the read stands.
+    pub at: Point,
+}
+
+impl LiveFloor {
+    /// Is the witness at bag index `idx` retired for the read, whatever is
+    /// laid over the place's value between the latest write and the read?
+    /// A windowed fact before the latest write, unless it is the earlier
+    /// marker or a region still open there: past the write, every value
+    /// read is read from the write on, and a region closing there is where
+    /// the value moved (`SpanIndex::boundary`). A windowed fact made past
+    /// the read is not there yet.
+    pub(crate) fn retires(&self, idx: usize, w: &Witness) -> bool {
+        idx != self.before
+            && w.payload.is_windowed()
+            && (w.span.start > self.at
+                || (w.span.start < self.latest && (w.span.start == w.span.end || w.span.end < self.latest)))
+    }
 }
 
 impl SpanOrder {
@@ -170,18 +203,16 @@ impl SpanOrder {
         if w.span.start == w.span.end {
             self.zero_width += 1;
         }
-        match &w.payload {
-            WitnessPayload::Extend(_) => self.opaque = true,
-            WitnessPayload::Reset if w.span.start != w.span.end => self.opaque = true,
-            _ => {}
+        if matches!(w.payload, WitnessPayload::Extend(_)) {
+            self.opaque = true;
         }
         if matches!(w.payload, WitnessPayload::Reset) {
-            self.resets.push(idx);
+            self.resets.members.push(idx);
         }
         if let Some(obs) = w.payload.repeated_use() {
             match self.repeats.iter_mut().find(|u| u.obs == *obs) {
-                Some(u) => u.members.push(idx),
-                None => self.repeats.push(Uses { obs: obs.clone(), members: vec![idx], up: Vec::new() }),
+                Some(u) => u.chain.members.push(idx),
+                None => self.repeats.push(Uses { obs: obs.clone(), chain: Reaching { members: vec![idx], up: Vec::new() } }),
             }
         } else if w.payload.is_windowed() {
             self.windowed.push(idx);
@@ -195,8 +226,8 @@ impl SpanOrder {
     fn file(&mut self, ws: &[Witness], idx: usize) {
         self.note(&ws[idx], idx);
         let at = ws[idx].span.start;
-        let repeats = self.repeats.iter_mut().map(|u| &mut u.members);
-        for v in [&mut self.windowed, &mut self.resets].into_iter().chain(repeats) {
+        let chains = std::iter::once(&mut self.resets).chain(self.repeats.iter_mut().map(|u| &mut u.chain));
+        for v in std::iter::once(&mut self.windowed).chain(chains.map(|c| &mut c.members)) {
             if v.last() != Some(&idx) {
                 continue;
             }
@@ -206,10 +237,14 @@ impl SpanOrder {
                 i -= 1;
             }
         }
-        if let Some(obs) = ws[idx].payload.repeated_use() {
-            let u = self.repeats.iter_mut().find(|u| u.obs == *obs).expect("`note` filed it");
-            let k = u.members.iter().rposition(|&i| i == idx).expect("`note` filed it");
-            u.relink_from(ws, k);
+        let w = &ws[idx].payload;
+        let chain = match w.repeated_use() {
+            Some(obs) => Some(&mut self.repeats.iter_mut().find(|u| u.obs == *obs).expect("`note` filed it").chain),
+            None => None,
+        };
+        for c in chain.into_iter().chain(matches!(w, WitnessPayload::Reset).then_some(&mut self.resets)) {
+            let k = c.members.iter().rposition(|&i| i == idx).expect("`note` filed it");
+            c.relink_from(ws, k);
         }
     }
 
@@ -220,12 +255,25 @@ impl SpanOrder {
             order.note(&ws[i], i);
         }
         order.windowed.sort_by_key(|&i| (ws[i].span.start, i));
-        order.resets.sort_by_key(|&i| (ws[i].span.start, i));
-        for u in &mut order.repeats {
-            u.members.sort_by_key(|&i| (ws[i].span.start, i));
-            u.relink_from(ws, 0);
+        for c in std::iter::once(&mut order.resets).chain(order.repeats.iter_mut().map(|u| &mut u.chain)) {
+            c.members.sort_by_key(|&i| (ws[i].span.start, i));
+            c.relink_from(ws, 0);
         }
         order
+    }
+
+    /// The latest write marker holding at `point`, and an earlier one that
+    /// holds there too. `None` when no earlier one does: then nothing before
+    /// the latest is retired.
+    fn floor(&self, ws: &[Witness], point: Point) -> Option<LiveFloor> {
+        let latest = ws[self.resets.latest_reaching(ws, point)?].span.start;
+        // The earliest marker, as a point fact, holds wherever it is read;
+        // past a region that ended, the latest earlier one still holding.
+        let before = match self.resets.members.first() {
+            Some(&i) if ws[i].span.start < latest && reaches(&ws[i], point) => i,
+            _ => self.resets.latest_reaching_before(ws, latest, point)?,
+        };
+        Some(LiveFloor { latest, before, at: point })
     }
 
     fn live_at<'b>(&self, ws: &'b [Witness], point: Point) -> Option<Vec<&'b Witness>> {
@@ -235,22 +283,17 @@ impl SpanOrder {
             return None;
         }
         let start = |i: usize| ws[i].span.start;
-        let upto = self.resets.partition_point(|&i| start(i) <= point);
-        let latest = upto.checked_sub(1).map(|k| start(self.resets[k]));
-        // The earliest write, kept when the latest one retires what precedes
-        // it: it is what says something was bound before.
-        let first = self.resets.first().copied().filter(|&i| latest.is_some_and(|l| start(i) < l));
-        let lo = match (first, latest) {
-            (Some(_), Some(l)) => self.windowed.partition_point(|&i| start(i) < l),
-            _ => 0,
+        let floor = self.floor(ws, point);
+        let lo = match floor {
+            Some(f) => self.windowed.partition_point(|&i| start(i) < f.latest),
+            None => 0,
         };
         let hi = self.windowed.partition_point(|&i| start(i) <= point);
         let mut picked: Vec<usize> = self.windowed[lo..hi].to_vec();
-        let floor = first.and(latest);
         for u in &self.repeats {
-            picked.extend(u.latest_reaching(ws, point).filter(|&i| floor.is_none_or(|l| start(i) >= l)));
+            picked.extend(u.chain.latest_reaching(ws, point).filter(|&i| floor.is_none_or(|f| start(i) >= f.latest)));
         }
-        picked.extend(first);
+        picked.extend(floor.map(|f| f.before));
         picked.extend(self.kept.iter().copied());
         picked.retain(|&i| reaches(&ws[i], point));
         picked.sort_unstable();
@@ -258,8 +301,9 @@ impl SpanOrder {
     }
 
     fn heap_bytes(&self) -> usize {
-        let repeats: usize = self.repeats.iter().map(|u| u.members.capacity() + u.up.capacity()).sum();
-        (self.windowed.capacity() + self.resets.capacity() + self.kept.capacity() + repeats) * std::mem::size_of::<usize>()
+        let chains = std::iter::once(&self.resets).chain(self.repeats.iter().map(|u| &u.chain));
+        let chained: usize = chains.map(|c| c.members.capacity() + c.up.capacity()).sum();
+        (self.windowed.capacity() + self.kept.capacity() + chained) * std::mem::size_of::<usize>()
             + self.repeats.capacity() * std::mem::size_of::<Uses>()
     }
 }
@@ -268,17 +312,24 @@ impl SpanOrder {
 #[derive(Debug, Clone)]
 struct Uses {
     obs: TypeObservation,
+    chain: Reaching,
+}
+
+/// Witnesses of one kind on an attachment, each a point fact or a region,
+/// ordered so a read finds the latest that still holds where it is asked.
+#[derive(Debug, Clone, Default)]
+struct Reaching {
     /// Bag indices by `(span.start, bag index)`.
     members: Vec<usize>,
     /// For each member, the nearest earlier one that reaches further, or
     /// `usize::MAX`: the only members a backward scan for "the latest that
-    /// still holds" needs to visit. Uses are regions to the end of their
-    /// block, so the chain is as long as the blocks are deep.
+    /// still holds" needs to visit. Regions end with their block, so the
+    /// chain is as long as the blocks are deep.
     up: Vec<usize>,
 }
 
-impl Uses {
-    /// How far a use holds: a point fact holds from its site on.
+impl Reaching {
+    /// How far a member holds: a point fact holds from its site on.
     fn reach(w: &Witness) -> Point {
         if w.span.start == w.span.end {
             Point { row: usize::MAX, column: usize::MAX }
@@ -301,11 +352,20 @@ impl Uses {
     }
 
     /// The latest member at or before `point` that still holds there
-    /// (`reaches`). Scanning back from the last one at or before `point`,
-    /// each member it passes ends before `point`, and so does every member
-    /// between it and its `up`.
+    /// (`reaches`).
     fn latest_reaching(&self, ws: &[Witness], point: Point) -> Option<usize> {
-        let upto = self.members.partition_point(|&i| ws[i].span.start <= point);
+        self.scan_back(ws, self.members.partition_point(|&i| ws[i].span.start <= point), point)
+    }
+
+    /// The latest member before `site` that holds at `point`.
+    fn latest_reaching_before(&self, ws: &[Witness], site: Point, point: Point) -> Option<usize> {
+        self.scan_back(ws, self.members.partition_point(|&i| ws[i].span.start < site), point)
+    }
+
+    /// Scanning back from the member before `upto`, each member it passes
+    /// ends before `point`, and so does every member between it and its
+    /// `up`.
+    fn scan_back(&self, ws: &[Witness], upto: usize, point: Point) -> Option<usize> {
         let mut k = upto.checked_sub(1)?;
         loop {
             let i = self.members[k];
@@ -579,7 +639,8 @@ impl WitnessBag {
     /// (`reaches`) — or `None` when the order can't prove the rest inert
     /// and the caller must read them all.
     ///
-    /// A read at `point` sees the latest write at or before it; a windowed
+    /// A read at `point` sees the latest write at or before it that still
+    /// holds there; a windowed
     /// payload (`WitnessPayload::is_windowed`) before that write is retired
     /// once an earlier write already answers "was anything bound before",
     /// and one after `point` is not there yet. Every other payload is kept
@@ -587,6 +648,14 @@ impl WitnessBag {
     /// facts, so the full read it stands for never holds a sole witness.
     pub(crate) fn live_at(&self, att: &WitnessAttachment, point: Point) -> Option<Vec<&Witness>> {
         self.spans.get(att)?.live_at(&self.witnesses, point)
+    }
+
+    /// Where a read of `att` at `point` stands in its writes (`LiveFloor`),
+    /// for a reader that lays other facts over the window `live_at` takes.
+    /// `None` when the attachment has no order or nothing before its latest
+    /// write is retired.
+    pub(crate) fn live_floor(&self, att: &WitnessAttachment, point: Point) -> Option<LiveFloor> {
+        self.spans.get(att)?.floor(&self.witnesses, point)
     }
 
     /// Where the latest write marker on `att` that a read at `point` reaches
@@ -604,10 +673,10 @@ impl WitnessBag {
         };
         let start = |i: usize| self.witnesses[i].span.start;
         let upto = match point {
-            Some(p) => order.resets.partition_point(|&i| start(i) <= p.at),
-            None => order.resets.len(),
+            Some(p) => order.resets.members.partition_point(|&i| start(i) <= p.at),
+            None => order.resets.members.len(),
         };
-        order.resets[..upto].iter().rev().map(|&i| start(i)).find(|&s| point.is_none_or(|p| !p.skips_site(s)))
+        order.resets.members[..upto].iter().rev().map(|&i| start(i)).find(|&s| point.is_none_or(|p| !p.skips_site(s)))
     }
 
     /// Rewrite every witness in place, keeping push order.
