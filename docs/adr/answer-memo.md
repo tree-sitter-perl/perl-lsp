@@ -410,6 +410,43 @@ asker's budget.
   question again that a cold walk here answers once from its own memo.
   Charging the whole stored cost instead had the largest ResultSet query at
   55M work against 95K cold.
+- **The charge is exact; the walk runs only near the limit.** Walking a
+  hit's graph on every hit costs more than the queries it meters (what is
+  paid is per query, so every top-level query that takes a shared answer
+  walks it again), so the meter decides most hits without walking. Each
+  node carries a `bound`: its own cost plus its dependencies' bounds,
+  saturating, which is the cold walk counted along every path, so a node
+  two paths reach counts twice. When that is too loose to decide a hit, the
+  node's `whole` cost is worked out once and kept: its cold walk with
+  nothing paid, each node once. The exact charge of a hit counts each node
+  it reaches once and skips the paid ones, so it is never more than either.
+  A hit whose bound fits under the limit on top of what the query has at
+  most spent is taken and the meter is charged the bound. The query's
+  ledger logs it, in order with the frames that closed, and works out its
+  exact charge later (`settle`), in that order, so the charge comes out as
+  a walk at the time would have made it. It settles when something needs
+  the exact spend: a charge that puts the upper count past the limit, a hit
+  no bound fits (walked then), the query's `used`, and the trace line. A
+  node the query already closed or took costs nothing more and is not
+  looked into. So every comparison with a limit is made on the exact
+  spend, and the meter cuts the same queries at the same points, with the
+  same answers and the same per-query totals, as walking every hit; far
+  from the limit no walk runs. A frame's own cost stays exact because a hit
+  is taken out of it at the amount the meter was charged. Which bound
+  decides a hit can depend on which thread worked out a node's `whole`
+  first; what is charged cannot. The trace settles every query, so a traced
+  run pays the walks; `budget.meter.exact` counts the hits walked. The
+  ledger keeps a thread's last query's nodes alive until its next query
+  opens. The pointer-keyed sets hash with a multiply-and-fold hasher
+  (`Spread`): the keys are addresses, spread already and chosen by no
+  adversary. Measured 2026-12-11 (callgrind, release, one thread,
+  `--check`): Conch warm 44.0G → 27.0G instructions (−39%), WeBWorK warm
+  32.1G → 23.4G (−27%), Conch cold 82.6G → 63.3G (−23%); at the default budgets
+  no hit on Conch or WeBWorK is walked. A build running the per-hit walk
+  beside the meter in one process agreed on every hit, cut, frame cost and
+  query total over Conch, WeBWorK, SQL::Abstract::Tree and
+  DBIx::Class::ResultSet, cold and warm, at the defaults and at work
+  budgets down to 2000 (914 cuts on Conch cold).
 - **What holds a node.** A node keeps the nodes of the answers it was
   handed alive, each once per frame however often it was handed over,
   including nodes of frames no memo stored. Every holder counts what it
