@@ -931,3 +931,32 @@ fn a_qualified_sub_belongs_to_the_package_its_name_spells() {
     let at = Point { row: 1, column: 40 };
     assert_eq!(fa.inferred_type_via_bag("$self", at).and_then(|t| t.class_name().map(str::to_string)).as_deref(), Some("Foo"));
 }
+
+/// A package named in a plain string or a `qw` word is a `PackageRef` at
+/// its text. A qualified name counts on its own; a one-segment name only
+/// when the file declares that package; anything that isn't wholly a
+/// package name, or is interpolated, stays a string. `use parent 'Foo'`
+/// keeps its single ref.
+#[test]
+fn test_string_package_names_emit_package_refs() {
+    let fa = build_fa(
+        "package Foo::Bar;\nsay 'Foo::Bar';\nmy @l = qw(Foo::Bar Other::Pkg);\nsay 'Foo::Bar som';\n\
+         package Local;\nmy $x = { isa => 'Local', kind => 'HASH' };\nsay \"Foo::Bar$x\";\n\
+         package Kid;\nuse parent 'Local';\n",
+    );
+    let refs: Vec<(String, usize, usize)> = fa
+        .refs()
+        .iter()
+        .filter(|r| matches!(r.kind, RefKind::PackageRef))
+        .map(|r| (r.target_name.to_string(), r.span.start.row, r.span.start.column))
+        .collect();
+    let has = |name: &str, row: usize, col: usize| refs.iter().any(|r| r.0 == name && r.1 == row && r.2 == col);
+    assert!(has("Foo::Bar", 1, 5), "'Foo::Bar' at its text; got {:?}", refs);
+    assert!(has("Foo::Bar", 2, 11), "qw word Foo::Bar; got {:?}", refs);
+    assert!(has("Other::Pkg", 2, 20), "a qualified name of another file; got {:?}", refs);
+    assert!(!refs.iter().any(|r| r.1 == 3), "'Foo::Bar som' is no package name; got {:?}", refs);
+    assert!(has("Local", 5, 18), "'Local' names a package of this file; got {:?}", refs);
+    assert!(!refs.iter().any(|r| r.0 == "HASH"), "'HASH' names no package here; got {:?}", refs);
+    assert!(!refs.iter().any(|r| r.1 == 6), "an interpolated string is no package name; got {:?}", refs);
+    assert_eq!(refs.iter().filter(|r| r.0 == "Local" && r.1 == 8).count(), 1, "use parent keeps one ref; got {:?}", refs);
+}

@@ -814,6 +814,51 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// A package named in a plain string or a `qw` word (`'Foo::Bar'`,
+    /// `isa => 'My::Class'`, `qw(Foo::Bar)`) is a `PackageRef` at its text,
+    /// as a bareword class name is: goto-def, references and rename reach
+    /// it. The whole text must be a package name. A qualified name counts
+    /// on its own — its package may live in another file; a one-segment
+    /// name only when this file declares that package, so `'HASH'` or
+    /// `'all'` stay plain strings. A string that already carries a
+    /// `PackageRef` (`use parent 'Foo'`) gets no second one.
+    pub(super) fn emit_string_package_refs(&mut self, root: Node<'a>) {
+        let mut words: Vec<(String, Span)> = Vec::new();
+        super::pipeline::survey(root, |n| match n.kind_of() {
+            Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
+                if let Some(text) = crate::cst::plain_string_literal_text(n, self.source) {
+                    words.push((text, crate::cst::string_content_span(n)));
+                }
+            }
+            Kind::QuotedWordList => crate::cst::qw_word_spans(n, self.source, &mut words),
+            _ => {}
+        });
+        let declared: std::collections::HashSet<&str> = self
+            .symbols
+            .iter()
+            .filter(|s| matches!(s.kind, SymKind::Package | SymKind::Class))
+            .map(|s| &*s.name)
+            .collect();
+        let refs: Vec<(String, Span)> = words
+            .into_iter()
+            .filter(|(text, _)| {
+                is_package_name(text)
+                    && (crate::model::file_analysis::split_qualified(text, &crate::model::conventions::PERL_SPELLINGS)
+                        .0
+                        .is_some()
+                        || declared.contains(text.as_str()))
+            })
+            .filter(|(_, span)| {
+                !self.refs.iter().any(|r| {
+                    r.kind == RefKind::PackageRef && r.span.start <= span.start && span.end <= r.span.end
+                })
+            })
+            .collect();
+        for (text, span) in refs {
+            self.add_ref(RefKind::PackageRef, span, text, AccessKind::Read);
+        }
+    }
+
     pub(super) fn extract_qw_word_spans(&self, qw_node: Node<'a>, results: &mut Vec<(String, Span)>) {
         crate::cst::qw_word_spans(qw_node, self.source, results)
     }
@@ -1859,4 +1904,15 @@ fn splice_range(len: usize, offset: Option<Option<i64>>, length: Option<Option<i
         }
     };
     Some(off as usize..(off + take) as usize)
+}
+
+/// `Foo`, `Foo::Bar`, `Foo::Bar_2`: identifier segments joined by Perl's
+/// separator, nothing else (no leading or trailing separator, no space).
+fn is_package_name(text: &str) -> bool {
+    let (qualifier, leaf) =
+        crate::model::file_analysis::split_qualified(text, &crate::model::conventions::PERL_SPELLINGS);
+    let mut chars = leaf.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && qualifier.is_none_or(is_package_name)
 }

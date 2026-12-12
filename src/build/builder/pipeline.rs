@@ -625,6 +625,8 @@ fn build_once(
     // flush below so pattern emissions ride the same machinery as
     // walk-interleaved hook emissions.
     bphase!("pattern_dispatch", b.dispatch_pattern_plugins());
+    // After pattern dispatch, so packages a plugin declares are known.
+    b.emit_string_package_refs(tree.root_node());
     b.link_topic_route_bases();
     // After every walk- and pattern-time parent, so the framework base
     // is the MRO's last stop, behind the package's roles.
