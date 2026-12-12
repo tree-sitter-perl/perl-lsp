@@ -1981,6 +1981,7 @@ fn rendered_strings_are_not_reparsed() {
         ("model/conventions.rs", 6, "source text: a name split on its language's declared separator, class-token segments, Perl method tokens, a `use VERSION` number, and an iteration document's comments and `key=N` words"),
         ("model/file_analysis/types.rs", 1, "canonical_template_spelling — a C++ instance as written in source"),
         ("model/file_analysis/use_map.rs", 2, "a WRITTEN spelling's leaf and its qualifier's head segment"),
+        ("model/witnesses/safe_cuts.rs", 1, "the `PERL_LSP_SAFE_CUTS` list as the user typed it"),
         ("lsp/cli/positions.rs", 1, "a `file:line:col` CLI argument: what the user typed, not what we rendered"),
         ("lsp/cursor_context.rs", 1, "Perl source text at the cursor, split on Perl's own separator"),
         ("lsp/symbols/links.rs", 2, "POD link text and a module path as the source wrote them"),

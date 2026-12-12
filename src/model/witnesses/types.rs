@@ -220,6 +220,10 @@ pub enum JoinRole {
     /// the place reads open, as past an escape. Kept at the END for bincode
     /// variant-index stability.
     EntryOpen,
+    /// A `Writes` join whose body writes parts of the place: past the body
+    /// the place holds what it held where the body was made, its parts
+    /// open. Kept at the END for bincode variant-index stability.
+    WritesOpen,
 }
 
 /// The question a `Member` attachment asks of its member.
