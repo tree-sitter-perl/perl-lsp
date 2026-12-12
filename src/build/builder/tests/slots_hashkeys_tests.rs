@@ -2010,7 +2010,7 @@ fn a_label_names_a_recursion_by_what_it_is_the_value_of() {
     let w = fa.sub_return_type_at_arity("w", None).expect("typed");
     assert_eq!(
         fa.render_type(&w),
-        "{ i: Hopefully<unknown>, leaf: Hopefully<Numeric>, prev: Hopefully<$h> }"
+        "{ i: Hopefully<Numeric>, leaf: Hopefully<Numeric>, prev: Hopefully<$h> }"
     );
     // A type with no recursion has no formal line.
     assert_eq!(fa.render_type_formal(&InferredType::Numeric), None);
