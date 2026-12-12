@@ -74,6 +74,13 @@ impl<'a> IndexReads<'a> {
         }
     }
 
+    /// A question about `name` answered from a memo of the index's answers
+    /// is still a question the answer stands on: the memo skips the index,
+    /// not the exit.
+    pub(super) fn asked_of(&self, name: &str) {
+        self.named(name);
+    }
+
     fn named(&self, name: &str) {
         self.log(Exit::Named(name.to_string()));
     }
@@ -148,9 +155,10 @@ impl CrossFileLookup for IndexReads<'_> {
         path: &std::path::Path,
         key: &crate::model::witnesses::ConsultVerdictKey,
         value: &crate::model::witnesses::ReducedValue,
+        read: crate::model::witnesses::Binders,
     ) {
         if let Some(i) = self.inner() {
-            i.remember_sweep_consult(path, key, value)
+            i.remember_sweep_consult(path, key, value, read)
         }
     }
 
@@ -180,7 +188,7 @@ impl CrossFileLookup for IndexReads<'_> {
         &self,
         path: &std::path::Path,
         key: &crate::model::witnesses::ConsultVerdictKey,
-    ) -> Option<Arc<crate::model::witnesses::ReducedValue>> {
+    ) -> Option<(Arc<crate::model::witnesses::ReducedValue>, crate::model::witnesses::Binders)> {
         self.inner().and_then(|i| i.sweep_consult_answer(path, key))
     }
     fn candidate_may_declare(&self, cached: &Arc<CachedModule>, name: &str, class: &str) -> bool {
