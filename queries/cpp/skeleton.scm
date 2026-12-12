@@ -925,10 +925,11 @@
 
 ; ---- bind shapes + guard narrowing (the value-flow tier, cpp side) ----
 
-; `for (auto x : items)` — the range-for var rebinds per element (a Rebind, no
-; inflowing type yet) so the narrowing cutoff ends a region at the loop.
+; `for (auto x : items)` — the range-for var rebinds per element, holding an
+; element of `items`, so the narrowing cutoff ends a region at the loop.
 (for_range_loop
-  declarator: (identifier) @flow.rebind @flow.assign)
+  declarator: (identifier) @flow.rebind @flow.assign
+  right: (_) @flow.element)
 
 ; the std container / optional / smart-pointer resets put a moved-from object
 ; back into a known state: a use after `x.clear()` is NOT a use-after-move. A
