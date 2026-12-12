@@ -182,3 +182,41 @@ fn equivalence_dump_answers_match_the_memo_less_control() {
     let control = crate::model::witnesses::without_fold_memo(|| fa.equivalence_dump());
     assert_eq!(shared, control);
 }
+
+/// A `foreach` list runs once, before the loop's first test, though it is
+/// written after the loop's variable. Read as inside the loop, `%$data`
+/// closed a cycle through the body's `delete $data->{..}`, and which end the
+/// chase entered it from decided the answer: shared and unshared disagreed.
+#[test]
+fn a_foreach_list_runs_before_the_loop_whichever_question_comes_first() {
+    let src = "package T;\nsub cols { return {} }\n\
+               sub take { my ($self, $data) = @_; my %temp;\n\
+               foreach my $key (keys %$data) {\n\
+               $temp{$key} = delete $data->{$key} if $self->cols->{$key};\n\
+               }\nreturn \\%temp }\n1;\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    let shared = fa.equivalence_dump();
+    let control = crate::model::witnesses::without_fold_memo(|| fa.equivalence_dump());
+    assert_eq!(shared["answers"], control["answers"]);
+}
+
+/// The test that ends a `foreach` runs past its list, so the value past the
+/// loop is every pass's, not the value entering it: a loop's pushes
+/// repeat, one push outside a loop does not.
+#[test]
+fn a_foreach_ends_where_its_test_runs_past_the_list() {
+    let src = "package T;\n\
+               sub looped { my ($s) = @_; my @r; my @all = ($s); for my $t (@all) { push(@r, 'x') } @r }\n\
+               sub bare { my ($s) = @_; my @r; my @all = ($s); for $s (@all) { push(@r, 'x') } @r }\n\
+               sub once { my @r; push(@r, 'x'); @r }\n1;\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    let ret = |name: &str| format!("{:?}", fa.sub_return_type_at_arity(name, None));
+    assert_eq!(ret("looped"), ret("bare"));
+    assert_ne!(ret("looped"), ret("once"), "a loop's push repeats");
+}

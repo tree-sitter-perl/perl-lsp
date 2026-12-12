@@ -1075,6 +1075,7 @@
 (for_range_loop body: (_) @ctl.loop.body) @ctl.loop
 ; A range `for` tests for a next item as it binds it.
 (for_range_loop declarator: (_) @ctl.cond) @ctl.loop
+(for_range_loop right: (_) @ctl.loop.list) @ctl.loop
 (do_statement body: (_) @ctl.loop.body condition: (_) @ctl.cond) @ctl.loop.once
 
 ; A statement that leaves its block: nothing after it there runs, and
