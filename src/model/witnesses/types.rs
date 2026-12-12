@@ -573,6 +573,7 @@ impl WitnessPayload {
             WitnessPayload::Gated { arm, .. } => arm.as_ref().is_some_and(|a| a.is_windowed()),
             WitnessPayload::WhereIsa { arm, .. } => arm.is_windowed(),
             WitnessPayload::Demanded(d) => d.arm.is_windowed(),
+            WitnessPayload::ScalarOf { .. } => true,
         }
     }
 }
@@ -586,6 +587,7 @@ impl WitnessPayload {
             WitnessPayload::Edge(t)
             | WitnessPayload::Projected { base: t, .. }
             | WitnessPayload::Bound { ty: BoundType::Edge(t), .. }
+            | WitnessPayload::ScalarOf { of: t, .. }
             | WitnessPayload::MayBe(t) => f(t),
             WitnessPayload::Bound { ty: BoundType::Type(t), .. } => t.for_each_attachment_mut(f),
             WitnessPayload::Tuple(ts) => ts.iter_mut().for_each(|t| f(&mut t.value)),
@@ -683,6 +685,8 @@ impl WitnessPayload {
                 }
                 d.arm.for_each_span_mut(f)
             }
+            WitnessPayload::ScalarOf { reads: ScalarReads::Of(s), .. } => f(s),
+            WitnessPayload::ScalarOf { .. } => {}
             WitnessPayload::PassedIn(p) => p.place.as_one.iter_mut().for_each(|c| f(&mut c.span)),
             WitnessPayload::Receives { .. }
             | WitnessPayload::InferredType(_)
@@ -1013,6 +1017,12 @@ pub enum WitnessPayload {
     /// per read against the query's demand; a query with none reads every
     /// arm as written. Kept at the END for bincode variant-index stability.
     Demanded(Box<DemandedArm>),
+    /// An expression read as one value where the slot holding it asks for
+    /// one: Perl's scalar context, the operator the `scalar` builtin
+    /// spells (`docs/adr/return-expr.md` §Demand). The registry applies
+    /// `reads` to the value of `of` at every read. Kept at the END for
+    /// bincode variant-index stability.
+    ScalarOf { of: WitnessAttachment, reads: ScalarReads },
 }
 
 /// What a caller does with a call's value: Perl's context. Closed, and
@@ -1067,21 +1077,47 @@ impl DemandSet {
     }
 }
 
-/// What a returned expression gives where its caller asks for one value:
-/// Perl evaluates it in the caller's context, so an array gives its count
-/// and a comma list its last value. A `Sequence` cannot say which it was
-/// (`[1, 'a']` and `(1, 'a')` read alike), so the build states it.
+/// What an expression gives where one value is asked of it: the scalar
+/// operator's rule for the expression's kind. An array gives its count, a
+/// comma list its last value, a builtin what its table row says it gives as
+/// one value. A `Sequence` cannot say which it was (`[1, 'a']` and
+/// `(1, 'a')` read alike), so the build states it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ScalarReads {
     /// The value itself (a scalar, a reference, a call that reads its own
     /// demand).
     Value,
-    /// How many values it holds (`@rows`, `%h`).
+    /// How many values it holds (`@rows`, `%h`, `grep …`, `() = …`).
     Count,
     /// The value of this expression instead: the last of a comma list.
     Of(crate::model::file_analysis::Span),
     /// The last value of the list it gives (a slice).
     Last,
+    /// A value of this kind, whatever the list holds (`reverse` joins a
+    /// string, `stat` reports success).
+    Gives(OneValueKind),
+    /// One value no rule types (`sort`'s is undefined, `unpack`'s the first
+    /// it unpacks).
+    Unknown,
+}
+
+/// The kind of value a `ScalarReads::Gives` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OneValueKind {
+    Numeric,
+    String,
+    Bool,
+}
+
+impl OneValueKind {
+    pub fn ty(self) -> crate::model::file_analysis::InferredType {
+        use crate::model::file_analysis::InferredType;
+        match self {
+            OneValueKind::Numeric => InferredType::Numeric,
+            OneValueKind::String => InferredType::String,
+            OneValueKind::Bool => InferredType::Bool,
+        }
+    }
 }
 
 /// A `WitnessPayload::Demanded` arm.

@@ -260,7 +260,7 @@ impl RungAnswers {
 /// it does not run, and read by its `ScalarReads` where one value is asked.
 /// A question no call states a demand for reads every arm as written.
 fn open_demanded(d: &super::DemandedArm, demand: Option<super::CallDemand>) -> Option<WitnessPayload> {
-    use super::{CallDemand, ProjectionStep, ScalarReads};
+    use super::CallDemand;
     let Some(demand) = demand else { return Some(d.arm.clone()) };
     if !d.runs.admits(demand) {
         return None;
@@ -268,9 +268,18 @@ fn open_demanded(d: &super::DemandedArm, demand: Option<super::CallDemand>) -> O
     if demand != CallDemand::Scalar || matches!(d.arm, WitnessPayload::Fact { .. }) {
         return Some(d.arm.clone());
     }
-    Some(match (&d.arm, d.reads) {
+    read_as_one_value(&d.arm, d.reads)
+}
+
+/// The scalar operator: `arm` read as one value by its expression's rule.
+/// No witness where the rule gives a value nothing types.
+fn read_as_one_value(arm: &WitnessPayload, reads: super::ScalarReads) -> Option<WitnessPayload> {
+    use super::{ProjectionStep, ScalarReads};
+    Some(match (arm, reads) {
         (arm, ScalarReads::Value) => arm.clone(),
         (_, ScalarReads::Count) => WitnessPayload::InferredType(InferredType::Numeric),
+        (_, ScalarReads::Gives(kind)) => WitnessPayload::InferredType(kind.ty()),
+        (_, ScalarReads::Unknown) => return None,
         (_, ScalarReads::Of(s)) => WitnessPayload::Edge(WitnessAttachment::Expr(s)),
         (WitnessPayload::Edge(base), ScalarReads::Last) => {
             WitnessPayload::Projected { base: base.clone(), step: ProjectionStep::ArrayIndex(-1) }
@@ -5976,6 +5985,7 @@ impl ReducerRegistry {
                     | WitnessPayload::TagGuard(_)
                     | WitnessPayload::Receives { .. }
                     | WitnessPayload::Demanded(_)
+                    | WitnessPayload::ScalarOf { .. }
             )
         });
         let mut opened: Vec<Option<Witness>> = Vec::with_capacity(if gated { raw.len() } else { 0 });
@@ -5993,6 +6003,7 @@ impl ReducerRegistry {
                     q.context.filter(|ctx| ctx.isa(class, ancestor)).map(|_| (**arm).clone())
                 }
                 WitnessPayload::Demanded(d) => open_demanded(d, q.demand()),
+                WitnessPayload::ScalarOf { of, reads } => read_as_one_value(&WitnessPayload::Edge(of.clone()), *reads),
                 WitnessPayload::TagGuard(g) => {
                     let tag_q = q.derive(&g.tag).at(Some(ReadPoint::position(w.span.start))).with_arity(None).with_demand(None).with_args(CallArgs::default());
                     let read = state.in_opaque_frame(|state| match &*self.query_rec(bag, &tag_q, state) {

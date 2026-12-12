@@ -1527,12 +1527,8 @@ impl<'a> Builder<'a> {
         self.emit_expr_witness(right);
         // The assignment's own value, for `return $x ||= …` and friends.
         self.emit_expr_witness(node);
-        // A compound write stores the operator's result, not the RHS.
-        let mut value_span = if op == Some(crate::cst::AssignOp::Plain) {
-            node_to_span(right)
-        } else {
-            node_to_span(node)
-        };
+        let stored = self.stored_value(node, right);
+        let mut value_span = node_to_span(stored);
         let mut inferred = None;
         // `my %h = (k => v, …)` — the list IS a hash literal in
         // this position, the hashref's second spelling. The
@@ -1654,7 +1650,6 @@ impl<'a> Builder<'a> {
         // span is this key node's span). `emit_expr_witness(right)`
         // already published the RHS's `Expr(rhs_span)`; a compound write
         // stores the assignment's own value instead.
-        let stored = if op == Some(crate::cst::AssignOp::Plain) { right } else { node };
         if left.is(Kind::HashElementExpression) {
             if let Some(key_node) = left.field(Field::Key) {
                 // The object written through, as the edge a positionless

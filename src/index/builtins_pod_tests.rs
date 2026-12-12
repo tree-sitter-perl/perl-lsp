@@ -70,6 +70,33 @@ fn every_perlfunc_entry_is_on_the_builtin_surface() {
     );
 }
 
+/// perlfunc says, in so many words, which builtins give something else
+/// "in scalar context" than in a list; each such row states what it gives
+/// as one value (`builtin_scalar_reads`), which the scalar operator reads.
+///
+/// `NOT_ITS_VALUE` is the closed set the phrase says nothing a column could
+/// hold for: an argument's context (`print`, `sprintf`, `return`, `scalar`,
+/// `eval`), the caller's (`wantarray`), or a value that turns on the call's
+/// form (`delete` of one element gives it, of a slice the last; `select` of
+/// four arguments a count, of one a handle). `endservent` is where the walker
+/// files the shared `getpwnam`…`endservent` section, whose lookup rows state
+/// their values.
+#[test]
+fn every_scalar_context_entry_states_its_one_value() {
+    const NOT_ITS_VALUE: &[&str] = &["delete", "endservent", "eval", "print", "return", "scalar", "select", "sprintf", "wantarray"];
+    let parsed = parse_bundled_perlfunc().expect("bundled POD parses");
+    let says = |body: &str| body.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase().contains("scalar context");
+    let mut missing: Vec<&str> = parsed
+        .entries
+        .iter()
+        .filter(|(name, body)| says(body) && crate::model::builtins::builtin_kind(name) == Some(crate::model::builtins::BuiltinKind::Function))
+        .map(|(name, _)| name.as_str())
+        .filter(|n| crate::model::builtins::builtin_scalar_reads(n).is_none() && !NOT_ITS_VALUE.contains(n))
+        .collect();
+    missing.sort_unstable();
+    assert!(missing.is_empty(), "perlfunc says these read otherwise as one value; give their rows a scalar column: {missing:?}");
+}
+
 #[test]
 fn push_body_describes_array_append() {
     let parsed = parse_bundled_perlfunc().expect("bundled POD parses");

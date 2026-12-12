@@ -253,13 +253,37 @@ states, exactly as before.
 
 A call carries the demand its caller puts on it (`CallDemand`: list,
 scalar or void), read off the construct that holds it
-(`Builder::call_demand`): a list assignment's right side, a call's
-arguments and an anonymous list are list; a scalar assignment, a
-condition, an operand and an invocant are scalar; a statement that is not
-the callable's last is void. A `return`, or a last statement, hands the
-call its own caller's demand (`SiteDemand::Caller`): a tail call forwards
-the demand it was asked under, and forwarding is not a read, so only a
-callee whose answer turns on it makes the caller binder-dependent.
+(`Builder::call_demand`): a list assignment's right side (`() = …`
+included), a call's arguments and an anonymous list or hash's elements
+are list; a scalar assignment, a condition, an operand and an invocant
+are scalar; a statement that is not the callable's last is void. A
+`return`, or a last statement, hands the call its own caller's demand
+(`SiteDemand::Caller`): a tail call forwards the demand it was asked
+under, and forwarding is not a read, so only a callee whose answer turns
+on it makes the caller binder-dependent. The last statement of a `do` /
+`eval` block takes the demand on the block, of a `map` callback a list,
+of a `grep` / `sort` callback one value.
+
+Only a call takes a demand. Anything else where one value is asked of it
+is read through the scalar operator, the one the `scalar` builtin spells:
+the build records the slot and the expression's rule, and the reader
+applies the rule. A slot that asks for one value wraps its edge to the
+expression in `WitnessPayload::ScalarOf { of, reads }` (`Builder::
+slot_value`), which the registry opens at every read
+(`read_as_one_value`): a scalar assignment's right side (so the value a
+scalar target or an element write stores is the assignment's own,
+`Builder::stored_value`), `scalar`'s operand, and the arms of a choice or
+a short-circuit read as one value, whose tested side always is. The
+expression's own value stays its value as written. `ScalarReads` is the
+rule, by the expression's kind: an array or hash gives its count, a comma
+list its last slot, a list assignment the count of its right side, a `do`
+/ `eval` block its last statement's read as one (the operator moves
+inside), a builtin what its `model::builtins` row states as one value
+(`grep`, `map`, `keys`, `values`, `split` a count; `reverse`,
+`localtime`, `caller` a string; `stat` whether it succeeded; `sort`,
+`each`, `unpack` nothing typed), and a call to a sub its value, since it
+reads its own demand. A builtin whose value is one value either way has
+no such column.
 
 A return arm runs under the demands the conditions in force at it leave
 (`Builder::conditions_in_force`, read off `queries/perl/ctl.scm`):
@@ -267,8 +291,9 @@ A return arm runs under the demands the conditions in force at it leave
 wantarray` is list or scalar. An early `return … unless wantarray` leaves
 list holding below it. A returned choice whose test is the demand, or
 whose arms read otherwise as one value, is two arms. The arm also states
-what it gives where one value is asked (`ScalarReads`): an array is its
-count, a slice or a list its last value. Both ride the arm as
+what it gives where one value is asked, by the same rule (`ScalarReads`):
+`return grep …` is a count to a caller asking one value and the list to
+one asking a list. Both ride the arm as
 `WitnessPayload::Demanded`; the registry opens it under the query's
 demand (`open_demanded`), dropping an arm that does not run under it. A
 query with no demand reads every arm, so it answers their join. The demand

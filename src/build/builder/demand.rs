@@ -31,12 +31,17 @@ impl<'a> Builder<'a> {
                 // A deref's block (`@{ f() }`, `${ f() }`) gives the
                 // reference it derefs: its last statement is read as one value.
                 Kind::ExpressionStatement if self.ends_deref_block(parent) => return scalar,
-                // TODO(block-value-demand): a statement ending a `do` /
-                // `eval` block takes the demand of the `do` / `eval` itself,
-                // one ending a `map` callback is list and a `grep` / `sort`
-                // block scalar; today it reads as void. Nothing reads a block's
-                // value yet, so nothing answers wrong; it lands with the read.
+                // A block whose value is its last statement's hands that
+                // statement its own demand: a `do` / `eval` the demand on
+                // it, a `map` callback a list, a `grep` / `sort` one a value.
                 Kind::ExpressionStatement => {
+                    if let Some(holder) = self.block_value_holder(parent) {
+                        return match holder.kind_of() {
+                            Kind::MapGrepExpression if self.builtin_call_name(holder).as_deref() == Some("map") => list,
+                            Kind::MapGrepExpression | Kind::SortExpression => scalar,
+                            _ => self.call_demand(holder),
+                        };
+                    }
                     return Some(match self.is_tail_statement(parent) {
                         true => SiteDemand::Caller,
                         false => SiteDemand::Is(CallDemand::Void),
@@ -97,6 +102,54 @@ impl<'a> Builder<'a> {
                 _ => return None,
             }
         }
+    }
+
+    /// The construct whose value is the value of `stmt`, the last statement
+    /// of its block: a `do` / `eval` block, or a `map` / `grep` / `sort`
+    /// callback.
+    fn block_value_holder(&self, stmt: Node<'a>) -> Option<Node<'a>> {
+        let block = self.syntax.parent(stmt).filter(|b| b.is(Kind::Block) && crate::cst::last_element(*b) == Some(stmt))?;
+        let holder = self.syntax.parent(block)?;
+        match holder.kind_of() {
+            Kind::DoExpression | Kind::EvalExpression => Some(holder),
+            Kind::MapGrepExpression | Kind::SortExpression if holder.field(Field::Callback) == Some(block) => Some(holder),
+            _ => None,
+        }
+    }
+
+    /// The statement whose value a `do` / `eval` block gives: its last,
+    /// where that is an expression.
+    pub(super) fn block_value(&self, holder: Node<'a>) -> Option<Node<'a>> {
+        let block = crate::cst::NodeExt::elements(&holder).find(|b| b.is(Kind::Block))?;
+        let last = crate::cst::last_element(block).filter(|s| s.is(Kind::ExpressionStatement))?;
+        crate::cst::nth_element(last, 0)
+    }
+
+    /// `expr`'s value as the slot holding it reads it: through the scalar
+    /// operator where that slot asks for one value, else as it is.
+    pub(super) fn slot_value(&self, expr: Node<'a>) -> crate::model::witnesses::WitnessPayload {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        let of = WitnessAttachment::Expr(node_to_span(expr));
+        match self.one_value_reads(expr) {
+            Some(reads) => WitnessPayload::ScalarOf { of, reads },
+            None => WitnessPayload::Edge(of),
+        }
+    }
+
+    /// The scalar operator's rule for `expr` where the slot holding it asks
+    /// for one value and its value there is not its value as written.
+    pub(super) fn one_value_reads(&self, expr: Node<'a>) -> Option<ScalarReads> {
+        let reads = self.scalar_reads(expr);
+        (reads != ScalarReads::Value && self.call_demand(expr) == Some(SiteDemand::Is(CallDemand::Scalar))).then_some(reads)
+    }
+
+    /// The expression whose value `assign` stores: its right side `right`,
+    /// read as the target reads it. A compound write stores the operator's
+    /// result, and a plain one whose target reads `right` through the scalar
+    /// operator its own value (`slot_value`); both are the assignment's.
+    pub(super) fn stored_value(&self, assign: Node<'a>, right: Node<'a>) -> Node<'a> {
+        let plain = crate::cst::assign_op(assign) == Some(crate::cst::AssignOp::Plain);
+        if plain && self.one_value_reads(right).is_none() { right } else { assign }
     }
 
     /// Whether `stmt` is the last statement of a deref's block.
@@ -340,7 +393,9 @@ impl<'a> Builder<'a> {
         out
     }
 
-    /// What `expr` gives where its caller asks for one value.
+    /// What `expr` gives where one value is asked of it: the scalar
+    /// operator's rule for its kind. A call to a sub reads its own demand;
+    /// a builtin gives what its table row says it gives as one value.
     pub(super) fn scalar_reads(&self, expr: Node<'a>) -> ScalarReads {
         match expr.kind_of() {
             Kind::Array | Kind::Hash | Kind::ArrayDerefExpression | Kind::HashDerefExpression => ScalarReads::Count,
@@ -352,7 +407,31 @@ impl<'a> Builder<'a> {
                 },
                 None => ScalarReads::Value,
             },
+            // A list assignment read as one value is the count of its
+            // right side (`my $n = () = /x/g`).
+            Kind::AssignmentExpression if crate::cst::assigns_list(expr) => ScalarReads::Count,
+            // The operator moves inside: the block's last value is read as
+            // one, and its own value is an edge to that.
+            Kind::DoExpression | Kind::EvalExpression => {
+                self.block_value(expr).map_or(ScalarReads::Value, |last| self.scalar_reads(last))
+            }
+            Kind::MapGrepExpression | Kind::SortExpression | Kind::Func1opCallExpression => self
+                .builtin_call_name(expr)
+                .and_then(|n| crate::model::builtins::builtin_scalar_reads(&n))
+                .unwrap_or(ScalarReads::Value),
+            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::Func0opCallExpression => self
+                .scalar_callee_name(expr)
+                .and_then(|n| crate::model::builtins::builtin_scalar_reads(&n))
+                .unwrap_or(ScalarReads::Value),
             _ => ScalarReads::Value,
+        }
+    }
+
+    /// The name a call spells its callee with.
+    fn scalar_callee_name(&self, call: Node<'a>) -> Option<String> {
+        match call.kind_of() {
+            Kind::Func0opCallExpression => self.builtin_call_name(call),
+            _ => self.forward_callee_name(call),
         }
     }
 }

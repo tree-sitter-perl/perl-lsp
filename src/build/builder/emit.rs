@@ -185,9 +185,6 @@ impl<'a> Builder<'a> {
         // What a reference is, named for the variable it was asked of (a
         // comparison of it to a literal guards that variable), and, where
         // its string can name a class, an edge to the operand that says which.
-        if self.reads_as_count(node) {
-            return Some(WitnessPayload::InferredType(InferredType::Numeric));
-        }
         let at = node.start_position();
         if let Some((via, operand)) = crate::cst::ref_tag_operand(node, self.source, |n| self.ref_tag_fn(n, at)) {
             let subject = self.ref_tag_call(node)
@@ -352,14 +349,16 @@ impl<'a> Builder<'a> {
             {
                 let operand = node.elements().next()?;
                 self.emit_expr_witness(operand);
-                Some(WitnessPayload::Edge(WitnessAttachment::Expr(node_to_span(operand))))
+                Some(self.slot_value(operand))
+            }
+            // A `do` / `eval` block's value is its last statement's, read as
+            // the demand on the block hands it down (`block_value_holder`).
+            Kind::DoExpression | Kind::EvalExpression => {
+                let last = self.block_value(node)?;
+                self.emit_expr_witness(last);
+                Some(WitnessPayload::Edge(WitnessAttachment::Expr(node_to_span(last))))
             }
 
-            // TODO(scalar-reverse): `reverse` read as one value joins its
-            // operands into one reversed string (`my $s = reverse $x`); it is
-            // typed as the list whatever the demand. Rule: under a scalar
-            // demand the list operator gives what the builtin table says it
-            // gives as one value.
             // `map` / `grep` / `sort` over a list, `keys` / `values` /
             // `each` / `reverse` over what they are given: a list made from
             // that one, at the read.
@@ -573,7 +572,7 @@ impl<'a> Builder<'a> {
                     }
                     let rhs = node.field(Field::Right)?;
                     self.emit_expr_witness(rhs);
-                    Some(WitnessPayload::Edge(WitnessAttachment::Expr(node_to_span(rhs))))
+                    Some(self.slot_value(rhs))
                 }
                 crate::cst::AssignOp::Append | crate::cst::AssignOp::Repeat => {
                     Some(WitnessPayload::InferredType(InferredType::String))
@@ -1012,20 +1011,6 @@ impl<'a> Builder<'a> {
         matches!(array.kind_of(), Kind::Array | Kind::ArrayDerefExpression).then_some((array, index))
     }
 
-    /// An array or hash read as one value where the code around it asks
-    /// for one (`my $n = @q`, `if (@q)`, `scalar @q`): its count. A string
-    /// it is written inside joins it instead, and a builtin that edits or
-    /// views what it is handed (`shift @q`, `keys %h`) takes it whole.
-    fn reads_as_count(&self, node: Node<'a>) -> bool {
-        use crate::model::witnesses::{CallDemand, ScalarReads, SiteDemand};
-        self.scalar_reads(node) == ScalarReads::Count
-            && !self.syntax.parent(node).is_some_and(|p| {
-                p.is(Kind::InterpolatedStringLiteral)
-                    || self.builtin_call_name(p).is_some_and(|n| crate::model::builtins::takes_the_container_itself(&n))
-            })
-            && self.call_demand(node) == Some(SiteDemand::Is(CallDemand::Scalar))
-    }
-
     /// A call to a builtin list operator or view and the one value it is
     /// given (`keys %h`, `reverse(@xs)`). `reverse` over several values
     /// reverses them all, so its operand is the whole argument list.
@@ -1113,10 +1098,11 @@ impl<'a> Builder<'a> {
                 // Make sure the arm's own Expr(span) carries its
                 // payload, then collect it on the BranchArm attachment.
                 self.emit_expr_witness(arm);
+                let payload = self.slot_value(arm);
                 self.push_witness(Witness {
                     attachment: arm_att.clone(),
                     source: WitnessSource::Builder("branch_arm".into()),
-                    payload: WitnessPayload::Edge(WitnessAttachment::Expr(node_to_span(arm))),
+                    payload,
                     span: node_to_span(arm),
                 });
             }
@@ -1231,10 +1217,11 @@ impl<'a> Builder<'a> {
             return;
         }
         self.emit_expr_witness(lhs);
+        let payload = self.slot_value(lhs);
         self.push_witness(Witness {
             attachment: arm_att.clone(),
             source: WitnessSource::Builder("branch_arm".into()),
-            payload: WitnessPayload::Edge(WitnessAttachment::Expr(node_to_span(lhs))),
+            payload,
             span: node_to_span(lhs),
         });
         // Whether the fallback leaves is its own answer (`Never`), read at
@@ -1250,10 +1237,11 @@ impl<'a> Builder<'a> {
             span: node_to_span(rhs),
         });
         self.emit_expr_witness(rhs);
+        let payload = self.slot_value(rhs);
         self.push_witness(Witness {
             attachment: arm_att.clone(),
             source: WitnessSource::Builder("fallback_arm".into()),
-            payload: WitnessPayload::Edge(WitnessAttachment::Expr(node_to_span(rhs))),
+            payload,
             span: node_to_span(rhs),
         });
         self.push_witness(Witness {
