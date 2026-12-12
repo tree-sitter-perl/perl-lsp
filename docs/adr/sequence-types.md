@@ -222,6 +222,28 @@ of `User` in two passes; a read under a write whose base is the head
 still being solved is untyped until the head's passes say what stands
 there (`LoopPass`).
 
+A pack states the same deltas in its query document. A subscript write
+is a `@flow.place` whose `@expr.drill` names the hop: a literal key or
+index as on a read, a `@drill.computed` key (`WriteKey::AnyEntry`, a
+computed key on a map and a computed index on a list, since `$a[$k]` and
+`xs[i]` do not say which) or a `@drill.append` (`$a[] = v`). A call that
+edits a list at an end is `@edit.append` / `@edit.shift` / `@edit.pop`
+over its `@edit.list` (`array_push`, `xs.append(v)`, `xs.pop()`). The
+chain of drills ends at a variable, whose place takes the delta once its
+binding is known, and whose write joins past every construct holding it
+(`FileAnalysis::assemble_joins`'s `PartWrite`s), or at a member, whose
+slot takes it as Perl's `$self->{s}{k} = …` does. Where a list is a map
+(`Subsumption::ListIntoMap`, PHP), a key write on a list writes the
+position it names, or makes the list a map with that key. A write lands
+on each arm of a union and on the known part of an open value.
+
+Which reads hand a value on is each language's (`@flow.escape`): PHP
+and R copy on pass and assignment, so only PHP's by-reference positions
+(`&$a`, `foreach (… as &$v)`, `use (&$a)`) escape; Python escapes every
+argument, alias, stored element and return. TODO(list-edit-calls) owns
+the edit calls not yet stated (`array_unshift`, `sort`, `extend`,
+`update`, …): the operations layer of the array-types stack.
+
 ### Walker emits on `Variable`, projection lives in `resolve_expression_type`
 
 The walker pushes one `Variable{name, scope} + InferredType(Sequence(…))`
