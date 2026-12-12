@@ -1691,7 +1691,6 @@ impl<'a> Builder<'a> {
                         rhs_span: None,
                         rhs_slot: None,
                         replaces: false,
-                        conditional: true,
                     });
                 }
             }

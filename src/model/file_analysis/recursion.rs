@@ -310,7 +310,8 @@ impl InferredType {
     /// `None` when nothing stands.
     pub fn standing(self, order: &dyn TypeOrder) -> Option<InferredType> {
         match self {
-            InferredType::Pending { so_far, .. } => so_far.map(|t| *t),
+            // A pass solved inside another stands on what the outer one holds so far.
+            InferredType::Pending { so_far, .. } => so_far.and_then(|t| t.standing(order)),
             InferredType::Union(arms) if arms.iter().any(InferredType::is_pending) => {
                 let read: Vec<InferredType> = arms.0.into_iter().filter_map(|a| a.standing(order)).collect();
                 super::types::join_all(&read, order)

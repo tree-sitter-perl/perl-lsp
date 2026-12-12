@@ -17,8 +17,11 @@ impl<'a> Builder<'a> {
     /// branch around it. A construct is minted once per place, however many
     /// of its arms write.
     pub(super) fn assemble_joins(&mut self) {
-        // A declaration binds fresh: there is no old value to join. Only a
-        // variable's rebind joins; a write to a part of one is a place's.
+        // A declaration binds fresh: there is no old value to join. A
+        // rebind joins, and so does a write to a part of a variable: an
+        // arm's value is the place at its end, its deltas laid over what
+        // came in.
+        let parts = std::mem::take(&mut self.part_writes);
         let assignments: Vec<(Node<'a>, String)> = self
             .syntax
             .file_nodes_of_kind(&[Kind::AssignmentExpression])
@@ -28,6 +31,7 @@ impl<'a> Builder<'a> {
                 let left = n.field(Field::Left).filter(|l| !l.is(Kind::VariableDeclaration))?;
                 Some((n, self.get_var_text_from_lhs(left)?))
             })
+            .chain(parts.iter().cloned())
             .collect();
         let seeds = std::mem::take(&mut self.guard_seeds);
         let main = self.syntax.main().root().ts();
@@ -84,6 +88,16 @@ impl<'a> Builder<'a> {
                 Binding::Lexical(sym) => Some(BoundWrite { sym, at: fe.target_at, scope: fe.target_scope, reassigns: fe.reassigns, value: fe.stored_value() }),
                 _ => None,
             })
+            // A part write stores no whole value: past a later-running
+            // body the variable may be what the write left.
+            .chain(parts.iter().filter_map(|&(node, ref var)| {
+                let at = crate::cst::assignment_write_point(node);
+                let scope = self.innermost_scope_id_at(node.start_position());
+                match self.binding_of(var, at, scope).0 {
+                    Binding::Lexical(sym) => Some(BoundWrite { sym, at, scope, reassigns: false, value: None }),
+                    _ => None,
+                }
+            }))
             .collect();
         let body_facts: Vec<Witness> =
             effect_arms.into_iter().chain(body_joins(&self.scopes, &self.symbols, &view.bodies, &self.refs, &writes)).collect();

@@ -432,7 +432,6 @@ fn build_once(
         unreadable,
         imports: Default::default(),
         return_infos: Vec::new(),
-        pending_array_pushes: Vec::new(),
         pending_call_arg_keys: Vec::new(),
         pending_value_call_keys: Vec::new(),
         registered_inputs: Vec::new(),
@@ -516,6 +515,7 @@ fn build_once(
         topic_dsls,
         reassigning_refs: Vec::new(),
         key_writes: Vec::new(),
+        part_writes: Vec::new(),
         method_call_args: std::collections::HashMap::new(),
         call_refs: std::collections::HashMap::new(),
         element_key_refs: std::collections::HashMap::new(),
@@ -742,7 +742,6 @@ fn build_once(
     // The fold's passes, once each (`run_fold_passes`).
     let call_sites = crate::cst::NodeFacts::new(syntax.len(), std::mem::take(&mut b.call_sites));
     bphase!("run_fold_passes", b.run_fold_passes());
-    bphase!("emit_array_push_witns", b.emit_array_push_witnesses());
     // Test-only: run the passes again over the settled bag, to pin that
     // they are clear-and-emit (`build_with_plugins_extra_re_fold`).
     if extra_re_fold {
@@ -1084,6 +1083,7 @@ impl<'a> Builder<'a> {
         crate::model::witnesses::emit_mutation_extension_witnesses(
             &mut self.bag,
             crate::model::conventions::PERL_CONVENTIONS.member_spaces.values,
+            &self.scopes,
             &self.key_writes,
             &bindings,
         );

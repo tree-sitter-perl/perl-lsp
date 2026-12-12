@@ -112,6 +112,7 @@ impl<'a> Builder<'a> {
             // Built-in calls: abs($x), length($s), time(), etc.
             Kind::Func1opCallExpression | Kind::Func0opCallExpression => {
                 self.push_builtin_ends(node);
+                self.record_shift_or_pop(node);
                 if self.is_shift_call(node) {
                     self.consume_arg_head(node);
                 }
@@ -1141,6 +1142,13 @@ impl<'a> Builder<'a> {
         crate::cst::shifts_arg_array(node, self.source)
     }
 
+    /// `shift @q` / `pop @q` takes a slot off the array it names.
+    fn record_shift_or_pop(&mut self, node: Node<'a>) {
+        let Some(edit) = node.child(0).and_then(|k| k.utf8_text(self.source).ok()).and_then(crate::model::builtins::list_end_edit) else { return };
+        let Some(array) = crate::cst::nth_element(node, 0) else { return };
+        self.record_list_edit(node, array, edit, &[]);
+    }
+
     /// Whether `node` reads or hands on the sub's argument array: `@_` or
     /// `$_[N]` by name, a bare `shift` / `pop` (which default to it), and
     /// `&f;` / `goto &f` (which pass it on). Perl has no other way to.
@@ -1532,6 +1540,7 @@ impl<'a> Builder<'a> {
 
         // Collect all declared variables
         let vars = self.collect_vars_from_decl(node);
+        let assigned = self.syntax.parent(node).is_some_and(|p| p.is(Kind::AssignmentExpression) && p.field(Field::Left) == Some(node));
         for (name, var_span) in &vars {
             let sigil = name.chars().next().unwrap_or('$');
             let sym_kind = if decl_kind == DeclKind::Field { SymKind::Field } else { SymKind::Variable };
@@ -1568,6 +1577,24 @@ impl<'a> Builder<'a> {
                 name.clone(),
                 AccessKind::Declaration,
             );
+            // A lexical array or hash declared bare starts empty, so the
+            // writes that follow grow it from nothing.
+            if matches!(decl_kind, DeclKind::My | DeclKind::State) && !assigned {
+                let empty = match sigil {
+                    '@' => Some(InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), Vec::new(), ListForm::Values))),
+                    '%' => Some(InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: None, form: ListForm::Values }),
+                    _ => None,
+                };
+                if let Some(empty) = empty {
+                    let scope = self.current_scope();
+                    self.push_witness(crate::model::witnesses::Witness {
+                        attachment: crate::model::witnesses::WitnessAttachment::Variable { name: name.clone(), scope },
+                        source: crate::model::witnesses::WitnessSource::Builder("declaration".into()),
+                        payload: crate::model::witnesses::WitnessPayload::InferredType(empty),
+                        span: Span { start: var_span.start, end: var_span.start },
+                    });
+                }
+            }
 
             // Synthesize accessor methods for `field $x :reader` / `:writer`
             if decl_kind == DeclKind::Field {

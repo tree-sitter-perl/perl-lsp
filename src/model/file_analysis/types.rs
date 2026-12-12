@@ -2685,6 +2685,25 @@ fn merged_layout(seqs: &[&Seq]) -> ((usize, usize, usize), bool) {
     ((p, if groupwise { group } else { 1 }, x), groupwise)
 }
 
+/// Arms that are all lists of one form, merged structurally at once
+/// ([`merge_seqs`]): what a loop head holds, so a list a loop appends to
+/// settles in two passes instead of growing one union arm per pass
+/// (`docs/adr/sequence-types.md` §Writes). `None` when an arm is no list.
+pub fn merge_list_arms(arms: &[InferredType], order: &dyn TypeOrder) -> Option<InferredType> {
+    let seqs: Vec<&Seq> = arms
+        .iter()
+        .map(|a| match a {
+            InferredType::Sequence(s) => Some(s),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let form = seqs.first()?.form;
+    if seqs.len() < 2 || seqs.iter().any(|s| s.form != form) {
+        return None;
+    }
+    Some(merge_seqs(&seqs, order, &mut |_| {}))
+}
+
 /// Sequences merged into one: what a single container's own slots use, and
 /// what a join widens sequence arms to past the union cap. The result is
 /// order-free in its inputs, so a fold over arms answers the same in any

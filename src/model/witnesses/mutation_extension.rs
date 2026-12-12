@@ -11,14 +11,11 @@ use super::*;
 use crate::model::file_analysis::{Held, KeyRest, KeyWrite, ListForm, Seq, WriteKey};
 
 /// Push one `Extend` delta per `KeyWrite`, on the writes beside the place
-/// it goes through (`PlaceWrites`). For each:
-///
-/// - unconditional static-key write → the key joins the shape it lands in,
-///   its value the RHS expression (a write to an already-known key retypes
-///   its value);
-/// - dynamic key, syntactically conditional write, or a write whose scope
-///   chain crosses a boundary before reaching the binding's scope (nested
-///   block / closure — execution unknowable) → `widen`: the shape opens.
+/// it goes through (`PlaceWrites`): the hops it goes through and the value
+/// it writes. A write made in a scope nested inside its binding's holds only
+/// to that scope's end, as a rebind's fact does (`bind_variable_witness`);
+/// past it, the join the CFG mints there (or the reset past a bare block)
+/// says what the place holds.
 ///
 /// Nothing here reads the bag: whether a shape stands at the write, and what
 /// the value is, are the read's to ask, with the index. A nested write
@@ -31,21 +28,19 @@ use crate::model::file_analysis::{Held, KeyRest, KeyWrite, ListForm, Seq, WriteK
 pub(crate) fn emit_mutation_extension_witnesses(
     bag: &mut WitnessBag,
     values: crate::model::file_analysis::NamespaceId,
+    scopes: &[crate::model::file_analysis::Scope],
     key_writes: &[KeyWrite],
     bindings: &[(crate::model::file_analysis::Binding, ScopeId)],
 ) {
     debug_assert_eq!(bindings.len(), key_writes.len());
     for (w, (binding, home)) in key_writes.iter().zip(bindings) {
         let place = crate::model::file_analysis::Place::variable(binding.clone());
-        // Climbing past the write's own scope means the write may not have
-        // run by read time.
-        let widen = w.conditional || *home != w.scope;
         let value = w.rhs_span.map(|s| WrittenValue { expr: WitnessAttachment::Expr(s), slot: w.rhs_slot });
         let source = WitnessSource::Builder("mutation_extension".into());
         // Zero-width at the write: invisible to reads before it.
         let span = Span { start: w.span.start, end: w.span.start };
         if let (WriteKey::Hash(slot), false) = (&w.key, w.path.is_empty()) {
-            let ext = KeyExtension { hops: w.path.clone(), value: value.clone(), replaces: w.replaces, widen };
+            let ext = KeyExtension { hops: w.path.clone(), value: value.clone(), replaces: w.replaces };
             bag.push(Witness {
                 attachment: WitnessAttachment::SlotWrites { space: values, name: slot.clone() },
                 source: source.clone(),
@@ -56,12 +51,18 @@ pub(crate) fn emit_mutation_extension_witnesses(
                 span,
             });
         }
+        // An escape stands from its site on: whoever holds the reference
+        // may write at any later point.
+        let held = match *home != w.scope && w.key != WriteKey::Unknown {
+            true => Span { start: span.start, end: scopes[w.scope.0 as usize].span.end.max(span.start) },
+            false => span,
+        };
         let hops = std::iter::once(w.key.clone()).chain(w.path.iter().cloned()).collect();
         bag.push(Witness {
             attachment: WitnessAttachment::PlaceWrites(Box::new(place)),
             source,
-            payload: WitnessPayload::Extend(KeyExtension { hops, value, replaces: w.replaces, widen }),
-            span,
+            payload: WitnessPayload::Extend(KeyExtension { hops, value, replaces: w.replaces }),
+            span: held,
         });
     }
 }
@@ -100,11 +101,14 @@ impl SpanIndex {
     }
 }
 
-/// `shape` after a write through `hops` (outermost key first), in place: a
-/// static key at the end joins the shape, its value `vtype`; a key on the
-/// way extends that key's value; a dynamic or index key, or a write that may
-/// not have run (`widen`), opens the shape it lands on. `false` when the
-/// write says nothing new.
+/// `shape` after a write through `hops` (outermost key first), in place
+/// (`docs/adr/sequence-types.md` §Writes): a static key or index at the end
+/// sets that key or slot to `vtype`; a key on the way extends that key's
+/// value; an append extends an exact list's prefix and joins into a rest; a
+/// computed key or index joins `vtype` into every value it may land on and
+/// the rest it may grow; `shift` and `pop` drop the slot they take. `false`
+/// when the write says nothing new. Whether the write ran is the CFG's: a
+/// join past the construct holding it folds the paths.
 ///
 /// In place because the fold owns the shape it grows: a key list is copied
 /// only while it is still shared with the value it started from, so N writes
@@ -114,25 +118,41 @@ pub(super) fn extend_in_place(
     hops: &[WriteKey],
     vtype: Option<&InferredType>,
     replaces: bool,
-    widen: bool,
+    order: &dyn crate::model::file_analysis::TypeOrder,
 ) -> bool {
+    use crate::model::file_analysis::join;
     let Some((first, rest)) = hops.split_first() else { return false };
+    // What a write that may land on `old` leaves there.
+    let any = |old: &InferredType| match vtype {
+        Some(v) => join(old, v, order),
+        None => InferredType::Unknown,
+    };
     match shape {
         InferredType::HashWithKeys { keys, rest: key_rest, .. } => {
-            let WriteKey::Hash(k) = first else { return open_shape(key_rest) };
-            let Some(i) = keys.iter().position(|(name, _)| name == k) else {
-                if widen {
-                    return open_shape(key_rest);
+            let k = match first {
+                WriteKey::Hash(k) => k,
+                // A computed key may be any key, or a new one.
+                WriteKey::AnyKey if rest.is_empty() => {
+                    for (_, v) in keys.to_mut().iter_mut() {
+                        if let Some(held) = v {
+                            *held = Held::new(any(&held.open()));
+                        }
+                    }
+                    *key_rest = Some(match key_rest.take() {
+                        Some(r) => KeyRest { key: Held::new(join(&r.key.open(), &InferredType::String, order)), value: Held::new(any(&r.value.open())) },
+                        None => KeyRest { key: Held::new(InferredType::String), value: Held::new(vtype.cloned().unwrap_or(InferredType::Unknown)) },
+                    });
+                    return true;
                 }
+                _ => return open_shape(key_rest),
+            };
+            let Some(i) = keys.iter().position(|(name, _)| name == k) else {
                 // An open shape may already hold the key, so what lies below
                 // it is not just this write's path.
                 keys.to_mut().push((k.to_string(), vivify(rest, vtype, key_rest.is_some()).map(Held::new)));
                 return true;
             };
             if rest.is_empty() {
-                if widen {
-                    return open_shape(key_rest);
-                }
                 if (vtype.is_none() && !replaces) || keys[i].1.as_ref().map(|held| held.open()).as_deref() == vtype {
                     return false;
                 }
@@ -145,54 +165,124 @@ pub(super) fn extend_in_place(
             // Grown where it stands: a chain of writes under one key copies
             // the inner list once, not once per write.
             let inner = keys.to_mut()[i].1.as_mut().expect("checked above");
-            inner.edit(|inner| extend_in_place(inner, rest, vtype, replaces, widen))
+            inner.edit(|inner| extend_in_place(inner, rest, vtype, replaces, order))
         }
-        // A tuple slot: only the sound moves, retyping an in-bounds slot or
-        // appending at exactly `len`. A write past `len` leaves holes, so the
-        // tuple degrades to `ArrayRef`. A tuple has no open flag to widen
-        // into, so a conditional or dynamic write changes nothing.
         InferredType::Sequence(seq) => {
-            // A write into a rest is the writes layer's; a tuple's own slots
-            // move only while its length is exact.
-            if !seq.is_exact() {
-                return false;
-            }
-            let elems = seq.slots_mut();
-            let WriteKey::Index(i) = first else { return false };
-            if widen || *i < 0 {
-                return false;
-            }
-            let i = *i as usize;
-            if i > elems.len() {
-                *shape = InferredType::ArrayRef;
-                return true;
-            }
             if !rest.is_empty() {
-                if i == elems.len() {
-                    elems.to_mut().push(Held::new(vivify(rest, vtype, false).unwrap_or(InferredType::Unknown)));
-                    return true;
-                }
-                return elems.to_mut()[i].edit(|elem| extend_in_place(elem, rest, vtype, replaces, widen));
+                // A write below a slot: only a slot whose position is known.
+                let WriteKey::Index(i) = first else { return false };
+                let (p, exact) = (seq.prefix().len(), seq.is_exact());
+                let at = match usize::try_from(*i) {
+                    Ok(i) if i < p => i,
+                    Ok(i) if exact && i == p => {
+                        seq.slots_mut().to_mut().push(Held::new(vivify(rest, vtype, false).unwrap_or(InferredType::Unknown)));
+                        return true;
+                    }
+                    _ => return false,
+                };
+                return seq.slots_mut().to_mut()[at].edit(|elem| extend_in_place(elem, rest, vtype, replaces, order));
             }
-            match (i.cmp(&elems.len()), vtype) {
-                (std::cmp::Ordering::Less, None) if !replaces || *elems[i].open() == InferredType::Unknown => false,
-                (std::cmp::Ordering::Less, None) => {
-                    elems.to_mut()[i] = Held::new(InferredType::Unknown);
+            match first {
+                WriteKey::Append => {
+                    let v = vtype.cloned().unwrap_or(InferredType::Unknown);
+                    *seq = if seq.is_exact() {
+                        // The pushed values spliced in after the slots, as a
+                        // list reads them.
+                        let mut values = seq.clone();
+                        values.form = ListForm::Values;
+                        Seq::measured(vec![InferredType::Sequence(values), v], seq.form, order)
+                    } else {
+                        let v = v.spread(order).map_or(v, |s| s.any_element(order).unwrap_or(InferredType::Unknown));
+                        let joined: Vec<InferredType> = seq.rest().iter().chain(seq.suffix()).map(|h| h.open().into_owned()).chain([v]).collect();
+                        let one = crate::model::file_analysis::join_all(&joined, order).unwrap_or(InferredType::Unknown);
+                        Seq::new(seq.prefix().to_vec(), vec![Held::new(one)], Vec::new(), seq.form)
+                    };
                     true
                 }
-                (std::cmp::Ordering::Less, Some(vt)) if *elems[i].open() == *vt => false,
-                (std::cmp::Ordering::Less, Some(vt)) => {
-                    elems.to_mut()[i] = Held::new(vt.clone());
+                WriteKey::Shift => {
+                    if seq.prefix().is_empty() {
+                        return false;
+                    }
+                    *seq = seq.tail(1, order);
                     true
                 }
-                (_, vt) => {
-                    elems.to_mut().push(Held::new(vt.cloned().unwrap_or(InferredType::Unknown)));
+                WriteKey::Pop => {
+                    let n = seq.slots().len();
+                    if seq.is_exact() && n > 0 {
+                        *seq = Seq::tuple(seq.slots()[..n - 1].to_vec().into(), seq.form);
+                        return true;
+                    }
+                    if seq.suffix().is_empty() {
+                        return false;
+                    }
+                    let keep = seq.suffix().len() - 1;
+                    *seq = Seq::new(seq.prefix().to_vec(), seq.rest().to_vec(), seq.suffix()[..keep].to_vec(), seq.form);
                     true
                 }
+                WriteKey::Index(i) => {
+                    let (p, exact, n) = (seq.prefix().len(), seq.is_exact(), seq.slots().len());
+                    let set = |slot: &mut Held| match vtype {
+                        Some(v) if *slot.open() == *v => false,
+                        Some(v) => {
+                            *slot = Held::new(v.clone());
+                            true
+                        }
+                        None if !replaces || *slot.open() == InferredType::Unknown => false,
+                        None => {
+                            *slot = Held::new(InferredType::Unknown);
+                            true
+                        }
+                    };
+                    match usize::try_from(*i) {
+                        Ok(i) if i < p => set(&mut seq.slots_mut().to_mut()[i]),
+                        // One past an exact list's end appends.
+                        Ok(i) if exact && i == n => {
+                            seq.slots_mut().to_mut().push(Held::new(vtype.cloned().unwrap_or(InferredType::Unknown)));
+                            true
+                        }
+                        // Past the end leaves holes: a list of what it held.
+                        Ok(_) if exact => {
+                            let all: Vec<InferredType> = seq.slots().iter().map(|h| h.open().into_owned()).chain(vtype.cloned()).collect();
+                            let one = crate::model::file_analysis::join_all(&all, order).unwrap_or(InferredType::Unknown);
+                            *seq = Seq::new(Vec::new(), vec![Held::new(one)], Vec::new(), seq.form);
+                            true
+                        }
+                        // A negative index counts from an exact list's end.
+                        Err(_) if exact && (i.unsigned_abs() as usize) <= n => set(&mut seq.slots_mut().to_mut()[n - i.unsigned_abs() as usize]),
+                        // Anywhere a rest makes unknown: every slot it may be.
+                        _ => join_into_unknown_positions(seq, vtype, order, false),
+                    }
+                }
+                WriteKey::AnyIndex => join_into_unknown_positions(seq, vtype, order, true),
+                WriteKey::Hash(_) | WriteKey::AnyKey | WriteKey::Unknown => false,
             }
         }
         _ => false,
     }
+}
+
+/// A write to a position the list can't place: it joins into every slot it
+/// may be (past the prefix, or every slot for a computed index, which may
+/// also grow the list).
+fn join_into_unknown_positions(
+    seq: &mut Seq,
+    vtype: Option<&InferredType>,
+    order: &dyn crate::model::file_analysis::TypeOrder,
+    anywhere: bool,
+) -> bool {
+    use crate::model::file_analysis::join;
+    let v = vtype.cloned().unwrap_or(InferredType::Unknown);
+    let p = if anywhere { 0 } else { seq.prefix().len() };
+    let slots: Vec<Held> = seq.slots().iter().enumerate().map(|(i, h)| if i < p { h.clone() } else { Held::new(join(&h.open(), &v, order)) }).collect();
+    let (r, s) = (seq.rest().len(), seq.suffix().len());
+    let n = slots.len();
+    *seq = if seq.is_exact() {
+        // A computed index may land one past the end and grow it.
+        Seq::new(slots, vec![Held::new(v)], Vec::new(), seq.form)
+    } else {
+        Seq::new(slots[..n - r - s].to_vec(), slots[n - r - s..n - s].to_vec(), slots[n - s..].to_vec(), seq.form)
+    };
+    true
 }
 
 /// Give a shape a rest nothing types, if it has none.
@@ -227,14 +317,29 @@ pub(super) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
             vec![vivify(rest, vtype, open).unwrap_or(InferredType::Unknown)].into(),
             ListForm::Ref,
         ))),
-        WriteKey::Index(i) if *i > 0 => Some(InferredType::ArrayRef),
+        // Holes before the slot: a list of what it holds.
+        WriteKey::Index(i) if *i > 0 => Some(list_holding(vivify(rest, vtype, open))),
         // A computed key still names the container it writes into.
         WriteKey::AnyKey => Some(InferredType::HashWithKeys {
             keys: SharedKeys::new(Vec::new()),
             rest: Some(KeyRest::unknown()),
             form: ListForm::Ref,
         }),
-        WriteKey::AnyIndex => Some(InferredType::ArrayRef),
-        WriteKey::Index(_) | WriteKey::Unknown => None,
+        WriteKey::AnyIndex => Some(list_holding(vivify(rest, vtype, open))),
+        // A push onto nothing is a list of what it pushed.
+        WriteKey::Append => Some(InferredType::Sequence(Seq::measured(
+            vec![vtype.cloned().unwrap_or(InferredType::Unknown)],
+            ListForm::Ref,
+            &crate::model::file_analysis::Unordered,
+        ))),
+        WriteKey::Index(_) | WriteKey::Unknown | WriteKey::Shift | WriteKey::Pop => None,
+    }
+}
+
+/// A list of `elem` at no known position; `ArrayRef` when nothing types it.
+fn list_holding(elem: Option<InferredType>) -> InferredType {
+    match elem {
+        Some(e) if e.is_known() => InferredType::list_of(e, ListForm::Ref),
+        _ => InferredType::ArrayRef,
     }
 }

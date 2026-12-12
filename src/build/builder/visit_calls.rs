@@ -603,6 +603,9 @@ impl<'a> Builder<'a> {
         };
         if children.is_empty() { return; }
         let first = children[0];
+        if let Some(edit) = crate::model::builtins::list_end_edit(verb) {
+            self.record_list_edit(node, first, edit, &children[1..]);
+        }
         if !first.is(Kind::Array) { return; }
         let arr_name = match first.utf8_text(self.source) {
             Ok(t) => t,
@@ -625,9 +628,6 @@ impl<'a> Builder<'a> {
         };
         self.record_isa_write(arr_name, first, edit, values);
         if verb != "push" { return; }
-        // Generic array contribution — `push @arr, X, Y` extends
-        // `@arr`'s `Sequence` shape, one slot per pushed value.
-        self.emit_array_push_contribution(arr_name, &children[1..]);
 
         let is_export = arr_name.ends_with("@EXPORT") && !arr_name.ends_with("@EXPORT_OK");
         let is_export_ok = arr_name.ends_with("@EXPORT_OK");
@@ -1186,62 +1186,56 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Queue an array contribution for `emit_array_push_witnesses`,
-    /// which runs after the fold's passes.
-    pub(super) fn emit_array_push_contribution(&mut self, arr_name: &str, args: &[Node<'a>]) {
-        if args.is_empty() { return; }
+    /// An edit of an end of an array (`push @q, v`, `shift @q`, `pop @q`) is
+    /// a write to a part of it: one delta per pushed value, in order, each
+    /// value read where the list is read. The array is a named one, the
+    /// array a scalar refers to (`@$r`, `@{$r}`), or the one an element holds
+    /// (`@{ $h->{k} }`, `$h->{k}->@*`), which the edit writes below.
+    pub(super) fn record_list_edit(&mut self, call: Node<'a>, array: Node<'a>, key: crate::model::file_analysis::WriteKey, values: &[Node<'a>]) {
+        use crate::model::file_analysis::{KeyWrite, WriteKey};
         let scope = self.current_scope();
-        // Emit the Expr(span) witness for each arg now; the post-fold
-        // pass looks them up by span.
-        let spans: Vec<Span> = args
-            .iter()
-            .map(|n| {
-                self.emit_expr_witness(*n);
-                node_to_span(*n)
-            })
-            .collect();
-        self.pending_array_pushes
-            .push((scope, arr_name.to_string(), spans));
-    }
-
-    /// Drain `pending_array_pushes`'s queued contributions into one
-    /// `Variable{arr_name, scope} → Tuple(Expr(arg)…)` witness per array:
-    /// the pushed values, each read at query time, a slot per value.
-    pub(super) fn emit_array_push_witnesses(&mut self) {
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        self.bag.remove_by_source_tag("array_push");
-        // Group by (scope, arr_name) so successive pushes accumulate into one
-        // Sequence, keeping first-appearance order. Iterating the grouping
-        // map directly would emit in hash order, which differs between two
-        // builds of the same file — the rest of the bag is in document order,
-        // and a nondeterministic bag means a nondeterministic cache blob.
-        let mut order: Vec<(ScopeId, String)> = Vec::new();
-        let mut grouped: std::collections::HashMap<(ScopeId, String), Vec<Span>> =
-            std::collections::HashMap::new();
-        for (scope, name, spans) in &self.pending_array_pushes {
-            let key = (*scope, name.clone());
-            if !grouped.contains_key(&key) {
-                order.push(key.clone());
-            }
-            grouped.entry(key).or_default().extend(spans.iter().copied());
+        let one_each: Vec<Option<Node<'a>>> = match key {
+            WriteKey::Append => values.iter().copied().map(Some).collect(),
+            _ => vec![None],
+        };
+        for v in values {
+            self.emit_expr_witness(*v);
         }
-        for key in order {
-            let spans = grouped.remove(&key).expect("keyed on insert");
-            let (scope, name) = key;
-            // Zero-span "applies forever after this point" — matches
-            // the chain-assignment / TC-mirror convention. A
-            // non-zero scoped span would get filtered out by
-            // `FrameworkAwareTypeFold`'s narrowing rule for any
-            // query point outside the span.
-            let last = *spans.last().expect("non-empty by construction");
-            let zero = Span { start: last.end, end: last.end };
-            self.push_witness(Witness {
-                attachment: WitnessAttachment::Variable { name, scope },
-                source: WitnessSource::Builder("array_push".into()),
-                payload: WitnessPayload::Tuple(spans.iter().map(|sp| WitnessAttachment::Expr(*sp)).collect()),
-                span: zero,
+        let held = match array.kind_of() {
+            Kind::ArrayDerefExpression => array.elements().next(),
+            _ => crate::cst::deref_operand_expr(array),
+        };
+        if let Some(elem) = held.filter(|h| matches!(h.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression)) {
+            for v in one_each {
+                self.record_key_write_through(elem, v, None, false, scope, Some(key.clone()), Some(call));
+            }
+            return;
+        }
+        let var = match held {
+            Some(r) if r.is(Kind::Scalar) => r,
+            Some(_) => return,
+            None if array.is(Kind::Array) => array,
+            None => return,
+        };
+        let Ok(var_text) = var.utf8_text(self.source) else { return };
+        // `@_` is the argument window's (`consume_arg_head`).
+        if var_text == "@_" {
+            return;
+        }
+        for v in one_each {
+            let span = v.map_or_else(|| node_to_span(call), node_to_span);
+            self.key_writes.push(KeyWrite {
+                var_text: var_text.to_string(),
+                key: key.clone(),
+                path: Vec::new(),
+                scope,
+                span,
+                rhs_span: v.map(node_to_span),
+                rhs_slot: None,
+                replaces: false,
             });
         }
+        self.part_writes.push((call, var_text.to_string()));
     }
 
     /// Extract exported function name(s) from a glob assignment in `sub import`.
