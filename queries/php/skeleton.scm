@@ -475,11 +475,31 @@
    function: (name) @_f
    arguments: (arguments . (argument (_) @edit.list) .)) @edit.pop
  (#eq? @_f "array_pop"))
-; TODO(list-edit-calls): `array_unshift`, `array_splice`, `sort` and the
-; other functions that take the array by reference reshape it; until the
-; operations layer of the array-types stack states each one's delta (and a
-; by-reference parameter of a callee this file declares opens what it is
-; passed), they leave it as it was.
+; `array_unshift` puts each value in front, `array_splice` adds its
+; replacement's values at a position it computes (or takes entries out), the
+; sorts and `shuffle` reorder the values. Several values to `array_unshift`
+; land one by one, so they stand in front in reverse order: their types are
+; the right ones, their positions among themselves are not.
+((function_call_expression
+   function: (name) @_f
+   arguments: (arguments . (argument (_) @edit.list) (argument (_) @edit.value))) @edit.prepend
+ (#eq? @_f "array_unshift"))
+((function_call_expression
+   function: (name) @_f
+   arguments: (arguments . (argument (_) @edit.list) . (argument) . (argument) . (argument (_) @edit.value))) @edit.insert
+ (#eq? @_f "array_splice"))
+((function_call_expression
+   function: (name) @_f
+   arguments: (arguments . (argument (_) @edit.list) . (argument) .)) @edit.insert
+ (#eq? @_f "array_splice"))
+((function_call_expression
+   function: (name) @_f
+   arguments: (arguments . (argument (_) @edit.list) . (argument) . (argument) .)) @edit.insert
+ (#eq? @_f "array_splice"))
+((function_call_expression
+   function: (name) @_f
+   arguments: (arguments . (argument (_) @edit.list))) @edit.reorder
+ (#any-of? @_f "sort" "rsort" "usort" "asort" "arsort" "uasort" "ksort" "krsort" "uksort" "shuffle"))
 
 ; ---- escapes: an array is copied on pass and assignment; only a
 ; by-reference position hands the variable itself on ----

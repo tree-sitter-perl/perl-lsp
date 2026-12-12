@@ -3,7 +3,7 @@
 //! (`docs/adr/sequence-types.md` §Reads).
 
 use super::types::merge_seqs;
-use super::{join, join_all, Held, InferredType, KeyRest, ListForm, ListValues, Seq, SharedKeys, SharedSeq, TypeOrder, Unordered};
+use super::{join, join_all, Held, InferredType, KeyRest, ListForm, ListValues, Seq, SharedKeys, SharedSeq, Subsumption, TypeOrder, Unordered};
 
 fn value(h: &Held) -> InferredType {
     h.open().into_owned()
@@ -112,11 +112,31 @@ impl Seq {
         }
     }
 
+    /// The value a read of the slot at `at` gives, where `at` was a place
+    /// in a list this one has since grown from: a place that no longer
+    /// stands alone reads every slot it may have merged into.
+    pub(super) fn slot_at(&self, at: super::recursion::SlotAt, order: &dyn TypeOrder) -> Option<InferredType> {
+        use super::recursion::SlotAt;
+        let (p, r, x) = (self.prefix(), self.rest(), self.suffix());
+        let beyond = |from: &[Held]| join_all(&from.iter().chain(x).map(value).collect::<Vec<_>>(), order);
+        match at {
+            SlotAt::Prefix(i) => match p.get(i as usize) {
+                Some(h) => Some(value(h)),
+                None => beyond(r),
+            },
+            SlotAt::Rest { at, of } if r.len() == of as usize => Some(value(&r[at as usize])),
+            SlotAt::Rest { .. } => join_all(&r.iter().map(value).collect::<Vec<_>>(), order),
+            SlotAt::Suffix { at, of } if x.len() == of as usize => Some(value(&x[at as usize])),
+            SlotAt::Suffix { .. } => beyond(r),
+        }
+    }
+
     /// The list `entries` give where each is read as the values it gives
     /// (`return (1, @rows)`, `[$x, f()]`): a list of values splices in, a
     /// hash its pairs, anything else is one value. After a list of unknown
     /// length the entries are a suffix; after two, one rest slot holds
-    /// anything between them.
+    /// anything between them. A list a spread made is computed, and past
+    /// `COMPUTED_SLOTS` positions its slots fold into a rest.
     // TODO(unmeasured-call-entries): an entry whose type says nothing counts
     // as one value, so the positions after a call nothing types are taken as
     // known. Rule: such an entry, when it is a call, opens every position
@@ -125,11 +145,13 @@ impl Seq {
         let mut prefix: Vec<Held> = Vec::new();
         let mut rest: Vec<Held> = Vec::new();
         let mut suffix: Vec<Held> = Vec::new();
+        let mut spliced = false;
         for t in entries {
             let Some(s) = t.spread(order) else {
                 (if rest.is_empty() { &mut prefix } else { &mut suffix }).push(Held::new(t));
                 continue;
             };
+            spliced = true;
             (if rest.is_empty() { &mut prefix } else { &mut suffix }).extend(s.prefix().iter().cloned());
             if s.is_exact() {
                 continue;
@@ -143,7 +165,14 @@ impl Seq {
             }
             suffix.extend(s.suffix().iter().cloned());
         }
-        Seq::new(prefix, rest, suffix, form)
+        // A list made of others is computed: past its room it keeps a rest
+        // (pick 7). A written one keeps every slot.
+        let seq = Seq::new(prefix, rest, suffix, form);
+        if spliced {
+            seq.capped(order)
+        } else {
+            seq
+        }
     }
 }
 
@@ -175,7 +204,7 @@ impl InferredType {
             // values this may be gives the values it has so far, and one
             // not solved at all gives none yet. Taken for one value, the
             // list's values would be held in a slot by the pass's name.
-            InferredType::Pending { so_far: Some(t), .. } => t.spread(order),
+            InferredType::Pending { so_far: Some(_), .. } => self.so_far().spread(order),
             InferredType::Union(arms) => {
                 let unsolved = |a: &&InferredType| matches!(a, InferredType::Pending { so_far: None, .. });
                 let spreads: Vec<Seq> = arms.iter().filter(|a| !unsolved(a)).map(|a| a.spread(order)).collect::<Option<_>>()?;
@@ -272,6 +301,32 @@ impl InferredType {
 }
 
 impl InferredType {
+    /// The keys a spread of this value merges into a keyed shape, and the
+    /// rest it adds: a keyed shape's own; a list's positions where a list
+    /// is a map; elsewhere a list's pairs, keys at its even positions and
+    /// values at its odd ones, by name unknown. `None` for a value that
+    /// says nothing of its keys.
+    pub fn spread_keys(&self, order: &dyn TypeOrder) -> Option<(Vec<(String, Option<Held>)>, Option<KeyRest>)> {
+        match self.without_hope() {
+            InferredType::HashWithKeys { keys, rest, .. } => Some((keys.to_vec(), rest.clone())),
+            InferredType::Sequence(seq) if order.holds(Subsumption::ListIntoMap) => seq.as_keyed(order).spread_keys(order),
+            InferredType::Sequence(seq) => {
+                let slots: Vec<InferredType> = seq.slots().iter().map(present).collect();
+                let pairs = seq.is_exact() && slots.len() % 2 == 0;
+                let (keys, values): (Vec<InferredType>, Vec<InferredType>) = match pairs {
+                    true => (slots.iter().step_by(2).cloned().collect(), slots.iter().skip(1).step_by(2).cloned().collect()),
+                    false => (slots.clone(), slots),
+                };
+                if keys.is_empty() {
+                    return Some((Vec::new(), None));
+                }
+                let join = |ts: &[InferredType]| Held::new(join_all(ts, order).unwrap_or(InferredType::Unknown));
+                Some((Vec::new(), Some(KeyRest { key: join(&keys), value: join(&values) })))
+            }
+            _ => None,
+        }
+    }
+
     /// The values a spread gives where it stands in a literal: a list's
     /// slots as written, a map's values at no known position, any other
     /// value (a class a protocol iterates) values nothing counts.
@@ -288,6 +343,51 @@ impl InferredType {
             }
             InferredType::HashWithKeys { .. } => values(self.any_element(order).into_iter().collect()),
             _ => values(Vec::new()),
+        }
+    }
+
+    /// What an entry of a concatenation gives (R's `c(xs, 4)`): a
+    /// collection's values, any other known value as one.
+    pub fn concatenated(&self, order: &dyn TypeOrder) -> InferredType {
+        match self.without_hope() {
+            InferredType::Sequence(_) | InferredType::HashWithKeys { .. } | InferredType::Unknown => self.splice(order),
+            one => InferredType::Sequence(Seq::tuple(SharedSeq::new(vec![Held::new(one.clone())]), ListForm::Values)),
+        }
+    }
+
+    /// The reference `\@a` / `\%h` takes to a container read as this: the
+    /// same list or keyed shape, held by reference. `None` for a value that
+    /// is not the container the reference takes.
+    pub fn referenced(&self, hash: bool) -> Option<InferredType> {
+        match self {
+            InferredType::Sequence(seq) if !hash => {
+                let mut seq = seq.clone();
+                seq.form = ListForm::Ref;
+                Some(InferredType::Sequence(seq))
+            }
+            InferredType::HashWithKeys { keys, rest, .. } if hash => {
+                Some(InferredType::HashWithKeys { keys: keys.clone(), rest: rest.clone(), form: ListForm::Ref })
+            }
+            InferredType::Open(inner) => inner.referenced(hash).map(|t| InferredType::Open(Box::new(t))),
+            _ => None,
+        }
+    }
+
+    /// The container a reference to this holds, read whole (`@$r`, or
+    /// `hash`, `%$r`): the same list or keyed shape, by value.
+    pub fn dereferenced(&self, hash: bool) -> Option<InferredType> {
+        match self {
+            InferredType::Sequence(seq) if !hash => {
+                let mut seq = seq.clone();
+                seq.form = ListForm::Values;
+                Some(InferredType::Sequence(seq))
+            }
+            InferredType::HashWithKeys { keys, rest, .. } if hash => {
+                Some(InferredType::HashWithKeys { keys: keys.clone(), rest: rest.clone(), form: ListForm::Values })
+            }
+            InferredType::Open(inner) => inner.dereferenced(hash).map(|t| InferredType::Open(Box::new(t))),
+            InferredType::Hopefully(inner) => inner.dereferenced(hash).map(InferredType::hoped),
+            _ => None,
         }
     }
 
@@ -362,4 +462,123 @@ impl InferredType {
             form,
         }
     }
+}
+
+/// How many slots a list made from other lists keeps by position before
+/// the rest takes them (pick 7): a written literal keeps every slot, a
+/// computed one this many.
+pub const COMPUTED_SLOTS: usize = 64;
+
+/// The list operators (`map`, `grep`, `sort`, `reverse`) and views (`keys`,
+/// `values`, `each`), each over a list of values.
+impl Seq {
+    /// A computed list past `COMPUTED_SLOTS` positions, its slots folded
+    /// into one rest.
+    pub fn capped(self, order: &dyn TypeOrder) -> Seq {
+        if self.slots().len() <= COMPUTED_SLOTS {
+            return self;
+        }
+        let all: Vec<InferredType> = self.slots().iter().map(present).collect();
+        Seq::new(Vec::new(), vec![Held::new(join_all(&all, order).unwrap_or(InferredType::Unknown))], Vec::new(), self.form)
+    }
+
+    /// `map`: each element gives what one pass of the block gives, so a
+    /// pass of k values over n elements makes k×n slots, and over a list of
+    /// unknown length a rest group of k. A pass of unknown length leaves
+    /// one rest slot holding any of its values.
+    pub fn mapped(&self, pass: &Seq, order: &dyn TypeOrder) -> Seq {
+        if self.is_exact() && self.slots().is_empty() {
+            return Seq::tuple(SharedSeq::new(Vec::new()), ListForm::Values);
+        }
+        if !pass.is_exact() {
+            let all: Vec<InferredType> = pass.slots().iter().map(present).collect();
+            return Seq::new(Vec::new(), vec![Held::new(join_all(&all, order).unwrap_or(InferredType::Unknown))], Vec::new(), ListForm::Values);
+        }
+        let times = |n: usize| -> Vec<Held> { (0..n).flat_map(|_| pass.slots().iter().cloned()).collect() };
+        let rest = if self.is_exact() { Vec::new() } else { pass.slots().to_vec() };
+        Seq::new(times(self.prefix().len()), rest, times(self.suffix().len()), ListForm::Values).capped(order)
+    }
+
+    /// `grep`: any of the elements, how many unknown.
+    pub fn grepped(&self, order: &dyn TypeOrder) -> Seq {
+        if self.is_exact() && self.slots().is_empty() {
+            return Seq::tuple(SharedSeq::new(Vec::new()), ListForm::Values);
+        }
+        let one = self.any_element(order).unwrap_or(InferredType::Unknown);
+        Seq::new(Vec::new(), vec![Held::new(one)], Vec::new(), ListForm::Values)
+    }
+
+    /// `sort`: as many values, each any of the elements.
+    pub fn sorted(&self, order: &dyn TypeOrder) -> Seq {
+        let one = Held::new(self.any_element(order).unwrap_or(InferredType::Unknown));
+        let each = |hs: &[Held]| -> Vec<Held> { hs.iter().map(|_| one.clone()).collect() };
+        Seq::new(each(self.prefix()), each(self.rest()), each(self.suffix()), ListForm::Values)
+    }
+
+    /// `reverse`: the positions back to front.
+    pub fn reversed(&self) -> Seq {
+        let back = |hs: &[Held]| -> Vec<Held> { hs.iter().rev().cloned().collect() };
+        Seq::new(back(self.suffix()), back(self.rest()), back(self.prefix()), ListForm::Values)
+    }
+}
+
+impl InferredType {
+    /// The list a list operator or view makes of this value, where this is
+    /// what it is given; `None` where this says nothing of what it holds.
+    pub fn list_op(&self, op: ListOp, pass: Option<&InferredType>, order: &dyn TypeOrder) -> Option<InferredType> {
+        let values = || self.without_hope().spread(order);
+        let seq = match op {
+            ListOp::Map => {
+                let pass = pass?;
+                let pass = pass.spread(order).unwrap_or_else(|| Seq::tuple(SharedSeq::new(vec![Held::new(pass.clone())]), ListForm::Values));
+                values()?.mapped(&pass, order)
+            }
+            ListOp::Grep => values()?.grepped(order),
+            ListOp::Sort => values()?.sorted(order),
+            ListOp::Reverse => values()?.reversed(),
+            ListOp::Keys | ListOp::Values => self.view(op == ListOp::Keys, order)?,
+            ListOp::Each => {
+                let key = self.view(true, order)?.any_element(order).unwrap_or(InferredType::Unknown);
+                let value = self.view(false, order)?.any_element(order).unwrap_or(InferredType::Unknown);
+                Seq::tuple(SharedSeq::new(vec![Held::new(key), Held::new(value)]), ListForm::Values)
+            }
+        };
+        Some(InferredType::Sequence(seq))
+    }
+
+    /// `keys` / `values` of a container read whole (`keys %h`, `values
+    /// @$r`): one slot per entry where every entry is proven, each any of
+    /// the keys or values, since the order is the container's own; else a
+    /// rest of them. A list's keys are its positions.
+    fn view(&self, keys: bool, order: &dyn TypeOrder) -> Option<Seq> {
+        let (n, one) = match self.without_hope() {
+            InferredType::HashWithKeys { keys: known, rest, .. } => {
+                let proven = rest.is_none() && known.iter().all(|(_, v)| !v.as_ref().is_some_and(Held::is_hoped));
+                let one = if keys { self.any_key(order) } else { self.any_element(order) };
+                (proven.then_some(known.len()), one)
+            }
+            InferredType::Sequence(seq) => {
+                let one = if keys { Some(InferredType::Numeric) } else { seq.any_element(order) };
+                (seq.is_exact().then(|| seq.slots().len()), one)
+            }
+            _ => return None,
+        };
+        let one = Held::new(one.unwrap_or(InferredType::Unknown));
+        Some(match n {
+            Some(n) => Seq::tuple(SharedSeq::new(vec![one; n]), ListForm::Values),
+            None => Seq::new(Vec::new(), vec![one], Vec::new(), ListForm::Values),
+        })
+    }
+}
+
+/// A list operator or view: what `Composite::Transform` applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ListOp {
+    Map,
+    Grep,
+    Sort,
+    Reverse,
+    Keys,
+    Values,
+    Each,
 }

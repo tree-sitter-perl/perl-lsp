@@ -144,6 +144,39 @@ pub(super) fn extend_in_place(
                     });
                     return true;
                 }
+                WriteKey::Clear if rest.is_empty() => {
+                    let changed = !keys.is_empty() || key_rest.is_some();
+                    *keys = crate::model::file_analysis::SharedKeys::new(Vec::new());
+                    *key_rest = None;
+                    return changed;
+                }
+                // The order of a map's keys is no part of its shape.
+                WriteKey::Reorder => return false,
+                WriteKey::Default(k) if rest.is_empty() => {
+                    if keys.iter().any(|(name, _)| name == k) {
+                        return false;
+                    }
+                    // An open shape may hold the key already.
+                    let v = vtype.cloned().unwrap_or(InferredType::Unknown);
+                    let v = key_rest.as_ref().map_or(v.clone(), |r| join(&r.value.open(), &v, order));
+                    keys.to_mut().push((k.clone(), Some(Held::new(v))));
+                    return true;
+                }
+                WriteKey::Merge if rest.is_empty() => {
+                    let Some((more, more_rest)) = vtype.and_then(|v| v.spread_keys(order)) else { return open_shape(key_rest) };
+                    for (k, v) in more {
+                        let list = keys.to_mut();
+                        list.retain(|(seen, _)| *seen != k);
+                        list.push((k, v));
+                    }
+                    if let Some(more) = more_rest {
+                        *key_rest = Some(match key_rest.take() {
+                            Some(r) => KeyRest { key: Held::new(join(&r.key.open(), &more.key.open(), order)), value: Held::new(join(&r.value.open(), &more.value.open(), order)) },
+                            None => more,
+                        });
+                    }
+                    return true;
+                }
                 _ => return open_shape(key_rest),
             };
             let Some(i) = keys.iter().position(|(name, _)| name == k) else {
@@ -197,7 +230,51 @@ pub(super) fn extend_in_place(
                 };
                 return seq.slots_mut().to_mut()[at].edit(|elem| extend_in_place(elem, rest, vtype, replaces, order));
             }
+            // The values a list edit adds, as a list reads them.
+            let values = |v: Option<&InferredType>| -> InferredType {
+                let v = v.cloned().unwrap_or(InferredType::Unknown);
+                match v.dereferenced(false) {
+                    Some(list) => list,
+                    None => v,
+                }
+            };
+            let mut as_values = seq.clone();
+            as_values.form = ListForm::Values;
             match first {
+                WriteKey::Prepend => {
+                    *seq = Seq::measured(vec![vtype.cloned().unwrap_or(InferredType::Unknown), InferredType::Sequence(as_values)], seq.form, order);
+                    true
+                }
+                WriteKey::Extend => extend_in_place(shape, &[WriteKey::Append], Some(&values(vtype)), replaces, order),
+                WriteKey::Insert => {
+                    let added = vtype.map(|v| {
+                        let list = values(Some(v));
+                        list.spread(order).map_or(list, |s| s.any_element(order).unwrap_or(InferredType::Unknown))
+                    });
+                    let all: Vec<InferredType> = seq.slots().iter().map(|h| h.open().into_owned()).chain(added).collect();
+                    let one = crate::model::file_analysis::join_all(&all, order).unwrap_or(InferredType::Unknown);
+                    *seq = Seq::new(Vec::new(), vec![Held::new(one)], Vec::new(), seq.form);
+                    true
+                }
+                WriteKey::Clear => {
+                    let changed = !seq.slots().is_empty();
+                    *seq = Seq::tuple(Vec::<Held>::new().into(), seq.form);
+                    changed
+                }
+                WriteKey::Reorder => {
+                    let mut sorted = as_values.sorted(order);
+                    sorted.form = seq.form;
+                    let changed = sorted != *seq;
+                    *seq = sorted;
+                    changed
+                }
+                // Where a list is a map, a merge makes it the map.
+                WriteKey::Merge if order.holds(crate::model::file_analysis::Subsumption::ListIntoMap) => {
+                    *shape = seq.as_keyed(order);
+                    extend_in_place(shape, hops, vtype, replaces, order);
+                    true
+                }
+                WriteKey::Merge | WriteKey::Default(_) => false,
                 WriteKey::Append => {
                     let v = vtype.cloned().unwrap_or(InferredType::Unknown);
                     *seq = if seq.is_exact() {
@@ -282,6 +359,15 @@ pub(super) fn extend_in_place(
         }
         // A write lands on whichever value the place holds: each arm grows.
         InferredType::Open(inner) => extend_in_place(inner, hops, vtype, replaces, order),
+        // A part of a pass still being solved grows from what it is so far.
+        InferredType::Pending { so_far: Some(_), .. } => {
+            let mut grown = shape.so_far().into_owned();
+            let changed = extend_in_place(&mut grown, hops, vtype, replaces, order);
+            if changed {
+                *shape = grown;
+            }
+            changed
+        }
         InferredType::Union(arms) => {
             let mut changed = false;
             let grown: Vec<InferredType> = arms
@@ -372,8 +458,20 @@ pub(super) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
             ListForm::Ref,
             &crate::model::file_analysis::Unordered,
         ))),
-        // A computed subscript names no kind of container.
-        WriteKey::Index(_) | WriteKey::Unknown | WriteKey::Shift | WriteKey::Pop | WriteKey::AnyEntry => None,
+        // A computed subscript names no kind of container, and an edit of
+        // a list or map that is not there makes nothing.
+        WriteKey::Index(_)
+        | WriteKey::Unknown
+        | WriteKey::Shift
+        | WriteKey::Pop
+        | WriteKey::AnyEntry
+        | WriteKey::Prepend
+        | WriteKey::Extend
+        | WriteKey::Insert
+        | WriteKey::Clear
+        | WriteKey::Merge
+        | WriteKey::Reorder
+        | WriteKey::Default(_) => None,
     }
 }
 

@@ -340,15 +340,18 @@ pub fn modifies_its_array_argument(name: &str) -> bool {
     matches!(name, "pop" | "push" | "shift" | "splice" | "unshift")
 }
 
-/// What a builtin does to an end of the array it is handed first: `push`
-/// adds at the end, `shift` takes the first slot, `pop` the last. A write
-/// to a part of the array, as an element write is.
+/// What a builtin does to the array it is handed first: `push` adds at
+/// the end and `unshift` at the front, `shift` takes the first slot and
+/// `pop` the last, `splice` adds or takes out at a position it computes. A
+/// write to a part of the array, as an element write is.
 pub fn list_end_edit(name: &str) -> Option<crate::model::file_analysis::WriteKey> {
     use crate::model::file_analysis::WriteKey;
     match name {
         "push" => Some(WriteKey::Append),
+        "unshift" => Some(WriteKey::Prepend),
         "shift" => Some(WriteKey::Shift),
         "pop" => Some(WriteKey::Pop),
+        "splice" => Some(WriteKey::Insert),
         _ => None,
     }
 }
@@ -446,4 +449,17 @@ mod tests {
             }
         }
     }
+}
+
+/// The builtins that make a list of the list or container they are given
+/// (`reverse @xs`, `keys %h`): the operator their value applies.
+pub fn builtin_list_op(name: &str) -> Option<super::file_analysis::ListOp> {
+    use super::file_analysis::ListOp;
+    Some(match name {
+        "reverse" => ListOp::Reverse,
+        "keys" => ListOp::Keys,
+        "values" => ListOp::Values,
+        "each" => ListOp::Each,
+        _ => return None,
+    })
 }

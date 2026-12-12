@@ -59,6 +59,19 @@ fn written_at(ad: &Adorned, e: &Event) -> (Point, bool) {
     }
 }
 
+/// The unpacking target a name sits in and the name's position in it: that
+/// of the target's element it stands in.
+fn tuple_slot<'e>(ad: &'e Adorned, e: &Event) -> Option<(&'e Event, i32)> {
+    let target = ad.in_match(e.match_id, Capture::Flow(FlowCap::Unpack))?;
+    let holder = ad.tree.node(target.site);
+    let mut node = ad.tree.node(e.site);
+    while node.parent_raw()? != holder {
+        node = node.parent_raw()?;
+    }
+    let n = crate::cst::NodeExt::elements(&holder.ts()).position(|c| c.id() == node.ts().id())?;
+    Some((target, i32::try_from(n).ok()?))
+}
+
 fn reset(witnesses: &mut Vec<Witness>, name: String, scope: ScopeId, at: Point) {
     witnesses.push(Witness {
         attachment: WitnessAttachment::Variable { name, scope },
@@ -212,10 +225,29 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                     true => at,
                     false => out.scopes[cur_scope.0 as usize].span.start,
                 };
+                // A name in a tuple target (`for k, v in pairs`) holds its
+                // slot of the element: the target's value is the element,
+                // stated once by its first name, and each name reads its
+                // position of it.
+                let (base, step) = match tuple_slot(ad, e) {
+                    Some((target, n)) => {
+                        let first = ad.within(target).map(|ix| &ad.events()[ix]).find(|t| t.cap == e.cap);
+                        if first.is_some_and(|t| t.site == e.site) {
+                            out.witnesses.push(skeleton_witness(
+                                WitnessAttachment::Expr(target.span()),
+                                "iteration",
+                                WitnessPayload::Projected { base: WitnessAttachment::Expr(collection), step },
+                                target.span(),
+                            ));
+                        }
+                        (target.span(), crate::model::witnesses::ProjectionStep::ArrayIndex(n))
+                    }
+                    None => (collection, step),
+                };
                 out.witnesses.push(Witness {
                     attachment: WitnessAttachment::Variable { name: (pack.shape_name)(&e.text), scope: cur_scope },
                     source: WitnessSource::Builder("iteration".into()),
-                    payload: WitnessPayload::Projected { base: WitnessAttachment::Expr(collection), step },
+                    payload: WitnessPayload::Projected { base: WitnessAttachment::Expr(base), step },
                     span: Span { start: at, end: at },
                 });
             }
@@ -512,12 +544,16 @@ pub(super) fn emit_shapes(st: &mut ExtractState) {
         for mid in ad.on(e).filter(|s| matches!(s.cap, Capture::Expr(ExprCap::Shape(_)))).map(|s| s.match_id) {
             let part = |cap: ShapeCap| ad.in_match(mid, Capture::Shape(cap));
             let value = part(ShapeCap::Value);
-            let entry = if let Some(el) = part(ShapeCap::Element) {
+            let entry = if let Some(v) = part(ShapeCap::Each) {
+                Entry::Each(part(ShapeCap::EachKey).map(|k| k.span()), v.span())
+            } else if let Some(el) = part(ShapeCap::Element) {
                 Entry::Element(el.span())
             } else if let (Some(sp), Some(v)) = (part(ShapeCap::Spread), value) {
                 Entry::Spread(sp.span(), v.span())
-            } else if let (Some(_), Some(_)) = (part(ShapeCap::Merge), value) {
-                Entry::Merge
+            } else if let (Some(_), Some(v)) = (part(ShapeCap::Concat), value) {
+                Entry::Concat(v.span())
+            } else if let (Some(m), Some(v)) = (part(ShapeCap::Merge), value) {
+                Entry::Merge(m.span(), v.span())
             } else if let Some(v) = value {
                 if let Some(k) = part(ShapeCap::Key) {
                     keyed.insert(v.site, k.text.clone());
@@ -528,8 +564,10 @@ pub(super) fn emit_shapes(st: &mut ExtractState) {
             };
             let at = match &entry {
                 Entry::Element(s) | Entry::Value(_, s) => s.start,
+                Entry::Each(k, v) => k.unwrap_or(*v).start,
                 Entry::Spread(s, _) => s.start,
-                Entry::Merge => part(ShapeCap::Merge).map_or(e.span().start, |m| m.span().start),
+                Entry::Concat(s) => s.start,
+                Entry::Merge(m, _) => m.start,
             };
             entries.push((at, entry));
         }
@@ -537,8 +575,19 @@ pub(super) fn emit_shapes(st: &mut ExtractState) {
         entries.dedup_by(|a, b| a.1 == b.1);
         let span = e.span();
         let expr = |s: Span| WitnessAttachment::Expr(s);
-        let any_keyed = entries.iter().any(|(_, en)| matches!(en, Entry::Value(..) | Entry::Merge));
-        let payload = if entries.is_empty() {
+        let any_keyed = entries.iter().any(|(_, en)| matches!(en, Entry::Value(..) | Entry::Merge(..)));
+        let each = entries.iter().find_map(|(_, en)| match en {
+            Entry::Each(k, v) => Some((*k, *v)),
+            _ => None,
+        });
+        let payload = if let Some((k, v)) = each {
+            // A comprehension makes any number of entries alike.
+            WitnessPayload::Composite(Box::new(Composite::Each {
+                key: k.map(expr),
+                value: expr(v),
+                form: crate::model::file_analysis::ListForm::Ref,
+            }))
+        } else if entries.is_empty() {
             // An empty literal is the empty container: writes grow it, an
             // escape opens it. Where a list is a map, the empty map is the
             // empty list a key write makes a map.
@@ -549,11 +598,20 @@ pub(super) fn emit_shapes(st: &mut ExtractState) {
                 ShapeKind::Map if st.pack.lattice.holds(Subsumption::ListIntoMap) => list(),
                 ShapeKind::Map => InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: None, form: ListForm::Ref },
             })
+        } else if entries.iter().all(|(_, en)| matches!(en, Entry::Concat(_))) {
+            let parts = entries
+                .iter()
+                .filter_map(|(_, en)| match en {
+                    Entry::Concat(s) => Some(expr(*s)),
+                    _ => None,
+                })
+                .collect();
+            WitnessPayload::Composite(Box::new(Composite::Concat(parts)))
         } else if !any_keyed {
             let parts = entries
                 .iter()
                 .map(|(_, en)| match en {
-                    Entry::Element(s) => expr(*s),
+                    Entry::Element(s) | Entry::Concat(s) => expr(*s),
                     Entry::Spread(outer, inner) => {
                         st.out.witnesses.push(skeleton_witness(
                             expr(*outer),
@@ -563,7 +621,7 @@ pub(super) fn emit_shapes(st: &mut ExtractState) {
                         ));
                         expr(*outer)
                     }
-                    Entry::Value(..) | Entry::Merge => unreachable!("a keyed entry makes a map"),
+                    Entry::Value(..) | Entry::Merge(..) | Entry::Each(..) => unreachable!("a keyed entry makes a map"),
                 })
                 .collect();
             WitnessPayload::Composite(Box::new(Composite::Array(parts)))
@@ -571,38 +629,40 @@ pub(super) fn emit_shapes(st: &mut ExtractState) {
             // A positional entry is keyed by the next index where a list is
             // a map (PHP: one past the greatest integer key so far);
             // elsewhere the keys it leaves out open the shape.
-            let mut keys: Vec<(String, WitnessAttachment)> = Vec::new();
-            let mut open = false;
-            let mut next: i64 = 0;
+            use crate::model::witnesses::HashPart;
+            let mut parts: Vec<HashPart> = Vec::new();
+            let mut next: Option<i64> = Some(0);
             for (_, en) in &entries {
                 match en {
+                    Entry::Each(..) => unreachable!("a comprehension is its own payload"),
                     Entry::Value(site, v) => match keyed.get(site) {
                         Some(k) => {
-                            if let Ok(n) = k.parse::<i64>() {
-                                next = next.max(n + 1);
+                            if let (Ok(n), Some(at)) = (k.parse::<i64>(), next) {
+                                next = Some(at.max(n + 1));
                             }
-                            keys.push((k.clone(), expr(*v)));
+                            parts.push(HashPart::Key(k.clone(), expr(*v)));
                         }
-                        None => open = true,
+                        None => parts.push(HashPart::Open),
                     },
-                    Entry::Element(s) if keys_positions => {
-                        keys.push((next.to_string(), expr(*s)));
-                        next += 1;
+                    // A positional entry takes the next index, while one is
+                    // known.
+                    Entry::Element(s) if keys_positions => match next {
+                        Some(at) => {
+                            parts.push(HashPart::Key(at.to_string(), expr(*s)));
+                            next = Some(at + 1);
+                        }
+                        None => parts.push(HashPart::Open),
+                    },
+                    Entry::Element(_) | Entry::Concat(_) => parts.push(HashPart::Open),
+                    // What a spread holds merges in; past one that may hold
+                    // positions, the next index is unknown.
+                    Entry::Spread(_, v) | Entry::Merge(_, v) => {
+                        parts.push(HashPart::Spread(expr(*v)));
+                        next = None;
                     }
-                    Entry::Element(_) | Entry::Spread(..) | Entry::Merge => open = true,
                 }
             }
-            // A key written twice holds its last value.
-            let mut last: Vec<(String, WitnessAttachment)> = Vec::new();
-            for (k, v) in keys {
-                last.retain(|(seen, _)| *seen != k);
-                last.push((k, v));
-            }
-            WitnessPayload::Composite(Box::new(Composite::Hash {
-                keys: last,
-                open,
-                form: crate::model::file_analysis::ListForm::Ref,
-            }))
+            WitnessPayload::Composite(Box::new(Composite::Hash { parts, form: crate::model::file_analysis::ListForm::Ref }))
         };
         st.out.witnesses.push(skeleton_witness(expr(span), "skeleton-shape", payload, span));
     }
@@ -616,7 +676,12 @@ enum Entry {
     Value(crate::cst::NodeId, Span),
     /// The spread node and the collection it spreads.
     Spread(Span, Span),
-    Merge,
+    /// An entry of a concatenation (R's `c(...)`): its values.
+    Concat(Span),
+    /// The merge node and the map it merges.
+    Merge(Span, Span),
+    /// A comprehension's entry (its key, where it makes a map, and value).
+    Each(Option<Span>, Span),
 }
 
 /// Join flow captures into value-flow edges, then lower the edges to
@@ -870,18 +935,30 @@ pub(super) fn finish(st: &mut ExtractState) {
     // the slot taken off.
     for list in ad.by_match().filter(|e| e.cap == Capture::Edit(EditCap::List)) {
         let mid = list.match_id;
-        let found = [EditCap::Append, EditCap::Shift, EditCap::Pop]
+        let edits = [
+            (EditCap::Append, WriteKey::Append),
+            (EditCap::Prepend, WriteKey::Prepend),
+            (EditCap::Shift, WriteKey::Shift),
+            (EditCap::Pop, WriteKey::Pop),
+            (EditCap::Extend, WriteKey::Extend),
+            (EditCap::Insert, WriteKey::Insert),
+            (EditCap::Clear, WriteKey::Clear),
+            (EditCap::Merge, WriteKey::Merge),
+            (EditCap::Reorder, WriteKey::Reorder),
+        ];
+        let defaulted = ad
+            .in_match(mid, Capture::Edit(EditCap::Default))
+            .zip(ad.in_match(mid, Capture::Edit(EditCap::Key)))
+            .map(|(c, k)| (WriteKey::Default(k.text.clone()), c.end));
+        let found = defaulted.or_else(|| edits
             .into_iter()
-            .find_map(|k| ad.in_match(mid, Capture::Edit(k)).map(|c| (k, c.end)));
-        let Some((call, lands)) = found else { continue };
-        let (tail, value) = match call {
-            EditCap::Append => {
-                let Some(v) = ad.in_match(mid, Capture::Edit(EditCap::Value)) else { continue };
-                (WriteKey::Append, Some(v.span()))
-            }
-            EditCap::Shift => (WriteKey::Shift, None),
-            _ => (WriteKey::Pop, None),
-        };
+            .find_map(|(k, key)| ad.in_match(mid, Capture::Edit(k)).map(|c| (key, c.end))));
+        let Some((tail, lands)) = found else { continue };
+        let value = ad.in_match(mid, Capture::Edit(EditCap::Value)).map(|v| v.span());
+        // An edit that adds says what it adds.
+        if value.is_none() && matches!(tail, WriteKey::Append | WriteKey::Prepend | WriteKey::Extend | WriteKey::Merge | WriteKey::Default(_)) {
+            continue;
+        }
         // Each value lands where it is read, so two appended by one call
         // stand in order.
         let lands = value.map_or(lands, |v| v.end);

@@ -288,18 +288,17 @@ impl<'a> Builder<'a> {
         }
         outer_hops.reverse();
         let Some(container) = innermost.named_child(0) else { return };
-        // Container form `$h{k}` writes `%h` (canonical name); deref form
-        // `$v->{k}` / `$v->[N]` writes through scalar `$v`, arrow required
-        // (`$foo{k}` without one would be `%foo` mis-keyed to `$foo`).
-        // `$arr[N]` stays unmodeled: there is no tuple on `@arr` to extend.
+        // Container form `$h{k}` / `$a[N]` writes `%h` / `@a` (canonical
+        // name); deref form `$v->{k}` / `$v->[N]` writes through scalar `$v`,
+        // arrow required (`$foo{k}` without one would be `%foo` mis-keyed to
+        // `$foo`).
         let var_text: String = match (innermost.kind_of(), container.kind_of()) {
-            (Kind::HashElementExpression, Kind::ContainerVariable) => {
+            (Kind::HashElementExpression | Kind::ArrayElementExpression, Kind::ContainerVariable) => {
                 match crate::cst::canonical_container_name(self.syntax, container, self.source) {
                     Some(n) => n,
                     None => return,
                 }
             }
-            (_, Kind::ContainerVariable) => return,
             _ => {
                 if !crate::cst::element_arrow_deref(innermost, self.source) {
                     return;

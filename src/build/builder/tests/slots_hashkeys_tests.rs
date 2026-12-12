@@ -596,15 +596,13 @@ my $open = { %$config, extra => 'x' };
         .expect("$port typed from ->{db}->{port}");
     assert_eq!(port, InferredType::Numeric);
 
-    // Spread → open shape.
-    let open = fa
+    // A spread merges the keys of what it spreads.
+    let merged = fa
         .inferred_type_via_bag("$open", Point::new(5, 0))
         .expect("$open typed");
-    assert!(
-        matches!(open, InferredType::HashWithKeys { rest: Some(_), .. }),
-        "spread flips open: {:?}",
-        open,
-    );
+    let InferredType::HashWithKeys { keys, rest: None, .. } = &merged else { panic!("a closed merge: {merged:?}") };
+    let names: Vec<&str> = keys.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(names, ["db", "debug", "extra"]);
 }
 
 /// Mutation extension: a `$v->{k} = …` write EXTENDS a closed shape (the
@@ -1683,6 +1681,29 @@ sub c { my $x = {}; print $x->{typo}; }
     let typos: Vec<(String, u32)> =
         fa.closed_shape_key_typos(None).into_iter().map(|t| (t.key, t.span.start.row as u32)).collect();
     assert_eq!(typos, vec![("typo".to_string(), 3)]);
+}
+
+/// A read through a value that may be one nothing names may be one too:
+/// the first of `calls`' list is a recorded call or a `params` value
+/// nothing types, so no key is missing from it (BMO feed-stories.t).
+#[test]
+fn a_read_through_an_open_value_stays_open() {
+    let src = "\
+package C;
+sub new { bless { calls => [] }, shift }
+sub add { my ($self, $p) = @_; push @{$self->{calls}}, { method => 'x', params => $p }; }
+sub calls {
+  my ($self, $method) = @_;
+  return @{$self->{calls}} unless defined $method;
+  return map { $_->{params} } grep { $_->{method} eq $method } @{$self->{calls}};
+}
+package main;
+my ($r) = C->new->calls('p');
+print $r ? $r->{policy} : 0;
+";
+    let fa = build_fa(src);
+    let typos: Vec<String> = fa.closed_shape_key_typos(None).into_iter().map(|t| t.key).collect();
+    assert!(typos.is_empty(), "{:?}", typos);
 }
 
 /// A value call's keys are the input of the callable the value holds: an

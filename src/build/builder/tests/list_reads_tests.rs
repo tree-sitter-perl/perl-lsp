@@ -265,3 +265,10 @@ fn an_open_rest_slot_is_grouped() {
     let seq = Seq::new(vec![Held::new(InferredType::String)], vec![Held::new(open)], Vec::new(), ListForm::Values);
     assert_eq!(format_type_shape(&InferredType::Sequence(seq)), "Sequence<String, (Numeric|…)…>");
 }
+
+#[test]
+fn a_reference_declared_in_a_gate_calls_arguments_builds() {
+    // A gate call is emitted after the walk, with no scope stack.
+    let fa = build_fa("use Text::CSV qw(csv);\nmy $rows = csv(in => 'x', keep_headers => \\my @headers);\nmy $n = 1;\n");
+    assert_eq!(at(&fa, "$n", 3), "Numeric");
+}

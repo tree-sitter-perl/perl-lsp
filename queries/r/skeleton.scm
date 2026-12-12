@@ -95,10 +95,13 @@
       value: (_) @shape.element))) @expr.shape.map
  (#any-of? @_ctor "list" "data.frame" "tibble"))
 
-; TODO(r-vector-literals): `c(...)` concatenates, so each entry splices
-; (a scalar is a length-one vector, `c(xs, 4)` flattens xs). Owner: the
-; array-types stack's operations layer, with concatenation; until then a
-; `c(...)` is untyped.
+; `c(...)` concatenates: each argument's values splice in, and a scalar is
+; a length-one vector (`c(xs, 4)` flattens xs). `c()` is NULL, no list.
+((call
+  function: (identifier) @_ctor
+  arguments: (arguments
+    (argument value: (_) @shape.value) @shape.concat)) @expr.shape.list
+ (#eq? @_ctor "c"))
 
 ; ---- subscript reads: `x$k` and `x[["k"]]` key, `x[[1]]` counts from one ----
 (extract_operator

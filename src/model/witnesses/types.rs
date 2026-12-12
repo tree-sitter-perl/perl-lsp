@@ -969,11 +969,12 @@ pub struct PassedIn {
 /// The closed rules a `WitnessPayload::Composite` builds a value by.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Composite {
-    /// `{ k => v, … }` / `my %h = (k => v, …)`: a `HashWithKeys` whose
-    /// keys carry their values' types (a value no type names leaves its
-    /// key untyped); `open` when a spread or a computed key means the
-    /// keys are not all known.
-    Hash { keys: Vec<(String, WitnessAttachment)>, open: bool, form: crate::model::file_analysis::ListForm },
+    /// `{ k => v, … }` / `my %h = (k => v, %d, …)`: a `HashWithKeys` built
+    /// from its parts in order: a key carries its value's type (a value no
+    /// type names leaves its key untyped), a spread merges the keys of what
+    /// it spreads, a later key replacing an earlier one, and a computed key
+    /// opens it.
+    Hash { parts: Vec<HashPart>, form: crate::model::file_analysis::ListForm },
     /// `[e, …]`: a tuple of its elements' types, or `ArrayRef` when any
     /// element has none (a tuple has no untyped slot).
     Array(Vec<WitnessAttachment>),
@@ -985,13 +986,58 @@ pub enum Composite {
     // The feature is known before the code it governs, so this can read a
     // per-scope feature set once the builder records one.
     Bitwise { left: WitnessAttachment, right: WitnessAttachment },
+    /// `\@a` / `\%h`: a reference to the container `of` reads, the same
+    /// list or keyed shape held by reference; a container nothing types is
+    /// the bare `ArrayRef` / `HashRef`. Kept at the END for bincode
+    /// variant-index stability (bump `EXTRACT_VERSION`).
+    Reference { of: WitnessAttachment, hash: bool },
+    /// A list operator or view over the list `source` gives (`map`,
+    /// `grep`, `sort`, `reverse`, `keys`, `values`, `each`); `pass` is what
+    /// one pass of a `map` gives. Kept at the END for bincode variant-index
+    /// stability (bump `EXTRACT_VERSION`).
+    Transform { source: WitnessAttachment, op: crate::model::file_analysis::ListOp, pass: Option<WitnessAttachment> },
+    /// A comprehension (`[f(x) for x in xs]`, `{k: v for …}`): a list of
+    /// any length each of whose values is `value`, or a map each of whose
+    /// keys is `key` and values `value`. Kept at the END for bincode
+    /// variant-index stability (bump `EXTRACT_VERSION`).
+    Each { key: Option<WitnessAttachment>, value: WitnessAttachment, form: crate::model::file_analysis::ListForm },
+    /// A concatenation (R's `c(xs, 4)`): each part's values in order, a
+    /// value that is no collection counting as one. Kept at the END for
+    /// bincode variant-index stability (bump `EXTRACT_VERSION`).
+    Concat(Vec<WitnessAttachment>),
+}
+
+/// One part of a `Composite::Hash`, in the order written.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum HashPart {
+    Key(String, WitnessAttachment),
+    /// A value whose keys merge in (`%d`, `**d`, `...$a`); a list's pairs.
+    Spread(WitnessAttachment),
+    /// A key nothing names (a computed key, a dangling one).
+    Open,
 }
 
 impl Composite {
     fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         match self {
-            Composite::Hash { keys, .. } => keys.iter_mut().for_each(|(_, v)| f(v)),
-            Composite::Array(elems) => elems.iter_mut().for_each(|e| f(e)),
+            Composite::Hash { parts, .. } => parts.iter_mut().for_each(|p| match p {
+                HashPart::Key(_, v) | HashPart::Spread(v) => f(v),
+                HashPart::Open => {}
+            }),
+            Composite::Array(elems) | Composite::Concat(elems) => elems.iter_mut().for_each(|e| f(e)),
+            Composite::Reference { of, .. } => f(of),
+            Composite::Each { key, value, .. } => {
+                if let Some(key) = key {
+                    f(key);
+                }
+                f(value);
+            }
+            Composite::Transform { source, pass, .. } => {
+                f(source);
+                if let Some(pass) = pass {
+                    f(pass);
+                }
+            }
             Composite::Bitwise { left, right } => {
                 f(left);
                 f(right);
@@ -1313,6 +1359,17 @@ pub enum ProjectionStep {
     /// where it stands. Kept at the END for bincode variant-index stability
     /// (bump `EXTRACT_VERSION`).
     Splice,
+    /// What a list assignment's target holds of the value it is given
+    /// (`my @l = %h`, `my @l = @m`, `my @l = $x`): a list's values, a
+    /// hash's pairs, any other value as the one value it is. A value
+    /// nothing types answers nothing. Kept at
+    /// the END for bincode variant-index stability (bump `EXTRACT_VERSION`).
+    Values,
+    /// The container a reference holds, read whole (`@$r`, `%{$h->{k}}`,
+    /// `$r->@*`): the same list (or, `hash`, keyed shape), by value. Kept
+    /// at the END for bincode variant-index stability (bump
+    /// `EXTRACT_VERSION`).
+    Deref { hash: bool },
 }
 
 /// A sub's return type as a **deferred computation**, not a value:

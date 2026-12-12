@@ -113,7 +113,7 @@ impl From<SeqWire> for Seq {
     fn from(w: SeqWire) -> Seq {
         // A layout past its slots is no layout this code wrote: read it exact
         // rather than slice out of bounds.
-        let (rest, suffix) = w.layout.filter(|(r, s)| (*r as usize) + (*s as usize) <= w.slots.len()).unwrap_or((0, 0));
+        let (rest, suffix) = w.layout.filter(|(r, s)| *r > 0 && (*r as usize) + (*s as usize) <= w.slots.len()).unwrap_or((0, 0));
         Seq { slots: w.slots, rest, suffix, form: w.form }
     }
 }
@@ -126,7 +126,9 @@ impl Seq {
 
     /// A prefix, a rest group (empty for none) and a suffix.
     pub fn new(prefix: Vec<Held>, rest: Vec<Held>, suffix: Vec<Held>, form: ListForm) -> Seq {
-        let (r, s) = (rest.len() as u32, suffix.len() as u32);
+        // With no rest the length is exact and every slot is the prefix:
+        // one layout per list, so a read or edit from the front finds them.
+        let (r, s) = (rest.len() as u32, if rest.is_empty() { 0 } else { suffix.len() as u32 });
         let slots = prefix.into_iter().chain(rest).chain(suffix).collect::<Vec<_>>();
         Seq { slots: SharedSeq::new(slots), rest: r, suffix: s, form }
     }
@@ -167,7 +169,7 @@ impl Seq {
 
     /// How the slots lie: prefix, rest group and suffix lengths. An exact
     /// length is all prefix.
-    fn layout(&self) -> (usize, usize, usize) {
+    pub(super) fn layout(&self) -> (usize, usize, usize) {
         match self.is_exact() {
             true => (self.slots.len(), 0, 0),
             false => (self.prefix().len(), self.rest as usize, self.suffix as usize),
@@ -846,9 +848,15 @@ pub enum InferredType {
     /// into it reads (`so_far`), and a slot holds it by the name alone. The
     /// pass closes over every hold when it ends, so no answer that leaves a
     /// query has one.
+    ///
+    /// With a `part`, the part of the pass's value those reads take from
+    /// it (`recursion::Read`): what a reader copied out of the answer so
+    /// far, which is that part of the final answer. A slot holds a part
+    /// with its copy, since the copy is all a later read of the slot has.
     Pending {
         pass: u32,
         so_far: Option<Box<InferredType>>,
+        part: Vec<super::recursion::Read>,
     },
     /// A slot not proven present: an index into a list's rest, a key only
     /// some of a join's arms name. It dispatches, completes and hovers as
@@ -2083,6 +2091,12 @@ pub trait TypeOrder {
     fn ancestry_closed(&self, _class: &str) -> bool {
         false
     }
+    /// Two lists join as their structural merge ([`merge_seqs`]) rather
+    /// than staying arms: a loop head's join, where each pass's list is one
+    /// value seen at another length.
+    fn merges_lists(&self) -> bool {
+        false
+    }
 }
 
 /// A language's rules with no class graph in hand: a class is an instance
@@ -2521,6 +2535,9 @@ fn join_precise(
     if a == b {
         return Some(a.clone());
     }
+    if let Some(node) = super::recursion::join_placeholders(a, b, order) {
+        return Some(node);
+    }
     if order.holds(Subsumption::ClassNameIsClass) {
         match (a, b) {
             (T::RefTagOf { names: Some(c), .. }, other) | (other, T::RefTagOf { names: Some(c), .. })
@@ -2617,7 +2634,9 @@ fn join_precise(
         // literal types. Owner: the array-types design thread.
         (T::Sequence(sa), T::Sequence(sb)) => {
             let (merged, _) = merged_layout(&[sa, sb]);
-            (merged == sa.layout() || merged == sb.layout()).then(|| merge_seqs(&[sa, sb], order, trace))
+            // At a loop head, lists of one form merge at every depth.
+            ((order.merges_lists() && sa.form == sb.form) || merged == sa.layout() || merged == sb.layout())
+                .then(|| merge_seqs(&[sa, sb], order, trace))
         }
         _ if a.is_array_shaped() && b.is_array_shaped() => Some(T::ArrayRef),
         (T::Bool, T::Numeric) | (T::Numeric, T::Bool) if order.holds(Subsumption::BoolIntoNumeric) => {
@@ -2707,7 +2726,36 @@ pub fn merge_list_arms(arms: &[InferredType], order: &dyn TypeOrder) -> Option<I
     if seqs.len() < 2 || seqs.iter().any(|s| s.form != form) {
         return None;
     }
-    Some(merge_seqs(&seqs, order, &mut |_| {}))
+    // The passes also nest what they copy (`push @a, [@a]`): each pass's
+    // copy is a list one longer than the last, so the lists a slot may hold
+    // merge the same way, at every depth, or they grow an arm per pass.
+    Some(merge_seqs(&seqs, &LoopHead(order), &mut |_| {}))
+}
+
+/// The order a loop head joins under: the language's, where lists merge
+/// at every depth (`TypeOrder::merges_lists`).
+struct LoopHead<'o>(&'o dyn TypeOrder);
+
+impl TypeOrder for LoopHead<'_> {
+    fn isa(&self, child: &str, ancestor: &str) -> bool {
+        self.0.isa(child, ancestor)
+    }
+
+    fn common_class(&self, classes: &[&str]) -> Option<String> {
+        self.0.common_class(classes)
+    }
+
+    fn holds(&self, rule: Subsumption) -> bool {
+        self.0.holds(rule)
+    }
+
+    fn ancestry_closed(&self, class: &str) -> bool {
+        self.0.ancestry_closed(class)
+    }
+
+    fn merges_lists(&self) -> bool {
+        true
+    }
 }
 
 /// Sequences merged into one: what a single container's own slots use, and
@@ -2923,9 +2971,11 @@ impl InferredType {
             T::Pending {
                 pass,
                 so_far: Some(t),
+                part,
             } => t.rewrite_in(rw).map(|t| T::Pending {
                 pass: *pass,
                 so_far: Some(Box::new(t)),
+                part: part.clone(),
             }),
             T::ClassName(_)
             | T::FirstParam { .. }

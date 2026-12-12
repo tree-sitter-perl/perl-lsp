@@ -228,8 +228,14 @@ is a `@flow.place` whose `@expr.drill` names the hop: a literal key or
 index as on a read, a `@drill.computed` key (`WriteKey::AnyEntry`, a
 computed key on a map and a computed index on a list, since `$a[$k]` and
 `xs[i]` do not say which) or a `@drill.append` (`$a[] = v`). A call that
-edits a list at an end is `@edit.append` / `@edit.shift` / `@edit.pop`
-over its `@edit.list` (`array_push`, `xs.append(v)`, `xs.pop()`). The
+edits a list or map in place is an `@edit.<what>` over its `@edit.list`:
+`append` / `prepend` a value at an end, `shift` / `pop` one off, `extend`
+by a list's values, `insert` at a position the call computes (`splice`,
+`xs.insert(i, v)`: how many values it holds is unknown after), `clear`,
+`merge` a map's keys (`d.update(e)`), `default` a literal key
+(`d.setdefault('k', v)`) and `reorder` (the sorts: the same values, each
+any of them). Perl's `push` / `unshift` / `shift` / `pop` / `splice` are
+the same deltas (`builtins::list_end_edit`). The
 chain of drills ends at a variable, whose place takes the delta once its
 binding is known, and whose write joins past every construct holding it
 (`FileAnalysis::assemble_joins`'s `PartWrite`s), or at a member, whose
@@ -241,9 +247,7 @@ on each arm of a union and on the known part of an open value.
 Which reads hand a value on is each language's (`@flow.escape`): PHP
 and R copy on pass and assignment, so only PHP's by-reference positions
 (`&$a`, `foreach (… as &$v)`, `use (&$a)`) escape; Python escapes every
-argument, alias, stored element and return. TODO(list-edit-calls) owns
-the edit calls not yet stated (`array_unshift`, `sort`, `extend`,
-`update`, …): the operations layer of the array-types stack.
+argument, alias, stored element and return.
 
 ### Walker emits on `Variable`, projection lives in `resolve_expression_type`
 

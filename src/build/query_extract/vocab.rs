@@ -278,6 +278,9 @@ spelled! {
         /// A name whose value a read hands on by reference (php's `&$a`,
         /// any python argument): whoever holds it may write any key.
         Escape = "escape",
+        /// A target that unpacks the value into its names (`for k, v in
+        /// pairs`): each `Rebind` in it holds its position of the value.
+        Unpack = "unpack",
     }
 }
 
@@ -726,7 +729,7 @@ spelled! {
     /// positional `element`, a `spread` (`*xs`, `...$xs`) whose `value`'s
     /// values splice in where it stands, or a `merge` (`**kw`) whose
     /// `value`'s keys join the literal's.
-    pub enum ShapeCap { Key = "key", Value = "value", Element = "element", Spread = "spread", Merge = "merge" }
+    pub enum ShapeCap { Key = "key", Value = "value", Element = "element", Spread = "spread", Merge = "merge", Each = "each", EachKey = "each_key", Concat = "concat" }
 }
 
 spelled! {
@@ -744,10 +747,28 @@ spelled! {
 }
 
 spelled! {
-    /// A call that edits a list at one of its ends, by what it does: the
-    /// `list` it edits and, for an append, each `value` it adds (one match
-    /// per value). The call is the edit's capture.
-    pub enum EditCap { Append = "append", Shift = "shift", Pop = "pop", List = "list", Value = "value" }
+    /// A call that edits a list or map in place, by what it does: the
+    /// `list` it edits and each `value` it adds or merges in (one match per
+    /// value). The call is the edit's capture: `append` / `prepend` a value
+    /// at an end, `shift` / `pop` one off, `extend` by a list's values,
+    /// `insert` at a computed position (with or without a value), `clear`
+    /// every entry, `merge` a map's keys, `reorder` the values, `default`
+    /// the literal `key` to the value where the key is missing.
+    pub enum EditCap {
+        Append = "append",
+        Prepend = "prepend",
+        Shift = "shift",
+        Pop = "pop",
+        Extend = "extend",
+        Insert = "insert",
+        Clear = "clear",
+        Merge = "merge",
+        Reorder = "reorder",
+        Default = "default",
+        List = "list",
+        Value = "value",
+        Key = "key",
+    }
 }
 
 spelled! {
