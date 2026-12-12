@@ -702,6 +702,37 @@ impl<'a> Builder<'a> {
                 AccessKind::Read,
                 Some(crate::model::file_analysis::RefBinding::Function { package: owner }),
             );
+        } else {
+            let span = node_to_span(node);
+            self.deferred_barewords.push(DeferredBareword {
+                name: name.to_string(),
+                package: pkg,
+                span,
+                scope: self.current_scope(),
+                evaluated_before: self.evaluated_before_span(span),
+            });
+        }
+    }
+
+    /// The deferred barewords that name a sub of their package now that the
+    /// plugins' pattern emissions are in: each earns the `FunctionCall` ref
+    /// the walk would have given it, in the scope it was written in.
+    pub(super) fn resolve_deferred_barewords(&mut self) {
+        for d in std::mem::take(&mut self.deferred_barewords) {
+            if self.callables_declared(Some(d.package.as_str()), &d.name).is_empty() {
+                continue;
+            }
+            self.refs.push(Ref {
+                kind: RefKind::FunctionCall,
+                span: d.span,
+                scope: d.scope,
+                target_name: d.name,
+                access: AccessKind::Read,
+                binding: Some(crate::model::file_analysis::RefBinding::Function { package: d.package }),
+                folded_from: None,
+                arg_count: None,
+                evaluated_before: d.evaluated_before,
+            });
         }
     }
 

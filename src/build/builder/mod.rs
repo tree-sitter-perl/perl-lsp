@@ -190,6 +190,16 @@ struct ReturnInfo {
 }
 
 
+/// A value-position bareword the walk couldn't bind to a sub yet
+/// (`Builder::deferred_barewords`).
+struct DeferredBareword {
+    name: String,
+    package: String,
+    span: Span,
+    scope: ScopeId,
+    evaluated_before: Option<Box<Span>>,
+}
+
 /// A plugin's `VarHolds`: `variable`, in the innermost scope holding `at`,
 /// holds the value of the expression at `value`. Resolved once every scope
 /// exists (plugin dispatch runs before a call's arguments are walked).
@@ -395,6 +405,11 @@ struct Builder<'a> {
     /// a usage of the constant sub, so it earns a `FunctionCall` ref back to
     /// the def (rule #7). Recognized by set membership, never by name pattern.
     declared_constants: std::collections::HashMap<String, std::collections::HashSet<String>>,
+    /// Value-position barewords that named no sub when the walk reached
+    /// them, with the package in force and the ref they would earn. A
+    /// plugin's pattern emissions (Exception::Class `alias` subs) land
+    /// after the walk, so `resolve_deferred_barewords` asks again then.
+    deferred_barewords: Vec<DeferredBareword>,
     /// Export-list member token sites: (member name, span, enclosing package).
     /// Each member of `@EXPORT` / `@EXPORT_OK` / `%EXPORT_TAGS` value arrays
     /// that names a local sub earns a `FunctionCall` ref to that sub, emitted
