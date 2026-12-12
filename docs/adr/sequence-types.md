@@ -313,7 +313,10 @@ its arm there.
 A range (`A .. B`) is closed syntax: one `Numeric` per step (`String` when
 both ends are string literals), its length computed when both ends are
 written whole numbers, else unknown. Read as one value, a range is the
-flip-flop and a repetition a string, so neither is a list there.
+flip-flop and a repetition a string, so neither is a list there. Read as
+one value, a list operator gives what its builtin row states, through the
+scalar operator (`return-expr.md` §Demand): `map`, `grep`, `keys` and
+`values` their count, `reverse` a string, `sort` nothing typed.
 
 ### Top-level scripts seed `current_package = Some("main")`
 

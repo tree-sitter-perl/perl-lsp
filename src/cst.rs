@@ -310,6 +310,7 @@ pub(crate) fn assigns_list(assign: Node) -> bool {
             | Kind::Hash
             | Kind::ParenthesizedExpression
             | Kind::ListExpression
+            | Kind::StubExpression
             | Kind::SliceExpression
             | Kind::KeyvalExpression
             | Kind::ArrayDerefExpression
