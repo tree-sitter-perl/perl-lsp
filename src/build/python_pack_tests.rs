@@ -2828,6 +2828,34 @@ def f(xs: set[int], it: Iterator[str], b: Bag):
     assert_eq!(shown("i", 15, 8), "Item");
 }
 
+#[test]
+fn literals_have_shapes_and_subscripts_drill() {
+    let src = "\
+def f(b: list[int]):
+    a = [1, 'x']
+    t = (1, 'a')
+    d = {'k': 1, 'j': 'x'}
+    x = d['k']
+    y = a[1]
+    z = t[-1]
+    s = [*b, 'q']
+    u = s[-1]
+    e = {**d, 'n': 2}
+    n = e['n']
+    w = a[i]
+    pass
+";
+    let fa = py_in(src, None);
+    let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(12, 4)).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(shown("x"), "Numeric");
+    assert_eq!(shown("y"), "String");
+    assert_eq!(shown("z"), "String");
+    assert_eq!(shown("u"), "String");
+    assert_eq!(shown("n"), "Numeric");
+    assert_eq!(shown("w"), "");
+    assert_eq!(shown("t"), "tuple[Numeric, String]");
+}
+
 /// A name's spelling states its role: a leading underscore marks a method
 /// or class attribute internal, double underscores on both sides name what
 /// the runtime calls. Neither is a hook and internal both.

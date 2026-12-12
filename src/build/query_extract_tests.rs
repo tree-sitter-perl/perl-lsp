@@ -722,6 +722,19 @@ fn r_data_frame_columns_are_static_keys() {
     }
 }
 
+/// A list's named entries carry their values, and `x$k`, `x[["k"]]` and
+/// `x[[1]]` drill into it.
+#[test]
+fn r_list_entries_carry_values_and_subscripts_drill() {
+    let src = "x <- list(a = 1, b = \"s\")\ny <- x$b\nz <- x[[\"a\"]]\nv <- list(1, \"s\")\nw <- v[[2]]\nlater <- 1\n";
+    let (fa, _, _) = r_fa(src);
+    let end = tree_sitter::Point { row: 5, column: 0 };
+    use crate::model::file_analysis::InferredType;
+    assert_eq!(fa.inferred_type_via_bag("y", end), Some(InferredType::String));
+    assert_eq!(fa.inferred_type_via_bag("z", end), Some(InferredType::Numeric));
+    assert_eq!(fa.inferred_type_via_bag("w", end), Some(InferredType::String));
+}
+
 /// Which callees construct a keyed value and which import is the
 /// document's word: a named argument to any other call is no key, and a
 /// call of any other name imports nothing.

@@ -307,8 +307,16 @@ pub enum ExprCap {
     /// sites say (php's and python's `yield`). A declared return still
     /// answers first.
     ReturnClass,
-    /// A keyed-value constructor call; `@shape.*` join it by span.
-    Shape,
+    /// A container literal (`[1, 'a' => 2]`, `{'k': v}`, `(a, b)`,
+    /// `list(a = 1)`): its entries are the `@shape.*` captures of every
+    /// match on the same node, one entry per match. With no entries it is
+    /// the list (`@expr.shape.list`) or the map (`@expr.shape.map`) its
+    /// kind makes.
+    Shape(ShapeKind),
+    /// A subscript read (`xs[0]`, `$a['k']`): its `@drill.*` captures
+    /// share the match. A key or index that is not a literal drills
+    /// nothing.
+    Drill,
     /// A member value read (`recv.field`): its `@member.recv` and
     /// `@ref.member.value` share the match.
     Member,
@@ -710,7 +718,24 @@ spelled! {
 }
 
 spelled! {
-    pub enum ShapeCap { Key = "key" }
+    /// One entry of a `@expr.shape` literal, one match each: a literal
+    /// `key` with its `value` (a `value` alone has a computed key), a
+    /// positional `element`, a `spread` (`*xs`, `...$xs`) whose `value`'s
+    /// values splice in where it stands, or a `merge` (`**kw`) whose
+    /// `value`'s keys join the literal's.
+    pub enum ShapeCap { Key = "key", Value = "value", Element = "element", Spread = "spread", Merge = "merge" }
+}
+
+spelled! {
+    /// What an empty container literal is.
+    pub enum ShapeKind { List = "list", Map = "map" }
+}
+
+spelled! {
+    /// A `@expr.drill`'s parts: the collection (`base`), and a literal
+    /// `key`, a zero-based `index` (negative from the end) or a one-based
+    /// `ordinal` (R's `x[[1]]`).
+    pub enum DrillCap { Base = "base", Key = "key", Index = "index", Ordinal = "ordinal" }
 }
 
 spelled! {
@@ -879,6 +904,7 @@ pub enum Capture {
     Arity(ArityCap),
     Domain(DomainCap),
     Shape(ShapeCap),
+    Drill(DrillCap),
     Cmd(CmdCap),
     /// A pointer/reference declarator chain, peeled to its leaf.
     NestedTarget,
@@ -1027,7 +1053,8 @@ impl Capture {
             ["expr", "read", "var", "name"] => C::Expr(ExprCap::ReadVarName),
             ["expr", "return", "value"] => C::Expr(ExprCap::ReturnValue),
             ["expr", "return", "class"] => C::Expr(ExprCap::ReturnClass),
-            ["expr", "shape"] => C::Expr(ExprCap::Shape),
+            ["expr", "shape", k] => C::Expr(ExprCap::Shape(ShapeKind::parse(k)?)),
+            ["expr", "drill"] => C::Expr(ExprCap::Drill),
             ["expr", "member"] => C::Expr(ExprCap::Member),
             ["expr", "construct"] => C::Expr(ExprCap::Construct),
             ["expr", "class"] => C::Expr(ExprCap::Class),
@@ -1047,6 +1074,7 @@ impl Capture {
             ["arity", k] => C::Arity(ArityCap::parse(k)?),
             ["domain", k] => C::Domain(DomainCap::parse(k)?),
             ["shape", k] => C::Shape(ShapeCap::parse(k)?),
+            ["drill", k] => C::Drill(DrillCap::parse(k)?),
             ["cmd"] => C::Cmd(CmdCap::Name),
             ["cmd", k] if !k.is_empty() => C::Cmd(CmdCap::parse(k)?),
             ["nested", "target"] => C::NestedTarget,
@@ -1109,7 +1137,8 @@ impl fmt::Display for Capture {
             C::Expr(ExprCap::ReadVarName) => f.write_str("expr.read.var.name"),
             C::Expr(ExprCap::ReturnValue) => f.write_str("expr.return.value"),
             C::Expr(ExprCap::ReturnClass) => f.write_str("expr.return.class"),
-            C::Expr(ExprCap::Shape) => f.write_str("expr.shape"),
+            C::Expr(ExprCap::Shape(k)) => write!(f, "expr.shape.{k}"),
+            C::Expr(ExprCap::Drill) => f.write_str("expr.drill"),
             C::Expr(ExprCap::Member) => f.write_str("expr.member"),
             C::Expr(ExprCap::Construct) => f.write_str("expr.construct"),
             C::Expr(ExprCap::Class) => f.write_str("expr.class"),
@@ -1129,6 +1158,7 @@ impl fmt::Display for Capture {
             C::Arity(k) => write!(f, "arity.{k}"),
             C::Domain(k) => write!(f, "domain.{k}"),
             C::Shape(k) => write!(f, "shape.{k}"),
+            C::Drill(k) => write!(f, "drill.{k}"),
             C::Cmd(k) => family(f, "cmd", k.spelling()),
             C::NestedTarget => f.write_str("nested.target"),
             C::Qualifier => f.write_str("qualifier"),
