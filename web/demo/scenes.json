@@ -37,6 +37,16 @@
       {"id":"rec-complete","title":"Keys, one entry along","note":"Past ->{next} the value is an entry again, and its keys complete.","file":"lib/Shop/Backlog.pm","on":"{attempts}++","action":"complete","expect":{"text":"order"}},
       {"id":"rec-def","title":"A key, two entries along","note":"order is read two entries down the list and still goes to the key entry() wrote.","file":"lib/Shop/Backlog.pm","on":"{order};","action":"definition","expect":{"lands":["lib/Shop/Backlog.pm","order    => $self"]}}
     ] },
+    { "group": "Lists", "scenes": [
+      {"id":"list-push","title":"A list push fills","note":"Each push adds an item, so @basket is a list of Shop::Item.","file":"lists.pl","on":"@basket) {","action":"hover","expect":{"text":"Shop::Item"}},
+      {"id":"list-index","title":"An element by its index","note":"$basket[0] is the first item pushed.","file":"lists.pl","on":"$first = ","action":"hover","expect":{"text":"type: Shop::Item"}},
+      {"id":"list-loop","title":"The loop variable","note":"for walks the list, so $item is a Shop::Item.","file":"lists.pl","on":"$item->name","action":"hover","expect":{"text":"type: Shop::Item"}},
+      {"id":"list-map","title":"map builds a list of shapes","note":"One hash per item, so an element has a sku and a quantity.","file":"lists.pl","on":"$line = ","action":"hover","expect":{"text":"quantity: Numeric"}},
+      {"id":"list-shift","title":"shift takes the first one","note":"shift gives the element it takes off the front.","file":"lists.pl","on":"$next = ","action":"hover","expect":{"text":"type: Shop::Item"}},
+      {"id":"list-count","title":"A list as one value","note":"Read where one value is asked, a list is how many it holds.","file":"lists.pl","on":"$left = ","action":"hover","expect":{"text":"type: Numeric"}},
+      {"id":"list-tuple","title":"Each in its place","note":"@receipt holds a string, then an item. shift takes the string and pop the item.","file":"lists.pl","on":"$pot ","action":"hover","expect":{"text":"type: Shop::Item"}},
+      {"id":"list-dbic","title":"Every row of a relationship","note":"all() returns the reviews, so the loop variable is a review row.","file":"catalog.pl","on":"$review->body","action":"hover","expect":{"text":"type: Shop::Schema::Result::Review"}}
+    ] },
     { "group": "Navigation", "scenes": [
       {"id":"def","title":"Go to definition, across files","note":"From the call into lib/Shop/Util.pm.","file":"app.pl","on":"format_price(","action":"definition","expect":{"lands":["lib/Shop/Util.pm","sub format_price"]}},
       {"id":"role","title":"A method from a role","note":"describe() is not in Shop::Item; it comes from the role it consumes.","file":"app.pl","on":"$book->describe","offset":7,"action":"definition","expect":{"lands":["lib/Shop/Role/Describable.pm","sub describe"]}},

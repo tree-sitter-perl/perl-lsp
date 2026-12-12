@@ -180,6 +180,9 @@ impl<'a> Builder<'a> {
         // What a reference is, named for the variable it was asked of (a
         // comparison of it to a literal guards that variable), and, where
         // its string can name a class, an edge to the operand that says which.
+        if self.reads_as_count(node) {
+            return Some(WitnessPayload::InferredType(InferredType::Numeric));
+        }
         let at = node.start_position();
         if let Some((via, operand)) = crate::cst::ref_tag_operand(node, self.source, |n| self.ref_tag_fn(n, at)) {
             let subject = self.ref_tag_call(node)
@@ -327,6 +330,31 @@ impl<'a> Builder<'a> {
                 step: crate::model::witnesses::ProjectionStep::ArrayIndex(0),
             }),
 
+            // `shift @q` / `pop @q` gives the slot it takes off.
+            Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
+                if self.list_end_take(node).is_some() =>
+            {
+                let (array, index) = self.list_end_take(node)?;
+                self.emit_expr_witness(array);
+                Some(WitnessPayload::Projected {
+                    base: WitnessAttachment::Expr(node_to_span(array)),
+                    step: crate::model::witnesses::ProjectionStep::ArrayIndex(index),
+                })
+            }
+            // `scalar EXPR` is its operand read as one value.
+            Kind::Func1opCallExpression
+                if self.builtin_call_name(node).is_some_and(|n| crate::model::builtins::gives_operand_as_one_value(&n)) =>
+            {
+                let operand = node.elements().next()?;
+                self.emit_expr_witness(operand);
+                Some(WitnessPayload::Edge(WitnessAttachment::Expr(node_to_span(operand))))
+            }
+
+            // TODO(scalar-reverse): `reverse` read as one value joins its
+            // operands into one reversed string (`my $s = reverse $x`); it is
+            // typed as the list whatever the demand. Rule: under a scalar
+            // demand the list operator gives what the builtin table says it
+            // gives as one value.
             // `map` / `grep` / `sort` over a list, `keys` / `values` /
             // `each` / `reverse` over what they are given: a list made from
             // that one, at the read.
@@ -893,6 +921,37 @@ impl<'a> Builder<'a> {
         })))
     }
 
+    /// The call that edits the array `node` hands it (`shift @q`): the
+    /// call reads its operand before its own edit lands, so the read skips
+    /// the call.
+    fn edited_after_read(&self, node: Node<'a>) -> Option<Span> {
+        let call = self.syntax.parent(node)?;
+        let edits = self.builtin_call_name(call).is_some_and(|n| crate::model::builtins::modifies_its_array_argument(&n));
+        (edits && crate::cst::nth_element(call, 0) == Some(node)).then(|| node_to_span(call))
+    }
+
+    /// A `shift` / `pop` of a named array and the index of the slot it
+    /// takes (`@_`'s are the argument window's, `is_shift_call`).
+    fn list_end_take(&self, node: Node<'a>) -> Option<(Node<'a>, i32)> {
+        let index = crate::model::builtins::takes_list_end(&self.builtin_call_name(node)?)?;
+        let array = crate::cst::nth_element(node, 0)?;
+        matches!(array.kind_of(), Kind::Array | Kind::ArrayDerefExpression).then_some((array, index))
+    }
+
+    /// An array or hash read as one value where the code around it asks
+    /// for one (`my $n = @q`, `if (@q)`, `scalar @q`): its count. A string
+    /// it is written inside joins it instead, and a builtin that edits or
+    /// views what it is handed (`shift @q`, `keys %h`) takes it whole.
+    fn reads_as_count(&self, node: Node<'a>) -> bool {
+        use crate::model::witnesses::{CallDemand, ScalarReads, SiteDemand};
+        self.scalar_reads(node) == ScalarReads::Count
+            && !self.syntax.parent(node).is_some_and(|p| {
+                p.is(Kind::InterpolatedStringLiteral)
+                    || self.builtin_call_name(p).is_some_and(|n| crate::model::builtins::takes_the_container_itself(&n))
+            })
+            && self.call_demand(node) == Some(SiteDemand::Is(CallDemand::Scalar))
+    }
+
     /// A call to a builtin list operator or view and the one value it is
     /// given (`keys %h`, `reverse(@xs)`). `reverse` over several values
     /// reverses them all, so its operand is the whole argument list.
@@ -1039,7 +1098,7 @@ impl<'a> Builder<'a> {
             });
             // A read the source places after a statement it runs before
             // must not see that statement's writes (`$x = f($x) if defined $x`).
-            if let Some(stmt) = reads_binding.then(|| self.runs_before(node)).flatten() {
+            if let Some(stmt) = reads_binding.then(|| self.runs_before(node).or_else(|| self.edited_after_read(node))).flatten() {
                 self.push_witness(Witness {
                     attachment: WitnessAttachment::Expr(span),
                     source: WitnessSource::Builder("evaluation_order".into()),
