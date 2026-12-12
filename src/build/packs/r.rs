@@ -16,6 +16,7 @@ pub fn r_pack() -> LangPack {
         // A logical is a number in arithmetic (`TRUE + 1` is 2).
         lattice: crate::model::file_analysis::LatticeRules::new(&[crate::model::file_analysis::Subsumption::BoolIntoNumeric]),
         type_display: |tag| (tag == "Undef").then_some("NULL"),
+        carrier_display: crate::model::conventions::engine_carriers,
         shape_name: |raw| raw.to_string(),
         default_name: |_, _| None,
         annot_type: |_| None,

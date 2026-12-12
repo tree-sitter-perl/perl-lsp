@@ -9,29 +9,135 @@ integration).
 
 ## Decisions worth keeping
 
-### `Sequence(Vec<InferredType>)` is an `InferredType` variant
+### `Sequence(Seq)` is an `InferredType` variant
 
 ```rust
-pub enum InferredType {
-    // … existing variants
-    Sequence(Vec<InferredType>),
-}
-
-impl InferredType {
-    pub fn element_at(&self, i: i32) -> Option<&InferredType>;
+pub struct Seq {
+    slots: SharedSeq, // prefix, then the rest group, then the suffix
+    rest: u32,        // how many slots the rest group is; 0 = exact length
+    suffix: u32,
+    pub form: ListForm, // values (`@a`, `(1, 2)`) or a reference (`[…]`)
 }
 ```
 
-One variant covers `@arr` and `[a, b, c]` — no Array vs ArrayRef
-carrier distinction. Perl's list-vs-scalar context is a property
-of the *expression's evaluation context*, not the contained data.
-The spike ships tuple shape only; the residual phases extend the
-payload to the full lattice (`Empty` / `Homogeneous` / `Tuple` /
-`CycleTuple` / `Heterogeneous`).
+A positional container is a prefix, a rest group repeated any number of
+times, and a suffix. The slots are one shared list, so a walk over a
+sequence's parts is one walk over one list; `prefix()`, `rest()` and
+`suffix()` slice it. `form` is set where the value is produced: a list,
+`@a` and `return @rows` are values, `[…]` and `\@a` are a reference; it
+is what a list read counts by. `ArrayRef` stays the one spelling of an
+array nothing is known about.
 
 Placed at the END of `InferredType` so cached-blob bincode variant
 indices stay stable; new variants always go at the end and bump
 `EXTRACT_VERSION`.
+
+### Sequences absorb; they merge only past the union cap
+
+The containers follow the union ruling: below the cap of 4, arms that
+nothing sits above stay arms. So two sequences join in three steps
+(`types.rs::join_precise`, `merge_seqs`, `merge_sequence_arms`):
+
+1. **Absorb.** One side whose layout admits the other's takes it in, slot
+   by slot: a list admits a tuple, two tuples of one length are one tuple
+   (`(Int, Str)` and `(Str, Int)` join to `(Int|Str, Int|Str)`, as two
+   hashes with one key set join key by key), `ArrayRef` admits every
+   sequence. "Admits" is "the structural merge of the two has this side's
+   layout" (prefix, rest group and suffix lengths, `merged_layout`).
+2. **Otherwise two arms**, lengths intact: `(A, B) | (A, B, C)`. Reads
+   distribute over arms, so a destructuring or an index reads the join of
+   what each arm answers.
+3. **Past the cap, merge.** Where a union of more than 4 arms widened to
+   `Unknown`, its sequence arms of one form merge into one (traced as
+   `Widening::Sequences`), so the answer stays a typed sequence.
+
+Which of the three a join takes is read off the layouts alone, never off
+what the slots hold. A recursion's join is solved on its shapes' heads
+first, each slot a placeholder (`recursion.rs::Graph::join_skel`), so a
+head that depended on its slots would be one head there and another once
+the slots are known: the join of two recursions through a list would not
+be the value joining them again gives, and a loop's passes
+(`rechase_recurring`, `pass_round_loop`) would never agree. Every head the
+join builds is a function of its arms' heads.
+
+The structural merge: exact tuples of one length merge slot by slot;
+otherwise the common prefix and the common suffix merge slot by slot and
+everything between (a longer side's extra slots, every rest) is the rest,
+group slot by group slot where every side holding anything there is a rest
+of one group size over the same prefix and suffix, else one slot joining
+all of it. A slot nothing types is an `Unknown` slot, so its neighbours keep
+their types; a rest of one unknown slot and nothing else is `ArrayRef`. A
+list's values and a reference to one (`form`) never merge: they stay two
+arms. A tuple that grows a slot per loop pass or call level (`sub ones {
+$n ? (1, ones($n - 1)) : () }`) is stopped by this join, not by a cap:
+arms up to 4, then a prefix and a rest.
+
+A written literal keeps every slot, as a hash literal keeps every key: it
+is built only when something reads it. Only a prefix an operation computes
+(`map`, `x`, a range, a concatenation) is capped, at 64 slots, through one
+capped constructor.
+
+### Proven and hoped-for slots
+
+`Hopefully<T>` marks a slot not proven present: a key only some join arms
+name (`{id} | {id, name}` reads `{ id: Int, name: Hopefully<Str> }`, joined
+with the other side's rest value when it has one), and the reads that go
+past what a length proves. It dispatches, completes and hovers as `T`
+(`class_name`, `receiver_arms`), a `defined` guard strips it
+(`defined_part`), and joined with `T` it stays `Hopefully<T>`; joined with
+undef it is `Optional<T>`, which says more. It is never a setting's doing:
+the strict reading is the opt-in lints `unchecked-index` /
+`unchecked-key`, which read the mark, and the type is the same with the
+lints on or off. An optional shape key (`array{a?: int}`, `NotRequired`) is
+a key whose slot holds `Hopefully<T>`, not a flag.
+
+### Reads
+
+All of them live in `model/file_analysis/list_reads.rs`.
+
+- **An index** (`Seq::element_at`): a prefix slot is proven `T`; past the
+  prefix the read reaches the rest slot at that place in the group, and
+  every suffix slot that could land there, as `Hopefully<…>`. Past either
+  end of an exact tuple it reads `Undef`. A negative index reads a suffix
+  slot as proven; past the suffix it reaches the rest and the prefix slots
+  that end could fall on, hoped for.
+- **A key** (`key_value`): a named key is proven; a key the shape does not
+  name reads its rest's value, hoped for, where the rest says more than
+  `Unknown`. Through a hoped-for container both are hoped for.
+- **`Element` / `Key`** (iteration): any slot's value, or a keyed shape's
+  values; positions are `Numeric`, a keyed shape's keys `String` joined
+  with its rest's key. The list is there when it is iterated, so neither
+  is hoped for.
+- **`Tail(n)`**: the list from slot `n` on, the slurpy target of
+  `my ($a, @rest) = …` (`Extraction::Slurpy(n)`). Past the prefix one rest
+  slot holds anything the rest or the suffix may.
+
+**Measuring.** The build records one entry per written element; the read
+measures them (`Seq::measured`). A list of values (`@a`, `return (1, 2)`,
+`return @rows`) splices its slots in, a hash of values (`%h`) its pairs,
+and a reference (`[…]`, `{…}`, `\@a`) or anything else is one value.
+After an entry of unknown length the rest are a suffix; after two, one
+rest slot holds what lies between. Array literals, paren lists and the
+argument window `@_` (`passed_window`) are all measured, so `f(@pair)`
+places its arguments where Perl does. `list_values` is the same count
+read where a list is read (`list-in-pairs`): a list of values its length,
+a hash twice its keys, one of unknown length `Even` for pairs or `Any`.
+An entry whose type says nothing counts as one
+(`TODO(unmeasured-call-entries)`).
+
+### Each language writes its containers
+
+A label asks the language how it writes a container
+(`LanguageConventions::carrier_spelling`, reached by the renderer through
+`TypeWords::carrier`), by kind: a list of one type (no prefix or suffix, a
+one-slot rest), a tuple (exact, non-empty), a map (no named keys, a typed
+rest) and a keyed shape. PHP writes `list<int>`, `array{int, string}`,
+`array<string, int>`, `array{id: int}`; Python `list[int]`,
+`tuple[int, str]`, `dict[str, int]`; Perl `ArrayRef[Int]` and
+`HashRef[Int]`. A kind a language has no spelling for keeps the engine's
+(`Sequence<…>`, `{ k: … }`), and so does every other layout (a prefix with a
+rest). The formal line hover adds beside a named recursion uses the same
+spellings, so the two differ only in their back-references.
 
 ### Walker emits on `Variable`, projection lives in `resolve_expression_type`
 
@@ -41,7 +147,7 @@ witness per array, deferred to a post-fold pass
 resolvable by the time each contribution is queried.
 
 `resolve_expression_type` gains an `array_element_expression` arm
-that queries the array's witness and projects via `element_at`.
+that queries the array's witness and projects via `element`.
 Cursor-context completion falls back to this arm when no witness is
 recorded at the node's span; `method_call_invocant_classes` (hover,
 dispatch) reads the same witness tree-free, through

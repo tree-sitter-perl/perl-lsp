@@ -20,6 +20,8 @@ pub mod codes {
     pub const RESOLVED_BY_WIDENING: &str = "resolved-by-widening";
     pub const READONLY_WRITE: &str = "readonly-write";
     pub const LIST_IN_PAIRS: &str = "list-in-pairs";
+    pub const UNCHECKED_INDEX: &str = "unchecked-index";
+    pub const UNCHECKED_KEY: &str = "unchecked-key";
 }
 
 /// `list-in-pairs`: a call among a call's key/value arguments that gives
@@ -189,6 +191,14 @@ pub struct DiagnosticOptions {
     /// strict 'vars'` rejects), which is on by default. Spelled as an
     /// opt-out so every field keeps the all-off default.
     pub disable_missing_declaration: bool,
+    /// Fire `unchecked-index`: an unguarded deref of a value read at an
+    /// index the list may not reach (`Hopefully<T>` from a rest slot). Off
+    /// by default; the type says `Hopefully` either way.
+    pub unchecked_index: bool,
+    /// Fire `unchecked-key`: an unguarded deref of a value read at a key
+    /// the shape may lack (through a map's rest, or written on some paths
+    /// only). Off by default.
+    pub unchecked_key: bool,
 }
 
 impl DiagnosticOptions {
@@ -206,6 +216,8 @@ impl DiagnosticOptions {
             redundant_guard: has("--redundant-guard"),
             deref_shape: has("--deref-shape"),
             disable_missing_declaration: has("--disable-missing-declaration"),
+            unchecked_index: has("--unchecked-index"),
+            unchecked_key: has("--unchecked-key"),
         }
     }
 }
@@ -688,6 +700,30 @@ fn collect_diagnostics_once(
                     ),
                     ..Default::default()
                 });
+            }
+            InferredType::Hopefully(_) if site.dies_on_undef => {
+                use crate::model::file_analysis::HopedRead;
+                let lint = match analysis.hoped_read(&site.subject, site.span.start) {
+                    Some(HopedRead::Index) if options.unchecked_index => Some((codes::UNCHECKED_INDEX, "an index the list may not reach")),
+                    Some(HopedRead::Key) if options.unchecked_key => Some((codes::UNCHECKED_KEY, "a key the hash may lack")),
+                    _ => None,
+                };
+                if let Some((code, read)) = lint {
+                diagnostics.push(Diagnostic {
+                    range: span_to_range(site.span),
+                    severity: Some(DiagnosticSeverity::INFORMATION),
+                    code: Some(NumberOrString::String(code.into())),
+                    source: Some("perl-lsp".into()),
+                    data: Some(serde_json::json!({ "receiver": site.receiver })),
+                    message: format!(
+                        "'{}' was read at {}, so it may be undef; {} on it could die — guard with `defined`",
+                        site.receiver,
+                        read,
+                        site.form.access_phrase(),
+                    ),
+                    ..Default::default()
+                });
+                }
             }
             _ => {}
         }

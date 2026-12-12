@@ -21,10 +21,11 @@ supplies its sources.
    php from `@flow.slot` on a `list_literal` (queries/php/skeleton.scm),
    with the slot's position counted over the list text's top-level commas
    so `[, $b] = …` lands on index 1. A slurpy tail is
-   `Extraction::Slurpy(n)`: only `my (@all) = …` (position 0, an array
-   target) IS the source and takes the whole-source edge; a tail from a
-   later position (`my ($a, @rest) = …`) has no projection step and stays
-   untyped rather than claiming the whole source's lattice.
+   `Extraction::Slurpy(n)`: `my (@all) = …` (position 0, an array
+   target) IS the source and takes the whole-source edge; an array tail
+   from a later position (`my ($a, @rest) = …`) projects
+   `ProjectionStep::Tail(n)` (`docs/adr/sequence-types.md` §Reads). A
+   hash tail (`my ($self, %o) = @_`) stays untyped.
 
 2. **Sources are tuples: `InferredType::Sequence(Vec<T>)` with a type
    PER SLOT.** The same variant is also the homogeneous-sequence carrier

@@ -1607,6 +1607,11 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
                     file_analysis::Widening::Top { members } => {
                         serde_json::json!({ "kind": "Top", "members": fmt(members) })
                     }
+                    file_analysis::Widening::Sequences { members, to } => serde_json::json!({
+                        "kind": "Sequences",
+                        "members": fmt(members),
+                        "to": file_analysis::format_inferred_type(to),
+                    }),
                 })
                 .collect()
         };

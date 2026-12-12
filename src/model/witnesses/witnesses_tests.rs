@@ -1284,7 +1284,7 @@ fn an_element_of_a_mixed_sequence_is_any_of_its_values() {
     };
     let cat = InferredType::ClassName("Cat".into());
     let bird = InferredType::ClassName("Bird".into());
-    push(&mut bag, var("@pets"), WitnessPayload::InferredType(InferredType::Sequence(vec![cat.clone(), bird.clone()].into())));
+    push(&mut bag, var("@pets"), WitnessPayload::InferredType(InferredType::Sequence(crate::model::file_analysis::Seq::tuple(vec![cat.clone(), bird.clone()].into(), crate::model::file_analysis::ListForm::Values))));
     push(&mut bag, var("$p"), WitnessPayload::Projected { base: var("@pets"), step: ProjectionStep::Element });
     let p = var("$p");
     let q = ReducerQuery::new(&p, FrameworkFact::Plain, None);

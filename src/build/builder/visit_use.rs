@@ -1533,7 +1533,7 @@ impl<'a> Builder<'a> {
             // is the empty closed shape.
             if let Some(vt) = self.get_var_text_from_lhs(left) {
                 if vt.starts_with('%') {
-                    inferred = Some(self.hash_literal_payload(right));
+                    inferred = Some(self.hash_literal_payload(right, crate::model::file_analysis::ListForm::Values));
                 } else if vt.starts_with('@') {
                     inferred = self.list_literal_payload(right);
                 }

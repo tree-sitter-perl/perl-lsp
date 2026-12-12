@@ -14,7 +14,9 @@ Every diagnostic routes through one of two `FileAnalysis` reads:
 
 - **`deref_receiver_sites`** — every deref whose receiver is a variable
   or a part of one (a `Subject`), paired with the receiver's narrowed type
-  at the use point. `undef-deref` (D1), `optional-deref` (D2), and
+  at the use point. `undef-deref` (D1), `optional-deref` (D2),
+  `unchecked-index` / `unchecked-key` (a `Hopefully<T>` receiver, coded by
+  the read that left it, `FileAnalysis::hoped_read`), and
   `deref-shape-mismatch` (D6) are filters over this one stream. Method-call
   and `$x->{k}` receivers come from refs; array (`$x->[i]`), code
   (`$x->()`) and through-a-place hash (`$x->{a}{k}`) derefs carry no ref
@@ -52,8 +54,8 @@ store and dies only where both would. The builder decides it where the
 hints are in force and mints it on the site; elsewhere the element derefs
 stay in the stream for D6.
 Everything else ships behind a default-off `DiagnosticOptions` flag
-(`optionalDeref`, `redundantGuard`, `derefShape`,
-`unresolvedMethodCrossFile`), mirrored as `--…` CLI flags. They graduate
+(`optionalDeref`, `redundantGuard`, `derefShape`, `uncheckedIndex`,
+`uncheckedKey`, `unresolvedMethodCrossFile`), mirrored as `--…` CLI flags. They graduate
 to default-on per code once the gold substrate and real projects show no
 false-positive flood; `unresolvedMethodCrossFile` promotes last, because
 cross-file classes carry the codegen/XS methods the static walker can't

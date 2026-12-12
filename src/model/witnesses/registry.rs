@@ -1839,12 +1839,24 @@ fn passed_window(
         return unresolved();
     }
     let known = if q.receiver().is_some() { known } else { &[] };
-    let passed = q.receiver().iter().chain(q.args().iter());
-    let past: Vec<InferredType> = passed.skip(from as usize + known.len()).cloned().collect();
-    if past.is_empty() {
+    // The window holds the values the call passes: an array argument
+    // splices its values in, so places are counted on the measured list.
+    let order = super::reducers::class_order(q);
+    let passed = crate::model::file_analysis::Seq::measured(
+        q.receiver().iter().chain(q.args().iter()).cloned().collect(),
+        crate::model::file_analysis::ListForm::Values,
+        order,
+    );
+    let past = passed.tail(from as usize + known.len(), order);
+    if past.slots().is_empty() {
         return unresolved();
     }
-    ReturnExpr::Concrete(InferredType::Sequence(known.iter().cloned().chain(past).collect()))
+    ReturnExpr::Concrete(InferredType::Sequence(crate::model::file_analysis::Seq::new(
+        known.iter().cloned().map(crate::model::file_analysis::Held::new).chain(past.prefix().iter().cloned()).collect(),
+        past.rest().to_vec(),
+        past.suffix().to_vec(),
+        crate::model::file_analysis::ListForm::Values,
+    )))
 }
 
 fn receiver_key(r: &Option<InferredType>) -> Option<String> {
@@ -3813,6 +3825,14 @@ impl ReducerRegistry {
         // Grown shapes, keyed by the raw index of the delta they stand at.
         let mut grown: Vec<(usize, InferredType)> = Vec::new();
         let mut current: Option<InferredType> = None;
+        // The passes the value under the segment may be, which the shape
+        // grown from it still may be (`InferredType::passes_standing`).
+        let mut passes: Option<InferredType> = None;
+        let order = class_order(q);
+        let beside = |t: InferredType, passes: &Option<InferredType>| match passes {
+            Some(p) => crate::model::file_analysis::join(&t, p, order),
+            None => t,
+        };
         let mut last_effective: Option<usize> = None;
         let mut prev: Option<Point> = None;
         for (i, d) in deltas {
@@ -3824,9 +3844,9 @@ impl ReducerRegistry {
             };
             if fresh {
                 if let (Some(t), Some(j)) = (current.take(), last_effective.take()) {
-                    grown.push((j, t));
+                    grown.push((j, beside(t, &passes)));
                 }
-                current = self.extension_base(bag, q, state, raw, &grown, at);
+                (current, passes) = self.extension_base(bag, q, state, raw, &grown, at);
             }
             prev = Some(at);
             // A place's write grows the shape standing under it and nothing
@@ -3861,7 +3881,7 @@ impl ReducerRegistry {
             }
         }
         if let (Some(t), Some(j)) = (current, last_effective) {
-            grown.push((j, t));
+            grown.push((j, beside(t, &passes)));
         }
         grown
     }
@@ -3880,7 +3900,7 @@ impl ReducerRegistry {
     ) -> Option<InferredType> {
         let t = self.operand_type(bag, q, state, Point::default(), &v.expr)?;
         match v.slot {
-            Some(n) => t.element(n),
+            Some(n) => t.element(n, class_order(q)),
             None => Some(t),
         }
     }
@@ -3930,6 +3950,7 @@ impl ReducerRegistry {
     /// there answers from every other witness of the place plus the shapes
     /// earlier segments grew. A `Holds` member reads its whole value, the class
     /// ladder included, since the slot's other writes may live elsewhere.
+    /// Beside it, the passes that value may be, by name.
     fn extension_base(
         &self,
         bag: &WitnessBag,
@@ -3938,7 +3959,7 @@ impl ReducerRegistry {
         raw: &[&Witness],
         grown: &[(usize, InferredType)],
         at: Point,
-    ) -> Option<InferredType> {
+    ) -> (Option<InferredType>, Option<InferredType>) {
         let grown = Self::grown_witnesses(q.attachment, raw, grown);
         let base_q = q.derive(q.attachment).with_arity(None).with_receiver(None).with_args(CallArgs::default());
         let base_q = match q.attachment.is_temporal() {
@@ -3956,9 +3977,12 @@ impl ReducerRegistry {
         // A cycle through the write itself (`$self->{k} ||= {}` beside
         // `$self->{k}{$n} = …`) stands under it as a pass, which the write
         // grows nothing from: the frame it names closes over the grown arm.
-        match answer? {
-            ReducedValue::Type(t) => t.standing(class_order(q)),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        match answer {
+            Some(ReducedValue::Type(t)) => {
+                let passes = t.passes_standing();
+                (t.standing(class_order(q)), passes)
+            }
+            Some(ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None) | None => (None, None),
         }
     }
 
@@ -4430,43 +4454,15 @@ impl ReducerRegistry {
                                         })
                                     })
                                 }
-                                ProjectionStep::ArrayIndex(i) => t.element(*i),
+                                ProjectionStep::ArrayIndex(i) => t.element(*i, class_order(q)),
+                                ProjectionStep::Tail(n) => t.tail(*n as usize, class_order(q)),
                                 // Each arm is a value the base may be once
                                 // set, so the arm distribution below IS the
                                 // strip: the null is no arm.
                                 ProjectionStep::Defined => Some(t.clone()),
                                 ProjectionStep::ConstrainedInner => t.constrained_inner().cloned(),
-                                ProjectionStep::Element => match t {
-                                    // An element is any of the sequence's values.
-                                    crate::model::file_analysis::InferredType::Sequence(elems) => {
-                                        let values: Vec<InferredType> = elems.iter().map(|e| e.open().into_owned()).collect();
-                                        crate::model::file_analysis::join_all(&values, class_order(q))
-                                    }
-                                    // A parametric container's TRAILING argument is
-                                    // its element by the same positional convention
-                                    // `ParamOf` projects (`array<K, V>` → V,
-                                    // `vector<T>` → T) — no base-name branch.
-                                    crate::model::file_analysis::InferredType::Parametric(
-                                        crate::model::file_analysis::ParametricType::Instance {
-                                            args, ..
-                                        },
-                                    ) => args.last().cloned(),
-                                    _ => None,
-                                },
-                                ProjectionStep::Key => match t {
-                                    // A sequence's keys ARE its positions.
-                                    crate::model::file_analysis::InferredType::Sequence(_) => {
-                                        Some(crate::model::file_analysis::InferredType::Numeric)
-                                    }
-                                    // A two-argument instance keys by its first
-                                    // argument (`array<string, V>` → string).
-                                    crate::model::file_analysis::InferredType::Parametric(
-                                        crate::model::file_analysis::ParametricType::Instance {
-                                            args, ..
-                                        },
-                                    ) if args.len() == 2 => args.first().cloned(),
-                                    _ => None,
-                                },
+                                ProjectionStep::Element => t.any_element(class_order(q)),
+                                ProjectionStep::Key => t.any_key(class_order(q)),
                                 ProjectionStep::ParamOf { member, index } => {
                                     // The dispatch class picks the callee; the
                                     // callee's bag says whether the position
@@ -4527,12 +4523,12 @@ impl ReducerRegistry {
                         // the read keeps whatever else it knows. An arm of a
                         // join knows nothing else, so there it is the value.
                         let projected = match step {
-                            ProjectionStep::Defined if !base_ty.may_be_undef()
-                                && !matches!(&base_ty, crate::model::file_analysis::InferredType::Open(known) if known.may_be_undef())
+                            ProjectionStep::Defined if !base_ty.may_be_absent()
+                                && !matches!(&base_ty, crate::model::file_analysis::InferredType::Open(known) if known.may_be_absent())
                                 && !matches!(q.attachment, WitnessAttachment::Join { .. }) => None,
                             // A value read whole is the value: one that holds
                             // itself keeps its binder.
-                            ProjectionStep::Defined if !base_ty.may_be_undef() && !base_ty.is_open() => Some(base_raw),
+                            ProjectionStep::Defined if !base_ty.may_be_absent() && !base_ty.is_open() => Some(base_raw),
                             // The arm distribution below would drop the `…`.
                             ProjectionStep::Defined if base_ty.is_open() => base_ty.without_undef(),
                             // What a constraint admits is a proof, and a
@@ -4566,20 +4562,18 @@ impl ReducerRegistry {
                                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                             }
                         });
-                        match t {
-                            Some(t) => types.push(t),
-                            None => {
-                                types.clear();
-                                break;
-                            }
-                        }
+                        // A slot nothing types is an unknown slot; its
+                        // neighbours keep their types.
+                        types.push(t.unwrap_or(InferredType::Unknown));
                     }
                     if !types.is_empty() {
                         out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
                             payload: WitnessPayload::InferredType(
-                                crate::model::file_analysis::InferredType::Sequence(types.into()),
+                                crate::model::file_analysis::InferredType::Sequence(
+                                    crate::model::file_analysis::Seq::measured(types, crate::model::file_analysis::ListForm::Values, class_order(q)),
+                                ),
                             ),
                             span: w.span,
                         });
@@ -4596,19 +4590,31 @@ impl ReducerRegistry {
                         })
                     };
                     let value = match &**c {
-                        super::Composite::Hash { keys, open } => Some(InferredType::HashWithKeys {
-                            keys: crate::model::file_analysis::SharedKeys::new(
-                                keys.iter().map(|(k, v)| (k.clone(), part(v).map(crate::model::file_analysis::Held::new))).collect(),
-                            ),
-                            open: *open,
-                        }),
-                        super::Composite::Array(elems) => Some(
-                            elems
-                                .iter()
-                                .map(&mut part)
-                                .collect::<Option<Vec<_>>>()
-                                .map_or(InferredType::ArrayRef, |v| InferredType::Sequence(v.into())),
-                        ),
+                        super::Composite::Hash { keys, open, form } => {
+                            Some(InferredType::HashWithKeys {
+                                keys: crate::model::file_analysis::SharedKeys::new(
+                                    keys.iter()
+                                        .map(|(k, v)| {
+                                            (
+                                                k.clone(),
+                                                part(v).map(crate::model::file_analysis::Held::new),
+                                            )
+                                        })
+                                        .collect(),
+                                ),
+                                rest: open.then(crate::model::file_analysis::KeyRest::unknown),
+                                form: *form,
+                            })
+                        }
+                        // A slot nothing types is an unknown slot; its
+                        // neighbours keep their types.
+                        // An array or a call among the elements gives its
+                        // values (`[1, @rest]`).
+                        super::Composite::Array(elems) => Some(InferredType::Sequence(crate::model::file_analysis::Seq::measured(
+                            elems.iter().map(|e| part(e).unwrap_or(InferredType::Unknown)).collect(),
+                            crate::model::file_analysis::ListForm::Ref,
+                            class_order(q),
+                        ))),
                         super::Composite::Bitwise { left, right } => {
                             let strings = part(left).is_some_and(|t| t.is_string()) && part(right).is_some_and(|t| t.is_string());
                             (!strings).then_some(InferredType::Numeric)

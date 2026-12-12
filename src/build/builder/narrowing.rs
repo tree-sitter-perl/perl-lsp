@@ -1232,7 +1232,8 @@ impl<'a> Builder<'a> {
                             constraint_span: node_to_span(bare),
                             inferred_type: crate::model::file_analysis::InferredType::HashWithKeys {
                                 keys: crate::model::file_analysis::SharedKeys::new(Vec::new()),
-                                open: false,
+                                rest: None,
+                                form: crate::model::file_analysis::ListForm::Values,
                             },
                         });
                     }

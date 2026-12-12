@@ -6051,3 +6051,28 @@ function f(?Foo $x, ?Foo $y) {
     assert_eq!(var("x", "4 :"), foo);
     assert_eq!(var("x", "5;"), maybe_foo);
 }
+
+/// PHP writes a list, a tuple, a map and a shape in its own words.
+#[cfg(feature = "php")]
+#[test]
+fn containers_display_in_phps_words() {
+    use crate::model::file_analysis::{Held, InferredType as T, KeyRest, ListForm, Seq, SharedKeys};
+    let fa = php("<?php\n");
+    let held = |t: T| Held::new(t);
+    let list = T::Sequence(Seq::new(vec![], vec![held(T::Numeric)], vec![], ListForm::Ref));
+    assert_eq!(fa.render_type(&list), "list<int|float>");
+    let tuple = T::Sequence(Seq::new(vec![held(T::Numeric), held(T::String)], vec![], vec![], ListForm::Ref));
+    assert_eq!(fa.render_type(&tuple), "array{int|float, string}");
+    let map = T::HashWithKeys {
+        keys: SharedKeys::new(vec![]),
+        rest: Some(KeyRest { key: held(T::String), value: held(T::Numeric) }),
+        form: ListForm::Ref,
+    };
+    assert_eq!(fa.render_type(&map), "array<string, int|float>");
+    let shape = T::HashWithKeys {
+        keys: SharedKeys::new(vec![("id".to_string(), Some(held(T::Numeric)))]),
+        rest: None,
+        form: ListForm::Ref,
+    };
+    assert_eq!(fa.render_type(&shape), "array{id: int|float}");
+}

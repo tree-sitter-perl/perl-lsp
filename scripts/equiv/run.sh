@@ -12,6 +12,8 @@
 #   EQUIV_EXTRA     extra Perl paths to dump (space-separated)
 #   TSP_DIR         tree-sitter-perl checkout whose test/corpus is split into
 #                   inputs (default ../tree-sitter-perl, skipped if absent)
+#   EQUIV_HEAD_MAP  a diff.py --head-map module (a representation refactor's
+#                   head spelling rewritten to the base's; scripts/equiv/maps/)
 #   EQUIV_KEEP      1 = keep the dumps of a passing run (default: deleted;
 #                   a failing run always keeps them)
 set -uo pipefail
@@ -83,6 +85,7 @@ side head "$repo" || exit 2
 rc=0
 echo "== cli inputs (fixtures, gold substrate, grammar corpus) =="
 roots=(--root "$repo" --root "$base_tree")
+[ -n "${EQUIV_HEAD_MAP:-}" ] && roots+=(--head-map "$EQUIV_HEAD_MAP")
 python3 "$repo/scripts/equiv/diff.py" "${roots[@]}" "$out/base/cli" "$out/head/cli" || rc=1
 if [ "$run_tests" = 1 ]; then
     echo "== cargo test inputs =="

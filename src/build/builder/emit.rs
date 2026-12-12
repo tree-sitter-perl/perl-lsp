@@ -23,7 +23,11 @@ impl<'a> Builder<'a> {
     /// closed}`). A spread element (`%$other`, `%other`) or a dynamic key
     /// opens it — the key set is no longer exhaustive, so consumers can't
     /// treat unknown keys as misses.
-    pub(super) fn hash_literal_payload(&mut self, node: Node<'a>) -> crate::model::witnesses::WitnessPayload {
+    pub(super) fn hash_literal_payload(
+        &mut self,
+        node: Node<'a>,
+        form: crate::model::file_analysis::ListForm,
+    ) -> crate::model::witnesses::WitnessPayload {
         use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
         // A spread occupies ONE list slot but flattens to an even count
         // at runtime, so pairing skips it as a unit.
@@ -55,13 +59,16 @@ impl<'a> Builder<'a> {
             self.emit_expr_witness(v_node);
             keys.push((key, WitnessAttachment::Expr(node_to_span(v_node))));
         }
-        WitnessPayload::Composite(Box::new(Composite::Hash { keys, open }))
+        WitnessPayload::Composite(Box::new(Composite::Hash { keys, open, form }))
     }
 
     /// `(e1, e2, …)` in ARRAY context: a tuple of its elements' values, so
-    /// `my ($x,$y) = @arr` can `element_at`; nothing when any element has
-    /// no type (a holey `Sequence` mis-projects).
-    pub(super) fn list_literal_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+    /// `my ($x,$y) = @arr` can `element_at`; an element nothing types is an
+    /// unknown slot.
+    pub(super) fn list_literal_payload(
+        &mut self,
+        node: Node<'a>,
+    ) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
         let mut flat: Vec<Node<'a>> = Vec::new();
         crate::cst::flatten_list(node, &mut flat);
@@ -75,16 +82,18 @@ impl<'a> Builder<'a> {
     }
 
     /// An array literal positionally: `[1, 'x']` reads `Sequence([Numeric,
-    /// String])`, so `->[N]` projects per index. Plain `ArrayRef` when any
-    /// element has no type or the literal is huge (`Sequence` is a
-    /// type-per-slot tuple, not a summary).
-    pub(super) fn array_literal_payload(&mut self, node: Node<'a>) -> crate::model::witnesses::WitnessPayload {
+    /// String])`, so `->[N]` projects per index; an element nothing types is
+    /// an unknown slot. A written literal keeps every slot, as a hash literal
+    /// keeps every key: its cost is paid only when something reads it.
+    pub(super) fn array_literal_payload(
+        &mut self,
+        node: Node<'a>,
+    ) -> crate::model::witnesses::WitnessPayload {
         use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
-        const MAX_TUPLE: usize = 64;
         let mut flat: Vec<Node<'a>> = Vec::new();
         crate::cst::flatten_list(crate::cst::literal_body(node), &mut flat);
         let elems: Vec<Node<'a>> = flat.into_iter().filter(|n| n.is_named()).collect();
-        if elems.is_empty() || elems.len() > MAX_TUPLE {
+        if elems.is_empty() {
             return WitnessPayload::InferredType(InferredType::ArrayRef);
         }
         let parts = elems
@@ -196,7 +205,7 @@ impl<'a> Builder<'a> {
             }
             Kind::Number => Some(WitnessPayload::InferredType(InferredType::Numeric)),
             Kind::AnonymousHashExpression => {
-                Some(self.hash_literal_payload(node))
+                Some(self.hash_literal_payload(node, crate::model::file_analysis::ListForm::Ref))
             }
             // Drill expressions edge to their base with a projection step,
             // so `$config->{db}` resolves at QUERY time through whatever the
@@ -262,6 +271,19 @@ impl<'a> Builder<'a> {
                 }
             }
             Kind::QuotedRegexp => Some(WitnessPayload::InferredType(InferredType::Regexp)),
+            // `qw(a b c)` is a list of its words, each a string.
+            Kind::QuotedWordList => {
+                let mut words = Vec::new();
+                crate::cst::qw_word_spans(node, self.source, &mut words);
+                Some(WitnessPayload::InferredType(InferredType::Sequence(
+                    crate::model::file_analysis::Seq::new(
+                        words.iter().map(|_| crate::model::file_analysis::Held::new(InferredType::String)).collect(),
+                        Vec::new(),
+                        Vec::new(),
+                        crate::model::file_analysis::ListForm::Values,
+                    ),
+                )))
+            }
             // `\%h` / `\@a` take a container's reference; only `\&name` is
             // code. A `\$x` or `\(...)` is a scalar ref nothing models.
             Kind::RefgenExpression => match crate::cst::refgen_operand(node) {
