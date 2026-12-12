@@ -105,7 +105,7 @@ impl FileAnalysis {
         with_exits: bool,
     ) -> (Option<InferredType>, Vec<crate::model::witnesses::Exit>) {
         use crate::model::witnesses::{
-            FrameworkFact, ReducedValue, ReducerQuery, ReducerRegistry,
+            ReducedValue, ReducerQuery, ReducerRegistry,
             WitnessAttachment,
         };
         let att = WitnessAttachment::Symbol(sym_id);
@@ -131,7 +131,7 @@ impl FileAnalysis {
                     _ => None,
                 })
         });
-        let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx))
+        let q = ReducerQuery::new(&att, Some(&ctx))
             .with_arity(resolved_arity)
             .with_receiver(receiver);
         let (out, exits) = match with_exits {
@@ -193,13 +193,12 @@ impl FileAnalysis {
         arg_count: Option<usize>,
     ) -> Option<InferredType> {
         use crate::model::witnesses::{
-            FrameworkFact, ReducedValue, ReducerQuery, ReducerRegistry,
+            ReducedValue, ReducerQuery, ReducerRegistry,
             WitnessAttachment,
         };
-        let framework = self.package_framework(class_name).unwrap_or(FrameworkFact::Plain);
         let att = WitnessAttachment::returns_of(class_name.to_string(), method_name.to_string());
         let ctx = self.bag_context(module_index);
-        let q = ReducerQuery::new(&att, framework, Some(&ctx))
+        let q = ReducerQuery::new(&att, Some(&ctx))
             .with_arity(arg_count.map(|n| n as u32))
             .with_receiver(Some(receiver.clone()))
             .with_args(crate::model::witnesses::CallArgs::passed(Vec::new()));
@@ -960,7 +959,7 @@ impl FileAnalysis {
         // No context: the vote is these sites and nothing else. With one, a
         // slot whose vote fails falls through to the registry's cross-file
         // `Holds` ladder and answers the slot's declared VALUE as its domain.
-        let q = ReducerQuery::new(&att, crate::model::witnesses::FrameworkFact::Plain, None);
+        let q = ReducerQuery::new(&att, None);
         let domain = match reg.query(&bag, &q) {
             ReducedValue::Type(InferredType::ClassName(d)) => d,
             ReducedValue::Type(_)
@@ -1082,11 +1081,11 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<InferredType> {
         use crate::model::witnesses::{
-            FrameworkFact, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment,
+            ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment,
         };
         let att = WitnessAttachment::TypeName(name.to_string());
         let ctx = self.bag_context(module_index);
-        let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx));
+        let q = ReducerQuery::new(&att, Some(&ctx));
         let reg = ReducerRegistry::with_defaults();
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),

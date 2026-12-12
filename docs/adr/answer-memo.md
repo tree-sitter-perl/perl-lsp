@@ -26,8 +26,14 @@ A memo exists only while a `FoldMemoScope` is open, one per thread:
 ## Key and validity
 
 An entry is keyed by the per-query key (attachment, receiver, arity, read
-point) plus the framework, the arguments and the scope table the context
-reads. The bag's address is not in the key: the bag's generation names its
+point) plus the arguments and the scope table the context reads. Every
+part of the key is something the question binds; nothing in it says who
+asks. A package's framework is the package's own fact
+(`PackageFacts::framework`), which a fold that needs it reads from the
+context by the owner it folds for, so a query carries none: the session's
+candidate keys and the sweep's verdict keys leave it out the same way, and
+a sub's return asked from a plain package and from a Moo one is one entry,
+solved once. The bag's address is not in the key: the bag's generation names its
 content, and a clone or a move keeps it, so the bake (which takes the bag
 out of a clone) and the projections (which read it in place) share answers.
 The memo holds one generation of the bag, of the parent graph and, for a

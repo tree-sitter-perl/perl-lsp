@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::model::witnesses::{
-    BagContext, Ends, FrameworkFact, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment,
+    BagContext, Ends, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment,
 };
 
 fn sub_id(fa: &FileAnalysis, name: &str) -> SymbolId {
@@ -29,7 +29,7 @@ fn raw_effects(fa: &FileAnalysis, att: &WitnessAttachment) -> ReducedValue {
         member_spaces: crate::model::conventions::member_spaces_for(&fa.language),
         iteration: &crate::model::conventions::conventions_of(&fa.language).iteration,
     };
-    let q = ReducerQuery::new(att, FrameworkFact::Plain, Some(&ctx));
+    let q = ReducerQuery::new(att, Some(&ctx));
     ReducerRegistry::with_defaults().query(&fa.witnesses, &q)
 }
 
