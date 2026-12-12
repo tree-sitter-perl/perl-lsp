@@ -20,10 +20,13 @@ InferredType::HashWithKeys {
 }
 ```
 
-`Vec`, not `HashMap` — order-preserving for stable display, and real
-hashes have ≤10 keys so linear lookup beats hashing. A key's value
+`Vec`, not `HashMap`, in `key_order` whoever makes the shape
+(`SharedKeys::in_order`; the order keys were written in is no part of a
+shape, and two orders would be two values to every comparison). A key's value
 slot is `Option` so an unresolvable value keeps its key in the shape
-without claiming a type. Placed at the END of the enum (same rule as
+without claiming a type. In a join it is a value nothing names: against a
+typed key it leaves `X|…`, and a key one side lacks is hoped for whether
+or not anything types it. Placed at the END of the enum (same rule as
 `Sequence`): cached-blob bincode variant indices stay stable; new
 variants go at the end and bump `EXTRACT_VERSION`.
 

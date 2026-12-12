@@ -239,7 +239,7 @@ fn a_ring_of_like_subs_is_one_binder() {
         let fa = pkg(&src);
         for i in [0, 1, n - 1] {
             let t = ask(&fa, &format!("r{i}"), (n * 40) as u64).expect("typed");
-            assert_eq!(format_type_shape(&t), "μT1. { id: Numeric, a: T1, b: T1 }", "r{i} of {n}");
+            assert_eq!(format_type_shape(&t), "μT1. { a: T1, b: T1, id: Numeric }", "r{i} of {n}");
         }
     }
 }
@@ -284,13 +284,13 @@ fn subs_that_hold_their_own_answer() {
         ("list", "μT1. { head: Numeric, tail: Hopefully<T1> }"),
         ("maybe_list", "μT1. Maybe<{ head: Numeric, tail: T1 }>"),
         ("tree", "μT1. { kids: Hopefully<Sequence<T1, T1>>, left: Hopefully<T1>, right: Hopefully<T1>, val: Numeric }"),
-        ("by_write", "μT1. { next: Hopefully<T1>, val: Numeric, down: { deeper: T1 }, … }"),
-        ("ping", "μT1. { pong: { ping: Hopefully<T1>, s: String }, n: Numeric }"),
-        ("pong", "μT1. { ping: Hopefully<{ pong: T1, n: Numeric }>, s: String }"),
+        ("by_write", "μT1. { down: { deeper: T1 }, next: Hopefully<T1>, val: Numeric, … }"),
+        ("ping", "μT1. { n: Numeric, pong: { ping: Hopefully<T1>, s: String } }"),
+        ("pong", "μT1. { ping: Hopefully<{ n: Numeric, pong: T1 }>, s: String }"),
         // Two tuples of unlike length stay two arms below the union cap.
         ("tuple", "μT1. Sequence<Numeric>|Sequence<Numeric, T1>"),
         // Two of one length are one tuple, slot by slot.
-        ("ra", "{ b: μT1. { tag: String, c: Sequence<{ b: T1 }|…, String>, … } }"),
+        ("ra", "{ b: μT1. { c: Sequence<{ b: T1 }|…, String>, tag: String, … } }"),
         // Nothing but itself is no value.
         ("only_itself", "-"),
         ("only_each_other_a", "-"),
@@ -341,7 +341,7 @@ fn loops_that_grow_what_they_hold() {
         ("walk_down", "Hopefully<μT1. { i: Hopefully<Numeric>, leaf: Hopefully<Numeric>, prev: Hopefully<T1> }>"),
         (
             "combos",
-            "{ stack: Sequence<Sequence<μT1. { pair: Hopefully<μT2. Sequence<T1, unknown>>, under: Hopefully<μT3. { pair: Hopefully<T2>, under: Hopefully<T3>, v: Numeric|… }>, v: Numeric|…, … }, unknown, Numeric>…>, top: T3, flags: Numeric|… }",
+            "{ flags: Numeric|…, stack: Sequence<Sequence<μT1. { pair: Hopefully<μT2. Sequence<T1, unknown>>, under: Hopefully<μT3. { pair: Hopefully<T2>, under: Hopefully<T3>, v: Numeric|… }>, v: Numeric|…, … }, unknown, Numeric>…>, top: T3 }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
@@ -607,7 +607,7 @@ fn unlike_recursions_in_one_value() {
         // text names them once, though each lies in its own answer.
         (
             "ternaries",
-            "{ v: Sequence<String, (Sequence<String>|Sequence<String, μT1. Sequence<String>|Sequence<String, T1>>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2, T2>, T2>|…)…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<μT3. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T3> }>, … }, again: μT4. Maybe<{ v: Sequence<String, (Sequence<String>|Sequence<String, T1>|Sequence<String, T2, T2>|…)…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T3>, … }, again: T4 }> }",
+            "{ again: μT1. Maybe<{ again: T1, v: Sequence<String, (Sequence<String>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2>>|Sequence<String, μT3. Sequence<String>|Sequence<String, T3, T3>, T3>|…)…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<μT4. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T4> }>, … } }>, v: Sequence<String, (Sequence<String>|Sequence<String, T2>|Sequence<String, T3, T3>|…)…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T4>, … } }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
@@ -924,8 +924,8 @@ fn a_label_writes_a_shapes_keys_and_elides_past_its_room() {
     let label = |sub: &str| ask(&fa, sub, 2_000).as_ref().map_or_else(|| "-".into(), |t| fa.render_type(t));
     assert_eq!(label("flat"), "{ host: String, port: Numeric }");
     assert_eq!(label("wide"), "{ a: Numeric, b: Numeric, c: Numeric, d: Numeric, … }");
-    assert_eq!(label("deep"), "{ name: String, limits: { depth: Numeric, burst: {…} } }");
-    assert_eq!(shape(&fa, "deep"), "{ name: String, limits: { depth: Numeric, burst: { size: Numeric } } }");
+    assert_eq!(label("deep"), "{ limits: { burst: {…}, depth: Numeric }, name: String }");
+    assert_eq!(shape(&fa, "deep"), "{ limits: { burst: { size: Numeric }, depth: Numeric }, name: String }");
     // What a value holds of itself is written by what it is the value of.
     assert_eq!(label("node"), "{ job: String, next: node() }");
     // A recursion that starts past the label's room is elided with it.

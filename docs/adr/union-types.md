@@ -63,6 +63,10 @@ slot writes) answers the same shape:
 - `join(X, Unknown) = Open(X)`; `join(Open(X), Y) = Open(join(X, Y))`
 - nothing known is not open: with no value arm the join is `Unknown`, and an
   `Undef` arm beside one nothing names says nothing of what the value is
+- an open value carries no `Optional` or `Hopefully`: the `…` may be undef
+  or missing as much as anything, so `join(Open(X), Undef) = Open(X)`. Kept,
+  the mark would be there or not by whether the unnamed arm met the undef
+  one before any known arm did
 - past the width cap the known arms widen as a closed union's do, to
   `Unknown` when no common class holds them
 
@@ -115,24 +119,45 @@ where it is decided.
   holds unchanged; a union of slots not proven present is
   `Hopefully(Union[A, B])`);
 - never hold a class beside one of its ancestors;
-- are at most `UNION_WIDTH_CAP` (4).
+- are at most `UNION_WIDTH_CAP` (4), once the join that made them returns.
 
-The answer depends only on the SET of arms, not the order they were
-joined in, so a fold over callers in path order and one over arms in
-source order agree, and two spellings of one union serialize to the same
-bytes (the engine hashes bincode bytes; there is no `HashSet` in the
-type). Keyed-hash merges sort their keys for the same reason.
+## The join is a lattice join
+
+The join is idempotent, commutative and associative, and what it answers
+absorbs what went in (`join(join(a, b), a) = join(a, b)`): the answer is a
+function of the SET of values, so a fold over callers in path order, one
+over arms in source order and one over a graph's node ids agree, and two
+spellings of one type serialize to the same bytes (the engine hashes
+bincode bytes; there is no `HashSet` in the type).
+`file_analysis/join_law_tests.rs` holds it to the laws over generated
+values. Each value has one spelling for that: a shape's keys stand in
+`key_order` (`SharedKeys::in_order`, whoever makes the shape), a proven key
+nothing types is `None`, an array nothing is known of is `ArrayRef`.
+
+Two gaps are named there: where a list is a map (`ListIntoMap`) a list's
+positions are kept or dropped by whether it met a map first
+(`TODO(list-into-map-laws)`), and a recursion can come back opened one
+level (`TODO(recursion-normal-form)`).
 
 ## Widening
+
+The cap is no part of the join. A union cut to `Unknown` half way through a
+fold has forgotten arms a later value would have absorbed (`A1|A2|Int|Str|
+Regexp` is over the cap; with their parent `Base` it is `Base|Int|Str|
+Regexp`), so no capped join is associative. The join is exact at every
+depth and its answer is widened once, when the outermost join returns
+(`as_one_join`, `InferredType::widened`): every union wider than the cap,
+wherever it lies in the value. Whatever joins more than two values to one
+answer (`join_all`, a list's slots merged, a graph node's members) is one
+join, so the same values widen to the same answer in any order. A widened
+answer joined again is a new join: `join(join(a, b), c)` and `join(a,
+join(b, c))` may differ where one of them crossed the cap.
 
 Past the cap, the class arms collapse to their one least common class
 (`TypeOrder::common_class`), and the sequence arms of one list form merge
 structurally into one (`sequence-types.md`); if there is none, or several (multiple
 inheritance — the answer must not depend on which parent a walk reached
-first), or the union is still too wide, the join is `Unknown`. Because
-the class order is fixed while the arms grow, widening early and adding
-arms later lands where adding first and widening later does, save for
-the ambiguous-common-class case.
+first), or the union is still too wide, the value is `Unknown`.
 
 Two related classes stay `A|B` below the cap rather than collapsing to
 their parent: goto-def reaches both overrides, and the collapse would

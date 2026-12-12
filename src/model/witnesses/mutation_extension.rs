@@ -222,15 +222,13 @@ fn extend_on_stack(
                     // An open shape may hold the key already.
                     let v = vtype.cloned().unwrap_or(InferredType::Unknown);
                     let v = key_rest.as_ref().map_or(v.clone(), |r| join(&r.value.open(), &v, order));
-                    keys.to_mut().push((k.clone(), Some(Held::new(v))));
+                    keys.put(k.clone(), Some(Held::new(v)));
                     return true;
                 }
                 WriteKey::Merge if rest.is_empty() => {
                     let Some((more, more_rest)) = vtype.and_then(|v| v.spread_keys(order)) else { return open_shape(key_rest) };
                     for (k, v) in more {
-                        let list = keys.to_mut();
-                        list.retain(|(seen, _)| *seen != k);
-                        list.push((k, v));
+                        keys.put(k, v);
                     }
                     if let Some(more) = more_rest {
                         *key_rest = Some(match key_rest.take() {
@@ -245,7 +243,7 @@ fn extend_on_stack(
             let Some(i) = keys.iter().position(|(name, _)| name == k) else {
                 // An open shape may already hold the key, so what lies below
                 // it is not just this write's path.
-                keys.to_mut().push((k.to_string(), vivify(rest, vtype, key_rest.is_some()).map(Held::new)));
+                keys.put(k.to_string(), vivify(rest, vtype, key_rest.is_some()).map(Held::new));
                 return true;
             };
             if rest.is_empty() {

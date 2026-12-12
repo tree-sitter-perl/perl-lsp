@@ -638,8 +638,8 @@ $dyn->{$ENV{K}} = 1;
         panic!("post-write shape: {:?}", t1)
     };
     assert_eq!(keys.len(), 2, "{:?}", keys);
-    assert_eq!(keys[1].0, "added");
-    assert_eq!(keys[1].1.as_deref(), Some(&InferredType::Numeric));
+    assert_eq!(keys[0].0, "added");
+    assert_eq!(keys[0].1.as_deref(), Some(&InferredType::Numeric));
     let after = fa.inferred_type_via_bag("$after", Point::new(4, 0)).expect("$after typed");
     assert_eq!(after, InferredType::Numeric, "read drills the extended key");
 
@@ -685,7 +685,7 @@ sub b {
     let t = fa.inferred_type_via_bag("$h", Point::new(8, 0)).expect("$h typed");
     let InferredType::HashWithKeys { keys, rest: None, .. } = &t else { panic!("shape: {:?}", t) };
     let names: Vec<&str> = keys.iter().map(|(k, _)| k.as_str()).collect();
-    assert_eq!(names, ["a", "list", "n", "o", "arr"]);
+    assert_eq!(names, ["a", "arr", "list", "n", "o"]);
     let Some(InferredType::HashWithKeys { keys: inner, rest: None, .. }) = keys[0].1.as_deref() else {
         panic!("inner shape: {:?}", keys[0].1)
     };
@@ -766,7 +766,7 @@ sub a {
     let InferredType::HashWithKeys { keys, .. } = &h else { panic!("$h: {:?}", h) };
     let key = |name: &str| keys.iter().find(|(k, _)| k == name).and_then(|(_, v)| v.as_deref());
     let Some(InferredType::Sequence(list)) = key("list") else { panic!("list: {:?}", key("list")) };
-    assert_eq!(keys_of(&list.slots()[0]), ["n", "m"]);
+    assert_eq!(keys_of(&list.slots()[0]), ["m", "n"]);
     let new = key("new").expect("new vivified");
     assert_eq!(new.closed_keys_lacking("deep"), None, "{:?}", new);
     let InferredType::HashWithKeys { keys: deep, rest: None, .. } = new else { panic!("new: {:?}", new) };
@@ -1510,7 +1510,7 @@ fn levels_on_a_write_path_are_not_read_as_drills() {
     let InferredType::HashWithKeys { keys, .. } = &m else { panic!("%m: {:?}", m) };
     let Some(InferredType::HashWithKeys { keys: inner, .. }) = keys[0].1.as_deref() else { panic!("1.0: {:?}", keys[0]) };
     let names: Vec<&str> = inner.iter().map(|(k, _)| k.as_str()).collect();
-    assert_eq!(names, ["system", "emeter"]);
+    assert_eq!(names, ["emeter", "system"]);
 }
 
 /// Escapes and reassignments belong to a variable, not to its spelling:
@@ -1840,8 +1840,8 @@ fn a_sub_writing_its_own_return_under_a_key_is_a_recursion() {
     );
     let shape = |sub: &str| format_type_shape(&fa.sub_return_type_at_arity(sub, None).expect("typed"));
     assert_eq!(shape("list"), "μT1. { head: Numeric, tail: T1, … }");
-    assert_eq!(shape("ping"), "μT1. { n: Numeric, pong: { s: String, ping: T1, … }, … }");
-    assert_eq!(shape("pong"), "μT1. { s: String, ping: { n: Numeric, pong: T1, … }, … }");
+    assert_eq!(shape("ping"), "μT1. { n: Numeric, pong: { ping: T1, s: String, … }, … }");
+    assert_eq!(shape("pong"), "μT1. { ping: { n: Numeric, pong: T1, … }, s: String, … }");
     assert_eq!(fa.sub_return_type_at_arity("probe", None), Some(InferredType::Numeric));
     assert_eq!(fa.sub_return_type_at_arity("ring", None), Some(InferredType::String));
     // The wire carries the recursion as it is.
@@ -1901,7 +1901,7 @@ fn a_chain_of_shapes_held_twice_is_shared() {
     src.push_str("sub f28 { my $r = { z => 1 }; $r->{leaf} = 1; return $r }\n1;\n");
     let fa = build_fa(&src);
     let t = fa.sub_return_type_at_arity("f0", None).expect("typed");
-    assert_chain_is_whole(&t, &["z", "a", "b"], &["z", "leaf"]);
+    assert_chain_is_whole(&t, &["a", "b", "z"], &["leaf", "z"]);
 }
 
 /// The same chain spelled as literals, which are assembled at the read.
@@ -1983,7 +1983,7 @@ fn a_hash_stored_into_itself_is_a_recursion() {
     assert_eq!(fa.sub_return_type_at_arity("deep", None), Some(InferredType::Numeric));
     // Stored a level down, the hold is a level down.
     let nested = fa.sub_return_type_at_arity("nested", None).expect("typed");
-    assert_eq!(format_type_shape(&nested), "μT1. { x: Numeric, me: { again: T1 }, … }");
+    assert_eq!(format_type_shape(&nested), "μT1. { me: { again: T1 }, x: Numeric, … }");
 }
 
 /// A label writes a reference back to a recursion's shape by what the shape
@@ -1999,10 +1999,10 @@ fn a_label_names_a_recursion_by_what_it_is_the_value_of() {
          sub w { my $h = { leaf => 1 }; for my $i (1..3) { $h = { prev => $h, i => $i }; } return $h }\n",
     );
     let tree = fa.sub_return_type_at_arity("tree", None).expect("typed");
-    assert_eq!(fa.render_type(&tree), "{ val: Numeric, kids: Sequence<tree(), tree()> }");
-    assert_eq!(fa.render_type_brief(&tree).to_string(), "{ val, kids }");
-    assert_eq!(fa.render_type_formal(&tree).as_deref(), Some("μT1. { val: Numeric, kids: Sequence<T1, T1> }"));
-    assert_eq!(format_type_shape(&tree), "μT1. { val: Numeric, kids: Sequence<T1, T1> }");
+    assert_eq!(fa.render_type(&tree), "{ kids: Sequence<tree(), tree()>, val: Numeric }");
+    assert_eq!(fa.render_type_brief(&tree).to_string(), "{ kids, val }");
+    assert_eq!(fa.render_type_formal(&tree).as_deref(), Some("μT1. { kids: Sequence<T1, T1>, val: Numeric }"));
+    assert_eq!(format_type_shape(&tree), "μT1. { kids: Sequence<T1, T1>, val: Numeric }");
     let n = fa.inferred_type_via_bag("$n", Point::new(3, 0)).expect("typed");
     assert_eq!(fa.render_type(&n), "{ head: Numeric, tail: $n, … }");
     assert_eq!(format_type_shape(&n), "μT1. { head: Numeric, tail: T1, … }");
@@ -2010,7 +2010,7 @@ fn a_label_names_a_recursion_by_what_it_is_the_value_of() {
     let w = fa.sub_return_type_at_arity("w", None).expect("typed");
     assert_eq!(
         fa.render_type(&w),
-        "{ i, leaf: Hopefully<Numeric>, prev: Hopefully<$h> }"
+        "{ i: Hopefully<unknown>, leaf: Hopefully<Numeric>, prev: Hopefully<$h> }"
     );
     // A type with no recursion has no formal line.
     assert_eq!(fa.render_type_formal(&InferredType::Numeric), None);
@@ -2031,8 +2031,8 @@ fn a_recursion_with_no_one_name_keeps_its_binder() {
     );
     let read = |v: &str| fa.inferred_type_via_bag(v, Point::new(5, 0)).expect("typed");
     let (a, c) = (read("$a"), read("$c"));
-    assert_eq!(fa.render_type(&a), "{ x: Numeric, s: $a, … }");
-    assert_eq!(fa.render_type(&c), "{ x: Numeric, s: $c, … }");
+    assert_eq!(fa.render_type(&a), "{ s: $a, x: Numeric, … }");
+    assert_eq!(fa.render_type(&c), "{ s: $c, x: Numeric, … }");
     // Equal shapes closed on different variables are one type.
     assert_eq!(a, c);
     let hash = |t: &InferredType| BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(t);
