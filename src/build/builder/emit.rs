@@ -1299,38 +1299,6 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// RHS-ternary convenience: `my $x = $c ? A : B` → one
-    /// `chain_assignment`-source `Edge(Expr(ternary_span))` on
-    /// Variable($x). `emit_expr_witness(cond_expr)` recurses to
-    /// populate the ternary's per-arm `branch_arm` Edges on
-    /// `Expr(ternary_span)`; BranchArmFold reduces them during edge
-    /// chase, and the materialized Variable witness goes through
-    /// FrameworkAwareTypeFold (which excludes `branch_arm` sources).
-    /// Source must NOT be `branch_arm` here — there's only one Edge
-    /// from the variable, BranchArmFold's ≥2-arm rule would reject it.
-    pub(super) fn emit_branch_arm_witnesses_for_ternary(
-        &mut self,
-        lhs_var: &str,
-        cond_expr: Node<'a>,
-        at: Point,
-    ) {
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let scope = self.current_scope();
-        self.emit_expr_witness(cond_expr);
-        // Zero-span at the write point: the synthetic InferredType
-        // witness produced by edge materialization inherits this span,
-        // and `FrameworkAwareTypeFold`'s point-contains filter only
-        // skips *non-zero* spans that miss the query point. Using the
-        // same convention as TC-mirror Variable witnesses.
-        self.push_witness(Witness {
-            attachment: WitnessAttachment::Variable { name: lhs_var.to_string(), scope },
-            source: WitnessSource::Builder("chain_assignment".into()),
-            payload: WitnessPayload::Edge(WitnessAttachment::Expr(node_to_span(cond_expr))),
-            span: Span { start: at, end: at },
-        });
-    }
-
-
     /// Push a type constraint on a variable node if it's a scalar.
     pub(super) fn push_var_type_constraint(&mut self, var_node: Node<'a>, context_node: Node<'a>, inferred_type: InferredType) {
         if var_node.is(Kind::Scalar) {

@@ -62,6 +62,9 @@ reduction:
   different shape — a reassignment, a mutation extension — must win
   as latest. Anything cleverer (key-subset subsumption) would let a
   stale wider shape mask a legitimate replacement.
+  A union is structure too: a write that grew each list a place may
+  hold (`push` past a branch that left two) is a different union, and
+  the one standing before it does not subsume it.
 
 Return-arm folding stays coarse: arms that are all hash-shaped unify
 to `HashRef`, not to a key union — arm disagreement is not a shape
