@@ -1565,6 +1565,10 @@ struct TypeRender<'v> {
     /// The recursions the rendering is inside, innermost last: what a
     /// back-reference refers into.
     inside: Vec<super::Recursion>,
+    /// Each recursion's shapes by value, and where each one seen lies
+    /// (`def_key`).
+    defs_by_value: std::collections::HashMap<super::types::Shared<InferredType>, usize>,
+    same_defs: std::collections::HashMap<usize, usize>,
     recursions: usize,
     /// Each back-reference written by what its shape is the value of, by
     /// the text: two shapes written alike would read as one.
@@ -1591,6 +1595,8 @@ impl<'v> TypeRender<'v> {
             names: Default::default(),
             defs: Vec::new(),
             inside: Vec::new(),
+            defs_by_value: Default::default(),
+            same_defs: Default::default(),
             recursions: 0,
             friendly: Default::default(),
         }
@@ -1690,8 +1696,24 @@ impl<'v> TypeRender<'v> {
         }
     }
 
+    /// The key of a recursion's shape: a recursion is known by its value,
+    /// so two that are equal are one in the text wherever each lies. Which
+    /// answers share their storage is the memo's business, not the label's.
+    fn def_key(&mut self, r: &super::Recursion, i: u32) -> (usize, u32) {
+        let addr = r.defs().addr();
+        let known = match self.same_defs.get(&addr) {
+            Some(&known) => known,
+            None => {
+                let known = *self.defs_by_value.entry(r.defs().clone()).or_insert(addr);
+                self.same_defs.insert(addr, known);
+                known
+            }
+        };
+        (known, i)
+    }
+
     fn count_def(&mut self, r: super::Recursion, i: u32) {
-        let key = (r.defs().addr(), i);
+        let key = self.def_key(&r, i);
         if self.elided() && !self.open.contains(&key) {
             return;
         }
@@ -1746,7 +1768,7 @@ impl<'v> TypeRender<'v> {
     /// recursion knows it; else a binder's. One the text reaches once has
     /// no name to give.
     fn fmt_def(&mut self, r: super::Recursion, i: u32) -> TypeLabel {
-        let key = (r.defs().addr(), i);
+        let key = self.def_key(&r, i);
         if self.elided() && !self.open.contains(&key) {
             return TypeLabel::text("…");
         }
