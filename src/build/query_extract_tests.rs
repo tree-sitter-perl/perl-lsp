@@ -3171,7 +3171,7 @@ fn python_member_call_is_an_invoke_on_its_receiver() {
         .all()
         .iter()
         .filter_map(|w| match &w.payload {
-            WitnessPayload::Invoke { callee: Callee::Method { name, .. }, receiver, args } => Some((
+            WitnessPayload::Invoke { callee: Callee::Method { name, .. }, receiver, args, .. } => Some((
                 name.clone(),
                 receiver.is_some(),
                 args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Spread(_))).collect::<Vec<_>>()),

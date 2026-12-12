@@ -295,7 +295,7 @@ fn group_is_syntax(parent: Node, field: Option<u16>) -> bool {
 
 /// Whether `assign` assigns in list context: its target is an array, a
 /// hash, a slice or a list of targets, declared or not.
-fn assigns_list(assign: Node) -> bool {
+pub(crate) fn assigns_list(assign: Node) -> bool {
     let Some(mut target) = assign.field_raw(Field::Left) else { return false };
     if matches!(target.kind_of(), Kind::VariableDeclaration | Kind::LocalizationExpression) {
         if target.field_raw(Field::Variables).is_some() {

@@ -26,7 +26,7 @@ mod plugin_facts;
 pub use plugin_facts::*;
 mod types;
 mod list_reads;
-pub use list_reads::{ListOp, COMPUTED_SLOTS};
+pub use list_reads::ListOp;
 mod recursion;
 pub use recursion::{close_pass, DeclSite, DefIndex, DefName, Naming, RecName, Recursion};
 pub use types::*;
@@ -1135,6 +1135,10 @@ mod dispatch_tests;
 #[cfg(test)]
 #[path = "parametric_resultset_tests.rs"]
 mod parametric_resultset_tests;
+
+#[cfg(test)]
+#[path = "call_demand_tests.rs"]
+mod call_demand_tests;
 
 #[cfg(test)]
 #[path = "return_expr_tests.rs"]

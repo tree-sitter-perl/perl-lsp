@@ -328,6 +328,13 @@ pub fn builtin_kind(name: &str) -> Option<BuiltinKind> {
     row(name).map(|r| r.1)
 }
 
+/// Whether the builtin `name` reports the demand its caller's caller puts
+/// on the callable it runs in (`wantarray`: true in list, false in scalar,
+/// undef in void).
+pub fn reports_call_demand(name: &str) -> bool {
+    name == "wantarray"
+}
+
 /// Any-kind membership: "the Perl language owns this name". The
 /// diagnostics-suppression surface.
 pub fn is_builtin(name: &str) -> bool {

@@ -676,7 +676,7 @@ impl FileAnalysis {
         let arms: Vec<Span> = self
             .witnesses
             .iter_attachment(&WitnessAttachment::SymbolReturnArm(sid))
-            .filter_map(|w| match &w.payload {
+            .filter_map(|w| match w.payload.written() {
                 WitnessPayload::Edge(WitnessAttachment::Expr(arm)) => Some(*arm),
                 _ => None,
             })

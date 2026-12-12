@@ -517,6 +517,7 @@ fn build_once(
         key_writes: Vec::new(),
         part_writes: Vec::new(),
         method_call_args: std::collections::HashMap::new(),
+        method_call_demand: std::collections::HashMap::new(),
         call_refs: std::collections::HashMap::new(),
         element_key_refs: std::collections::HashMap::new(),
         element_value_keys: Vec::new(),
@@ -724,7 +725,6 @@ fn build_once(
     // (branch arms, arity gating) are already in `b.bag` — pushed
     // live during the walk.
     bphase!("populate_witness_bag", b.populate_witness_bag());
-    bphase!("list_element_reads", b.emit_list_element_reads());
     // From here the scopes and frameworks are settled, so the fold's queries
     // can share answers until the build returns.
     let _fold_memo = crate::model::witnesses::FoldMemoScope::enter();
@@ -1158,8 +1158,8 @@ impl<'a> Builder<'a> {
         }
         for (sym_id, arm) in tail_arms {
             match arm {
-                TailArm::Undef(span, spelling) => self.push_return_undef_arm(sym_id, span, spelling),
-                TailArm::Value(span) => self.push_return_value_arm(sym_id, span),
+                TailArm::Undef(span, spelling, demand) => self.push_return_undef_arm(sym_id, span, spelling, demand),
+                TailArm::Value(span, demand) => self.push_return_value_arm(sym_id, span, demand),
             }
         }
     }

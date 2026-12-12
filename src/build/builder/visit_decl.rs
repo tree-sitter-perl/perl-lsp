@@ -210,7 +210,7 @@ impl<'a> Builder<'a> {
                 let body_span = crate::cst::nth_element(node, 0).map(node_to_span);
                 let scope = self.enclosing_sub_scope();
                 if let Some(scope) = scope {
-                    let arity_branch = classify_arity_branch(self.syntax, node, self.source);
+                    let arity_branch = Some(self.arity_branch_at(node));
                     self.return_infos.push(ReturnInfo {
                         scope,
                         arity_branch,
@@ -855,29 +855,38 @@ impl<'a> Builder<'a> {
                     // A `return` already minted its own arm. A postfix
                     // `return undef if $x` is a `postfix_conditional_expression`,
                     // which is right: the sub can still fall past it.
-                    match expr.kind_of() {
-                        Kind::ReturnExpression => {}
-                        Kind::UndefExpression => {
-                            arms.push(TailArm::Undef(node_to_span(expr), UndefArm::Scalar))
+                    if expr.is(Kind::ReturnExpression) {
+                        continue;
+                    }
+                    let runs = self.demands_at(expr);
+                    for (way, runs) in self.ways_out(expr, runs) {
+                        let demand = ArmDemand { runs, reads: self.scalar_reads(way) };
+                        match way.kind_of() {
+                            Kind::UndefExpression => {
+                                arms.push(TailArm::Undef(node_to_span(way), UndefArm::Scalar, demand))
+                            }
+                            Kind::StubExpression => {
+                                arms.push(TailArm::Undef(node_to_span(way), UndefArm::EmptyList, demand))
+                            }
+                            _ => {
+                                self.emit_expr_witness(way);
+                                arms.push(TailArm::Value(node_to_span(way), demand))
+                            }
                         }
-                        Kind::StubExpression => {
-                            arms.push(TailArm::Undef(node_to_span(expr), UndefArm::EmptyList))
-                        }
-                        _ => arms.push(TailArm::Value(node_to_span(expr))),
                     }
                 }
                 Kind::ConditionalStatement => {
                     let chain = super::control::branch_chain(self.source, stmt);
                     let Some(last_arm) = chain.last().copied() else {
-                        arms.push(TailArm::Value(node_to_span(stmt)));
+                        arms.push(TailArm::Value(node_to_span(stmt), ArmDemand::runs(self.demands_at(stmt))));
                         continue;
                     };
                     if let Some(cond) = last_arm.cond {
                         if chain.len() == 1 && !last_arm.enter {
                             self.emit_expr_witness(cond);
-                            arms.push(TailArm::Value(node_to_span(cond)));
+                            arms.push(TailArm::Value(node_to_span(cond), ArmDemand::runs(self.demands_at(cond))));
                         } else {
-                            arms.push(TailArm::Undef(node_to_span(cond), UndefArm::Scalar));
+                            arms.push(TailArm::Undef(node_to_span(cond), UndefArm::Scalar, ArmDemand::runs(self.demands_at(cond))));
                         }
                     }
                     for arm in chain.iter().rev() {
@@ -886,9 +895,9 @@ impl<'a> Builder<'a> {
                 }
                 Kind::BlockStatement => self.push_block_tail(stmt, &mut pending, &mut arms),
                 Kind::ForStatement | Kind::CstyleForStatement | Kind::LoopStatement => {
-                    arms.push(TailArm::Undef(node_to_span(stmt), UndefArm::Scalar))
+                    arms.push(TailArm::Undef(node_to_span(stmt), UndefArm::Scalar, ArmDemand::runs(self.demands_at(stmt))))
                 }
-                _ => arms.push(TailArm::Value(node_to_span(stmt))),
+                _ => arms.push(TailArm::Value(node_to_span(stmt), ArmDemand::runs(self.demands_at(stmt)))),
             }
         }
         self.sub_tail.insert(scope, arms);
@@ -901,6 +910,7 @@ impl<'a> Builder<'a> {
             None => arms.push(TailArm::Undef(
                 node_to_span(block),
                 crate::model::witnesses::tags::UndefArm::EmptyList,
+                ArmDemand::runs(self.demands_at(block)),
             )),
         }
     }

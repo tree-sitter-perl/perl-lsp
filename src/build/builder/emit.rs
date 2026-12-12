@@ -404,6 +404,7 @@ impl<'a> Builder<'a> {
                         )),
                         receiver,
                         args: Some(self.call_operands(&args)),
+                        demand: self.call_demand(node),
                     });
                 }
                 let span = node_to_span(node);
@@ -569,6 +570,7 @@ impl<'a> Builder<'a> {
                     )),
                     receiver: None,
                     args: Some(self.call_operands(&args)),
+                    demand: self.call_demand(node),
                 })
             }
 
@@ -688,6 +690,7 @@ impl<'a> Builder<'a> {
         sym_id: SymbolId,
         span: Span,
         spelling: crate::model::witnesses::tags::UndefArm,
+        demand: ArmDemand,
     ) {
         use crate::model::witnesses::{
             tags, Witness, WitnessAttachment, WitnessPayload, WitnessSource,
@@ -695,11 +698,11 @@ impl<'a> Builder<'a> {
         self.push_witness(Witness {
             attachment: WitnessAttachment::SymbolReturnArm(sym_id),
             source: WitnessSource::Builder(tags::FACT_UNDEF_ARM.into()),
-            payload: WitnessPayload::Fact {
+            payload: demand.guard(WitnessPayload::Fact {
                 family: tags::FACT_UNDEF_ARM.into(),
                 key: String::new(),
                 value: spelling.as_fact_value(),
-            },
+            }),
             span,
         });
         self.link_return_arms(sym_id, span);
@@ -713,24 +716,24 @@ impl<'a> Builder<'a> {
     /// materialized witnesses BEFORE a reducer sees the list, so an arm whose
     /// expression never types is indistinguishable from an arm that never
     /// existed. The all-undef verdict turns on exactly that distinction.
-    pub(super) fn push_return_value_arm(&mut self, sym_id: SymbolId, span: Span) {
+    pub(super) fn push_return_value_arm(&mut self, sym_id: SymbolId, span: Span, demand: ArmDemand) {
         use crate::model::witnesses::{
             tags, FactValue, Witness, WitnessAttachment, WitnessPayload, WitnessSource,
         };
         self.push_witness(Witness {
             attachment: WitnessAttachment::SymbolReturnArm(sym_id),
             source: WitnessSource::Builder("return_arm".into()),
-            payload: WitnessPayload::Edge(WitnessAttachment::Expr(span)),
+            payload: demand.guard(WitnessPayload::Edge(WitnessAttachment::Expr(span))),
             span,
         });
         self.push_witness(Witness {
             attachment: WitnessAttachment::SymbolReturnArm(sym_id),
             source: WitnessSource::Builder(tags::FACT_VALUE_ARM.into()),
-            payload: WitnessPayload::Fact {
+            payload: demand.guard(WitnessPayload::Fact {
                 family: tags::FACT_VALUE_ARM.into(),
                 key: String::new(),
                 value: FactValue::Bool(true),
-            },
+            }),
             span,
         });
         self.link_return_arms(sym_id, span);
@@ -1139,6 +1142,7 @@ impl<'a> Builder<'a> {
             callee: crate::model::witnesses::Callee::Function { name, local, member_of: None, constructs: None, fallback: None },
             receiver: None,
             args: Some(self.call_operands(&args)),
+            demand: self.call_demand(node),
         }
     }
 
@@ -1177,6 +1181,7 @@ impl<'a> Builder<'a> {
                     callee: crate::model::witnesses::Callee::Package { package, name },
                     receiver: None,
                     args: Some(self.call_operands(&args)),
+                    demand: self.call_demand(node),
                 })
             }
             None => Some(self.call_invoke(node, called, None)),
@@ -1275,19 +1280,22 @@ impl<'a> Builder<'a> {
         // Which undef spelling — see `tags::UndefArm`. A bare `return;` is
         // the EMPTY list in list context, so it groups with `()`, not with
         // `return undef`.
-        let undef_arm = match body {
-            None => Some(tags::UndefArm::EmptyList),
-            Some(b) => match b.kind_of() {
-                Kind::UndefExpression => Some(tags::UndefArm::Scalar),
-                Kind::StubExpression => Some(tags::UndefArm::EmptyList),
-                _ => None,
-            },
+        let runs = self.demands_at(return_node);
+        let Some(body) = body else {
+            self.push_return_undef_arm(sym_id, arm_span, tags::UndefArm::EmptyList, ArmDemand::runs(runs));
+            return;
         };
-        if let Some(spelling) = undef_arm {
-            self.push_return_undef_arm(sym_id, arm_span, spelling);
-        } else if let Some(body) = body {
-            self.emit_expr_witness(body);
-            self.push_return_value_arm(sym_id, arm_span);
+        self.emit_expr_witness(body);
+        for (way, runs) in self.ways_out(body, runs) {
+            let demand = ArmDemand { runs, reads: self.scalar_reads(way) };
+            match way.kind_of() {
+                Kind::UndefExpression => self.push_return_undef_arm(sym_id, node_to_span(way), tags::UndefArm::Scalar, demand),
+                Kind::StubExpression => self.push_return_undef_arm(sym_id, node_to_span(way), tags::UndefArm::EmptyList, demand),
+                _ => {
+                    self.emit_expr_witness(way);
+                    self.push_return_value_arm(sym_id, node_to_span(way), demand)
+                }
+            }
         }
     }
 

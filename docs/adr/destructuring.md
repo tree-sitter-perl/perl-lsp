@@ -67,8 +67,7 @@ supplies its sources.
    destructuring (`['k' => $v] = …`, `Extraction::KeyOf` is minted for
    Perl hashes but has no projection lowering yet); nested list slots
    (`[[$a, $b], $c]` — the inner vars are not even declared today);
-   Perl list-vs-scalar context of the RHS (`wantarray` subs answer by
-   their list arm — the arm fold is context-blind); `return @arr` where
+   `return @arr` where
    the array's per-index types are unknown (`element_at` on a bare
    `ArrayRef` is `None`); positions past a one-slot homogeneous sequence
    (decision 2).

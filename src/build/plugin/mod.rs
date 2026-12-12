@@ -1242,8 +1242,8 @@ pub struct DemandArms {
 pub enum Demand {
     /// The call's one value (`my $x = $rs->all`, a chain's receiver).
     Scalar,
-    /// One value of the list the call yields (`my ($a, $b) = $rs->all`).
-    ListElement,
+    /// The list the call yields (`my ($a, $b) = $rs->all`).
+    List,
 }
 
 /// A demand arm as core reads it: the class-keyed member it answers for,
@@ -1260,12 +1260,10 @@ pub struct DemandArm {
 }
 
 impl DemandArm {
-    /// The arms an override declares, as core reads them. A list arm
-    /// states its element: one that is not a `ListOf` makes no claim until
-    /// values lists are types. Only a method's arms are read: a free sub's
-    /// call has no class to key them by.
+    /// The arms an override declares, as core reads them. Only a method's
+    /// arms are read: a free sub's call has no class to key them by.
     fn lowered(plugin: &str, ov: &TypeOverride) -> Vec<DemandArm> {
-        use crate::model::witnesses::{ParametricOp, ReturnExpr};
+        use crate::model::witnesses::ReturnExpr;
         let (Some(OverrideReturn::ByDemand(arms)), OverrideTarget::Method { class, name }) = (&ov.return_type, &ov.target)
         else {
             return Vec::new();
@@ -1277,10 +1275,7 @@ impl DemandArm {
             demand,
             expr,
         };
-        let list = arms.list.as_ref().and_then(|l| match l {
-            ReturnExpr::Operator(ParametricOp::ListOf(element)) => Some(arm(Demand::ListElement, (**element).clone())),
-            _ => None,
-        });
+        let list = arms.list.iter().map(|e| arm(Demand::List, e.clone()));
         arms.scalar.iter().map(|e| arm(Demand::Scalar, e.clone())).chain(list).collect()
     }
 }
