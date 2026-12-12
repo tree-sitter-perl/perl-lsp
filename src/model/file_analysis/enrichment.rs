@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// How many copies (`my $y = $x`) `hoped_read` follows back to the read.
+const MAX_HOPED_COPIES: usize = 8;
+
 impl FileAnalysis {
     /// The enrichment half of loader-config param typing
     /// (`prompt-long-distance.md`): for each `from_loader_config`
@@ -877,30 +880,45 @@ impl FileAnalysis {
     /// `None` when the value came from anywhere else (a call's return).
     pub fn hoped_read(&self, subject: &Place, at: Point) -> Option<HopedRead> {
         use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
-        if let Some(step) = subject.path.iter().rev().find(|s| !matches!(s, PathStep::Deref)) {
-            return match step {
-                PathStep::Array(_) => Some(HopedRead::Index),
-                PathStep::Hash(_) | PathStep::Member(_) => Some(HopedRead::Key),
-                PathStep::Deref => None,
+        // A copy (`my $y = $x`) hands on the read it was copied from, so
+        // the walk follows copies back, as far as `MAX_HOPED_COPIES`.
+        let (mut subject, mut at) = (subject.clone(), at);
+        for _ in 0..=MAX_HOPED_COPIES {
+            if let Some(step) = subject.path.iter().rev().find(|s| !matches!(s, PathStep::Deref)) {
+                return match step {
+                    PathStep::Array(_) => Some(HopedRead::Index),
+                    PathStep::Hash(_) | PathStep::Member(_) => Some(HopedRead::Key),
+                    PathStep::Deref => None,
+                };
+            }
+            let Binding::Lexical(sid) = &subject.root else { return None };
+            let sym = self.symbols().get(sid.0 as usize)?;
+            let edge = self
+                .flow_edges
+                .iter()
+                .filter(|e| e.target_name == sym.name && e.target_scope == sym.scope && e.target_at <= at)
+                .max_by_key(|e| e.target_at)?;
+            let from = match &edge.extraction {
+                Extraction::Positional(_) | Extraction::Slurpy(_) => return Some(HopedRead::Index),
+                Extraction::KeyOf(_) => return Some(HopedRead::Key),
+                Extraction::Cleared | Extraction::Rebind => return None,
+                Extraction::Whole => {
+                    let mut copied = None;
+                    for w in self.witnesses.iter_attachment(&WitnessAttachment::Expr(edge.source)) {
+                        match &w.payload {
+                            WitnessPayload::Projected { step: ProjectionStep::ArrayIndex(_) | ProjectionStep::Slot(_) | ProjectionStep::Tail(_), .. } => return Some(HopedRead::Index),
+                            WitnessPayload::Projected { step: ProjectionStep::HashKey(_) | ProjectionStep::ValueHop { .. }, .. } => return Some(HopedRead::Key),
+                            WitnessPayload::Edge(WitnessAttachment::Place(p)) if copied.is_none() => copied = Some((**p).clone()),
+                            _ => {}
+                        }
+                    }
+                    copied?
+                }
             };
+            at = edge.source.start;
+            subject = from;
         }
-        let Binding::Lexical(sid) = &subject.root else { return None };
-        let sym = self.symbols().get(sid.0 as usize)?;
-        let edge = self
-            .flow_edges
-            .iter()
-            .filter(|e| e.target_name == sym.name && e.target_scope == sym.scope && e.target_at <= at)
-            .max_by_key(|e| e.target_at)?;
-        match &edge.extraction {
-            Extraction::Positional(_) | Extraction::Slurpy(_) => Some(HopedRead::Index),
-            Extraction::KeyOf(_) => Some(HopedRead::Key),
-            Extraction::Whole => self.witnesses.iter_attachment(&WitnessAttachment::Expr(edge.source)).find_map(|w| match &w.payload {
-                WitnessPayload::Projected { step: ProjectionStep::ArrayIndex(_) | ProjectionStep::Slot(_) | ProjectionStep::Tail(_), .. } => Some(HopedRead::Index),
-                WitnessPayload::Projected { step: ProjectionStep::HashKey(_) | ProjectionStep::ValueHop { .. }, .. } => Some(HopedRead::Key),
-                _ => None,
-            }),
-            Extraction::Cleared | Extraction::Rebind => None,
-        }
+        None
     }
 
     /// Every scalar-receiver dereference in this file, paired with the
@@ -929,6 +947,13 @@ impl FileAnalysis {
                     // Only a scalar invocant can be undef/Optional; a
                     // bareword/`__PACKAGE__`/chain/bridged receiver never
                     // narrows here.
+                    // TODO(element-receiver-lints): a call on a part of a
+                    // variable (`$u[3]->name`, `$h{b}->name`) keeps its place
+                    // only where a narrowing values it (`pipeline.rs`), so it
+                    // is never a site here and `unchecked-index` /
+                    // `unchecked-key` miss it. Rule: such a receiver is a
+                    // site, typed by its invocant's `Expr` witness, its read
+                    // named by its last place step as `hoped_read` does.
                     let Some(name) = invocant.as_name() else { continue };
                     if !matches!(name.classify(), InvocantText::Scalar(_)) {
                         continue;

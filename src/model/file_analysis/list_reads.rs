@@ -529,6 +529,24 @@ impl Seq {
         Seq::new(each(self.prefix()), each(self.rest()), each(self.suffix()), ListForm::Values)
     }
 
+    /// `(LIST) x N`: the list's slots `times` over, capped; where the
+    /// count is not written (`times` is `None`) or the list's own length is
+    /// not known, any of its values, how many unknown.
+    pub fn repeated(&self, times: Option<u32>, order: &dyn TypeOrder) -> Seq {
+        match times {
+            Some(0) => Seq::tuple(SharedSeq::new(Vec::new()), ListForm::Values),
+            Some(n) if self.is_exact() && self.slots().len().saturating_mul(n as usize) <= COMPUTED_SLOTS => {
+                let slots: Vec<Held> = (0..n).flat_map(|_| self.slots().iter().cloned()).collect();
+                Seq::tuple(SharedSeq::new(slots), ListForm::Values)
+            }
+            _ if self.is_exact() && self.slots().is_empty() => Seq::tuple(SharedSeq::new(Vec::new()), ListForm::Values),
+            _ => {
+                let one = self.any_element(order).unwrap_or(InferredType::Unknown);
+                Seq::new(Vec::new(), vec![Held::new(one)], Vec::new(), ListForm::Values)
+            }
+        }
+    }
+
     /// `reverse`: the positions back to front.
     pub fn reversed(&self) -> Seq {
         let back = |hs: &[Held]| -> Vec<Held> { hs.iter().rev().cloned().collect() };
@@ -550,6 +568,14 @@ impl InferredType {
             ListOp::Grep => values()?.grepped(order),
             ListOp::Sort => values()?.sorted(order),
             ListOp::Reverse => values()?.reversed(),
+            // `(VALUE) x N` repeats a list of one; an operand some path
+            // leaves untyped may be a list of any length, so it says nothing.
+            ListOp::Repeat(times) => match values() {
+                Some(seq) => seq,
+                None if matches!(self, InferredType::Unknown) || self.is_open() => return None,
+                None => Seq::tuple(SharedSeq::new(vec![Held::new(self.clone())]), ListForm::Values),
+            }
+            .repeated(times, order),
             ListOp::Keys | ListOp::Values => self.view(op == ListOp::Keys, order)?,
             ListOp::Each => {
                 let key = self.view(true, order)?.any_element(order).unwrap_or(InferredType::Unknown);
@@ -595,4 +621,6 @@ pub enum ListOp {
     Keys,
     Values,
     Each,
+    /// `(LIST) x N`, with `N` where it is written as a number.
+    Repeat(Option<u32>),
 }

@@ -32,7 +32,7 @@ Placed at the END of `InferredType` so cached-blob bincode variant
 indices stay stable; new variants always go at the end and bump
 `EXTRACT_VERSION`.
 
-### Sequences absorb; they merge only past the union cap
+### Two sequences join by their layouts
 
 The containers follow the union ruling: below the cap of 4, arms that
 nothing sits above stay arms. So two sequences join in three steps
@@ -103,7 +103,7 @@ All of them live in `model/file_analysis/list_reads.rs`.
   that end could fall on, hoped for.
 - **A key** (`key_value`): a named key is proven; a key the shape does not
   name reads its rest's value, hoped for, where the rest says more than
-  `Unknown`. Through a hoped-for container both are hoped for.
+  `Unknown`.
 - **`Element` / `Key`** (iteration): any slot's value, or a keyed shape's
   values; positions are `Numeric`, a keyed shape's keys `String` joined
   with its rest's key. The list is there when it is iterated, so neither
@@ -273,52 +273,21 @@ and R copy on pass and assignment, so only PHP's by-reference positions
 (`&$a`, `foreach (… as &$v)`, `use (&$a)`) escape; Python escapes every
 argument, alias, stored element and return.
 
-### Walker emits on `Variable`, projection lives in `resolve_expression_type`
+### List operators transform a list at the read
 
-The walker pushes one `Variable{name, scope} + InferredType(Sequence(…))`
-witness per array, deferred to a post-fold pass
-(`emit_array_push_witnesses`) so method-call return types are
-resolvable by the time each contribution is queried.
+`map`, `grep`, `sort`, `reverse`, `keys`, `values`, `each` and a list
+repetition (`(LIST) x N`) are one payload, `Composite::Transform { source,
+op: ListOp, pass }`, an edge to the list they are given and the operator to
+apply. The registry reads `source` and applies the operator
+(`InferredType::list_op`, `list_reads.rs`), so an operator over a list
+another file returns reads that file's answer. `map`'s `pass` is the block
+or expression one element gives. A new operator is a `ListOp` variant and
+its arm there.
 
-`resolve_expression_type` gains an `array_element_expression` arm
-that queries the array's witness and projects via `element`.
-Cursor-context completion falls back to this arm when no witness is
-recorded at the node's span; `method_call_invocant_classes` (hover,
-dispatch) reads the same witness tree-free, through
-`expr_type_at_span`.
-
-No new bag attachment was needed. `Variable{"@arr", scope}` is
-already the canonical store; tuple-shape sequences ride a richer
-payload there. `Container(ArrayId)` and `SequenceAccess(Span)`
-attachments earn their entry in later phases when cross-method
-contributions and reducer-time projection become load-bearing.
-
-### List operators would ride a `SequenceTransform` payload
-
-Proposed shape, not landed — the spike scope was the container only.
-
-```rust
-pub enum WitnessPayload {
-    // … existing
-    SequenceTransform { source: WitnessAttachment, op: SeqOp },
-}
-
-pub enum SeqOp {
-    Map(WitnessAttachment),   // block's last-expr; its type is the new element
-    Grep,                     // preserve element type, lose precise length
-    Sort,                     // identity on element type AND shape
-    Reverse,                  // reverse a Tuple; identity for Homogeneous
-    Flatten,                  // `(@x, @y)` and splat contexts
-}
-```
-
-A `SequenceTransformReducer` would claim the payload, recurse on
-`source` via the registry, and apply the per-op rule. Nested
-operators (`map { … } sort grep { … } @names`) would be nested
-witnesses; the reducer would materialize innermost first.
-
-New operator (`first`, `pairs`, `pairmap`) → one `SeqOp` variant +
-one `match` arm, once this lands.
+A range (`A .. B`) is closed syntax: one `Numeric` per step (`String` when
+both ends are string literals), its length computed when both ends are
+written whole numbers, else unknown. Read as one value, a range is the
+flip-flop and a repetition a string, so neither is a list there.
 
 ### Top-level scripts seed `current_package = Some("main")`
 
@@ -329,14 +298,3 @@ fired. Matches Perl's runtime semantics — every script starts in
 `main`.
 
 Hash-key owners on top-level subs carry `Some("main")`.
-
-## Where this is going
-
-Map / grep / sort / reverse / flatten lands as the `SequenceTransform`
-shape above plus the reducer — concrete next step. Then
-`Container(ArrayId)` for cross-method contributions (the
-`$self->add(...)` / `$self->kids->[0]` split-sub case). Then
-framework synthesis (`has 'kids'` returning slot shape).
-
-Each extends the data model without retrofitting consumers.
-`prompt-sequence-types.md` carries the per-phase scope.
