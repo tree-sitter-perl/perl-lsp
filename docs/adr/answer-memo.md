@@ -92,6 +92,35 @@ poisons, as it would fresh. The bake reads the top-level effect from
 classes reading one inherited slot hold N entries, one per receiver, even
 where all N answers agree. Measured on real code that costs nothing (Cost).
 
+**A method is asked of its receiver's class.** Wherever a receiver reaches
+a member's key (an `Invoke`'s dispatch, a bare call a body makes on its own
+class, an edge into a class's method, an iteration protocol's methods, a
+member's slot or parameter read on a value), a receiver whose value is its
+class and nothing more is handed over as that class's symbolic Self
+(`FirstParam{C}`, `self_receiver`), and the caller settles the answer back
+to its own value (`settle_invocant`). A call from outside on a `C` and the
+body's own call through `$self` are then one key, so a recursion entered
+from outside closes at its first recurrence instead of unrolling once more
+under `ClassName(C)` before it meets itself under `FirstParam{C}`, and a
+cycle's closing position no longer depends on which spelling asked first.
+A value holding more than its class (a parametric flavor, plugin marks, a
+hoped term) is something the body can read beyond dispatch, so it stays the
+key; the ghost counters `recv_class.value_key.<why>` count those, and none
+fired on the files measured (2026-12-10). A top-level ask keeps the
+receiver its consumer passed: `query` settles it already, and the body's
+own calls meet under Self one level down. `PERL_LSP_RECV_CLASS=0` keys by
+the value, the A/B control.
+
+Measured 2026-12-10, `--check` hops (the `hop.*` counters): SQL::Abstract::Tree
+572,968 → 428,325, DBIx::Class::ResultSet 1,290,136 → 797,214, the same
+diagnostics. Where a cycle closes is where its rounds run, so an answer
+read beneath a recursion can move with it: on the 241-file substrate
+oracle the eight call sites of `DBIx::Class::ResultSet::_merge_with_rscond`
+read `Open(ArrayRef)` where they read `Open(Sequence[])`, wider and sound,
+and a cut of the same file moves the other way. Nothing narrowed. That is
+the closing position's path dependence (`TODO(cycle-close-binders)`), not
+a loss the rule can win back on its own.
+
 ## What an answer read
 
 An effect also names the binders of its own question the answer turned on

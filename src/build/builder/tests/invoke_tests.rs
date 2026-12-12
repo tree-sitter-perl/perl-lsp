@@ -266,3 +266,62 @@ fn a_call_passing_nothing_leaves_the_window_as_stated() {
     assert_eq!(param_returns("return ident();"), None);
     assert_eq!(param_returns("my @v; return second(@v);"), None);
 }
+
+/// A method is solved under its receiver's class as Self: a call from
+/// outside on an object of the class and the body's own call through its
+/// invocant ask one question, so the recursion closes at its first
+/// recurrence whichever end asked first.
+#[test]
+fn an_outside_call_and_a_self_call_are_one_question() {
+    use crate::model::file_analysis::format_type_shape;
+    use crate::model::witnesses::{fold_memo_entries, FoldMemoScope, WitnessAttachment};
+    // The parse of `t/self-rec.pl` in the receiver spike, with the tokens
+    // on the object: an argument is part of the key, and here both calls
+    // pass none.
+    let src = "\
+package Tree;
+sub new { bless { tokens => [] }, shift }
+sub parse {
+  my ($self) = @_;
+  my @left;
+  while (@{ $self->{tokens} }) {
+    my $t = shift @{ $self->{tokens} };
+    if ($t eq '(') { my @r = $self->parse; @left = [ $t => [ @left, @r ] ] }
+    else { push @left, [ -LIT => [$t] ] }
+  }
+  return @left;
+}
+package main;
+my $tree = Tree->new;
+my @ast = $tree->parse;
+1;
+";
+    let fa = build_fa(src);
+    let read = |var: &str, row: usize| {
+        fa.inferred_type_via_bag(var, Point::new(row, 0)).as_ref().map(format_type_shape)
+    };
+    let fresh = (read("@ast", 15), read("@left", 10));
+    let _scope = FoldMemoScope::enter();
+    let outside = read("@ast", 15);
+    let inside = read("@left", 10);
+    assert_eq!((outside, inside), fresh, "the shared question changed an answer");
+    let parse = WitnessAttachment::returns_of("Tree".to_string(), "parse".to_string());
+    assert_eq!(fold_memo_entries(&parse), 1, "the outside call and the self-call were asked apart");
+}
+
+/// The Self a method is solved under is the caller's own value again when
+/// the answer comes back: a fluent call returns the subclass the receiver
+/// holds, through a chain and an inherited method alike.
+#[test]
+fn a_fluent_answer_settles_to_the_callers_own_value() {
+    for body in [
+        "my $k = Kid->new; return $k->name('y');",
+        "my $k = Kid->new; return $k->name('y')->me;",
+        "my $k = Kid->new; my $n = $k->name('y'); return $n->me;",
+        "return Kid->new->me->name('y');",
+    ] {
+        let t = returns(body);
+        assert_eq!(class(t.clone()).as_deref(), Some("Kid"), "{body}");
+        assert!(!matches!(t, Some(InferredType::FirstParam { .. })), "{body}: the Self leaked out: {t:?}");
+    }
+}

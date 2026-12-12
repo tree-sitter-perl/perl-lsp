@@ -126,3 +126,9 @@ tree-sitter-cmake = "0.7"
 tree-sitter-cpp = "0.23"
 tree-sitter-c = "0.24"
 tree-sitter-php = "0.24"
+
+[profile.spike]
+inherits = "release"
+opt-level = 1
+incremental = true
+codegen-units = 256
