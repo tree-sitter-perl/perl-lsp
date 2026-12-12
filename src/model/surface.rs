@@ -176,6 +176,22 @@ pub struct Surface {
 }
 
 impl Surface {
+    /// The classes this file's callables state they return, whole
+    /// (`ClassName`, not an arm of a union): the classes a chain walks
+    /// through from this file. Read off the projection rather than asked of
+    /// the bag again, so a landing taken from a row answers without a query.
+    pub fn returned_classes(&self) -> impl Iterator<Item = &str> {
+        self.packages
+            .iter()
+            .flat_map(|p| p.methods.iter())
+            .chain(self.free_methods.iter())
+            .chain(self.gated.iter().map(|g| &g.member))
+            .filter_map(|m| match &m.ret {
+                Some(InferredType::ClassName(c)) => Some(c.as_str()),
+                _ => None,
+            })
+    }
+
     /// Project `fa`'s surface. Runs right after `finalize_post_walk()` —
     /// the bag is present (return types resolve) and enrichment has NOT
     /// run (the surface is the file's OWN facts, never its imports').

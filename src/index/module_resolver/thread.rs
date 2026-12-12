@@ -219,13 +219,13 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
             }
             if let Ask::File(path) = &ask {
                 crate::util::ghost_stats::count("resolver.file_landed");
-                let (whole, stored) = crate::util::ghost_stats::timed("resolver.land", || {
+                let landing = crate::util::ghost_stats::timed("resolver.land", || {
                     land_file(&core, db.as_ref(), &map, map_gen, path, &mut parse, &mut prepared, strip)
                 });
-                if let Some(providers) = &whole {
-                    core.ask(descent(providers, prefetch));
+                if let Some(providers) = &landing.whole {
+                    core.ask(descent(providers, landing.returned, prefetch));
                 }
-                let outcome = if stored.is_some() { Outcome::Landed } else { Outcome::Miss };
+                let outcome = if landing.stored.is_some() { Outcome::Landed } else { Outcome::Miss };
                 core.asked.insert(ask, (map_gen, outcome));
                 notify_resolved(&core);
                 resolved_any = true;
@@ -243,13 +243,14 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
                     // reaches a project class's installed parents only
                     // through it. Its resident copy is stripped, so the
                     // descent reads the lanes that survive a strip.
-                    core.ask(descent(&[project_file], prefetch));
+                    let returned = stated_return_classes(&project_file.analysis, StatedSubs::All);
+                    core.ask(descent(&[project_file], returned, prefetch));
                     landed = true;
                     continue;
                 }
                 log::info!("Resolving module '{}'", module_name);
                 crate::util::ghost_stats::count("resolver.module_resolved");
-                let (whole, stored) = crate::util::ghost_stats::timed("resolver.land", || {
+                let Landing { whole, stored, returned } = crate::util::ghost_stats::timed("resolver.land", || {
                     land_module(&core, db.as_ref(), &map, map_gen, &module_name, &mut parse, &mut prepared, strip)
                 });
                 match &stored {
@@ -264,7 +265,7 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
                 }
                 landed |= stored.is_some();
                 if let Some(providers) = &whole {
-                    core.ask(descent(providers, prefetch));
+                    core.ask(descent(providers, returned, prefetch));
                 }
                 if let (Ask::Name(n), Some(providers)) = (&ask, &stored) {
                     core.ask(member_targets(providers, n));
@@ -342,9 +343,13 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
 /// through its members read them at query time, and a class's facts live
 /// only in its own file. With `prefetch` (a server), also its imports —
 /// what a long-lived session may walk before anyone asks.
-fn descent(providers: &[Arc<CachedModule>], prefetch: bool) -> Vec<Ask> {
-    use crate::model::file_analysis::{InferredType, SymKind, SymbolDetail};
-    let mut asks: Vec<String> = Vec::new();
+/// `returned`: the classes the providers' callables return
+/// (`inc.rs::returned_classes`) — `has foo => sub { Bar->new }`,
+/// plugin-emitted typed subs, return annotations: classes a chain walks
+/// through at query time.
+fn descent(providers: &[Arc<CachedModule>], returned: Vec<String>, prefetch: bool) -> Vec<Ask> {
+    use crate::model::file_analysis::InferredType;
+    let mut asks: Vec<String> = returned;
     // Every provider's, not just the winner's: a shadowed twin has its own
     // `use` list and `@ISA`, and a class only it names must still resolve.
     for m in providers {
@@ -363,18 +368,6 @@ fn descent(providers: &[Arc<CachedModule>], prefetch: bool) -> Vec<Ask> {
         if prefetch {
             asks.extend(fa.imports.iter().map(|i| i.module_name.clone()));
         }
-        // `has foo => sub { Bar->new }`, plugin-emitted typed subs, return
-        // annotations: classes a chain walks through at query time. One
-        // pass, so subs answering through one another share what they solve.
-        let _pass = fa.query_pass(None);
-        for sym in fa.symbols() {
-            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) || !matches!(sym.detail, SymbolDetail::Sub { .. }) {
-                continue;
-            }
-            if let Some(InferredType::ClassName(c)) = fa.symbol_return_type_stated(sym.id, None) {
-                asks.push(c);
-            }
-        }
         // A gated emission's accessors name classes too (a `belongs_to` its
         // target); asked as candidates, like every other feed of gated
         // content.
@@ -386,6 +379,43 @@ fn descent(providers: &[Arc<CachedModule>], prefetch: bool) -> Vec<Ask> {
     }
     asks.retain(|n| !n.is_empty());
     asks.into_iter().map(Ask::Name).collect()
+}
+
+/// Which subs `stated_return_classes` asks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StatedSubs {
+    All,
+    /// Only those no surface carries.
+    Lexical,
+}
+
+/// The classes `fa`'s subs state they return, asked of its bag: for a copy
+/// with no surface at hand, and for the lexical subs a surface leaves out.
+/// One pass, so subs answering through one another share what they solve.
+pub(super) fn stated_return_classes(fa: &crate::model::file_analysis::FileAnalysis, which: StatedSubs) -> Vec<String> {
+    use crate::model::file_analysis::{InferredType, SymKind, SymbolDetail};
+    let subs: Vec<_> = fa
+        .symbols()
+        .iter()
+        .filter(|sym| {
+            matches!(sym.kind, SymKind::Sub | SymKind::Method)
+                && match sym.detail {
+                    SymbolDetail::Sub { lexical, .. } => which == StatedSubs::All || lexical,
+                    _ => false,
+                }
+        })
+        .map(|sym| sym.id)
+        .collect();
+    if subs.is_empty() {
+        return Vec::new();
+    }
+    let _pass = fa.query_pass(None);
+    subs.into_iter()
+        .filter_map(|id| match fa.symbol_return_type_stated(id, None) {
+            Some(InferredType::ClassName(c)) => Some(c),
+            _ => None,
+        })
+        .collect()
 }
 
 /// An ask for a module MEMBER (`jinja2.Environment`, which lands `jinja2`)
