@@ -145,8 +145,28 @@ argument window `@_` (`passed_window`) are all measured, so `f(@pair)`
 places its arguments where Perl does. `list_values` is the same count
 read where a list is read (`list-in-pairs`): a list of values its length,
 a hash twice its keys, one of unknown length `Even` for pairs or `Any`.
-An entry whose type says nothing counts as one
-(`TODO(unmeasured-call-entries)`).
+
+An entry nothing types counts as one value only where its syntax gives
+one: a scalar variable, an element or key read, a literal, a reference,
+an operator that makes one value. An entry whose syntax can give a list —
+a call of any kind (a function, a method, a coderef `->()`, a builtin
+whose table row does not say it gives one value), an array or hash, a
+dereference (`@$x`, `@{…}`, `$x->@*`, `%$x`), a slice, a match, a range, a
+block's last value — and that nothing types is a list of unknown length,
+so the entries after it are a suffix: `(@$n, User->new)` reads
+`Sequence<unknown…, User>` and its index 2 `Hopefully<User|…>`, never
+`Undef`. The syntax class is a fact the build mints on the entry
+(`ListEntry::gives`, `cst::entry_gives`); the build types nothing, so
+the read decides with the entry's value (`InferredType::as_entry`): a
+typed entry gives what its type gives, whatever its syntax. A call's
+arguments are such a list too: an operand that can give a list and is no
+aggregate is `CallArg::MayGiveList`, so the argument window of
+`third($o->list, User->new)` knows no position past the call and the
+callee's `$_[2]` is no proof of `undef`. The arity an arm is picked by
+still counts the call as written, one value: a guess the window never
+turns into a proof. A pack's list element and call argument are one value by its
+language, and its spread is a `Splice` that reads an untyped value as a
+list of unknown length, as R's `c()` reads each part.
 
 ### A loop binds an element
 

@@ -1435,6 +1435,19 @@ pub enum ListValues {
     Any,
 }
 
+/// How many values a list entry's syntax gives where a list is read
+/// (`(f(), $x)`), minted where the entry is written. It decides only an
+/// entry nothing types: a typed entry gives what its value gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EntryGives {
+    /// Exactly one value: a scalar, an element or key read, a literal, an
+    /// operator that makes one value.
+    One,
+    /// A list whose length only the entry's value says: a call, an array
+    /// or hash, a dereference, a slice.
+    List,
+}
+
 impl InferredType {
     /// The callable a code value holds, where its value names one.
     pub fn held_callable(&self) -> Option<HeldCallable<'_>> {
@@ -2457,8 +2470,18 @@ type JoinedKeys = std::collections::HashMap<
     crate::model::witnesses::FixedState,
 >;
 
+/// The lists one outermost [`join`] has merged, by the pair of slot lists:
+/// each entry holds both sides (so neither address is reused while it
+/// stands), whether the order merged lists of two lengths, and the merge.
+type JoinedSeqs = std::collections::HashMap<
+    (usize, usize),
+    Vec<(Seq, Seq, bool, InferredType)>,
+    crate::model::witnesses::FixedState,
+>;
+
 thread_local! {
     static SHARED_JOINS: (std::cell::Cell<u32>, std::cell::RefCell<JoinedKeys>) = Default::default();
+    static SHARED_SEQ_JOINS: std::cell::RefCell<JoinedSeqs> = Default::default();
 }
 
 impl SharedJoins {
@@ -2492,6 +2515,24 @@ impl SharedJoins {
     ) {
         SHARED_JOINS.with(|(_, joined)| joined.borrow_mut().entry(pair).or_default().push(entry));
     }
+
+    /// What a pair of lists merged to, where the layouts are the ones asked
+    /// about: two lists over one slot list differ by their layout alone.
+    fn get_seq(pair: (usize, usize), a: &Seq, b: &Seq, merges_lists: bool) -> Option<InferredType> {
+        let same = |x: &Seq, y: &Seq| x.rest == y.rest && x.suffix == y.suffix && x.form == y.form;
+        SHARED_SEQ_JOINS.with(|joined| {
+            joined
+                .borrow()
+                .get(&pair)?
+                .iter()
+                .find(|e| same(&e.0, a) && same(&e.1, b) && e.2 == merges_lists)
+                .map(|e| e.3.clone())
+        })
+    }
+
+    fn put_seq(pair: (usize, usize), entry: (Seq, Seq, bool, InferredType)) {
+        SHARED_SEQ_JOINS.with(|joined| joined.borrow_mut().entry(pair).or_default().push(entry));
+    }
 }
 
 impl Drop for SharedJoins {
@@ -2503,6 +2544,8 @@ impl Drop for SharedJoins {
                 // but the borrow must not outlive the table's contents.
                 let done = std::mem::take(&mut *joined.borrow_mut());
                 drop(done);
+                let seqs = SHARED_SEQ_JOINS.with(|joined| std::mem::take(&mut *joined.borrow_mut()));
+                drop(seqs);
             }
         });
     }
@@ -2640,6 +2683,12 @@ fn capped(
     }
 }
 
+thread_local! {
+    /// The merged values [`InferredType::widened`] is widening, outermost
+    /// first.
+    static WIDENING: std::cell::RefCell<Vec<InferredType>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl InferredType {
     /// This value with every union in it within [`UNION_WIDTH_CAP`]: the
     /// widening a join's answer takes once, on the way out
@@ -2651,7 +2700,23 @@ impl InferredType {
         let narrow = self.rewrite(&mut |_| None, &mut |t| match t {
             T::Union(arms) if width(arms) > UNION_WIDTH_CAP => {
                 let capped = capped(arms.to_vec(), order, &mut **trace.borrow_mut());
-                // Lists merged here hold joins of their own.
+                // Lists merged here hold joins of their own. Widening them
+                // can meet this very value again (a recursion read back over
+                // the union it was merged from), and from there it would
+                // widen into itself until the budget ran out: a value already
+                // being widened is the top.
+                if WIDENING.with(|w| w.borrow().contains(&capped)) {
+                    trace.borrow_mut()(&|| Widening::Top { members: vec![capped.clone()] });
+                    return Some(T::Unknown);
+                }
+                WIDENING.with(|w| w.borrow_mut().push(capped.clone()));
+                struct Pop;
+                impl Drop for Pop {
+                    fn drop(&mut self) {
+                        WIDENING.with(|w| drop(w.borrow_mut().pop()));
+                    }
+                }
+                let _pop = Pop;
                 Some(capped.widened(order, &mut **trace.borrow_mut()))
             }
             // Nothing names the value now, so nothing says it may be absent.
@@ -2846,11 +2911,7 @@ fn join_precise(
         // (`if ($t->[0] eq 'ok') { $t->[1] }`), same-layout arms must survive
         // the join: re-split them once the slots are solved, or give slots
         // literal types. Owner: the array-types design thread.
-        (T::Sequence(sa), T::Sequence(sb)) => {
-            // At a loop head, lists of one form merge at every depth.
-            let tuples_apart = sa.is_exact() && sb.is_exact() && sa.slots().len() != sb.slots().len();
-            (order.merges_lists() || !tuples_apart).then(|| merge_seqs(&[sa, sb], order, trace))
-        }
+        (T::Sequence(sa), T::Sequence(sb)) => join_seqs(sa, sb, order, trace),
         // An array nothing is known of is a list of any length of values
         // nothing names, and joins as that list does: what the other list
         // holds stays as what a slot may hold (`X | …`). Taking the list
@@ -2869,6 +2930,37 @@ fn join_precise(
         _ if a.is_string() && b.is_string() => Some(T::String),
         _ => None,
     }
+}
+
+/// Two lists of one form: merged, or `None` for exact tuples of two
+/// lengths outside a loop head. Its own function so the memo's locals stay
+/// out of [`join_precise`]'s frame, which every nested join recurses
+/// through.
+fn join_seqs(
+    sa: &Seq,
+    sb: &Seq,
+    order: &dyn TypeOrder,
+    trace: &mut dyn FnMut(&dyn Fn() -> Widening),
+) -> Option<InferredType> {
+    // At a loop head, lists of one form merge at every depth.
+    let tuples_apart = sa.is_exact() && sb.is_exact() && sa.slots().len() != sb.slots().len();
+    if !order.merges_lists() && tuples_apart {
+        return None;
+    }
+    // Two lists that share their parts meet the same pair of slot lists once
+    // per path to it, as keyed shapes do: merged once, remembered for the
+    // rest of the outermost join. Unremembered, a recursion's lists are
+    // merged once per path through it.
+    let pair = (sa.slots.nests() && sb.slots.nests()).then(|| (sa.slots.addr(), sb.slots.addr()));
+    let _scope = SharedJoins::enter();
+    if let Some(merged) = pair.and_then(|p| SharedJoins::get_seq(p, sa, sb, order.merges_lists())) {
+        return Some(merged);
+    }
+    let merged = merge_seqs(&[sa, sb], order, trace);
+    if let Some(p) = pair {
+        SharedJoins::put_seq(p, (sa.clone(), sb.clone(), order.merges_lists(), merged.clone()));
+    }
+    Some(merged)
 }
 
 /// Every key either shape names. A key both name joins its values; a key
@@ -3248,7 +3340,14 @@ impl InferredType {
             None => parts,
         };
         if let Some(k) = shared {
-            rw.done.entry(k).or_default().push((self.clone(), out.clone()));
+            // The memo holds an entry per node met, which a rewrite nested in
+            // a `post` (a widening's merged lists) keeps alive under the one
+            // that called it: charged as it is kept, or a deep one outgrows
+            // the query's bytes uncounted.
+            crate::util::query_budget::charge_bytes(REWRITE_MEMO_ENTRY_BYTES);
+            // Most lists are met as one node: a list that grew by the default
+            // step would hold room for four.
+            rw.done.entry(k).or_insert_with(|| Vec::with_capacity(1)).push((self.clone(), out.clone()));
         }
         out
     }
@@ -3296,6 +3395,10 @@ impl InferredType {
 
 /// The bytes a rewrite charges the query for each node it builds anew.
 const REWRITTEN_NODE_BYTES: u64 = 64;
+/// The bytes a rewrite's memo keeps per node it remembers: the node, what
+/// it rewrote to, and the list's slot in the map.
+const REWRITE_MEMO_ENTRY_BYTES: u64 = (std::mem::size_of::<(InferredType, Option<InferredType>)>()
+    + std::mem::size_of::<(usize, Vec<(InferredType, Option<InferredType>)>)>()) as u64;
 
 fn rewrite_all(ts: &[InferredType], rw: &mut Rewrite) -> Option<Vec<InferredType>> {
     let new: Vec<Option<InferredType>> = ts.iter().map(|t| t.rewrite_in(rw)).collect();

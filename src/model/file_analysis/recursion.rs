@@ -1701,6 +1701,12 @@ impl<'o, 't> Graph<'o, 't> {
 }
 
 /// The settled graph written back as values.
+/// The bytes a read-back keeps for each node it builds: the value and the
+/// copy its memo holds.
+const READ_BACK_NODE_BYTES: u64 = 2 * std::mem::size_of::<InferredType>() as u64;
+/// And for each slot of one: the slot and the value it boxes.
+const READ_BACK_SLOT_BYTES: u64 = (std::mem::size_of::<Held>() + std::mem::size_of::<InferredType>()) as u64;
+
 struct Readback<'g, 'o, 't> {
     g: &'g Graph<'o, 't>,
     s: &'g Settled,
@@ -1783,6 +1789,9 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
 
     /// The class's head over what its slots hold.
     fn filled(&mut self, class: u32, hold: &mut dyn FnMut(&mut Self, u32) -> InferredType) -> InferredType {
+        // A read-back value is built whole, a node per class per path the
+        // graph's sharing does not cover: charged as it is built.
+        crate::util::query_budget::charge_bytes(READ_BACK_NODE_BYTES + READ_BACK_SLOT_BYTES * self.s.kids[class as usize].len() as u64);
         let skel = self.skel(class);
         let mut kids = self.s.kids[class as usize].iter();
         let filled = skel.map_slots(&mut |s| {

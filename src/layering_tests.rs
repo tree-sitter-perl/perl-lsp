@@ -2154,7 +2154,7 @@ fn node_kinds_are_read_by_id() {
         ("build/cpp_reparse/validate.rs", 9, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
         ("build/cursor_sentinel.rs", 5, "kinds a pack declares by name, for any grammar"),
         ("build/query_predicates.rs", 3, "kinds a query document names, for any grammar"),
-        ("cst.rs", 4, "tokens: the assignment operator, `no`, `{`, and a func1op's keyword"),
+        ("cst.rs", 5, "tokens: the assignment operator, a binary operator, `no`, `{`, and a func1op's keyword"),
         ("cst/syntax.rs", 2, "`SyntaxNode::kind`, the name itself, and its Debug"),
         ("lsp/cli/mod.rs", 1, "`--parse` prints the kind's name"),
         ("lsp/cursor_context.rs", 5, "the Perl cursor detector (rule #6): `->`, brackets and commas are tokens"),

@@ -403,6 +403,21 @@ pub fn gives_operand_as_one_value(name: &str) -> bool {
     handles(name) == Some(&Handles::OneValue)
 }
 
+/// The builtins whose value where a list is read is one value: a stable
+/// scalar contract, the operand read as one value, the slot an end edit
+/// takes off, the count an append leaves, the demand reported.
+pub fn gives_one_value(name: &str) -> bool {
+    builtin_return_type(name).is_some()
+        || matches!(
+            handles(name),
+            Some(
+                Handles::OneValue
+                    | Handles::ReportsDemand
+                    | Handles::Edits(WriteKey::Shift | WriteKey::Pop | WriteKey::Append | WriteKey::Prepend)
+            )
+        )
+}
+
 /// The builtins that take the element they are handed out of its container
 /// (`delete $h{k}`), leaving the slot without a value.
 pub fn removes_its_element_argument(name: &str) -> bool {

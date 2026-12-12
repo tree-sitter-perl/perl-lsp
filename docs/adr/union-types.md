@@ -63,10 +63,13 @@ slot writes) answers the same shape:
 - `join(X, Unknown) = Open(X)`; `join(Open(X), Y) = Open(join(X, Y))`
 - nothing known is not open: with no value arm the join is `Unknown`, and an
   `Undef` arm beside one nothing names says nothing of what the value is
-- an open value carries no `Optional` or `Hopefully`: the `…` may be undef
-  or missing as much as anything, so `join(Open(X), Undef) = Open(X)`. Kept,
-  the mark would be there or not by whether the unnamed arm met the undef
-  one before any known arm did
+- an open value a join makes carries no `Optional` or `Hopefully`: the `…`
+  may be undef or missing as much as anything, so `join(Open(X), Undef) =
+  Open(X)`. Kept, the mark would be there or not by whether the unnamed arm
+  met the undef one before any known arm did. A read of a place not proven
+  present marks what it reads all the same (`InferredType::hoped`, the mark
+  on the known part): `[-1]` on a stored `[Item->new, 3]` reads
+  `Hopefully<Numeric|…>`, and the next join drops the mark again
 - past the width cap the known arms widen as a closed union's do, to
   `Unknown` when no common class holds them
 
@@ -152,6 +155,12 @@ answer (`join_all`, a list's slots merged, a graph node's members) is one
 join, so the same values widen to the same answer in any order. A widened
 answer joined again is a new join: `join(join(a, b), c)` and `join(a,
 join(b, c))` may differ where one of them crossed the cap.
+
+Inside one outermost join, a pair of shared parts is joined once: two
+keyed shapes or two lists that meet the same pair of shared part lists
+again take the first answer (`SharedJoins`). A recursion's values share
+their parts, so without that a join walks every path through them, and
+a path count grows with each level the values hold.
 
 Past the cap, the class arms collapse to their one least common class
 (`TypeOrder::common_class`), and the sequence arms of one list form merge
