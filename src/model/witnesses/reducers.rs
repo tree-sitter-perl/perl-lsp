@@ -540,8 +540,9 @@ pub struct BagContext<'a> {
     /// The bag's file's symbols: a variable place's binding names its
     /// declaration. Empty for a copy whose symbols were evicted.
     pub symbols: &'a [crate::model::file_analysis::Symbol],
-    /// Each package's framework, by the package that owns it: the one
-    /// place a fold reads one from. No query carries its asker's.
+    /// Each package's framework, by the package that owns it. No query
+    /// carries its asker's, and no reducer reads one today: a fold that
+    /// needs a package's framework reads it here.
     pub package_framework: &'a dyn crate::model::file_analysis::PackageFrameworks,
     /// The index, reachable only through a handle that records each
     /// question as an exit (`IndexReads`).
@@ -661,9 +662,9 @@ pub trait WitnessReducer: Send + Sync {
 /// Folds class / rep / scalar observations into a type:
 ///
 /// 1. `ClassName(Foo)` dominates.
-/// 2. `FirstParam { package }` under a matching framework's
-///    backing rep is NOT dethroned by rep observations matching that rep
-///    (the Mojo `sub name` bug fix).
+/// 2. `FirstParam { package }` (the invocant) is NOT dethroned by rep
+///    observations: it answers the call's receiver, or stays the invocant
+///    when the question supplies none.
 /// 3. `BlessTarget(Rep)` pins the rep axis.
 /// 4. Rep observations with no class evidence project to flat
 ///    `HashRef` / `ArrayRef` / `CodeRef`.

@@ -1001,6 +1001,7 @@ pub fn emit_all(moment: &str) {
     // request. Both no-op when their variable is unset.
     write_json();
     super::timings::write_json();
+    super::query_budget::flush_trace();
     if !enabled() {
         return;
     }

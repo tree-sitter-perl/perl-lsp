@@ -450,6 +450,8 @@ pub(super) struct CandidateAnswer {
     pub value: Arc<ReducedValue>,
     pub read: Binders,
     pub effect: Option<Arc<ChaseTrace>>,
+    /// What making it cost, charged again by a hit (`registry::Paid`).
+    pub paid: super::registry::Paid,
 }
 
 /// The remembered answer for "what does candidate file `path` contribute
@@ -491,11 +493,16 @@ pub(super) fn remember_candidate_answer(
     value: &ReducedValue,
     read: Binders,
     effect: Option<Arc<ChaseTrace>>,
+    paid: super::registry::Paid,
 ) {
+    // A spent budget may have stopped some frame of it: its query's path.
+    if crate::util::query_budget::spent().is_some() {
+        return;
+    }
     with_session(idx, |st| {
         let id = st.intern(path);
         let key = candidate_key(id, q);
-        st.memo.insert(key, CandidateAnswer { value: Arc::new(value.clone()), read, effect });
+        st.memo.insert(key, CandidateAnswer { value: Arc::new(value.clone()), read, effect, paid });
         crate::util::ghost_stats::count("session.memo_store");
     });
 }
@@ -509,7 +516,11 @@ pub(super) fn remember_candidate_verdict(
     value: &Arc<ReducedValue>,
     read: Binders,
     effect: Option<Arc<ChaseTrace>>,
+    paid: super::registry::Paid,
 ) {
+    if crate::util::query_budget::spent().is_some() {
+        return;
+    }
     with_session(idx, |st| {
         let key = CandidateKey {
             path: st.intern(path),
@@ -520,7 +531,7 @@ pub(super) fn remember_candidate_verdict(
             args: key.args.clone(),
             point: None,
         };
-        st.memo.insert(key, CandidateAnswer { value: Arc::clone(value), read, effect });
+        st.memo.insert(key, CandidateAnswer { value: Arc::clone(value), read, effect, paid });
         crate::util::ghost_stats::count("session.memo_store");
     });
 }

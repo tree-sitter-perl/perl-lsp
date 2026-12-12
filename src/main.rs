@@ -38,6 +38,8 @@ async fn main() {
     // server and every CLI mode alike. Stripped here so the positional
     // dispatch below never sees it.
     let args = take_lang_flag(args);
+    // The query budgets, likewise before anything queries.
+    let args = lsp::cli::take_budget_flags(args);
 
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print_usage();

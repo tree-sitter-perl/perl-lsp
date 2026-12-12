@@ -255,7 +255,7 @@ pub fn paths_needing_repair(
             return Vec::new();
         }
     };
-    let rows = stmt.query_map(params![EXTRACT_VERSION, at.0, super::surface_version()], |r| {
+    let rows = stmt.query_map(params![super::extract_version(), at.0, super::surface_version()], |r| {
         r.get::<_, String>(0)
     });
     match rows {

@@ -196,6 +196,31 @@ pub enum WitnessAttachment {
     CallableArgs { callable: Option<SymbolId> },
 }
 
+impl WitnessAttachment {
+    /// The variant's name: what a per-kind counter is tagged with.
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            WitnessAttachment::Variable { .. } => "Variable",
+            WitnessAttachment::Expression(_) => "Expression",
+            WitnessAttachment::Symbol(_) => "Symbol",
+            WitnessAttachment::HashKey { .. } => "HashKey",
+            WitnessAttachment::Expr(_) => "Expr",
+            WitnessAttachment::SymbolReturnArm(_) => "SymbolReturnArm",
+            WitnessAttachment::BranchArm(_) => "BranchArm",
+            WitnessAttachment::TypeName(_) => "TypeName",
+            WitnessAttachment::Param { .. } => "Param",
+            WitnessAttachment::Place(_) => "Place",
+            WitnessAttachment::Member { .. } => "Member",
+            WitnessAttachment::SlotWrites { .. } => "SlotWrites",
+            WitnessAttachment::Join { .. } => "Join",
+            WitnessAttachment::SymbolEffects(_) => "SymbolEffects",
+            WitnessAttachment::PlaceWrites(_) => "PlaceWrites",
+            WitnessAttachment::KeyValue(_) => "KeyValue",
+            WitnessAttachment::CallableArgs { .. } => "CallableArgs",
+        }
+    }
+}
+
 /// Which of a construct's meeting points a `Join` is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum JoinRole {
