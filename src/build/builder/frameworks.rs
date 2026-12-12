@@ -516,7 +516,7 @@ impl<'a> Builder<'a> {
                     } else {
                         crate::model::witnesses::WitnessAttachment::Expr(node_to_span(n))
                     };
-                    Some(crate::model::witnesses::ReturnExpr::Defined(Box::new(
+                    Some(crate::model::witnesses::ReturnExpr::StoredDefault(Box::new(
                         crate::model::witnesses::ReturnExpr::Of(value),
                     )))
                 });

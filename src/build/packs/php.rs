@@ -1,7 +1,7 @@
 //! PHP's pack.
 
 use crate::build::query_extract::*;
-use crate::model::file_analysis::{join_all, ClassCall, ClassSpelling, ConstructionKey, InferredType, LatticeRules, MemberSpaces, Subsumption, NameSpellings, NamespaceId};
+use crate::model::file_analysis::{join_all, ClassCall, ClassSpelling, ConstructionKey, InferredType, LatticeRules, MemberSpaces, Subsumption, NameSpellings, NamespaceId, SpaceSet};
 use std::borrow::Cow;
 
 /// PHP's subsumption rules: a list is a map (one `array`). `bool` is not
@@ -91,6 +91,7 @@ impl PhpSpace {
             Cow::Borrowed("constant"),
         ]),
         values: NamespaceId(PhpSpace::Property as u8),
+        fixed: SpaceSet(1 << PhpSpace::Constant as u8),
     };
 }
 

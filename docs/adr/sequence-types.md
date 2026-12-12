@@ -112,6 +112,27 @@ All of them live in `model/file_analysis/list_reads.rs`.
   `my ($a, @rest) = …` (`Extraction::Slurpy(n)`). Past the prefix one rest
   slot holds anything the rest or the suffix may.
 
+**A list read out of a stored place is open.** An object's slot, a
+package variable and a Mojo `has` getter's default are written by code no
+file in hand need hold, so a read out of one (`read_from_store`, at the
+registry's answer for `WitnessAttachment::is_stored_place` and at
+`ReturnExpr::StoredDefault`) gains an `Unknown` rest slot — the escape's
+carrier, never a second one — and its length is a lower bound. Every
+read above then follows from the shape: an index inside the written
+prefix stays proven, one past it reads nothing (no type, never `Undef`),
+`[-1]` reaches the unseen rest and is hoped for, a target past the
+prefix is untyped, a slurpy tail is an untyped list, and `list_values`
+is `Any`. The openness is on the value, so it goes where the value does
+(`my $items = $self->items`), and a part read out of a value open this
+way is opened where it is read (`InferredType::open_to_unseen_writes`),
+which keeps a shape held many times shared. A list written where it is
+read (`my @l = (1)`) is all there is and still reads `Undef` past its
+end. A call's result is open only when what the callee returns is.
+A member of a namespace its language fixes (`MemberSpaces::fixed`, php's
+class constants) is written by its declaration alone and stays closed. A
+pack writes an open tuple in its tuple carrier ending in `…`
+(`array{string, string, …}`), as it writes an open shape.
+
 **Measuring.** The build records one entry per written element; the read
 measures them (`Seq::measured`). A list of values (`@a`, `return (1, 2)`,
 `return @rows`) splices its slots in, a hash of values (`%h`) its pairs,

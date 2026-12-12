@@ -101,6 +101,30 @@ impl SpanIndex {
     }
 }
 
+/// `t` as a read out of a stored place gives it (an object's slot, a
+/// package variable, a getter's default): whoever else holds the place may
+/// have written to it, so each shape it may be is open, as past an escape
+/// (`docs/adr/sequence-types.md` §Reads). A list's length is then a lower
+/// bound and a hash's keys are some of its keys. Shallow, so a shape held
+/// many times stays shared: a part read out of the open value is opened
+/// where it is read (`InferredType::open_to_unseen_writes`).
+// TODO(open-stored-rest): a list or map read out of storage whose rest is
+// already typed (`Sequence<T…>`) keeps `T` closed, so `$self->{list}[3]`
+// can be read as proof (`unresolved-method` on `->typo`). Rule: such a rest
+// reads as `T|…` (open element, same layout); a μ value opens at its head
+// level only, never deep, so sharing is kept. Owner: the array-types stack.
+// TODO(closed-stored-reads): a stored place reads closed again once the
+// whole program vouches for all four: every file that can name the class
+// or a descendant is indexed and current; no writer uses a key it cannot
+// name (`$self->{$k}`, `%$self = …`, dynamic parents); every escape of the
+// stored value is followed (a write through a getter's result is a write on
+// the slot); objects are made only by constructors in sight. Package
+// variables: the same, over every file naming the variable. Owner: the
+// whole-program epic.
+pub(super) fn read_from_store(t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+    opened(t, order)
+}
+
 /// Whether some value `t` may be is one [`extend_in_place`] grows: a shape,
 /// on any arm of a union and under an open value.
 pub(super) fn takes_writes(t: &InferredType) -> bool {
