@@ -207,7 +207,9 @@ impl<'a> Builder<'a> {
             }
             Kind::ReturnExpression => {
                 self.push_leave_effect(node);
-                let body_span = crate::cst::nth_element(node, 0).map(node_to_span);
+                let body = crate::cst::nth_element(node, 0);
+                let body_span = Some(node_to_span(body.unwrap_or(node)));
+                let undef = body.is_none_or(|b| matches!(b.kind_of(), Kind::UndefExpression | Kind::StubExpression));
                 let scope = self.enclosing_sub_scope();
                 if let Some(scope) = scope {
                     let arity_branch = Some(self.arity_branch_at(node));
@@ -215,6 +217,7 @@ impl<'a> Builder<'a> {
                         scope,
                         arity_branch,
                         body_span,
+                        undef,
                     });
                 }
                 self.queue_children_then(node, move |b| {

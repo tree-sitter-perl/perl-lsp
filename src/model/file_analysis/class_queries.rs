@@ -201,7 +201,7 @@ impl FileAnalysis {
         let q = ReducerQuery::new(&att, Some(&ctx))
             .with_arity(arg_count.map(|n| n as u32))
             .with_receiver(Some(receiver.clone()))
-            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new()));
+            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), arg_count.map(|n| n as u32)));
         let reg = ReducerRegistry::with_defaults();
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),

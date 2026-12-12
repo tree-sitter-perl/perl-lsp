@@ -56,6 +56,7 @@ mod list_reads_tests;
 mod list_operations_tests;
 mod effect_gate_tests;
 mod try_arms_tests;
+mod arity_guards_tests;
 
 #[path = "../narrowing_tests.rs"]
 mod narrowing;

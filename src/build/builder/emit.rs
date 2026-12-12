@@ -663,6 +663,10 @@ impl<'a> Builder<'a> {
     /// The argument operands of a call, each an `Expr` the walk types now.
     /// Grouping parens are peeled; an aggregate flattens into any number of
     /// values, so it is a `Spread`.
+    // TODO(ampersand-forwarding, array-types stack): `&name;` (no parens)
+    // and `goto &name` pass the caller's `@_` as it stands, not an empty
+    // list. Rule: mint their operands as one `CallArg::Window` read at the
+    // site, so the call's arity is that window's length, as `name(@_)`'s is.
     pub(super) fn call_operands(&mut self, args: &[Node<'a>]) -> Vec<crate::model::witnesses::CallArg> {
         use crate::model::witnesses::{CallArg, WitnessAttachment};
         let flat = self.flat_call_args(args.to_vec());
@@ -670,7 +674,10 @@ impl<'a> Builder<'a> {
             .map(|a| {
                 self.emit_expr_witness(a);
                 let att = WitnessAttachment::Expr(node_to_span(a));
-                if crate::cst::is_flattening(a) {
+                let window = crate::cst::names_arg_array(a, self.source).then(|| self.enclosing_sub_scope()).flatten();
+                if let Some(scope) = window {
+                    CallArg::Window { value: att, scope }
+                } else if crate::cst::is_flattening(a) {
                     CallArg::Spread(att)
                 } else {
                     CallArg::One(att)
