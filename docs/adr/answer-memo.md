@@ -152,7 +152,11 @@ structural, not a list of sites:
 - **A remembered candidate answer keeps its reads.** The session's
   candidate memo and the sweep's verdict store hold, with each answer, the
   binders of its key the consult read; a hit records exactly those. Both
-  are keyed by demand. A candidate list served from the session still logs
+  are keyed by demand. The session's also holds what the candidate's walk
+  recorded (its exits, its poison, a dispatch through the invocant) and a
+  hit replays it (`session::CandidateAnswer`): served without it, one
+  question had two effects, smaller wherever the session answered first.
+  The sweep's verdicts carry no effect yet. A candidate list served from the session still logs
   its exit (`IndexReads::asked_of`).
 - **The cycle guard is asked before any memo.** A question already on the
   path is that frame's recurrence whatever a memo holds for its key
@@ -223,11 +227,33 @@ The audit scores within one bag address for a second reason of the same
 kind: a `Bound` argument frame carries the address, so two addresses of
 one bag hold separate entries computed on separate paths.
 
-**Filing by what was read.** An answer that read no receiver is the same
-for every receiver, so it could be filed once with the receiver blanked and
-probed after the exact key. Built and measured once: 1000 classes sharing
-one base went from 23.5 s to 15.1 s, and no real corpus moved, so it was
-taken out. The audit is the net such a memo must run against.
+## Shared by recorded reads
+
+An answer is filed a second time by the keyed binders its effect read
+(receiver, arity, arguments, demand), the others blanked (`ReadAudit`).
+A question that misses its own key is served a clean answer filed there
+under binders it agrees with on every one that answer read, and the hit
+replays the answer's effect as an exact hit does: a solve that never read
+its arguments answers every call whose arguments alone differ. It is the
+rule the audit checks, so under `PERL_LSP_READ_AUDIT=1` the found answer
+is scored against a fresh solve instead of served. The index holds an
+entry per memo entry, charged to the memo's bytes, and goes with it.
+
+The demand is the exception: an answer is shared only under the demand it
+was asked under, read or not. Two members of one call cycle answer by
+whichever is solved first, which then holds the cycle open while the other
+reads the first's stored answer as a fixed value (Mojo::Server's `app`
+default and `build_app` give `None` one way and `Unknown` the other, with
+other exits). Exact hits meet that order already; serving across demands
+reorders it, and no read of the demand is there to record. Across the
+other binders the audit finds no such difference on the corpora measured.
+
+Measured 2026-12-10, `--check` hops: SQL::Abstract::Tree 428,325 →
+418,116, DBIx::Class::ResultSet 797,214 → 790,793; the families whose
+shared answers hold a pass round (registry, tokenizer) lose a quarter of
+their hops, the rest a constant. `PERL_LSP_READ_ARGS=0` keys by the whole
+question only, and leaves the session's candidate answers without their
+effect: the A/B control.
 
 ## Slot owners
 

@@ -133,6 +133,62 @@ fn a_candidate_verdict_is_keyed_by_demand() {
     assert!(key(CallDemand::List) != key(CallDemand::Scalar));
 }
 
+/// What `class`'s method `name` answers under `ask` in the open memo, and
+/// how many attachments the ask reduced afresh.
+fn solved(fa: &FileAnalysis, class: &str, name: &str, ask: Ask) -> (ReducedValue, u64) {
+    let before = super::registry::query_rec_bodies();
+    let (value, _) = traced(fa, class, name, ask);
+    (value, super::registry::query_rec_bodies() - before)
+}
+
+/// One call per argument type: `Ask` with that one argument.
+fn passing(t: InferredType) -> Ask {
+    Ask { args: Some(vec![t]), ..Ask::default() }
+}
+
+const SHARED_BY_READS: &str = "package C;\nsub one { return 1 }\nsub first { my ($x) = @_; return $x }\n1;\n";
+
+/// A solve that never read its arguments is the answer to a call that
+/// differs from it only there: the second call is served, not solved.
+#[test]
+fn an_answer_that_read_no_argument_is_shared_across_arguments() {
+    let fa = analyze(SHARED_BY_READS);
+    let _scope = FoldMemoScope::enter();
+    let (first, solves) = solved(&fa, "C", "one", passing(InferredType::String));
+    assert!(solves > 0, "control: the first call is solved");
+    let (second, solves) = solved(&fa, "C", "one", passing(InferredType::Numeric));
+    assert_eq!(second, first);
+    assert_eq!(solves, 0, "a call differing only in an argument the answer never read is served");
+}
+
+/// A solve that read an argument answers only calls that pass the same.
+#[test]
+fn an_answer_that_read_an_argument_is_not_shared_across_it() {
+    let fa = analyze(SHARED_BY_READS);
+    let _scope = FoldMemoScope::enter();
+    let (first, _) = solved(&fa, "C", "first", passing(InferredType::String));
+    assert_eq!(first, ReducedValue::Type(InferredType::String), "control: the argument flows to the answer");
+    let (second, solves) = solved(&fa, "C", "first", passing(InferredType::Numeric));
+    assert!(solves > 0, "a call passing another argument is solved again");
+    assert_eq!(second, ReducedValue::Type(InferredType::Numeric));
+}
+
+/// An answer is never served across demands, read or not: which member of
+/// a call cycle is solved first decides the others, and sharing across
+/// demands reorders that with no read to record
+/// (`registry::SHARED_ONLY_UNDER_ONE_DEMAND`).
+#[test]
+fn an_answer_is_not_shared_across_demands() {
+    let fa = analyze(SHARED_BY_READS);
+    let _scope = FoldMemoScope::enter();
+    let scalar = Ask { demand: Some(CallDemand::Scalar), ..passing(InferredType::String) };
+    let (first, _) = solved(&fa, "C", "one", scalar);
+    let list = Ask { demand: Some(CallDemand::List), ..passing(InferredType::Numeric) };
+    let (second, solves) = solved(&fa, "C", "one", list);
+    assert_eq!(second, first, "control: the answer reads no demand");
+    assert!(solves > 0, "asked under another demand, the answer is solved again");
+}
+
 /// A loop that grows a list through a reference, in a sub asked both as a
 /// call and as what its body states.
 const GROWS_IN_A_LOOP: &str = "package T;\n\
