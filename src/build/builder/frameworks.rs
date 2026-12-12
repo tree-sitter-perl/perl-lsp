@@ -228,6 +228,31 @@ impl<'a> Builder<'a> {
         let _ = name;
     }
 
+    /// A `has` getter's return: what its slot holds, read as a stored
+    /// place (`ReturnExpr::StoredDefault`), with `default` (its value and
+    /// the default's span) an arm of the slot beside every write to it.
+    fn slot_getter_return(
+        &mut self,
+        name: &str,
+        default: Option<(crate::model::witnesses::WitnessAttachment, Span)>,
+    ) -> Option<(crate::model::witnesses::ArgGuard, crate::model::witnesses::ReturnExpr)> {
+        use crate::model::witnesses::{ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let class = self.current_package.clone()?;
+        let holds = WitnessAttachment::holds_of(class, crate::model::conventions::PERL_CONVENTIONS.member_spaces.values, name.to_string());
+        if let Some((value, span)) = default {
+            self.push_witness(Witness {
+                attachment: holds.clone(),
+                source: WitnessSource::Builder("slot_default".into()),
+                payload: WitnessPayload::Edge(value),
+                span,
+            });
+        }
+        Some((
+            crate::model::witnesses::ArgGuard::Empty,
+            ReturnExpr::StoredDefault(Box::new(ReturnExpr::Of(holds))),
+        ))
+    }
+
     pub(super) fn visit_has_call(&mut self, node: Node<'a>, mode: FrameworkMode) {
         // Extract attribute names and options from the `has` call arguments.
         // CST: ambiguous_function_call_expression
@@ -398,7 +423,11 @@ impl<'a> Builder<'a> {
                     // (when known). When `isa` doesn't pin a type
                     // we still record provenance via `None` so
                     // dump-package shows the synth origin.
-                    let getter_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::Empty, t));
+                    // A getter with no `isa` returns what the slot holds.
+                    let getter_arm = match return_type.clone() {
+                        Some(t) => Some((crate::model::witnesses::ArgGuard::Empty, t)),
+                        None => self.slot_getter_return(name, None),
+                    };
                     self.record_framework_accessor_witness(
                         getter_id,
                         name,
@@ -507,18 +536,21 @@ impl<'a> Builder<'a> {
                 // CONTRACT becomes a lie the moment anyone sets it (D1 would
                 // then flag every `$self->parent->…` as a guaranteed die),
                 // so the getter reads the default's DEFINED value.
-                let getter_type = mojo_default_node.and_then(|n| {
+                //
+                // The default is the slot's first value, so it is an arm of
+                // what the slot holds, beside every write to it; the getter
+                // reads the slot.
+                let default_value = mojo_default_node.and_then(|n| {
                     self.emit_expr_witness(n);
                     // A callable default is a builder Mojo calls: the
                     // getter returns what it returns.
-                    let value = if let Some(callable) = self.passed_callable(n) {
-                        self.coderef_return_edge_for(callable)?
+                    if let Some(callable) = self.passed_callable(n) {
+                        self.coderef_return_edge_for(callable).map(|v| (v, node_to_span(n)))
+                    } else if n.is(Kind::UndefExpression) {
+                        None
                     } else {
-                        crate::model::witnesses::WitnessAttachment::Expr(node_to_span(n))
-                    };
-                    Some(crate::model::witnesses::ReturnExpr::StoredDefault(Box::new(
-                        crate::model::witnesses::ReturnExpr::Of(value),
-                    )))
+                        Some((crate::model::witnesses::WitnessAttachment::Expr(node_to_span(n)), node_to_span(n)))
+                    }
                 });
                 let fluent_type = self
                     .current_package
@@ -545,11 +577,11 @@ impl<'a> Builder<'a> {
                         },
                     );
                     accessor_ids.push((name.clone(), getter_id));
-                    let getter_arm = getter_type.clone().map(|re| (crate::model::witnesses::ArgGuard::Empty, re));
+                    let getter_arm = self.slot_getter_return(name, default_value.clone());
                     self.record_framework_accessor_witness(
                         getter_id,
                         name,
-                        getter_arm,
+                        getter_arm.clone(),
                         framework,
                         format!("Mojo::Base `has '{}'` getter (default-value type)", name),
                     );
@@ -603,7 +635,6 @@ impl<'a> Builder<'a> {
                     // dispatch. A call's `Member{package, name}` chase
                     // substitutes `q.receiver` for `Receiver`, evaluating
                     // to the call's invocant class for fluent return.
-                    let getter_arm = getter_type.clone().map(|re| (crate::model::witnesses::ArgGuard::Empty, re));
                     let writer_arm = (
                         crate::model::witnesses::ArgGuard::AtLeast(1),
                         crate::model::witnesses::ReturnExpr::Receiver,

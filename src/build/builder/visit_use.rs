@@ -1333,6 +1333,9 @@ impl<'a> Builder<'a> {
 
         // Check for type inference from RHS
         if let Some(left) = node.field(Field::Left) {
+            // A scalar declared holding the whole value, which may be read
+            // out of storage (`stored_aliases`).
+            let mut declared_scalar: Option<SymbolId> = None;
             if left.is(Kind::VariableDeclaration) {
                 let first = self.symbols.len();
                 self.visit_variable_decl(left);
@@ -1341,6 +1344,9 @@ impl<'a> Builder<'a> {
                 if self.symbols.len() == first + 1
                     && crate::cst::assign_op(node) == Some(crate::cst::AssignOp::Plain)
                 {
+                    if left.field(Field::Variable).is_some_and(|v| v.is(Kind::Scalar)) {
+                        declared_scalar = Some(SymbolId(first as u32));
+                    }
                     if let Some(right) = self.assignment_rhs(node) {
                         let init = self.initializer_of(right);
                         if let SymbolDetail::Variable { initializer, .. } = &mut self.symbols[first].detail {
@@ -1372,7 +1378,14 @@ impl<'a> Builder<'a> {
                 // substitution witnesses through the Symbol
                 // attachment without a per-shape dispatch in the
                 // chase site.
-                self.queue_node_then(right, move |b| b.assignment_after_rhs(node, left, right));
+                self.queue_node_then(right, move |b| {
+                    b.assignment_after_rhs(node, left, right);
+                    if let Some(id) = declared_scalar {
+                        if let Some(root) = b.stored_root(right) {
+                            b.stored_aliases.insert(id, root);
+                        }
+                    }
+                });
             } else if !left.is(Kind::VariableDeclaration) {
                 // No RHS to read a type from, but the LHS still owes its refs.
                 self.queue_node(left);
@@ -1648,23 +1661,7 @@ impl<'a> Builder<'a> {
                 // read of it takes: a variable's value where its binding's
                 // scope ends (a hash written and then blessed is the object
                 // it becomes), anything else the value of the expression.
-                let receiver = crate::cst::element_deref_base(left).map(|base| {
-                    let plain = crate::cst::is_plain_scalar(base).then(|| base.utf8_text(self.source).ok()).flatten();
-                    match plain.map(|name| self.binding_key_here(name, base.start_position())) {
-                        Some(root @ crate::model::file_analysis::Binding::Lexical(_)) => {
-                            crate::model::witnesses::WitnessAttachment::Place(Box::new(
-                                crate::model::file_analysis::Place { root, path: Vec::new() },
-                            ))
-                        }
-                        _ => {
-                            let att = crate::model::witnesses::WitnessAttachment::Expr(node_to_span(base));
-                            if self.bag.for_attachment(&att).is_empty() {
-                                self.emit_expr_witness(base);
-                            }
-                            att
-                        }
-                    }
-                });
+                let receiver = crate::cst::element_deref_base(left).map(|base| self.object_edge(base));
                 let site = super::SlotWriteSite { rhs: node_to_span(stored), receiver };
                 self.note_key_value(node_to_span(key_node), site.rhs);
                 self.slot_write_rhs_span.insert(node_to_span(key_node), site);
