@@ -168,9 +168,9 @@ end)
 
 -- ── 10. Re-assignment changes type ─────────────────────────────────
 
-t.test("hover: $x after reassignment to [] shows ArrayRef", function()
-  hover_has("hover: $x after reassignment to [] shows ArrayRef",
-    '$x->[0] = "hello";', 0, "ArrayRef")
+t.test("hover: $x after reassignment to [] shows the empty list", function()
+  hover_has("hover: $x after reassignment to [] shows the empty list",
+    '$x->[0] = "hello";', 0, "Sequence&lt;>")
 end)
 
 -- ── 13. Builtin return types ───────────────────────────────────────

@@ -269,6 +269,14 @@ pub(super) fn extend_in_place(
                     }
                 }
                 WriteKey::AnyIndex | WriteKey::AnyEntry => join_into_unknown_positions(seq, vtype, order, true),
+                // Whoever holds the list may add to it: an exact list
+                // opens a rest nothing types.
+                // It stays a shape, as an escaped hash does, so a read takes
+                // it over the closed list it grew from.
+                WriteKey::Unknown if seq.is_exact() => {
+                    *seq = Seq::new(seq.slots().to_vec(), vec![Held::new(InferredType::Unknown)], Vec::new(), seq.form);
+                    true
+                }
                 WriteKey::Hash(_) | WriteKey::AnyKey | WriteKey::Unknown => false,
             }
         }

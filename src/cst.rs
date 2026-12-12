@@ -1085,6 +1085,16 @@ pub(crate) fn deref_operand_expr<'a>(node: Node<'a>) -> Option<Node<'a>> {
     (stmts.next().is_none() && exprs.next().is_none()).then_some(expr)
 }
 
+/// The deref `node` is the operand of (`@$r`, `@{ $r }`, `$r->@*`), if
+/// any.
+pub(crate) fn deref_of<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> Option<Node<'t>> {
+    syn.ancestors(node).take(4).find(|&a| {
+        deref_operand_expr(a) == Some(node)
+            || (matches!(a.kind_of(), Kind::ArrayDerefExpression | Kind::HashDerefExpression)
+                && a.elements().next() == Some(node))
+    })
+}
+
 /// Binds the variable spellings a place is written with. The reader knows
 /// the shape; only the builder knows what a name denotes where it is written.
 pub(crate) trait PlaceBinder {

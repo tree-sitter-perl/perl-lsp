@@ -191,12 +191,17 @@ and imported values fold in at read time.
 ### Escapes are open-switching writes
 
 An escape — a scalar READ in any non-element-access position: call
-argument, RHS alias, invocant, sigil deref — hands the reference to
-code that may write any key. That IS a dynamic-key write, so the walk
+argument, RHS alias, invocant — hands the reference to code that may
+write any key. A deref (`@$r`, `@{ $r }`, `$r->@*`) reads or edits the
+referent where it stands and hands nothing on, unless the deref is
+itself taken a reference of (`\@$r`). That IS a dynamic-key write, so the walk
 records it as a `KeyWrite { key: None }` at the escape span (first
 site per variable, by binding — two subs' `my $p` are two variables;
 one widening witness covers everything after it) and
-the mutation-extension pass opens the shape there. Temporal: reads
+the mutation-extension pass opens the shape there: a hash gains a rest
+nothing types, and so does an exact list (`[]` is the empty list, so
+an escaped `[]` is a list nothing is known of; it stays a shape, so a
+read takes it over the closed list it grew from). Temporal: reads
 BEFORE the first escape keep their closed shape and still diagnose —
 strictly better than the suppression set this replaced. Slice bases
 are excluded (a slice read copies values out). Hashes are sharper:

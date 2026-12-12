@@ -325,9 +325,9 @@ fn loops_that_grow_what_they_hold() {
         ("wrap_in_loop", "μT1. { i, leaf: Hopefully<Numeric>, prev: Hopefully<T1> }"),
         ("spread_self", "μT1. { k: Hopefully<T1>, seed: Hopefully<Numeric|…>, … }"),
         ("double_hash", "μT1. { l: Hopefully<T1>, leaf: Hopefully<Numeric>, r: Hopefully<T1> }"),
-        // An array literal round a loop joins with the array before it,
-        // which is of another length.
-        ("double", "ArrayRef"),
+        // An array literal round a loop joins with the empty array before
+        // it, at the loop head: a list of what it holds.
+        ("double", "μT1. Sequence<T1…>"),
         ("push_copy", "ArrayRef"),
         ("push_self", "ArrayRef"),
         ("self_ref_array", "ArrayRef"),

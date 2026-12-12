@@ -1231,7 +1231,7 @@ fn a_rebind_to_a_bare_ref_retires_an_object() {
     for (rhs, want) in [
         // `my $o = $x` is an escape, which opens the shape.
         ("{}", super::escaped_empty_hash_shape()),
-        ("[]", InferredType::ArrayRef),
+        ("[]", super::escaped_empty_list_shape()),
         ("$h", super::escaped_empty_hash_shape()),
     ] {
         let src = format!(
@@ -1285,8 +1285,9 @@ fn a_declaration_is_in_force_after_its_statement() {
     // `my $x = $x` reads the `$x` the new one shadows; the new one is in
     // force from the next statement on, and holds the value it was given.
     let fa = build_fa("package P;\nsub m {\n  my $r = [];\n  {\n    my $r = $r;\n    my $o = $r;\n  }\n}\n1;\n");
-    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(4, 13)), Some(InferredType::ArrayRef));
-    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(5, 13)), Some(InferredType::ArrayRef));
+    // `my $r = $r` hands the outer list on, which opens it.
+    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(4, 13)), Some(super::escaped_empty_list_shape()));
+    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(5, 13)), Some(super::escaped_empty_list_shape()));
     // The same in one scope: a redeclaration's RHS reads the first binding.
     let fa = build_fa("package P;\nsub m {\n  my $x = {};\n  my $x = $x->{k};\n  my $o = $x;\n}\n1;\n");
     assert!(matches!(fa.inferred_type_via_bag("$x", Point::new(3, 11)), Some(InferredType::HashWithKeys { .. })));
@@ -1297,7 +1298,7 @@ fn a_declaration_is_in_force_after_its_statement() {
     assert_eq!(rhs.resolved_symbol(), Some(outer));
     // A control header's declaration is in force from its block on.
     let fa = build_fa("package P;\nsub m {\n  my $l = [];\n  while (my $l = $l->[0]) {\n    my $o = $l;\n  }\n}\n1;\n");
-    assert_eq!(fa.inferred_type_via_bag("$l", Point::new(3, 17)), Some(InferredType::ArrayRef));
+    assert_eq!(fa.inferred_type_via_bag("$l", Point::new(3, 17)), Some(super::empty_list_shape()));
 }
 
 #[test]
@@ -1653,7 +1654,7 @@ fn check_function_of_an_unknown_library_proves_nothing() {
     );
     assert_eq!(
         fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point::new(5, 16)), Some(&idx)),
-        Some(InferredType::ArrayRef),
+        Some(super::escaped_empty_list_shape()),
     );
 }
 

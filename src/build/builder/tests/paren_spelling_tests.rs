@@ -37,10 +37,13 @@ fn hash_literal_type_in_parens() {
 #[test]
 fn array_literal_type_in_parens() {
     let fa = build_fa("package Foo;\nsub f { my $a = [ (1, 'x') ]; $a }\n1;\n");
+    // Returned, the list is handed on, which opens it.
     assert_eq!(
         fa.sub_return_type_at_arity("f", None),
-        Some(InferredType::Sequence(crate::model::file_analysis::Seq::tuple(
-            vec![InferredType::Numeric, InferredType::String].into(),
+        Some(InferredType::Sequence(crate::model::file_analysis::Seq::new(
+            vec![crate::model::file_analysis::Held::new(InferredType::Numeric), crate::model::file_analysis::Held::new(InferredType::String)],
+            vec![crate::model::file_analysis::Held::new(InferredType::Unknown)],
+            Vec::new(),
             crate::model::file_analysis::ListForm::Ref,
         )))
     );
