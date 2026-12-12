@@ -140,6 +140,22 @@ in a scope of its own, a `map`/`grep` block binds `$_` and a `sort` block
 dereference (`@$xs`, `@{ $h->{items} }`) iterates the reference. `map EXPR,
 LIST` opens no scope, so its `$_` stays unbound.
 
+### A class value iterates by its language's protocol
+
+An `Element` or `Key` step over a value that is no container asks the
+language's iteration document (`queries/<lang>/iteration`, read into
+`IterationProtocol`, threaded to the registry on `BagContext::iteration`).
+`through m1 m2` calls `m1` on the collection and `m2` on its return, each
+asked with the previous return as its receiver so a template's element
+substitutes through; the first chain that answers is the element (Python
+`__iter__ __next__`, PHP `getIterator current` then `current`, C++ `begin
+operator*`). `class Name element=N key=M` names a class with no source to
+chase (Python's `set`, `typing.Iterator`; PHP's `Traversable`), read by its
+type arguments; a spelling with fewer arguments than `element` writes the
+element alone, last (`iterable<Foo>`). Classes match by identity, so an
+unimported `Iterator` is not `typing.Iterator`. PHP's generic spellings
+arrive with docblocks, so its class rows answer nothing until then.
+
 ### Each language writes its containers
 
 A label asks the language how it writes a container

@@ -13,6 +13,7 @@ pub fn cmake_pack() -> LangPack {
         member_spaces: crate::model::file_analysis::MemberSpaces::PER_FAMILY,
         family_reach: crate::model::file_analysis::FamilyReach::Descendants,
         file_identity: FileIdentity::Classes,
+        iteration_source: "",
         lattice: crate::model::file_analysis::LatticeRules::new(&[]),
         type_display: |_| None,
         carrier_display: crate::model::conventions::engine_carriers,

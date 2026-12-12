@@ -38,6 +38,7 @@ pub fn php_pack() -> LangPack {
         // Composer's autoloader loads a file for the class it declares; a
         // namespace, function or constant lives inside one.
         file_identity: FileIdentity::Classes,
+        iteration_source: include_str!("../../../queries/php/iteration"),
         lattice: PHP_LATTICE,
         type_display: display_type,
         carrier_display: display_carrier,

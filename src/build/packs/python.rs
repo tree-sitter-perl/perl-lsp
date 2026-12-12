@@ -2,7 +2,7 @@
 
 use crate::build::query_extract::*;
 use crate::model::file_analysis::{
-    join_all, ClassCall, ClassSpelling, ConstructionKey, ImportBinding, ImportPrefix, InstanceSlots, ImportReach, ImportRule, InferredType, ListForm,
+    join_all, ClassCall, ClassSpelling, ConstructionKey, ImportBinding, ImportPrefix, InstanceSlots, ImportReach, ImportRule, InferredType, ListForm, ParametricType,
     MemberSpaces, NameSpellings,
 };
 use crate::build::walk_markers::MarkedDirs;
@@ -46,6 +46,7 @@ pub fn python_pack() -> LangPack {
         family_reach: crate::model::file_analysis::FamilyReach::Descendants,
         // `import pkg.models` names the file, wherever its classes live.
         file_identity: FileIdentity::FileModule,
+        iteration_source: include_str!("../../../queries/python/iteration"),
         // `bool` is a subclass of `int`.
         lattice: PYTHON_LATTICE,
         type_display: |tag| (tag == "Undef").then_some("None"),
@@ -131,12 +132,33 @@ fn container_annotation(t: &str) -> Option<InferredType> {
             _ => Some(InferredType::HashRef),
         };
     }
-    let inner = subscript(t, "tuple").or_else(|| subscript(t, "Tuple"))?;
-    Some(match split_top_level(inner, ',').as_slice() {
-        // `tuple[()]` is the empty tuple.
-        ["()"] => InferredType::tuple_of(vec![], None, form),
-        [one, "..."] => InferredType::list_of(elem(one), form),
-        slots => InferredType::tuple_of(slots.iter().map(|a| elem(a)).collect(), None, form),
+    if let Some(inner) = subscript(t, "tuple").or_else(|| subscript(t, "Tuple")) {
+        return Some(match split_top_level(inner, ',').as_slice() {
+            // `tuple[()]` is the empty tuple.
+            ["()"] => InferredType::tuple_of(vec![], None, form),
+            [one, "..."] => InferredType::list_of(elem(one), form),
+            slots => InferredType::tuple_of(slots.iter().map(|a| elem(a)).collect(), None, form),
+        });
+    }
+    // A qualifier on a binding's type is the type (`Final[int]`,
+    // `Annotated[int, ...]`); a type that names a value or a class object
+    // is none we model.
+    for qualifier in ["Final", "ClassVar", "Annotated", "Required", "NotRequired", "ReadOnly"] {
+        if let Some(inner) = subscript(t, qualifier) {
+            return split_top_level(inner, ',').first().and_then(|a| annotation_type(a));
+        }
+    }
+    if subscript(t, "Literal").or_else(|| subscript(t, "Type")).or_else(|| subscript(t, "type")).is_some() {
+        return None;
+    }
+    // Any other subscript is a generic class over its arguments (`set[int]`,
+    // `Iterator[str]`), which the iteration protocol reads.
+    let (base, inner) = t.strip_suffix(']')?.split_once('[')?;
+    let base = base.trim();
+    let named = !base.is_empty() && base.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+    named.then(|| {
+        let args = split_top_level(inner, ',').into_iter().map(elem).collect();
+        InferredType::Parametric(ParametricType::Instance { base: base.to_string(), args })
     })
 }
 

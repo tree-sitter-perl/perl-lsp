@@ -239,8 +239,8 @@ impl InferredType {
 
 impl InferredType {
     /// Any of the values a collection holds, as an iteration reads them: a
-    /// list's slots, a keyed shape's values, a parametric container's
-    /// trailing argument (`array<K, V>` → V, `vector<T>` → T).
+    /// list's slots, a keyed shape's values. A class value answers by its
+    /// language's iteration protocol, which the registry reads.
     pub fn any_element(&self, order: &dyn TypeOrder) -> Option<InferredType> {
         match self {
             InferredType::Sequence(seq) => seq.any_element(order),
@@ -252,22 +252,19 @@ impl InferredType {
                     .collect();
                 join_all(&values, order)
             }
-            InferredType::Parametric(super::ParametricType::Instance { args, .. }) => args.last().cloned(),
             InferredType::Hopefully(inner) => inner.any_element(order),
             _ => None,
         }
     }
 
     /// Any of a collection's keys: a list's are its positions, a keyed
-    /// shape's are strings or its rest's key, and a two-argument parametric
-    /// container keys by its first argument (`array<string, V>`).
+    /// shape's are strings or its rest's key.
     pub fn any_key(&self, order: &dyn TypeOrder) -> Option<InferredType> {
         match self {
             InferredType::Sequence(_) => Some(InferredType::Numeric),
             InferredType::HashWithKeys { rest, .. } => {
                 Some(rest.as_ref().map_or(InferredType::String, |r| join(&InferredType::String, &present(&r.key), order)))
             }
-            InferredType::Parametric(super::ParametricType::Instance { args, .. }) if args.len() == 2 => args.first().cloned(),
             InferredType::Hopefully(inner) => inner.any_key(order),
             _ => None,
         }

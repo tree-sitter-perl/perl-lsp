@@ -82,6 +82,79 @@ pub struct LanguageConventions {
     pub family_reach: FamilyReach,
     /// What a file is loaded as: the names an import path completes to.
     pub file_identity: FileIdentity,
+    /// What one pass of a loop over a class value binds.
+    pub iteration: IterationProtocol,
+}
+
+/// What one pass of a loop over a class value binds, read from the
+/// language's iteration document (`queries/<lang>/iteration`): the methods
+/// that lead from the collection to an element (`__iter__` then `__next__`,
+/// `begin` then `operator*`), and the classes with no source to chase whose
+/// type arguments say it (`set[T]`, `Traversable<K, V>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IterationProtocol {
+    /// Each a chain of methods: each is called on the previous one's
+    /// return, and the last returns the element.
+    pub through: Vec<Vec<String>>,
+    /// Classes iterated by their type arguments.
+    pub classes: Vec<IteratedClass>,
+}
+
+/// A class whose type argument `element` is what a pass binds, and `key`
+/// (where it has one) what a keyed pass binds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IteratedClass {
+    pub class: String,
+    pub element: usize,
+    pub key: Option<usize>,
+}
+
+impl IterationProtocol {
+    /// A language that iterates no class by a protocol.
+    pub const NONE: IterationProtocol = IterationProtocol { through: Vec::new(), classes: Vec::new() };
+
+    /// Read an iteration document: `#` comments, `through m1 m2 …` lines
+    /// and `class Name element=N [key=M]` lines. A line it cannot read is
+    /// an error naming it, so a bundled document is checked by its test.
+    pub fn parse(doc: &str) -> Result<IterationProtocol, String> {
+        let mut out = IterationProtocol::default();
+        for (n, line) in doc.lines().enumerate() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            let mut words = line.split_whitespace();
+            match words.next() {
+                None => {}
+                Some("through") => {
+                    let chain: Vec<String> = words.map(str::to_string).collect();
+                    if chain.is_empty() {
+                        return Err(format!("line {}: `through` names no method", n + 1));
+                    }
+                    out.through.push(chain);
+                }
+                Some("class") => {
+                    let class = words.next().ok_or_else(|| format!("line {}: `class` names no class", n + 1))?;
+                    let (mut element, mut key) = (None, None);
+                    for w in words {
+                        let arg = |v: &str| v.parse::<usize>().map_err(|_| format!("line {}: `{w}` is no argument index", n + 1));
+                        match w.split_once('=') {
+                            Some(("element", v)) => element = Some(arg(v)?),
+                            Some(("key", v)) => key = Some(arg(v)?),
+                            _ => return Err(format!("line {}: `{w}` is neither `element=N` nor `key=N`", n + 1)),
+                        }
+                    }
+                    let element = element.ok_or_else(|| format!("line {}: `{class}` states no `element=N`", n + 1))?;
+                    out.classes.push(IteratedClass { class: class.to_string(), element, key });
+                }
+                Some(other) => return Err(format!("line {}: `{other}` is neither `through` nor `class`", n + 1)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// The class `class` (an identity) iterated by its type arguments, if
+    /// the document names it.
+    pub fn class(&self, class: &str) -> Option<&IteratedClass> {
+        self.classes.iter().find(|c| c.class == class)
+    }
 }
 
 /// What one of a language's files is loaded as — its identities, the names
@@ -134,6 +207,7 @@ impl LanguageConventions {
         free_names: FreeNameLookup,
         family_reach: FamilyReach,
         file_identity: FileIdentity,
+        iteration: IterationProtocol,
     ) -> Self {
         LanguageConventions {
             lattice,
@@ -146,6 +220,7 @@ impl LanguageConventions {
             free_names,
             family_reach,
             file_identity,
+            iteration,
         }
     }
 
@@ -260,6 +335,7 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     // No Perl member is protected.
     family_reach: FamilyReach::Descendants,
     file_identity: FileIdentity::Packages,
+    iteration: IterationProtocol::NONE,
 };
 
 /// Each pack language's conventions, by `FileAnalysis::language`. The model
@@ -304,6 +380,7 @@ static UNREGISTERED: LanguageConventions =
         free_names: FreeNameLookup::Global,
         family_reach: FamilyReach::Descendants,
         file_identity: FileIdentity::Classes,
+        iteration: IterationProtocol::NONE,
     };
 
 fn registered_conventions(language: &str) -> Option<&'static LanguageConventions> {
