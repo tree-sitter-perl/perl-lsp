@@ -54,10 +54,15 @@ the reducer loop. The reducers fold the value as if no bound were there
 2. The value it caps:
    - a guard's proof holding the point → the fold's value, read by
      `read_proven`;
-   - a slot → nothing: a member's writes and initializer are arms of one
-     class-wide value no single write decides, so the slot reads as its
-     declaration (`private ?Logger $l = null` reads `?Logger` whatever its
-     writes put there);
+   - a slot → the join of its writes and initializer, opened: a member's
+     writes are arms of one class-wide value no single write decides, and a
+     write in another file, a subclass or an out-of-line method is not seen
+     from here. Where that join fits the declaration and says more than it,
+     the slot reads it as at least those (`X|…`, never proof to a
+     diagnostic); a join that says no more, misfits, or cannot be placed
+     reads the declaration (`private ?Logger $l = null` reads `?Logger`).
+     The same in every language, with no visibility table; whole-program
+     analysis closes the type once every write is known;
    - a local → what the facts from its declaration on fold to (its
      initializer and the writes after it), read by `read_written`. A fact
      made before the declaration is another binding's, and a proof and its
@@ -166,13 +171,21 @@ language up instead would be the per-language branch rule #10 forbids.
 |---|---|---|---|---|
 | Python | `x: T = v`, `x: T` | on the local | Lifetime | Advisory |
 | Python | `def f(a: T)` | on the parameter | Lifetime | Advisory |
+| Python | `*args: T`, `**kw: T` | a list of `T`, a map from `str` to `T`, on the parameter | Entry | Advisory |
 | Python | class-body `a: T` | on the member's place | Slot | Advisory |
 | PHP | `function f(T $p)`, promoted `T $p` (local half), `catch (E $e)` | on the local | Entry | Checked |
+| PHP | `T ...$xs` | a list of `T`, on the local | Entry | Checked |
 | PHP | `private T $p`, promoted property half | on the member's place | Slot | Checked |
 | C++ | `T x;`, `T x = v;`, `T x[n]` | on the local | Lifetime | Converted |
 | C++ | `T* p`, `T& r`, any depth | on the local | Lifetime | Checked |
 | C++ | data member `T m;` / `T* m;`, member-block macro members | on the member's place | Slot | Converted / Checked |
 | Perl | `my $x` | none: Perl declares no type | — | — |
+
+A container spelling states its elements (`list[int]`, `dict[str, int]`,
+`tuple[int, str]`, `tuple[int, ...]`); PHP's `array` and `iterable` bound
+to the map, the top of its arrays once a list joins a map (`ListIntoMap`),
+so `?array` is an optional map. A local or parameter still reads its
+written shape where it fits (`{a: Numeric}` fits `array`).
 
 A C++ plain reassignment (`x = rhs`) is anchored like every other pack's
 write (`@flow.assign`): a `Lifetime` bound outlives its marker.

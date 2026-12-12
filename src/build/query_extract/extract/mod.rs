@@ -137,9 +137,9 @@ impl<'a, 't> Adorned<'a, 't> {
     }
 
     /// Match `mid`'s declared type and the extent its capture states.
-    fn annot_in_match(&self, mid: usize) -> Option<(&Event, crate::model::witnesses::Extent)> {
+    fn annot_in_match(&self, mid: usize) -> Option<(&Event, crate::model::witnesses::Extent, Collects)> {
         self.of_match_ixs(mid).find_map(|ix| match self.events()[ix].cap {
-            Capture::TypeAnnot(extent) => Some((&self.events()[ix], extent)),
+            Capture::TypeAnnot(extent, collects) => Some((&self.events()[ix], extent, collects)),
             _ => None,
         })
     }
@@ -326,7 +326,7 @@ fn family(cap: Capture) -> Family {
         | C::Obs(_)
         | C::Domain(_)
         | C::Shape(_)
-        | C::TypeAnnot(_)
+        | C::TypeAnnot(..)
         | C::AnonAggMember
         | C::Receiver
         | C::NamedReceiver(_) => Family::Flow,

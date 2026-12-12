@@ -2,7 +2,7 @@
 
 use crate::build::query_extract::*;
 use crate::model::file_analysis::{
-    join_all, ClassCall, ClassSpelling, ConstructionKey, ImportBinding, ImportPrefix, InstanceSlots, ImportReach, ImportRule, InferredType,
+    join_all, ClassCall, ClassSpelling, ConstructionKey, ImportBinding, ImportPrefix, InstanceSlots, ImportReach, ImportRule, InferredType, ListForm,
     MemberSpaces, NameSpellings,
 };
 use crate::build::walk_markers::MarkedDirs;
@@ -95,6 +95,9 @@ fn annotation_type(text: &str) -> Option<InferredType> {
         // An annotation names no classes' relations, only the language's.
         return join_all(&types, &PYTHON_LATTICE);
     }
+    if let Some(t) = container_annotation(t) {
+        return Some(t);
+    }
     match t {
         "str" => Some(InferredType::String),
         "int" | "float" => Some(InferredType::Numeric),
@@ -110,6 +113,31 @@ fn annotation_type(text: &str) -> Option<InferredType> {
         }
         _ => None,
     }
+}
+
+/// A subscripted container: `list[int]`, `dict[str, int]`,
+/// `tuple[int, str]`, `tuple[int, ...]` (and their `typing.List` / `Dict`
+/// / `Tuple` spellings). An element no annotation reads is a list or map
+/// of anything.
+fn container_annotation(t: &str) -> Option<InferredType> {
+    let elem = |a: &str| annotation_type(a).unwrap_or(InferredType::Unknown);
+    let form = ListForm::Ref;
+    if let Some(inner) = subscript(t, "list").or_else(|| subscript(t, "List")) {
+        return Some(InferredType::list_of(elem(inner), form));
+    }
+    if let Some(inner) = subscript(t, "dict").or_else(|| subscript(t, "Dict")) {
+        return match split_top_level(inner, ',').as_slice() {
+            [k, v] => Some(InferredType::map_of(elem(k), elem(v), form)),
+            _ => Some(InferredType::HashRef),
+        };
+    }
+    let inner = subscript(t, "tuple").or_else(|| subscript(t, "Tuple"))?;
+    Some(match split_top_level(inner, ',').as_slice() {
+        // `tuple[()]` is the empty tuple.
+        ["()"] => InferredType::tuple_of(vec![], None, form),
+        [one, "..."] => InferredType::list_of(elem(one), form),
+        slots => InferredType::tuple_of(slots.iter().map(|a| elem(a)).collect(), None, form),
+    })
 }
 
 /// `inner` of `name[inner]`, also spelled `typing.name[inner]`.

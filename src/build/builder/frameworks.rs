@@ -1149,14 +1149,25 @@ impl<'a> Builder<'a> {
 fn constraint_param_nodes<'a>(call_node: Node<'a>) -> Vec<Node<'a>> {
     let mut out = Vec::new();
     let Some(args) = call_node.field(Field::Arguments) else { return out };
-    for child in args.elements() {
-        if child.is(Kind::AnonymousArrayExpression) {
-            out.extend(child.elements());
-        } else {
-            out.push(child);
-        }
+    // `Name[A, B]` passes one array of its params; a list of them is
+    // spliced wherever it sits.
+    let mut push = |n: Node<'a>| match n.is(Kind::ListExpression) {
+        true => out.extend(n.elements()),
+        false => out.push(n),
+    };
+    match args.is(Kind::AnonymousArrayExpression) {
+        true => args.elements().for_each(&mut push),
+        false => args.elements().for_each(|child| match child.is(Kind::AnonymousArrayExpression) {
+            true => child.elements().for_each(&mut push),
+            false => push(child),
+        }),
     }
     out
+}
+
+/// A bareword a fat comma quotes (`Dict[name => Str]`'s `name`): a string.
+fn autoquoted_text(node: Node, src: &[u8]) -> Option<String> {
+    node.is(Kind::AutoquotedBareword).then(|| node.utf8_text(src).ok().map(str::to_string)).flatten()
 }
 
 /// First constructor call in a re-parsed constraint tree.
@@ -1281,7 +1292,7 @@ impl<'a> Builder<'a> {
         let name = self.owned_constraint_name(name, call.start_position(), from)?;
         let params: Vec<plugin::ConstraintParam> = constraint_param_nodes(call)
             .into_iter()
-            .map(|el| match crate::cst::string_content_text(el, src) {
+            .map(|el| match crate::cst::string_content_text(el, src).or_else(|| autoquoted_text(el, src)) {
                 Some(string) => plugin::ConstraintParam { string: Some(string), ty: None },
                 None => plugin::ConstraintParam { string: None, ty: self.fold_constraint(el, src, from) },
             })
