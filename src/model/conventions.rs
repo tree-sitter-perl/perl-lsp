@@ -61,6 +61,9 @@ pub struct LanguageConventions {
     pub lattice: LatticeRules,
     /// Whether the runtime owns a variable of this (sigil-led) name.
     special_variable: fn(&str) -> bool,
+    /// The variables the runtime defines, sigil-led, as source spells them:
+    /// what a bare sigil completes to besides the file's own.
+    runtime_variables: &'static [(&'static str, crate::model::builtins::VariableHome)],
     /// The language's own word for an engine type tag (`Bool` → php
     /// `bool`); `None` keeps the engine's.
     type_display: fn(&str) -> Option<&'static str>,
@@ -134,6 +137,7 @@ impl LanguageConventions {
         LanguageConventions {
             lattice,
             special_variable: no_special_variable,
+            runtime_variables: &[],
             type_display,
             back_reference: named_as_written,
             construction,
@@ -148,6 +152,11 @@ impl LanguageConventions {
     /// has occurrences, but no rename.
     pub fn is_special_variable(&self, name: &str) -> bool {
         (self.special_variable)(name)
+    }
+
+    /// The variables the runtime defines (`$_`, `@ARGV`, `${^MATCH}`).
+    pub fn runtime_variables(&self) -> &'static [(&'static str, crate::model::builtins::VariableHome)] {
+        self.runtime_variables
     }
 
     /// How a human surface spells the engine type tag `tag` in this
@@ -189,6 +198,7 @@ fn engine_type_words(_: &str) -> Option<&'static str> {
 pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     lattice: LatticeRules::new(&[Subsumption::ObjectAbsorbsHash, Subsumption::BoolIntoNumeric, Subsumption::ClassNameIsClass]),
     special_variable: is_special_variable,
+    runtime_variables: crate::model::builtins::PERL_VARIABLES,
     type_display: engine_type_words,
     back_reference: named_as_written,
     // `Foo->new` calls its constructor by name.
@@ -235,6 +245,7 @@ static UNREGISTERED: LanguageConventions =
     LanguageConventions {
         lattice: LatticeRules::new(&[]),
         special_variable: no_special_variable,
+        runtime_variables: &[],
         type_display: engine_type_words,
         back_reference: named_as_written,
         construction: ConstructionKey::Constructor,
@@ -394,16 +405,14 @@ pub const ARGUMENT_ARRAY: &str = "@_";
 /// declaration and never names user state, so an undeclared use of one is
 /// not an implicit global. `name` is sigil-led, as a variable ref spells it.
 pub fn is_special_variable(name: &str) -> bool {
-    let base = name.get(1..).unwrap_or("");
-    let base = base.strip_prefix('{').and_then(|b| b.strip_suffix('}')).unwrap_or(base);
-    match base.chars().next() {
-        None => true,
-        Some(c) if !(c.is_alphabetic() || c == '_') => true,
-        _ => matches!(
-            base,
-            "_" | "ENV" | "INC" | "ARGV" | "ARGVOUT" | "SIG" | "STDIN" | "STDOUT" | "STDERR"
-        ),
-    }
+    crate::model::builtins::is_forced_into_main(name)
+}
+
+/// Whether `keyword` declares a new lexical name (`my`, `state`, a class's
+/// `field`), as opposed to `our` / `local`, which name a package variable
+/// that may be one of Perl's own.
+pub fn declares_new_lexical(keyword: &str) -> bool {
+    matches!(keyword, "my" | "state" | "field")
 }
 
 /// Whether `use VERSION` turns `strict` on: every version from 5.11 does.

@@ -133,7 +133,7 @@ fn detect_slot_perl_word_after_a_sigil_is_a_variable_slot() {
         let (tree, analysis) = build(src);
         let detected = detect_slot(&analysis, &tree, src, Point::new(1, col), "perl", None, None, None);
         match detected.slot {
-            Slot::Variable { sigil: s, prefix } => assert_eq!((s, prefix.as_str()), (sigil, want), "{src:?}"),
+            Slot::Variable { sigil: s, prefix, .. } => assert_eq!((s, prefix.as_str()), (sigil, want), "{src:?}"),
             other => panic!("expected a Variable slot for {src:?}, got {:?}", other),
         }
         assert_eq!(detected.arm, DetectorArm::Variable);

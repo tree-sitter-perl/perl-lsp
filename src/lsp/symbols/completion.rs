@@ -142,7 +142,7 @@ pub(crate) fn finish_completion(
     use crate::lsp::cursor_slot::Slot;
     let typed_prefix = match slot {
         Slot::Identifier { prefix } | Slot::Label { prefix, .. } => prefix.clone(),
-        Slot::Variable { sigil, prefix } => format!("{sigil}{prefix}"),
+        Slot::Variable { sigil, prefix, .. } => format!("{sigil}{prefix}"),
         _ => String::new(),
     };
     let capped = cap_completion_items(&mut items, &typed_prefix);
@@ -601,7 +601,14 @@ fn completion_items_native(
             // prefix, so the cap's own prefix pass has nothing to add.
             return finish_completion(items, &slot, false);
         }
-        Slot::Variable { sigil, .. } => analysis.complete_variables(point, sigil),
+        Slot::Variable { sigil, declaring, .. } => {
+            let mut variables = analysis.complete_variables(point, sigil);
+            if !declaring {
+                let runtime = analysis.complete_runtime_variables(sigil, &variables);
+                variables.extend(runtime);
+            }
+            variables
+        }
         Slot::Identifier { .. } => {
             let mut items = Vec::new();
             // Keyval arg completions if inside a call at key position.
@@ -917,11 +924,11 @@ mod cap_tests {
         let scalar = crate::model::conventions::Sigil::Scalar.char();
         let over: Vec<CompletionItem> =
             (0..250).map(|i| item(&format!("$var{i:03}"), 0)).collect();
-        let bare = Slot::Variable { sigil: scalar, prefix: String::new() };
+        let bare = Slot::Variable { sigil: scalar, prefix: String::new(), declaring: false };
         let (kept, incomplete) = finish_completion(over.clone(), &bare, false);
         assert!(incomplete);
         assert_eq!(kept.len(), MAX_COMPLETION_ITEMS, "cut, but never prefix-emptied");
-        let typed = Slot::Variable { sigil: scalar, prefix: "var1".into() };
+        let typed = Slot::Variable { sigil: scalar, prefix: "var1".into(), declaring: false };
         let (narrowed, _) = finish_completion(over, &typed, false);
         assert_eq!(narrowed.len(), 100, "`$var1` starts $var100..$var199");
     }
