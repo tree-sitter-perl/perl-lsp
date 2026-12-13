@@ -76,13 +76,15 @@ pub enum Slot {
     },
     /// `$h->{|` — keys of the owner.
     Key { owner: OwnerCtx },
-    /// A bare identifier, including a bare sigil trigger (`$|`/`@|`/`%|`)
-    /// — the visible-universe projection (`CandidateSet::complete`).
-    /// `prefix` is exactly what's been typed since the last non-identifier
-    /// boundary; a lone sigil in `prefix` is Perl's variable-sigil trigger
-    /// (`Slot::sigil` decodes it — the fact is data on the slot, not a
-    /// shape a consumer re-derives from the tree).
+    /// A bare identifier — the visible-universe projection
+    /// (`CandidateSet::complete`). `prefix` is exactly what's been typed
+    /// since the last non-identifier boundary.
     Identifier { prefix: String },
+    /// `$|`, `$va|`, `@|`, `%h|` — a variable: the sigil written and the
+    /// name typed after it (empty for a bare sigil). Perl's; a pack
+    /// language has no sigil. The variable candidates' labels carry the
+    /// sigil, so the list narrows by `sigil` + `prefix`.
+    Variable { sigil: char, prefix: String },
     /// `f(ti|` / `f(a: 1, |` — a bare word written as a call's argument,
     /// which may be a value OR the label of a named argument: the
     /// identifier universe plus the callee's named inputs. `prefix` is as
@@ -157,19 +159,11 @@ pub struct DetectedSlot {
 }
 
 impl Slot {
-    /// Decode a bare sigil trigger (`$|`/`@|`/`%|`, nothing else typed)
-    /// out of an `Identifier` slot. `None` for every other slot, and for
-    /// an `Identifier` whose prefix is empty, a real word, or longer than
-    /// one char — i.e. `None` means "run the general identifier path",
-    /// matching `cursor_context::CursorContext::General`'s old fallthrough.
+    /// The sigil of a `Variable` slot (`$|`, `$va|`); `None` for every
+    /// other slot.
     pub fn sigil(&self) -> Option<char> {
-        let Slot::Identifier { prefix } = self else { return None };
-        let mut chars = prefix.chars();
-        let c = chars.next()?;
-        if chars.next().is_some() {
-            return None;
-        }
-        matches!(c, '$' | '@' | '%').then_some(c)
+        let Slot::Variable { sigil, .. } = self else { return None };
+        Some(*sigil)
     }
 
     /// The type expected at this slot, when derivable — the seam for
@@ -334,34 +328,13 @@ fn detect_slot_tree_native(
     )
     .or_else(|| cursor_context::use_context_at(tree, source.as_bytes(), point))
     .unwrap_or_else(|| cursor_context::detect_cursor_context(source, point, Some(analysis), module_index));
-    let cursor = crate::build::cursor_sentinel::point_to_byte(source, point);
-    let typed = identifier_prefix(source, cursor);
-    slot_from_cursor_context(ctx, typed, sigiled_prefix(source, cursor, typed, analysis.names()))
+    let typed = identifier_prefix(source, crate::build::cursor_sentinel::point_to_byte(source, point));
+    slot_from_cursor_context(ctx, typed)
 }
 
-/// A word typed right after a sigil (`$va|`) is a variable's name: the
-/// sigil belongs to the prefix, so the narrowing keeps `$varsub1` and drops
-/// `values`, which cannot follow a `$`. Nothing typed after the sigil is
-/// the bare-sigil trigger, `CursorContext::Variable`'s, and stays `typed`.
-fn sigiled_prefix<'s>(
-    source: &'s str,
-    cursor: usize,
-    typed: &'s str,
-    names: &crate::model::file_analysis::NameSpellings,
-) -> &'s str {
-    let end = cursor.min(source.len());
-    let start = end - typed.len();
-    match source[..start].chars().next_back() {
-        Some(c) if !typed.is_empty() && names.is_sigil(c) => &source[start - c.len_utf8()..end],
-        _ => typed,
-    }
-}
-
-fn slot_from_cursor_context(ctx: CursorContext, typed: &str, sigiled: &str) -> DetectedSlot {
+fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
     let (slot, arm) = match ctx {
-        CursorContext::Variable { sigil } => {
-            (Slot::Identifier { prefix: sigil.to_string() }, DetectorArm::Variable)
-        }
+        CursorContext::Variable { sigil, prefix } => (Slot::Variable { sigil, prefix }, DetectorArm::Variable),
         CursorContext::Method { invocant_type, invocant_text } => (
             Slot::Member {
                 receiver: ReceiverCtx {
@@ -391,7 +364,7 @@ fn slot_from_cursor_context(ctx: CursorContext, typed: &str, sigiled: &str) -> D
         CursorContext::QualifiedPath { package } => {
             (Slot::ModulePath { prefix: package }, DetectorArm::QualifiedPath)
         }
-        CursorContext::General => (Slot::Identifier { prefix: sigiled.to_string() }, DetectorArm::General),
+        CursorContext::General => (Slot::Identifier { prefix: typed.to_string() }, DetectorArm::General),
     };
     DetectedSlot { slot, arm }
 }

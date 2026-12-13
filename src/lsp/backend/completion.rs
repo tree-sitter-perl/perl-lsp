@@ -74,7 +74,7 @@ pub fn pack_completion(
                 // prefix; the shared finisher ranks, cuts to the cap and
                 // marks the list incomplete, as on Perl's `use` line.
                 let items = candidates.into_iter().map(symbols::candidate_to_completion_item).collect();
-                return symbols::finish_completion(items, &slot, false, false);
+                return symbols::finish_completion(items, &slot, false);
             }
             // The universe it falls through to is filtered by the word
             // typed, as at any bare identifier.
@@ -108,7 +108,7 @@ pub fn pack_completion(
                     open_docs, analysis, source, point, path, module_index, &mut items);
                 rank_domain_members(&mut items, &members, &enum_name);
                 return symbols::finish_completion(
-                    items, &slot, false, macros_live || closure_live,
+                    items, &slot, macros_live || closure_live,
                 );
             }
         }
@@ -124,7 +124,7 @@ pub fn pack_completion(
         open_docs, analysis, source, point, path, module_index, &mut items);
     // The shared finisher — the same cap, prefix rule, and flag
     // composition the Perl assembly exits through.
-    symbols::finish_completion(items, &slot, false, macros_live || closure_live)
+    symbols::finish_completion(items, &slot, macros_live || closure_live)
 }
 
 /// Move a domain's enum members to the front of the completion list with a

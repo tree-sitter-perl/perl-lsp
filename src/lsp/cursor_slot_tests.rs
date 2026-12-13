@@ -65,18 +65,14 @@ fn expected_type_returns_carried_domain() {
     assert_eq!(slot.expected_type(&analysis, Point::new(0, 0), None), Some(dom));
 }
 
-/// `Slot::sigil` decodes the bare-sigil-trigger fact back out of an
-/// `Identifier` slot — the reconstruction `detect_slot`'s Perl fold
-/// relies on to stay byte-identical with the `CursorContext::Variable`
-/// branch it folds from.
+/// `Slot::sigil` is a variable slot's sigil, whatever name follows it; an
+/// identifier slot has none.
 #[test]
-fn sigil_decodes_bare_trigger_only() {
-    assert_eq!(Slot::Identifier { prefix: "$".into() }.sigil(), Some('$'));
-    assert_eq!(Slot::Identifier { prefix: "@".into() }.sigil(), Some('@'));
-    assert_eq!(Slot::Identifier { prefix: "%".into() }.sigil(), Some('%'));
+fn sigil_is_the_variable_slots() {
+    assert_eq!(Slot::Variable { sigil: '$', prefix: String::new() }.sigil(), Some('$'));
+    assert_eq!(Slot::Variable { sigil: '@', prefix: "ar".into() }.sigil(), Some('@'));
     assert_eq!(Slot::Identifier { prefix: "".into() }.sigil(), None);
     assert_eq!(Slot::Identifier { prefix: "foo".into() }.sigil(), None);
-    assert_eq!(Slot::Identifier { prefix: "$x".into() }.sigil(), None);
     assert_eq!(
         Slot::Key { owner: OwnerCtx { owner_type: None, var_text: String::new(), source_sub: None, held: Default::default() } }
             .sigil(),
@@ -137,29 +133,29 @@ fn detect_slot_perl_bare_word_keeps_typed_prefix() {
     }
 }
 
-/// A word typed after a sigil keeps the sigil in its prefix: `$va|` narrows
-/// to the variables, not to `values` (which the bare word `va` would keep
-/// and the sigil-led labels would not). A lone sigil stays the bare-sigil
-/// trigger.
+/// A word typed after a sigil is a variable slot carrying the sigil and
+/// the name typed so far (`$va|`), as a lone sigil is with an empty name:
+/// the variable arm answers both, and `values` (which the bare word `va`
+/// would keep) is not a candidate. A bare word stays an identifier.
 #[test]
-fn detect_slot_perl_word_after_a_sigil_keeps_the_sigil() {
-    for (src, col, want) in [
-        ("my $value;\n$va", 3, "$va"),
-        ("my @values;\n@va", 3, "@va"),
-        ("my %vals;\n%va", 3, "%va"),
-        ("vals", 2, "va"),
+fn detect_slot_perl_word_after_a_sigil_is_a_variable_slot() {
+    for (src, col, sigil, want) in [
+        ("my $value;\n$va", 3, '$', "va"),
+        ("my @values;\n@va", 3, '@', "va"),
+        ("my %vals;\n%va", 3, '%', "va"),
+        ("my $value;\n$", 1, '$', ""),
     ] {
         let (tree, analysis) = build(src);
-        let point = Point::new(if src.contains('\n') { 1 } else { 0 }, col);
-        let detected = detect_slot(&analysis, &tree, src, point, "perl", None, None, None);
+        let detected = detect_slot(&analysis, &tree, src, Point::new(1, col), "perl", None, None, None);
         match detected.slot {
-            Slot::Identifier { prefix } => assert_eq!(prefix, want, "{src:?}"),
-            other => panic!("expected Identifier slot for {src:?}, got {:?}", other),
+            Slot::Variable { sigil: s, prefix } => assert_eq!((s, prefix.as_str()), (sigil, want), "{src:?}"),
+            other => panic!("expected a Variable slot for {src:?}, got {:?}", other),
         }
+        assert_eq!(detected.arm, DetectorArm::Variable);
     }
-    let (tree, analysis) = build("my $value;\n$");
-    let detected = detect_slot(&analysis, &tree, "my $value;\n$", Point::new(1, 1), "perl", None, None, None);
-    assert_eq!(detected.slot.sigil(), Some('$'), "a lone sigil is still the trigger");
+    let (tree, analysis) = build("vals");
+    let detected = detect_slot(&analysis, &tree, "vals", Point::new(0, 2), "perl", None, None, None);
+    assert!(matches!(detected.slot, Slot::Identifier { ref prefix } if prefix == "va"), "{:?}", detected.slot);
 }
 
 /// `use |` (typing the module name) is a `ModulePath` slot on the
