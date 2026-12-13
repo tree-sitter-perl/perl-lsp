@@ -142,7 +142,7 @@ pub(crate) fn finish_completion(
     use crate::lsp::cursor_slot::Slot;
     let typed_prefix = match slot {
         Slot::Identifier { prefix } | Slot::Label { prefix, .. } => prefix.clone(),
-        Slot::Variable { sigil, prefix } => format!("{sigil}{prefix}"),
+        Slot::Variable { sigil, prefix, .. } => format!("{sigil}{prefix}"),
         _ => String::new(),
     };
     let capped = cap_completion_items(&mut items, &typed_prefix);
@@ -335,25 +335,6 @@ pub fn completion_items(
     }
 
     completion_items_native(files, origin_key, analysis, tree, source, pos, module_index, stable_packages)
-}
-
-/// Whether the bare sigil before `point` starts the name of a new lexical
-/// (`my $|`, `state ($a, $|`, `field $|`): a name being declared, which none
-/// of Perl's own variables can be. Read from the text, since the statement
-/// is still an `ERROR` node while its name is unwritten.
-fn names_a_new_lexical(source: &str, point: Point) -> bool {
-    let cursor = crate::build::cursor_sentinel::point_to_byte(source, point).min(source.len());
-    let Some(sigil) = source[..cursor].chars().next_back() else { return false };
-    let mut before = source[..cursor - sigil.len_utf8()].trim_end();
-    if before.ends_with([',', '(']) {
-        // A list declaration: back to its open paren, within the statement.
-        match before.rfind(['(', ')', ';', '{', '}']) {
-            Some(open) if before[open..].starts_with('(') => before = before[..open].trim_end(),
-            _ => return false,
-        }
-    }
-    let word = &before[before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').len()..];
-    crate::model::conventions::declares_new_lexical(word)
 }
 
 /// Test-only convenience: completion against a bare analysis with an empty
@@ -620,9 +601,9 @@ fn completion_items_native(
             // prefix, so the cap's own prefix pass has nothing to add.
             return finish_completion(items, &slot, false);
         }
-        Slot::Variable { sigil, .. } => {
+        Slot::Variable { sigil, declaring, .. } => {
             let mut variables = analysis.complete_variables(point, sigil);
-            if !names_a_new_lexical(source, point) {
+            if !declaring {
                 let runtime = analysis.complete_runtime_variables(sigil, &variables);
                 variables.extend(runtime);
             }
@@ -943,11 +924,11 @@ mod cap_tests {
         let scalar = crate::model::conventions::Sigil::Scalar.char();
         let over: Vec<CompletionItem> =
             (0..250).map(|i| item(&format!("$var{i:03}"), 0)).collect();
-        let bare = Slot::Variable { sigil: scalar, prefix: String::new() };
+        let bare = Slot::Variable { sigil: scalar, prefix: String::new(), declaring: false };
         let (kept, incomplete) = finish_completion(over.clone(), &bare, false);
         assert!(incomplete);
         assert_eq!(kept.len(), MAX_COMPLETION_ITEMS, "cut, but never prefix-emptied");
-        let typed = Slot::Variable { sigil: scalar, prefix: "var1".into() };
+        let typed = Slot::Variable { sigil: scalar, prefix: "var1".into(), declaring: false };
         let (narrowed, _) = finish_completion(over, &typed, false);
         assert_eq!(narrowed.len(), 100, "`$var1` starts $var100..$var199");
     }

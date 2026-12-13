@@ -331,7 +331,7 @@ impl FileAnalysis {
     /// the file's own `our @ISA` — is left to it.
     pub fn complete_runtime_variables(&self, sigil: char, declared: &[CompletionCandidate]) -> Vec<CompletionCandidate> {
         let mut candidates = Vec::new();
-        for name in crate::model::conventions::conventions_of(&self.language).runtime_variables() {
+        for (name, _) in crate::model::conventions::conventions_of(&self.language).runtime_variables() {
             let mut chars = name.chars();
             let Some(decl_sigil) = chars.next() else { continue };
             generate_cross_sigil_candidates(

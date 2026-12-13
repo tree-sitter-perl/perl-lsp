@@ -63,7 +63,7 @@ pub struct LanguageConventions {
     special_variable: fn(&str) -> bool,
     /// The variables the runtime defines, sigil-led, as source spells them:
     /// what a bare sigil completes to besides the file's own.
-    runtime_variables: &'static [&'static str],
+    runtime_variables: &'static [(&'static str, crate::model::builtins::VariableHome)],
     /// The language's own word for an engine type tag (`Bool` → php
     /// `bool`); `None` keeps the engine's.
     type_display: fn(&str) -> Option<&'static str>,
@@ -155,7 +155,7 @@ impl LanguageConventions {
     }
 
     /// The variables the runtime defines (`$_`, `@ARGV`, `${^MATCH}`).
-    pub fn runtime_variables(&self) -> &'static [&'static str] {
+    pub fn runtime_variables(&self) -> &'static [(&'static str, crate::model::builtins::VariableHome)] {
         self.runtime_variables
     }
 
@@ -198,7 +198,7 @@ fn engine_type_words(_: &str) -> Option<&'static str> {
 pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     lattice: LatticeRules::new(&[Subsumption::ObjectAbsorbsHash, Subsumption::BoolIntoNumeric, Subsumption::ClassNameIsClass]),
     special_variable: is_special_variable,
-    runtime_variables: PERL_RUNTIME_VARIABLES,
+    runtime_variables: crate::model::builtins::PERL_VARIABLES,
     type_display: engine_type_words,
     back_reference: named_as_written,
     // `Foo->new` calls its constructor by name.
@@ -405,34 +405,8 @@ pub const ARGUMENT_ARRAY: &str = "@_";
 /// declaration and never names user state, so an undeclared use of one is
 /// not an implicit global. `name` is sigil-led, as a variable ref spells it.
 pub fn is_special_variable(name: &str) -> bool {
-    let base = name.get(1..).unwrap_or("");
-    let base = base.strip_prefix('{').and_then(|b| b.strip_suffix('}')).unwrap_or(base);
-    match base.chars().next() {
-        None => true,
-        Some(c) if !(c.is_alphabetic() || c == '_') => true,
-        _ => matches!(
-            base,
-            "_" | "ENV" | "INC" | "ARGV" | "ARGVOUT" | "SIG" | "STDIN" | "STDOUT" | "STDERR"
-        ),
-    }
+    crate::model::builtins::is_forced_into_main(name)
 }
-
-/// The variables `perlvar` documents, sigil-led and spelled as source
-/// writes them: a one-letter caret name bare (`$^W`), a longer one braced
-/// (`${^MATCH}`). English.pm's aliases (`$ERRNO`) are not here: they exist
-/// only after `use English`. Of the captures, `$1` to `$9`.
-pub const PERL_RUNTIME_VARIABLES: &[&str] = &[
-    "$_", "@_", "$0", "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "$&", "$`", "$'", "$+", "$^N",
-    "@+", "@-", "%+", "%-", "$.", "$/", "$|", "$,", "$\\", "$\"", "$;", "$!", "%!", "$^E", "$@", "$$", "$<",
-    "$>", "$(", "$)", "$[", "$]", "$^V", "$^O", "$^T", "$^X", "$^W", "$^H", "%^H", "$^C", "$^D", "$^F",
-    "$^I", "$^L", "$^M", "$^P", "$^R", "$^S", "$^A", "$%", "$=", "$-", "$~", "$^", "$:", "$?", "$*", "$a",
-    "$b", "$ARGV", "@ARGV", "%ENV", "@INC", "%INC", "$INC", "%SIG", "@F", "@ISA", "${^CHILD_ERROR_NATIVE}",
-    "${^ENCODING}", "${^GLOBAL_PHASE}", "${^LAST_FH}", "${^LAST_SUCCESSFUL_PATTERN}", "${^MATCH}",
-    "${^PREMATCH}", "${^POSTMATCH}", "${^MAX_NESTED_EVAL_BEGIN_BLOCKS}", "${^OPEN}",
-    "${^RE_COMPILE_RECURSION_LIMIT}", "${^RE_DEBUG_FLAGS}", "${^RE_TRIE_MAXBUF}", "${^SAFE_LOCALES}",
-    "${^TAINT}", "${^UNICODE}", "${^UTF8CACHE}", "${^UTF8LOCALE}", "${^WARNING_BITS}",
-    "${^WIN32_SLOPPY_STAT}", "@{^CAPTURE}", "%{^CAPTURE}", "%{^CAPTURE_ALL}", "%{^HOOK}",
-];
 
 /// Whether `keyword` declares a new lexical name (`my`, `state`, a class's
 /// `field`), as opposed to `our` / `local`, which name a package variable
