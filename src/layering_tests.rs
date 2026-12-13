@@ -1605,7 +1605,6 @@ fn language_spellings_have_one_home() {
         ("model/file_analysis/outline.rs", 1, "Perl sigil default (legacy)"),
         ("model/file_analysis/queries.rs", 1, "Perl sigil probe (legacy)"),
         ("lsp/cursor_context.rs", 3, "the sanctioned Perl cursor detector (rule #6): Perl's sigils in source text at the cursor"),
-        ("lsp/cursor_slot.rs", 1, "the same Perl detector, in the slot taxonomy's sigil arm"),
         ("lsp/symbols/links.rs", 1, "Perl interpolation sigils in the documentLink text scan: source text, the Perl lane"),
     ];
     let mut drift = allowlist_drift("rule #12 (separators and sigils)", &seen, allow);
