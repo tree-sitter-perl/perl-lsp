@@ -121,6 +121,22 @@ fn detect_slot_string_arg_of_method_call_is_not_member() {
     );
 }
 
+/// A bare word typed at statement start (`flo|`) is an `Identifier` slot
+/// that carries what was typed: the over-cap cut narrows by it, so a long
+/// import list (`use POSIX;`, ~590 names) still reaches `floor` instead of
+/// shipping the first 200 labels by sort order.
+#[test]
+fn detect_slot_perl_bare_word_keeps_typed_prefix() {
+    let src = "use POSIX;\nflo";
+    let (tree, analysis) = build(src);
+    let point = Point::new(1, 3);
+    let detected = detect_slot(&analysis, &tree, src, point, "perl", None, None, None);
+    match detected.slot {
+        Slot::Identifier { prefix } => assert_eq!(prefix, "flo"),
+        other => panic!("expected Identifier slot, got {:?}", other),
+    }
+}
+
 /// `use |` (typing the module name) is a `ModulePath` slot on the
 /// `UseModule` detector arm — the arm, not a local bool, distinguishes it
 /// from the qualified-path drill (`docs/forks-resolved.md`).
