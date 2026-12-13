@@ -16,8 +16,10 @@ use crate::model::file_analysis::{CrossFileLookup, FileAnalysis, InferredType, S
 /// Detected from the text before the cursor (no tree needed).
 #[derive(Debug, PartialEq)]
 pub enum CursorContext {
-    /// After `$`, `@`, or `%` — variable completion.
-    Variable { sigil: char },
+    /// A sigil (`$`, `@`, `%`) and the name typed after it, if any (`$|`,
+    /// `$va|`): variable completion, narrowed by `prefix`. `declaring` when
+    /// the variable is a new lexical's name (`my $|`, `state ($a, $|`).
+    Variable { sigil: char, prefix: String, declaring: bool },
     /// After `->` — method completion. Type is resolved when available.
     Method { invocant_type: Option<InferredType>, invocant_text: String },
     /// After `$var->{` or `$hash{` — hash key completion. Type is resolved when available.
@@ -248,10 +250,24 @@ pub fn detect_cursor_context(
         }
     }
 
-    // Check for sigil trigger
-    if let Some(last_char) = trimmed.chars().last() {
-        if matches!(last_char, '$' | '@' | '%') {
-            return CursorContext::Variable { sigil: last_char };
+    // A variable: a sigil, and the name typed right after it (`$va|`), or a
+    // bare sigil (`$|`). A sigil glued to a term before it (`$a%b`, `)%x`)
+    // is an operator, and the word its operand.
+    let word = &before[strip_trailing_identifier(before).len()..];
+    let head = if word.is_empty() { trimmed } else { &before[..before.len() - word.len()] };
+    if let Some(last_char) = head.chars().last() {
+        let after_term = || head[..head.len() - last_char.len_utf8()]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ')' | ']' | '}'));
+        if matches!(last_char, '$' | '@' | '%') && (word.is_empty() || !after_term()) {
+            let cursor = crate::build::cursor_sentinel::point_to_byte(source, point).min(source.len());
+            let sigil_at = cursor - word.len() - last_char.len_utf8();
+            return CursorContext::Variable {
+                sigil: last_char,
+                prefix: word.to_string(),
+                declaring: declares_a_name(&source[..sigil_at]),
+            };
         }
     }
 
@@ -426,6 +442,23 @@ fn resolve_text_invocant(
 
 /// Strip trailing identifier chars (partial method name typed so far).
 /// `"$p->mag"` → `"$p->"`, `"$p->"` → `"$p->"` (unchanged).
+/// Whether a variable written right after `before` is a name being
+/// declared (`my $|`, `state ($a, $|`, `field $|`), which none of Perl's
+/// own variables can be. Read from the text: the statement is an `ERROR`
+/// node while its name is unwritten. A list declaration reaches back to its
+/// open paren within the statement.
+fn declares_a_name(before: &str) -> bool {
+    let mut before = before.trim_end();
+    if before.ends_with([',', '(']) {
+        match before.rfind(['(', ')', ';', '{', '}']) {
+            Some(open) if before[open..].starts_with('(') => before = before[..open].trim_end(),
+            _ => return false,
+        }
+    }
+    let word = &before[strip_trailing_identifier(before).len()..];
+    crate::model::conventions::declares_new_lexical(word)
+}
+
 fn strip_trailing_identifier(s: &str) -> &str {
     let bytes = s.as_bytes();
     let mut i = bytes.len();
