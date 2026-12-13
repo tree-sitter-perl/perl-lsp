@@ -372,7 +372,7 @@ fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
         CursorContext::QualifiedPath { package } => {
             (Slot::ModulePath { prefix: package }, DetectorArm::QualifiedPath)
         }
-        CursorContext::General => (Slot::Identifier { prefix: String::new() }, DetectorArm::General),
+        CursorContext::General => (Slot::Identifier { prefix: typed.to_string() }, DetectorArm::General),
     };
     DetectedSlot { slot, arm }
 }
