@@ -265,6 +265,33 @@ impl<'a> CandidateSet<'a> {
             });
         }
 
+        // `CORE::` and `builtin::` name functions Perl defines itself, which
+        // no file declares.
+        let builtins: Vec<&str> = if crate::model::conventions::names_the_builtins(package) {
+            crate::model::builtins::builtin_functions().collect()
+        } else if crate::model::conventions::is_builtin_namespace(package) {
+            crate::model::builtins::BUILTIN_NAMESPACE_FUNCTIONS.to_vec()
+        } else {
+            Vec::new()
+        };
+        for name in builtins {
+            if !seen.insert(name.to_string()) {
+                continue;
+            }
+            out.push(CompletionCandidate {
+                label: name.to_string(),
+                is_static: false,
+                kind: SymKind::Sub,
+                detail: Some("perl builtin".to_string()),
+                insert_text: Some(name.to_string()),
+                sort_priority: 10,
+                additional_edits: vec![],
+                import_fact: None,
+                display_override: None,
+                member_rank: None,
+            });
+        }
+
         let prefix = format!("{}::", package);
         let mut subpaths: Vec<(String, &'static str)> = Vec::new();
         for (name, role) in self.complete_modules(&prefix) {

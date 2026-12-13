@@ -207,9 +207,10 @@ pub fn detect_cursor_context(
                     };
                 }
             }
-            // Direct hash access: $hash{
+            // Direct hash access: $hash{. A lone sigil (`${`) names no hash:
+            // it opens a braced variable name, the sigil trigger below.
             let var_text = extract_invocant_from_prefix(prefix);
-            if !var_text.is_empty() && var_text.starts_with('$') {
+            if var_text.len() > 1 && var_text.starts_with('$') {
                 let owner_type = resolve_text_invocant(var_text, point, analysis, module_index);
                 return CursorContext::HashKey {
                     owner_type,
@@ -251,10 +252,13 @@ pub fn detect_cursor_context(
     }
 
     // A variable: a sigil, and the name typed right after it (`$va|`), or a
-    // bare sigil (`$|`). A sigil glued to a term before it (`$a%b`, `)%x`)
-    // is an operator, and the word its operand.
+    // bare sigil (`$|`, or the braced name it opens, `${|`). A sigil glued
+    // to a term before it (`$a%b`, `)%x`) is an operator, and the word its
+    // operand.
     let word = &before[strip_trailing_identifier(before).len()..];
     let head = if word.is_empty() { trimmed } else { &before[..before.len() - word.len()] };
+    let brace = if word.is_empty() && head.ends_with('{') { "{" } else { "" };
+    let head = &head[..head.len() - brace.len()];
     if let Some(last_char) = head.chars().last() {
         let after_term = || head[..head.len() - last_char.len_utf8()]
             .chars()
@@ -262,7 +266,7 @@ pub fn detect_cursor_context(
             .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ')' | ']' | '}'));
         if matches!(last_char, '$' | '@' | '%') && (word.is_empty() || !after_term()) {
             let cursor = crate::build::cursor_sentinel::point_to_byte(source, point).min(source.len());
-            let sigil_at = cursor - word.len() - last_char.len_utf8();
+            let sigil_at = cursor - word.len() - brace.len() - last_char.len_utf8();
             return CursorContext::Variable {
                 sigil: last_char,
                 prefix: word.to_string(),

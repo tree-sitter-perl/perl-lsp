@@ -629,6 +629,20 @@ pub fn qualifier_names_a_package(qualifier: &str) -> bool {
     !(qualifier.is_empty() || qualifier == "SUPER" || core)
 }
 
+/// Whether `package` holds Perl's built-in functions under their own names:
+/// `CORE` (`CORE::say`), and `CORE::GLOBAL`, where a module overrides one.
+pub fn names_the_builtins(package: &str) -> bool {
+    package
+        .strip_prefix("CORE")
+        .is_some_and(|rest| rest.is_empty() || rest.strip_prefix(PERL_SEP) == Some("GLOBAL"))
+}
+
+/// Whether `package` is Perl's `builtin` namespace (`builtin::true`), whose
+/// functions the interpreter defines (`model::builtins::BUILTIN_NAMESPACE_FUNCTIONS`).
+pub fn is_builtin_namespace(package: &str) -> bool {
+    package == "builtin"
+}
+
 /// The compile-time tokens that name where they are written. Each is a value,
 /// typed in one place (the builder's `func0op` arm).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
