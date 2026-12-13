@@ -2,11 +2,12 @@
 # Measures a Perl language server against Camelcade's IntelliJ test data.
 #
 #   perl scripts/camelcade/lsp-gaps.pl [--camelcade ../Perl5-IDEA] [--server 'perl-lsp']
-#                          [--set resolve,completion,hover] [--only NAME] [--limit N]
+#                          [--set resolve,references,completion,hover,rename,signature] [--only NAME] [--limit N]
 #                          [--report camelcade.md] [--timeout SECONDS] [--settle SECONDS]
 #                          [--fresh] [--verbose]
 #
-# --settle waits, after the first diagnostics and at most that long, until the server process has
+# --settle waits, after the first diagnostics and at most that long, until no work-done progress the
+# server began is still open (perl-lsp reports its workspace index so) and the server process has
 # used no CPU for 0.3 s (Linux /proc; elsewhere it waits the full time): perl-lsp resolves `use`d
 # modules in the background and announces nothing when done.
 # --fresh starts the servers anew, in an empty workspace, for each fixture: one server for the whole run
@@ -21,6 +22,11 @@
 #   hover       plugin/src/test/resources/documentation/perl/quickdoc → textDocument/hover
 #   references  resolve/perl again, inverted: every reference that IntelliJ resolves to the same
 #               target in the same file must be among textDocument/references asked at one of them
+#   rename      plugin/src/test/resources/rename/perl            → textDocument/rename, applied to the
+#               file and compared with IntelliJ's text after the rename, line by line
+#   signature   plugin/src/test/resources/parameterInfo          → textDocument/signatureHelp at each
+#               caret: the parameter count and the active parameter of IntelliJ's parameter info
+#               (with definitions.pl in the workspace), and the builtins it shows parameter info for
 #
 # Each fixture X.code is written to a temporary workspace as X.pl, opened, and queried
 # once the server has published its first diagnostics (PerlNavigator builds its symbol
@@ -43,7 +49,7 @@ use Time::HiRes qw(time);
 my %opt = (
     camelcade => '../Perl5-IDEA',
     server    => [],
-    set       => 'resolve,references,completion,hover',
+    set       => 'resolve,references,completion,hover,rename,signature',
     timeout   => 30,
     settle    => 0,
 );
@@ -58,6 +64,10 @@ my %sets = (
     references => { dir => "$res/resolve/perl",                run => \&run_references },
     completion => { dir => "$res/completion/perl",             run => \&run_completion },
     hover      => { dir => "$res/documentation/perl/quickdoc", run => \&run_hover },
+    rename     => { dir => "$res/rename/perl",                 run => \&run_rename,
+                    extra => { brokenTemplate => ['TestFirst.pm'] } },
+    signature  => { dir => "$res/parameterInfo",               run => \&run_signature,
+                    extra => { '*' => ['definitions.pl'] }, fixtures => \&signature_fixtures },
 );
 my @wanted = split /,/, $opt{set};
 $sets{$_} or die "unknown set '$_'\n" for @wanted;
@@ -69,11 +79,18 @@ my $json = JSON::PP->new->utf8->canonical;
 # directory holding the workspace and a cache home (`XDG_CACHE_HOME`), so a
 # server's per-workspace cache never lands in the user's `~/.cache`; the
 # directory goes when the servers stop (`stop_servers`).
+# `@extra` are files the fixture's test copies into the project, written to the workspace before
+# the servers start so they index them.
 my $run_dir;
-sub start_servers() {
+sub start_servers(@extra) {
     $run_dir = tempdir('lsp-gaps-XXXX', TMPDIR => 1, CLEANUP => 1);
     my ($ws, $cache) = ("$run_dir/ws", "$run_dir/cache");
     mkdir $_ or die "$_: $!\n" for $ws, $cache;
+    for my $file (@extra) {
+        open my $fh, '>:utf8', "$ws/" . basename($file);
+        print $fh slurp($file);
+        close $fh;
+    }
     local $ENV{XDG_CACHE_HOME} = $cache;
     my @servers = map { Lsp->new($_, $ws, $json, $opt{verbose}) } @{ $opt{server} };
     return @servers == 1 ? $servers[0] : Multi->new(@servers);
@@ -84,25 +101,37 @@ sub stop_servers($lsp) {
 }
 my $lsp = start_servers();
 
+# A set's fixtures as [name, text with <caret>, expected]: X.code and X.pl.txt (or X.txt) by default.
+sub code_fixtures($dir) {
+    opendir my $dh, $dir or die "$dir: $!";
+    my @out;
+    for my $code (sort grep { /\.code\z/ } readdir $dh) {
+        (my $base = $code) =~ s/\.code\z//;
+        my ($expected) = grep { -f } map {"$dir/$base$_"} '.pl.txt', '.txt';
+        push @out, [ $base, slurp("$dir/$code"), slurp($expected) ] if $expected;
+    }
+    return @out;
+}
+
 my %summary;
 my @details;
 my $fixtures_run = 0;
+my $extra_now = '';
 for my $set (@wanted) {
     my $dir = $sets{$set}{dir};
-    opendir my $dh, $dir or die "$dir: $!";
-    my @codes = sort grep { /\.code\z/ } readdir $dh;
-    @codes = grep { /\Q$opt{only}\E/ } @codes if defined $opt{only};
-    splice @codes, $opt{limit} if $opt{limit} && @codes > $opt{limit};
-    for my $code (@codes) {
-        (my $base = $code) =~ s/\.code\z//;
-        my ($expected) = grep { -f } map {"$dir/$base$_"} '.pl.txt', '.txt';
-        next unless $expected;
-        my $text = slurp("$dir/$code");
-        if ($opt{fresh} && $fixtures_run++) {
+    my @fixtures = ($sets{$set}{fixtures} // \&code_fixtures)->($dir);
+    @fixtures = grep { $_->[0] =~ /\Q$opt{only}\E/ } @fixtures if defined $opt{only};
+    splice @fixtures, $opt{limit} if $opt{limit} && @fixtures > $opt{limit};
+    for my $fixture (@fixtures) {
+        my ($base, $text, $expected) = @$fixture;
+        my $extra = $sets{$set}{extra} // {};
+        my @extra = map {"$dir/$_"} @{ $extra->{$base} // $extra->{'*'} // [] };
+        if (($opt{fresh} && $fixtures_run++) || join(',', @extra) ne $extra_now) {
             stop_servers($lsp);
-            $lsp = start_servers();
+            $lsp = start_servers(@extra);
+            $extra_now = join ',', @extra;
         }
-        my $r = $sets{$set}{run}->($base, $text, slurp($expected));
+        my $r = $sets{$set}{run}->($base, $text, $expected);
         next unless $r;
         $r->{set} = $set;
         $r->{name} = $base;
@@ -319,6 +348,128 @@ sub hover_text($c) {
     return $c->{value} // '';
 }
 
+# rename/perl/X.pl.txt: the file after IntelliJ renamed the element at the caret to NewName
+# (four tests name another). Scored by line: each line the rename changes is expected, a line
+# changed that should not be is extra. A line that is one of Camelcade's own annotation comments
+# (`#@type $x Foo`, `#@inject`) is not expected of a Perl server: it is counted apart.
+my %rename_to = (packageName => 'Foo::Bar::Moo', multiPackage => 'Foo::Bar::Boo',
+    packageRanges => 'Some::Other::Package', brokenTemplate => 'some_new_name');
+
+sub run_rename($base, $text, $expected) {
+    my $caret = index $text, '<caret>';
+    return if $caret < 0;
+    $text =~ s/<caret>//;
+    my $doc = $lsp->open("$base.pl", $text);
+    my $edit = $lsp->request('textDocument/rename', { textDocument => { uri => $doc->{uri} },
+        position => $doc->position($caret), newName => $rename_to{$base} // 'NewName' });
+    $lsp->close($doc);
+    my $got = defined $edit ? apply_edits($doc, $edit) : $text;
+    s/\s+\z// for $text, $expected, $got;
+    my @o = split /\n/, $text, -1;
+    my @e = split /\n/, $expected, -1;
+    my @g = split /\n/, $got, -1;
+    my %r = (fixtures => 1, expected => 0, hit => 0, extra => 0, misses => []);
+    if (@o == @e && @e == @g) {
+        for my $i (0 .. $#e) {
+            if ($e[$i] ne $o[$i] && $e[$i] =~ /^\s*#@\w/) {
+                $r{annotations}++;
+            } elsif ($e[$i] ne $o[$i]) {
+                $r{expected}++;
+                if ($g[$i] eq $e[$i]) { $r{hit}++ } else { push @{ $r{misses} }, 'line ' . ($i + 1) }
+            } elsif ($g[$i] ne $e[$i]) {
+                $r{extra}++;
+            }
+        }
+    } else {
+        @r{qw(expected hit)} = (1, $got eq $expected ? 1 : 0);
+        push @{ $r{misses} }, 'whole file' unless $r{hit};
+    }
+    $r{misses} = ['no rename'] if !defined $edit && $r{expected};
+    push @{ $r{misses} }, "($r{annotations} annotation line" . ($r{annotations} > 1 ? 's' : '') . ')' if $r{annotations};
+    splice @{ $r{misses} }, 8, @{ $r{misses} } - 8, '…' if @{ $r{misses} } > 8;
+    return \%r;
+}
+
+# The text edits of a WorkspaceEdit, as [uri, [TextEdit...]].
+sub edit_changes($edit) {
+    my @out = map { [ $_, $edit->{changes}{$_} ] } sort keys %{ $edit->{changes} // {} };
+    for my $dc (@{ $edit->{documentChanges} // [] }) {
+        push @out, [ $dc->{textDocument}{uri}, $dc->{edits} ] if $dc->{textDocument} && $dc->{edits};
+    }
+    return @out;
+}
+
+sub apply_edits($doc, $edit) {
+    my @edits = map { @{ $_->[1] } } grep { $_->[0] eq $doc->{uri} } edit_changes($edit);
+    my $text = $doc->{text};
+    for my $e (sort { $b->[0] <=> $a->[0] }
+        map { [ $doc->offset($_->{range}{start}), $doc->offset($_->{range}{end}), $_->{newText} ] } @edits) {
+        substr($text, $e->[0], $e->[1] - $e->[0]) = $e->[2];
+    }
+    return $text;
+}
+
+# parameterInfo: X.code with one or more carets, and X.pl.txt with a block per caret, apart by
+# a `----------` line: the code with that caret, then the parameters IntelliJ shows
+# (`$var, <undef>, $othervar`, the active one in <>), or nothing. The builtins come as
+# builtInLeftward/NAME.pl.txt, the code `NAME(<caret>);` on its first line; only those with
+# parameter info are taken (26 of 210; builtInRightward has none).
+sub signature_fixtures($dir) {
+    my @out = code_fixtures($dir);
+    opendir my $dh, "$dir/builtInLeftward" or die "$dir/builtInLeftward: $!";
+    for my $file (sort grep { /\.pl\.txt\z/ } readdir $dh) {
+        my $expected = slurp("$dir/builtInLeftward/$file");
+        my ($code, $hint) = split /\n/, $expected, 2;
+        next unless defined $hint && $hint =~ /\S/;
+        (my $name = $file) =~ s/\.pl\.txt\z//;
+        push @out, [ "builtin_$name", $code, $expected ];
+    }
+    return @out;
+}
+
+sub run_signature($base, $text, $expected) {
+    my @carets;
+    while ((my $i = index $text, '<caret>') >= 0) {
+        push @carets, $i;
+        substr($text, $i, 7) = '';
+    }
+    return unless @carets;
+    my @blocks = split /\n----------\n/, $expected;
+    my %r = (fixtures => 1, expected => 0, hit => 0, extra => 0, misses => []);
+    my $doc = $lsp->open("$base.pl", $text);
+    for my $k (0 .. $#carets) {
+        my $code = substr($text, 0, $carets[$k]) . '<caret>' . substr($text, $carets[$k]);
+        my $block = $blocks[$k] // '';
+        my $hint = index($block, $code) == 0 ? substr($block, length $code) : ($block =~ /([^\n]*)\z/)[0];
+        $hint =~ s/^\n//;
+        $hint =~ s/\s+\z//;
+        $hint = '' if $hint eq 'No handlers';
+        my @want = length $hint ? split /, /, $hint : ();
+        my ($want_active) = grep { $want[$_] =~ /^<.*>\z/ } 0 .. $#want;
+        my $got = $lsp->request('textDocument/signatureHelp', { textDocument => { uri => $doc->{uri} },
+            position => $doc->position($carets[$k]), context => { triggerKind => 1, isRetrigger => JSON::PP::false } });
+        my $sig = $got && $got->{signatures} ? $got->{signatures}[ $got->{activeSignature} // 0 ] : undef;
+        if (!@want) {
+            $r{extra}++ if $sig;
+            next;
+        }
+        $r{expected}++;
+        if (!$sig) {
+            push @{ $r{misses} }, 'no answer';
+            next;
+        }
+        my $n = @{ $sig->{parameters} // [] };
+        my $active = $sig->{activeParameter} // $got->{activeParameter} // 0;
+        if ($n == @want && (!defined $want_active || $active == $want_active)) {
+            $r{hit}++;
+        } else {
+            push @{ $r{misses} }, "$n params active $active, want " . scalar(@want) . ' active ' . ($want_active // '-');
+        }
+    }
+    $lsp->close($doc);
+    return \%r;
+}
+
 # ---------------------------------------------------------------- report
 
 sub line_for($r) {
@@ -334,11 +485,12 @@ sub render($summary, $details) {
     my $out = "# Language server against Camelcade test data\n\n";
     $out .= "Server: " . join(' + ', map {"`$_`"} @{ $opt{server} }) . ". Generated by `scripts/camelcade/lsp-gaps.pl`.\n\n";
     $out .= "Several servers are combined: definition, references and completion answers are\n"
-        . "merged, hover comes from the first server that has one.\n\n" if @{ $opt{server} } > 1;
+        . "merged, hover and signature help come from the first server that has one, rename edits are\n"
+        . "merged from the servers whose prepareRename accepts the position.\n\n" if @{ $opt{server} } > 1;
     $out .= "| Set | Request | Fixtures | Expected | Hit | Rate | Fixtures ≥ 50 % | Library targets answered | Answers where Camelcade has none |\n";
     $out .= "|---|---|---:|---:|---:|---:|---:|---:|---:|\n";
     my %req = (resolve => 'definition', completion => 'completion', hover => 'hover',
-        references => 'references');
+        references => 'references', rename => 'rename', signature => 'signatureHelp');
     for my $set (@wanted) {
         my $s = $summary->{$set} or next;
         $out .= sprintf "| %s | `%s` | %d | %d | %d | %s | %s | %s | %d |\n", $set, $req{$set},
@@ -402,6 +554,19 @@ package Doc {
         return $lo;
     }
 
+    # The offset of an LSP position (UTF-16 code units in the line).
+    sub offset($self, $pos) {
+        my $start = $self->{starts}[ $pos->{line} ] // return length $self->{text};
+        my ($units, $i) = (0, $start);
+        while ($units < $pos->{character} && $i < length $self->{text}) {
+            my $c = substr $self->{text}, $i, 1;
+            last if $c eq "\n";
+            $units += ord($c) > 0xFFFF ? 2 : 1;
+            $i++;
+        }
+        return $i;
+    }
+
     # LSP positions count UTF-16 code units.
     sub position($self, $offset) {
         my $line = $self->line_of($offset);
@@ -422,9 +587,9 @@ package Lsp {
         binmode $_ for $in, $out;
         $in->autoflush(1);
         my $self = bless { pid => $pid, in => $in, out => $out, err => $err, buf => '', id => 0,
-            json => $json, root => $root, verbose => $verbose, diags => {}, version => 0 }, $class;
+            json => $json, root => $root, verbose => $verbose, diags => {}, version => 0, progress => {} }, $class;
         my $uri = "file://$root";
-        $self->request('initialize', {
+        my $init = $self->request('initialize', {
             processId => $$, rootUri => $uri,
             workspaceFolders => [ { uri => $uri, name => 'lsp-gaps' } ],
             capabilities => {
@@ -432,10 +597,16 @@ package Lsp {
                     hover => { contentFormat => ['markdown', 'plaintext'] },
                     completion => { completionItem => { snippetSupport => JSON::PP::false } },
                     definition => { linkSupport => JSON::PP::false },
+                    rename => { prepareSupport => JSON::PP::true },
+                    signatureHelp => { signatureInformation =>
+                        { parameterInformation => { labelOffsetSupport => JSON::PP::true } } },
                 },
+                workspace => { workspaceFolders => JSON::PP::true, workspaceEdit => { documentChanges => JSON::PP::true } },
+                window => { workDoneProgress => JSON::PP::true },
                 workspace => { workspaceFolders => JSON::PP::true },
             },
         });
+        $self->{caps} = $init->{capabilities} // {};
         $self->notify('initialized', {});
         # Without workspace/configuration the server uses its global settings: switch off
         # Perl::Critic, it only slows the first compile and is not measured here.
@@ -474,12 +645,14 @@ package Lsp {
         my ($last, $quiet_since) = ($self->cpu_ticks, time);
         while (time < $deadline) {
             $self->pump(0.1);
+            next if %{ $self->{progress} };
             my $now = $self->cpu_ticks;
             next unless defined $now;
             if ($now != $last) { ($last, $quiet_since) = ($now, time); next; }
             return if time - $quiet_since >= 0.3;
         }
-        warn "  server still busy after $opt{settle}s\n";
+        warn "  server still busy after $opt{settle}s"
+            . (%{ $self->{progress} } ? ' (progress open: ' . join(', ', sort keys %{ $self->{progress} }) . ')' : '') . "\n";
     }
 
     sub close($self, $doc) {
@@ -544,6 +717,10 @@ package Lsp {
                 ? [ map { undef } @{ $msg->{params}{items} // [] } ]
                 : undef;
             $self->send({ jsonrpc => '2.0', id => $msg->{id}, result => $result });
+        } elsif ($msg->{method} eq '$/progress') {
+            my ($token, $kind) = ($msg->{params}{token}, $msg->{params}{value}{kind} // '');
+            if ($kind eq 'begin') { $self->{progress}{$token} = 1 }
+            elsif ($kind eq 'end') { delete $self->{progress}{$token} }
         } elsif ($msg->{method} eq 'textDocument/publishDiagnostics') {
             $self->{diags}{ $msg->{params}{uri} } = $msg->{params}{diagnostics};
         } elsif ($msg->{method} eq 'window/logMessage' && $self->{verbose}) {
@@ -566,8 +743,9 @@ package Lsp {
 }
 
 # Several servers for one language, combined as an editor that runs them side by side does:
-# locations and completion items of all servers are merged, hover is answered by the first
-# server in order that has something.
+# locations and completion items of all servers are merged, hover and signature help are
+# answered by the first server in order that has something, rename by the servers that accept
+# the position in prepareRename.
 package Multi {
     sub new($class, @servers) { bless { servers => \@servers }, $class }
 
@@ -584,8 +762,9 @@ package Multi {
     }
 
     sub request($self, $method, $params) {
+        return $self->rename($params) if $method eq 'textDocument/rename';
         my @answers = map { $_->request($method, $params) } @{ $self->{servers} };
-        if ($method eq 'textDocument/hover') {
+        if ($method eq 'textDocument/hover' || $method eq 'textDocument/signatureHelp') {
             return (grep { defined } @answers)[0];
         }
         if ($method eq 'textDocument/completion') {
@@ -600,6 +779,25 @@ package Multi {
             }
         }
         return \@out;
+    }
+
+    # The servers that announce rename; with several, those whose prepareRename accepts the
+    # position, else the first. Their edits are merged.
+    sub rename($self, $params) {
+        my @able = grep { $_->{caps}{renameProvider} } @{ $self->{servers} };
+        if (@able > 1) {
+            my %at = (textDocument => $params->{textDocument}, position => $params->{position});
+            my @ok = grep { defined $_->request('textDocument/prepareRename', \%at) } @able;
+            @able = @ok ? @ok : ($able[0]);
+        }
+        my $merged;
+        for my $edit (grep { defined } map { $_->request('textDocument/rename', $params) } @able) {
+            $merged //= { changes => {} };
+            for my $change (main::edit_changes($edit)) {
+                push @{ $merged->{changes}{ $change->[0] } }, @{ $change->[1] };
+            }
+        }
+        return $merged;
     }
 
     sub shutdown($self) { $_->shutdown for @{ $self->{servers} } }
