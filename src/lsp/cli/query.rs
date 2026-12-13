@@ -531,7 +531,7 @@ fn run_one(
             Ok(serde_json::to_string_pretty(&out).unwrap())
         }
         "hover" => {
-            let (source, _t, mut analysis) = parse_file(file)?;
+            let (source, tree, mut analysis) = parse_file(file)?;
             // A language without the analysis-native `hover_info` renderer
             // presents the CandidateSet's hover projection (matches the LSP
             // server — the same construction goto-def uses).
@@ -563,7 +563,7 @@ fn run_one(
                 Some(idx), resolve::OverrideScope::default(),
             )
             .with_source(&source);
-            symbols::perl_hover_markdown(&cs, idx)
+            symbols::perl_hover_markdown(&cs, idx, Some(&tree))
                 .ok_or_else(|| format!("No hover info at {}:{}", req.line, req.col))
         }
         "type-at" => {

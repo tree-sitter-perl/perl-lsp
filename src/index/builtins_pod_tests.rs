@@ -79,3 +79,20 @@ fn push_body_describes_array_append() {
         "push body should mention `array`, got: {push}"
     );
 }
+
+/// Each syntax topic reads its section from its page, footed with the
+/// page and the perl; a page the perl does not ship leaves its topics out.
+#[test]
+fn syntax_sections_come_from_their_pages() {
+    use crate::model::builtins::SyntaxTopic as T;
+    let read = |page: &str| match page {
+        "perlsyn" => Some("=head2 Compound Statements\n\nBlocks.\n\n=head2 Statement Modifiers\n\nAfter.\n".to_string()),
+        _ => None,
+    };
+    let sections = syntax_sections_from(read, "5.40.0");
+    let compound = sections.get(&T::CompoundStatement).expect("perlsyn section");
+    assert!(compound.starts_with("### Compound Statements"), "{compound}");
+    assert!(compound.contains("Blocks.") && compound.ends_with("*from perlsyn.pod (perl 5.40.0)*"), "{compound}");
+    assert!(sections.get(&T::StatementModifier).is_some_and(|m| m.contains("After.")));
+    assert!(!sections.contains_key(&T::IoOperator), "perlop is not shipped here");
+}

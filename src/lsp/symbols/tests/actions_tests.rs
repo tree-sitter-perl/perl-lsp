@@ -521,7 +521,7 @@ fn test_hover_on_builtin_uses_module_index() {
         crate::index::resolve::OverrideScope::default(),
     )
     .with_source(source);
-    let hover = perl_hover(&cs, &module_index).expect("expected hover on `push`");
+    let hover = perl_hover(&cs, &module_index, None).expect("expected hover on `push`");
     let text = match hover.contents {
         HoverContents::Markup(m) => m.value,
         _ => panic!("expected markdown hover"),
@@ -547,7 +547,7 @@ fn presenter_hover(source: &str, point: Point) -> Option<String> {
     )
     .with_source(source);
     let has_defs = !cs.definitions().is_empty();
-    let hover = crate::lsp::symbols::perl_hover_markdown(&cs, &module_index);
+    let hover = crate::lsp::symbols::perl_hover_markdown(&cs, &module_index, None);
     // Hover and goto-def answer one resolution: a hover without a
     // definition is a hover goto-def would refuse.
     if hover.is_some() {
@@ -787,5 +787,51 @@ fn a_dependencys_internal_member_waits_for_its_prefix() {
         let mut c = all();
         assert!(!hold_back_members(&mut c, typed), "{typed:?}");
         assert_eq!(c.len(), 4, "{typed:?}");
+    }
+}
+
+/// Hover on Perl's own syntax names the core POD section that documents
+/// it: a keyword by the construct it opens (a compound statement or a
+/// modifier), a special literal, the I/O operator, `isa`, the class
+/// keywords, the phase blocks and the subs Perl calls itself.
+#[test]
+fn syntax_topic_at_names_the_construct_under_the_cursor() {
+    use crate::model::builtins::SyntaxTopic as T;
+    let cases: &[(&str, (usize, usize), Option<T>)] = &[
+        ("if ($a) { } elsif ($b) { } else { }\n", (0, 1), Some(T::CompoundStatement)),
+        ("if ($a) { } elsif ($b) { } else { }\n", (0, 13), Some(T::CompoundStatement)),
+        ("if ($a) { } elsif ($b) { } else { }\n", (0, 28), Some(T::CompoundStatement)),
+        ("unless ($a) { }\n", (0, 2), Some(T::CompoundStatement)),
+        ("until ($a) { }\n", (0, 2), Some(T::CompoundStatement)),
+        ("foreach my $v (@a) { }\n", (0, 2), Some(T::CompoundStatement)),
+        ("for ($i = 0; $i < 1; $i++) { }\n", (0, 1), Some(T::CompoundStatement)),
+        ("say 1 if $a;\n", (0, 7), Some(T::StatementModifier)),
+        ("say 1 while $a;\n", (0, 8), Some(T::StatementModifier)),
+        ("say 1 foreach @a;\n", (0, 8), Some(T::StatementModifier)),
+        ("say __FILE__;\n", (0, 5), Some(T::SpecialLiteral)),
+        ("say __PACKAGE__;\n", (0, 5), Some(T::SpecialLiteral)),
+        ("say 1;\n__DATA__\nx\n", (1, 3), Some(T::SpecialLiteral)),
+        ("@l = <>;\n", (0, 6), Some(T::IoOperator)),
+        ("$a isa Foo;\n", (0, 4), Some(T::ClassInstanceOperator)),
+        ("class Foo { field $x; ADJUST { } method m { } }\n", (0, 1), Some(T::ClassKeyword)),
+        ("class Foo { field $x; ADJUST { } method m { } }\n", (0, 13), Some(T::FieldKeyword)),
+        ("class Foo { field $x; ADJUST { } method m { } }\n", (0, 23), Some(T::AdjustBlock)),
+        ("class Foo { field $x; ADJUST { } method m { } }\n", (0, 34), Some(T::MethodKeyword)),
+        ("BEGIN { }\n", (0, 2), Some(T::PhaseBlock)),
+        ("sub DESTROY { }\n", (0, 6), Some(T::Destructor)),
+        ("AUTOLOAD {\n}\n", (0, 2), Some(T::Autoload)),
+        // Not Perl's syntax, or not a keyword of it.
+        ("if ($a) { }\n", (0, 3), None),
+        ("if ($a) { }\n", (0, 5), None),
+        ("my $x;\n", (0, 1), None),
+        ("sub foo { }\n", (0, 5), None),
+        ("use Future::AsyncAwait;\nasync method x { }\n", (1, 2), None),
+    ];
+    for (src, (row, col), want) in cases {
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let got = crate::lsp::symbols::hover::syntax_topic_at(&tree, src, tree_sitter::Point::new(*row, *col));
+        assert_eq!(got, *want, "{src:?} at {row}:{col}");
     }
 }

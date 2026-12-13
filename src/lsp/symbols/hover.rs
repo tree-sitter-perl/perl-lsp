@@ -384,8 +384,9 @@ pub fn pack_hover(cs: &crate::index::resolve::CandidateSet, language: &str) -> O
 pub fn perl_hover(
     cs: &crate::index::resolve::CandidateSet,
     module_index: &ModuleIndex,
+    tree: Option<&tree_sitter::Tree>,
 ) -> Option<Hover> {
-    let value = perl_hover_markdown(cs, module_index)?;
+    let value = perl_hover_markdown(cs, module_index, tree)?;
     Some(Hover {
         contents: HoverContents::Markup(MarkupContent {
             kind: MarkupKind::Markdown,
@@ -398,9 +399,17 @@ pub fn perl_hover(
 pub fn perl_hover_markdown(
     cs: &crate::index::resolve::CandidateSet,
     module_index: &ModuleIndex,
+    tree: Option<&tree_sitter::Tree>,
 ) -> Option<String> {
     if let Some(markdown) = perl_hover_named(cs, module_index) {
         return Some(markdown);
+    }
+    // Perl's own syntax under the cursor (`if`, `__FILE__`, `<>`, `class`):
+    // the perlsyn / perlop / perldata / perlclass section that documents it.
+    if let Some(topic) = tree.and_then(|t| syntax_topic_at(t, cs.origin_source()?, cs.cursor())) {
+        if let Some(markdown) = crate::index::builtins_pod::syntax_doc(topic) {
+            return Some(markdown);
+        }
     }
     // Nothing the name-keyed ladder above knows how to render. Present the
     // hover projection's candidate — the definition goto-def would jump to —
@@ -411,6 +420,58 @@ pub fn perl_hover_markdown(
     // local `symbols_named` sweep can never see.
     let loc = cs.hover_candidate()?;
     render_candidate_hover(cs, &loc, "perl", None)
+}
+
+/// The Perl syntax whose keyword or token is under `point`, as the core
+/// POD documents it: a keyword is an unnamed token, told apart by the
+/// construct it opens (`if` opening a block is a compound statement, after
+/// a statement a modifier).
+pub(crate) fn syntax_topic_at(
+    tree: &tree_sitter::Tree,
+    source: &str,
+    point: Point,
+) -> Option<crate::model::builtins::SyntaxTopic> {
+    use crate::cst::{Kind, NodeExt};
+    use crate::model::builtins::SyntaxTopic as T;
+    let node = tree.root_node().descendant_for_point_range(point, point)?;
+    let text = node.utf8_text(source.as_bytes()).ok()?;
+    if node.is_named() {
+        return match node.kind_of() {
+            Kind::EofMarker => Some(T::SpecialLiteral),
+            Kind::ReadlineExpression => Some(T::IoOperator),
+            // `sub DESTROY`, and `DESTROY { ... }`, which the grammar reads
+            // as a call with a block.
+            Kind::Bareword | Kind::Function => T::of_special_sub(text),
+            _ => None,
+        };
+    }
+    // The construct the token belongs to: the smallest named node around it.
+    let construct = tree.root_node().named_descendant_for_point_range(point, point)?;
+    let word = !text.is_empty() && text.chars().all(|c| c.is_ascii_alphabetic() || c == '_');
+    match construct.kind_of() {
+        Kind::ReadlineExpression => Some(T::IoOperator),
+        _ if !word => None,
+        Kind::ConditionalStatement
+        | Kind::Elsif
+        | Kind::Else
+        | Kind::LoopStatement
+        | Kind::ForStatement
+        | Kind::CstyleForStatement => Some(T::CompoundStatement),
+        Kind::PostfixConditionalExpression | Kind::PostfixLoopExpression | Kind::PostfixForExpression => {
+            Some(T::StatementModifier)
+        }
+        Kind::Func0opCallExpression => {
+            crate::model::conventions::CompileTimeToken::parse(text).map(|_| T::SpecialLiteral)
+        }
+        Kind::RelationalExpression if text == "isa" => Some(T::ClassInstanceOperator),
+        Kind::ClassStatement => Some(T::ClassKeyword),
+        Kind::VariableDeclaration if text == "field" => Some(T::FieldKeyword),
+        // `async method` opens one too; `async` is Future::AsyncAwait's.
+        Kind::MethodDeclarationStatement if text == "method" => Some(T::MethodKeyword),
+        Kind::ClassPhaserStatement => Some(T::AdjustBlock),
+        Kind::PhaserStatement => Some(T::PhaseBlock),
+        _ => None,
+    }
 }
 
 /// The name-keyed Perl ladder: whatever the model can render from the ref or
