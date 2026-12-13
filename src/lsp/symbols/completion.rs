@@ -132,25 +132,20 @@ pub(crate) fn cap_completion_items(items: &mut Vec<CompletionItem>, typed_prefix
 /// for the next keystroke must say so whichever lane assembled it — the
 /// flag half of exactly the divergence where one lane answered null while
 /// its sibling branch preserved an incomplete-empty response.
-/// `sigil_active` is the Perl lane's one asymmetry, stated here once: a
-/// sigil-triggered list's labels carry the sigil the typed prefix lacks,
-/// so prefix-narrowing would empty the list; the pack lane has no sigil
-/// trigger and passes false.
+/// A variable slot's labels carry its sigil (`$name`, `$name[]`), so it
+/// narrows by the sigil and the name typed after it.
 pub(crate) fn finish_completion(
     mut items: Vec<CompletionItem>,
     slot: &crate::lsp::cursor_slot::Slot,
-    sigil_active: bool,
     live_prefix_gated_sources: bool,
 ) -> (Vec<CompletionItem>, bool) {
+    use crate::lsp::cursor_slot::Slot;
     let typed_prefix = match slot {
-        crate::lsp::cursor_slot::Slot::Identifier { prefix } | crate::lsp::cursor_slot::Slot::Label { prefix, .. }
-            if !sigil_active =>
-        {
-            prefix.as_str()
-        }
-        _ => "",
+        Slot::Identifier { prefix } | Slot::Label { prefix, .. } => prefix.clone(),
+        Slot::Variable { sigil, prefix } => format!("{sigil}{prefix}"),
+        _ => String::new(),
     };
-    let capped = cap_completion_items(&mut items, typed_prefix);
+    let capped = cap_completion_items(&mut items, &typed_prefix);
     (items, capped || live_prefix_gated_sources)
 }
 
@@ -391,9 +386,6 @@ fn completion_items_native(
     // wraps `cursor_context`'s tree-then-text chain unchanged.
     let crate::lsp::cursor_slot::DetectedSlot { slot, arm: slot_arm } = crate::lsp::cursor_slot::detect_slot(
         analysis, tree, source, point, "perl", None, Some(module_index), None);
-    // Bare-sigil trigger (`$|`/`@|`/`%|`) decoded once so the match below
-    // doesn't need a second borrow of `slot` inside its own arm.
-    let sigil_trigger = slot.sigil();
 
     // Mid-string completion for plugin-emitted MethodCallRefs. When the
     // cursor sits inside the span of a MethodCallRef emitted by a plugin
@@ -607,11 +599,9 @@ fn completion_items_native(
                 candidates.into_iter().map(candidate_to_completion_item).collect();
             // The candidate sources already narrowed by the qualifier
             // prefix, so the cap's own prefix pass has nothing to add.
-            return finish_completion(items, &slot, false, false);
+            return finish_completion(items, &slot, false);
         }
-        Slot::Identifier { .. } if sigil_trigger.is_some() => {
-            analysis.complete_variables(point, sigil_trigger.expect("checked by guard"))
-        }
+        Slot::Variable { sigil, .. } => analysis.complete_variables(point, sigil),
         Slot::Identifier { .. } => {
             let mut items = Vec::new();
             // Keyval arg completions if inside a call at key position.
@@ -714,7 +704,7 @@ fn completion_items_native(
     // Payload cap over the assembled universe (the identifier slot's
     // auto-import firehose is the workspace-scaled tier); the shared
     // finisher owns the prefix rule and the flag composition.
-    finish_completion(items, &slot, sigil_trigger.is_some(), held_back)
+    finish_completion(items, &slot, held_back)
 }
 
 /// The `use Module qw(|)` "still indexing" affordance — shown while the
@@ -911,26 +901,29 @@ mod cap_tests {
     #[test]
     fn empty_with_live_prefix_gated_source_is_incomplete() {
         let slot = crate::lsp::cursor_slot::Slot::Identifier { prefix: "xy".into() };
-        let (items, incomplete) = finish_completion(Vec::new(), &slot, false, true);
+        let (items, incomplete) = finish_completion(Vec::new(), &slot, true);
         assert!(items.is_empty());
         assert!(incomplete, "a live prefix-gated source keeps the client re-asking");
-        let (_, complete) = finish_completion(Vec::new(), &slot, false, false);
+        let (_, complete) = finish_completion(Vec::new(), &slot, false);
         assert!(!complete, "no cut, no live source: the empty list is genuinely complete");
     }
 
-    /// The Perl lane's one finisher asymmetry: a sigil-triggered list's
-    /// labels carry the sigil the typed prefix lacks, so prefix-narrowing
-    /// must not run (it would empty the list at the cut).
+    /// A variable slot's labels carry the sigil, so it narrows by the sigil
+    /// and the typed name: a bare sigil keeps the whole cut list, `$var1|`
+    /// keeps the names it starts.
     #[test]
-    fn sigil_active_suppresses_prefix_narrowing() {
-        let slot = crate::lsp::cursor_slot::Slot::Identifier { prefix: "se".into() };
+    fn variable_slot_narrows_by_sigil_and_name() {
+        use crate::lsp::cursor_slot::Slot;
+        let scalar = crate::model::conventions::Sigil::Scalar.char();
         let over: Vec<CompletionItem> =
             (0..250).map(|i| item(&format!("$var{i:03}"), 0)).collect();
-        let (kept, incomplete) = finish_completion(over.clone(), &slot, true, false);
+        let bare = Slot::Variable { sigil: scalar, prefix: String::new() };
+        let (kept, incomplete) = finish_completion(over.clone(), &bare, false);
         assert!(incomplete);
         assert_eq!(kept.len(), MAX_COMPLETION_ITEMS, "cut, but never prefix-emptied");
-        let (narrowed, _) = finish_completion(over, &slot, false, false);
-        assert!(narrowed.is_empty(), "without the sigil gate the prefix filter applies");
+        let typed = Slot::Variable { sigil: scalar, prefix: "var1".into() };
+        let (narrowed, _) = finish_completion(over, &typed, false);
+        assert_eq!(narrowed.len(), 100, "`$var1` starts $var100..$var199");
     }
 
     /// Under the cap the list is untouched and reported complete — ordinary

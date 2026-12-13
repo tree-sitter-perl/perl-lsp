@@ -16,8 +16,9 @@ use crate::model::file_analysis::{CrossFileLookup, FileAnalysis, InferredType, S
 /// Detected from the text before the cursor (no tree needed).
 #[derive(Debug, PartialEq)]
 pub enum CursorContext {
-    /// After `$`, `@`, or `%` — variable completion.
-    Variable { sigil: char },
+    /// A sigil (`$`, `@`, `%`) and the name typed after it, if any (`$|`,
+    /// `$va|`): variable completion, narrowed by `prefix`.
+    Variable { sigil: char, prefix: String },
     /// After `->` — method completion. Type is resolved when available.
     Method { invocant_type: Option<InferredType>, invocant_text: String },
     /// After `$var->{` or `$hash{` — hash key completion. Type is resolved when available.
@@ -248,10 +249,18 @@ pub fn detect_cursor_context(
         }
     }
 
-    // Check for sigil trigger
-    if let Some(last_char) = trimmed.chars().last() {
-        if matches!(last_char, '$' | '@' | '%') {
-            return CursorContext::Variable { sigil: last_char };
+    // A variable: a sigil, and the name typed right after it (`$va|`), or a
+    // bare sigil (`$|`). A sigil glued to a term before it (`$a%b`, `)%x`)
+    // is an operator, and the word its operand.
+    let word = &before[strip_trailing_identifier(before).len()..];
+    let head = if word.is_empty() { trimmed } else { &before[..before.len() - word.len()] };
+    if let Some(last_char) = head.chars().last() {
+        let after_term = || head[..head.len() - last_char.len_utf8()]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ')' | ']' | '}'));
+        if matches!(last_char, '$' | '@' | '%') && (word.is_empty() || !after_term()) {
+            return CursorContext::Variable { sigil: last_char, prefix: word.to_string() };
         }
     }
 

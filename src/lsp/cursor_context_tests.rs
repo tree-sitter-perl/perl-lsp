@@ -4,7 +4,29 @@ use super::*;
 fn test_detect_variable_context() {
     let source = "my $x = $";
     let ctx = detect_cursor_context(source, Point::new(0, 9), None, None);
-    assert_eq!(ctx, CursorContext::Variable { sigil: '$' });
+    assert_eq!(ctx, CursorContext::Variable { sigil: '$', prefix: String::new() });
+}
+
+/// A word typed right after a sigil is a variable's name, carried as the
+/// prefix (`$va|`, `@ar|`, `%E|`, `$$na|`). A sigil glued to a term before
+/// it is an operator, so its word stays a bare identifier (`$a%b|`).
+#[test]
+fn test_detect_variable_context_with_a_typed_name() {
+    for (source, sigil, prefix) in [
+        ("my $y = $va", '$', "va"),
+        ("my $y = $AR", '$', "AR"),
+        ("push @ar", '@', "ar"),
+        ("keys %E", '%', "E"),
+        ("say $$na", '$', "na"),
+        ("say $1", '$', "1"),
+    ] {
+        let ctx = detect_cursor_context(source, Point::new(0, source.len()), None, None);
+        assert_eq!(ctx, CursorContext::Variable { sigil, prefix: prefix.to_string() }, "{source:?}");
+    }
+    for source in ["my $y = $a%b", "f($x)%len", "my $y = $x % le"] {
+        let ctx = detect_cursor_context(source, Point::new(0, source.len()), None, None);
+        assert_eq!(ctx, CursorContext::General, "{source:?}");
+    }
 }
 
 #[test]
