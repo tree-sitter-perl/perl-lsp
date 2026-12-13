@@ -1446,7 +1446,7 @@ impl FileAnalysis {
             }
         }
         for r in self.refs() {
-            if r.target_name == old_name && matches!(r.kind, RefKind::PackageRef) {
+            if r.target_name == old_name && matches!(r.kind, RefKind::PackageRef) && !r.spells_no_name() {
                 edits.push((r.span, new_name.to_string()));
             }
         }

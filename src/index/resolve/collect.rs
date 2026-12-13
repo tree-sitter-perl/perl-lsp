@@ -1351,6 +1351,8 @@ pub(super) fn collect_from_analysis(
                 SiteRewrite::Shared { also_on: std::mem::take(&mut also_on) }
             } else if !key_sources.is_empty() {
                 SiteRewrite::KeyShared { sources: std::mem::take(&mut key_sources) }
+            } else if r.spells_no_name() {
+                SiteRewrite::Skip
             } else {
                 SiteRewrite::literal_if(rewritable_at(span))
             };

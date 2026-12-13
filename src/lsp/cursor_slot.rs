@@ -83,8 +83,9 @@ pub enum Slot {
     /// `$|`, `$va|`, `@|`, `%h|` — a variable: the sigil written and the
     /// name typed after it (empty for a bare sigil). Perl's; a pack
     /// language has no sigil. The variable candidates' labels carry the
-    /// sigil, so the list narrows by `sigil` + `prefix`.
-    Variable { sigil: char, prefix: String },
+    /// sigil, so the list narrows by `sigil` + `prefix`. `declaring` when
+    /// it is a new lexical's name (`my $|`), which no runtime variable is.
+    Variable { sigil: char, prefix: String, declaring: bool },
     /// `f(ti|` / `f(a: 1, |` — a bare word written as a call's argument,
     /// which may be a value OR the label of a named argument: the
     /// identifier universe plus the callee's named inputs. `prefix` is as
@@ -328,7 +329,9 @@ fn detect_slot_tree_native(
 
 fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
     let (slot, arm) = match ctx {
-        CursorContext::Variable { sigil, prefix } => (Slot::Variable { sigil, prefix }, DetectorArm::Variable),
+        CursorContext::Variable { sigil, prefix, declaring } => {
+            (Slot::Variable { sigil, prefix, declaring }, DetectorArm::Variable)
+        }
         CursorContext::Method { invocant_type, invocant_text } => (
             Slot::Member {
                 receiver: ReceiverCtx {

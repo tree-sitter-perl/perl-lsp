@@ -655,6 +655,7 @@ impl<'a> Builder<'a> {
             }
         }
         if let (Some(qualifier), _) = crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS) {
+            self.add_qualifier_ref(node, name);
             let ref_span = fq_tail_span(node, name);
             self.add_bound_ref(
                 RefKind::FunctionCall,
