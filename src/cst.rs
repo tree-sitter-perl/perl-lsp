@@ -180,12 +180,11 @@ pub(crate) fn fq_tail_span(node: Node, text: &str) -> Span {
     }
 }
 
-/// The package qualifier of a qualified name (`Foo::Bar` of
-/// `Foo::Bar::baz`, `$Foo::Bar::VERSION`, `&Foo::Bar::baz`): its span and
-/// text. The sigils before the name are not part of it. `None` for an
-/// unqualified name, a bare leading `::` (main), a name spanning lines,
-/// and Perl's pseudo-packages (`CORE::`, `CORE::GLOBAL::`, `SUPER::`),
-/// which name no `package` statement.
+/// The qualifier of a qualified name (`Foo::Bar` of `Foo::Bar::baz`,
+/// `$Foo::Bar::VERSION`, `&Foo::Bar::baz`): its span and text, as written.
+/// The sigils before the name are not part of it. `None` for an
+/// unqualified name and a name spanning lines. Whether the qualifier names
+/// a package is `conventions::qualifier_names_a_package`'s to say.
 pub(crate) fn fq_qualifier_span<'t>(node: Node, text: &'t str) -> Option<(Span, &'t str)> {
     let sep = crate::model::conventions::PERL_SEP;
     let s = node.start_position();
@@ -195,14 +194,6 @@ pub(crate) fn fq_qualifier_span<'t>(node: Node, text: &'t str) -> Option<(Span, 
     let body = text.trim_start_matches(['$', '@', '%', '&', '*']);
     let lead = text.len() - body.len();
     let qualifier = &body[..body.rfind(sep)?];
-    if qualifier.is_empty()
-        || qualifier == "CORE"
-        || qualifier.starts_with("CORE::")
-        || qualifier == "SUPER"
-        || qualifier.ends_with("::SUPER")
-    {
-        return None;
-    }
     let span = Span {
         start: tree_sitter::Point { row: s.row, column: s.column + lead },
         end: tree_sitter::Point { row: s.row, column: s.column + lead + qualifier.len() },

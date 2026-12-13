@@ -12,11 +12,18 @@ impl<'a> Builder<'a> {
             .and_then(|c| c.utf8_text(self.source).ok())
             .unwrap_or("");
         // `__PACKAGE__` names the package it sits in: a reference to it,
-        // so goto-def lands on the `package` statement and references and
-        // rename of the package see it.
-        if name == "__PACKAGE__" {
+        // so goto-def lands on the `package` statement and references of
+        // the package see it. It does not spell the name, so rename leaves
+        // it (`RefBinding::CurrentPackage`).
+        if crate::model::conventions::is_current_package_token(name) {
             if let (Some(pkg), Some(kw)) = (self.current_package.clone(), node.child(0)) {
-                self.add_ref(RefKind::PackageRef, node_to_span(kw), pkg, AccessKind::Read);
+                self.add_bound_ref(
+                    RefKind::PackageRef,
+                    node_to_span(kw),
+                    pkg,
+                    AccessKind::Read,
+                    Some(RefBinding::CurrentPackage),
+                );
             }
         }
         // Rule 7: the keyword is a meaningful token and gets its own ref.

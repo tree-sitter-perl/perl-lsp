@@ -637,16 +637,21 @@ Foo::Bar::->baz;\n";
 }
 
 /// Perl's pseudo-packages name no `package` statement: no reference.
+/// `SUPER` is the keyword only as the WHOLE qualifier, as `MethodToken`
+/// reads it: `Foo::SUPER::m` names the package `Foo::SUPER`.
 #[test]
 fn pseudo_package_qualifiers_mint_no_package_ref() {
-    let analysis = parse_analysis("package Foo;\nsub new { my $s = shift; $s->SUPER::new; CORE::say 1; CORE::GLOBAL::die(1) }\n");
+    let analysis = parse_analysis(
+        "package Foo;\nsub new { my $s = shift; $s->SUPER::new; CORE::say 1; CORE::GLOBAL::die(1); Foo::SUPER::m() }\n",
+    );
     let names: Vec<_> = analysis
         .refs()
         .iter()
         .filter(|r| matches!(r.kind, RefKind::PackageRef))
         .map(|r| r.target_name.as_str())
         .collect();
-    assert!(names.iter().all(|n| !n.starts_with("CORE") && !n.contains("SUPER")), "{names:?}");
+    assert!(names.iter().all(|n| !n.starts_with("CORE") && *n != "SUPER"), "{names:?}");
+    assert!(names.contains(&"Foo::SUPER"), "Foo::SUPER is an ordinary package: {names:?}");
 }
 
 // ---- Consumer import-binding evaluator (ExportSurface / imported_names) ----

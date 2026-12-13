@@ -371,7 +371,9 @@ impl<'a> Builder<'a> {
     /// beside the name's own tail ref, so goto-def, references and rename
     /// of the package reach it as they reach `Foo::Bar->new`.
     pub(super) fn add_qualifier_ref(&mut self, node: Node<'a>, text: &str) {
-        if let Some((span, qualifier)) = crate::cst::fq_qualifier_span(node, text) {
+        if let Some((span, qualifier)) = crate::cst::fq_qualifier_span(node, text)
+            .filter(|(_, q)| crate::model::conventions::qualifier_names_a_package(q))
+        {
             self.add_ref(RefKind::PackageRef, span, qualifier.to_string(), AccessKind::Read);
         }
     }

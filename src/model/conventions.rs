@@ -610,6 +610,16 @@ pub fn is_current_package_token(text: &str) -> bool {
     text == CURRENT_PACKAGE_TOKEN
 }
 
+/// Whether a name's qualifier names a package a `package` statement can
+/// declare. Perl's pseudo-packages do not: `CORE` and `CORE::GLOBAL` reach
+/// the built-ins, and `SUPER` as the WHOLE qualifier is the dispatch keyword
+/// `MethodToken::Super` reads (`Foo::SUPER` is an ordinary package there
+/// and here). A bare leading separator (`::foo`, main) has no qualifier text.
+pub fn qualifier_names_a_package(qualifier: &str) -> bool {
+    let core = qualifier.strip_prefix("CORE").is_some_and(|rest| rest.is_empty() || rest.starts_with(PERL_SEP));
+    !(qualifier.is_empty() || qualifier == "SUPER" || core)
+}
+
 /// The compile-time tokens that name where they are written. Each is a value,
 /// typed in one place (the builder's `func0op` arm).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
