@@ -28,6 +28,7 @@
 use v5.36;
 use utf8;
 use autodie qw(open close);
+use File::Path ();
 use File::Temp qw(tempdir);
 use File::Spec;
 use File::Basename qw(basename);
@@ -64,11 +65,22 @@ $sets{$_} or die "unknown set '$_'\n" for @wanted;
 my $json = JSON::PP->new->utf8->canonical;
 @{ $opt{server} } = ('perl-lsp') unless @{ $opt{server} };
 
-# The servers, started in a new empty workspace.
+# The servers, started in a new empty workspace. Each start gets its own
+# directory holding the workspace and a cache home (`XDG_CACHE_HOME`), so a
+# server's per-workspace cache never lands in the user's `~/.cache`; the
+# directory goes when the servers stop (`stop_servers`).
+my $run_dir;
 sub start_servers() {
-    my $ws = tempdir('lsp-gaps-XXXX', TMPDIR => 1, CLEANUP => 1);
+    $run_dir = tempdir('lsp-gaps-XXXX', TMPDIR => 1, CLEANUP => 1);
+    my ($ws, $cache) = ("$run_dir/ws", "$run_dir/cache");
+    mkdir $_ or die "$_: $!\n" for $ws, $cache;
+    local $ENV{XDG_CACHE_HOME} = $cache;
     my @servers = map { Lsp->new($_, $ws, $json, $opt{verbose}) } @{ $opt{server} };
     return @servers == 1 ? $servers[0] : Multi->new(@servers);
+}
+sub stop_servers($lsp) {
+    $lsp->shutdown;
+    File::Path::remove_tree($run_dir);
 }
 my $lsp = start_servers();
 
@@ -87,7 +99,7 @@ for my $set (@wanted) {
         next unless $expected;
         my $text = slurp("$dir/$code");
         if ($opt{fresh} && $fixtures_run++) {
-            $lsp->shutdown;
+            stop_servers($lsp);
             $lsp = start_servers();
         }
         my $r = $sets{$set}{run}->($base, $text, slurp($expected));
@@ -102,7 +114,7 @@ for my $set (@wanted) {
         printf STDERR "%-10s %-45s %s\n", $set, $base, line_for($r);
     }
 }
-$lsp->shutdown;
+stop_servers($lsp);
 
 my $report = render(\%summary, \@details);
 if ($opt{report}) {
