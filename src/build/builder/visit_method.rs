@@ -666,7 +666,7 @@ impl<'a> Builder<'a> {
         } else {
             return;
         };
-        for (k_node, v_node) in crate::cst::pair_nodes(node) {
+        for (k_node, v_node) in crate::cst::pair_nodes(node, self.source) {
             if !matches!(k_node.kind_of(), Kind::AutoquotedBareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral) {
                 continue;
             }

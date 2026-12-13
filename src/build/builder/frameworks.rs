@@ -713,10 +713,10 @@ impl<'a> Builder<'a> {
             .collect();
         if let [only] = named.as_slice() {
             if crate::cst::is_list_literal(*only) {
-                return crate::cst::pair_nodes(*only);
+                return crate::cst::pair_nodes(*only, self.source);
             }
         }
-        crate::cst::pair_nodes_in(rest)
+        crate::cst::pair_nodes_in(rest, self.source)
     }
 
     /// Classify a fat-comma value node into the generic [`plugin::ValueShape`]
@@ -747,7 +747,7 @@ impl<'a> Builder<'a> {
                 // (`local => [remote, @curried_args]`), which names its
                 // remote method there.
                 let mut pairs = Vec::new();
-                for (k, v) in crate::cst::pair_nodes(node) {
+                for (k, v) in crate::cst::pair_nodes(node, self.source) {
                     let Some(key) = self.extract_node_string(k) else { continue };
                     let val = self.extract_node_string(v).or_else(|| {
                         (v.is(Kind::AnonymousArrayExpression))
@@ -850,7 +850,7 @@ impl<'a> Builder<'a> {
     where
         F: FnMut(&str, Node<'a>) -> bool,
     {
-        for (k_node, val) in crate::cst::pair_nodes(container) {
+        for (k_node, val) in crate::cst::pair_nodes(container, self.source) {
             if let Some(key) = self.extract_node_string(k_node) {
                 if !f(&key, val) {
                     return;
@@ -866,7 +866,7 @@ impl<'a> Builder<'a> {
     where
         F: FnMut(Node<'a>, Node<'a>) -> bool,
     {
-        for (k_node, val) in crate::cst::pair_nodes_in(children) {
+        for (k_node, val) in crate::cst::pair_nodes_in(children, self.source) {
             if !f(k_node, val) {
                 return;
             }

@@ -1280,7 +1280,7 @@ pub fn used_keys_in_enclosing_hash(tree: &Tree, source: &[u8], point: Point) -> 
         if node.is(Kind::AnonymousHashExpression) {
             // A cursor inside one of the literal's values (`{ a => $h{‸} }`)
             // is some other slot: the literal's keys say nothing about it.
-            let in_value = crate::cst::pair_nodes(node)
+            let in_value = crate::cst::pair_nodes(node, source)
                 .into_iter()
                 .map(|(_, value)| value)
                 .any(|v| v.start_position() <= check_point && check_point < v.end_position());
@@ -1299,7 +1299,7 @@ pub fn used_keys_in_enclosing_hash(tree: &Tree, source: &[u8], point: Point) -> 
 /// position, so `'a', 1` names `a` exactly as `a => 1` does. The key the
 /// cursor is in is being typed, not already written.
 fn used_keys_in_pairs(container: Node, source: &[u8], point: Point) -> HashSet<String> {
-    crate::cst::pair_nodes(container)
+    crate::cst::pair_nodes(container, source)
         .into_iter()
         .filter(|(key, _)| !(key.start_position() <= point && point <= key.end_position()))
         .filter_map(|(key, _)| extract_key_text(key, source))

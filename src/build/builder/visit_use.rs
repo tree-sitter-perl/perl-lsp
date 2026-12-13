@@ -190,10 +190,17 @@ impl<'a> Builder<'a> {
     /// pairs as a right-leaning `list_expression`, so recurse into those.
     pub(super) fn extract_class_tiny_hash_keys(&self, node: Node<'a>, names: &mut Vec<(String, Span)>) {
         let elems = crate::cst::list_elements(crate::cst::literal_body(node));
-        for item in crate::cst::pair_items(&elems, crate::cst::Spreads::AsElements) {
+        for item in crate::cst::pair_items(&elems, crate::cst::Spreads::AsElements, self.source) {
             let key = match item {
                 crate::cst::PairItem::Pair(k, _) | crate::cst::PairItem::Dangling(k) => k,
                 crate::cst::PairItem::Spread(_) => continue,
+            };
+            let key = match key {
+                crate::cst::Element::Node(key) => key,
+                crate::cst::Element::Word { text, span, .. } => {
+                    names.push((text, span));
+                    continue;
+                }
             };
             match key.kind_of() {
                 Kind::AutoquotedBareword | Kind::Bareword => {
@@ -589,34 +596,22 @@ impl<'a> Builder<'a> {
     /// own declaration span), and a flattening element (`@list`, `%$h`) is
     /// skipped as one unit, so the pairs after it stay aligned.
     pub(super) fn accumulate_constant_block(&mut self, hash: Node<'a>) {
-        enum Entry<'n> {
-            Node(Node<'n>),
-            Word(String, Span),
-        }
         let mut children = Vec::new();
         crate::cst::flatten_list(crate::cst::literal_body(hash), &mut children);
-        let mut entries: Vec<Entry<'a>> = Vec::new();
-        for c in children {
-            if !c.is_named() || crate::cst::is_trivia(c) || crate::cst::is_flattening(c) {
-                continue;
-            }
-            if c.is(Kind::QuotedWordList) {
-                let mut words = Vec::new();
-                crate::cst::qw_word_spans(c, self.source, &mut words);
-                entries.extend(words.into_iter().map(|(w, span)| Entry::Word(w, span)));
-            } else {
-                entries.push(Entry::Node(c));
-            }
-        }
         let mut decls: Vec<(String, Span, Vec<String>)> = Vec::new();
-        for pair in entries.chunks(2) {
-            let name = match &pair[0] {
-                Entry::Node(n) => self.extract_node_string(*n).map(|t| (t, node_to_span(*n))),
-                Entry::Word(w, span) => Some((w.clone(), *span)),
+        for item in crate::cst::pair_items(&children, crate::cst::Spreads::AsUnits, self.source) {
+            let (key, value) = match item {
+                crate::cst::PairItem::Pair(k, v) => (k, Some(v)),
+                crate::cst::PairItem::Dangling(k) => (k, None),
+                crate::cst::PairItem::Spread(_) => continue,
             };
-            let values = match pair.get(1) {
-                Some(Entry::Node(v)) => self.extract_string_names(*v),
-                Some(Entry::Word(w, _)) => vec![w.clone()],
+            let name = match key {
+                crate::cst::Element::Node(n) => self.extract_node_string(n).map(|t| (t, node_to_span(n))),
+                crate::cst::Element::Word { text, span, .. } => Some((text, span)),
+            };
+            let values = match value {
+                Some(crate::cst::Element::Node(v)) => self.extract_string_names(v),
+                Some(crate::cst::Element::Word { text, .. }) => vec![text],
                 None => Vec::new(),
             };
             if let Some((name, span)) = name {

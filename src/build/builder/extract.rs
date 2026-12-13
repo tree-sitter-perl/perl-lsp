@@ -653,7 +653,7 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn emit_lexical_hash_literal_keys(&mut self, hash_name: &str, rhs: Node<'a>) {
-        for (key_node, value) in crate::cst::pair_nodes(rhs) {
+        for (key_node, value) in crate::cst::pair_nodes(rhs, self.source) {
             if !matches!(
                 key_node.kind_of(),
                 Kind::Bareword | Kind::AutoquotedBareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral
@@ -724,7 +724,7 @@ impl<'a> Builder<'a> {
                     (Gate::StrictOrDefer(o, c), Some(ps)) => Gate::StrictOrDefer(o.clone().with_slot(slot_at_place(ps, receiver, place)), *c),
                     _ => gate.clone(),
                 };
-                self.emit_arg_key_pairs(crate::cst::pair_nodes(*el), &gate, Some(place));
+                self.emit_arg_key_pairs(crate::cst::pair_nodes(*el, self.source), &gate, Some(place));
             }
         }
         // A callee that takes places before its names (`my ($x, %o) = @_`)
@@ -926,7 +926,7 @@ impl<'a> Builder<'a> {
     /// the shared node-level walker and take each key node.
     pub(super) fn collect_pair_keys(&mut self, node: Node<'a>, owner: &HashKeyOwner) -> Vec<String> {
         let mut defs: Vec<(String, Span)> = Vec::new();
-        for (k_node, val) in crate::cst::pair_nodes(node) {
+        for (k_node, val) in crate::cst::pair_nodes(node, self.source) {
             if matches!(
                 k_node.kind_of(),
                 Kind::AutoquotedBareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral

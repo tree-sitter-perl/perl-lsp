@@ -627,6 +627,18 @@ fn a_subscript_in_a_literal_value_does_not_take_the_literals_keys() {
     assert!(used.contains("currency"), "a key position still sees them: {used:?}");
 }
 
+/// A `qw` list is as many elements as it has words: the pairs after it stay
+/// aligned, so `c` is a key already written and `3` is not.
+#[test]
+fn used_keys_stay_aligned_after_a_qw_entry() {
+    let source = "my $h = { a => 1, qw/b 2/, c => 3, };";
+    let tree = parse(source);
+    let at = source.find(", }").unwrap() + 2;
+    let used = used_keys_in_enclosing_hash(&tree, source.as_bytes(), Point::new(0, at));
+    assert!(used.contains("a") && used.contains("c"), "{used:?}");
+    assert!(!used.contains("3"), "a value is no key: {used:?}");
+}
+
 /// The key the cursor is in is being typed: it is not one already written,
 /// so retyping `port` still offers it.
 #[test]
