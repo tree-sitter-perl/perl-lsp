@@ -337,6 +337,25 @@ pub fn completion_items(
     completion_items_native(files, origin_key, analysis, tree, source, pos, module_index, stable_packages)
 }
 
+/// Whether the bare sigil before `point` starts the name of a new lexical
+/// (`my $|`, `state ($a, $|`, `field $|`): a name being declared, which none
+/// of Perl's own variables can be. Read from the text, since the statement
+/// is still an `ERROR` node while its name is unwritten.
+fn names_a_new_lexical(source: &str, point: Point) -> bool {
+    let cursor = crate::build::cursor_sentinel::point_to_byte(source, point).min(source.len());
+    let Some(sigil) = source[..cursor].chars().next_back() else { return false };
+    let mut before = source[..cursor - sigil.len_utf8()].trim_end();
+    if before.ends_with([',', '(']) {
+        // A list declaration: back to its open paren, within the statement.
+        match before.rfind(['(', ')', ';', '{', '}']) {
+            Some(open) if before[open..].starts_with('(') => before = before[..open].trim_end(),
+            _ => return false,
+        }
+    }
+    let word = &before[before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').len()..];
+    crate::model::conventions::declares_new_lexical(word)
+}
+
 /// Test-only convenience: completion against a bare analysis with an empty
 /// store (gathering still routes through the CandidateSet; visibility
 /// defaults to the full VISIBLE universe).
@@ -601,7 +620,14 @@ fn completion_items_native(
             // prefix, so the cap's own prefix pass has nothing to add.
             return finish_completion(items, &slot, false);
         }
-        Slot::Variable { sigil, .. } => analysis.complete_variables(point, sigil),
+        Slot::Variable { sigil, .. } => {
+            let mut variables = analysis.complete_variables(point, sigil);
+            if !names_a_new_lexical(source, point) {
+                let runtime = analysis.complete_runtime_variables(sigil, &variables);
+                variables.extend(runtime);
+            }
+            variables
+        }
         Slot::Identifier { .. } => {
             let mut items = Vec::new();
             // Keyval arg completions if inside a call at key position.

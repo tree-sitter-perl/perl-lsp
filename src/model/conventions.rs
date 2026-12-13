@@ -61,6 +61,9 @@ pub struct LanguageConventions {
     pub lattice: LatticeRules,
     /// Whether the runtime owns a variable of this (sigil-led) name.
     special_variable: fn(&str) -> bool,
+    /// The variables the runtime defines, sigil-led, as source spells them:
+    /// what a bare sigil completes to besides the file's own.
+    runtime_variables: &'static [&'static str],
     /// The language's own word for an engine type tag (`Bool` → php
     /// `bool`); `None` keeps the engine's.
     type_display: fn(&str) -> Option<&'static str>,
@@ -134,6 +137,7 @@ impl LanguageConventions {
         LanguageConventions {
             lattice,
             special_variable: no_special_variable,
+            runtime_variables: &[],
             type_display,
             back_reference: named_as_written,
             construction,
@@ -148,6 +152,11 @@ impl LanguageConventions {
     /// has occurrences, but no rename.
     pub fn is_special_variable(&self, name: &str) -> bool {
         (self.special_variable)(name)
+    }
+
+    /// The variables the runtime defines (`$_`, `@ARGV`, `${^MATCH}`).
+    pub fn runtime_variables(&self) -> &'static [&'static str] {
+        self.runtime_variables
     }
 
     /// How a human surface spells the engine type tag `tag` in this
@@ -189,6 +198,7 @@ fn engine_type_words(_: &str) -> Option<&'static str> {
 pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     lattice: LatticeRules::new(&[Subsumption::ObjectAbsorbsHash, Subsumption::BoolIntoNumeric, Subsumption::ClassNameIsClass]),
     special_variable: is_special_variable,
+    runtime_variables: PERL_RUNTIME_VARIABLES,
     type_display: engine_type_words,
     back_reference: named_as_written,
     // `Foo->new` calls its constructor by name.
@@ -235,6 +245,7 @@ static UNREGISTERED: LanguageConventions =
     LanguageConventions {
         lattice: LatticeRules::new(&[]),
         special_variable: no_special_variable,
+        runtime_variables: &[],
         type_display: engine_type_words,
         back_reference: named_as_written,
         construction: ConstructionKey::Constructor,
@@ -404,6 +415,30 @@ pub fn is_special_variable(name: &str) -> bool {
             "_" | "ENV" | "INC" | "ARGV" | "ARGVOUT" | "SIG" | "STDIN" | "STDOUT" | "STDERR"
         ),
     }
+}
+
+/// The variables `perlvar` documents, sigil-led and spelled as source
+/// writes them: a one-letter caret name bare (`$^W`), a longer one braced
+/// (`${^MATCH}`). English.pm's aliases (`$ERRNO`) are not here: they exist
+/// only after `use English`. Of the captures, `$1` to `$9`.
+pub const PERL_RUNTIME_VARIABLES: &[&str] = &[
+    "$_", "@_", "$0", "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "$&", "$`", "$'", "$+", "$^N",
+    "@+", "@-", "%+", "%-", "$.", "$/", "$|", "$,", "$\\", "$\"", "$;", "$!", "%!", "$^E", "$@", "$$", "$<",
+    "$>", "$(", "$)", "$[", "$]", "$^V", "$^O", "$^T", "$^X", "$^W", "$^H", "%^H", "$^C", "$^D", "$^F",
+    "$^I", "$^L", "$^M", "$^P", "$^R", "$^S", "$^A", "$%", "$=", "$-", "$~", "$^", "$:", "$?", "$*", "$a",
+    "$b", "$ARGV", "@ARGV", "%ENV", "@INC", "%INC", "$INC", "%SIG", "@F", "@ISA", "${^CHILD_ERROR_NATIVE}",
+    "${^ENCODING}", "${^GLOBAL_PHASE}", "${^LAST_FH}", "${^LAST_SUCCESSFUL_PATTERN}", "${^MATCH}",
+    "${^PREMATCH}", "${^POSTMATCH}", "${^MAX_NESTED_EVAL_BEGIN_BLOCKS}", "${^OPEN}",
+    "${^RE_COMPILE_RECURSION_LIMIT}", "${^RE_DEBUG_FLAGS}", "${^RE_TRIE_MAXBUF}", "${^SAFE_LOCALES}",
+    "${^TAINT}", "${^UNICODE}", "${^UTF8CACHE}", "${^UTF8LOCALE}", "${^WARNING_BITS}",
+    "${^WIN32_SLOPPY_STAT}", "@{^CAPTURE}", "%{^CAPTURE}", "%{^CAPTURE_ALL}", "%{^HOOK}",
+];
+
+/// Whether `keyword` declares a new lexical name (`my`, `state`, a class's
+/// `field`), as opposed to `our` / `local`, which name a package variable
+/// that may be one of Perl's own.
+pub fn declares_new_lexical(keyword: &str) -> bool {
+    matches!(keyword, "my" | "state" | "field")
 }
 
 /// Whether `use VERSION` turns `strict` on: every version from 5.11 does.
