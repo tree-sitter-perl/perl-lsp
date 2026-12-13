@@ -137,6 +137,31 @@ fn detect_slot_perl_bare_word_keeps_typed_prefix() {
     }
 }
 
+/// A word typed after a sigil keeps the sigil in its prefix: `$va|` narrows
+/// to the variables, not to `values` (which the bare word `va` would keep
+/// and the sigil-led labels would not). A lone sigil stays the bare-sigil
+/// trigger.
+#[test]
+fn detect_slot_perl_word_after_a_sigil_keeps_the_sigil() {
+    for (src, col, want) in [
+        ("my $value;\n$va", 3, "$va"),
+        ("my @values;\n@va", 3, "@va"),
+        ("my %vals;\n%va", 3, "%va"),
+        ("vals", 2, "va"),
+    ] {
+        let (tree, analysis) = build(src);
+        let point = Point::new(if src.contains('\n') { 1 } else { 0 }, col);
+        let detected = detect_slot(&analysis, &tree, src, point, "perl", None, None, None);
+        match detected.slot {
+            Slot::Identifier { prefix } => assert_eq!(prefix, want, "{src:?}"),
+            other => panic!("expected Identifier slot for {src:?}, got {:?}", other),
+        }
+    }
+    let (tree, analysis) = build("my $value;\n$");
+    let detected = detect_slot(&analysis, &tree, "my $value;\n$", Point::new(1, 1), "perl", None, None, None);
+    assert_eq!(detected.slot.sigil(), Some('$'), "a lone sigil is still the trigger");
+}
+
 /// `use |` (typing the module name) is a `ModulePath` slot on the
 /// `UseModule` detector arm — the arm, not a local bool, distinguishes it
 /// from the qualified-path drill (`docs/forks-resolved.md`).

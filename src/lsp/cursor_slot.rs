@@ -334,11 +334,30 @@ fn detect_slot_tree_native(
     )
     .or_else(|| cursor_context::use_context_at(tree, source.as_bytes(), point))
     .unwrap_or_else(|| cursor_context::detect_cursor_context(source, point, Some(analysis), module_index));
-    let typed = identifier_prefix(source, crate::build::cursor_sentinel::point_to_byte(source, point));
-    slot_from_cursor_context(ctx, typed)
+    let cursor = crate::build::cursor_sentinel::point_to_byte(source, point);
+    let typed = identifier_prefix(source, cursor);
+    slot_from_cursor_context(ctx, typed, sigiled_prefix(source, cursor, typed, analysis.names()))
 }
 
-fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
+/// A word typed right after a sigil (`$va|`) is a variable's name: the
+/// sigil belongs to the prefix, so the narrowing keeps `$varsub1` and drops
+/// `values`, which cannot follow a `$`. Nothing typed after the sigil is
+/// the bare-sigil trigger, `CursorContext::Variable`'s, and stays `typed`.
+fn sigiled_prefix<'s>(
+    source: &'s str,
+    cursor: usize,
+    typed: &'s str,
+    names: &crate::model::file_analysis::NameSpellings,
+) -> &'s str {
+    let end = cursor.min(source.len());
+    let start = end - typed.len();
+    match source[..start].chars().next_back() {
+        Some(c) if !typed.is_empty() && names.is_sigil(c) => &source[start - c.len_utf8()..end],
+        _ => typed,
+    }
+}
+
+fn slot_from_cursor_context(ctx: CursorContext, typed: &str, sigiled: &str) -> DetectedSlot {
     let (slot, arm) = match ctx {
         CursorContext::Variable { sigil } => {
             (Slot::Identifier { prefix: sigil.to_string() }, DetectorArm::Variable)
@@ -372,7 +391,7 @@ fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
         CursorContext::QualifiedPath { package } => {
             (Slot::ModulePath { prefix: package }, DetectorArm::QualifiedPath)
         }
-        CursorContext::General => (Slot::Identifier { prefix: typed.to_string() }, DetectorArm::General),
+        CursorContext::General => (Slot::Identifier { prefix: sigiled.to_string() }, DetectorArm::General),
     };
     DetectedSlot { slot, arm }
 }
