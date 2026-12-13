@@ -159,12 +159,6 @@ pub struct DetectedSlot {
 }
 
 impl Slot {
-    /// The sigil of a `Variable` slot (`$|`, `$va|`); `None` for every
-    /// other slot.
-    pub fn sigil(&self) -> Option<char> {
-        let Slot::Variable { sigil, .. } = self else { return None };
-        Some(*sigil)
-    }
 
     /// The type expected at this slot, when derivable — the seam for
     /// type-constrained completion (`docs/adr/cursor-slots.md`). Two

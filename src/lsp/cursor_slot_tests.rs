@@ -65,21 +65,6 @@ fn expected_type_returns_carried_domain() {
     assert_eq!(slot.expected_type(&analysis, Point::new(0, 0), None), Some(dom));
 }
 
-/// `Slot::sigil` is a variable slot's sigil, whatever name follows it; an
-/// identifier slot has none.
-#[test]
-fn sigil_is_the_variable_slots() {
-    assert_eq!(Slot::Variable { sigil: '$', prefix: String::new() }.sigil(), Some('$'));
-    assert_eq!(Slot::Variable { sigil: '@', prefix: "ar".into() }.sigil(), Some('@'));
-    assert_eq!(Slot::Identifier { prefix: "".into() }.sigil(), None);
-    assert_eq!(Slot::Identifier { prefix: "foo".into() }.sigil(), None);
-    assert_eq!(
-        Slot::Key { owner: OwnerCtx { owner_type: None, var_text: String::new(), source_sub: None, held: Default::default() } }
-            .sigil(),
-        None
-    );
-}
-
 /// `detect_slot` on Perl reproduces the exact `CursorContext` verdicts:
 /// method position after `->`.
 #[test]
