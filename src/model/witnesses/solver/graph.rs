@@ -1495,6 +1495,9 @@ impl Core {
     }
 
     pub fn join(&mut self, inputs: &[N]) -> N {
+        if let [a, b] = inputs {
+            return self.join2(*a, *b);
+        }
         let mut set = Vec::new();
         for &i in inputs {
             let r = self.resolve(i);
@@ -1506,6 +1509,76 @@ impl Core {
         set.retain(|&n| n != self.bottom);
         set.sort_unstable();
         set.dedup();
+        match set.len() {
+            0 => self.bottom,
+            1 => set[0],
+            _ => {
+                if let Some(n) = self.join_memo.get(&set) {
+                    return self.resolve(*n);
+                }
+                let n = self.thunk(Op::Join(set.clone()));
+                self.join_base.insert(n, set.clone());
+                self.join_memo.insert(set, n);
+                n
+            }
+        }
+    }
+
+    /// `join` of two: the hot one (every slot two arms merge). A side whose
+    /// members the other already holds is the other, found by a merge of
+    /// the two sorted member sets, with no sort and no memo probe.
+    fn join2(&mut self, a: N, b: N) -> N {
+        let (a, b) = (self.resolve(a), self.resolve(b));
+        if a == b || b == self.bottom {
+            return a;
+        }
+        if a == self.bottom {
+            return b;
+        }
+        let (ua, ub) = ([a], [b]);
+        let sa: &[N] = self.join_base.get(&a).map_or(&ua, |v| v.as_slice());
+        let sb: &[N] = self.join_base.get(&b).map_or(&ub, |v| v.as_slice());
+        // one walk says whether a side holds the other, before anything is built
+        let (mut i, mut j) = (0, 0);
+        let (mut a_has_b, mut b_has_a) = (true, true);
+        while (a_has_b || b_has_a) && (i < sa.len() || j < sb.len()) {
+            match (sa.get(i), sb.get(j)) {
+                (Some(x), Some(y)) if x == y => (i, j) = (i + 1, j + 1),
+                (Some(x), Some(y)) if x < y => (b_has_a, i) = (false, i + 1),
+                (Some(_), None) => (b_has_a, i) = (false, i + 1),
+                _ => (a_has_b, j) = (false, j + 1),
+            }
+        }
+        if a_has_b {
+            return a;
+        }
+        if b_has_a {
+            return b;
+        }
+        let mut set = Vec::with_capacity(sa.len() + sb.len());
+        let (mut i, mut j) = (0, 0);
+        while i < sa.len() || j < sb.len() {
+            match (sa.get(i), sb.get(j)) {
+                (Some(x), Some(y)) if x == y => {
+                    set.push(*x);
+                    (i, j) = (i + 1, j + 1);
+                }
+                (Some(x), Some(y)) if x < y => {
+                    set.push(*x);
+                    i += 1;
+                }
+                (Some(x), None) => {
+                    set.push(*x);
+                    i += 1;
+                }
+                (_, Some(y)) => {
+                    set.push(*y);
+                    j += 1;
+                }
+                (None, None) => unreachable!(),
+            }
+        }
+        set.retain(|&n| n != self.bottom);
         match set.len() {
             0 => self.bottom,
             1 => set[0],

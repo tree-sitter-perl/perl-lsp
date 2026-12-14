@@ -635,8 +635,15 @@ pub fn document(eqs: &[Equation<'_>]) -> Result<Value, Unspelled> {
 /// The least solution of the frames' equations, per frame name, as engine
 /// types. `None` for a frame is the bottom (no value: the frame never ends).
 pub fn solve_frames(eqs: &[Equation<'_>]) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
-    let doc = document(eqs)?;
-    let out = ir::run(&doc, None).map_err(Unspelled::Refused)?;
+    let doc = crate::util::ghost_stats::timed("solver.document", || document(eqs))?;
+    if crate::util::ghost_stats::enabled() {
+        // the same system solved again (a memo the queries miss)
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&doc.to_string(), &mut h);
+        crate::util::ghost_stats::count_distinct("solver.systems_distinct", &std::hash::Hasher::finish(&h).to_string());
+        crate::util::ghost_stats::count_by("solver.system_equations", eqs.len() as u64);
+    }
+    let out = crate::util::ghost_stats::timed("solver.run", || ir::run(&doc, None)).map_err(Unspelled::Refused)?;
     let by_id: HashMap<u32, Option<Ty>> = out.every.into_iter().collect();
     Ok(eqs
         .iter()
