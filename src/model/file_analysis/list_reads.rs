@@ -203,6 +203,16 @@ impl InferredType {
             // not solved at all gives none yet. Taken for one value, the
             // list's values would be held in a slot by the pass's name.
             InferredType::Pending { so_far: Some(_), .. } => self.so_far().spread(order),
+            // a list that may be absent or undef: `@{undef}` gives no values
+            // (or dies, under strict), never an undef value
+            InferredType::Hopefully(inner) | InferredType::Optional(inner) => {
+                let s = inner.spread(order)?;
+                let none = Seq::tuple(SharedSeq::new(Vec::new()), ListForm::Values);
+                Some(match merge_seqs(&[&s, &none], order, &mut |_| {}) {
+                    InferredType::Sequence(m) => m,
+                    _ => Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], Vec::new(), ListForm::Values),
+                })
+            }
             InferredType::Pending { pass, so_far: None, .. } => {
                 super::recursion::asked_unsolved_at(*pass, "spread");
                 None
@@ -215,9 +225,17 @@ impl InferredType {
                     }
                     _ => false,
                 };
-                let spreads: Vec<Seq> = arms.iter().filter(|a| !unsolved(a)).map(|a| a.spread(order)).collect::<Option<_>>()?;
+                // the arms that are lists splice; the rest are one value
+                // together, as they would be alone
+                let (lists, ones): (Vec<&InferredType>, Vec<&InferredType>) = arms.iter().filter(|a| !unsolved(a)).partition(|a| a.spread(order).is_some());
+                let mut spreads: Vec<Seq> = lists.iter().filter_map(|a| a.spread(order)).collect();
                 if spreads.is_empty() {
                     return None;
+                }
+                if !ones.is_empty() {
+                    let ones: Vec<InferredType> = ones.into_iter().cloned().collect();
+                    let one = join_all(&ones, order).unwrap_or(InferredType::Unknown);
+                    spreads.push(Seq::tuple(SharedSeq::new(vec![Held::new(one)]), ListForm::Values));
                 }
                 let refs: Vec<&Seq> = spreads.iter().collect();
                 Some(match merge_seqs(&refs, order, &mut |_| {}) {

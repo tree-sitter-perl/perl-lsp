@@ -2169,3 +2169,24 @@ fn a_push_of_a_list_growing_in_the_same_loop_splices() {
         assert_eq!(crate::model::file_analysis::format_type_shape(&t), want, "{src}");
     }
 }
+
+/// A value that is a list or one other value splices its list and pushes
+/// the other as one value, in the engine's spread as in the solver: never
+/// the whole value as one element.
+#[test]
+fn a_push_of_a_list_or_a_scalar_splices_the_list() {
+    let fa = build_fa("package C;\nsub p { my @a = (1); my @l = ('x'); my @b = (rand() ? @l : 2); push @a, @b; return $a[1]; }\n1;\n");
+    let t = fa.sub_return_type_at_arity("p", None).expect("typed");
+    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "Numeric|String");
+}
+
+/// TODO(deref-maybe-undef-values): `@$r` with `$r` maybe undef gives no
+/// values in the undef case (or dies, under strict), so slot 1 may be
+/// missing; the deref drops the undef case before the push sees it
+/// (owner: the solver port thread).
+#[test]
+fn a_push_of_a_maybe_undef_deref_drops_the_undef_case_today() {
+    let fa = build_fa("package C;\nsub p { my @a = (1); my $r = rand() ? ['x'] : undef; push @a, @$r; return $a[1]; }\n1;\n");
+    let t = fa.sub_return_type_at_arity("p", None).expect("typed");
+    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "String");
+}

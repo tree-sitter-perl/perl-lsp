@@ -2838,10 +2838,15 @@ impl Core {
         }
         let mut out = Val { open: v.open, abs: v.abs, arms: vec![], never: v.never, top: false };
         // an open value counts as one value beside its lists, as an entry
-        // that says nothing does (TODO(unmeasured-call-entries)); absence or
-        // undef beside lists is a slot too, though `@{undef}` is the empty
-        // list: TODO(splice-absent-lists) (owner: the solver port thread)
-        if xv.top || xv.open || xv.never || xv.abs != Abs::Proven || xv.arms.iter().any(|a| !matches!(a, Arm::Seq { form: 1, .. })) {
+        // that says nothing does (TODO(unmeasured-call-entries))
+        let ones = xv.top || xv.open || xv.never || xv.arms.iter().any(|a| !matches!(a, Arm::Seq { form: 1, .. }));
+        // absence or undef beside lists: `@{undef}` gives no values (or
+        // dies, under strict), so the write may leave the list as it was
+        // (Lean: a hoped slot would claim a position, and never covers it)
+        if xv.abs != Abs::Proven {
+            self.join_into(&mut out, v);
+        }
+        if ones {
             let one = self.read(x, &[Step::Single]);
             let w = self.write_one(vals, v, &[h.clone()], Some(one), replaces, site);
             self.join_into(&mut out, &w);
