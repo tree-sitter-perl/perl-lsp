@@ -70,13 +70,81 @@ pub struct Slot {
     pub n: N,
 }
 
+/// A key, an atom's or a class's name: shared, since an arm is copied on
+/// every merge and a hash's keys are copied with it (a copied `String`
+/// per key was a third of a big hash's solve).
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Name(std::rc::Rc<str>);
+
+impl std::ops::Deref for Name {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+impl std::borrow::Borrow<str> for Name {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+impl std::fmt::Debug for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&*self.0, f)
+    }
+}
+impl std::fmt::Display for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&*self.0, f)
+    }
+}
+impl From<&str> for Name {
+    fn from(s: &str) -> Name {
+        Name(s.into())
+    }
+}
+impl From<String> for Name {
+    fn from(s: String) -> Name {
+        Name(s.into())
+    }
+}
+impl From<&String> for Name {
+    fn from(s: &String) -> Name {
+        Name(s.as_str().into())
+    }
+}
+impl PartialEq<str> for Name {
+    fn eq(&self, o: &str) -> bool {
+        &*self.0 == o
+    }
+}
+impl PartialEq<&str> for Name {
+    fn eq(&self, o: &&str) -> bool {
+        &*self.0 == *o
+    }
+}
+impl PartialEq<String> for Name {
+    fn eq(&self, o: &String) -> bool {
+        &*self.0 == o.as_str()
+    }
+}
+impl PartialEq<Name> for String {
+    fn eq(&self, o: &Name) -> bool {
+        self.as_str() == &*o.0
+    }
+}
+impl PartialEq<Name> for str {
+    fn eq(&self, o: &Name) -> bool {
+        self == &*o.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Arm {
     /// A unit variant (`Numeric`, `String`, `HashRef`, ...) or an opaque
     /// variant's canonical JSON (starts with `{`).
-    Atom(String),
-    Class(String),
-    Hash { form: u8, keys: Vec<(String, Slot)>, rest: Option<(Slot, Slot)> },
+    Atom(Name),
+    Class(Name),
+    Hash { form: u8, keys: Vec<(Name, Slot)>, rest: Option<(Slot, Slot)> },
     Seq { form: u8, slots: Vec<Slot>, rest: u32, suffix: u32 },
 }
 
@@ -141,7 +209,7 @@ impl Arm {
             (Arm::Hash { form: fa, keys: ka, rest: ra }, Arm::Hash { form: fb, keys: kb, rest: rb })
                 if *fa < 10 && *fb < 10 && ka.iter().chain(kb).all(|(k, _)| plain(k)) =>
             {
-                fn bytes(form: u8, keys: &[(String, Slot)], rest: bool) -> impl Iterator<Item = u8> + '_ {
+                fn bytes(form: u8, keys: &[(Name, Slot)], rest: bool) -> impl Iterator<Item = u8> + '_ {
                     std::iter::once(b'0' + form)
                         .chain(keys.iter().flat_map(|(k, _)| std::iter::once(b'"').chain(k.bytes()).chain(std::iter::once(b'"'))))
                         .chain(if rest { &b".."[..] } else { &b""[..] }.iter().copied())
@@ -166,7 +234,7 @@ impl Arm {
         match self {
             Arm::Atom(a) => Shape::Atom(a),
             Arm::Class(c) => Shape::Class(c),
-            Arm::Hash { form, keys, rest } => Shape::Hash(*form, keys.iter().map(|(k, _)| k.as_str()).collect(), rest.is_some()),
+            Arm::Hash { form, keys, rest } => Shape::Hash(*form, keys.iter().map(|(k, _)| &**k).collect(), rest.is_some()),
             Arm::Seq { form, slots, rest, suffix } => Shape::Seq(*form, *rest, *suffix, slots.len()),
         }
     }
@@ -571,6 +639,10 @@ pub struct Core {
     key_log: Option<Vec<(N, String)>>,
     join_base: HashMap<N, Vec<N>>,
     join_memo: HashMap<Vec<N>, N>,
+    /// `join2`'s answers by their two inputs: the rounds join the same
+    /// two slots again on every evaluation. Cleared with `join_memo`'s
+    /// dead entries (`seal`).
+    join2_memo: HashMap<(N, N), N>,
     read_memo: HashMap<(N, Step), N>,
     ext_memo: HashMap<(N, Vec<Step>, N), N>,
     when_memo: HashMap<(N, Guard, N), N>,
@@ -980,6 +1052,7 @@ impl Store {
                 if let Op::Join(set) = &self.core.ops[c as usize] {
                     if self.core.join_memo.get(set) == Some(&c) {
                         self.core.join_memo.remove(set);
+                        self.core.join2_memo.clear();
                     }
                 }
             }
@@ -1199,8 +1272,8 @@ fn changed_keys(old: &Val, new: &Val) -> Option<Vec<String>> {
     for (a, b) in old.arms.iter().zip(&new.arms) {
         match (a, b) {
             (Arm::Hash { form: f1, keys: k1, rest: r1 }, Arm::Hash { form: f2, keys: k2, rest: r2 }) if f1 == f2 && r1 == r2 => {
-                let m1: HashMap<&str, &Slot> = k1.iter().map(|(k, s)| (k.as_str(), s)).collect();
-                let m2: HashMap<&str, &Slot> = k2.iter().map(|(k, s)| (k.as_str(), s)).collect();
+                let m1: HashMap<&str, &Slot> = k1.iter().map(|(k, s)| (&**k, s)).collect();
+                let m2: HashMap<&str, &Slot> = k2.iter().map(|(k, s)| (&**k, s)).collect();
                 out.extend(m1.iter().filter(|(k, s)| m2.get(*k) != Some(*s)).map(|(k, _)| k.to_string()));
                 out.extend(m2.keys().filter(|k| !m1.contains_key(*k)).map(|k| k.to_string()));
             }
@@ -1222,6 +1295,7 @@ impl Core {
             cell_evals: vec![],
             join_base: HashMap::default(),
             join_memo: HashMap::default(),
+            join2_memo: HashMap::default(),
             read_memo: HashMap::default(),
             ext_memo: HashMap::default(),
             when_memo: HashMap::default(),
@@ -1470,7 +1544,7 @@ impl Core {
             "Top" => self.top,
             "Never" => self.never,
             "Undef" => self.undef,
-            _ => self.done_keyed(Val { arms: vec![Arm::Atom(a.to_string())], ..Val::default() }),
+            _ => self.done_keyed(Val { arms: vec![Arm::Atom(a.into())], ..Val::default() }),
         };
         self.atom_memo.insert(a.to_string(), n);
         n
@@ -1480,7 +1554,7 @@ impl Core {
         if let Some(n) = self.class_memo.get(c) {
             return *n;
         }
-        let n = self.done_keyed(Val { arms: vec![Arm::Class(c.to_string())], ..Val::default() });
+        let n = self.done_keyed(Val { arms: vec![Arm::Class(c.into())], ..Val::default() });
         self.class_memo.insert(c.to_string(), n);
         n
     }
@@ -1535,6 +1609,16 @@ impl Core {
         if a == self.bottom {
             return b;
         }
+        let key = if a < b { (a, b) } else { (b, a) };
+        if let Some(&n) = self.join2_memo.get(&key) {
+            return self.resolve(n);
+        }
+        let n = self.join2_fresh(a, b);
+        self.join2_memo.insert(key, n);
+        n
+    }
+
+    fn join2_fresh(&mut self, a: N, b: N) -> N {
         let (ua, ub) = ([a], [b]);
         let sa: &[N] = self.join_base.get(&a).map_or(&ua, |v| v.as_slice());
         let sb: &[N] = self.join_base.get(&b).map_or(&ub, |v| v.as_slice());
@@ -1679,7 +1763,7 @@ impl Core {
 
     /// A hash over slots whose values exist (a write's result, a constant).
     pub fn hash(&mut self, form: u8, keys: Vec<(String, Slot)>, rest: Option<(Slot, Slot)>) -> N {
-        let arm = Self::hash_arm(form, keys, rest);
+        let arm = Self::hash_arm(form, keys.into_iter().map(|(k, s)| (k.into(), s)).collect(), rest);
         self.done(Val { arms: vec![arm], ..Val::default() })
     }
 
@@ -1689,7 +1773,7 @@ impl Core {
         self.done(Val { arms: vec![arm], ..Val::default() })
     }
 
-    fn hash_arm(form: u8, mut keys: Vec<(String, Slot)>, rest: Option<(Slot, Slot)>) -> Arm {
+    fn hash_arm(form: u8, mut keys: Vec<(Name, Slot)>, rest: Option<(Slot, Slot)>) -> Arm {
         keys.sort_by(|a, b| a.0.cmp(&b.0));
         keys.dedup_by(|a, b| a.0 == b.0);
         Arm::Hash { form, keys, rest }
@@ -1705,7 +1789,7 @@ impl Core {
         for (k, _) in &keys {
             self.note_key(k);
         }
-        let arm = Self::hash_arm(form, keys, rest).map_slots(&mut |s| Slot { n: self.resolve(s.n), ..s });
+        let arm = Self::hash_arm(form, keys.into_iter().map(|(k, s)| (k.into(), s)).collect(), rest).map_slots(&mut |s| Slot { n: self.resolve(s.n), ..s });
         self.thunk(Op::Ctor(arm))
     }
 
@@ -1930,7 +2014,7 @@ impl Core {
                     let mut out = vec![];
                     for a in &self.read_arms(&v) {
                         match a {
-                            Arm::Hash { keys, .. } => out.extend(keys.iter().filter(|(k, _)| !self.keys.contains(k)).map(|(_, s)| s.n)),
+                            Arm::Hash { keys, .. } => out.extend(keys.iter().filter(|(k, _)| !self.keys.contains(&**k)).map(|(_, s)| s.n)),
                             // every slot that may hold an index at or past the
                             // clamp: an open list's repeated part and suffix hold
                             // indexes without bound, so a layout the join
@@ -2679,7 +2763,7 @@ impl Core {
         match first {
             Hop::Hash(k) => {
                 let inner = self.vivify(vals, e, rest, vt, open).unwrap_or(self.unknown);
-                one(Self::hash_arm(0, vec![(k.clone(), Self::lslot(inner))], open.then_some((unk, unk))))
+                one(Self::hash_arm(0, vec![(k.as_str().into(), Self::lslot(inner))], open.then_some((unk, unk))))
             }
             Hop::Index(0) => {
                 let inner = self.vivify(vals, e, rest, vt, open).unwrap_or(self.unknown);
@@ -2904,7 +2988,7 @@ impl Core {
                                 let m = self.below(site, at);
                                 n = self.join(&[n, m]);
                             }
-                            keys.push((k.clone(), Self::lslot(n)));
+                            keys.push((k.as_str().into(), Self::lslot(n)));
                             keys.sort_by(|a, b| a.0.cmp(&b.0));
                         }
                         Some(i) if rest.is_empty() => {
@@ -3933,14 +4017,14 @@ impl<'a> Writer<'a> {
 
     fn arm(&self, a: &Arm, ctx: Option<&Vec<usize>>) -> Ty {
         match a {
-            Arm::Atom(x) if x.starts_with('{') => Ty::Other(x.clone()),
-            Arm::Atom(x) => Ty::Unit(x.clone()),
-            Arm::Class(c) => Ty::Class(c.clone()),
+            Arm::Atom(x) if x.starts_with('{') => Ty::Other(x.to_string()),
+            Arm::Atom(x) => Ty::Unit(x.to_string()),
+            Arm::Class(c) => Ty::Class(c.to_string()),
             Arm::Hash { form, keys, rest } => Ty::Hash {
                 form: *form,
                 keys: keys
                     .iter()
-                    .map(|(k, s)| (k.clone(), if self.is_unknown(*s) && !self.cyclic[s.n as usize] { None } else { Some(self.slot(*s, ctx)) }))
+                    .map(|(k, s)| (k.to_string(), if self.is_unknown(*s) && !self.cyclic[s.n as usize] { None } else { Some(self.slot(*s, ctx)) }))
                     .collect(),
                 rest: rest.map(|(k, v)| (Box::new(self.slot(k, ctx)), Box::new(self.slot(v, ctx)))),
             },

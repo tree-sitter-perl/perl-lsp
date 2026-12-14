@@ -132,7 +132,7 @@ fn fable_no_silent_bottom() {
 fn arm_key_cmp_is_key_order() {
     use super::graph::{Arm, Slot};
     let s = |n| Slot { n };
-    let keys = |ks: &[&str]| ks.iter().map(|k| (k.to_string(), s(1))).collect::<Vec<_>>();
+    let keys = |ks: &[&str]| ks.iter().map(|k| (super::graph::Name::from(*k), s(1))).collect::<Vec<_>>();
     let mut arms = vec![
         Arm::Atom("Numeric".into()), Arm::Atom("HashRef".into()), Arm::Atom("{\"x\":1}".into()), Arm::Class("Foo".into()), Arm::Class("Bar::Baz".into()),
         Arm::Hash { form: 0, keys: keys(&[]), rest: None }, Arm::Hash { form: 0, keys: keys(&["a"]), rest: None },
@@ -252,3 +252,4 @@ fn values_of_a_self_joined_list_settle() {
 fn values_of_a_list_holding_its_own_first_value_close() {
     check("values-of-own-ref", 0)
 }
+
