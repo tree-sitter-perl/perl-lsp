@@ -95,28 +95,51 @@ thread_local! {
     /// their answer is their own name until that system is solved.
     static DEFERRED: std::cell::RefCell<HashMap<u32, InferredType>> = Default::default();
     static AUX_NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(AUX_BASE) };
-    /// Unknowns a list took for one value while their system was open.
-    static ONE_VALUE: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
+    /// Unknowns a list took for one value while their system was open, per
+    /// query (innermost last).
+    static ONE_VALUE: std::cell::RefCell<Vec<std::collections::HashSet<u32>>> = Default::default();
 }
 
 /// A list written out met `name` held as an entry and took it for one
 /// value, as it takes any value that is no list: its system checks that
 /// once solved (`one_values_hold`).
 pub fn assume_one_value(name: u32) {
-    ONE_VALUE.with(|s| s.borrow_mut().insert(name));
+    ONE_VALUE.with(|s| {
+        if let Some(top) = s.borrow_mut().last_mut() {
+            top.insert(name);
+        }
+    });
 }
 
 /// Whether a value as an entry of a list is one value: no list (or hash)
 /// of values, which the list would splice.
 pub fn gives_one_value(v: &InferredType) -> bool {
-    use crate::model::file_analysis::ListForm;
-    match v {
-        InferredType::Sequence(s) => s.form != ListForm::Values,
-        InferredType::HashWithKeys { form, .. } => *form != ListForm::Values,
-        InferredType::Union(arms) => arms.iter().all(gives_one_value),
-        InferredType::Optional(t) | InferredType::Hopefully(t) | InferredType::Open(t) => gives_one_value(t),
-        _ => true,
+    fn one(v: &InferredType, depth: u32) -> bool {
+        use crate::model::file_analysis::ListForm;
+        match v {
+            InferredType::Sequence(s) => s.form != ListForm::Values,
+            InferredType::HashWithKeys { form, .. } => *form != ListForm::Values,
+            InferredType::Union(arms) => arms.iter().all(|a| one(a, depth)),
+            InferredType::Optional(t) | InferredType::Hopefully(t) | InferredType::Open(t) => one(t, depth),
+            // A recursion is what its root is; a root that is only itself
+            // round a union says nothing, so it is taken for a list.
+            v => match v.unrolled() {
+                Some(root) => depth < 8 && one(&root, depth + 1),
+                None => true,
+            },
+        }
     }
+    one(v, 0)
+}
+
+/// The unknowns of a system that gave up: what a list took them for is
+/// checked by no solve.
+pub fn forget_one_values(names: &[u32]) {
+    ONE_VALUE.with(|s| {
+        if let Some(top) = s.borrow_mut().last_mut() {
+            names.iter().for_each(|n| drop(top.remove(n)));
+        }
+    });
 }
 
 /// Whether each of `solved` a list took for one value is one; forgets the
@@ -124,6 +147,7 @@ pub fn gives_one_value(v: &InferredType) -> bool {
 pub fn one_values_hold(solved: &[(u32, Option<InferredType>)]) -> bool {
     ONE_VALUE.with(|s| {
         let mut s = s.borrow_mut();
+        let Some(s) = s.last_mut() else { return true };
         let mut ok = true;
         for (k, v) in solved {
             if s.remove(k) {
@@ -150,12 +174,14 @@ impl Scope {
     pub fn enter() -> Scope {
         let first = AUX_NEXT.with(|n| n.get());
         FRAMES.with(|f| f.borrow_mut().push((Default::default(), first, Vec::new())));
+        ONE_VALUE.with(|s| s.borrow_mut().push(Default::default()));
         Scope(())
     }
 }
 
 impl Drop for Scope {
     fn drop(&mut self) {
+        ONE_VALUE.with(|s| drop(s.borrow_mut().pop()));
         let Some((_, first, deferred)) = FRAMES.with(|f| f.borrow_mut().pop()) else { return };
         DEFERRED.with(|d| {
             let mut d = d.borrow_mut();
@@ -337,34 +363,52 @@ pub fn solve_frame(name: u32, body: &InferredType) -> Result<(Option<InferredTyp
 }
 
 /// The calls of the system of frame `name` (body `body`) whose cases are
-/// still to be filled, and every class the system's values name: the
-/// classes a receiver in it can be, before any call adds its own.
-pub fn system_sends(name: u32, body: &InferredType) -> (Vec<(u32, SendCall)>, std::collections::BTreeSet<String>) {
+/// still to be filled, and every receiver the system's values name: what a
+/// receiver in it can be dispatched as, before any call adds its own.
+pub fn system_sends(name: u32, body: &InferredType) -> (Vec<(u32, SendCall)>, Receivers, Vec<u32>) {
     let inside = system(name, body);
-    let mut classes = std::collections::BTreeSet::new();
-    classes_in(body, &mut classes);
+    let mut receivers = Receivers::new();
+    receivers_in(body, &mut receivers);
     let mut sends = Vec::new();
     for k in &inside {
         if let Some(a) = aux_of(*k) {
-            classes_in(&a.base, &mut classes);
+            receivers_in(&a.base, &mut receivers);
             match a.op {
-                AuxOp::Extend { value: Some(v), .. } => classes_in(&v, &mut classes),
-                AuxOp::Send(call) => sends.push((*k, *call)),
+                AuxOp::Extend { value: Some(v), .. } => receivers_in(&v, &mut receivers),
+                AuxOp::Send(call) => {
+                    call.args.iter().for_each(|t| receivers_in(t, &mut receivers));
+                    sends.push((*k, *call));
+                }
                 AuxOp::Extend { value: None, .. } | AuxOp::Project(_) => {}
             }
         }
         if let Some(b) = DEFERRED.with(|d| d.borrow().get(k).cloned()) {
-            classes_in(&b, &mut classes);
+            receivers_in(&b, &mut receivers);
         }
     }
-    (sends, classes)
+    (sends, receivers, inside)
 }
 
-/// Every class `t` names.
-pub fn classes_in(t: &InferredType, out: &mut std::collections::BTreeSet<String>) {
+/// Each value a call can be dispatched on, by its case key: a class by its
+/// name (the solver's `isa`), any other value that names a class to
+/// dispatch on (an invocant, a parametric type, a branded value) by its
+/// spelling (the solver's opaque atom, `atom`).
+pub type Receivers = std::collections::BTreeMap<String, InferredType>;
+
+/// Every receiver `t` names (`invocants::dispatch_class_of` dispatches on
+/// each of these kinds).
+pub fn receivers_in(t: &InferredType, out: &mut Receivers) {
     t.any_node(&mut |n| {
-        if let InferredType::ClassName(c) = n {
-            out.insert(c.clone());
+        match n {
+            InferredType::ClassName(c) => {
+                out.entry(c.clone()).or_insert_with(|| n.clone());
+            }
+            InferredType::FirstParam { .. } | InferredType::Parametric(_) | InferredType::Branded { .. } => {
+                if let Some(Ty::Other(atom)) = Ty::of_inferred(n) {
+                    out.entry(atom).or_insert_with(|| n.clone());
+                }
+            }
+            _ => {}
         }
         false
     });
@@ -379,8 +423,13 @@ pub fn set_send_cases(name: u32, cases: Vec<(String, Option<InferredType>)>) {
     });
 }
 
+/// The equation a frame set aside for a later system was given.
+pub fn deferred_body(name: u32) -> Option<InferredType> {
+    DEFERRED.with(|d| d.borrow().get(&name).cloned())
+}
+
 /// The unknowns of the system of frame `name`.
-fn system(name: u32, body: &InferredType) -> Vec<u32> {
+pub fn system(name: u32, body: &InferredType) -> Vec<u32> {
     let live = live_unknowns();
     // The unknowns of this system: reached from the body, and every live
     // one whose names are all of the system (a remembered answer may hold
@@ -526,12 +575,14 @@ pub fn document(eqs: &[Equation<'_>]) -> Result<Value, Unspelled> {
                     }}),
                     AuxOp::Send(call) => {
                         let mut arms = Vec::new();
-                        for (class, ret) in &call.cases {
-                            let then = match ret {
-                                Some(t) => spell.term(&ty(t)?)?,
-                                None => json!({ "ty": null }),
-                            };
-                            arms.push(json!({ "on": base, "isa": class, "then": then }));
+                        for (on, ret) in &call.cases {
+                            // A call the engine answers nothing for may
+                            // answer anything: the top, never the bottom.
+                            let then = spell.term(&ty(ret.as_ref().unwrap_or(&InferredType::Unknown))?)?;
+                            arms.push(match on.starts_with('{') {
+                                true => json!({ "on": base, "atom": on, "then": then }),
+                                false => json!({ "on": base, "isa": on, "then": then }),
+                            });
                         }
                         arms.push(json!({ "on": base, "open": true, "then": spell.term(&ty(&InferredType::Unknown)?)? }));
                         json!({ "case": arms })

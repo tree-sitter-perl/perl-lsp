@@ -2110,3 +2110,17 @@ fn a_hint_back_reference_names_the_file_it_closed_in() {
     assert_eq!(site.file, std::path::Path::new("/w/lib/Foo.pm"));
     assert_eq!(site.span.start, Point::new(3, 12));
 }
+
+/// A call round a loop on a value that starts as the invocant dispatches on
+/// the invocant's class as on any class: every class the loop can reach
+/// answers.
+#[test]
+fn a_call_round_a_loop_dispatches_on_the_invocant() {
+    let fa = build_fa(
+        "package Leaf;\nsub new { bless {}, shift }\nsub more { 0 }\nsub next { $_[0] }\n\
+         package Node;\nsub new { bless {}, shift }\nsub more { 1 }\nsub next { Leaf->new }\n\
+         sub last { my $self = shift; my $n = $self; while ($n->more) { $n = $n->next } return $n }\n1;\n",
+    );
+    let t = fa.sub_return_type_at_arity("last", None).expect("typed");
+    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "Leaf|Node");
+}

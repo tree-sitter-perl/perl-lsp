@@ -2070,6 +2070,10 @@ impl QueryState {
                 Ok((frame, auxes)) => {
                     count("solved");
                     let closing = Closing::of(q);
+                    // A frame set aside into this system is spelled as every
+                    // answer is, whichever frame of the group closed it.
+                    let auxes: Vec<(u32, Option<InferredType>)> =
+                        auxes.into_iter().map(|(k, v)| (k, if eng::is_aux(k) { v } else { v.map(|v| canonical(&v, q)) })).collect();
                     let solved: Vec<u32> = auxes.iter().map(|(k, _)| *k).collect();
                     // The body with every other unknown read as solved holds
                     // only the frame's own name: its μ (`recursion::close_pass`)
@@ -2116,26 +2120,38 @@ impl QueryState {
             },
         };
         count(&format!("fallback.{why}"));
+        // The group gave up as one: every frame of it answers its own body
+        // with every unknown of the group read as the top (this frame's own
+        // name too, `bailed`), whichever frame the asker met first; an aux
+        // unknown, an operation on the top, reads the top.
+        let mut group = eng::system(name, t);
+        group.extend(holding.iter().copied());
+        group.sort_unstable();
+        group.dedup();
+        let in_group = |p: u32| p == name || group.contains(&p);
         let top = |t: &InferredType| match t {
-            InferredType::Pending { pass, .. } if holding.contains(pass) => Some(InferredType::Unknown),
+            InferredType::Pending { pass, .. } if in_group(*pass) => Some(InferredType::Unknown),
             _ => None,
         };
-        // The aux unknowns over this frame have no equation now: each reads
-        // the top, in the value and in every remembered answer that holds it.
+        let read_top = |t: InferredType| t.rewrite(&mut |_| None, &mut |n| top(n)).unwrap_or(t);
         let closing = Closing::of(q);
-        self.close_aux_over(holding.iter().map(|&k| (k, Some(InferredType::Unknown))).collect(), &closing);
-        eng::forget_aux(&holding);
-        let t = t.rewrite(&mut |_| None, &mut |n| top(n)).unwrap_or_else(|| t.clone());
-        Err(ReducedValue::Type(t))
+        let values: Vec<(u32, Option<InferredType>)> = group
+            .iter()
+            .map(|&k| (k, Some(eng::deferred_body(k).map_or(InferredType::Unknown, read_top))))
+            .collect();
+        self.close_aux_over(values, &closing);
+        eng::forget_aux(&group);
+        eng::forget_one_values(&[&group[..], &[name]].concat());
+        Err(ReducedValue::Type(read_top(t.clone())))
     }
 
     /// Fill the cases of each call in the system of frame `name`: the call
-    /// dispatched on each class the system can reach, closed under what the
+    /// dispatched on each receiver the system can reach, closed under what the
     /// calls answer. `Err` with the reason where a case can't be had.
     fn fill_sends(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, name: u32, body: &InferredType, q: &ReducerQuery) -> Result<(), String> {
         use super::solver::engine as eng;
         const CLASS_CAP: usize = 64;
-        let (sends, mut classes) = eng::system_sends(name, body);
+        let (sends, mut receivers, inside) = eng::system_sends(name, body);
         if sends.is_empty() {
             return Ok(());
         }
@@ -2147,21 +2163,28 @@ impl QueryState {
         loop {
             let mut grew = false;
             for (i, (_, call)) in sends.iter().enumerate() {
-                let todo: Vec<String> = classes.iter().filter(|c| !cases[i].contains_key(*c)).cloned().collect();
-                for class in todo {
-                    if classes.len() > CLASS_CAP {
+                let todo: Vec<(String, InferredType)> = receivers.iter().filter(|(k, _)| !cases[i].contains_key(*k)).map(|(k, t)| (k.clone(), t.clone())).collect();
+                for (key, receiver) in todo {
+                    if receivers.len() > CLASS_CAP {
                         return Err("send_classes".into());
                     }
                     let ret = reg
-                        .dispatch_invoke(bag, q, self, call.site, &call.callee, Some(InferredType::ClassName(class.clone())), call.args.clone(), call.exact, call.demand)
-                        // What answers through a frame still open reads the top.
-                        .map(|t| if t.names_a_pass() { InferredType::Unknown } else { t });
+                        .dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), call.args.clone(), call.exact, call.demand)
+                        // A name of this system in an answer is one of its
+                        // equations; any other name reads the top.
+                        .map(|t| {
+                            let foreign = |n: &InferredType| match n {
+                                InferredType::Pending { pass, .. } if *pass != name && !inside.contains(pass) => Some(InferredType::Unknown),
+                                _ => None,
+                            };
+                            t.rewrite(&mut |_| None, &mut |n| foreign(n)).unwrap_or(t)
+                        });
                     if let Some(t) = &ret {
-                        let before = classes.len();
-                        eng::classes_in(t, &mut classes);
-                        grew |= classes.len() != before;
+                        let before = receivers.len();
+                        eng::receivers_in(t, &mut receivers);
+                        grew |= receivers.len() != before;
                     }
-                    cases[i].insert(class, ret);
+                    cases[i].insert(key, ret);
                 }
             }
             if !grew {

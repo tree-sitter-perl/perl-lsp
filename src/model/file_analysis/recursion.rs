@@ -374,6 +374,17 @@ impl Recursion {
 }
 
 impl InferredType {
+    /// A recursion's root shape, one level read (`Recursion::open`); `None`
+    /// for any value that is no recursion.
+    pub fn unrolled(&self) -> Option<InferredType> {
+        match self {
+            InferredType::Rec(r) => Some(r.open()),
+            _ => None,
+        }
+    }
+}
+
+impl InferredType {
     /// Each slot of this value's head, in the order [`Self::map_slots`]
     /// rebuilds them.
     pub(super) fn for_each_slot<'a>(&'a self, f: &mut dyn FnMut(&'a Held)) {

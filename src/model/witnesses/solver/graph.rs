@@ -364,6 +364,9 @@ pub fn slot_at<X: Clone>(slots: &[X], rest: u32, suffix: u32, at: SlotAt) -> Vec
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Guard {
     Isa(String),
+    /// The value has the opaque arm spelled so (an invocant, a parametric
+    /// type, a branded value): a call dispatched on it.
+    Atom(String),
     /// The value may be one nothing types (open, or the top): a call on it
     /// may run any method.
     Open,
@@ -1981,6 +1984,7 @@ impl Core {
         }
         match g {
             Guard::Isa(c) => v.arms.iter().any(|a| matches!(a, Arm::Class(x) if x == c)),
+            Guard::Atom(c) => v.arms.iter().any(|a| matches!(a, Arm::Atom(x) if x == c)),
             Guard::Open => v.open,
             Guard::Defined => v.open || !v.arms.is_empty(),
             Guard::RefType(r) => {

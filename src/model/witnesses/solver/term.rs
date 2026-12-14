@@ -153,6 +153,9 @@ fn guard(v: &Value) -> Guard {
     if let Some(c) = v.get("isa").and_then(|c| c.as_str()) {
         return Guard::Isa(c.to_string());
     }
+    if let Some(c) = v.get("atom").and_then(|c| c.as_str()) {
+        return Guard::Atom(c.to_string());
+    }
     if v.get("defined").is_some() {
         return Guard::Defined;
     }

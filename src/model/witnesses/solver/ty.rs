@@ -316,7 +316,10 @@ impl Ty {
             Ty::Rec { defs, root } => {
                 let mut defs: Vec<Ty> = defs.into_iter().map(Ty::hope_outermost).collect();
                 let mut hoped_defs = vec![false; defs.len()];
-                loop {
+                // A def that is only a hoped back-reference (`~Back`) would
+                // take its mark back every round; no minimised graph writes
+                // one, and the bound stops it if one ever does.
+                for _ in 0..=defs.len() {
                     let now: Vec<bool> = defs.iter().map(|d| matches!(d, Ty::Hopefully(_))).collect();
                     if !now.iter().any(|h| *h) {
                         break;
