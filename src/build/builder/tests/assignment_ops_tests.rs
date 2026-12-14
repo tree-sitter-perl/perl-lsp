@@ -302,7 +302,7 @@ fn a_nested_computed_key_write_types_the_slot_as_a_hash() {
     let src = "package Lib;\nsub new { bless {}, shift }\nsub add { my ($self, $n, $t) = @_; $self->{types}{$n} = $t; }\nsub probe { my $self = shift; return $self->{types} ||= {}; }\n1;\n";
     let t = build_fa(src).sub_return_type_at_arity("probe", None);
     assert!(
-        matches!(t, Some(InferredType::HashWithKeys { rest: Some(_), .. })),
+        matches!(t.as_ref().map(|t| match t { InferredType::Open(inner) => &**inner, t => t }), Some(InferredType::HashWithKeys { rest: Some(_), .. })),
         "{t:?}"
     );
 }

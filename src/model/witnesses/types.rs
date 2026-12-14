@@ -1589,15 +1589,35 @@ pub enum ProjectionStep {
 }
 
 impl ProjectionStep {
+    /// A step the order-free solver reads the way the registry does
+    /// (`solver::term::proj_step`); any other read out of a value held by
+    /// name answers the top.
+    pub fn solver_reads(&self) -> bool {
+        matches!(
+            self,
+            ProjectionStep::HashKey(_)
+                | ProjectionStep::ArrayIndex(_)
+                | ProjectionStep::Slot(_)
+                | ProjectionStep::Deref { .. }
+                | ProjectionStep::Element
+                | ProjectionStep::Values
+                | ProjectionStep::Defined
+        )
+    }
+
     /// Whether the step reads a part `t` holds and nothing types: a key
     /// the shape names, a position the list has. Unlike a part `t` lacks,
     /// it is a value the read may give.
     pub(super) fn lands_untyped(&self, t: &InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> bool {
+        // A part read off a value nothing says the parts of (a bare hash or
+        // array, a class whose member answers nothing, the top) is the top
+        // that may be missing, never no arm (the solver reads them so).
+        let bare = |t: &InferredType| matches!(t, InferredType::HashRef | InferredType::ArrayRef | InferredType::Unknown) || t.class_name().is_some();
         match self {
-            ProjectionStep::HashKey(k) => t.key_value(k) == Some(None),
+            ProjectionStep::HashKey(k) => t.key_value(k) == Some(None) || (t.key_value(k).is_none() && bare(t.without_hope())),
             ProjectionStep::ArrayIndex(i) => match t.without_hope() {
-                InferredType::Sequence(seq) => seq.element_at(*i, order) == InferredType::Unknown,
-                _ => false,
+                InferredType::Sequence(seq) => !seq.element_at(*i, order).is_known(),
+                other => bare(other),
             },
             _ => false,
         }

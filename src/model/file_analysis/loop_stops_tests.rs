@@ -34,17 +34,17 @@ fn rounds(runs: &[PassRun]) -> u64 {
     runs.iter().map(|r| r.rounds).sum()
 }
 
-/// A sub whose first answer holds its own recurrence and reads nothing of
-/// it answers the term every round would: no round runs.
+/// A sub whose body holds its own recurrence is one equation the solver
+/// takes whole: no round runs, whatever the stop rules say.
 #[test]
-fn a_first_answer_that_asked_nothing_stands() {
+fn a_frame_that_recurs_is_solved_without_rounds() {
     let fa = build(MUTUAL);
     let (off, off_runs) = returns(&fa, "prim", LoopStops::Off);
     let (on, on_runs) = returns(&fa, "prim", LoopStops::On);
     assert_eq!(off, on);
     assert!(off.is_some());
-    assert_eq!(off_runs.iter().map(|r| (r.kind, r.rounds)).collect::<Vec<_>>(), [("frame", 2)]);
-    assert_eq!(on_runs, [PassRun { kind: "frame", rounds: 1, stopped: Some(Stop::AskedNothing), audited: None }]);
+    assert_eq!(off_runs, []);
+    assert_eq!(on_runs, []);
 }
 
 /// A round handed a value that opens it nowhere (`$n = { row => $n }`

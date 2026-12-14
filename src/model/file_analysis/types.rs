@@ -1614,6 +1614,9 @@ impl InferredType {
     /// one and `Unknown` alike, so neither `…` nor `Optional` swallows it.
     pub fn hoped(t: InferredType) -> InferredType {
         match t {
+            // TODO(hoped-hold): a hold of a frame keeps no mark of its own
+            // yet; `close_pass` reads `Hopefully(Pending)` as no hold. The
+            // mark belongs on the hold (Lean review of the solver port, item 8).
             InferredType::Never | InferredType::Hopefully(_) | InferredType::Pending { .. } => t,
             t => InferredType::Hopefully(Box::new(t)),
         }
@@ -2286,7 +2289,7 @@ pub fn fit(value: &InferredType, bound: &InferredType, order: &dyn TypeOrder) ->
         return Fit::Undecided;
     }
     let top = join(bound, bound, order);
-    let within = |v: &InferredType| join(v, bound, order) == top;
+    let within = |v: &InferredType| join(v, bound, order) == top || refines(v, bound, order);
     if within(value) || refines(value, bound, order) {
         return Fit::Yes;
     }
@@ -2314,6 +2317,9 @@ fn refines(value: &InferredType, bound: &InferredType, order: &dyn TypeOrder) ->
     // Every key or index of a declared container is one it may lack.
     let fits = |v: &InferredType, b: &InferredType| fit(v.without_hope(), b.without_hope(), order) == Fit::Yes;
     match (value, bound) {
+        // Absence is its own fact: a hoped value under a hoped bound fits
+        // as what each holds.
+        (InferredType::Hopefully(v), InferredType::Hopefully(b)) => refines(v, b, order) || fits(v, b),
         (InferredType::HashWithKeys { keys, rest, form }, InferredType::HashWithKeys { keys: bk, rest: Some(br), form: bf })
             if bk.is_empty() && form == bf =>
         {
@@ -2678,29 +2684,18 @@ fn from_arms(
     }
 }
 
-/// Arms past [`UNION_WIDTH_CAP`], widened: their classes to the one class
-/// above them all; the lists of a form merged once there are more than the
+/// Arms past [`UNION_WIDTH_CAP`], widened: the lists of a form merged once there are more than the
 /// cap of them, and only those; `Unknown` once the kinds (each list form
 /// counting once, [`width`]) pass the cap. Exact lists of two lengths sit
 /// under nothing but lists of their length or an open list, so a bigger
-/// value has at least as many or is already merged: monotone (L8).
+/// value has at least as many or is already merged: monotone (L8). No
+/// class widens to an ancestor: the pick is monotone only where the class
+/// graph is a tree, and it arrives late from the index.
 fn capped(
     mut out: Vec<InferredType>,
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening),
 ) -> InferredType {
-    if width(&out) > UNION_WIDTH_CAP {
-        let classes: Vec<&str> = out.iter().filter_map(|t| t.class_name()).collect();
-        if let Some(common) = (classes.len() > 1).then(|| order.common_class(&classes)).flatten() {
-            trace(&|| {
-                let mut members = out.clone();
-                members.sort();
-                Widening::CommonClass { members, to: common.clone() }
-            });
-            out.retain(|t| t.class_name().is_none());
-            insert_arm(&mut out, InferredType::ClassName(common), order, trace);
-        }
-    }
     if width(&out) > UNION_WIDTH_CAP {
         out.sort();
         trace(&|| Widening::Top { members: out.clone() });
@@ -2863,10 +2858,10 @@ fn join_precise(
         (Some(_), Some(_)) => return None,
         // A class takes in a hash nothing is known of; a shaped hash keeps
         // its keys beside it, since a read of the join must still see them.
-        (Some(_), None) if *b == T::HashRef && order.holds(Subsumption::ObjectAbsorbsHash) => {
+        (Some(_), None) if b.is_any_hash() && order.holds(Subsumption::ObjectAbsorbsHash) => {
             return Some(a.clone())
         }
-        (None, Some(_)) if *a == T::HashRef && order.holds(Subsumption::ObjectAbsorbsHash) => {
+        (None, Some(_)) if a.is_any_hash() && order.holds(Subsumption::ObjectAbsorbsHash) => {
             return Some(b.clone())
         }
         (Some(_), None) | (None, Some(_)) => return None,

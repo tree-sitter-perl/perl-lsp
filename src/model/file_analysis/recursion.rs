@@ -253,6 +253,26 @@ pub enum RoundAsked {
     Otherwise(&'static str),
 }
 
+/// Why the round marked `round` of `pass` is no equation the solver can
+/// take whole: a reader found the pass with no value and read nothing
+/// (an operation with no term), a join dropped an arm while the frame
+/// waited, or a pass was refused for depth. `None`: every operation on the
+/// pass's name is in the answer as a term.
+pub fn round_opaque(pass: u32, round: u64) -> Option<&'static str> {
+    ASKED.with(|a| {
+        let a = a.borrow();
+        let Some(asked) = a.get(&pass).filter(|asked| asked.round == round) else {
+            return Some("log_lost");
+        };
+        match () {
+            _ if asked.awaited => Some("awaited"),
+            _ if asked.how_deep => Some("how_deep"),
+            _ if asked.unsolved => Some("unsolved"),
+            _ => None,
+        }
+    })
+}
+
 /// The values `t` may be, each alone: what a reader that takes a value arm
 /// by arm sees.
 fn each_arm(t: &InferredType, out: &mut std::collections::BTreeSet<InferredType>) {
@@ -668,6 +688,12 @@ impl InferredType {
     }
 
     /// [`Self::so_far`], owned.
+    /// A frame still being solved, held by name with no copy of its value:
+    /// what an operation on it must leave to the solver.
+    pub fn is_unsolved_name(&self) -> bool {
+        matches!(self, InferredType::Pending { so_far: None, part, .. } if part.is_empty())
+    }
+
     pub fn into_so_far(self) -> InferredType {
         match self.so_far() {
             std::borrow::Cow::Owned(t) => t,

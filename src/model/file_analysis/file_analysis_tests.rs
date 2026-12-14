@@ -344,24 +344,21 @@ fn an_unknown_arm_opens_a_union() {
 }
 
 #[test]
-fn past_the_cap_classes_widen_to_their_common_class() {
+fn past_the_cap_classes_are_the_top() {
+    // No class widens to an ancestor: the pick is monotone only on a tree,
+    // and the class graph arrives late (Lean review of the solver port).
     let animals: Vec<InferredType> = ["Dog", "Cat", "Cow", "Pig"].iter().map(|c| class(c)).collect();
     // At the cap: still a union.
     assert!(matches!(join_all(&animals, &Farm), Some(InferredType::Union(_))));
     let mut five = animals.clone();
     five.push(class("Hen"));
     let (t, steps) = join_all_traced(&five, &Farm).unwrap();
-    assert_eq!(t, class("Animal"));
-    assert!(matches!(&steps[..], [Widening::CommonClass { to, .. }] if to == "Animal"));
-    // No common class: top, and the trace says so.
-    let wild: Vec<InferredType> = ["A", "B", "C", "D", "E"].iter().map(|c| class(c)).collect();
-    let (t, steps) = join_all_traced(&wild, &Farm).unwrap();
     assert_eq!(t, InferredType::Unknown);
     assert!(matches!(&steps[..], [Widening::Top { members }] if members.len() == 5));
     // The cap is a function of the set: any order lands the same.
     let mut rev = five.clone();
     rev.reverse();
-    assert_eq!(join_all(&rev, &Farm), Some(class("Animal")));
+    assert_eq!(join_all(&rev, &Farm), Some(InferredType::Unknown));
 }
 
 #[test]
@@ -466,7 +463,8 @@ fn past_the_cap_sequences_merge_to_a_prefix_and_a_rest() {
     };
     assert!(seq.is_exact());
     assert_eq!(seq.slots().len(), 2);
-    assert_eq!(*seq.slots()[0].open(), class("Animal"));
+    // Five classes in one slot are past the cap: the top.
+    assert_eq!(*seq.slots()[0].open(), InferredType::Unknown);
 }
 
 #[test]

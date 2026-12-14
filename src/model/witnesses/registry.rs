@@ -1494,6 +1494,8 @@ enum EndsWalk {
 /// when the top-level query returns, so it never leaks state across
 /// queries whose context (scopes / module_index) differs.
 pub(super) struct QueryState {
+    /// The query's frames and aux unknowns in the solver's tables.
+    solver_scope: super::solver::engine::Scope,
     /// A join read by the frame's materialization answered nothing and
     /// handed its point back to the write before it (`materialize_raw`'s
     /// silent joins): a windowed read then reads whole.
@@ -1974,11 +1976,11 @@ impl QueryState {
         }
         let name = self.name_pass();
         self.frame_names.insert(pos, name);
-        // The frame's first answer is its first round: what it asks of the
-        // name it was just handed is logged from here.
-        if loop_stops() != LoopStops::Off {
-            self.first_rounds.insert(name, crate::model::file_analysis::round_begins(name));
-        }
+        super::solver::engine::frame_opens(name);
+        // The frame's body is chased once: what it asks of the name it was
+        // just handed is logged from here (the solver takes it only where
+        // every operation on the name is a term, `round_opaque`).
+        self.first_rounds.insert(name, crate::model::file_analysis::round_begins(name));
         name
     }
 
@@ -2127,6 +2129,73 @@ impl QueryState {
         self.holder_names.push(name());
         self.holder_ids.insert(h, id);
         id
+    }
+
+    /// The frame `name` closes with `result`, its body chased once. Where
+    /// the body (or an aux unknown of it) holds an operation on the frame's
+    /// own name, or `rounds` says the frame recurred through a loop, the
+    /// order-free solver solves the system: `Ok` with the frame's least
+    /// value, every aux unknown closed over its own. `Err` with the value
+    /// to go on with when the system is no whole equation (an operation
+    /// with no term, a frame still open above): the aux unknowns that hold
+    /// the frame read the top there, counted, never dropped.
+    fn solve_frame_system(&mut self, name: u32, result: ReducedValue, q: &ReducerQuery, rounds: bool) -> Result<ReducedValue, ReducedValue> {
+        use super::solver::engine as eng;
+        let count = |what: &str| crate::util::ghost_stats::count(&format!("solver.frame.{what}"));
+        let ReducedValue::Type(t) = &result else { return Err(result) };
+        let holding = eng::aux_holding(name);
+        // A frame that recurs outside any loop closes as its body's μ
+        // (`close_pass`, exact for a term in its own name) unless an
+        // operation on its name made an aux unknown.
+        if !rounds && holding.is_empty() && eng::aux_reached(t).is_empty() {
+            return Err(result);
+        }
+        let opaque = self.first_rounds.get(&name).map_or(Some("no_log"), |round| crate::model::file_analysis::round_opaque(name, *round));
+        let why = match opaque {
+            Some(why) => why.to_string(),
+            None => match eng::solve_frame(name, t) {
+                Ok((frame, auxes)) => {
+                    count("solved");
+                    let closing = Closing::of(q);
+                    let solved: Vec<u32> = auxes.iter().map(|(k, _)| *k).collect();
+                    for (k, sol) in auxes {
+                        self.close_pass_over(k, sol, &closing, None);
+                    }
+                    eng::forget_aux(&solved);
+                    // Where the body's own μ is the least value, the answer
+                    // is spelled the way every other recursion is (one
+                    // canonical form per value, `recursion::close_pass`).
+                    let frame = match (frame, solved.is_empty()) {
+                        (Some(sol), true) => {
+                            let mu = crate::model::file_analysis::close_pass(name, Some(t), &[], &Default::default(), class_order(q)).value;
+                            Some(match mu {
+                                Some(mu) if eng::compare(&sol, &mu) == eng::Compared::Same => mu,
+                                _ => sol,
+                            })
+                        }
+                        (frame, _) => frame,
+                    };
+                    return Ok(frame.map_or_else(|| no_answer(q), ReducedValue::Type));
+                }
+                Err(eng::Unspelled::Foreign(_)) => "foreign".into(),
+                Err(eng::Unspelled::Copy) => "copy".into(),
+                Err(eng::Unspelled::Refused(_)) => "refused".into(),
+            },
+        };
+        count(&format!("fallback.{why}"));
+        // The aux unknowns over this frame have no equation now: each reads
+        // the top, in the value and in every remembered answer that holds it.
+        let closing = Closing::of(q);
+        for &k in &holding {
+            self.close_pass_over(k, Some(InferredType::Unknown), &closing, None);
+        }
+        eng::forget_aux(&holding);
+        let top = |t: &InferredType| match t {
+            InferredType::Pending { pass, .. } if holding.contains(pass) => Some(InferredType::Unknown),
+            _ => None,
+        };
+        let t = t.rewrite(&mut |_| None, &mut |n| top(n)).unwrap_or_else(|| t.clone());
+        Err(ReducedValue::Type(t))
     }
 
     /// Close the pass `name` over `result`, the answer of the frame it
@@ -2417,6 +2486,7 @@ impl QueryState {
     pub(super) fn new() -> Self {
         let budget = crate::util::query_budget::enter();
         QueryState {
+            solver_scope: super::solver::engine::Scope::enter(),
             silenced: false,
             budget,
             meter_root: crate::util::query_budget::outermost(),
@@ -3234,63 +3304,6 @@ struct LoopPass;
 const MAX_LOOP_PASSES: u64 = 8;
 
 /// How many passes round loops may be open at once on one path.
-/// Census of the order-free solver against the rounds: each frame's first
-/// answer is its equation; a frame holding an outer frame waits for it, and
-/// the outer one's close solves them jointly. Each answer is compared with
-/// what the rounds reached and closed.
-fn shadow_solve(name: u32, first: &InferredType, rounds: &ReducedValue) {
-    use super::solver::engine::{compare, solve_frames, Compared, Equation, Unspelled};
-    let count = |what: &str| crate::util::ghost_stats::count(&format!("solver.shadow.{what}"));
-    let mut sys = SHADOW_WAIT.with(|w| std::mem::take(&mut *w.borrow_mut()));
-    sys.push((name, first.clone(), rounds.clone()));
-    let eqs: Vec<Equation<'_>> = sys.iter().map(|(n, t, _)| Equation { name: *n, term: t }).collect();
-    let out = match solve_frames(&eqs) {
-        Err(Unspelled::Foreign(_)) => {
-            SHADOW_WAIT.with(|w| *w.borrow_mut() = sys);
-            return;
-        }
-        Err(Unspelled::Copy) => {
-            // a later pass of an outer frame: its frames are that pass's
-            for _ in &sys {
-                count("copy");
-            }
-            return;
-        }
-        Err(Unspelled::Refused(_)) => {
-            count("refused");
-            return;
-        }
-        Ok(out) => out,
-    };
-    if sys.len() > 1 {
-        count("joint_systems");
-    }
-    // only the root's rounds answer is final: an inner frame's still holds
-    // the outer frames it waited on
-    let root = sys.len() - 1;
-    for ((_, _, rounds), (_, sol)) in sys.iter().zip(out).skip(root) {
-        let what = match (sol.as_ref(), rounds) {
-            (None, ReducedValue::Type(_)) => "bottom",
-            (None, _) => "both_none",
-            (Some(_), ReducedValue::None) => "rounds_none",
-            (Some(_), ReducedValue::FactMap(_) | ReducedValue::Effects(_)) => "not_a_type",
-            (Some(s), ReducedValue::Type(r)) => match compare(s, r) {
-                Compared::Same => "same",
-                Compared::Wider => "wider",
-                Compared::Narrower => "narrower",
-                Compared::Apart => "apart",
-                Compared::Unspelled => "unspelled",
-            },
-        };
-        count(what);
-    }
-}
-
-thread_local! {
-    static SHADOW_WAIT: std::cell::RefCell<Vec<(u32, InferredType, ReducedValue)>> = Default::default();
-    static SHADOW_FIRST: std::cell::RefCell<std::collections::HashMap<u32, InferredType>> = Default::default();
-}
-
 const MAX_PASS_NESTING: usize = 2;
 
 /// Whether a pass's rounds end before one leaves the value it read
@@ -3803,12 +3816,10 @@ impl ReducerRegistry {
             let name = state.frame_names.remove(&pos);
             let result = match name {
                 Some(name) => {
+                    let result = state.solve_frame_system(name, result, q, false).unwrap_or_else(|v| v);
+                    super::solver::engine::frame_closes(name);
                     state.end_rounds(name);
-                    let closed = state.close_pass(name, result, q);
-                    if let Some(first) = SHADOW_FIRST.with(|m| m.borrow_mut().remove(&name)) {
-                        shadow_solve(name, &first, &closed);
-                    }
-                    closed
+                    state.close_pass(name, result, q)
                 }
                 None => result,
             };
@@ -3922,9 +3933,15 @@ impl ReducerRegistry {
 
     /// The rounds of [`Self::pass_round_loop`], for a frame that recurred.
     fn pass_rounds(&self, bag: &WitnessBag, q: &ReducerQuery, pos: u32, first: ReducedValue, state: &mut QueryState) -> ReducedValue {
-        if let (true, ReducedValue::Type(t), Some(name)) = (crate::util::ghost_stats::enabled(), &first, state.frame_names.get(&pos).copied()) {
-            SHADOW_FIRST.with(|m| m.borrow_mut().insert(name, t.clone()));
-        }
+        // The body chased once is the frame's equation: the solver takes
+        // the system whole, with no rounds and no depth bound.
+        let first = match state.frame_names.get(&pos).copied() {
+            Some(name) => match state.solve_frame_system(name, first, q, true) {
+                Ok(solved) => return solved,
+                Err(first) => first,
+            },
+            None => first,
+        };
         self.pass_rounds_solved(bag, q, pos, first, state)
     }
 
@@ -6296,6 +6313,22 @@ impl ReducerRegistry {
                     if let Some(base_raw) = base_t {
                         let base_ty = base_raw.clone().into_so_far();
                         let project = |t: &InferredType, state: &mut QueryState| -> Option<InferredType> {
+                            // A read out of a value held by name (a frame
+                            // still being solved) is a term the solver
+                            // applies, never a value guessed now: an aux
+                            // unknown, or the top where the solver has no
+                            // form for the step.
+                            if matches!(t.without_hope(), crate::model::file_analysis::InferredType::Pending { pass, .. } if super::solver::engine::solves(*pass))
+                                && t.without_hope().is_unsolved_name()
+                            {
+                                return Some(match step.solver_reads() {
+                                    true => super::solver::engine::mint_aux(t.clone(), super::solver::engine::AuxOp::Project(step.clone())),
+                                    false => {
+                                        crate::util::ghost_stats::count("solver.aux.unmodelled_step");
+                                        crate::model::file_analysis::InferredType::Unknown
+                                    }
+                                });
+                            }
                             match step {
                                 ProjectionStep::HashKey(k) => {
                                     t.key_value(k).flatten().or_else(|| {
@@ -6448,10 +6481,15 @@ impl ReducerRegistry {
                                         false => part,
                                     }
                                 });
-                                joined.map(|t| match unseen {
-                                    true => crate::model::file_analysis::join(&t, &crate::model::file_analysis::InferredType::Unknown, class_order(q)),
-                                    false => t,
-                                })
+                                // What the read cannot see may be missing
+                                // too: `~Top` is the top of a part read.
+                                let top = crate::model::file_analysis::InferredType::hoped(crate::model::file_analysis::InferredType::Unknown);
+                                match (joined, unseen) {
+                                    (Some(t), true) => Some(crate::model::file_analysis::join(&t, &top, class_order(q))),
+                                    // Every arm unseen: no answer is that top.
+                                    (None, true) => None,
+                                    (t, false) => t,
+                                }
                             }
                         };
                         if let Some(t) = projected {

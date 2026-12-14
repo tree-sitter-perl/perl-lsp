@@ -329,7 +329,9 @@ my $n = 1;
 ";
     let fa = build_fa(src);
     let got: Vec<String> = ["$k", "$j", "$i"].iter().map(|v| at(&fa, v, 7)).collect();
-    assert_eq!(got, ["unknown", "unknown", "Maybe<H>"]);
+    // `$x` is read past the arguments (`@_` has no call site), so it may be
+    // missing: the top of a read.
+    assert_eq!(got, ["Hopefully<unknown>", "Hopefully<unknown>", "Maybe<H>"]);
 }
 
 /// A rest slot that is open ends in its own `…`: it is grouped, so the
@@ -542,7 +544,8 @@ sub walk { my ($s, $d) = @_; return ('leaf', $s) unless $d; my @r = $s->walk($d 
     let _scope = crate::model::witnesses::FoldMemoScope::enter();
     let _ = fa.sub_return_type_at_arity("walk", None);
     assert_eq!((at(&fa, "$first", 3), at(&fa, "$second", 3)), fresh);
-    assert_eq!(fresh.0, "String|…");
+    // A slot read past what the recursion proves may be missing (`~Top`).
+    assert_eq!(fresh.0, "Hopefully<String|…>");
 }
 
 /// A sub's return is one question whoever asks: in a framework's package,

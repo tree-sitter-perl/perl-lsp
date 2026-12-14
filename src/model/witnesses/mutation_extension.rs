@@ -421,6 +421,15 @@ fn extend_on_stack(
         // A write lands on whichever value the place holds: each arm grows.
         InferredType::Open(inner) => extend_in_place(inner, hops, vtype, replaces, order),
         // A part of a pass still being solved grows from what it is so far.
+        // A write on a frame still being solved is a term the solver
+        // applies: an aux unknown the holder holds by name.
+        InferredType::Pending { pass, so_far: None, part } if part.is_empty() && super::solver::engine::solves(*pass) => {
+            *shape = super::solver::engine::mint_aux(
+                shape.clone(),
+                super::solver::engine::AuxOp::Extend { hops: hops.to_vec(), value: vtype.cloned(), replaces },
+            );
+            true
+        }
         InferredType::Pending { pass, so_far: None, .. } => {
             crate::model::file_analysis::asked_unsolved(*pass);
             false
