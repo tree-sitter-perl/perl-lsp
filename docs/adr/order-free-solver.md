@@ -39,10 +39,51 @@ in the meaning order (`Store::le`), which the join order refines.
 
 ## Where it sits
 
-`solver` is model-layer and pure. Nothing in the engine calls it yet:
-equations reach it in a later layer of this stack. `ty::Ty` is
-`InferredType`'s serde spelling (`Ty::of_inferred` / `to_inferred`), so an
-answer goes back to the engine as the type the rest of the engine reads.
+`solver` is model-layer and pure. `ty::Ty` is `InferredType`'s serde
+spelling (`Ty::of_inferred` / `to_inferred`), so an answer goes back to the
+engine as the type the rest of the engine reads. `solver::engine` spells the
+engine's equations as the solver's terms: a frame's answer with the frames it
+waited on held by name (`InferredType::Pending`, no copy) is its equation, a
+hold of a part is a read of the unknown. Inside the solve a method invocant
+(`FirstParam`) is a constant atom; which class it is, is the asker's to
+settle (`settle_invocant`), so a frame keyed by its receiver's class hands it
+on unsettled. The solver's bottom (a frame that never ends) comes back as no
+answer, the wider reading; the engine's "no answer" never enters as bottom.
+
+## The switch
+
+Today a cyclic group is answered by rounds the chase drives: a recurring
+frame is chased again seeded with its answer so far (`pass_rounds`), a loop
+head's recurring arms likewise (`rechase_recurring`), nested at most
+`MAX_PASS_NESTING` deep, cut at `MAX_LOOP_PASSES`, and ended early by
+`round_stops`. The answer depends on which question entered the group. The
+switch replaces all of it with one rule:
+
+- **Unknowns.** Every name a hold can carry: a recurring frame's and a
+  recurring loop head's.
+- **Equations.** A frame's body and a loop head's recurring arms are chased
+  once, with every open name held without a copy. The chase's answer is the
+  equation.
+- **An operation on a held value is a term, never a drop.** A part read is a
+  hold of the part (`Pending { part }`). A write laid on a held value, a
+  spread of one, and any other operation that needs the value make an
+  auxiliary unknown whose equation is the operation over its operands (the
+  solver's `extend` / `project` terms). An operation the solver cannot spell
+  answers the top (`Unknown`) and is counted; it is never silently dropped.
+- **Groups.** The chase's own stack is the depth-first search: a name held
+  below the frame that opened it joins that frame's group, and the group is
+  solved, as one system, when its outermost frame closes. Every key of the
+  group is memoised with its solved answer.
+- **Deleted.** Pass rounds, loop rounds, round stops, the nesting and pass
+  caps, the seeds, and `Pending::so_far`.
+
+The census (`solver.shadow.*` under ghost stats) solves each recurring frame's
+first answer beside the rounds. On the eq set (240 files): of about 214 root
+frames, 197 answer as the rounds do. 7 are wider: the rounds drop absence under
+open, and the solver keeps it (the lattice rule above). 9 are narrower, all in
+one class: the first chase drops a read of a held value (a spread of the
+frame's own hash, a write onto it). Making those reads terms is the next
+layer, and it comes before the switch.
 
 ## Knobs
 
