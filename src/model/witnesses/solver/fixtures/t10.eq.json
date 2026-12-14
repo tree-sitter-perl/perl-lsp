@@ -1,0 +1,291 @@
+{
+ "ir_version": 0,
+ "path": "fixtures/src/t10.pm",
+ "note": "",
+ "unknowns": [
+  {
+   "id": 1,
+   "label": "@_ of f",
+   "attachment": "@_ of f",
+   "scc": 0
+  },
+  {
+   "id": 2,
+   "label": "@new at the while head",
+   "attachment": "@new at the while head",
+   "scc": 0
+  },
+  {
+   "id": 3,
+   "label": "@new after if ($p)",
+   "attachment": "@new after if ($p)",
+   "scc": 0
+  },
+  {
+   "id": 4,
+   "label": "@new after if ($v) { shift }",
+   "attachment": "@new after if ($v) { shift }",
+   "scc": 0
+  },
+  {
+   "id": 5,
+   "label": "@new after if ($v)",
+   "attachment": "@new after if ($v)",
+   "scc": 0
+  },
+  {
+   "id": 6,
+   "label": "@new after if (@new)",
+   "attachment": "@new after if (@new)",
+   "scc": 0
+  },
+  {
+   "id": 7,
+   "label": "Member T10::f Returns",
+   "attachment": "Member T10::f Returns",
+   "scc": 0,
+   "member": [
+    "T10",
+    "f"
+   ]
+  }
+ ],
+ "sccs": [
+  {
+   "id": 0,
+   "unknowns": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+   ],
+   "canonical_order": [
+    2,
+    3,
+    4,
+    5,
+    6,
+    1,
+    7
+   ]
+  }
+ ],
+ "equations": [
+  {
+   "x": 1,
+   "term": {
+    "ty": {
+     "Sequence": {
+      "form": 1,
+      "layout": [
+       1,
+       0
+      ],
+      "slots": {
+       "Def": [
+        "Unknown"
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "x": 2,
+   "term": {
+    "join": [
+     {
+      "x": 1
+     },
+     {
+      "x": 6
+     }
+    ]
+   }
+  },
+  {
+   "x": 3,
+   "term": {
+    "join": [
+     {
+      "x": 2
+     },
+     {
+      "x": 2
+     }
+    ]
+   }
+  },
+  {
+   "x": 4,
+   "term": {
+    "join": [
+     {
+      "x": 3
+     },
+     {
+      "x": 3
+     }
+    ]
+   }
+  },
+  {
+   "x": 5,
+   "term": {
+    "join": [
+     {
+      "x": 4
+     },
+     {
+      "x": 4
+     }
+    ]
+   }
+  },
+  {
+   "x": 6,
+   "term": {
+    "join": [
+     {
+      "x": 2
+     },
+     {
+      "x": 5
+     }
+    ]
+   }
+  },
+  {
+   "x": 7,
+   "term": {
+    "x": 2
+   }
+  }
+ ],
+ "constants": [],
+ "asks": [
+  {
+   "x": 7,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "f",
+     "owner": "T10",
+     "space": 0
+    }
+   }
+  },
+  {
+   "x": 2,
+   "equiv_key": "@new at the while head"
+  }
+ ],
+ "answers": {
+  "engine": [
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "f",
+      "owner": "T10",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Sequence": {
+       "form": 1,
+       "layout": [
+        1,
+        0
+       ],
+       "slots": {
+        "Def": [
+         "Unknown"
+        ]
+       }
+      }
+     }
+    }
+   ]
+  ],
+  "oracle": [
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "f",
+      "owner": "T10",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Sequence": {
+       "form": 1,
+       "layout": [
+        1,
+        0
+       ],
+       "slots": {
+        "Def": [
+         "Unknown"
+        ]
+       }
+      }
+     }
+    }
+   ]
+  ]
+ },
+ "expect": [
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "f",
+     "owner": "T10",
+     "space": 0
+    }
+   },
+   {
+    "type": {
+     "Sequence": {
+      "form": 1,
+      "layout": [
+       1,
+       0
+      ],
+      "slots": {
+       "Def": [
+        "Unknown"
+       ]
+      }
+     }
+    }
+   }
+  ],
+  [
+   "@new at the while head",
+   {
+    "type": {
+     "Sequence": {
+      "form": 1,
+      "layout": [
+       1,
+       0
+      ],
+      "slots": {
+       "Def": [
+        "Unknown"
+       ]
+      }
+     }
+    }
+   }
+  ]
+ ]
+}

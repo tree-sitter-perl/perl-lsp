@@ -1,0 +1,936 @@
+{
+ "ir_version": 0,
+ "path": "fixtures/src/tail.pm",
+ "note": "",
+ "unknowns": [
+  {
+   "id": 1,
+   "label": "Member N::cyc Returns",
+   "attachment": "Member N::cyc Returns",
+   "scc": 0,
+   "member": [
+    "N",
+    "cyc"
+   ]
+  },
+  {
+   "id": 2,
+   "label": "Member N::chain Returns",
+   "attachment": "Member N::chain Returns",
+   "scc": 0,
+   "member": [
+    "N",
+    "chain"
+   ]
+  },
+  {
+   "id": 3,
+   "label": "$n at chain's while head",
+   "attachment": "$n at chain's while head",
+   "scc": 0
+  },
+  {
+   "id": 4,
+   "label": "Member N::back Returns",
+   "attachment": "Member N::back Returns",
+   "scc": 0,
+   "member": [
+    "N",
+    "back"
+   ]
+  },
+  {
+   "id": 5,
+   "label": "$n at back's while head",
+   "attachment": "$n at back's while head",
+   "scc": 0
+  },
+  {
+   "id": 6,
+   "label": "$s of back",
+   "attachment": "$s of back",
+   "scc": 0
+  }
+ ],
+ "sccs": [
+  {
+   "id": 0,
+   "unknowns": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "canonical_order": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ]
+  }
+ ],
+ "equations": [
+  {
+   "x": 1,
+   "term": {
+    "extend": [
+     {
+      "hash": {
+       "keys": {
+        "v": {
+         "ty": "Numeric"
+        }
+       },
+       "rest": null
+      }
+     },
+     [
+      {
+       "key": "tail"
+      }
+     ],
+     {
+      "x": 1
+     }
+    ]
+   }
+  },
+  {
+   "x": 3,
+   "term": {
+    "join": [
+     {
+      "hash": {
+       "keys": {
+        "v": {
+         "ty": "Numeric"
+        }
+       },
+       "rest": null
+      }
+     },
+     {
+      "hash": {
+       "keys": {
+        "prev": {
+         "x": 3
+        }
+       },
+       "rest": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "x": 2,
+   "term": {
+    "x": 3
+   }
+  },
+  {
+   "x": 6,
+   "term": {
+    "ty": {
+     "ClassName": "N"
+    }
+   }
+  },
+  {
+   "x": 5,
+   "term": {
+    "join": [
+     {
+      "send": [
+       {
+        "x": 6
+       },
+       "chain",
+       [],
+       null
+      ]
+     },
+     {
+      "read": [
+       {
+        "x": 5
+       },
+       [
+        {
+         "key": "prev"
+        }
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "x": 4,
+   "term": {
+    "x": 5
+   }
+  }
+ ],
+ "constants": [],
+ "asks": [
+  {
+   "x": 1,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "cyc",
+     "owner": "N",
+     "space": 0
+    }
+   }
+  },
+  {
+   "x": 2,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "chain",
+     "owner": "N",
+     "space": 0
+    }
+   }
+  },
+  {
+   "x": 4,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "back",
+     "owner": "N",
+     "space": 0
+    }
+   }
+  }
+ ],
+ "answers": {
+  "engine": [
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "cyc",
+      "owner": "N",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "tail",
+          {
+           "Rec": {
+            "defs": {
+             "Def": [
+              {
+               "HashWithKeys": {
+                "form": 0,
+                "keys": {
+                 "Def": [
+                  [
+                   "tail",
+                   {
+                    "RecVar": 0
+                   }
+                  ],
+                  [
+                   "v",
+                   {
+                    "Hopefully": {
+                     "Open": "Numeric"
+                    }
+                   }
+                  ]
+                 ]
+                },
+                "rest": {
+                 "key": "Unknown",
+                 "value": "Unknown"
+                }
+               }
+              }
+             ]
+            },
+            "names": {
+             "Def": [
+              {
+               "name": {
+                "Variable": "$n"
+               },
+               "site": null
+              }
+             ]
+            },
+            "root": 0
+           }
+          }
+         ],
+         [
+          "v",
+          {
+           "Hopefully": {
+            "Open": "Numeric"
+           }
+          }
+         ]
+        ]
+       },
+       "rest": {
+        "key": "Unknown",
+        "value": "Unknown"
+       }
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "chain",
+      "owner": "N",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "prev",
+          {
+           "Hopefully": {
+            "HashWithKeys": {
+             "form": 0,
+             "keys": {
+              "Def": [
+               [
+                "prev",
+                {
+                 "Hopefully": {
+                  "Rec": {
+                   "defs": {
+                    "Def": [
+                     {
+                      "Open": {
+                       "HashWithKeys": {
+                        "form": 0,
+                        "keys": {
+                         "Def": [
+                          [
+                           "prev",
+                           {
+                            "Hopefully": {
+                             "RecVar": 0
+                            }
+                           }
+                          ],
+                          [
+                           "v",
+                           {
+                            "Hopefully": {
+                             "Open": "Numeric"
+                            }
+                           }
+                          ]
+                         ]
+                        },
+                        "rest": {
+                         "key": "Unknown",
+                         "value": "Unknown"
+                        }
+                       }
+                      }
+                     }
+                    ]
+                   },
+                   "names": null,
+                   "root": 0
+                  }
+                 }
+                }
+               ],
+               [
+                "v",
+                {
+                 "Hopefully": {
+                  "Open": "Numeric"
+                 }
+                }
+               ]
+              ]
+             },
+             "rest": {
+              "key": "Unknown",
+              "value": "Unknown"
+             }
+            }
+           }
+          }
+         ],
+         [
+          "v",
+          {
+           "Hopefully": "Numeric"
+          }
+         ]
+        ]
+       },
+       "rest": null
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "back",
+      "owner": "N",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Open": {
+       "HashWithKeys": {
+        "form": 0,
+        "keys": {
+         "Def": [
+          [
+           "prev",
+           {
+            "Hopefully": {
+             "Rec": {
+              "defs": {
+               "Def": [
+                {
+                 "Open": {
+                  "HashWithKeys": {
+                   "form": 0,
+                   "keys": {
+                    "Def": [
+                     [
+                      "prev",
+                      {
+                       "Hopefully": {
+                        "RecVar": 0
+                       }
+                      }
+                     ],
+                     [
+                      "v",
+                      {
+                       "Hopefully": {
+                        "Open": "Numeric"
+                       }
+                      }
+                     ]
+                    ]
+                   },
+                   "rest": {
+                    "key": "Unknown",
+                    "value": "Unknown"
+                   }
+                  }
+                 }
+                }
+               ]
+              },
+              "names": {
+               "Def": [
+                {
+                 "name": {
+                  "Variable": "$n"
+                 },
+                 "site": null
+                }
+               ]
+              },
+              "root": 0
+             }
+            }
+           }
+          ],
+          [
+           "v",
+           {
+            "Hopefully": {
+             "Open": "Numeric"
+            }
+           }
+          ]
+         ]
+        },
+        "rest": {
+         "key": "Unknown",
+         "value": "Unknown"
+        }
+       }
+      }
+     }
+    }
+   ]
+  ],
+  "oracle": [
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "cyc",
+      "owner": "N",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "tail",
+          {
+           "Rec": {
+            "defs": {
+             "Def": [
+              {
+               "HashWithKeys": {
+                "form": 0,
+                "keys": {
+                 "Def": [
+                  [
+                   "tail",
+                   {
+                    "RecVar": 0
+                   }
+                  ],
+                  [
+                   "v",
+                   "Numeric"
+                  ]
+                 ]
+                },
+                "rest": {
+                 "key": "Unknown",
+                 "value": "Unknown"
+                }
+               }
+              }
+             ]
+            },
+            "names": {
+             "Def": [
+              {
+               "name": {
+                "Variable": "$n"
+               },
+               "site": null
+              }
+             ]
+            },
+            "root": 0
+           }
+          }
+         ],
+         [
+          "v",
+          "Numeric"
+         ]
+        ]
+       },
+       "rest": {
+        "key": "Unknown",
+        "value": "Unknown"
+       }
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "chain",
+      "owner": "N",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "prev",
+          {
+           "Hopefully": {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "HashWithKeys": {
+                 "form": 0,
+                 "keys": {
+                  "Def": [
+                   [
+                    "prev",
+                    {
+                     "Hopefully": {
+                      "RecVar": 0
+                     }
+                    }
+                   ],
+                   [
+                    "v",
+                    {
+                     "Hopefully": "Numeric"
+                    }
+                   ]
+                  ]
+                 },
+                 "rest": null
+                }
+               }
+              ]
+             },
+             "names": {
+              "Def": [
+               {
+                "name": {
+                 "Variable": "$n"
+                },
+                "site": null
+               }
+              ]
+             },
+             "root": 0
+            }
+           }
+          }
+         ],
+         [
+          "v",
+          {
+           "Hopefully": "Numeric"
+          }
+         ]
+        ]
+       },
+       "rest": null
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "back",
+      "owner": "N",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Hopefully": {
+       "HashWithKeys": {
+        "form": 0,
+        "keys": {
+         "Def": [
+          [
+           "prev",
+           {
+            "Hopefully": {
+             "Rec": {
+              "defs": {
+               "Def": [
+                {
+                 "HashWithKeys": {
+                  "form": 0,
+                  "keys": {
+                   "Def": [
+                    [
+                     "prev",
+                     {
+                      "Hopefully": {
+                       "RecVar": 0
+                      }
+                     }
+                    ],
+                    [
+                     "v",
+                     {
+                      "Hopefully": "Numeric"
+                     }
+                    ]
+                   ]
+                  },
+                  "rest": null
+                 }
+                }
+               ]
+              },
+              "names": {
+               "Def": [
+                {
+                 "name": {
+                  "Variable": "$n"
+                 },
+                 "site": null
+                }
+               ]
+              },
+              "root": 0
+             }
+            }
+           }
+          ],
+          [
+           "v",
+           {
+            "Hopefully": "Numeric"
+           }
+          ]
+         ]
+        },
+        "rest": null
+       }
+      }
+     }
+    }
+   ]
+  ]
+ },
+ "expect": [
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "cyc",
+     "owner": "N",
+     "space": 0
+    }
+   },
+   {
+    "type": {
+     "HashWithKeys": {
+      "form": 0,
+      "keys": {
+       "Def": [
+        [
+         "tail",
+         {
+          "Rec": {
+           "defs": {
+            "Def": [
+             {
+              "HashWithKeys": {
+               "form": 0,
+               "keys": {
+                "Def": [
+                 [
+                  "tail",
+                  {
+                   "RecVar": 0
+                  }
+                 ],
+                 [
+                  "v",
+                  "Numeric"
+                 ]
+                ]
+               },
+               "rest": null
+              }
+             }
+            ]
+           },
+           "names": null,
+           "root": 0
+          }
+         }
+        ],
+        [
+         "v",
+         "Numeric"
+        ]
+       ]
+      },
+      "rest": null
+     }
+    }
+   }
+  ],
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "chain",
+     "owner": "N",
+     "space": 0
+    }
+   },
+   {
+    "type": {
+     "HashWithKeys": {
+      "form": 0,
+      "keys": {
+       "Def": [
+        [
+         "prev",
+         {
+          "Hopefully": {
+           "Rec": {
+            "defs": {
+             "Def": [
+              {
+               "HashWithKeys": {
+                "form": 0,
+                "keys": {
+                 "Def": [
+                  [
+                   "prev",
+                   {
+                    "Hopefully": {
+                     "RecVar": 0
+                    }
+                   }
+                  ],
+                  [
+                   "v",
+                   {
+                    "Hopefully": "Numeric"
+                   }
+                  ]
+                 ]
+                },
+                "rest": null
+               }
+              }
+             ]
+            },
+            "names": {
+             "Def": [
+              {
+               "name": {
+                "Variable": "$n"
+               },
+               "site": null
+              }
+             ]
+            },
+            "root": 0
+           }
+          }
+         }
+        ],
+        [
+         "v",
+         {
+          "Hopefully": "Numeric"
+         }
+        ]
+       ]
+      },
+      "rest": null
+     }
+    }
+   }
+  ],
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "back",
+     "owner": "N",
+     "space": 0
+    }
+   },
+   {
+    "type": {
+     "Hopefully": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "prev",
+          {
+           "Hopefully": {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "HashWithKeys": {
+                 "form": 0,
+                 "keys": {
+                  "Def": [
+                   [
+                    "prev",
+                    {
+                     "Hopefully": {
+                      "RecVar": 0
+                     }
+                    }
+                   ],
+                   [
+                    "v",
+                    {
+                     "Hopefully": "Numeric"
+                    }
+                   ]
+                  ]
+                 },
+                 "rest": null
+                }
+               }
+              ]
+             },
+             "names": {
+              "Def": [
+               {
+                "name": {
+                 "Variable": "$n"
+                },
+                "site": null
+               }
+              ]
+             },
+             "root": 0
+            }
+           }
+          }
+         ],
+         [
+          "v",
+          {
+           "Hopefully": "Numeric"
+          }
+         ]
+        ]
+       },
+       "rest": null
+      }
+     }
+    }
+   }
+  ]
+ ]
+}

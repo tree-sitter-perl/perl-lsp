@@ -1,0 +1,504 @@
+{
+ "ir_version": 0,
+ "path": "fixtures/src/guarded.pm",
+ "note": "escape-opening (the engine's open rest) is not in these equations",
+ "unknowns": [
+  {
+   "id": 1,
+   "label": "$c = {}",
+   "attachment": "$c = {}",
+   "scc": 0
+  },
+  {
+   "id": 2,
+   "label": "$c after port if $x",
+   "attachment": "$c after port if $x",
+   "scc": 0
+  },
+  {
+   "id": 3,
+   "label": "$c after host if $y",
+   "attachment": "$c after host if $y",
+   "scc": 0
+  },
+  {
+   "id": 4,
+   "label": "Member G::conf Returns",
+   "attachment": "Member G::conf Returns",
+   "scc": 0,
+   "member": [
+    "G",
+    "conf"
+   ]
+  },
+  {
+   "id": 11,
+   "label": "$c at the while head",
+   "attachment": "$c at the while head",
+   "scc": 0
+  },
+  {
+   "id": 12,
+   "label": "$c after n if $z",
+   "attachment": "$c after n if $z",
+   "scc": 0
+  },
+  {
+   "id": 13,
+   "label": "$c after m if $z > 2",
+   "attachment": "$c after m if $z > 2",
+   "scc": 0
+  },
+  {
+   "id": 14,
+   "label": "Member G::count Returns",
+   "attachment": "Member G::count Returns",
+   "scc": 0,
+   "member": [
+    "G",
+    "count"
+   ]
+  }
+ ],
+ "sccs": [
+  {
+   "id": 0,
+   "unknowns": [
+    1,
+    2,
+    3,
+    4,
+    11,
+    12,
+    13,
+    14
+   ],
+   "canonical_order": [
+    1,
+    2,
+    3,
+    4,
+    11,
+    12,
+    13,
+    14
+   ]
+  }
+ ],
+ "equations": [
+  {
+   "x": 1,
+   "term": {
+    "hash": {
+     "keys": {},
+     "rest": null
+    }
+   }
+  },
+  {
+   "x": 2,
+   "term": {
+    "join": [
+     {
+      "x": 1
+     },
+     {
+      "extend": [
+       {
+        "x": 1
+       },
+       [
+        {
+         "key": "port"
+        }
+       ],
+       {
+        "ty": "Numeric"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "x": 3,
+   "term": {
+    "join": [
+     {
+      "x": 2
+     },
+     {
+      "extend": [
+       {
+        "x": 2
+       },
+       [
+        {
+         "key": "host"
+        }
+       ],
+       {
+        "ty": "String"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "x": 4,
+   "term": {
+    "x": 3
+   }
+  },
+  {
+   "x": 11,
+   "term": {
+    "join": [
+     {
+      "hash": {
+       "keys": {
+        "a": {
+         "ty": "Numeric"
+        }
+       },
+       "rest": null
+      }
+     },
+     {
+      "x": 13
+     }
+    ]
+   }
+  },
+  {
+   "x": 12,
+   "term": {
+    "join": [
+     {
+      "x": 11
+     },
+     {
+      "extend": [
+       {
+        "x": 11
+       },
+       [
+        {
+         "key": "n"
+        }
+       ],
+       {
+        "ty": "Numeric"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "x": 13,
+   "term": {
+    "join": [
+     {
+      "x": 12
+     },
+     {
+      "extend": [
+       {
+        "x": 12
+       },
+       [
+        {
+         "key": "m"
+        }
+       ],
+       {
+        "ty": "String"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "x": 14,
+   "term": {
+    "x": 11
+   }
+  }
+ ],
+ "constants": [],
+ "asks": [
+  {
+   "x": 4,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "conf",
+     "owner": "G",
+     "space": 0
+    }
+   }
+  },
+  {
+   "x": 14,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "count",
+     "owner": "G",
+     "space": 0
+    }
+   }
+  }
+ ],
+ "answers": {
+  "engine": [
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "conf",
+      "owner": "G",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "host",
+          {
+           "Hopefully": {
+            "Open": "String"
+           }
+          }
+         ],
+         [
+          "port",
+          {
+           "Hopefully": {
+            "Open": "Numeric"
+           }
+          }
+         ]
+        ]
+       },
+       "rest": {
+        "key": "Unknown",
+        "value": "Unknown"
+       }
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "count",
+      "owner": "G",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "a",
+          {
+           "Hopefully": {
+            "Open": "Numeric"
+           }
+          }
+         ],
+         [
+          "m",
+          {
+           "Hopefully": {
+            "Open": "String"
+           }
+          }
+         ],
+         [
+          "n",
+          {
+           "Hopefully": {
+            "Open": "Numeric"
+           }
+          }
+         ]
+        ]
+       },
+       "rest": {
+        "key": "Unknown",
+        "value": "Unknown"
+       }
+      }
+     }
+    }
+   ]
+  ],
+  "oracle": [
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "conf",
+      "owner": "G",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "host",
+          {
+           "Hopefully": "String"
+          }
+         ],
+         [
+          "port",
+          {
+           "Hopefully": "Numeric"
+          }
+         ]
+        ]
+       },
+       "rest": {
+        "key": "Unknown",
+        "value": "Unknown"
+       }
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "count",
+      "owner": "G",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "a",
+          "Numeric"
+         ],
+         [
+          "m",
+          {
+           "Hopefully": "String"
+          }
+         ],
+         [
+          "n",
+          {
+           "Hopefully": "Numeric"
+          }
+         ]
+        ]
+       },
+       "rest": {
+        "key": "Unknown",
+        "value": "Unknown"
+       }
+      }
+     }
+    }
+   ]
+  ]
+ },
+ "expect": [
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "conf",
+     "owner": "G",
+     "space": 0
+    }
+   },
+   {
+    "type": {
+     "HashWithKeys": {
+      "form": 0,
+      "keys": {
+       "Def": [
+        [
+         "host",
+         {
+          "Hopefully": "String"
+         }
+        ],
+        [
+         "port",
+         {
+          "Hopefully": "Numeric"
+         }
+        ]
+       ]
+      },
+      "rest": null
+     }
+    }
+   }
+  ],
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "count",
+     "owner": "G",
+     "space": 0
+    }
+   },
+   {
+    "type": {
+     "HashWithKeys": {
+      "form": 0,
+      "keys": {
+       "Def": [
+        [
+         "a",
+         "Numeric"
+        ],
+        [
+         "m",
+         {
+          "Hopefully": "String"
+         }
+        ],
+        [
+         "n",
+         {
+          "Hopefully": "Numeric"
+         }
+        ]
+       ]
+      },
+      "rest": null
+     }
+    }
+   }
+  ]
+ ]
+}

@@ -1,0 +1,307 @@
+//! TYPE: a mirror of the engine's `InferredType` as `--equiv-dump` writes it
+//! (serde_json of `types.rs`). Shared lists (`{"Def": [..]}` / `{"Ref": n}`)
+//! are expanded on the way in and written as `Def` on the way out.
+//!
+//! Only the variants the solver reasons about get their own arm; every other
+//! variant (`Parametric`, `CodeRef`, `FirstParam`, `Branded`, `RefTagOf`,
+//! `TypeConstraintOf`, `Pending`) is an opaque atom compared by its JSON.
+
+use serde_json::{json, Map, Value};
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Ty {
+    /// A unit variant: `Numeric`, `String`, `Bool`, `HashRef`, `ArrayRef`,
+    /// `Regexp`, `Unknown`, `Never`, `Undef`.
+    Unit(String),
+    Class(String),
+    /// keys in key order; `None` = a proven key nothing types.
+    Hash { form: u8, keys: Vec<(String, Option<Ty>)>, rest: Option<(Box<Ty>, Box<Ty>)> },
+    /// slots = prefix ++ rest group ++ suffix; layout None = exact.
+    Seq { form: u8, slots: Vec<Ty>, layout: Option<(u32, u32)> },
+    Optional(Box<Ty>),
+    Hopefully(Box<Ty>),
+    Open(Box<Ty>),
+    Union(Vec<Ty>),
+    Rec { defs: Vec<Ty>, root: u32 },
+    Back(u32),
+    /// Any other variant, verbatim (canonical JSON text, so it orders).
+    Other(String),
+}
+
+pub fn unit(s: &str) -> Ty {
+    Ty::Unit(s.to_string())
+}
+
+#[derive(Debug)]
+pub struct TyErr(pub String);
+
+fn err<T>(s: impl Into<String>) -> Result<T, TyErr> {
+    Err(TyErr(s.into()))
+}
+
+/// Expand the shared-list wire form: every `{"Def": [..]}` becomes its list,
+/// every `{"Ref": n}` the n-th list completed within the outermost shared
+/// list that holds it (post-order, as the engine numbers them).
+pub fn expand_shared(v: &Value) -> Result<Value, TyErr> {
+    fn go(v: &Value, depth: u32, table: &mut Vec<Value>) -> Result<Value, TyErr> {
+        match v {
+            Value::Object(m) if m.len() == 1 && m.contains_key("Def") && m["Def"].is_array() => {
+                let inner_depth = depth + 1;
+                let mut own = Vec::new();
+                let mut fresh = Vec::new();
+                let t: &mut Vec<Value> = if depth == 0 { &mut fresh } else { table };
+                for x in m["Def"].as_array().unwrap() {
+                    own.push(go(x, inner_depth, t)?);
+                }
+                let list = Value::Array(own);
+                if depth != 0 {
+                    table.push(list.clone());
+                }
+                Ok(list)
+            }
+            Value::Object(m) if m.len() == 1 && m.contains_key("Ref") && m["Ref"].is_u64() => {
+                if depth == 0 {
+                    return err("a shared Ref outside any shared list");
+                }
+                let n = m["Ref"].as_u64().unwrap() as usize;
+                table.get(n).cloned().ok_or_else(|| TyErr(format!("shared Ref {n} before its Def")))
+            }
+            Value::Object(m) => {
+                let mut out = Map::new();
+                for (k, x) in m {
+                    out.insert(k.clone(), go(x, depth, table)?);
+                }
+                Ok(Value::Object(out))
+            }
+            Value::Array(a) => Ok(Value::Array(a.iter().map(|x| go(x, depth, table)).collect::<Result<_, _>>()?)),
+            x => Ok(x.clone()),
+        }
+    }
+    // Each outermost shared list numbers its own; `go` at depth 0 starts one.
+    fn top(v: &Value) -> Result<Value, TyErr> {
+        let mut t = Vec::new();
+        go(v, 0, &mut t)
+    }
+    top(v)
+}
+
+fn list(v: &Value) -> Result<&Vec<Value>, TyErr> {
+    v.as_array().ok_or_else(|| TyErr(format!("expected a list, got {v}")))
+}
+
+impl Ty {
+    /// From already-expanded JSON.
+    pub fn from_json(v: &Value) -> Result<Ty, TyErr> {
+        match v {
+            Value::String(s) => Ok(Ty::Unit(s.clone())),
+            Value::Object(m) if m.len() == 1 => {
+                let (k, x) = m.iter().next().unwrap();
+                match k.as_str() {
+                    "ClassName" => Ok(Ty::Class(x.as_str().ok_or_else(|| TyErr("ClassName".into()))?.to_string())),
+                    "HashWithKeys" => {
+                        let form = x["form"].as_u64().unwrap_or(0) as u8;
+                        let mut keys = Vec::new();
+                        for kv in list(&x["keys"])? {
+                            let kv = list(kv)?;
+                            let name = kv[0].as_str().ok_or_else(|| TyErr("key".into()))?.to_string();
+                            let val = if kv[1].is_null() { None } else { Some(Ty::from_json(&kv[1])?) };
+                            keys.push((name, val));
+                        }
+                        let rest = match &x["rest"] {
+                            Value::Null => None,
+                            r => Some((Box::new(Ty::from_json(&r["key"])?), Box::new(Ty::from_json(&r["value"])?))),
+                        };
+                        Ok(Ty::Hash { form, keys, rest })
+                    }
+                    "Sequence" => {
+                        let form = x["form"].as_u64().unwrap_or(0) as u8;
+                        let slots = list(&x["slots"])?.iter().map(Ty::from_json).collect::<Result<Vec<_>, _>>()?;
+                        let layout = match &x["layout"] {
+                            Value::Array(a) if a.len() == 2 => {
+                                let (r, s) = (a[0].as_u64().unwrap_or(0) as u32, a[1].as_u64().unwrap_or(0) as u32);
+                                // As the engine reads a layout: past its slots is exact.
+                                (r > 0 && (r + s) as usize <= slots.len()).then_some((r, s))
+                            }
+                            _ => None,
+                        };
+                        Ok(Ty::Seq { form, slots, layout })
+                    }
+                    "Optional" => Ok(Ty::Optional(Box::new(Ty::from_json(x)?))),
+                    "Hopefully" => Ok(Ty::Hopefully(Box::new(Ty::from_json(x)?))),
+                    "Open" => Ok(Ty::Open(Box::new(Ty::from_json(x)?))),
+                    "Union" => Ok(Ty::Union(list(x)?.iter().map(Ty::from_json).collect::<Result<_, _>>()?)),
+                    "Rec" => {
+                        let defs = list(&x["defs"])?.iter().map(Ty::from_json).collect::<Result<_, _>>()?;
+                        Ok(Ty::Rec { defs, root: x["root"].as_u64().unwrap_or(0) as u32 })
+                    }
+                    "RecVar" => Ok(Ty::Back(x.as_u64().unwrap_or(0) as u32)),
+                    _ => Ok(Ty::Other(v.to_string())),
+                }
+            }
+            _ => Ok(Ty::Other(v.to_string())),
+        }
+    }
+
+    /// Parse a TYPE from raw engine JSON (shared lists in wire form).
+    pub fn parse(v: &Value) -> Result<Ty, TyErr> {
+        Ty::from_json(&expand_shared(v)?)
+    }
+
+    pub fn to_json(&self) -> Value {
+        match self {
+            Ty::Unit(s) => Value::String(s.clone()),
+            Ty::Class(c) => json!({ "ClassName": c }),
+            Ty::Hash { form, keys, rest } => {
+                let ks: Vec<Value> = keys
+                    .iter()
+                    .map(|(k, v)| json!([k, v.as_ref().map(|t| t.to_json()).unwrap_or(Value::Null)]))
+                    .collect();
+                let rest = match rest {
+                    None => Value::Null,
+                    Some((k, v)) => json!({ "key": k.to_json(), "value": v.to_json() }),
+                };
+                json!({ "HashWithKeys": { "form": form, "keys": { "Def": ks }, "rest": rest } })
+            }
+            Ty::Seq { form, slots, layout } => {
+                let layout = match layout {
+                    None => Value::Null,
+                    Some((r, s)) => json!([r, s]),
+                };
+                json!({ "Sequence": { "form": form, "layout": layout, "slots": { "Def": slots.iter().map(|t| t.to_json()).collect::<Vec<_>>() } } })
+            }
+            Ty::Optional(t) => json!({ "Optional": t.to_json() }),
+            Ty::Hopefully(t) => json!({ "Hopefully": t.to_json() }),
+            Ty::Open(t) => json!({ "Open": t.to_json() }),
+            Ty::Union(a) => json!({ "Union": a.iter().map(|t| t.to_json()).collect::<Vec<_>>() }),
+            Ty::Rec { defs, root } => json!({ "Rec": { "defs": { "Def": defs.iter().map(|t| t.to_json()).collect::<Vec<_>>() }, "names": null, "root": root } }),
+            Ty::Back(i) => json!({ "RecVar": i }),
+            Ty::Other(s) => serde_json::from_str(s).unwrap_or(Value::Null),
+        }
+    }
+}
+
+impl std::fmt::Display for Ty {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Ty::Unit(s) => write!(f, "{s}"),
+            Ty::Class(c) => write!(f, "{c}"),
+            Ty::Hash { form, keys, rest } => {
+                write!(f, "{}{{", if *form == 1 { "%" } else { "" })?;
+                for (i, (k, v)) in keys.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    match v {
+                        Some(v) => write!(f, "{k}: {v}")?,
+                        None => write!(f, "{k}: _")?,
+                    }
+                }
+                if let Some((k, v)) = rest {
+                    write!(f, ", ..{k}=>{v}")?;
+                }
+                write!(f, "}}")
+            }
+            Ty::Seq { form, slots, layout } => {
+                write!(f, "{}[", if *form == 1 { "@" } else { "" })?;
+                let n = slots.len();
+                let (r, s) = layout.map(|(r, s)| (r as usize, s as usize)).unwrap_or((0, 0));
+                for (i, t) in slots.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    if r > 0 && i == n - r - s {
+                        write!(f, "(")?;
+                    }
+                    write!(f, "{t}")?;
+                    if r > 0 && i == n - s - 1 {
+                        write!(f, ")*")?;
+                    }
+                }
+                write!(f, "]")
+            }
+            Ty::Optional(t) => write!(f, "{t}?"),
+            Ty::Hopefully(t) => write!(f, "~{t}"),
+            Ty::Open(t) => write!(f, "{t}|…"),
+            Ty::Union(a) => {
+                for (i, t) in a.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, "|")?;
+                    }
+                    write!(f, "{t}")?;
+                }
+                Ok(())
+            }
+            Ty::Rec { defs, root } => {
+                write!(f, "μ{root}.")?;
+                for (i, d) in defs.iter().enumerate() {
+                    write!(f, "{}T{i}={d}", if i > 0 { "; " } else { "<" })?;
+                }
+                write!(f, ">")
+            }
+            Ty::Back(i) => write!(f, "T{i}"),
+            Ty::Other(s) => write!(f, "{s}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrips_engine_json() {
+        let raw: Value = serde_json::from_str(r#"{"HashWithKeys": {"form": 0, "keys": {"Def": [["kids", {"Hopefully": {"Rec": {"defs": {"Def": [{"Sequence": {"form": 0, "layout": null, "slots": {"Def": [{"RecVar": 1}]}}}, {"HashWithKeys": {"form": 0, "keys": {"Def": [["kids", {"Hopefully": {"RecVar": 0}}], ["leaf", {"Hopefully": "Numeric"}]]}, "rest": null}}]}, "names": {"Def": [null, null]}, "root": 0}}}], ["leaf", {"Hopefully": "Numeric"}]]}, "rest": null}}"#).unwrap();
+        let t = Ty::parse(&raw).unwrap();
+        let back = Ty::parse(&t.to_json()).unwrap();
+        assert_eq!(t, back);
+    }
+
+    #[test]
+    fn expands_refs() {
+        let raw: Value = serde_json::from_str(r#"{"Sequence": {"form": 0, "layout": null, "slots": {"Def": [{"HashWithKeys": {"form": 0, "keys": {"Def": [["a", "Numeric"]]}, "rest": null}}, {"HashWithKeys": {"form": 0, "keys": {"Ref": 0}, "rest": null}}]}}}"#).unwrap();
+        let t = Ty::parse(&raw).unwrap();
+        match t {
+            Ty::Seq { slots, .. } => assert_eq!(slots[0], slots[1]),
+            _ => panic!(),
+        }
+    }
+}
+
+impl Ty {
+    /// The answer a bare query hands out (`registry::settle_invocant` with no
+    /// receiver): each method invocant `FirstParam { package }` is the class
+    /// `package`, and a union whose arms that makes equal holds one of them.
+    pub fn settled(self) -> Ty {
+        fn fp(s: &str) -> Option<String> {
+            let v: Value = serde_json::from_str(s).ok()?;
+            Some(v.get("FirstParam")?.get("package")?.as_str()?.to_string())
+        }
+        let b = |t: Box<Ty>| Box::new(t.settled());
+        match self {
+            Ty::Other(s) => match fp(&s) {
+                Some(p) => Ty::Class(p),
+                None => Ty::Other(s),
+            },
+            Ty::Hash { form, keys, rest } => Ty::Hash {
+                form,
+                keys: keys.into_iter().map(|(k, t)| (k, t.map(Ty::settled))).collect(),
+                rest: rest.map(|(k, v)| (b(k), b(v))),
+            },
+            Ty::Seq { form, slots, layout } => Ty::Seq { form, slots: slots.into_iter().map(Ty::settled).collect(), layout },
+            Ty::Optional(t) => Ty::Optional(b(t)),
+            Ty::Hopefully(t) => Ty::Hopefully(b(t)),
+            Ty::Open(t) => Ty::Open(b(t)),
+            Ty::Union(arms) => {
+                let mut arms: Vec<Ty> = arms.into_iter().map(Ty::settled).collect();
+                arms.sort();
+                arms.dedup();
+                match arms.len() {
+                    1 => arms.pop().unwrap(),
+                    _ => Ty::Union(arms),
+                }
+            }
+            Ty::Rec { defs, root } => Ty::Rec { defs: defs.into_iter().map(Ty::settled).collect(), root },
+            t => t,
+        }
+    }
+}

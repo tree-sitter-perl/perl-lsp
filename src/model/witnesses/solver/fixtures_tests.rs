@@ -1,0 +1,246 @@
+//! Each hand-made fixture in `fixtures/` solves to its expected least
+//! solution (compared as regular trees), with no re-evaluation, and the
+//! same answers under shuffled elimination orders.
+use serde_json::Value;
+use super::{graph, ir, ty};
+
+const FX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/model/witnesses/solver/fixtures");
+
+/// A TYPE in canonical spelling: two TYPEs denote the same regular tree
+/// exactly when their canonical spellings are equal.
+fn canonical(t: &ty::Ty) -> Option<ty::Ty> {
+    let mut s = graph::Store::new();
+    let n = s.from_ty(t);
+    s.finalize(&[n]).pop().flatten()
+}
+
+fn answer_ty(v: &Value) -> Option<ty::Ty> {
+    match v {
+        Value::Null => None,
+        v => ty::Ty::parse(v.get("type").unwrap_or(v)).ok(),
+    }
+}
+
+fn load(name: &str) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(format!("{FX}/{name}.eq.json")).unwrap()).unwrap()
+}
+
+fn check(name: &str, resist: usize) {
+    let doc = load(name);
+    let o = ir::run(&doc, None).unwrap();
+    assert_eq!(o.solve.equations_read, doc["equations"].as_array().unwrap().len() as u64);
+    let n_res = o.solve.resist.len() + o.graph.resist.len();
+    assert_eq!(n_res, resist, "{name}: resist {:?} {:?}", o.solve.resist, o.graph.resist);
+    if let Some(exp) = doc.get("expect").and_then(|e| e.as_array()) {
+        for pair in exp {
+            let (k, want) = (&pair[0], answer_ty(&pair[1]));
+            let got = o.answers.iter().find(|(kk, _)| kk == k).map(|(_, t)| t.clone()).expect("asked");
+            let (g, w) = (got.as_ref().and_then(canonical), want.as_ref().and_then(canonical));
+            assert_eq!(
+                g, w,
+                "{name} {k}:\n got  {}\n want {}",
+                got.map(|t| t.to_string()).unwrap_or("null".into()),
+                want.map(|t| t.to_string()).unwrap_or("null".into())
+            );
+        }
+    }
+    let base = ir::every_json(&o);
+    for seed in 1..=16u64 {
+        let o2 = ir::run(&doc, Some(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1)).unwrap();
+        assert_eq!(ir::every_json(&o2), base, "{name}: order dependence under seed {seed}");
+    }
+}
+
+#[test]
+fn tree_walk() {
+    check("walk", 0)
+}
+#[test]
+fn clique_of_four() {
+    check("clique4", 0)
+}
+#[test]
+fn accumulator() {
+    check("acc", 0)
+}
+#[test]
+fn t10_loop() {
+    check("t10", 0)
+}
+#[test]
+fn guarded_writes() {
+    check("guarded", 0)
+}
+#[test]
+fn tail_is_self() {
+    check("tail", 0)
+}
+#[test]
+fn no_base_case() {
+    check("nobase", 0)
+}
+#[test]
+fn stuck_send_in_fluent_chain() {
+    check("fluent", 0)
+}
+#[test]
+fn mutual_read() {
+    check("mread", 0)
+}
+#[test]
+// Once resisted (re-entry through a guard; a read path that walks down a written value); the
+// rounds now solve both: X = {k: C|D}, Z = Numeric|{a: Numeric|{a: Numeric}, b: ~Numeric}.
+fn former_resist_classes_solve() {
+    check("resist", 0)
+}
+
+// Fable's review repros (lab/fixtures/fable-*): re-entry (c1), push+unshift
+// loop (c3), key + computed-key write (c6), recursive list not null (r1),
+// one write semantics (w1, w3).
+#[test]
+fn fable_reentry() {
+    check("fable-c1", 0)
+}
+#[test]
+fn fable_push_unshift() {
+    check("fable-c3", 0)
+}
+#[test]
+fn fable_key_and_computed_key() {
+    check("fable-c6", 0)
+}
+#[test]
+fn fable_recursive_list() {
+    check("fable-r1", 0)
+}
+#[test]
+fn fable_write_semantics() {
+    check("fable-w1", 0);
+    check("fable-w3", 0)
+}
+#[test]
+fn fable_hoped_key_through_join() {
+    check("fable-b2", 0)
+}
+#[test]
+fn fable_no_silent_bottom() {
+    check("fable-t2", 0)
+}
+
+/// `Arm::key_cmp` orders arms exactly as their printed keys do.
+#[test]
+fn arm_key_cmp_is_key_order() {
+    use super::graph::{Arm, Slot};
+    let s = |n| Slot { n };
+    let keys = |ks: &[&str]| ks.iter().map(|k| (k.to_string(), s(1))).collect::<Vec<_>>();
+    let mut arms = vec![
+        Arm::Atom("Numeric".into()), Arm::Atom("HashRef".into()), Arm::Atom("{\"x\":1}".into()), Arm::Class("Foo".into()), Arm::Class("Bar::Baz".into()),
+        Arm::Hash { form: 0, keys: keys(&[]), rest: None }, Arm::Hash { form: 0, keys: keys(&["a"]), rest: None },
+        Arm::Hash { form: 0, keys: keys(&["a", "b"]), rest: Some((s(1), s(2))) }, Arm::Hash { form: 1, keys: keys(&["ab"]), rest: None },
+        Arm::Hash { form: 0, keys: keys(&["a b", "z"]), rest: None }, Arm::Hash { form: 0, keys: keys(&["a\"q"]), rest: None },
+        Arm::Hash { form: 0, keys: keys(&["a_1"]), rest: Some((s(1), s(2))) },
+    ];
+    for (f, n, r, x) in [(0u8, 0usize, 0u32, 0u32), (0, 9, 1, 0), (0, 10, 1, 0), (1, 2, 0, 0), (0, 12, 2, 1), (0, 1, 1, 0), (0, 100, 0, 0)] {
+        arms.push(Arm::Seq { form: f, slots: vec![s(1); n], rest: r, suffix: x });
+    }
+    for a in &arms {
+        for b in &arms {
+            assert_eq!(a.key_cmp(b), a.key().cmp(&b.key()), "{} vs {}", a.key(), b.key());
+        }
+    }
+}
+
+// ---- `Store::le` ----
+// `Store::le` answers by meaning: the pairs below hold, the ones in `NOT`
+// must not (a check that can only say yes proves nothing).
+
+fn le(a: &str, b: &str) -> bool {
+    let mut s = graph::Store::new();
+    let p = |s: &mut graph::Store, j: &str| {
+        let v: serde_json::Value = serde_json::from_str(j).unwrap();
+        s.from_ty(&answer_ty(&serde_json::json!({ "type": v })).unwrap())
+    };
+    let (x, y) = (p(&mut s, a), p(&mut s, b));
+    s.le(x, y)
+}
+
+const SEQ_NSN: &str = r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":["Numeric","String","Numeric"]}}}"#;
+const SEQ_NN: &str = r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":["Numeric","Numeric"]}}}"#;
+const SEQ_NNN: &str = r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":["Numeric","Numeric","Numeric"]}}}"#;
+const SEQ_NSTAR: &str = r#"{"Sequence":{"form":0,"layout":[1,0],"slots":{"Def":["Numeric"]}}}"#;
+const H_A: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a","Numeric"]]},"rest":null}}"#;
+const H_AB: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a","Numeric"],["b","Numeric"]]},"rest":null}}"#;
+const H_HOPE_A: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Numeric"}]]},"rest":null}}"#;
+const H1_A: &str = r#"{"HashWithKeys":{"form":1,"keys":{"Def":[["a","Numeric"]]},"rest":null}}"#;
+
+#[test]
+fn holds() {
+    for (a, b) in [
+        (r#""Bool""#, r#""Numeric""#),
+        (r#""Undef""#, r#""Unknown""#),
+        (r#""HashRef""#, r#"{"ClassName":"Foo"}"#),
+        (H_A, r#""HashRef""#),
+        (H_A, H_HOPE_A),
+        (SEQ_NN, SEQ_NSTAR),
+        (r#""Numeric""#, r#""Top""#),
+        (r#"{"Optional":"Numeric"}"#, r#""Top""#),
+        (r#"{"Hopefully":"Top"}"#, r#"{"Hopefully":"Top"}"#),
+        (r#""Top""#, r#"{"Hopefully":"Top"}"#),
+        // a whole value is present: a hash whose key may be missing is under top
+        (H_HOPE_A, r#""Top""#),
+        (r#"{"Union":["Numeric","String"]}"#, r#"{"Open":"String"}"#),
+    ] {
+        assert!(le(a, b), "{a} <= {b} should hold");
+    }
+    let u = format!(r#"{{"Union":[{SEQ_NN},{SEQ_NNN}]}}"#);
+    assert!(le(SEQ_NN, &u));
+}
+
+#[test]
+fn does_not_hold() {
+    let u = format!(r#"{{"Union":[{SEQ_NN},{SEQ_NNN}]}}"#);
+    for (a, b) in [
+        (SEQ_NSN, u.as_str()),
+        (SEQ_NSN, SEQ_NNN),
+        (r#""String""#, r#""Numeric""#),
+        (r#""Numeric""#, r#""Bool""#),
+        (r#"{"ClassName":"Foo"}"#, r#"{"ClassName":"Bar"}"#),
+        (r#"{"ClassName":"Foo"}"#, r#""HashRef""#),
+        (r#""Undef""#, r#""Numeric""#),
+        (r#"{"Optional":"Numeric"}"#, r#""Numeric""#),
+        (r#"{"Open":"Numeric"}"#, r#""Numeric""#),
+        (r#""Top""#, r#""Unknown""#),
+        // top holds every arm and undef, never absence it does not say
+        (r#"{"Hopefully":"Never"}"#, r#""Top""#),
+        (r#"{"Hopefully":"Top"}"#, r#""Top""#),
+        (
+            r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":[{"Hopefully":"Numeric"}]}}}"#,
+            r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":["Top"]}}}"#,
+        ),
+        (r#""Top""#, r#"{"Open":"Numeric"}"#),
+        (H_A, H_AB),
+        (H_HOPE_A, H_A),
+        (H1_A, r#""HashRef""#),
+        (SEQ_NSTAR, SEQ_NN),
+        (r#""ArrayRef""#, SEQ_NSTAR),
+    ] {
+        assert!(!le(a, b), "{a} <= {b} must not hold");
+    }
+}
+
+// ---- the engine's types and the solver's TYPEs are one spelling ----
+#[test]
+fn engine_types_round_trip_through_the_solver() {
+    use crate::model::file_analysis::InferredType;
+    for j in [
+        r#""Numeric""#,
+        r#"{"Hopefully":"Unknown"}"#,
+        r#"{"Open":{"Sequence":{"form":0,"layout":[1,0],"slots":{"Def":["Numeric","String"]}}}}"#,
+        r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Numeric"}]]},"rest":{"key":"String","value":"String"}}}"#,
+        r#"{"Union":["Numeric",{"ClassName":"Foo"}]}"#,
+    ] {
+        let t: InferredType = serde_json::from_str(j).unwrap();
+        let back = ty::Ty::of_inferred(&t).and_then(|x| x.to_inferred());
+        assert_eq!(back.as_ref(), Some(&t), "{j}");
+    }
+}

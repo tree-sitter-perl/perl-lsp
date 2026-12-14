@@ -3234,6 +3234,63 @@ struct LoopPass;
 const MAX_LOOP_PASSES: u64 = 8;
 
 /// How many passes round loops may be open at once on one path.
+/// Census of the order-free solver against the rounds: each frame's first
+/// answer is its equation; a frame holding an outer frame waits for it, and
+/// the outer one's close solves them jointly. Each answer is compared with
+/// what the rounds reached and closed.
+fn shadow_solve(name: u32, first: &InferredType, rounds: &ReducedValue) {
+    use super::solver::engine::{compare, solve_frames, Compared, Equation, Unspelled};
+    let count = |what: &str| crate::util::ghost_stats::count(&format!("solver.shadow.{what}"));
+    let mut sys = SHADOW_WAIT.with(|w| std::mem::take(&mut *w.borrow_mut()));
+    sys.push((name, first.clone(), rounds.clone()));
+    let eqs: Vec<Equation<'_>> = sys.iter().map(|(n, t, _)| Equation { name: *n, term: t }).collect();
+    let out = match solve_frames(&eqs) {
+        Err(Unspelled::Foreign(_)) => {
+            SHADOW_WAIT.with(|w| *w.borrow_mut() = sys);
+            return;
+        }
+        Err(Unspelled::Copy) => {
+            // a later pass of an outer frame: its frames are that pass's
+            for _ in &sys {
+                count("copy");
+            }
+            return;
+        }
+        Err(Unspelled::Refused(_)) => {
+            count("refused");
+            return;
+        }
+        Ok(out) => out,
+    };
+    if sys.len() > 1 {
+        count("joint_systems");
+    }
+    // only the root's rounds answer is final: an inner frame's still holds
+    // the outer frames it waited on
+    let root = sys.len() - 1;
+    for ((_, _, rounds), (_, sol)) in sys.iter().zip(out).skip(root) {
+        let what = match (sol.as_ref(), rounds) {
+            (None, ReducedValue::Type(_)) => "bottom",
+            (None, _) => "both_none",
+            (Some(_), ReducedValue::None) => "rounds_none",
+            (Some(_), ReducedValue::FactMap(_) | ReducedValue::Effects(_)) => "not_a_type",
+            (Some(s), ReducedValue::Type(r)) => match compare(s, r) {
+                Compared::Same => "same",
+                Compared::Wider => "wider",
+                Compared::Narrower => "narrower",
+                Compared::Apart => "apart",
+                Compared::Unspelled => "unspelled",
+            },
+        };
+        count(what);
+    }
+}
+
+thread_local! {
+    static SHADOW_WAIT: std::cell::RefCell<Vec<(u32, InferredType, ReducedValue)>> = Default::default();
+    static SHADOW_FIRST: std::cell::RefCell<std::collections::HashMap<u32, InferredType>> = Default::default();
+}
+
 const MAX_PASS_NESTING: usize = 2;
 
 /// Whether a pass's rounds end before one leaves the value it read
@@ -3747,7 +3804,11 @@ impl ReducerRegistry {
             let result = match name {
                 Some(name) => {
                     state.end_rounds(name);
-                    state.close_pass(name, result, q)
+                    let closed = state.close_pass(name, result, q);
+                    if let Some(first) = SHADOW_FIRST.with(|m| m.borrow_mut().remove(&name)) {
+                        shadow_solve(name, &first, &closed);
+                    }
+                    closed
                 }
                 None => result,
             };
@@ -3861,6 +3922,13 @@ impl ReducerRegistry {
 
     /// The rounds of [`Self::pass_round_loop`], for a frame that recurred.
     fn pass_rounds(&self, bag: &WitnessBag, q: &ReducerQuery, pos: u32, first: ReducedValue, state: &mut QueryState) -> ReducedValue {
+        if let (true, ReducedValue::Type(t), Some(name)) = (crate::util::ghost_stats::enabled(), &first, state.frame_names.get(&pos).copied()) {
+            SHADOW_FIRST.with(|m| m.borrow_mut().insert(name, t.clone()));
+        }
+        self.pass_rounds_solved(bag, q, pos, first, state)
+    }
+
+    fn pass_rounds_solved(&self, bag: &WitnessBag, q: &ReducerQuery, pos: u32, first: ReducedValue, state: &mut QueryState) -> ReducedValue {
         let stops = loop_stops();
         let order = super::reducers::class_order(q);
         // The first answer read no value. One that asked nothing of the
