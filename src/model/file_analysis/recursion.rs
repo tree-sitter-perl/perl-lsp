@@ -227,6 +227,12 @@ fn asked(pass: u32, note: impl FnOnce(&mut Asked)) {
 
 /// A read of `pass` that found it with no value yet.
 pub fn asked_unsolved(pass: u32) {
+    asked_unsolved_at(pass, "other");
+}
+
+/// `asked_unsolved`, counted by the read that met the name (`site`).
+pub fn asked_unsolved_at(pass: u32, site: &str) {
+    crate::util::ghost_stats::count(&format!("solver.unsolved.{site}"));
     asked(pass, |a| a.unsolved = true);
 }
 
@@ -620,7 +626,7 @@ impl InferredType {
                 Cow::Owned(t.opened_as(*pass, part))
             }
             InferredType::Pending { pass, so_far: None, .. } => {
-                asked_unsolved(*pass);
+                asked_unsolved_at(*pass, "so_far");
                 Cow::Owned(InferredType::Unknown)
             }
             InferredType::Union(arms) if arms.iter().any(InferredType::is_pending) => {
@@ -653,8 +659,11 @@ impl InferredType {
                 asked(pass, |a| drop(a.parts.insert(part.clone())));
                 t.opened_as(pass, &part).standing(order)
             }
+            // A name the solver holds stands for itself: what a write does
+            // to it is an operation on the unknown (an aux).
+            InferredType::Pending { pass, so_far: None, ref part } if part.is_empty() && crate::model::witnesses::solver::engine::solves(pass) => Some(self),
             InferredType::Pending { pass, so_far: None, .. } => {
-                asked_unsolved(pass);
+                asked_unsolved_at(pass, "standing");
                 None
             }
             InferredType::Union(arms) if arms.iter().any(InferredType::is_pending) => {

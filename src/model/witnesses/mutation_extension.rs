@@ -131,6 +131,8 @@ pub(super) fn takes_writes(t: &InferredType) -> bool {
     match t {
         InferredType::Open(inner) => takes_writes(inner),
         InferredType::Union(arms) => arms.iter().any(takes_writes),
+        // A name the solver holds takes the write as an aux unknown.
+        InferredType::Pending { pass, so_far: None, part } if part.is_empty() => super::solver::engine::solves(*pass),
         t => t.is_shape(),
     }
 }
@@ -441,6 +443,16 @@ fn extend_on_stack(
                 *shape = grown;
             }
             changed
+        }
+        // A write onto values one of which the solver holds by name is one
+        // term over the whole join (a write distributes over the join), not
+        // one per arm.
+        InferredType::Union(arms) if arms.iter().any(|a| matches!(a, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && super::solver::engine::solves(*pass))) => {
+            *shape = super::solver::engine::mint_aux(
+                shape.clone(),
+                super::solver::engine::AuxOp::Extend { hops: hops.to_vec(), value: vtype.cloned(), replaces },
+            );
+            true
         }
         InferredType::Union(arms) => {
             let mut changed = false;

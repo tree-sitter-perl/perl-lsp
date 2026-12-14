@@ -2175,10 +2175,10 @@ impl QueryState {
                             let mu = crate::model::file_analysis::close_pass(name, Some(t), &[], &Default::default(), class_order(q)).value;
                             Some(match mu {
                                 Some(mu) if eng::compare(&sol, &mu) == eng::Compared::Same => mu,
-                                _ => sol,
+                                _ => canonical(&sol, q),
                             })
                         }
-                        (frame, _) => frame,
+                        (frame, _) => frame.map(|sol| canonical(&sol, q)),
                     };
                     return Ok(frame.map_or_else(|| no_answer(q), ReducedValue::Type));
                 }
@@ -3982,18 +3982,16 @@ impl ReducerRegistry {
         crate::model::stack::with_stack_headroom(|| self.pass_rounds(bag, q, pos, first, state))
     }
 
-    /// The rounds of [`Self::pass_round_loop`], for a frame that recurred.
-    fn pass_rounds(&self, bag: &WitnessBag, q: &ReducerQuery, pos: u32, first: ReducedValue, state: &mut QueryState) -> ReducedValue {
-        // The body chased once is the frame's equation: the solver takes
-        // the system whole, with no rounds and no depth bound.
-        let first = match state.frame_names.get(&pos).copied() {
-            Some(name) => match crate::util::ghost_stats::timed("solver.frame.try", || state.solve_frame_system(name, first, q, true)) {
-                Ok(solved) => return solved,
-                Err(first) => first,
-            },
-            None => first,
-        };
-        crate::util::ghost_stats::timed("solver.frame.rounds", || self.pass_rounds_solved(bag, q, pos, first, state))
+    /// A frame that recurred: its body chased once is its equation, and the
+    /// solver takes the system whole, with no rounds and no depth bound. A
+    /// system the solver cannot take answers the top (counted under
+    /// `solver.frame.fallback.*`): nothing is guessed in rounds.
+    fn pass_rounds(&self, _bag: &WitnessBag, q: &ReducerQuery, pos: u32, first: ReducedValue, state: &mut QueryState) -> ReducedValue {
+        let Some(name) = state.frame_names.get(&pos).copied() else { return first };
+        match state.solve_frame_system(name, first, q, true) {
+            Ok(solved) => solved,
+            Err(_) => ReducedValue::Type(InferredType::Unknown),
+        }
     }
 
     fn pass_rounds_solved(&self, bag: &WitnessBag, q: &ReducerQuery, pos: u32, first: ReducedValue, state: &mut QueryState) -> ReducedValue {
@@ -5845,8 +5843,11 @@ impl ReducerRegistry {
             // Only a loop head's pass: a callable's own frame closes over
             // the grown arm by name.
             ReducedValue::Type(InferredType::Pending { pass, so_far, .. }) if state.open_joins.last() == Some(&cut) => match so_far {
+                // The head held by name, in the one chase of its body: the
+                // write is an operation on the name, an aux unknown.
+                None if super::solver::engine::solves(*pass) => false,
                 None => {
-                    crate::model::file_analysis::asked_unsolved(*pass);
+                    crate::model::file_analysis::asked_unsolved_at(*pass, "loop_head_read");
                     return Err(LoopPass);
                 }
                 Some(_) => true,
@@ -6843,6 +6844,21 @@ impl ReducerRegistry {
             (Some(join), Some(seed)) if state.passes_open_asked(q) < MAX_PASS_NESTING => Some((join, seed)),
             _ => None,
         };
+        // An arm already answered that holds the head's name (a remembered
+        // answer read round the loop) is an arm of the head's equation like
+        // the recurring ones: it sits in the seed, and reads what they read.
+        let holds_head: Vec<usize> = match join {
+            Some(join) => {
+                let name = state.frame_name(join);
+                let reaches = |t: &InferredType| {
+                    let named = t.passes_named();
+                    named.contains(&name)
+                        || super::solver::engine::aux_reached(t).iter().any(|a| super::solver::engine::aux_of(*a).is_some_and(|aux| aux.base.passes_named().contains(&name)))
+                };
+                out.iter().enumerate().filter(|(_, w)| matches!(&w.payload, WitnessPayload::InferredType(t) if reaches(t))).map(|(i, _)| i).collect()
+            }
+            None => Vec::new(),
+        };
         let resolved: Vec<Option<InferredType>> = match pass {
             None => {
                 for &(_, _, cut) in &recurring {
@@ -6855,11 +6871,15 @@ impl ReducerRegistry {
                 }
                 recurring.iter().map(|_| None).collect()
             }
-            Some((join, seed)) => match crate::util::ghost_stats::timed("solver.head.try", || self.solve_loop_head(bag, q, state, join, &seed, &recurring, read, sole_witness)) {
-                Some(solved) => solved,
-                None => crate::util::ghost_stats::timed("solver.head.rounds", || self.loop_head_rounds(bag, q, state, join, seed, &recurring, read, sole_witness)),
-            },
+            // A head the solver cannot take reads the top round the loop.
+            Some((join, seed)) => {
+                self.solve_loop_head(bag, q, state, join, &seed, &recurring, read, sole_witness).unwrap_or_else(|| recurring.iter().map(|_| None).collect())
+            }
         };
+        let head = resolved.first().cloned().flatten().unwrap_or(InferredType::Unknown);
+        for i in holds_head {
+            out[i].payload = WitnessPayload::InferredType(head.clone());
+        }
         for ((w, _, _), resolved) in recurring.into_iter().zip(resolved) {
             out.push(Witness {
                 attachment: w.attachment.clone(),
@@ -8289,4 +8309,8 @@ enum IteratedPart {
     Key,
 }
 
-
+/// `t` in the one form every recursion is spelled in: read back off its
+/// minimised graph, as `recursion::close_pass` reads every closed value.
+fn canonical(t: &InferredType, q: &ReducerQuery) -> InferredType {
+    crate::model::file_analysis::close_passes(&[], &[t], &Default::default(), class_order(q)).pop().flatten().unwrap_or_else(|| t.clone())
+}

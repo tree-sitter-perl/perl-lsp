@@ -204,13 +204,13 @@ impl InferredType {
             // list's values would be held in a slot by the pass's name.
             InferredType::Pending { so_far: Some(_), .. } => self.so_far().spread(order),
             InferredType::Pending { pass, so_far: None, .. } => {
-                super::recursion::asked_unsolved(*pass);
+                super::recursion::asked_unsolved_at(*pass, "spread");
                 None
             }
             InferredType::Union(arms) => {
                 let unsolved = |a: &&InferredType| match a {
                     InferredType::Pending { pass, so_far: None, .. } => {
-                        super::recursion::asked_unsolved(*pass);
+                        super::recursion::asked_unsolved_at(*pass, "spread_arm");
                         true
                     }
                     _ => false,
@@ -409,7 +409,7 @@ impl InferredType {
             // container as far as it is solved, as a spread reads it.
             InferredType::Pending { so_far: Some(_), .. } => self.so_far().referenced(hash),
             InferredType::Pending { pass, so_far: None, .. } => {
-                super::recursion::asked_unsolved(*pass);
+                super::recursion::asked_unsolved_at(*pass, "referenced");
                 None
             }
             _ => None,
