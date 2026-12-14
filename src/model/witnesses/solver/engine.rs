@@ -95,6 +95,43 @@ thread_local! {
     /// their answer is their own name until that system is solved.
     static DEFERRED: std::cell::RefCell<HashMap<u32, InferredType>> = Default::default();
     static AUX_NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(AUX_BASE) };
+    /// Unknowns a list took for one value while their system was open.
+    static ONE_VALUE: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
+}
+
+/// A list written out met `name` held as an entry and took it for one
+/// value, as it takes any value that is no list: its system checks that
+/// once solved (`one_values_hold`).
+pub fn assume_one_value(name: u32) {
+    ONE_VALUE.with(|s| s.borrow_mut().insert(name));
+}
+
+/// Whether a value as an entry of a list is one value: no list (or hash)
+/// of values, which the list would splice.
+pub fn gives_one_value(v: &InferredType) -> bool {
+    use crate::model::file_analysis::ListForm;
+    match v {
+        InferredType::Sequence(s) => s.form != ListForm::Values,
+        InferredType::HashWithKeys { form, .. } => *form != ListForm::Values,
+        InferredType::Union(arms) => arms.iter().all(gives_one_value),
+        InferredType::Optional(t) | InferredType::Hopefully(t) | InferredType::Open(t) => gives_one_value(t),
+        _ => true,
+    }
+}
+
+/// Whether each of `solved` a list took for one value is one; forgets the
+/// assumption either way.
+pub fn one_values_hold(solved: &[(u32, Option<InferredType>)]) -> bool {
+    ONE_VALUE.with(|s| {
+        let mut s = s.borrow_mut();
+        let mut ok = true;
+        for (k, v) in solved {
+            if s.remove(k) {
+                ok &= v.as_ref().is_none_or(gives_one_value);
+            }
+        }
+        ok
+    })
 }
 
 thread_local! {

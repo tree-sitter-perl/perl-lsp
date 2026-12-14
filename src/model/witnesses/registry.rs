@@ -2163,25 +2163,39 @@ impl QueryState {
         let why = match opaque.map(str::to_string).or_else(|| self.fill_sends(reg, bag, name, t, q).err()) {
             Some(why) => why,
             None => match eng::solve_frame(name, t) {
+                // A list that took one of the system's unknowns for one value
+                // was wrong where it solved to a list: the system says nothing.
+                Ok((frame, auxes)) if !eng::one_values_hold(&[std::slice::from_ref(&(name, frame.clone())), &auxes[..]].concat()) => {
+                    let _ = (frame, auxes);
+                    "spread_list".into()
+                }
                 Ok((frame, auxes)) => {
                     count("solved");
                     let closing = Closing::of(q);
                     let solved: Vec<u32> = auxes.iter().map(|(k, _)| *k).collect();
+                    // The body with every other unknown read as solved holds
+                    // only the frame's own name: its μ (`recursion::close_pass`)
+                    // spells the answer the way every other recursion is, one
+                    // canonical form per value, where it is the least value.
+                    let own = {
+                        let by: std::collections::HashMap<u32, Option<InferredType>> = auxes.iter().cloned().collect();
+                        let mut sub = |n: &InferredType| match n {
+                            InferredType::Pending { pass, so_far: None, part } if part.is_empty() => by.get(pass).map(|v| v.clone().unwrap_or(InferredType::Never)),
+                            _ => None,
+                        };
+                        t.rewrite(&mut |_| None, &mut sub).unwrap_or_else(|| t.clone())
+                    };
                     self.close_aux_over(auxes, &closing);
                     eng::forget_aux(&solved);
-                    // Where the body's own μ is the least value, the answer
-                    // is spelled the way every other recursion is (one
-                    // canonical form per value, `recursion::close_pass`).
-                    let frame = match (frame, solved.is_empty()) {
-                        (Some(sol), true) => {
-                            let mu = crate::model::file_analysis::close_pass(name, Some(t), &[], &Default::default(), class_order(q)).value;
-                            Some(match mu {
-                                Some(mu) if eng::compare(&sol, &mu) == eng::Compared::Same => mu,
-                                _ => canonical(&sol, q),
-                            })
+                    let frame = frame.map(|sol| {
+                        let mu = (!own.passes_named().iter().any(|p| *p != name))
+                            .then(|| crate::model::file_analysis::close_pass(name, Some(&own), &[], &Default::default(), class_order(q)).value)
+                            .flatten();
+                        match mu {
+                            Some(mu) if eng::compare(&sol, &mu) == eng::Compared::Same => mu,
+                            _ => canonical(&sol, q),
                         }
-                        (frame, _) => frame.map(|sol| canonical(&sol, q)),
-                    };
+                    });
                     return Ok(frame.map_or_else(|| no_answer(q), ReducedValue::Type));
                 }
                 // The body holds a frame still open above: its equation is

@@ -145,6 +145,14 @@ impl Seq {
         let mut suffix: Vec<Held> = Vec::new();
         let mut spliced = false;
         for t in entries {
+            // A value the solver holds by name is taken for one value, as
+            // any value that is no list is; its system checks, once solved,
+            // that it is none (`engine::assume_one_value`).
+            if let Some(held) = t.held_by_solver() {
+                held.into_iter().for_each(crate::model::witnesses::solver::engine::assume_one_value);
+                (if rest.is_empty() { &mut prefix } else { &mut suffix }).push(Held::new(t));
+                continue;
+            }
             let Some(s) = t.spread(order) else {
                 (if rest.is_empty() { &mut prefix } else { &mut suffix }).push(Held::new(t));
                 continue;
@@ -227,6 +235,22 @@ impl InferredType {
             }
             _ => None,
         }
+    }
+
+    /// The names the solver holds bare that this value is or has as an arm,
+    /// where it has any.
+    pub(crate) fn held_by_solver(&self) -> Option<Vec<u32>> {
+        let held = |a: &InferredType| match a {
+            InferredType::Pending { pass, so_far: None, part } if part.is_empty() && crate::model::witnesses::solver::engine::solves(*pass) => Some(*pass),
+            _ => None,
+        };
+        let names: Vec<u32> = match self {
+            // Beside a list its arms splice; that is no one value.
+            InferredType::Union(arms) if arms.iter().all(|a| held(a).is_some() || crate::model::witnesses::solver::engine::gives_one_value(a)) => arms.iter().filter_map(held).collect(),
+            InferredType::Union(_) => Vec::new(),
+            t => held(t).into_iter().collect(),
+        };
+        (!names.is_empty()).then_some(names)
     }
 
     /// What an entry of a list written out gives, `self` being what its

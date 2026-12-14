@@ -2455,6 +2455,11 @@ impl Core {
     /// any other value as the one value it is.
     fn values_arm(&mut self, a: &Arm) -> Arm {
         match a {
+            // a reference (a list or hash by reference) is the one value it is
+            Arm::Seq { form: 0, .. } | Arm::Hash { form: 0, .. } => {
+                let n = self.done(Val { arms: vec![a.clone()], ..Val::default() });
+                Arm::Seq { form: 1, slots: vec![Slot { n }], rest: 0, suffix: 0 }
+            }
             Arm::Seq { slots, rest, suffix, .. } => Arm::Seq { form: 1, slots: slots.clone(), rest: *rest, suffix: *suffix },
             // Perl's hash order is random, so every pair is one repeated
             // (key, value) group, whatever keys are proven
