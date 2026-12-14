@@ -3242,9 +3242,16 @@ struct Rewrite<'f> {
     /// By the shared list a node holds: each node met holding it (a node is
     /// more than its list, so the node is the key's second half) and what it
     /// rewrote to.
-    done: std::collections::HashMap<usize, Vec<(InferredType, Option<InferredType>)>, crate::model::witnesses::FixedState>,
+    /// Keyed by whether the node stood inside a recursion's defs, where
+    /// its unions are gathered, not joined (`in_defs`).
+    done: std::collections::HashMap<(usize, bool), Vec<(InferredType, Option<InferredType>)>, crate::model::witnesses::FixedState>,
     /// Each recursion rewritten, by its defs: what each def is now.
     recursions: std::collections::HashMap<usize, Option<Vec<InferredType>>, crate::model::witnesses::FixedState>,
+    /// How many recursions' defs the rewrite stands inside: a def's arms
+    /// may hold its back-references, free there, which no join outside the
+    /// recursion's graph can read, so they are gathered as they are and
+    /// the defs settled again whole (`recanon`).
+    in_defs: u32,
 }
 
 impl Held {
@@ -3255,7 +3262,10 @@ impl Held {
                 if !rw.recursions.contains_key(&defs.addr()) {
                     // Shapes the rewrite made alike are one shape, so the
                     // recursion is settled again.
-                    let now = rewrite_all(defs, rw).map(|defs| super::recursion::recanon(&Shared::new(defs), r));
+                    rw.in_defs += 1;
+                    let now = rewrite_all(defs, rw);
+                    rw.in_defs -= 1;
+                    let now = now.map(|defs| super::recursion::recanon(&Shared::new(defs), r));
                     rw.recursions.insert(defs.addr(), now);
                 }
                 let hoped = self.hoped;
@@ -3290,7 +3300,7 @@ impl InferredType {
         pre: &mut dyn FnMut(&InferredType) -> Option<InferredType>,
         post: &mut dyn FnMut(&InferredType) -> Option<InferredType>,
     ) -> Option<InferredType> {
-        self.rewrite_in(&mut Rewrite { pre, post, done: Default::default(), recursions: Default::default() })
+        self.rewrite_in(&mut Rewrite { pre, post, done: Default::default(), recursions: Default::default(), in_defs: 0 })
     }
 
     fn rewrite_in(&self, rw: &mut Rewrite) -> Option<InferredType> {
@@ -3320,7 +3330,8 @@ impl InferredType {
             T::HashWithKeys { keys, .. } if keys.nests() => Some(keys.addr()),
             T::Sequence(seq) if seq.slots().nests() => Some(seq.slots().addr()),
             _ => None,
-        };
+        }
+        .map(|k| (k, rw.in_defs > 0));
         if let Some(done) = shared.and_then(|k| rw.done.get(&k)).and_then(|met| met.iter().find(|(node, _)| node == self)) {
             return done.1.clone();
         }
@@ -3349,7 +3360,10 @@ impl InferredType {
                 rewrite_all(args, rw).map(|args| T::Parametric(ParametricType::Instance { base: base.clone(), args }))
             }
             // Two arms the rewrite made alike are one arm.
-            T::Union(arms) => rewrite_all(arms, rw).map(|arms| join_all(&arms, &Unordered).unwrap_or(InferredType::Unknown)),
+            T::Union(arms) => rewrite_all(arms, rw).map(|arms| match rw.in_defs {
+                0 => join_all(&arms, &Unordered).unwrap_or(InferredType::Unknown),
+                _ => gathered_arms(arms),
+            }),
             T::Optional(t) => t.rewrite_in(rw).map(|t| T::Optional(Box::new(t))),
             T::Open(t) => t.rewrite_in(rw).map(|t| T::Open(Box::new(t))),
             T::Hopefully(t) => t.rewrite_in(rw).map(InferredType::hoped),
@@ -3453,6 +3467,26 @@ const REWRITTEN_NODE_BYTES: u64 = 64;
 /// it rewrote to, and the list's slot in the map.
 const REWRITE_MEMO_ENTRY_BYTES: u64 = (std::mem::size_of::<(InferredType, Option<InferredType>)>()
     + std::mem::size_of::<(usize, Vec<(InferredType, Option<InferredType>)>)>()) as u64;
+
+/// Arms gathered into one union without joining them: nested unions
+/// flattened, equal arms once. Only for a recursion's def, which `recanon`
+/// settles whole after.
+fn gathered_arms(arms: Vec<InferredType>) -> InferredType {
+    let mut out: Vec<InferredType> = Vec::new();
+    for a in arms {
+        match a {
+            InferredType::Union(inner) => out.extend(inner.0),
+            a => out.push(a),
+        }
+    }
+    out.sort();
+    out.dedup();
+    match out.len() {
+        0 => InferredType::Unknown,
+        1 => out.pop().expect("one arm"),
+        _ => InferredType::Union(UnionArms(out)),
+    }
+}
 
 fn rewrite_all(ts: &[InferredType], rw: &mut Rewrite) -> Option<Vec<InferredType>> {
     let new: Vec<Option<InferredType>> = ts.iter().map(|t| t.rewrite_in(rw)).collect();
