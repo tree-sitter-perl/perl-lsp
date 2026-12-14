@@ -137,7 +137,9 @@ pub fn gives_one_value(v: &InferredType) -> bool {
 pub fn forget_one_values(names: &[u32]) {
     ONE_VALUE.with(|s| {
         if let Some(top) = s.borrow_mut().last_mut() {
-            names.iter().for_each(|n| drop(top.remove(n)));
+            for n in names {
+                top.remove(n);
+            }
         }
     });
 }
@@ -191,6 +193,7 @@ impl Drop for Scope {
             }
             if d.len() != before {
                 crate::util::ghost_stats::count("solver.deferred.unclosed");
+                crate::util::ghost_stats::count_for_file("solver.deferred.unclosed", 1);
             }
         });
         let last = AUX_NEXT.with(|n| n.get());
@@ -200,6 +203,7 @@ impl Drop for Scope {
             a.retain(|k, _| !(*k >= first && *k < last));
             if a.len() != before {
                 crate::util::ghost_stats::count("solver.aux.unclosed");
+                crate::util::ghost_stats::count_for_file("solver.aux.unclosed", 1);
             }
         });
     }
@@ -282,10 +286,28 @@ fn live_unknowns() -> Vec<(u32, Vec<u32>)> {
 
 fn aux_names(a: &Aux) -> Vec<u32> {
     let mut n = a.base.passes_named();
-    if let AuxOp::Extend { value: Some(v), .. } = &a.op {
-        n.extend(v.passes_named());
+    match &a.op {
+        AuxOp::Extend { value: Some(v), .. } => n.extend(v.passes_named()),
+        // a filled case is one of the call's equation's terms
+        AuxOp::Send(call) => n.extend(call.cases.iter().filter_map(|(_, t)| t.as_ref()).flat_map(InferredType::passes_named)),
+        AuxOp::Extend { value: None, .. } | AuxOp::Project(_) => {}
     }
     n
+}
+
+/// Whether `t`, through the unknowns it reaches, holds a frame open above
+/// the frame `name`: its equations are then that frame's system's, not
+/// `name`'s. A frame set aside (deferred) whose names all lie at or below
+/// `name` is one of `name`'s own.
+pub fn holds_frame_open_above(name: u32, t: &InferredType) -> bool {
+    let mut names = t.passes_named();
+    for k in aux_reached(t) {
+        match aux_of(k) {
+            Some(a) => names.extend(aux_names(&a)),
+            None => names.extend(deferred_body(k).map(|b| b.passes_named()).unwrap_or_default()),
+        }
+    }
+    names.into_iter().any(|p| p != name && !is_unknown(p) && frame_open(p))
 }
 
 /// A fresh aux unknown for `op` on `base`, held by name.

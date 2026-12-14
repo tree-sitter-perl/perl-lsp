@@ -2124,3 +2124,17 @@ fn a_call_round_a_loop_dispatches_on_the_invocant() {
     let t = fa.sub_return_type_at_arity("last", None).expect("typed");
     assert_eq!(crate::model::file_analysis::format_type_shape(&t), "Leaf|Node");
 }
+
+/// A slot written in a loop with the result of a call on another slot,
+/// read back by a method of the same name: the frame the slot's writer
+/// asks closes before its answer leaves the query.
+#[test]
+fn a_slot_filled_by_a_same_named_call_in_a_loop_closes() {
+    let fa = build_fa(
+        "package F;\nsub skip { my $this = shift; while ($this->{iterator}->hasNext()) { $this->{next} = $this->{iterator}->next(); } }\n\
+         sub next { my $this = shift; return $this->{next}; }\n1;\n",
+    );
+    // nothing writes `iterator`, so its `next` is nothing known
+    let t = fa.sub_return_type_at_arity("next", None).expect("typed");
+    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "unknown");
+}

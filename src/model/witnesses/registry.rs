@@ -1737,6 +1737,7 @@ impl QueryState {
         key: FanOutKey,
         args: Option<super::reducers::ArgTypes>,
         returns: Option<Closing>,
+        system: Option<(&ReducerRegistry, &WitnessBag, &ReducerQuery)>,
         walk: impl FnOnce(&mut Self, u32) -> Option<ReducedValue>,
     ) -> Option<ReducedValue> {
         // Remembered per argument types; met on the path whatever they are,
@@ -1755,6 +1756,23 @@ impl QueryState {
             let v = walk(s, pos);
             match (s.frame_names.remove(&pos), &returns) {
                 (Some(name), Some(closing)) => {
+                    use super::solver::engine as eng;
+                    // A fan-out recurring on itself is a frame like any
+                    // other: an operation on its name made an unknown of
+                    // the system closing here, solved with it, or the
+                    // group gives up as one.
+                    let v = match (v, system) {
+                        (Some(ReducedValue::Type(t)), _) if eng::aux_holding(name).is_empty() && eng::aux_reached(&t).is_empty() => Some(ReducedValue::Type(t)),
+                        (Some(r @ ReducedValue::Type(_)), Some((reg, bag, q))) => {
+                            let r = s.solve_frame_system(reg, bag, name, r, q, false).unwrap_or_else(|v| v);
+                            if eng::is_deferred(name) {
+                                return Some(r);
+                            }
+                            Some(r)
+                        }
+                        (Some(ReducedValue::Type(t)), None) => Some(ReducedValue::Type(s.bail_group(name, &t, closing))),
+                        (v, _) => v,
+                    };
                     let body = match v {
                         Some(ReducedValue::Type(t)) => t.without_pass(name),
                         Some(ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None) | None => None,
@@ -2133,12 +2151,18 @@ impl QueryState {
             },
         };
         count(&format!("fallback.{why}"));
-        // The group gave up as one: every frame of it answers its own body
-        // with every unknown of the group read as the top (this frame's own
-        // name too, `bailed`), whichever frame the asker met first; an aux
-        // unknown, an operation on the top, reads the top.
+        Err(ReducedValue::Type(self.bail_group(name, t, &Closing::of(q))))
+    }
+
+    /// The group of frame `name` (body `t`) gives up as one: every frame of
+    /// it answers its own body with every unknown of the group read as the
+    /// top (this frame's own name too, `bailed`), whichever frame the asker
+    /// met first; an aux unknown, an operation on the top, reads the top.
+    /// Returns `t` so read.
+    fn bail_group(&mut self, name: u32, t: &InferredType, closing: &Closing) -> InferredType {
+        use super::solver::engine as eng;
         let mut group = eng::system(name, t);
-        group.extend(holding.iter().copied());
+        group.extend(eng::aux_holding(name));
         group.sort_unstable();
         group.dedup();
         let in_group = |p: u32| p == name || group.contains(&p);
@@ -2147,15 +2171,14 @@ impl QueryState {
             _ => None,
         };
         let read_top = |t: InferredType| t.rewrite(&mut |_| None, &mut |n| top(n)).unwrap_or(t);
-        let closing = Closing::of(q);
         let values: Vec<(u32, Option<InferredType>)> = group
             .iter()
             .map(|&k| (k, Some(eng::deferred_body(k).map_or(InferredType::Unknown, read_top))))
             .collect();
-        self.close_aux_over(values, &closing);
+        self.close_aux_over(values, closing);
         eng::forget_aux(&group);
         eng::forget_one_values(&[&group[..], &[name]].concat());
-        Err(ReducedValue::Type(read_top(t.clone())))
+        read_top(t.clone())
     }
 
     /// Fill the cases of each call in the system of frame `name`: the call
@@ -2164,7 +2187,7 @@ impl QueryState {
     fn fill_sends(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, name: u32, body: &InferredType, q: &ReducerQuery) -> Result<(), SendGap> {
         use super::solver::engine as eng;
         const CLASS_CAP: usize = 64;
-        let (sends, mut receivers, inside) = eng::system_sends(name, body);
+        let (sends, mut receivers, mut inside) = eng::system_sends(name, body);
         if sends.is_empty() {
             return Ok(());
         }
@@ -2182,8 +2205,12 @@ impl QueryState {
                         return Err(SendGap::Why("send_classes"));
                     }
                     let ret = reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), call.args.clone(), call.exact, call.demand);
-                    if ret.as_ref().is_some_and(|t| t.passes_named().iter().any(|p| *p != name && !inside.contains(p) && (eng::frame_open(*p) || eng::is_deferred(*p)))) {
+                    if ret.as_ref().is_some_and(|t| eng::holds_frame_open_above(name, t)) {
                         return Err(SendGap::Open);
+                    }
+                    // the frames a case set aside for this system are of it
+                    if let Some(t) = &ret {
+                        inside.extend(eng::aux_reached(t));
                     }
                     let ret = ret
                         // A name of this system in an answer is one of its
@@ -2373,6 +2400,7 @@ impl QueryState {
         let checked = cfg!(any(debug_assertions, test));
         if self.passes_named > 0 && (checked || crate::util::ghost_stats::enabled()) && t.names_a_pass() {
             crate::util::ghost_stats::count("lattice.pass_name_outlived_pass");
+            crate::util::ghost_stats::count_for_file("lattice.pass_name_outlived_pass", 1);
             assert!(!checked, "an answer left its query naming a pass: {t:?}");
         }
         t
@@ -4293,7 +4321,7 @@ impl ReducerRegistry {
             ladder.callable.and(q.keyed().demand),
         );
         let returns = q.attachment.answers_a_return().then(|| Closing::of(q));
-        state.fan_out_node(Some(q), key, q.keyed().args_types_key(), returns, |state, pos| {
+        state.fan_out_node(Some(q), key, q.keyed().args_types_key(), returns, Some((self, bag, q)), |state, pos| {
             self.class_candidates(bag, q, state, ctx, idx, ladder, CandidateHop::Declarers, Some(pos))
         })
     }
@@ -7079,7 +7107,7 @@ impl ReducerRegistry {
             demand.demand,
         );
         let returns = matches!(ask, FreeAsk::Returns { .. }).then_some(Closing { order: ctx, index: Some(idx) });
-        let v = state.fan_out_node(None, key, CallArgs::passed(args.to_vec(), arity_hint).types_key(receiver.is_some()), returns, |state, _| {
+        let v = state.fan_out_node(None, key, CallArgs::passed(args.to_vec(), arity_hint).types_key(receiver.is_some()), returns, None, |state, _| {
             names.iter().enumerate().find_map(|(i, name)| {
                 self.free_name_fan_out(idx, name, ask, i == 0, arity_hint, demand, receiver.clone(), args, state)
             })
