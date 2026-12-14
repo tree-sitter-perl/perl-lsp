@@ -1,0 +1,676 @@
+{
+ "ir_version": 0,
+ "path": "fixtures/src/walk.pm",
+ "note": "W = Seq(W) | Leaf; a record walk whose arms join key-wise",
+ "unknowns": [
+  {
+   "id": 1,
+   "label": "Member Tree::walk Returns",
+   "attachment": "Member Tree::walk Returns",
+   "scc": 0,
+   "member": [
+    "Tree",
+    "walk"
+   ]
+  },
+  {
+   "id": 2,
+   "label": "Member Tree::w Returns",
+   "attachment": "Member Tree::w Returns",
+   "scc": 0,
+   "member": [
+    "Tree",
+    "w"
+   ]
+  },
+  {
+   "id": 3,
+   "label": "$self of walk",
+   "attachment": "$self of walk",
+   "scc": 0
+  },
+  {
+   "id": 4,
+   "label": "$self of w",
+   "attachment": "$self of w",
+   "scc": 0
+  }
+ ],
+ "sccs": [
+  {
+   "id": 0,
+   "unknowns": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "canonical_order": [
+    1,
+    2,
+    3,
+    4
+   ]
+  }
+ ],
+ "equations": [
+  {
+   "x": 1,
+   "term": {
+    "join": [
+     {
+      "hash": {
+       "keys": {
+        "leaf": {
+         "ty": "Numeric"
+        }
+       },
+       "rest": null
+      }
+     },
+     {
+      "hash": {
+       "keys": {
+        "kids": {
+         "seq": {
+          "slots": [
+           {
+            "send": [
+             {
+              "x": 3
+             },
+             "walk",
+             [],
+             null
+            ]
+           }
+          ],
+          "rest": null
+         }
+        },
+        "name": {
+         "ty": "String"
+        }
+       },
+       "rest": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "x": 2,
+   "term": {
+    "join": [
+     {
+      "ty": "Numeric"
+     },
+     {
+      "seq": {
+       "slots": [
+        {
+         "send": [
+          {
+           "x": 4
+          },
+          "w",
+          [],
+          null
+         ]
+        }
+       ],
+       "rest": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "x": 3,
+   "term": {
+    "ty": {
+     "ClassName": "Tree"
+    }
+   }
+  },
+  {
+   "x": 4,
+   "term": {
+    "ty": {
+     "ClassName": "Tree"
+    }
+   }
+  }
+ ],
+ "constants": [],
+ "asks": [
+  {
+   "x": 1,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "walk",
+     "owner": "Tree",
+     "space": 0
+    }
+   }
+  },
+  {
+   "x": 2,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "w",
+     "owner": "Tree",
+     "space": 0
+    }
+   }
+  }
+ ],
+ "answers": {
+  "engine": [
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "walk",
+      "owner": "Tree",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "kids",
+          {
+           "Hopefully": {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "Sequence": {
+                 "form": 0,
+                 "layout": null,
+                 "slots": {
+                  "Def": [
+                   {
+                    "RecVar": 1
+                   }
+                  ]
+                 }
+                }
+               },
+               {
+                "HashWithKeys": {
+                 "form": 0,
+                 "keys": {
+                  "Def": [
+                   [
+                    "kids",
+                    {
+                     "Hopefully": {
+                      "RecVar": 0
+                     }
+                    }
+                   ],
+                   [
+                    "leaf",
+                    {
+                     "Hopefully": "Numeric"
+                    }
+                   ],
+                   [
+                    "name",
+                    {
+                     "Hopefully": "String"
+                    }
+                   ]
+                  ]
+                 },
+                 "rest": null
+                }
+               }
+              ]
+             },
+             "names": {
+              "Def": [
+               null,
+               {
+                "name": {
+                 "Returns": "walk"
+                },
+                "site": null
+               }
+              ]
+             },
+             "root": 0
+            }
+           }
+          }
+         ],
+         [
+          "leaf",
+          {
+           "Hopefully": "Numeric"
+          }
+         ],
+         [
+          "name",
+          {
+           "Hopefully": "String"
+          }
+         ]
+        ]
+       },
+       "rest": null
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "w",
+      "owner": "Tree",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Union": [
+       "Numeric",
+       {
+        "Sequence": {
+         "form": 0,
+         "layout": null,
+         "slots": {
+          "Def": [
+           {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "Union": [
+                 "Numeric",
+                 {
+                  "Sequence": {
+                   "form": 0,
+                   "layout": null,
+                   "slots": {
+                    "Def": [
+                     {
+                      "RecVar": 0
+                     }
+                    ]
+                   }
+                  }
+                 }
+                ]
+               }
+              ]
+             },
+             "names": {
+              "Def": [
+               {
+                "name": {
+                 "Returns": "w"
+                },
+                "site": null
+               }
+              ]
+             },
+             "root": 0
+            }
+           }
+          ]
+         }
+        }
+       }
+      ]
+     }
+    }
+   ]
+  ],
+  "oracle": [
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "walk",
+      "owner": "Tree",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "kids",
+          {
+           "Hopefully": {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "Sequence": {
+                 "form": 0,
+                 "layout": null,
+                 "slots": {
+                  "Def": [
+                   {
+                    "RecVar": 1
+                   }
+                  ]
+                 }
+                }
+               },
+               {
+                "HashWithKeys": {
+                 "form": 0,
+                 "keys": {
+                  "Def": [
+                   [
+                    "kids",
+                    {
+                     "Hopefully": {
+                      "RecVar": 0
+                     }
+                    }
+                   ],
+                   [
+                    "leaf",
+                    {
+                     "Hopefully": "Numeric"
+                    }
+                   ],
+                   [
+                    "name",
+                    {
+                     "Hopefully": "String"
+                    }
+                   ]
+                  ]
+                 },
+                 "rest": null
+                }
+               }
+              ]
+             },
+             "names": {
+              "Def": [
+               null,
+               {
+                "name": {
+                 "Returns": "walk"
+                },
+                "site": null
+               }
+              ]
+             },
+             "root": 0
+            }
+           }
+          }
+         ],
+         [
+          "leaf",
+          {
+           "Hopefully": "Numeric"
+          }
+         ],
+         [
+          "name",
+          {
+           "Hopefully": "String"
+          }
+         ]
+        ]
+       },
+       "rest": null
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "w",
+      "owner": "Tree",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Union": [
+       "Numeric",
+       {
+        "Sequence": {
+         "form": 0,
+         "layout": null,
+         "slots": {
+          "Def": [
+           {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "Union": [
+                 "Numeric",
+                 {
+                  "Sequence": {
+                   "form": 0,
+                   "layout": null,
+                   "slots": {
+                    "Def": [
+                     {
+                      "RecVar": 0
+                     }
+                    ]
+                   }
+                  }
+                 }
+                ]
+               }
+              ]
+             },
+             "names": {
+              "Def": [
+               {
+                "name": {
+                 "Returns": "w"
+                },
+                "site": null
+               }
+              ]
+             },
+             "root": 0
+            }
+           }
+          ]
+         }
+        }
+       }
+      ]
+     }
+    }
+   ]
+  ]
+ },
+ "expect": [
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "walk",
+     "owner": "Tree",
+     "space": 0
+    }
+   },
+   {
+    "type": {
+     "HashWithKeys": {
+      "form": 0,
+      "keys": {
+       "Def": [
+        [
+         "kids",
+         {
+          "Hopefully": {
+           "Rec": {
+            "defs": {
+             "Def": [
+              {
+               "Sequence": {
+                "form": 0,
+                "layout": null,
+                "slots": {
+                 "Def": [
+                  {
+                   "RecVar": 1
+                  }
+                 ]
+                }
+               }
+              },
+              {
+               "HashWithKeys": {
+                "form": 0,
+                "keys": {
+                 "Def": [
+                  [
+                   "kids",
+                   {
+                    "Hopefully": {
+                     "RecVar": 0
+                    }
+                   }
+                  ],
+                  [
+                   "leaf",
+                   {
+                    "Hopefully": "Numeric"
+                   }
+                  ],
+                  [
+                   "name",
+                   {
+                    "Hopefully": "String"
+                   }
+                  ]
+                 ]
+                },
+                "rest": null
+               }
+              }
+             ]
+            },
+            "names": {
+             "Def": [
+              null,
+              {
+               "name": {
+                "Returns": "walk"
+               },
+               "site": null
+              }
+             ]
+            },
+            "root": 0
+           }
+          }
+         }
+        ],
+        [
+         "leaf",
+         {
+          "Hopefully": "Numeric"
+         }
+        ],
+        [
+         "name",
+         {
+          "Hopefully": "String"
+         }
+        ]
+       ]
+      },
+      "rest": null
+     }
+    }
+   }
+  ],
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "w",
+     "owner": "Tree",
+     "space": 0
+    }
+   },
+   {
+    "type": {
+     "Union": [
+      "Numeric",
+      {
+       "Sequence": {
+        "form": 0,
+        "layout": null,
+        "slots": {
+         "Def": [
+          {
+           "Rec": {
+            "defs": {
+             "Def": [
+              {
+               "Union": [
+                "Numeric",
+                {
+                 "Sequence": {
+                  "form": 0,
+                  "layout": null,
+                  "slots": {
+                   "Def": [
+                    {
+                     "RecVar": 0
+                    }
+                   ]
+                  }
+                 }
+                }
+               ]
+              }
+             ]
+            },
+            "names": {
+             "Def": [
+              {
+               "name": {
+                "Returns": "w"
+               },
+               "site": null
+              }
+             ]
+            },
+            "root": 0
+           }
+          }
+         ]
+        }
+       }
+      }
+     ]
+    }
+   }
+  ]
+ ]
+}

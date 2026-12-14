@@ -1,0 +1,39 @@
+//! The order-free solver: the value lattice (L1-L8; absence and undef as two
+//! flags on a value, never a wrapper) and the synchronous rounds that compute
+//! the least fixed point of a system of equations over it. Proved order
+//! independent in Lean (formalisms, `Full.lean`); the answer of a cyclic group
+//! is the same whatever order its cells are evaluated in.
+//!
+//! `graph` is the lattice and the rounds (a store of cells: constants, joins,
+//! reads, writes, guards), `term` the equation terms and their build into
+//! cells, `solve` the driver (strongly connected groups, one settle each),
+//! `ty` the TYPE spelling a value prints as, which is `InferredType`'s serde
+//! form. Design: docs/adr/order-free-solver.md.
+
+pub mod graph;
+pub mod ir;
+pub mod solve;
+pub mod term;
+pub mod ty;
+
+use crate::model::file_analysis::InferredType;
+
+impl ty::Ty {
+    /// The TYPE an engine type spells, through its serde form (the lab's
+    /// `Ty` reads exactly what `--equiv-dump` writes).
+    pub fn of_inferred(t: &InferredType) -> Option<ty::Ty> {
+        let v = serde_json::to_value(t).ok()?;
+        ty::Ty::parse(&v).ok()
+    }
+
+    /// The engine type this TYPE spells; `None` when the engine has no
+    /// spelling for it.
+    pub fn to_inferred(&self) -> Option<InferredType> {
+        serde_json::from_value(self.to_json()).ok()
+    }
+}
+
+#[cfg(test)]
+mod laws_tests;
+#[cfg(test)]
+mod fixtures_tests;

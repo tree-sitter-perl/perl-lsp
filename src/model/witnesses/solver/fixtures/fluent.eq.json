@@ -1,0 +1,235 @@
+{
+ "ir_version": 0,
+ "path": "fixtures/src/fluent.pm",
+ "note": "",
+ "unknowns": [
+  {
+   "id": 1,
+   "label": "Member F::set Returns",
+   "attachment": "Member F::set Returns",
+   "scc": 0,
+   "member": [
+    "F",
+    "set"
+   ]
+  },
+  {
+   "id": 2,
+   "label": "Member F::build Returns",
+   "attachment": "Member F::build Returns",
+   "scc": 0,
+   "member": [
+    "F",
+    "build"
+   ]
+  },
+  {
+   "id": 3,
+   "label": "$s of set (receivers joined)",
+   "attachment": "$s of set (receivers joined)",
+   "scc": 0
+  },
+  {
+   "id": 4,
+   "label": "$s of build",
+   "attachment": "$s of build",
+   "scc": 0
+  },
+  {
+   "id": 5,
+   "label": "$o at the for head",
+   "attachment": "$o at the for head",
+   "scc": 0
+  }
+ ],
+ "sccs": [
+  {
+   "id": 0,
+   "unknowns": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "canonical_order": [
+    5,
+    3,
+    1,
+    4,
+    2
+   ]
+  }
+ ],
+ "equations": [
+  {
+   "x": 1,
+   "term": {
+    "x": 3
+   }
+  },
+  {
+   "x": 3,
+   "term": {
+    "x": 5
+   }
+  },
+  {
+   "x": 4,
+   "term": {
+    "ty": {
+     "ClassName": "F"
+    }
+   }
+  },
+  {
+   "x": 5,
+   "term": {
+    "join": [
+     {
+      "x": 4
+     },
+     {
+      "send": [
+       {
+        "x": 5
+       },
+       "set",
+       [],
+       null
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "x": 2,
+   "term": {
+    "x": 5
+   }
+  }
+ ],
+ "constants": [],
+ "asks": [
+  {
+   "x": 1,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "set",
+     "owner": "F",
+     "space": 0
+    }
+   }
+  },
+  {
+   "x": 2,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "build",
+     "owner": "F",
+     "space": 0
+    }
+   }
+  }
+ ],
+ "answers": {
+  "engine": [
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "set",
+      "owner": "F",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "ClassName": "F"
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "build",
+      "owner": "F",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "ClassName": "F"
+     }
+    }
+   ]
+  ],
+  "oracle": [
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "set",
+      "owner": "F",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "ClassName": "F"
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "build",
+      "owner": "F",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "ClassName": "F"
+     }
+    }
+   ]
+  ]
+ },
+ "expect": [
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "set",
+     "owner": "F",
+     "space": 0
+    }
+   },
+   {
+    "type": {
+     "ClassName": "F"
+    }
+   }
+  ],
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "build",
+     "owner": "F",
+     "space": 0
+    }
+   },
+   {
+    "type": {
+     "ClassName": "F"
+    }
+   }
+  ]
+ ]
+}

@@ -1,0 +1,149 @@
+{
+ "ir_version": 0,
+ "path": null,
+ "note": "",
+ "unknowns": [
+  {
+   "id": 1,
+   "label": "X: if (ref $x->{k} eq 'C') { $x = {k => D} } in a loop",
+   "attachment": "X: if (ref $x->{k} eq 'C') { $x = {k => D} } in a loop",
+   "scc": 0
+  },
+  {
+   "id": 2,
+   "label": "Z: $z = $z->{a}; $z->{b} = 1 in a loop",
+   "attachment": "Z: $z = $z->{a}; $z->{b} = 1 in a loop",
+   "scc": 0
+  }
+ ],
+ "sccs": [
+  {
+   "id": 0,
+   "unknowns": [
+    1,
+    2
+   ],
+   "canonical_order": [
+    1,
+    2
+   ]
+  }
+ ],
+ "equations": [
+  {
+   "x": 1,
+   "term": {
+    "join": [
+     {
+      "hash": {
+       "keys": {
+        "k": {
+         "ty": {
+          "ClassName": "C"
+         }
+        }
+       },
+       "rest": null
+      }
+     },
+     {
+      "case": [
+       [
+        {
+         "isa": "C",
+         "on": {
+          "read": [
+           {
+            "x": 1
+           },
+           [
+            {
+             "key": "k"
+            }
+           ]
+          ]
+         }
+        },
+        {
+         "hash": {
+          "keys": {
+           "k": {
+            "ty": {
+             "ClassName": "D"
+            }
+           }
+          },
+          "rest": null
+         }
+        }
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "x": 2,
+   "term": {
+    "join": [
+     {
+      "hash": {
+       "keys": {
+        "a": {
+         "hash": {
+          "keys": {
+           "a": {
+            "ty": "Numeric"
+           }
+          },
+          "rest": null
+         }
+        }
+       },
+       "rest": null
+      }
+     },
+     {
+      "extend": [
+       {
+        "read": [
+         {
+          "x": 2
+         },
+         [
+          {
+           "key": "a"
+          }
+         ]
+        ]
+       },
+       [
+        {
+         "key": "b"
+        }
+       ],
+       {
+        "ty": "Numeric"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ],
+ "constants": [],
+ "asks": [
+  {
+   "x": 1,
+   "equiv_key": "X"
+  },
+  {
+   "x": 2,
+   "equiv_key": "Z"
+  }
+ ],
+ "answers": {
+  "engine": [],
+  "oracle": []
+ }
+}
