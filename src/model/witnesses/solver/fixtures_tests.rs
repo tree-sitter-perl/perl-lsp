@@ -252,4 +252,3 @@ fn values_of_a_self_joined_list_settle() {
 fn values_of_a_list_holding_its_own_first_value_close() {
     check("values-of-own-ref", 0)
 }
-

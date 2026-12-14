@@ -643,13 +643,76 @@ pub fn solve_frames(eqs: &[Equation<'_>]) -> Result<Vec<(u32, Option<InferredTyp
         crate::util::ghost_stats::count_distinct("solver.systems_distinct", &std::hash::Hasher::finish(&h).to_string());
         crate::util::ghost_stats::count_by("solver.system_equations", eqs.len() as u64);
     }
-    let out = crate::util::ghost_stats::timed("solver.run", || ir::run(&doc, None)).map_err(Unspelled::Refused)?;
-    let by_id: HashMap<u32, Option<Ty>> = out.every.into_iter().collect();
+    let every = solve_memo::solved(eqs.len(), &doc, || {
+        crate::util::ghost_stats::timed("solver.run", || ir::run(&doc, None)).map(|o| o.every).map_err(Unspelled::Refused)
+    })?;
+    let by_id: HashMap<u32, Option<Ty>> = every.iter().cloned().collect();
     Ok(eqs
         .iter()
         .enumerate()
         .map(|(i, e)| (e.name, by_id.get(&(i as u32)).cloned().flatten().and_then(|t| t.to_inferred())))
         .collect())
+}
+
+/// Systems solved by their equations alone. A system is a pure function of
+/// its document less its labels (the engine's names for the unknowns); the
+/// same body asked under keys it does not read is the same system under
+/// other names (openfoodfacts: one 187-unknown hash system solved 8 times).
+/// Only systems big enough to cost more than the key does are kept; the
+/// keys' bytes are capped and the memo starts afresh past the cap.
+/// `PERL_LSP_SOLVE_MEMO=0` turns it off (the A/B control).
+mod solve_memo {
+    use super::*;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    const MIN_EQUATIONS: usize = 16;
+    const MAX_KEY_BYTES: usize = 64 << 20;
+
+    type Every = Arc<Vec<(u32, Option<Ty>)>>;
+
+    #[derive(Default)]
+    struct Memo {
+        solved: HashMap<String, Every>,
+        bytes: usize,
+    }
+
+    fn memo() -> Option<&'static Mutex<Memo>> {
+        static ON: OnceLock<Option<Mutex<Memo>>> = OnceLock::new();
+        ON.get_or_init(|| (std::env::var("PERL_LSP_SOLVE_MEMO").as_deref() != Ok("0")).then(Mutex::default)).as_ref()
+    }
+
+    fn key(doc: &Value) -> String {
+        let mut d = doc.clone();
+        for u in d.get_mut("unknowns").and_then(|u| u.as_array_mut()).into_iter().flatten() {
+            if let Some(o) = u.as_object_mut() {
+                o.remove("label");
+            }
+        }
+        for a in d.get_mut("asks").and_then(|u| u.as_array_mut()).into_iter().flatten() {
+            if let Some(o) = a.as_object_mut() {
+                o.remove("key");
+            }
+        }
+        d.to_string()
+    }
+
+    pub(super) fn solved(equations: usize, doc: &Value, solve: impl FnOnce() -> Result<Vec<(u32, Option<Ty>)>, Unspelled>) -> Result<Every, Unspelled> {
+        let Some(m) = memo().filter(|_| equations >= MIN_EQUATIONS) else { return solve().map(Arc::new) };
+        let k = key(doc);
+        if let Some(e) = m.lock().unwrap_or_else(|e| e.into_inner()).solved.get(&k) {
+            crate::util::ghost_stats::count("solver.memo.hit");
+            return Ok(Arc::clone(e));
+        }
+        crate::util::ghost_stats::count("solver.memo.miss");
+        let e = Arc::new(solve()?);
+        let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
+        if g.bytes + k.len() > MAX_KEY_BYTES {
+            *g = Memo::default();
+        }
+        g.bytes += k.len();
+        g.solved.insert(k, Arc::clone(&e));
+        Ok(e)
+    }
 }
 
 /// How two engine answers compare in the solver's order (by meaning).
