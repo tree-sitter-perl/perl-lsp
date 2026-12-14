@@ -2058,7 +2058,20 @@ impl QueryState {
             return Err(result);
         }
         let opaque = self.first_rounds.get(&name).map_or(Some("no_log"), |round| crate::model::file_analysis::round_opaque(name, *round));
-        let why = match opaque.map(str::to_string).or_else(|| self.fill_sends(reg, bag, name, t, q).err()) {
+        let gap = match opaque {
+            Some(why) => Some(why.to_string()),
+            None => match self.fill_sends(reg, bag, name, t, q) {
+                Ok(()) => None,
+                // A call answers through a frame open above this system: the
+                // system is one of that frame's, as a body holding it is.
+                Err(SendGap::Open) => {
+                    eng::defer_frame(name, t.clone());
+                    return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+                }
+                Err(SendGap::Why(why)) => Some(why.to_string()),
+            },
+        };
+        let why = match gap {
             Some(why) => why,
             None => match eng::solve_frame(name, t) {
                 // A list that took one of the system's unknowns for one value
@@ -2148,7 +2161,7 @@ impl QueryState {
     /// Fill the cases of each call in the system of frame `name`: the call
     /// dispatched on each receiver the system can reach, closed under what the
     /// calls answer. `Err` with the reason where a case can't be had.
-    fn fill_sends(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, name: u32, body: &InferredType, q: &ReducerQuery) -> Result<(), String> {
+    fn fill_sends(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, name: u32, body: &InferredType, q: &ReducerQuery) -> Result<(), SendGap> {
         use super::solver::engine as eng;
         const CLASS_CAP: usize = 64;
         let (sends, mut receivers, inside) = eng::system_sends(name, body);
@@ -2157,7 +2170,7 @@ impl QueryState {
         }
         let here = bag as *const WitnessBag as usize;
         if sends.iter().any(|(_, c)| c.bag != here) {
-            return Err("send_foreign_bag".into());
+            return Err(SendGap::Why("send_foreign_bag"));
         }
         let mut cases: Vec<std::collections::BTreeMap<String, Option<InferredType>>> = vec![Default::default(); sends.len()];
         loop {
@@ -2166,12 +2179,16 @@ impl QueryState {
                 let todo: Vec<(String, InferredType)> = receivers.iter().filter(|(k, _)| !cases[i].contains_key(*k)).map(|(k, t)| (k.clone(), t.clone())).collect();
                 for (key, receiver) in todo {
                     if receivers.len() > CLASS_CAP {
-                        return Err("send_classes".into());
+                        return Err(SendGap::Why("send_classes"));
                     }
-                    let ret = reg
-                        .dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), call.args.clone(), call.exact, call.demand)
+                    let ret = reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), call.args.clone(), call.exact, call.demand);
+                    if ret.as_ref().is_some_and(|t| t.passes_named().iter().any(|p| *p != name && !inside.contains(p) && (eng::frame_open(*p) || eng::is_deferred(*p)))) {
+                        return Err(SendGap::Open);
+                    }
+                    let ret = ret
                         // A name of this system in an answer is one of its
-                        // equations; any other name reads the top.
+                        // equations; a name closed or of another query reads
+                        // the top.
                         .map(|t| {
                             let foreign = |n: &InferredType| match n {
                                 InferredType::Pending { pass, .. } if *pass != name && !inside.contains(pass) => Some(InferredType::Unknown),
@@ -7970,6 +7987,13 @@ fn bailed(name: u32, body: ReducedValue) -> ReducedValue {
         }
         other @ (ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None) => other,
     }
+}
+
+/// Why the calls of a system have no cases.
+enum SendGap {
+    /// A call answers through a frame open above the system.
+    Open,
+    Why(&'static str),
 }
 
 /// Whether `t` is, or has an arm that is, a name the solver holds bare.
