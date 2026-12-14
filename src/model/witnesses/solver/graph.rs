@@ -2837,6 +2837,10 @@ impl Core {
             return self.write_one(vals, v, &[h.clone()], Some(x), replaces, site);
         }
         let mut out = Val { open: v.open, abs: v.abs, arms: vec![], never: v.never, top: false };
+        // an open value counts as one value beside its lists, as an entry
+        // that says nothing does (TODO(unmeasured-call-entries)); absence or
+        // undef beside lists is a slot too, though `@{undef}` is the empty
+        // list: TODO(splice-absent-lists) (owner: the solver port thread)
         if xv.top || xv.open || xv.never || xv.abs != Abs::Proven || xv.arms.iter().any(|a| !matches!(a, Arm::Seq { form: 1, .. })) {
             let one = self.read(x, &[Step::Single]);
             let w = self.write_one(vals, v, &[h.clone()], Some(one), replaces, site);
@@ -2911,7 +2915,10 @@ impl Core {
                 s2.extend_from_slice(&slots[p + r..]);
                 vec![seq(s2, 1, sf)]
             }
-            // a closure adds the list any number of times: its values repeat
+            // a closure adds the list any number of times: its values repeat.
+            // TODO(splice-star-least): sound, not least: an exact list
+            // [s1, s2] repeated is (s1 s2)* by the gcd rule, not g* over
+            // their join (owner: the solver port thread).
             Hop::AppendStar | Hop::PrependStar => {
                 let g = self.join(&all_of(ls));
                 let h1 = if matches!(h, Hop::AppendStar) { Hop::Append } else { Hop::Prepend };
