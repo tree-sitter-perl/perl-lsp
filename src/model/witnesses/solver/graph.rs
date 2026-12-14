@@ -2599,6 +2599,16 @@ impl Core {
                 out.hope();
             }
         }
+        // an rvalue deref of no reference (undef, or nothing there) is the
+        // empty list or hash; a write vivifies instead and never reads this
+        if let PStep::Deref(hash) = ps {
+            if v.abs.undef() || v.abs.absent() {
+                out.arm(match hash {
+                    true => Arm::Hash { form: 1, keys: vec![], rest: None },
+                    false => Arm::Seq { form: 1, slots: vec![], rest: 0, suffix: 0 },
+                });
+            }
+        }
         if let PStep::Defined = ps {
             let d = Val { abs: Abs::Proven, never: false, ..v.clone() };
             return (self.norm(d), vec![]);

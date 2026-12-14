@@ -131,6 +131,8 @@ pub(super) fn takes_writes(t: &InferredType) -> bool {
     match t {
         InferredType::Open(inner) => takes_writes(inner),
         InferredType::Union(arms) => arms.iter().any(takes_writes),
+        // A write through no reference vivifies (`extend_in_place`).
+        InferredType::Undef | InferredType::Optional(_) | InferredType::Hopefully(_) => true,
         // A name the solver holds takes the write as an aux unknown.
         InferredType::Pending { pass, so_far: None, part } if part.is_empty() => super::solver::engine::solves(*pass),
         t => t.is_shape(),
@@ -469,6 +471,34 @@ fn extend_on_stack(
             }
             changed
         }
+        // A write through no reference (undef, or nothing there) makes the
+        // container its first hop names, closed: nothing else stood there.
+        // Only a read of such a deref sees the empty container instead.
+        // TODO(write-through-undef-var): a variable whose only value is
+        // `undef` (`my $r; push @$r, 'x'`) never brings its writes here,
+        // so `$r->[0]` answers nothing (owner: the solver port thread).
+        InferredType::Undef => match vivify(hops, vtype, false) {
+            Some(made) => {
+                *shape = made;
+                true
+            }
+            None => false,
+        },
+        InferredType::Optional(inner) | InferredType::Hopefully(inner) => {
+            let mut grown = (**inner).clone();
+            let changed = extend_in_place(&mut grown, hops, vtype, replaces, order);
+            match vivify(hops, vtype, false) {
+                Some(made) => {
+                    *shape = join(&grown, &made, order);
+                    true
+                }
+                None if changed => {
+                    **inner = grown;
+                    true
+                }
+                None => false,
+            }
+        }
         _ => false,
     }
 }
@@ -580,8 +610,8 @@ pub(super) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
             form: ListForm::Ref,
         }),
         WriteKey::AnyIndex => Some(list_holding(vivify(rest, vtype, open))),
-        // A push onto nothing is a list of what it pushed.
-        WriteKey::Append => Some(InferredType::Sequence(Seq::measured(
+        // A push or unshift onto nothing is a list of what it added.
+        WriteKey::Append | WriteKey::Prepend => Some(InferredType::Sequence(Seq::measured(
             vec![vtype.cloned().unwrap_or(InferredType::Unknown)],
             ListForm::Ref,
             &crate::model::file_analysis::Unordered,
@@ -593,7 +623,6 @@ pub(super) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
         | WriteKey::Shift
         | WriteKey::Pop
         | WriteKey::AnyEntry
-        | WriteKey::Prepend
         | WriteKey::Extend
         | WriteKey::Insert
         | WriteKey::Clear

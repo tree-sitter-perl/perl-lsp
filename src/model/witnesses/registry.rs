@@ -6318,6 +6318,19 @@ impl ReducerRegistry {
                                 }
                             }
                         };
+                        // An rvalue deref of a value that may hold no
+                        // reference reads the empty container there too
+                        // (the arms above see only the defined part).
+                        let projected = match step {
+                            ProjectionStep::Deref { hash } if base_ty.may_be_absent() => {
+                                let empty = crate::model::file_analysis::InferredType::empty_container(*hash);
+                                Some(match projected {
+                                    Some(t) => crate::model::file_analysis::join(&t, &empty, class_order(q)),
+                                    None => empty,
+                                })
+                            }
+                            _ => projected,
+                        };
                         if let Some(t) = projected {
                             out.push(Witness {
                                 attachment: w.attachment.clone(),

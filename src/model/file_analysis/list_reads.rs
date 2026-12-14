@@ -480,6 +480,17 @@ impl InferredType {
         }
     }
 
+    /// The container `@$r` / `%$r` reads where `$r` holds no reference
+    /// (undef, or not there at all): an rvalue deref of nothing is the
+    /// empty list or hash. A write through it autovivifies instead, so
+    /// only the read takes this.
+    pub fn empty_container(hash: bool) -> InferredType {
+        match hash {
+            true => InferredType::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: None, form: ListForm::Values },
+            false => InferredType::Sequence(Seq::new(vec![], vec![], vec![], ListForm::Values)),
+        }
+    }
+
     /// What a pass of a loop binds where a map iterates its keys: a map's
     /// key, any other container's element.
     pub fn any_entry(&self, order: &dyn TypeOrder) -> Option<InferredType> {

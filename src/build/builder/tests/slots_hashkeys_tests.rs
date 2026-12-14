@@ -2180,13 +2180,20 @@ fn a_push_of_a_list_or_a_scalar_splices_the_list() {
     assert_eq!(crate::model::file_analysis::format_type_shape(&t), "Numeric|String");
 }
 
-/// TODO(deref-maybe-undef-values): `@$r` with `$r` maybe undef gives no
-/// values in the undef case (or dies, under strict), so slot 1 may be
-/// missing; the deref drops the undef case before the push sees it
-/// (owner: the solver port thread).
+/// `@$r` / `%$r` read whole with `$r` maybe undef (or not there) give the
+/// empty list or hash in that case, so the push may add nothing and slot 1
+/// may be missing. A write through the same deref vivifies the container
+/// instead, so its element is there.
 #[test]
-fn a_push_of_a_maybe_undef_deref_drops_the_undef_case_today() {
-    let fa = build_fa("package C;\nsub p { my @a = (1); my $r = rand() ? ['x'] : undef; push @a, @$r; return $a[1]; }\n1;\n");
-    let t = fa.sub_return_type_at_arity("p", None).expect("typed");
-    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "String");
+fn a_deref_of_a_maybe_undef_ref_reads_the_empty_container_there() {
+    for (src, want) in [
+        ("package C;\nsub p { my @a = (1); my $r = rand() ? ['x'] : undef; push @a, @$r; return $a[1]; }\n1;\n", "Hopefully<String>"),
+        ("package C;\nsub p { my %h = (k => 1); my $r = rand() ? { j => 'x' } : undef; my %g = (%h, %$r); return $g{j}; }\n1;\n", "Hopefully<String>"),
+        ("package C;\nsub p { my $r = rand() ? [] : undef; push @$r, 'x'; return $r->[0]; }\n1;\n", "String"),
+    ] {
+        let fa = build_fa(src);
+        let t = fa.sub_return_type_at_arity("p", None).expect("typed");
+        assert_eq!(crate::model::file_analysis::format_type_shape(&t), want, "{src}");
+    }
 }
+
