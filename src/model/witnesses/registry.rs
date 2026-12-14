@@ -527,6 +527,17 @@ impl EffectFrame {
     /// read here, and the frames above it that it was cut at are owed in
     /// its place. One still open stays owed.
     fn absorb_cut(&mut self, c: CutRead, passed: super::Binders, closed: &ClosedFrames) {
+        self.absorb_cut_once(c, passed, closed, &mut std::collections::HashSet::default());
+    }
+
+    /// A closed frame's own cuts reach the frames above it by every path
+    /// through the frames between, as many paths as subsets of a chain:
+    /// folding one in is idempotent, so each (frame, binders) is folded
+    /// once (Excel::Writer::XLSX::Chart: 38 s on paths).
+    fn absorb_cut_once(&mut self, c: CutRead, passed: super::Binders, closed: &ClosedFrames, seen: &mut std::collections::HashSet<(u32, super::Binders)>) {
+        if !seen.insert((c.frame, c.binders)) {
+            return;
+        }
         let Some(frame) = closed.get(&c.frame) else {
             self.effect.add_cut(CutRead { binders: c.binders.intersect(passed), ..c });
             return;
@@ -538,7 +549,7 @@ impl EffectFrame {
         }
         self.effect.reads = self.effect.reads.union(frame.reads.intersect(c.binders).intersect(passed));
         for above in &frame.cuts {
-            self.absorb_cut(CutRead { binders: above.binders.intersect(c.binders), ..*above }, passed, closed);
+            self.absorb_cut_once(CutRead { binders: above.binders.intersect(c.binders), ..*above }, passed, closed, seen);
         }
     }
 }
