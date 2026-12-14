@@ -289,7 +289,11 @@ fn aux_names(a: &Aux) -> Vec<u32> {
     match &a.op {
         AuxOp::Extend { value: Some(v), .. } => n.extend(v.passes_named()),
         // a filled case is one of the call's equation's terms
-        AuxOp::Send(call) => n.extend(call.cases.iter().filter_map(|(_, t)| t.as_ref()).flat_map(InferredType::passes_named)),
+        // its arguments and filled cases are its equation's terms
+        AuxOp::Send(call) => {
+            n.extend(call.args.iter().flat_map(InferredType::passes_named));
+            n.extend(call.cases.iter().filter_map(|(_, t)| t.as_ref()).flat_map(InferredType::passes_named));
+        }
         AuxOp::Extend { value: None, .. } | AuxOp::Project(_) => {}
     }
     n

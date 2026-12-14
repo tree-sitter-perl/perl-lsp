@@ -6835,10 +6835,6 @@ impl ReducerRegistry {
         }
         let exact = args.is_some() && !spread;
         if let Some(base) = held {
-            if arg_types.iter().any(InferredType::names_a_pass) {
-                crate::model::file_analysis::asked_unsolved_at(base.passes_named()[0], "send_args");
-                return None;
-            }
             let call = super::solver::engine::SendCall {
                 site,
                 callee: callee.clone(),
