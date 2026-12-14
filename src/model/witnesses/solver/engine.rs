@@ -63,6 +63,26 @@ pub enum AuxOp {
     Extend { hops: Vec<crate::model::file_analysis::WriteKey>, value: Option<InferredType>, replaces: bool },
     /// A `Projected` step read out of the base.
     Project(crate::model::witnesses::ProjectionStep),
+    /// A method call on the base as receiver: what each class the receiver
+    /// may be answers (`SendCall::cases`), and the top where the receiver
+    /// may be a value nothing types.
+    Send(Box<SendCall>),
+}
+
+/// A call whose receiver the solver holds by name. Its cases are filled
+/// when its system is solved: one per class the system can reach, each the
+/// call dispatched on that class alone.
+#[derive(Debug, Clone)]
+pub struct SendCall {
+    pub site: tree_sitter::Point,
+    pub callee: crate::model::witnesses::Callee,
+    pub args: Vec<InferredType>,
+    pub exact: bool,
+    pub demand: crate::model::witnesses::reducers::Handed,
+    /// The bag the call was met in (its address): only a system solved
+    /// over that bag can dispatch it.
+    pub bag: usize,
+    pub cases: Vec<(String, Option<InferredType>)>,
 }
 
 /// Aux names live above every frame name a query hands out.
@@ -70,6 +90,10 @@ pub const AUX_BASE: u32 = 1 << 30;
 
 thread_local! {
     static AUX: std::cell::RefCell<HashMap<u32, Aux>> = Default::default();
+    /// Frames whose body holds a frame still open above them: their
+    /// equation joins the system of the outermost frame they hold, and
+    /// their answer is their own name until that system is solved.
+    static DEFERRED: std::cell::RefCell<HashMap<u32, InferredType>> = Default::default();
     static AUX_NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(AUX_BASE) };
 }
 
@@ -79,7 +103,7 @@ thread_local! {
     /// will take, and the first aux name the query minted. A query's frame
     /// names are its own (`QueryState::name_pass`), so they never reach
     /// another query's table.
-    static FRAMES: std::cell::RefCell<Vec<(std::collections::HashSet<u32>, u32)>> = Default::default();
+    static FRAMES: std::cell::RefCell<Vec<(std::collections::HashSet<u32>, u32, Vec<u32>)>> = Default::default();
 }
 
 /// One query's solver tables, from its start to its end.
@@ -88,14 +112,24 @@ pub struct Scope(());
 impl Scope {
     pub fn enter() -> Scope {
         let first = AUX_NEXT.with(|n| n.get());
-        FRAMES.with(|f| f.borrow_mut().push((Default::default(), first)));
+        FRAMES.with(|f| f.borrow_mut().push((Default::default(), first, Vec::new())));
         Scope(())
     }
 }
 
 impl Drop for Scope {
     fn drop(&mut self) {
-        let Some((_, first)) = FRAMES.with(|f| f.borrow_mut().pop()) else { return };
+        let Some((_, first, deferred)) = FRAMES.with(|f| f.borrow_mut().pop()) else { return };
+        DEFERRED.with(|d| {
+            let mut d = d.borrow_mut();
+            let before = d.len();
+            for n in &deferred {
+                d.remove(n);
+            }
+            if d.len() != before {
+                crate::util::ghost_stats::count("solver.deferred.unclosed");
+            }
+        });
         let last = AUX_NEXT.with(|n| n.get());
         AUX.with(|a| {
             let mut a = a.borrow_mut();
@@ -110,7 +144,7 @@ impl Drop for Scope {
 
 pub fn frame_opens(name: u32) {
     FRAMES.with(|f| {
-        if let Some((set, _)) = f.borrow_mut().last_mut() {
+        if let Some((set, _, _)) = f.borrow_mut().last_mut() {
             set.insert(name);
         }
     });
@@ -118,7 +152,7 @@ pub fn frame_opens(name: u32) {
 
 pub fn frame_closes(name: u32) {
     FRAMES.with(|f| {
-        if let Some((set, _)) = f.borrow_mut().last_mut() {
+        if let Some((set, _, _)) = f.borrow_mut().last_mut() {
             set.remove(&name);
         }
     });
@@ -127,7 +161,68 @@ pub fn frame_closes(name: u32) {
 /// Whether an operation on `name` held with no value is the solver's: a
 /// frame the innermost query is chasing, or an aux unknown of one.
 pub fn solves(name: u32) -> bool {
-    is_aux(name) || FRAMES.with(|f| f.borrow().last().is_some_and(|(set, _)| set.contains(&name)))
+    is_aux(name) || is_deferred(name) || FRAMES.with(|f| f.borrow().last().is_some_and(|(set, _, _)| set.contains(&name)))
+}
+
+/// Where a foreign name lives (diagnostic).
+pub fn foreign_kind(name: u32) -> &'static str {
+    if is_aux(name) {
+        return "aux";
+    }
+    if is_deferred(name) {
+        return "deferred";
+    }
+    FRAMES.with(|f| {
+        let f = f.borrow();
+        if f.iter().rev().skip(1).any(|(set, _, _)| set.contains(&name)) {
+            "outer_query"
+        } else {
+            "closed"
+        }
+    })
+}
+
+/// Whether `name` is a frame the innermost query is chasing.
+pub fn frame_open(name: u32) -> bool {
+    FRAMES.with(|f| f.borrow().last().is_some_and(|(set, _, _)| set.contains(&name)))
+}
+
+/// Set the frame `name`'s equation aside until the system of a frame open
+/// above it is solved: `body` holds that frame.
+pub fn defer_frame(name: u32, body: InferredType) {
+    crate::util::ghost_stats::count("solver.frame.deferred");
+    DEFERRED.with(|d| d.borrow_mut().insert(name, body));
+    FRAMES.with(|f| {
+        if let Some((_, _, deferred)) = f.borrow_mut().last_mut() {
+            deferred.push(name);
+        }
+    });
+}
+
+pub fn is_deferred(name: u32) -> bool {
+    DEFERRED.with(|d| d.borrow().contains_key(&name))
+}
+
+/// An unknown set aside for a later system: an aux or a deferred frame.
+fn is_unknown(name: u32) -> bool {
+    is_aux(name) || is_deferred(name)
+}
+
+/// The live unknowns set aside (aux and deferred frames), each with the
+/// names its equation holds other than its own.
+fn live_unknowns() -> Vec<(u32, Vec<u32>)> {
+    let mut v: Vec<(u32, Vec<u32>)> = AUX.with(|a| a.borrow().iter().map(|(k, x)| (*k, aux_names(x))).collect());
+    DEFERRED.with(|d| v.extend(d.borrow().iter().map(|(k, b)| (*k, b.passes_named().into_iter().filter(|n| n != k).collect()))));
+    v.sort_by_key(|(k, _)| *k);
+    v
+}
+
+fn aux_names(a: &Aux) -> Vec<u32> {
+    let mut n = a.base.passes_named();
+    if let AuxOp::Extend { value: Some(v), .. } = &a.op {
+        n.extend(v.passes_named());
+    }
+    n
 }
 
 /// A fresh aux unknown for `op` on `base`, held by name.
@@ -152,6 +247,7 @@ pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
     crate::util::ghost_stats::count(match op {
         AuxOp::Extend { .. } => "solver.aux.extend",
         AuxOp::Project(_) => "solver.aux.project",
+        AuxOp::Send(_) => "solver.aux.send",
     });
     AUX.with(|a| a.borrow_mut().insert(name, Aux { base, op }));
     InferredType::pending(name, None)
@@ -170,19 +266,17 @@ pub fn aux_of(name: u32) -> Option<Aux> {
 /// order met.
 pub fn aux_reached(t: &InferredType) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new();
-    let mut stack: Vec<u32> = t.passes_named().into_iter().filter(|n| is_aux(*n)).collect();
+    let mut stack: Vec<u32> = t.passes_named().into_iter().filter(|n| is_unknown(*n)).collect();
     while let Some(n) = stack.pop() {
         if out.contains(&n) {
             continue;
         }
         out.push(n);
-        if let Some(a) = aux_of(n) {
-            let mut more = a.base.passes_named();
-            if let AuxOp::Extend { value: Some(v), .. } = &a.op {
-                more.extend(v.passes_named());
-            }
-            stack.extend(more.into_iter().filter(|m| is_aux(*m)));
-        }
+        let more = match aux_of(n) {
+            Some(a) => aux_names(&a),
+            None => DEFERRED.with(|d| d.borrow().get(&n).map(InferredType::passes_named).unwrap_or_default()),
+        };
+        stack.extend(more.into_iter().filter(|m| is_unknown(*m)));
     }
     out
 }
@@ -193,30 +287,74 @@ pub fn aux_reached(t: &InferredType) -> Vec<u32> {
 /// solver: the frame's least value, and each aux unknown's. `Foreign`
 /// when the body or an aux it reaches holds a frame still open above.
 pub fn solve_frame(name: u32, body: &InferredType) -> Result<(Option<InferredType>, Vec<(u32, Option<InferredType>)>), Unspelled> {
-    let live: Vec<(u32, Aux)> = AUX.with(|a| {
-        let mut v: Vec<(u32, Aux)> = a.borrow().iter().map(|(k, x)| (*k, x.clone())).collect();
-        v.sort_by_key(|(k, _)| *k);
-        v
-    });
-    let names_of = |a: &Aux| {
-        let mut n = a.base.passes_named();
-        if let AuxOp::Extend { value: Some(v), .. } = &a.op {
-            n.extend(v.passes_named());
+    let inside = system(name, body);
+    let auxes: Vec<(u32, Aux)> = AUX.with(|a| inside.iter().filter_map(|k| a.borrow().get(k).map(|x| (*k, x.clone()))).collect());
+    let frames: Vec<(u32, InferredType)> = DEFERRED.with(|d| inside.iter().filter_map(|k| d.borrow().get(k).map(|b| (*k, b.clone()))).collect());
+    let mut eqs = vec![Equation { name, term: EqTerm::Body(body) }];
+    eqs.extend(frames.iter().map(|(k, b)| Equation { name: *k, term: EqTerm::Body(b) }));
+    eqs.extend(auxes.iter().map(|(k, a)| Equation { name: *k, term: EqTerm::Aux(a) }));
+    let out = solve_frames(&eqs)?;
+    let mut it = out.into_iter();
+    let (_, frame) = it.next().expect("the frame's own equation");
+    Ok((frame, it.collect()))
+}
+
+/// The calls of the system of frame `name` (body `body`) whose cases are
+/// still to be filled, and every class the system's values name: the
+/// classes a receiver in it can be, before any call adds its own.
+pub fn system_sends(name: u32, body: &InferredType) -> (Vec<(u32, SendCall)>, std::collections::BTreeSet<String>) {
+    let inside = system(name, body);
+    let mut classes = std::collections::BTreeSet::new();
+    classes_in(body, &mut classes);
+    let mut sends = Vec::new();
+    for k in &inside {
+        if let Some(a) = aux_of(*k) {
+            classes_in(&a.base, &mut classes);
+            match a.op {
+                AuxOp::Extend { value: Some(v), .. } => classes_in(&v, &mut classes),
+                AuxOp::Send(call) => sends.push((*k, *call)),
+                AuxOp::Extend { value: None, .. } | AuxOp::Project(_) => {}
+            }
         }
-        n
-    };
-    // The aux of this system: reached from the body, and every live aux
-    // whose names are all of the system (a remembered answer may hold one
-    // the body no longer reaches).
-    let reached = aux_reached(body);
-    let mut inside: Vec<u32> = reached.clone();
+        if let Some(b) = DEFERRED.with(|d| d.borrow().get(k).cloned()) {
+            classes_in(&b, &mut classes);
+        }
+    }
+    (sends, classes)
+}
+
+/// Every class `t` names.
+pub fn classes_in(t: &InferredType, out: &mut std::collections::BTreeSet<String>) {
+    t.any_node(&mut |n| {
+        if let InferredType::ClassName(c) = n {
+            out.insert(c.clone());
+        }
+        false
+    });
+}
+
+/// Fill the cases of the call `name`.
+pub fn set_send_cases(name: u32, cases: Vec<(String, Option<InferredType>)>) {
+    AUX.with(|a| {
+        if let Some(Aux { op: AuxOp::Send(call), .. }) = a.borrow_mut().get_mut(&name) {
+            call.cases = cases;
+        }
+    });
+}
+
+/// The unknowns of the system of frame `name`.
+fn system(name: u32, body: &InferredType) -> Vec<u32> {
+    let live = live_unknowns();
+    // The unknowns of this system: reached from the body, and every live
+    // one whose names are all of the system (a remembered answer may hold
+    // one the body no longer reaches).
+    let mut inside: Vec<u32> = aux_reached(body);
     loop {
         let before = inside.len();
-        for (k, a) in &live {
+        for (k, ns) in &live {
             if inside.contains(k) {
                 continue;
             }
-            let ns = names_of(a);
             if !ns.is_empty() && ns.iter().all(|n| *n == name || inside.contains(n)) {
                 inside.push(*k);
             }
@@ -225,28 +363,19 @@ pub fn solve_frame(name: u32, body: &InferredType) -> Result<(Option<InferredTyp
             break;
         }
     }
-    let auxes: Vec<(u32, Aux)> = live.into_iter().filter(|(k, _)| inside.contains(k)).collect();
-    let mut eqs = vec![Equation { name, term: EqTerm::Body(body) }];
-    eqs.extend(auxes.iter().map(|(k, a)| Equation { name: *k, term: EqTerm::Aux(a) }));
-    let out = solve_frames(&eqs)?;
-    let mut it = out.into_iter();
-    let (_, frame) = it.next().expect("the frame's own equation");
-    Ok((frame, it.collect()))
+    inside.sort_unstable();
+    inside
 }
 
 /// The live aux unknowns that hold `name` (directly or through other aux).
 pub fn aux_holding(name: u32) -> Vec<u32> {
-    let live: Vec<(u32, Aux)> = AUX.with(|a| a.borrow().iter().map(|(k, x)| (*k, x.clone())).collect());
+    let live = live_unknowns();
     let mut out: Vec<u32> = Vec::new();
     loop {
         let before = out.len();
-        for (k, a) in &live {
+        for (k, ns) in &live {
             if out.contains(k) {
                 continue;
-            }
-            let mut ns = a.base.passes_named();
-            if let AuxOp::Extend { value: Some(v), .. } = &a.op {
-                ns.extend(v.passes_named());
             }
             if ns.iter().any(|n| *n == name || out.contains(n)) {
                 out.push(*k);
@@ -266,6 +395,12 @@ pub fn forget_aux(names: &[u32]) {
         let mut a = a.borrow_mut();
         for n in names {
             a.remove(n);
+        }
+    });
+    DEFERRED.with(|d| {
+        let mut d = d.borrow_mut();
+        for n in names {
+            d.remove(n);
         }
     });
 }
@@ -352,6 +487,18 @@ pub fn document(eqs: &[Equation<'_>]) -> Result<Value, Unspelled> {
                         "base": base,
                         "step": serde_json::to_value(step).map_err(|err| Unspelled::Refused(err.to_string()))?,
                     }}),
+                    AuxOp::Send(call) => {
+                        let mut arms = Vec::new();
+                        for (class, ret) in &call.cases {
+                            let then = match ret {
+                                Some(t) => spell.term(&ty(t)?)?,
+                                None => json!({ "ty": null }),
+                            };
+                            arms.push(json!({ "on": base, "isa": class, "then": then }));
+                        }
+                        arms.push(json!({ "on": base, "open": true, "then": spell.term(&ty(&InferredType::Unknown)?)? }));
+                        json!({ "case": arms })
+                    }
                 };
                 (format!("aux{}", e.name), term)
             }

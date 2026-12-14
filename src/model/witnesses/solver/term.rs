@@ -156,6 +156,9 @@ fn guard(v: &Value) -> Guard {
     if v.get("defined").is_some() {
         return Guard::Defined;
     }
+    if v.get("open").is_some() {
+        return Guard::Open;
+    }
     if let Some(r) = v.get("reftype").and_then(|c| c.as_str()) {
         return Guard::RefType(r.to_string());
     }
@@ -217,6 +220,16 @@ impl Parser<'_> {
                     v => self.term_v1(v)?,
                 };
                 Rc::new(Term::Extend(base, path, value))
+            }
+            "case" => {
+                // arms, each `then` where its guard may hold `on` the subject
+                let mut out = Vec::new();
+                for arm in a.as_array().ok_or("case arms")? {
+                    let on = self.term_v1(&arm["on"])?;
+                    let then = self.term_v1(&arm["then"])?;
+                    out.push(Rc::new(Term::When(on, guard(arm), then)));
+                }
+                join(out)
             }
             "project" => {
                 // the engine's ProjectionStep read out of the base

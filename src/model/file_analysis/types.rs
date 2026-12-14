@@ -1565,6 +1565,16 @@ impl InferredType {
         }
     }
 
+    /// Whether a receiver holding this may be a value nothing types: open,
+    /// or with an arm that is.
+    pub fn receiver_is_open(&self) -> bool {
+        match self.defined_part() {
+            Some(InferredType::Open(_) | InferredType::Unknown) => true,
+            Some(InferredType::Union(arms)) => arms.iter().any(|a| matches!(a, InferredType::Open(_) | InferredType::Unknown)),
+            Some(_) | None => false,
+        }
+    }
+
     /// The value once it is defined: an `Optional<T>`'s `T` (however
     /// nested), nothing for `Undef`, else the value itself. A receiver is
     /// read through this — the author may not have written the `defined`

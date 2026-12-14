@@ -1799,7 +1799,7 @@ impl QueryState {
             }
         };
         if let Some(v) = &v {
-            self.note_holder(v, taint, || Holder::FanOut(memo_key.clone()), || fan_out_name(&memo_key.0));
+            self.note_holder(v, || Holder::FanOut(memo_key.clone()), || fan_out_name(&memo_key.0));
         }
         let stored = self.remembered_taint(taint, cut, CutEntry::FanOut(memo_key.clone()));
         self.fan_out_memo
@@ -2065,25 +2065,22 @@ impl QueryState {
             .collect()
     }
 
-    /// Note a remembered answer under each open pass it holds by name. Only
-    /// one cut at or above a frame that has a name can hold one.
+    /// Note a remembered answer under each pass it holds by name, whatever
+    /// its taint: an answer holding a name is settled when the name closes.
     fn note_holder(
         &mut self,
         value: &ReducedValue,
-        taint: u32,
         holder: impl Fn() -> Holder,
         name: impl FnOnce() -> Option<crate::model::file_analysis::DefName>,
     ) {
-        let named = self.frame_names.keys().max().copied();
-        if let (Some(named), ReducedValue::Type(t)) = (named, value) {
-            if taint <= named {
-                let passes = t.passes_named();
-                if !passes.is_empty() {
-                    let id = self.holder_id(holder(), name);
-                    for pass in passes {
-                        self.holders.entry(pass).or_default().push(id);
-                    }
-                }
+        let passes = match value {
+            ReducedValue::Type(t) => t.passes_named(),
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => return,
+        };
+        if !passes.is_empty() {
+            let id = self.holder_id(holder(), name);
+            for pass in passes {
+                self.holders.entry(pass).or_default().push(id);
             }
         }
     }
@@ -2146,9 +2143,14 @@ impl QueryState {
     /// to go on with when the system is no whole equation (an operation
     /// with no term, a frame still open above): the aux unknowns that hold
     /// the frame read the top there, counted, never dropped.
-    fn solve_frame_system(&mut self, name: u32, result: ReducedValue, q: &ReducerQuery, rounds: bool) -> Result<ReducedValue, ReducedValue> {
+    fn solve_frame_system(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, name: u32, result: ReducedValue, q: &ReducerQuery, rounds: bool) -> Result<ReducedValue, ReducedValue> {
         use super::solver::engine as eng;
         let count = |what: &str| crate::util::ghost_stats::count(&format!("solver.frame.{what}"));
+        // A frame set aside for an outer system answers its own name until
+        // that system is solved.
+        if eng::is_deferred(name) {
+            return Ok(result);
+        }
         let ReducedValue::Type(t) = &result else { return Err(result) };
         let holding = eng::aux_holding(name);
         // A frame that recurs outside any loop closes as its body's μ
@@ -2158,8 +2160,8 @@ impl QueryState {
             return Err(result);
         }
         let opaque = self.first_rounds.get(&name).map_or(Some("no_log"), |round| crate::model::file_analysis::round_opaque(name, *round));
-        let why = match opaque {
-            Some(why) => why.to_string(),
+        let why = match opaque.map(str::to_string).or_else(|| self.fill_sends(reg, bag, name, t, q).err()) {
+            Some(why) => why,
             None => match eng::solve_frame(name, t) {
                 Ok((frame, auxes)) => {
                     count("solved");
@@ -2182,7 +2184,13 @@ impl QueryState {
                     };
                     return Ok(frame.map_or_else(|| no_answer(q), ReducedValue::Type));
                 }
-                Err(eng::Unspelled::Foreign(_)) => "foreign".into(),
+                // The body holds a frame still open above: its equation is
+                // one of that frame's system, solved with it.
+                Err(eng::Unspelled::Foreign(p)) if p != name && (eng::frame_open(p) || eng::is_deferred(p)) => {
+                    eng::defer_frame(name, t.clone());
+                    return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+                }
+                Err(eng::Unspelled::Foreign(p)) => format!("foreign.{}", eng::foreign_kind(p)),
                 Err(eng::Unspelled::Copy) => "copy".into(),
                 Err(eng::Unspelled::Refused(_)) => "refused".into(),
             },
@@ -2199,6 +2207,51 @@ impl QueryState {
         eng::forget_aux(&holding);
         let t = t.rewrite(&mut |_| None, &mut |n| top(n)).unwrap_or_else(|| t.clone());
         Err(ReducedValue::Type(t))
+    }
+
+    /// Fill the cases of each call in the system of frame `name`: the call
+    /// dispatched on each class the system can reach, closed under what the
+    /// calls answer. `Err` with the reason where a case can't be had.
+    fn fill_sends(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, name: u32, body: &InferredType, q: &ReducerQuery) -> Result<(), String> {
+        use super::solver::engine as eng;
+        const CLASS_CAP: usize = 64;
+        let (sends, mut classes) = eng::system_sends(name, body);
+        if sends.is_empty() {
+            return Ok(());
+        }
+        let here = bag as *const WitnessBag as usize;
+        if sends.iter().any(|(_, c)| c.bag != here) {
+            return Err("send_foreign_bag".into());
+        }
+        let mut cases: Vec<std::collections::BTreeMap<String, Option<InferredType>>> = vec![Default::default(); sends.len()];
+        loop {
+            let mut grew = false;
+            for (i, (_, call)) in sends.iter().enumerate() {
+                let todo: Vec<String> = classes.iter().filter(|c| !cases[i].contains_key(*c)).cloned().collect();
+                for class in todo {
+                    if classes.len() > CLASS_CAP {
+                        return Err("send_classes".into());
+                    }
+                    let ret = reg
+                        .dispatch_invoke(bag, q, self, call.site, &call.callee, Some(InferredType::ClassName(class.clone())), call.args.clone(), call.exact, call.demand)
+                        // What answers through a frame still open reads the top.
+                        .map(|t| if t.names_a_pass() { InferredType::Unknown } else { t });
+                    if let Some(t) = &ret {
+                        let before = classes.len();
+                        eng::classes_in(t, &mut classes);
+                        grew |= classes.len() != before;
+                    }
+                    cases[i].insert(class, ret);
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        for ((k, _), cases) in sends.iter().zip(cases) {
+            eng::set_send_cases(*k, cases.into_iter().collect());
+        }
+        Ok(())
     }
 
     /// Close the pass `name` over `result`, the answer of the frame it
@@ -3867,10 +3920,16 @@ impl ReducerRegistry {
             let name = state.frame_names.remove(&pos);
             let result = match name {
                 Some(name) => {
-                    let result = state.solve_frame_system(name, result, q, false).unwrap_or_else(|v| v);
+                    let result = state.solve_frame_system(self, bag, name, result, q, false).unwrap_or_else(|v| v);
                     super::solver::engine::frame_closes(name);
                     state.end_rounds(name);
-                    state.close_pass(name, result, q)
+                    // A frame set aside for an outer system answers its own
+                    // name, which that system closes.
+                    if super::solver::engine::is_deferred(name) {
+                        result
+                    } else {
+                        state.close_pass(name, result, q)
+                    }
                 }
                 None => result,
             };
@@ -3942,6 +4001,9 @@ impl ReducerRegistry {
             pending.audit(q, &result, &state.settled(&effect), taint == Taint::CLEAN);
         }
         match (fold_key, taint) {
+            // An answer that names a pass is the pass's until it closes:
+            // nothing outlives the query holding a name.
+            (Some(_), _) if matches!(&*result, ReducedValue::Type(t) if t.names_a_pass()) => {}
             (Some(fk), Taint::CLEAN) => fold_memo_store(fk, q, &result, &state.settled(&effect), paid),
             (Some(fk), _) if own_cut => fold_memo_store(fk, q, &result, &state.settled(&effect), Paid { cut_under: Some(crate::util::query_budget::limits()), ..paid }),
             (Some(fold_key), Taint::PATH) if cut != Taint::TRUNCATED && !short => {
@@ -3958,7 +4020,7 @@ impl ReducerRegistry {
         if taint == Taint::PATH && q.attachment.asks_effects() {
             state.assumed.push((cut, memo_key.clone()));
         }
-        state.note_holder(&result, taint, || Holder::Answer(memo_key.clone()), || recursion_name(q));
+        state.note_holder(&result, || Holder::Answer(memo_key.clone()), || recursion_name(q));
         let stored = state.remembered_taint(taint, cut, CutEntry::Memo(memo_key.clone()));
         state.memo.insert(memo_key, (std::sync::Arc::clone(&result), effect, stored, node));
         QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
@@ -3986,11 +4048,11 @@ impl ReducerRegistry {
     /// solver takes the system whole, with no rounds and no depth bound. A
     /// system the solver cannot take answers the top (counted under
     /// `solver.frame.fallback.*`): nothing is guessed in rounds.
-    fn pass_rounds(&self, _bag: &WitnessBag, q: &ReducerQuery, pos: u32, first: ReducedValue, state: &mut QueryState) -> ReducedValue {
+    fn pass_rounds(&self, bag: &WitnessBag, q: &ReducerQuery, pos: u32, first: ReducedValue, state: &mut QueryState) -> ReducedValue {
         let Some(name) = state.frame_names.get(&pos).copied() else { return first };
-        match state.solve_frame_system(name, first, q, true) {
+        match state.solve_frame_system(self, bag, name, first, q, true) {
             Ok(solved) => solved,
-            Err(_) => ReducedValue::Type(InferredType::Unknown),
+            Err(body) => bailed(name, body),
         }
     }
 
@@ -6929,7 +6991,7 @@ impl ReducerRegistry {
             state.restore_answers_through(join, aside, false);
             return None;
         };
-        match state.solve_frame_system(name, ReducedValue::Type(body), q, true) {
+        match state.solve_frame_system(self, bag, name, ReducedValue::Type(body), q, true) {
             Ok(ReducedValue::Type(sol)) => {
                 crate::util::ghost_stats::count("solver.head.solved");
                 state.restore_answers_through(join, aside, true);
@@ -6940,10 +7002,14 @@ impl ReducerRegistry {
                 state.restore_answers_through(join, aside, true);
                 Some(recurring.iter().map(|_| None).collect())
             }
-            Err(_) => {
+            Err(body) => {
                 crate::util::ghost_stats::count("solver.head.fallback");
                 state.restore_answers_through(join, aside, false);
-                None
+                let at = match bailed(name, body) {
+                    ReducedValue::Type(t) => Some(t),
+                    ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                };
+                Some(recurring.iter().map(|_| at.clone()).collect())
             }
         }
     }
@@ -7140,7 +7206,17 @@ impl ReducerRegistry {
         {
             state.went_through_invocant();
         }
-        let recv = recv.map(|t| t.into_so_far().into_invocant());
+        // A receiver the solver holds by name: the call is a term of its
+        // system, a case per class the receiver may be.
+        let held_receiver = matches!(callee, Callee::Method { lookup: Lookup::Receiver, .. }) && recv.as_ref().is_some_and(holds_solver_name);
+        let held = match held_receiver {
+            true => recv.clone(),
+            false => None,
+        };
+        let recv = match held_receiver {
+            true => None,
+            false => recv.map(|t| t.into_so_far().into_invocant()),
+        };
         // Positional argument types up to the first spread; an operand that
         // types nothing holds its position as `Unknown`. A named argument
         // fills no place: the places after it count without it.
@@ -7194,6 +7270,22 @@ impl ReducerRegistry {
             }
         }
         let exact = args.is_some() && !spread;
+        if let Some(base) = held {
+            if arg_types.iter().any(InferredType::names_a_pass) {
+                crate::model::file_analysis::asked_unsolved_at(base.passes_named()[0], "send_args");
+                return None;
+            }
+            let call = super::solver::engine::SendCall {
+                site,
+                callee: callee.clone(),
+                args: arg_types,
+                exact,
+                demand,
+                bag: bag as *const WitnessBag as usize,
+                cases: Vec::new(),
+            };
+            return Some(super::solver::engine::mint_aux(base, super::solver::engine::AuxOp::Send(Box::new(call))));
+        }
         // A bare call in a body that elides the receiver: the class's member
         // (its own or inherited, in any file) hides every free function of
         // the name, with the class itself as the receiver.
@@ -7215,10 +7307,19 @@ impl ReducerRegistry {
         // A receiver lookup dispatches on each value the receiver may be,
         // with that arm as the receiver its method sees.
         match (callee, recv) {
-            (Callee::Method { lookup: Lookup::Receiver, .. }, Some(t)) => t
-                .join_over_arms(class_order(q), |arm| {
+            // A receiver that may be a value nothing types may run any
+            // method of the name: the call answers open beside what its known
+            // arms answer, as an untyped arm joins (and the same as a call on
+            // a receiver nothing types at all).
+            (Callee::Method { lookup: Lookup::Receiver, .. }, Some(t)) => {
+                let known = t.join_over_arms(class_order(q), |arm| {
                     self.dispatch_invoke(bag, q, state, site, callee, Some(arm.clone()), arg_types.clone(), exact, demand)
-                }),
+                });
+                match t.receiver_is_open() {
+                    true => Some(crate::model::file_analysis::join(&known.unwrap_or(InferredType::Unknown), &InferredType::Unknown, class_order(q))),
+                    false => known,
+                }
+            }
             (_, recv) => self.dispatch_invoke(bag, q, state, site, callee, recv, arg_types, exact, demand),
         }
     }
@@ -7810,6 +7911,11 @@ impl ReducerRegistry {
     fn receiver_ends(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, name: &str, t: &InferredType) -> Option<Ends> {
         const FAMILY_CAP: usize = 64;
         let ctx = q.context?;
+        // The classes a receiver held by name may be are its system's to
+        // say: the call may end any way.
+        if holds_solver_name(t) {
+            return None;
+        }
         let mut out: Option<Ends> = None;
         for arm in t.so_far().receiver_arms() {
             let class = arm.class_name()?;
@@ -8313,4 +8419,30 @@ enum IteratedPart {
 /// minimised graph, as `recursion::close_pass` reads every closed value.
 fn canonical(t: &InferredType, q: &ReducerQuery) -> InferredType {
     crate::model::file_analysis::close_passes(&[], &[t], &Default::default(), class_order(q)).pop().flatten().unwrap_or_else(|| t.clone())
+}
+
+/// What a frame the solver can't take answers: its body with its own name
+/// read as the top. The least value lies below it (the body is monotone in
+/// the name), and it is the same whichever question reached the frame first.
+fn bailed(name: u32, body: ReducedValue) -> ReducedValue {
+    match body {
+        ReducedValue::Type(t) => {
+            let top = |n: &InferredType| match n {
+                InferredType::Pending { pass, .. } if *pass == name => Some(InferredType::Unknown),
+                _ => None,
+            };
+            ReducedValue::Type(t.rewrite(&mut |_| None, &mut |n| top(n)).unwrap_or(t))
+        }
+        other @ (ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None) => other,
+    }
+}
+
+/// Whether `t` is, or has an arm that is, a name the solver holds bare.
+fn holds_solver_name(t: &InferredType) -> bool {
+    let held = |a: &InferredType| matches!(a, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && super::solver::engine::solves(*pass));
+    match t {
+        InferredType::Union(arms) => arms.iter().any(held),
+        InferredType::Optional(inner) | InferredType::Open(inner) | InferredType::Hopefully(inner) => holds_solver_name(inner),
+        t => held(t),
+    }
 }
