@@ -1101,13 +1101,22 @@ pub(crate) fn deref_operand_expr<'a>(node: Node<'a>) -> Option<Node<'a>> {
 }
 
 /// The deref `node` is the operand of (`@$r`, `@{ $r }`, `$r->@*`), if
-/// any.
+/// any. Only an ancestor that can hold a deref operand is asked for one
+/// (one reached through its `varname`, or a code/glob deref): asking every
+/// ancestor scans each one's children, which on a long list or a big
+/// block is a scan per variable inside it (XML::Twig: 47 s).
 pub(crate) fn deref_of<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> Option<Node<'t>> {
-    syn.ancestors(node).take(4).find(|&a| {
-        deref_operand_expr(a) == Some(node)
-            || (matches!(a.kind_of(), Kind::ArrayDerefExpression | Kind::HashDerefExpression)
-                && a.elements().next() == Some(node))
-    })
+    let mut below = node;
+    for a in syn.ancestors(node).take(4) {
+        let holds = below.is(Kind::Varname) || matches!(a.kind_of(), Kind::CodeDerefExpression | Kind::GlobDerefExpression);
+        if (holds && deref_operand_expr(a) == Some(node))
+            || (matches!(a.kind_of(), Kind::ArrayDerefExpression | Kind::HashDerefExpression) && a.elements().next() == Some(node))
+        {
+            return Some(a);
+        }
+        below = a;
+    }
+    None
 }
 
 /// Binds the variable spellings a place is written with. The reader knows
