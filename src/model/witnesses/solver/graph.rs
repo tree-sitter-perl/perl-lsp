@@ -1048,6 +1048,9 @@ impl Store {
                 break;
             }
         }
+        if cfg!(any(test, debug_assertions)) {
+            self.check_idempotent(&cells);
+        }
         self.close_rounds(&cells, roots, &rd.deps);
         self.core.stats.rounds += passes;
         passes
