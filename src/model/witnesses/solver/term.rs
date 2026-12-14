@@ -623,6 +623,7 @@ fn show_node(t: &T) -> String {
             Step::ESlot(f, at) => format!("[{f}:{at:?}]"),
             Step::W(h) => format!("<{h:?}>"),
             Step::P(p) => format!(".{p:?}"),
+            Step::Refs => ".refs".into(),
         }
     }
     let p = |p: &Vec<Step>| p.iter().map(st).collect::<String>();

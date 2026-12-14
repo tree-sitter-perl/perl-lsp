@@ -269,6 +269,11 @@ pub enum Step {
     W(Hop),
     /// An engine `ProjectionStep` (IR `project`), laid by `project_val`.
     P(PStep),
+    /// The references among the base's arms, nothing else of it: the one
+    /// value a `Values` read of a reference gives, as a cell of its own
+    /// keyed by the read's base (a site), so a list holding it closes as a
+    /// cycle through it.
+    Refs,
 }
 
 impl Step {
@@ -280,7 +285,7 @@ impl Step {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
             Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
             Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::Slot(_)) => true,
-            Step::Deref | Step::W(_) | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Other(_)) => false,
+            Step::Deref | Step::W(_) | Step::Refs | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Other(_)) => false,
         }
     }
 
@@ -574,6 +579,11 @@ pub struct Core {
     below_cap: Option<((usize, usize), u64)>,
     /// The containers a write makes below nothing (`vivify`), by site.
     viv_memo: HashMap<(N, Vec<Hop>, Option<N>, bool), N>,
+    /// Inside a settle: every cell made now must be named by a site key
+    /// (a memo over cells and the program's names), never minted per
+    /// evaluation, or the rounds see a new id for an equal value each time
+    /// and never stop (`done` checks it).
+    settling: bool,
     /// The program's keys and the longest list or index it names: positions
     /// outside them are `Far`, so the positions are a finite set.
     keys: HashSet<String>,
@@ -764,7 +774,14 @@ impl Store {
     /// `op_c(S_k) = op_c(S_{k-1}) <= S_k[c]`, no change. Each `S_k` is then
     /// the one full rounds compute (`SolveConfig::full_rounds` evaluates every cell
     /// every round, and `round_digest` lets the two be compared).
-    fn rounds(&mut self, mut cells: Vec<N>) -> u64 {
+    fn rounds(&mut self, cells: Vec<N>) -> u64 {
+        let outer = std::mem::replace(&mut self.core.settling, true);
+        let r = self.settle_rounds(cells);
+        self.core.settling = outer;
+        r
+    }
+
+    fn settle_rounds(&mut self, mut cells: Vec<N>) -> u64 {
         self.flush();
         if cells.is_empty() {
             return 0;
@@ -862,9 +879,30 @@ impl Store {
             dirty = next;
         }
         self.judge_mono(unmono);
+        if cfg!(any(test, debug_assertions)) {
+            self.check_idempotent(&cells);
+        }
         self.close_rounds(&cells, roots, &rd.deps);
         self.core.stats.rounds += rounds;
         rounds
+    }
+
+    /// I1 (Lean, identity laws): one more evaluation of every cell against
+    /// the settled store makes no cell and moves no value, ids included.
+    /// With every cell a site this is the equality stop the rounds test.
+    fn check_idempotent(&mut self, cells: &[N]) {
+        let made = self.core.ops.len();
+        for &c in cells {
+            if !self.live(c) {
+                continue;
+            }
+            let op = self.core.eval(&self.vals, c);
+            let now = self.core.get(&self.vals, c).clone();
+            let mut acc = now.clone();
+            self.core.join_into(&mut acc, &op);
+            assert!(acc == now, "a settled cell {c} moved on one more evaluation: {now:?} -> {acc:?}");
+        }
+        assert_eq!(self.core.ops.len(), made, "one more evaluation of a settled store made cells");
     }
 
     /// `op_c(S)`, the cells the evaluation read whole, and the cells it
@@ -1186,6 +1224,7 @@ impl Core {
             below_memo: HashMap::default(),
             below_cap: None,
             viv_memo: HashMap::default(),
+            settling: false,
             keys: HashSet::default(),
             l0: 0,
             stats: Stats::default(),
@@ -1209,6 +1248,15 @@ impl Core {
     }
 
     pub fn done(&mut self, v: Val) -> N {
+        if cfg!(any(test, debug_assertions)) {
+            assert!(!self.settling, "a constant minted inside a settle: cells made there must be site-keyed (`done_keyed`)");
+        }
+        self.done_keyed(v)
+    }
+
+    /// `done` for a site-keyed constructor (`atom`, `class`, `vivify`): its
+    /// memo names the cell by program names and cells, a finite alphabet.
+    fn done_keyed(&mut self, v: Val) -> N {
         let v = self.norm(v);
         self.push(Op::Const, v, true)
     }
@@ -1415,7 +1463,7 @@ impl Core {
             "Top" => self.top,
             "Never" => self.never,
             "Undef" => self.undef,
-            _ => self.done(Val { arms: vec![Arm::Atom(a.to_string())], ..Val::default() }),
+            _ => self.done_keyed(Val { arms: vec![Arm::Atom(a.to_string())], ..Val::default() }),
         };
         self.atom_memo.insert(a.to_string(), n);
         n
@@ -1425,7 +1473,7 @@ impl Core {
         if let Some(n) = self.class_memo.get(c) {
             return *n;
         }
-        let n = self.done(Val { arms: vec![Arm::Class(c.to_string())], ..Val::default() });
+        let n = self.done_keyed(Val { arms: vec![Arm::Class(c.to_string())], ..Val::default() });
         self.class_memo.insert(c.to_string(), n);
         n
     }
@@ -1678,7 +1726,7 @@ impl Core {
                     return Val { abs: Abs::Proven, ..v };
                 }
                 // what the read knows inline, joined with the slots it names
-                let (mut acc, mut ids) = self.read_val(&v, &st);
+                let (mut acc, mut ids) = self.read_val(&v, &st, b);
                 ids.sort_unstable();
                 ids.dedup();
                 for p in ids {
@@ -2192,7 +2240,15 @@ impl Core {
     /// The parts a read of `v` at `st` joins: what it knows inline (flags,
     /// arms it builds) and the slot cells it names, never forced and never
     /// minted.
-    pub fn read_val(&mut self, v: &Val, st: &Step) -> (Val, Vec<N>) {
+    ///
+    /// `v` is the value of cell `base`: a `Values` read names the
+    /// references of `base` by their site (`Step::Refs`), never by a cell
+    /// made for the value read.
+    fn read_val(&mut self, v: &Val, st: &Step, base: N) -> (Val, Vec<N>) {
+        if let Step::Refs = st {
+            let arms = v.arms.iter().filter(|a| matches!(a, Arm::Seq { form: 0, .. } | Arm::Hash { form: 0, .. })).cloned().collect();
+            return (self.norm(Val { arms, ..Val::default() }), vec![]);
+        }
         let mut out = Parts::default();
         if v.top {
             out.top();
@@ -2212,7 +2268,7 @@ impl Core {
             out.hope();
         }
         if let Step::P(ps) = st {
-            let (pv, ns) = self.project_val(v, ps);
+            let (pv, ns) = self.project_val(v, ps, base);
             if !out.absent {
                 return (pv, ns);
             }
@@ -2365,7 +2421,7 @@ impl Core {
         out
     }
 
-    fn project_val(&mut self, v: &Val, ps: &PStep) -> (Val, Vec<N>) {
+    fn project_val(&mut self, v: &Val, ps: &PStep, base: N) -> (Val, Vec<N>) {
         let mut out = Parts::default();
         if matches!(ps, PStep::HashKey(_) | PStep::ArrayIndex(_)) {
             if v.abs.undef() {
@@ -2421,11 +2477,11 @@ impl Core {
                 (Arm::Hash { form: 0, keys, rest }, PStep::Deref(_)) => out.arm(Arm::Hash { form: 1, keys: keys.clone(), rest: *rest }),
                 (Arm::Seq { form: 0, slots, rest, suffix }, PStep::Deref(_)) => out.arm(Arm::Seq { form: 1, slots: slots.clone(), rest: *rest, suffix: *suffix }),
                 (_, PStep::Values) => {
-                    let arm = self.values_arm(a);
+                    let arm = self.values_arm(a, base);
                     out.arm(arm)
                 }
                 (_, PStep::Slot(k)) => {
-                    let Arm::Seq { slots, rest, suffix, .. } = self.values_arm(a) else { continue };
+                    let Arm::Seq { slots, rest, suffix, .. } = self.values_arm(a, base) else { continue };
                     let (n, r, sf) = (slots.len(), rest as usize, suffix as usize);
                     let p = n - r - sf;
                     let k = *k as usize;
@@ -2457,11 +2513,15 @@ impl Core {
 
     /// `ProjectionStep::Values` of one arm: a list's values, a hash's pairs,
     /// any other value as the one value it is.
-    fn values_arm(&mut self, a: &Arm) -> Arm {
+    fn values_arm(&mut self, a: &Arm, base: N) -> Arm {
         match a {
-            // a reference (a list or hash by reference) is the one value it is
+            // a reference (a list or hash by reference) is the one value it
+            // is: every reference of the base is one cell, the base's
+            // `Refs` read (a one-value list of A or B is the values of [A]
+            // and of [B], exactly), so the cell is a site and a list that
+            // holds its own values closes as a cycle through it
             Arm::Seq { form: 0, .. } | Arm::Hash { form: 0, .. } => {
-                let n = self.done(Val { arms: vec![a.clone()], ..Val::default() });
+                let n = self.read(base, &[Step::Refs]);
                 Arm::Seq { form: 1, slots: vec![Slot { n }], rest: 0, suffix: 0 }
             }
             Arm::Seq { slots, rest, suffix, .. } => Arm::Seq { form: 1, slots: slots.clone(), rest: *rest, suffix: *suffix },
@@ -2519,7 +2579,7 @@ impl Core {
             return Some(*n);
         }
         let v = self.vivify_val(vals, e, hops, vt, open)?;
-        let n = self.done(v);
+        let n = self.done_keyed(v);
         self.viv_memo.insert(key, n);
         Some(n)
     }

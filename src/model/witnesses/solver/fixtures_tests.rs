@@ -244,3 +244,11 @@ fn engine_types_round_trip_through_the_solver() {
         assert_eq!(back.as_ref(), Some(&t), "{j}");
     }
 }
+#[test]
+fn values_of_a_self_joined_list_settle() {
+    check("hoist-values", 0)
+}
+#[test]
+fn values_of_a_list_holding_its_own_first_value_close() {
+    check("values-of-own-ref", 0)
+}
