@@ -1029,6 +1029,30 @@ pub fn close_pass(
     Closed { value, holders }
 }
 
+/// Close several passes at once, each over a value that names none of
+/// them: every holder is read once, on one graph, instead of once per pass
+/// it holds. The values are the solver's answers for its aux unknowns.
+pub fn close_passes(passes: &[(u32, Option<InferredType>)], holders: &[&InferredType], names: &Naming, order: &dyn TypeOrder) -> Vec<Option<InferredType>> {
+    let mut ignore = |_: &dyn Fn() -> Widening| {};
+    let mut g = Graph::new(order, &mut ignore);
+    let mut roots = Vec::new();
+    for (pass, body) in passes {
+        let node = g.push(Source::Term(body.clone().unwrap_or_else(nothing), None));
+        g.env.insert(*pass, node);
+        roots.push(node);
+    }
+    let held: Vec<usize> = holders.iter().map(|h| g.term_node(h, None)).collect();
+    for (&h, name) in held.iter().zip(&names.holders) {
+        g.name(h, name.as_ref());
+    }
+    roots.extend(&held);
+    let Some(settled) = g.settle(&roots) else {
+        return vec![Some(InferredType::Unknown); held.len()];
+    };
+    let mut read = Readback::new(&g, &settled);
+    held.iter().map(|&h| Some(read.value(settled.class[h])).filter(|t| *t != nothing())).collect()
+}
+
 /// The canonical recursion of each def of `defs`, which a rewrite changed:
 /// two of its shapes may now be the same value.
 pub(super) fn recanon(defs: &Shared<InferredType>, of: &Recursion) -> Vec<InferredType> {

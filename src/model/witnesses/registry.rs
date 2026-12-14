@@ -2165,9 +2165,7 @@ impl QueryState {
                     count("solved");
                     let closing = Closing::of(q);
                     let solved: Vec<u32> = auxes.iter().map(|(k, _)| *k).collect();
-                    for (k, sol) in auxes {
-                        self.close_pass_over(k, sol, &closing, None);
-                    }
+                    self.close_aux_over(auxes, &closing);
                     eng::forget_aux(&solved);
                     // Where the body's own μ is the least value, the answer
                     // is spelled the way every other recursion is (one
@@ -2190,17 +2188,15 @@ impl QueryState {
             },
         };
         count(&format!("fallback.{why}"));
-        // The aux unknowns over this frame have no equation now: each reads
-        // the top, in the value and in every remembered answer that holds it.
-        let closing = Closing::of(q);
-        for &k in &holding {
-            self.close_pass_over(k, Some(InferredType::Unknown), &closing, None);
-        }
-        eng::forget_aux(&holding);
         let top = |t: &InferredType| match t {
             InferredType::Pending { pass, .. } if holding.contains(pass) => Some(InferredType::Unknown),
             _ => None,
         };
+        // The aux unknowns over this frame have no equation now: each reads
+        // the top, in the value and in every remembered answer that holds it.
+        let closing = Closing::of(q);
+        self.close_aux_over(holding.iter().map(|&k| (k, Some(InferredType::Unknown))).collect(), &closing);
+        eng::forget_aux(&holding);
         let t = t.rewrite(&mut |_| None, &mut |n| top(n)).unwrap_or_else(|| t.clone());
         Err(ReducedValue::Type(t))
     }
@@ -2215,6 +2211,41 @@ impl QueryState {
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) => return result,
         };
         self.close_pass_over(name, body, &Closing::of(q), recursion_name(q)).map_or_else(|| no_answer(q), ReducedValue::Type)
+    }
+
+    /// Close the solved aux unknowns `auxes` over every remembered answer
+    /// that holds any of them, reading each such answer once.
+    fn close_aux_over(&mut self, auxes: Vec<(u32, Option<InferredType>)>, closing: &Closing) {
+        if auxes.is_empty() {
+            return;
+        }
+        let names: Vec<u32> = auxes.iter().map(|(k, _)| *k).collect();
+        let mut holders: Vec<u32> = names.iter().flat_map(|k| self.holders.remove(k).unwrap_or_default()).collect();
+        holders.sort_unstable();
+        holders.dedup();
+        let mut held: Vec<(u32, std::sync::Arc<ReducedValue>)> = Vec::new();
+        for &id in &holders {
+            if let Some(value) = self.holder_value(id).filter(|v| matches!(&***v, ReducedValue::Type(t) if t.passes_named().iter().any(|p| names.contains(p)))) {
+                held.push((id, std::sync::Arc::clone(value)));
+            }
+        }
+        if held.is_empty() {
+            return;
+        }
+        let values: Vec<&InferredType> = held
+            .iter()
+            .filter_map(|(_, v)| match &**v {
+                ReducedValue::Type(t) => Some(t),
+                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            })
+            .collect();
+        let naming = crate::model::file_analysis::Naming {
+            answer: None,
+            holders: held.iter().map(|&(id, _)| self.holder_names[id as usize].clone()).collect(),
+        };
+        let now = crate::model::file_analysis::close_passes(&auxes, &values, &naming, closing.order);
+        let outer: Vec<u32> = auxes.iter().filter_map(|(_, b)| b.as_ref()).flat_map(InferredType::passes_named).collect();
+        self.settle_holders(&held, now, closing, &outer);
     }
 
     fn close_pass_over(
@@ -2234,12 +2265,7 @@ impl QueryState {
         holders.dedup();
         let mut held: Vec<(u32, std::sync::Arc<ReducedValue>)> = Vec::new();
         for &id in &holders {
-            let value = match &self.holder_table[id as usize] {
-                Holder::Answer(key) => self.memo.get(key).map(|(v, _, _, _)| v),
-                Holder::FanOut(key) => self.fan_out_memo.get(key).map(|(v, _, _)| v),
-                Holder::Candidate(i) => self.unsettled_candidates[*i].as_ref().map(|c| &c.value),
-            };
-            if let Some(value) = value.filter(|v| matches!(&***v, ReducedValue::Type(t) if t.passes_named().contains(&name))) {
+            if let Some(value) = self.holder_value(id).filter(|v| matches!(&***v, ReducedValue::Type(t) if t.passes_named().contains(&name))) {
                 held.push((id, std::sync::Arc::clone(value)));
             }
         }
@@ -2261,7 +2287,22 @@ impl QueryState {
         // The value may itself hold a pass open above this one, and then so
         // does each holder now.
         let outer = closed.value.as_ref().map(InferredType::passes_named).unwrap_or_default();
-        for (&(id, _), now) in held.iter().zip(closed.holders) {
+        self.settle_holders(&held, closed.holders, closing, &outer);
+        closed.value
+    }
+
+    fn holder_value(&self, id: u32) -> Option<&std::sync::Arc<ReducedValue>> {
+        match &self.holder_table[id as usize] {
+            Holder::Answer(key) => self.memo.get(key).map(|(v, _, _, _)| v),
+            Holder::FanOut(key) => self.fan_out_memo.get(key).map(|(v, _, _)| v),
+            Holder::Candidate(i) => self.unsettled_candidates[*i].as_ref().map(|c| &c.value),
+        }
+    }
+
+    /// Store each holder's closed value, and file it under the passes it
+    /// still holds.
+    fn settle_holders(&mut self, held: &[(u32, std::sync::Arc<ReducedValue>)], now: Vec<Option<InferredType>>, closing: &Closing, outer: &[u32]) {
+        for (&(id, _), now) in held.iter().zip(now) {
             let now = std::sync::Arc::new(now.map_or(ReducedValue::None, ReducedValue::Type));
             match &self.holder_table[id as usize] {
                 Holder::Answer(key) => {
@@ -2288,11 +2329,10 @@ impl QueryState {
                     }
                 }
             }
-            for &pass in &outer {
+            for &pass in outer {
                 self.holders.entry(pass).or_default().push(id);
             }
         }
-        closed.value
     }
 
     /// An answer leaving the query names no pass: each pass closes over
@@ -3947,13 +3987,13 @@ impl ReducerRegistry {
         // The body chased once is the frame's equation: the solver takes
         // the system whole, with no rounds and no depth bound.
         let first = match state.frame_names.get(&pos).copied() {
-            Some(name) => match state.solve_frame_system(name, first, q, true) {
+            Some(name) => match crate::util::ghost_stats::timed("solver.frame.try", || state.solve_frame_system(name, first, q, true)) {
                 Ok(solved) => return solved,
                 Err(first) => first,
             },
             None => first,
         };
-        self.pass_rounds_solved(bag, q, pos, first, state)
+        crate::util::ghost_stats::timed("solver.frame.rounds", || self.pass_rounds_solved(bag, q, pos, first, state))
     }
 
     fn pass_rounds_solved(&self, bag: &WitnessBag, q: &ReducerQuery, pos: u32, first: ReducedValue, state: &mut QueryState) -> ReducedValue {
@@ -6815,9 +6855,9 @@ impl ReducerRegistry {
                 }
                 recurring.iter().map(|_| None).collect()
             }
-            Some((join, seed)) => match self.solve_loop_head(bag, q, state, join, &seed, &recurring, read, sole_witness) {
+            Some((join, seed)) => match crate::util::ghost_stats::timed("solver.head.try", || self.solve_loop_head(bag, q, state, join, &seed, &recurring, read, sole_witness)) {
                 Some(solved) => solved,
-                None => self.loop_head_rounds(bag, q, state, join, seed, &recurring, read, sole_witness),
+                None => crate::util::ghost_stats::timed("solver.head.rounds", || self.loop_head_rounds(bag, q, state, join, seed, &recurring, read, sole_witness)),
             },
         };
         for ((w, _, _), resolved) in recurring.into_iter().zip(resolved) {
@@ -8248,3 +8288,5 @@ enum IteratedPart {
     Element,
     Key,
 }
+
+
