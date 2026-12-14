@@ -2197,3 +2197,4 @@ fn a_deref_of_a_maybe_undef_ref_reads_the_empty_container_there() {
     }
 }
 
+

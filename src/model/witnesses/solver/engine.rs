@@ -776,4 +776,24 @@ mod tests {
         let out = solve_frames(&[Equation { name: 1, term: EqTerm::Body(&a) }, Equation { name: 2, term: EqTerm::Body(&b) }]).expect("spelled");
         assert_eq!(out[0].1, out[1].1, "{out:?}");
     }
+
+    /// A list that takes a held name for one value while the frame it was
+    /// chasing is set aside for an outer system keeps that assumption until
+    /// the OUTER system solves: setting the frame aside, or another group
+    /// giving up, checks nothing and forgets nothing of it (Lean, 0ab9697).
+    #[test]
+    fn a_one_value_assumption_in_a_deferred_frame_waits_for_the_outer_solve() {
+        let list = ty(json!({ "Sequence": { "form": 1, "layout": null, "slots": { "Def": ["String", "String"] } } }));
+        let one = ty(json!("String"));
+        for (outer, holds) in [(Some(list), false), (Some(one), true)] {
+            let _scope = Scope::enter();
+            // chasing inner frame 8, a list met outer frame 7 held as an entry
+            assume_one_value(7);
+            defer_frame(8, ty(hold(7)));
+            forget_one_values(&[9]);
+            assert_eq!(one_values_hold(&[(8, None), (7, outer.clone())]), holds, "{outer:?}");
+            // checked once: the assumption is gone
+            assert!(one_values_hold(&[(7, outer)]));
+        }
+    }
 }
