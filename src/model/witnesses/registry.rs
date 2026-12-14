@@ -1599,6 +1599,9 @@ pub(super) struct QueryState {
     /// into `holder_table`: when it closes, each hold becomes the pass's
     /// value (`close_pass`).
     holders: std::collections::HashMap<u32, Vec<u32>, super::FixedState>,
+    /// The value of each unknown a system has solved (or topped): a value
+    /// still in hand that names one reads it there, whichever frame asked.
+    settled: std::collections::HashMap<u32, Option<InferredType>, super::FixedState>,
     /// Each remembered answer that has held a pass, once, so a pass's list
     /// is a list of small ids that dedup without hashing a key.
     holder_table: Vec<Holder>,
@@ -2045,6 +2048,7 @@ impl QueryState {
         if eng::is_deferred(name) {
             return Ok(result);
         }
+        let result = self.read_settled(result, q);
         let ReducedValue::Type(t) = &result else { return Err(result) };
         let holding = eng::aux_holding(name);
         // A frame that recurs outside any loop closes as its body's μ
@@ -2182,12 +2186,30 @@ impl QueryState {
         self.close_pass_over(name, body, &Closing::of(q), recursion_name(q)).map_or_else(|| no_answer(q), ReducedValue::Type)
     }
 
+    /// `result` with each unknown it names that a system has settled read
+    /// as its value: an answer in hand when its system was solved elsewhere
+    /// (an outer head's solve settles the nested frames deferred into it).
+    fn read_settled(&self, result: ReducedValue, q: &ReducerQuery) -> ReducedValue {
+        let ReducedValue::Type(t) = &result else { return result };
+        let named: Vec<(u32, Option<InferredType>)> =
+            t.passes_named().into_iter().filter_map(|p| self.settled.get(&p).map(|v| (p, v.clone()))).collect();
+        if named.is_empty() {
+            return result;
+        }
+        let naming = crate::model::file_analysis::Naming { answer: None, holders: vec![None] };
+        match crate::model::file_analysis::close_passes(&named, &[t], &naming, class_order(q)).pop().flatten() {
+            Some(t) => ReducedValue::Type(t),
+            None => no_answer(q),
+        }
+    }
+
     /// Close the solved aux unknowns `auxes` over every remembered answer
     /// that holds any of them, reading each such answer once.
     fn close_aux_over(&mut self, auxes: Vec<(u32, Option<InferredType>)>, closing: &Closing) {
         if auxes.is_empty() {
             return;
         }
+        self.settled.extend(auxes.iter().cloned());
         let names: Vec<u32> = auxes.iter().map(|(k, _)| *k).collect();
         let mut holders: Vec<u32> = names.iter().flat_map(|k| self.holders.remove(k).unwrap_or_default()).collect();
         holders.sort_unstable();
@@ -2483,6 +2505,7 @@ impl QueryState {
             first_rounds: Default::default(),
             passes_named: 0,
             holders: Default::default(),
+            settled: Default::default(),
             holder_table: Vec::new(),
             holder_names: Vec::new(),
             holder_ids: Default::default(),
@@ -3661,6 +3684,7 @@ impl ReducerRegistry {
             // A frame whose value was held by name beneath it (its own
             // cycle, a join's arms chased round it) closes over the name:
             // each hold is a back-reference to the answer.
+            let result = state.read_settled(result, q);
             let name = state.frame_names.remove(&pos);
             let result = match name {
                 Some(name) => {
@@ -6611,27 +6635,23 @@ impl ReducerRegistry {
             state.restore_answers_through(join, aside, false);
             return None;
         };
-        match state.solve_frame_system(self, bag, name, ReducedValue::Type(body), q, true) {
-            Ok(ReducedValue::Type(sol)) => {
-                crate::util::ghost_stats::count("solver.head.solved");
-                state.restore_answers_through(join, aside, true);
-                Some(recurring.iter().map(|_| Some(sol.clone())).collect())
-            }
-            Ok(_) => {
-                crate::util::ghost_stats::count("solver.head.solved");
-                state.restore_answers_through(join, aside, true);
-                Some(recurring.iter().map(|_| None).collect())
-            }
-            Err(body) => {
-                crate::util::ghost_stats::count("solver.head.fallback");
-                state.restore_answers_through(join, aside, false);
-                let at = match bailed(name, body) {
+        let (solved, at) = match state.solve_frame_system(self, bag, name, ReducedValue::Type(body), q, true) {
+            Ok(ReducedValue::Type(sol)) => (true, Some(sol)),
+            Ok(_) => (true, None),
+            Err(body) => (
+                false,
+                match bailed(name, body) {
                     ReducedValue::Type(t) => Some(t),
                     ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
-                };
-                Some(recurring.iter().map(|_| at.clone()).collect())
-            }
-        }
+                },
+            ),
+        };
+        crate::util::ghost_stats::count(if solved { "solver.head.solved" } else { "solver.head.fallback" });
+        state.restore_answers_through(join, aside, solved);
+        // Every remembered answer that holds the head's name holds its
+        // value, which the head now has.
+        state.close_aux_over(vec![(name, at.clone())], &Closing::of(q));
+        Some(recurring.iter().map(|_| at.clone()).collect())
     }
 
     /// Materialize `att` under `q`'s point and context, in an opaque frame:
