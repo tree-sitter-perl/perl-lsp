@@ -2225,14 +2225,24 @@ impl Core {
             *acc = Val { open: true, abs, arms: vec![], never: false, top: true };
             return;
         }
-        acc.open |= v.open;
-        acc.never |= v.never;
-        acc.abs = acc.abs.join(v.abs);
-        if acc.open {
-            acc.abs = acc.abs.without_undef();
-        }
-        for a in &v.arms {
-            self.insert_arm(&mut acc.arms, a.clone());
+        // the join's identity takes the other side whole where its arms are
+        // a join's already: one arm, or arms in order (only a join sorts)
+        if acc.is_bottom() && !acc.never && (v.arms.len() < 2 || v.arms.is_sorted_by(|a, b| a.key_cmp(b).is_lt())) {
+            let mut w = v.clone();
+            if w.open {
+                w.abs = w.abs.without_undef();
+            }
+            *acc = w;
+        } else {
+            acc.open |= v.open;
+            acc.never |= v.never;
+            acc.abs = acc.abs.join(v.abs);
+            if acc.open {
+                acc.abs = acc.abs.without_undef();
+            }
+            for a in &v.arms {
+                self.insert_arm(&mut acc.arms, a.clone());
+            }
         }
         // width is a rule of the join: every value is in the form it prints in
         if acc.arms.len() > self.cfg.width_cap {
@@ -2252,14 +2262,15 @@ impl Core {
             }
             match hit {
                 Some((i, j)) => {
-                    out.swap_remove(i);
+                    // in order, so the place `t` goes is a search away
+                    out.remove(i);
                     t = j;
                 }
                 None => break,
             }
         }
-        out.push(t);
-        out.sort_by(|a, b| a.key_cmp(b));
+        let at = out.partition_point(|a| a.key_cmp(&t).is_lt());
+        out.insert(at, t);
     }
 
     fn slot_join(&mut self, a: Slot, b: Slot) -> Slot {
