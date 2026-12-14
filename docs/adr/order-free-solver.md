@@ -52,12 +52,7 @@ answer, the wider reading; the engine's "no answer" never enters as bottom.
 
 ## The switch
 
-Today a cyclic group is answered by rounds the chase drives: a recurring
-frame is chased again seeded with its answer so far (`pass_rounds`), a loop
-head's recurring arms likewise (`rechase_recurring`), nested at most
-`MAX_PASS_NESTING` deep, cut at `MAX_LOOP_PASSES`, and ended early by
-`round_stops`. The answer depends on which question entered the group. The
-switch replaces all of it with one rule:
+A cyclic group is answered by the solver alone; there are no rounds.
 
 - **Unknowns.** Every name a hold can carry: a recurring frame's and a
   recurring loop head's.
@@ -65,17 +60,29 @@ switch replaces all of it with one rule:
   once, with every open name held without a copy. The chase's answer is the
   equation.
 - **An operation on a held value is a term, never a drop.** A part read is a
-  hold of the part (`Pending { part }`). A write laid on a held value, a
-  spread of one, and any other operation that needs the value make an
-  auxiliary unknown whose equation is the operation over its operands (the
-  solver's `extend` / `project` terms). An operation the solver cannot spell
-  answers the top (`Unknown`) and is counted; it is never silently dropped.
-- **Groups.** The chase's own stack is the depth-first search: a name held
-  below the frame that opened it joins that frame's group, and the group is
-  solved, as one system, when its outermost frame closes. Every key of the
-  group is memoised with its solved answer.
-- **Deleted.** Pass rounds, loop rounds, round stops, the nesting and pass
-  caps, the seeds, and `Pending::so_far`.
+  hold of the part (`Pending { part }`). A write laid on a held value makes
+  an auxiliary unknown (`extend`), a part read through a join a `project`, a
+  method call on a held receiver a case term over every class the system can
+  reach, closed under what the calls answer (`send`; past 64 classes the
+  group bails). A list entry holding a held name is taken for one value and
+  checked once solved: a solution that is a list of values bails the group.
+- **Groups.** A frame whose body names a frame still open above it defers
+  its equation into that frame's system, so nested loop heads and mutually
+  recursive subs are one system, solved when the outermost frame closes. An
+  answer that names a pass is never memoised.
+- **Bail.** A group the solver cannot take answers its body with its own
+  name read as the top (`registry::bailed`; counted under
+  `solver.frame.fallback.*` / `solver.head.fallback`). The least value lies
+  below it, and it does not depend on which question reached the group.
+- **Spelling.** A solved frame reads back off its minimised graph, absence
+  on the slot and outermost (`Ty::hope_outermost`), so one value has one
+  spelling whichever system solved it.
+- **Deleted.** Pass rounds, loop-head rounds, round stops, the nesting bound.
+
+Still rounds-like: the slot-writes iteration of extension lowering
+(`MAX_LOOP_PASSES`). Precision given up for now: a spread of a held list
+(`TODO(held-list-splice)`) and a read that meets an open frame with no name
+held (`TODO(solver-cycle-none)`) both read the top.
 
 Conditions the proofs put on it (Bekić plus uniqueness of the least fixed
 point; `PORT-CHECKLIST.md`):
@@ -94,14 +101,6 @@ point; `PORT-CHECKLIST.md`):
   part read falls back to is the absence-inclusive `~Top`.
 - An edit to a fact the index delivers late resets every reader of it,
   transitively, to the bottom before the group is solved again.
-
-The census (`solver.shadow.*` under ghost stats) solves each recurring frame's
-first answer beside the rounds. On the eq set (240 files): of about 214 root
-frames, 197 answer as the rounds do. 7 are wider: the rounds drop absence under
-open, and the solver keeps it (the lattice rule above). 9 are narrower, all in
-one class: the first chase drops a read of a held value (a spread of the
-frame's own hash, a write onto it). Making those reads terms is the next
-layer, and it comes before the switch.
 
 ## Knobs
 

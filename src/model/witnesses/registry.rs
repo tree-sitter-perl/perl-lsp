@@ -1590,9 +1590,8 @@ pub(super) struct QueryState {
     /// The name a frame's value is held by beneath it, by its path
     /// position: what its own cycle answers, and its passes' seeds carry.
     frame_names: std::collections::HashMap<u32, u32, super::FixedState>,
-    /// The mark of each named pass's first round (`round_begins`), while
-    /// the rounds' questions are logged (`loop_stops`): the frame's first
-    /// answer, from where its name was first handed out.
+    /// The mark of each named pass's first chase (`round_begins`): what
+    /// it asked of the pass decides whether its answer is an equation.
     first_rounds: std::collections::HashMap<u32, u64, super::FixedState>,
     /// How many passes this query has named (`name_pass`).
     passes_named: u32,
@@ -1687,28 +1686,6 @@ impl<'a> Closing<'a> {
     }
 }
 
-/// What the value `q` asks for is the value of, read against `q`'s own bag.
-/// The passes `q`'s arguments and receiver hold by name. A binder that
-/// names one ties the frame to that pass whatever its answer does with the
-/// value, so naming one is a read of the binder: under another receiver or
-/// other arguments the frame nests in other passes.
-pub(super) fn passes_named_by_binders(q: &ReducerQuery) -> Vec<u32> {
-    let keyed = q.keyed();
-    let of = |ts: &mut dyn Iterator<Item = &InferredType>| -> Vec<u32> {
-        ts.filter(|t| t.names_a_pass()).flat_map(InferredType::passes_named).collect()
-    };
-    let mut named = of(&mut keyed.args.iter());
-    if !named.is_empty() {
-        q.read(super::Binders::ARGS);
-    }
-    let by_receiver = of(&mut keyed.receiver.iter());
-    if !by_receiver.is_empty() {
-        q.read(super::Binders::RECEIVER);
-    }
-    named.extend(by_receiver);
-    named
-}
-
 fn recursion_name(q: &ReducerQuery) -> Option<crate::model::file_analysis::DefName> {
     match q.context {
         Some(ctx) => q.attachment.recursion_name(ctx.symbols, ctx.file),
@@ -1727,12 +1704,6 @@ fn fan_out_name(key: &FanOutKey) -> Option<crate::model::file_analysis::DefName>
         }
         FanOut::Free { .. } => None,
     }
-}
-
-/// A pass's answer so far with its own holds closed: what a read into the
-/// pass reads, at any depth.
-fn settled_so_far(name: u32, so_far: &InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
-    crate::model::file_analysis::close_pass(name, Some(so_far), &[], &Default::default(), order).value
 }
 
 impl QueryState {
@@ -1950,16 +1921,6 @@ impl QueryState {
         self.fan_out_memo.extend(aside.fan_outs);
     }
 
-    /// A pass refused for depth: what the frame answers then depends on the
-    /// passes open around it, so its answer is cut at the outermost of them
-    /// and never remembered as the key's own.
-    fn refuse_pass(&mut self, q: &ReducerQuery) {
-        self.short = true;
-        if let Some(outermost) = self.passes_entangled(q).min() {
-            self.close_cut_at(outermost);
-        }
-    }
-
     /// A name for one fixpoint's recurrence, unlike any other this query
     /// hands out: an answer that outlives its pass in the memo holds a name
     /// no later pass binds.
@@ -1996,73 +1957,6 @@ impl QueryState {
         if self.first_rounds.remove(&name).is_some() {
             crate::model::file_analysis::pass_ends(name);
         }
-    }
-
-    /// Why the passes of `name` end at the round marked `round`, which
-    /// read `read` and leaves another value, `left`
-    /// (`docs/adr/cfg-tier.md` §When the rounds stop); `None`
-    /// when the next round is to run. `answers`: what the round answered.
-    pub(super) fn round_stops(
-        &self,
-        name: u32,
-        round: u64,
-        read: Option<&InferredType>,
-        left: Option<&InferredType>,
-        answers: &[&InferredType],
-        seen: &[Option<InferredType>],
-        order: &dyn crate::model::file_analysis::TypeOrder,
-    ) -> Option<Stop> {
-        use crate::model::file_analysis::RoundAsked;
-        let asked = crate::model::file_analysis::round_asked(name, round, read, left, order);
-        let stop = match (asked, read, left) {
-            (RoundAsked::Otherwise(what), _, _) => {
-                if crate::util::ghost_stats::enabled() {
-                    crate::util::ghost_stats::count(&format!("pass.round_asks_again.{what}"));
-                }
-                None
-            }
-            (RoundAsked::Nothing, None, _) => Some(Stop::AskedNothing),
-            (asked, Some(read), Some(left)) => {
-                // A part of the pass held with its copy, in the round's
-                // answer or in anything it remembered, is the copy the
-                // next round would take only where that part reads the same.
-                let held = self.holds_of(name);
-                let held: Vec<&InferredType> = held
-                    .iter()
-                    .filter_map(|v| match &**v {
-                        ReducedValue::Type(t) => Some(t),
-                        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
-                    })
-                    .chain(answers.iter().copied())
-                    .collect();
-                match crate::model::file_analysis::held_parts_the_same(name, &held, read, left, order) {
-                    true if asked == RoundAsked::Nothing => Some(Stop::AskedNothing),
-                    true => Some(Stop::AskedTheSame),
-                    false => {
-                        crate::util::ghost_stats::count("pass.round_asks_again.held_part");
-                        None
-                    }
-                }
-            }
-            (_, None, _) | (_, _, None) => None,
-        };
-        stop.or_else(|| seen.iter().any(|was| was.as_ref() == left).then_some(Stop::Revisit))
-    }
-
-    /// Every remembered answer that holds the pass `name` by name.
-    fn holds_of(&self, name: u32) -> Vec<std::sync::Arc<ReducedValue>> {
-        let Some(ids) = self.holders.get(&name) else { return Vec::new() };
-        let mut ids = ids.clone();
-        ids.sort_unstable();
-        ids.dedup();
-        ids.iter()
-            .filter_map(|&id| match &self.holder_table[id as usize] {
-                Holder::Answer(key) => self.memo.get(key).map(|(v, _, _, _)| v),
-                Holder::FanOut(key) => self.fan_out_memo.get(key).map(|(v, _, _)| v),
-                Holder::Candidate(i) => self.unsettled_candidates[*i].as_ref().map(|c| &c.value),
-            })
-            .cloned()
-            .collect()
     }
 
     /// Note a remembered answer under each pass it holds by name, whatever
@@ -2192,7 +2086,15 @@ impl QueryState {
                             .then(|| crate::model::file_analysis::close_pass(name, Some(&own), &[], &Default::default(), class_order(q)).value)
                             .flatten();
                         match mu {
-                            Some(mu) if eng::compare(&sol, &mu) == eng::Compared::Same => mu,
+                            // Spelled again off its minimised graph where that keeps the
+                            // value: two equal shapes are then one binder.
+                            Some(mu) if eng::compare(&sol, &mu) == eng::Compared::Same => {
+                                let min = canonical(&mu, q);
+                                match eng::compare(&sol, &min) {
+                                    eng::Compared::Same => min,
+                                    _ => mu,
+                                }
+                            }
                             _ => canonical(&sol, q),
                         }
                     });
@@ -2414,47 +2316,6 @@ impl QueryState {
         t
     }
 
-    /// The open passes the frame being answered depends on, by position:
-    /// those a cut beneath it closed at or above (its walk read their seed,
-    /// or something a frame above them shaped), and those its arguments or
-    /// receiver hold by name. A pass open on the path that the frame never
-    /// read is not one it nests in: its answer is the same with that pass
-    /// closed, and is remembered across its rounds.
-    fn passes_entangled<'s>(&'s self, q: &'s ReducerQuery) -> impl Iterator<Item = u32> + 's {
-        let low = self.low_cut;
-        let named = passes_named_by_binders(q);
-        self.join_seeds.keys().chain(self.frame_seeds.keys()).copied().filter(move |pos| {
-            *pos >= low || (!named.is_empty() && self.frame_names.get(pos).is_some_and(|name| named.contains(name)))
-        })
-    }
-
-    /// How many passes round a loop the frame being answered nests in.
-    fn passes_open(&self, q: &ReducerQuery) -> usize {
-        self.passes_entangled(q).count()
-    }
-
-    /// [`Self::passes_open`], where the count decides whether a pass is
-    /// taken. A frame that waits to be asked again (`recurs_at`) counts
-    /// once a round seeds it, so where one more would turn the decision,
-    /// the frame's first answer asked something a round answers otherwise.
-    fn passes_open_asked(&self, q: &ReducerQuery) -> usize {
-        let open = self.passes_open(q);
-        if open + 1 == MAX_PASS_NESTING && !self.first_rounds.is_empty() {
-            let low = self.low_cut;
-            let named = passes_named_by_binders(q);
-            let waiting: Vec<u32> = self
-                .recurs_at
-                .iter()
-                .filter(|at| !self.frame_seeds.contains_key(at) && !self.join_seeds.contains_key(at))
-                .filter_map(|at| self.frame_names.get(at).filter(|name| *at >= low || named.contains(name)))
-                .copied()
-                .collect();
-            // Each alone: no two waiting frames are seeded by one round.
-            waiting.into_iter().for_each(crate::model::file_analysis::asked_how_deep);
-        }
-        open
-    }
-
     /// Whether the cycle guard meets `key` on the path. The guard keys
     /// coarser than the memos (`cycle_key`: no demand, no arguments), so a
     /// memo can hold a whole answer for a question that is, here, the
@@ -2512,7 +2373,6 @@ impl QueryState {
     fn settled(&self, effect: &std::sync::Arc<ChaseTrace>) -> std::sync::Arc<ChaseTrace> {
         settled_by(&self.closed, effect)
     }
-
 
     /// Push a frame: its position, and the mark its subtree restarts from.
     fn enter_frame(&mut self) -> (u32, u32) {
@@ -3417,138 +3277,8 @@ struct LoopPass;
 /// How many passes round a loop a recurring arm is chased at most.
 const MAX_LOOP_PASSES: u64 = 8;
 
-/// How many passes round loops may be open at once on one path.
 thread_local! {
     static PASS_NAMES: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
-}
-
-const MAX_PASS_NESTING: usize = 2;
-
-/// Whether a pass's rounds end before one leaves the value it read
-/// (`docs/adr/cfg-tier.md` §When the rounds stop).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LoopStops {
-    /// Only a round that leaves what it read ends the passes.
-    Off,
-    On,
-    /// The rounds run as `Off`, and each stop that would have ended them
-    /// is scored against where they ended (`*.stop_audit.*` counters): the
-    /// check that no rule stops a pass a later round would have moved.
-    Audit,
-}
-
-/// `PERL_LSP_LOOP_STOPS`: `0` is [`LoopStops::Off`], `audit`
-/// [`LoopStops::Audit`]; anything else, or unset, `On`.
-fn loop_stops() -> LoopStops {
-    #[cfg(test)]
-    if let Some(forced) = LOOP_STOPS_FORCED.with(|f| f.get()) {
-        return forced;
-    }
-    static MODE: std::sync::OnceLock<LoopStops> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("PERL_LSP_LOOP_STOPS").as_deref() {
-        Ok("0") => LoopStops::Off,
-        Ok("audit") => LoopStops::Audit,
-        _ => LoopStops::On,
-    })
-}
-
-#[cfg(test)]
-thread_local! {
-    static LOOP_STOPS_FORCED: std::cell::Cell<Option<LoopStops>> = const { std::cell::Cell::new(None) };
-    static PASSES_RUN: std::cell::RefCell<Vec<PassRun>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// One pass a test watched (`with_loop_stops`).
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PassRun {
-    /// `frame` or `join`.
-    pub kind: &'static str,
-    pub rounds: u64,
-    /// The stop that ended the rounds.
-    pub stopped: Option<Stop>,
-    /// Under [`LoopStops::Audit`]: the first stop that would have ended
-    /// them (`None`: a first answer that asked nothing), and whether the
-    /// rounds ended where it would have left them.
-    pub audited: Option<(Option<Stop>, bool)>,
-}
-
-/// Run `f` with the stop rules forced to `mode` on this thread, and answer
-/// what it answered beside every pass that ran.
-#[cfg(test)]
-pub(crate) fn with_loop_stops<T>(mode: LoopStops, f: impl FnOnce() -> T) -> (T, Vec<PassRun>) {
-    let outer = LOOP_STOPS_FORCED.with(|c| c.replace(Some(mode)));
-    let outer_runs = PASSES_RUN.with(|r| r.take());
-    let out = f();
-    LOOP_STOPS_FORCED.with(|c| c.set(outer));
-    (out, PASSES_RUN.with(|r| r.replace(outer_runs)))
-}
-
-/// Why a pass's rounds ended at one that left another value than it read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Stop {
-    /// The round asked nothing of the pass's value: its answer is a term
-    /// in the pass's name, which the next round answers again.
-    AskedNothing,
-    /// Every part of the value the round opened shows the same in the
-    /// value it leaves, so the next round answers the same term.
-    AskedTheSame,
-    /// The round leaves a value an earlier round read. The next round
-    /// would answer what that one did, which the answer so far has joined
-    /// in already: it would leave what it read.
-    Revisit,
-}
-
-impl Stop {
-    fn tag(self) -> &'static str {
-        match self {
-            Stop::AskedNothing => "asked_nothing",
-            Stop::AskedTheSame => "asked_the_same",
-            Stop::Revisit => "revisit",
-        }
-    }
-
-    /// Did the round read what the next one would be shown? What it
-    /// remembered then stands, as a round on the fixed point's does; a
-    /// round that left an earlier round's value read another.
-    fn on_the_answer(self) -> bool {
-        !matches!(self, Stop::Revisit)
-    }
-}
-
-/// How a pass's rounds ended.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Ended {
-    /// On a fixed point, or at a stop that stands for one.
-    Solved,
-    /// A round answered no type: the pass answers what that round did.
-    Untyped,
-    /// `MAX_LOOP_PASSES` rounds, each leaving a value none before it read.
-    AtTheCap,
-}
-
-/// One pass ended: `kind` is `frame` or `join`. `audited`: the stop an
-/// audit would have taken first (`None` for a first answer that asked
-/// nothing), and whether the rounds ended where it would have left them.
-fn count_pass(kind: &'static str, rounds: u64, stop: Option<Stop>, ended: Ended, audited: Option<(Option<Stop>, bool)>) {
-    #[cfg(test)]
-    PASSES_RUN.with(|r| r.borrow_mut().push(PassRun { kind, rounds, stopped: stop, audited }));
-    if crate::util::ghost_stats::enabled() {
-        crate::util::ghost_stats::count_by(&format!("{kind}.recurrence_passes"), rounds);
-        crate::util::ghost_stats::count(&format!("{kind}.rounds.{rounds}"));
-        if let Some(stop) = stop {
-            crate::util::ghost_stats::count(&format!("{kind}.stopped.{}", stop.tag()));
-        }
-        if let Some((would, held)) = audited {
-            let rule = would.map_or("first_asked_nothing", Stop::tag);
-            crate::util::ghost_stats::count(&format!("{kind}.stop_audit.{rule}.{}", if held { "held" } else { "early" }));
-        }
-        match ended {
-            Ended::Solved => {}
-            Ended::Untyped => crate::util::ghost_stats::count(&format!("{kind}.rounds_untyped")),
-            Ended::AtTheCap => crate::util::ghost_stats::count(&format!("{kind}.rounds_at_cap")),
-        }
-    }
 }
 
 impl ReducerRegistry {
@@ -4042,13 +3772,8 @@ impl ReducerRegistry {
     }
 
     /// A frame a loop's recurrence ran through from inside the loop (a read
-    /// in the body that a later write there depends on) is asked again,
-    /// seeded with its own last answer, until a pass adds nothing: its fixed
-    /// point, as `rechase_recurring` reaches the join's. Passes nest
-    /// `MAX_PASS_NESTING` deep (a loop in a loop); past that the first
-    /// answer dropped a path, so the frame answers nothing, which is sound
-    /// and bounds the work. The rounds end sooner where a rule says the
-    /// next would leave what it read (`QueryState::round_stops`).
+    /// in the body that a later write there depends on) is solved with its
+    /// group (`pass_rounds`).
     fn pass_round_loop(&self, bag: &WitnessBag, q: &ReducerQuery, pos: u32, first: ReducedValue, state: &mut QueryState) -> ReducedValue {
         if !state.recurs_at.remove(&pos) {
             return first;
@@ -4068,120 +3793,6 @@ impl ReducerRegistry {
             Ok(solved) => solved,
             Err(body) => bailed(name, body),
         }
-    }
-
-    fn pass_rounds_solved(&self, bag: &WitnessBag, q: &ReducerQuery, pos: u32, first: ReducedValue, state: &mut QueryState) -> ReducedValue {
-        let stops = loop_stops();
-        let order = super::reducers::class_order(q);
-        // The first answer read no value. One that asked nothing of the
-        // name it was handed is the answer every round would give, so it
-        // opens no pass to nest.
-        let first_asked = match (stops, state.frame_names.get(&pos).and_then(|name| Some((*name, *state.first_rounds.get(name)?)))) {
-            (LoopStops::Off, _) | (_, None) => None,
-            (_, Some((name, round))) => Some(crate::model::file_analysis::round_asked(name, round, None, None, order)),
-        };
-        if let (Some(crate::model::file_analysis::RoundAsked::Otherwise(what)), true) = (first_asked, crate::util::ghost_stats::enabled()) {
-            crate::util::ghost_stats::count(&format!("pass.first_asks_again.{what}"));
-        }
-        let first_stands = first_asked == Some(crate::model::file_analysis::RoundAsked::Nothing);
-        if state.passes_open_asked(q) >= MAX_PASS_NESTING {
-            crate::util::ghost_stats::count("frame.recurrence_too_deep");
-            if first_stands {
-                // The answer the refusal drops is the one every round
-                // would give: what the depth bound costs where no pass
-                // would have been opened.
-                crate::util::ghost_stats::count("frame.recurrence_too_deep.asked_nothing");
-            }
-            state.refuse_pass(q);
-            return no_answer(q);
-        }
-        let name = state.frame_name(pos);
-        let mut seed = match first {
-            ReducedValue::Type(first) => match first.without_pass(name) {
-                Some(seed) => seed,
-                None => {
-                    state.short = true;
-                    return no_answer(q);
-                }
-            },
-            first => {
-                state.short = true;
-                return first;
-            }
-        };
-        if first_stands && stops == LoopStops::On {
-            count_pass("frame", 1, Some(Stop::AskedNothing), Ended::Solved, None);
-            return ReducedValue::Type(seed);
-        }
-        // What a pass hands its recurrence reads as the answer so far with
-        // its own holds closed (`settled_so_far`), and two passes agree when
-        // those do: the same recursion, however each pass came to hold it.
-        let mut so_far = settled_so_far(name, &seed, order);
-        let mut seen: Vec<Option<InferredType>> = Vec::new();
-        let mut audit: Option<(Option<Stop>, InferredType)> = first_stands.then(|| (None, seed.clone()));
-        let mut rounds = 1;
-        let mut solved = false;
-        let mut stopped = None;
-        while rounds < MAX_LOOP_PASSES {
-            // A spent budget answers no further round: what the rounds so
-            // far reached is all the frame has.
-            if crate::util::query_budget::spent().is_some() {
-                break;
-            }
-            rounds += 1;
-            let round = (stops != LoopStops::Off).then(|| crate::model::file_analysis::round_begins(name));
-            state.forget_solved_since(pos);
-            let aside = state.set_aside_answers_through(pos);
-            state.frame_seeds.insert(pos, InferredType::pending(name, so_far.clone()));
-            let body = self.query_rec_body(bag, q, pos, state);
-            let next = self.apply_brand_overlays(bag, q, body, state);
-            state.frame_seeds.remove(&pos);
-            state.recurs_at.remove(&pos);
-            let ReducedValue::Type(t) = next else {
-                state.restore_answers_through(pos, aside, false);
-                state.short = true;
-                count_pass("frame", rounds, None, Ended::Untyped, audit.map(|(stop, _)| (stop, false)));
-                return next;
-            };
-            // A pass that answers only its own recurrence adds nothing: it
-            // ran on the fixed point.
-            let Some(t) = t.without_pass(name) else {
-                state.restore_answers_through(pos, aside, true);
-                solved = true;
-                break;
-            };
-            let joined = crate::model::file_analysis::join(&seed, &t, order);
-            let joined_so_far = settled_so_far(name, &joined, order);
-            let fixed = joined_so_far == so_far;
-            let stop = match (fixed, round) {
-                (false, Some(round)) => state.round_stops(name, round, so_far.as_ref(), joined_so_far.as_ref(), &[&t], &seen, order),
-                _ => None,
-            };
-            if let (Some(stop), LoopStops::Audit) = (stop, stops) {
-                audit.get_or_insert_with(|| (Some(stop), joined.clone()));
-            }
-            stopped = stop.filter(|_| stops == LoopStops::On);
-            state.restore_answers_through(pos, aside, fixed || stopped.is_some_and(Stop::on_the_answer));
-            if fixed {
-                solved = true;
-                break;
-            }
-            seed = joined;
-            if stops != LoopStops::Off {
-                seen.push(so_far);
-            }
-            so_far = joined_so_far;
-            if stopped.is_some() {
-                solved = true;
-                break;
-            }
-        }
-        if !solved {
-            state.short = true;
-        }
-        let ended = if solved { Ended::Solved } else { Ended::AtTheCap };
-        count_pass("frame", rounds, stopped, ended, audit.map(|(stop, would)| (stop, would == seed)));
-        ReducedValue::Type(seed)
     }
 
     fn query_rec_body(
@@ -6913,11 +6524,10 @@ impl ReducerRegistry {
         let seed = (!others.is_empty())
             .then(|| crate::model::file_analysis::join_all(&others, &crate::model::file_analysis::Unordered))
             .flatten();
-        // Passes nest `MAX_PASS_NESTING` deep (a loop in a loop); a deeper
-        // one is not taken: the arm stays untyped, which is sound and bounds
-        // the work.
+        // A head inside another loop's joins that loop's system: no depth
+        // bound.
         let pass = match (join, seed) {
-            (Some(join), Some(seed)) if state.passes_open_asked(q) < MAX_PASS_NESTING => Some((join, seed)),
+            (Some(join), Some(seed)) => Some((join, seed)),
             _ => None,
         };
         // An arm already answered that holds the head's name (a remembered
@@ -6940,11 +6550,7 @@ impl ReducerRegistry {
                 for &(_, _, cut) in &recurring {
                     state.close_cut_at(cut);
                 }
-                if state.passes_open(q) >= MAX_PASS_NESTING {
-                    state.refuse_pass(q);
-                } else {
-                    state.short = true;
-                }
+                state.short = true;
                 recurring.iter().map(|_| None).collect()
             }
             // A head the solver cannot take reads the top round the loop.
@@ -7024,134 +6630,6 @@ impl ReducerRegistry {
                     ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                 };
                 Some(recurring.iter().map(|_| at.clone()).collect())
-            }
-        }
-    }
-
-    /// The rounds of a loop head the solver could not take whole.
-    #[allow(clippy::too_many_arguments)]
-    fn loop_head_rounds(
-        &self,
-        bag: &WitnessBag,
-        q: &ReducerQuery,
-        state: &mut QueryState,
-        join: u32,
-        mut seed: InferredType,
-        recurring: &[(&Witness, &WitnessAttachment, u32)],
-        read: Option<ReadPoint>,
-        sole_witness: bool,
-    ) -> Vec<Option<InferredType>> {
-        {
-            {
-                let order = super::reducers::class_order(q);
-                let name = state.frame_name(join);
-                let stops = loop_stops();
-                let mut so_far = settled_so_far(name, &seed, order);
-                // What each round so far read, and the arms it answered.
-                let mut seen: Vec<Option<InferredType>> = Vec::new();
-                let mut seen_arms: Vec<Vec<Option<InferredType>>> = Vec::new();
-                let mut audit: Option<(Stop, Vec<Option<InferredType>>)> = None;
-                let mut rounds = 0;
-                loop {
-                    rounds += 1;
-                    let round = (stops != LoopStops::Off).then(|| crate::model::file_analysis::round_begins(name));
-                    state.forget_solved_since(join);
-                    let aside = state.set_aside_answers_through(join);
-                    state.join_seeds.insert(join, InferredType::pending(name, so_far.clone()));
-                    let outer_low = std::mem::replace(&mut state.low_cut, Taint::CLEAN);
-                    let resolved: Vec<Option<InferredType>> = recurring
-                        .iter()
-                        .map(|&(w, target, _)| {
-                            crate::util::ghost_stats::count("join.recurrence_rechased");
-                            self.chase_edge(bag, q, w, target, read, sole_witness, state)
-                        })
-                        .collect();
-                    state.low_cut = outer_low.min(state.low_cut);
-                    state.join_seeds.remove(&join);
-                    // A pass that leaves an arm untyped makes the join
-                    // untyped; one that adds nothing the seed holds is the
-                    // fixed point. A union widens past its arm cap and an
-                    // arm that holds the seed holds its name
-                    // (`InferredType::pending`), so the passes end; the cap is the
-                    // dispatcher's guard, never reached on a sound lattice.
-                    // An arm that is the seed itself adds nothing to it.
-                    let passed: Option<Vec<InferredType>> = resolved.iter().map(|r| r.clone().filter(InferredType::is_known)).collect();
-                    let next = passed.and_then(|ts| {
-                        let named: Vec<InferredType> = ts.iter().filter_map(|t| t.without_pass(name)).collect();
-                        super::reducers::join_arms_at(q.attachment, &[std::slice::from_ref(&seed), &named].concat(), order)
-                    });
-                    let next = next.map(|next| (settled_so_far(name, &next, order), next));
-                    let fixed = next.as_ref().is_some_and(|(next_so_far, _)| *next_so_far == so_far);
-                    let stop = match (&next, round) {
-                        (Some((next_so_far, _)), Some(round)) if !fixed => {
-                            let arms: Vec<&InferredType> = resolved.iter().flatten().collect();
-                            state.round_stops(name, round, so_far.as_ref(), next_so_far.as_ref(), &arms, &seen, order)
-                        }
-                        _ => None,
-                    };
-                    // The arms the round the stop saves would answer: this
-                    // round's, or those of the round that read the value
-                    // this one leaves.
-                    let saved: Option<Vec<Option<InferredType>>> = stop.map(|stop| match (stop, &next) {
-                        (Stop::Revisit, Some((next_so_far, _))) => {
-                            seen.iter().position(|was| was == next_so_far).map_or_else(|| resolved.clone(), |at| seen_arms[at].clone())
-                        }
-                        _ => resolved.clone(),
-                    });
-                    if let (Some(stop), Some(saved), LoopStops::Audit) = (stop, &saved, stops) {
-                        audit.get_or_insert_with(|| (stop, saved.clone()));
-                    }
-                    let stopped = stop.filter(|_| stops == LoopStops::On);
-                    state.restore_answers_through(join, aside, fixed || stopped.is_some_and(Stop::on_the_answer));
-                    let untyped = next.is_none();
-                    let ended = |state: &mut QueryState, solved: bool, resolved: &[Option<InferredType>]| {
-                        if !solved {
-                            state.short = true;
-                        }
-                        let how = match (solved, untyped) {
-                            (true, _) => Ended::Solved,
-                            (false, true) => Ended::Untyped,
-                            (false, false) => Ended::AtTheCap,
-                        };
-                        // The arms' whole holds of the pass carry the value
-                        // their round read, which a stop reseeds.
-                        let unseeded = |arms: &[Option<InferredType>]| -> Vec<Option<InferredType>> {
-                            arms.iter().map(|arm| arm.as_ref().map(|arm| arm.reseeded(name, &InferredType::Unknown))).collect()
-                        };
-                        let audited = audit.as_ref().map(|(stop, would)| (Some(*stop), unseeded(would) == unseeded(resolved)));
-                        count_pass("join", rounds, stopped, how, audited);
-                    };
-                    match (next, stopped) {
-                        // The round the stop saved would hand the arms the
-                        // value this one leaves, so that is what a read of
-                        // them reads.
-                        (Some((next_so_far, _)), Some(_)) => {
-                            let arms = saved.unwrap_or(resolved);
-                            ended(state, true, &arms);
-                            break match &next_so_far {
-                                Some(now) => arms.into_iter().map(|arm| arm.map(|arm| arm.reseeded(name, now))).collect(),
-                                None => arms,
-                            };
-                        }
-                        (Some((next_so_far, next)), None) if !fixed && rounds < MAX_LOOP_PASSES => {
-                            seed = next;
-                            if stops != LoopStops::Off {
-                                seen.push(so_far);
-                                seen_arms.push(resolved);
-                            }
-                            so_far = next_so_far;
-                        }
-                        // The pass that adds nothing ran on the fixed point.
-                        (Some(_), None) if fixed => {
-                            ended(state, true, &resolved);
-                            break resolved;
-                        }
-                        _ => {
-                            ended(state, false, &resolved);
-                            break resolved;
-                        }
-                    }
-                }
             }
         }
     }

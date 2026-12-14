@@ -1,10 +1,10 @@
 //! The three safe cuts (`docs/adr/cfg-tier.md` §Safe cuts): each answers
-//! what the rounds it skips would have, or wider where it gives up.
+//! what the work it skips would have, or wider where it gives up.
 
 use super::types::ListForm;
 use super::*;
 use crate::model::witnesses::safe_cuts::{with_safe_cut, SafeCut};
-use crate::model::witnesses::{with_loop_stops, LoopStops, PassRun, ReadPoint};
+use crate::model::witnesses::ReadPoint;
 
 fn build(source: &str) -> FileAnalysis {
     let mut parser = tree_sitter::Parser::new();
@@ -13,15 +13,11 @@ fn build(source: &str) -> FileAnalysis {
     crate::build::builder::build(&tree, source.as_bytes())
 }
 
-fn rounds(runs: &[PassRun]) -> u64 {
-    runs.iter().map(|r| r.rounds).sum()
-}
-
 /// `var` read at the start of the last line, with `cut` on or off.
-fn last_read(fa: &FileAnalysis, source: &str, var: &str, cut: SafeCut, on: bool) -> (Option<String>, u64) {
+fn last_read(fa: &FileAnalysis, source: &str, var: &str, cut: SafeCut, on: bool) -> Option<String> {
     let row = source.lines().count() - 1;
-    let (t, runs) = with_safe_cut(cut, on, || with_loop_stops(LoopStops::On, || fa.inferred_type_via_bag_ctx(var, ReadPoint::position(Point::new(row, 0)), None)));
-    (t.as_ref().map(format_type_shape), rounds(&runs))
+    let t = with_safe_cut(cut, on, || fa.inferred_type_via_bag_ctx(var, ReadPoint::position(Point::new(row, 0)), None));
+    t.as_ref().map(format_type_shape)
 }
 
 const HEADS: &str = "\
@@ -54,40 +50,37 @@ sub add_tasks {
 ";
 
 /// Every variable read of `fa` and every sub's return, with `cut` on or
-/// off, inside one memo scope: the answers, the rounds and the attachments
-/// reduced.
-fn sweep(fa: &FileAnalysis, source: &str, cut: SafeCut, on: bool) -> (Vec<Option<String>>, u64, u64) {
+/// off, inside one memo scope: the answers and the attachments reduced.
+fn sweep(fa: &FileAnalysis, source: &str, cut: SafeCut, on: bool) -> (Vec<Option<String>>, u64) {
     with_safe_cut(cut, on, || {
         let _scope = crate::model::witnesses::FoldMemoScope::enter();
         let before = crate::model::witnesses::query_rec_bodies();
-        let (answers, runs) = with_loop_stops(LoopStops::On, || {
+        let answers = {
             let subs = source.lines().filter_map(|l| l.strip_prefix("sub ")).filter_map(|l| l.split([' ', '{']).next());
             let mut out: Vec<Option<String>> = subs.map(|sub| fa.sub_return_type_at_arity_ctx(sub, None, None).as_ref().map(format_type_shape)).collect();
             for r in fa.refs().iter().filter(|r| matches!(r.kind, RefKind::Variable)) {
                 out.push(fa.inferred_type_via_bag_ctx(&r.target_name, ReadPoint::position(r.span.start), None).as_ref().map(format_type_shape));
             }
             out
-        });
-        (answers, rounds(&runs), crate::model::witnesses::query_rec_bodies() - before)
+        };
+        (answers, crate::model::witnesses::query_rec_bodies() - before)
     })
 }
 
 /// Whether a call's argument holds the callee is asked once, not once per
-/// parameter reader: the same answers in fewer rounds and reductions.
+/// parameter reader: the same answers in fewer reductions.
 #[test]
 fn a_splat_argument_is_asked_free_of_the_readers_binders() {
     let fa = build(SPLAT);
-    let (on, on_rounds, on_bodies) = sweep(&fa, SPLAT, SafeCut::Splat, true);
-    let (off, off_rounds, off_bodies) = sweep(&fa, SPLAT, SafeCut::Splat, false);
+    let (on, on_bodies) = sweep(&fa, SPLAT, SafeCut::Splat, true);
+    let (off, off_bodies) = sweep(&fa, SPLAT, SafeCut::Splat, false);
     assert_eq!(on, off);
     assert_eq!(on[0].as_deref(), Some("{ libs: Sequence<unknown…> }"));
-    assert!(on_rounds < off_rounds, "{on_rounds} rounds against {off_rounds}");
     assert!(on_bodies < off_bodies, "{on_bodies} reductions against {off_bodies}");
 }
 
 /// A push or unshift onto a loop head's own list is the head's closed form
-/// at once: the answer the rounds reach, in no more rounds, and fewer where
-/// loops nest.
+/// at once: the answer the head's solve reaches.
 #[test]
 fn an_append_onto_a_loop_head_is_its_closed_form() {
     let fa = build(HEADS);
@@ -95,17 +88,16 @@ fn an_append_onto_a_loop_head_is_its_closed_form() {
         ("@s", "Sequence<Numeric, Numeric, String…>"),
         ("@n", "Sequence<Numeric, String…>"),
         ("@e", "Sequence<Numeric, String…>"),
-        ("@p", "Sequence<Numeric|String, Numeric|String…>"),
+        // A list grown at its front keeps no suffix (an open list is a
+        // prefix and a group), and the least list over every length rotates
+        // the group: the first slot is no longer told apart.
+        ("@p", "Sequence<Numeric|String…>"),
     ] {
-        let (on, on_rounds) = last_read(&fa, HEADS, var, SafeCut::Append, true);
-        let (off, off_rounds) = last_read(&fa, HEADS, var, SafeCut::Append, false);
+        let on = last_read(&fa, HEADS, var, SafeCut::Append, true);
+        let off = last_read(&fa, HEADS, var, SafeCut::Append, false);
         assert_eq!(on.as_deref(), Some(want), "{var}");
         assert_eq!(on, off, "{var}");
-        assert!(on_rounds <= off_rounds, "{var}: {on_rounds} rounds against {off_rounds}");
     }
-    let rounds_of = |var, on| last_read(&fa, HEADS, var, SafeCut::Append, on).1;
-    assert!(rounds_of("@n", true) < rounds_of("@n", false));
-    assert!(rounds_of("@p", true) < rounds_of("@p", false));
 }
 
 #[test]
@@ -141,7 +133,7 @@ my $after = $self;
 fn a_part_a_closure_writes_opens_the_variable_past_it() {
     let read = |on: bool, var: &str| {
         let fa = with_safe_cut(SafeCut::Callbacks, on, || build(CALLBACK));
-        last_read(&fa, CALLBACK, var, SafeCut::Callbacks, on).0
+        last_read(&fa, CALLBACK, var, SafeCut::Callbacks, on)
     };
     // The class stands.
     assert_eq!(read(true, "$self").as_deref(), Some("Foo"));

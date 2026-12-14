@@ -40,7 +40,7 @@ impl ty::Ty {
                 _ => {}
             }
         }
-        let mut v = self.to_json();
+        let mut v = self.clone().hope_outermost().to_json();
         engine_top(&mut v);
         serde_json::from_value(v).ok()
     }

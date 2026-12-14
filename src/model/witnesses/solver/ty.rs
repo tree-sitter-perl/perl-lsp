@@ -268,6 +268,80 @@ mod tests {
 }
 
 impl Ty {
+    /// The same value with absence spelled where the engine keeps it: on
+    /// the slot that holds a value, outermost, never inside a recursion's
+    /// body. The solver keeps absence as a flag of the value, so a
+    /// recursion whose value may be missing reads back as `μT. ~{..T..}`;
+    /// the engine spells that `~μT. {..~T..}` (`T = ~T'`, `T' = {..~T'..}`),
+    /// and one value has one spelling only if every reader writes it so.
+    pub fn hope_outermost(self) -> Ty {
+        fn hoped(t: Ty) -> Ty {
+            match t {
+                Ty::Hopefully(_) => t,
+                Ty::Unit(ref u) if u == "Never" => t,
+                t => Ty::Hopefully(Box::new(t)),
+            }
+        }
+        /// `Back(i)` for each `i` in `which`, hoped; a nested recursion is
+        /// a scope of its own.
+        fn hope_backs(t: Ty, which: &[bool]) -> Ty {
+            let b = |t: Box<Ty>| Box::new(hope_backs(*t, which));
+            match t {
+                Ty::Back(i) if which.get(i as usize).copied().unwrap_or(false) => Ty::Hopefully(Box::new(Ty::Back(i))),
+                Ty::Hash { form, keys, rest } => Ty::Hash {
+                    form,
+                    keys: keys.into_iter().map(|(k, t)| (k, t.map(|t| hope_backs(t, which)))).collect(),
+                    rest: rest.map(|(k, v)| (b(k), b(v))),
+                },
+                Ty::Seq { form, slots, layout } => Ty::Seq { form, slots: slots.into_iter().map(|t| hope_backs(t, which)).collect(), layout },
+                Ty::Optional(t) => Ty::Optional(b(t)),
+                Ty::Hopefully(t) => Ty::Hopefully(b(t)),
+                Ty::Open(t) => Ty::Open(b(t)),
+                Ty::Union(arms) => Ty::Union(arms.into_iter().map(|t| hope_backs(t, which)).collect()),
+                t => t,
+            }
+        }
+        let b = |t: Box<Ty>| Box::new(t.hope_outermost());
+        match self {
+            Ty::Hash { form, keys, rest } => Ty::Hash {
+                form,
+                keys: keys.into_iter().map(|(k, t)| (k, t.map(Ty::hope_outermost))).collect(),
+                rest: rest.map(|(k, v)| (b(k), b(v))),
+            },
+            Ty::Seq { form, slots, layout } => Ty::Seq { form, slots: slots.into_iter().map(Ty::hope_outermost).collect(), layout },
+            Ty::Optional(t) => Ty::Optional(b(t)),
+            Ty::Open(t) => Ty::Open(b(t)),
+            Ty::Hopefully(t) => hoped(t.hope_outermost()),
+            Ty::Union(arms) => Ty::Union(arms.into_iter().map(Ty::hope_outermost).collect()),
+            Ty::Rec { defs, root } => {
+                let mut defs: Vec<Ty> = defs.into_iter().map(Ty::hope_outermost).collect();
+                let mut hoped_defs = vec![false; defs.len()];
+                loop {
+                    let now: Vec<bool> = defs.iter().map(|d| matches!(d, Ty::Hopefully(_))).collect();
+                    if !now.iter().any(|h| *h) {
+                        break;
+                    }
+                    defs = defs
+                        .into_iter()
+                        .map(|d| match d {
+                            Ty::Hopefully(t) => *t,
+                            d => d,
+                        })
+                        .map(|d| hope_backs(d, &now))
+                        .map(Ty::hope_outermost)
+                        .collect();
+                    hoped_defs.iter_mut().zip(&now).for_each(|(h, n)| *h |= *n);
+                }
+                let rec = Ty::Rec { defs, root };
+                match hoped_defs.get(root as usize).copied().unwrap_or(false) {
+                    true => Ty::Hopefully(Box::new(rec)),
+                    false => rec,
+                }
+            }
+            t => t,
+        }
+    }
+
     /// The answer a bare query hands out (`registry::settle_invocant` with no
     /// receiver): each method invocant `FirstParam { package }` is the class
     /// `package`, and a union whose arms that makes equal holds one of them.

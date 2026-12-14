@@ -28,7 +28,7 @@ mod types;
 mod list_reads;
 pub use list_reads::{ListOp, COMPUTED_SLOTS};
 mod recursion;
-pub use recursion::{asked_how_deep, asked_unsolved, asked_unsolved_at, asked_while_awaited, close_pass, close_passes, held_parts_the_same, pass_ends, round_asked, round_begins, round_opaque, DeclSite, DefIndex, DefName, Naming, RecName, Recursion, RoundAsked};
+pub use recursion::{asked_unsolved, asked_unsolved_at, asked_while_awaited, close_pass, close_passes, pass_ends, round_begins, round_opaque, DeclSite, DefIndex, DefName, Naming, RecName, Recursion};
 pub use types::*;
 mod dispatch;
 pub use dispatch::*;
@@ -1129,8 +1129,6 @@ mod use_map_tests;
 mod query_pass_tests;
 #[cfg(test)]
 mod shape_stress_tests;
-#[cfg(test)]
-mod loop_stops_tests;
 #[cfg(test)]
 mod safe_cuts_tests;
 #[cfg(test)]
