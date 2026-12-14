@@ -2273,6 +2273,10 @@ impl QueryState {
     /// (an outer head's solve settles the nested frames deferred into it).
     fn read_settled(&self, result: ReducedValue, q: &ReducerQuery) -> ReducedValue {
         let ReducedValue::Type(t) = &result else { return result };
+        // Nothing settled yet: no walk of the answer can find one.
+        if self.settled.is_empty() {
+            return result;
+        }
         let named: Vec<(u32, Option<InferredType>)> =
             t.passes_named().into_iter().filter_map(|p| self.settled.get(&p).map(|v| (p, v.clone()))).collect();
         if named.is_empty() {
@@ -6400,10 +6404,17 @@ impl ReducerRegistry {
                                     },
                                 });
                             };
-                            // A key written later replaces one written before.
-                            let mut set = |keys: &mut Vec<(String, Option<Held>)>, k: String, v: Option<Held>| {
-                                keys.retain(|(seen, _)| *seen != k);
-                                keys.push((k, v));
+                            // A key written later replaces one written before
+                            // (the shape sorts its keys, so where it stood is
+                            // no part of it). Found by name, not by a scan: a
+                            // literal of N keys is N steps, not N².
+                            let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+                            let mut set = |keys: &mut Vec<(String, Option<Held>)>, k: String, v: Option<Held>| match at.get(&k) {
+                                Some(&i) => keys[i].1 = v,
+                                None => {
+                                    at.insert(k.clone(), keys.len());
+                                    keys.push((k, v));
+                                }
                             };
                             for p in parts {
                                 match p {

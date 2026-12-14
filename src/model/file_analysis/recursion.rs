@@ -449,13 +449,13 @@ impl InferredType {
     /// Does any part of this value name a pass (`Pending`)? No answer that
     /// leaves a query does.
     pub fn names_a_pass(&self) -> bool {
-        self.any_node(&mut |t| t.is_pending())
+        self.holds_mark(super::types::NodeMark::Pass)
     }
 
     /// The passes this value names, each once.
     pub fn passes_named(&self) -> Vec<u32> {
         let mut passes = Vec::new();
-        self.any_node(&mut |t| {
+        self.any_node_marked(super::types::NodeMark::Pass, &mut |t| {
             if let InferredType::Pending { pass, .. } = t {
                 if !passes.contains(pass) {
                     passes.push(*pass);

@@ -37,7 +37,67 @@ pub struct TypeConstraint {
 /// `Debug`, serde, `Drop`) are where the derived walks re-enter, so each
 /// grows the stack there (`with_stack_headroom`).
 #[derive(Clone)]
-pub struct Shared<T>(std::mem::ManuallyDrop<std::sync::Arc<Vec<T>>>);
+pub struct Shared<T>(std::mem::ManuallyDrop<std::sync::Arc<SharedList<T>>>);
+
+/// A shared list and what its walkers have learned of it once: whether it
+/// nests shared lists, and whether any node below it is a pass's hold or a
+/// method's invocant. A list is immutable once shared (`to_mut` copies or
+/// forgets), so each fact is its whole subtree's, found at most once per
+/// allocation instead of once per walk (a 4,000-key literal was walked
+/// whole by every frame that returned it).
+pub struct SharedList<T> {
+    items: Vec<T>,
+    facts: std::sync::atomic::AtomicU8,
+}
+
+impl<T: Clone> Clone for SharedList<T> {
+    fn clone(&self) -> Self {
+        SharedList { items: self.items.clone(), facts: std::sync::atomic::AtomicU8::new(0) }
+    }
+}
+
+impl<T> std::ops::Deref for SharedList<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
+        &self.items
+    }
+}
+
+/// A fact of a whole subtree a [`SharedList`] remembers: (known bit, holds bit).
+#[derive(Clone, Copy)]
+pub(crate) enum NodeMark {
+    /// A pass's hold (`Pending`).
+    Pass,
+    /// A method's own invocant (`FirstParam`).
+    Invocant,
+    /// A shared list (`HoldsShared`), one level down.
+    Nests,
+}
+
+impl NodeMark {
+    fn bits(self) -> (u8, u8) {
+        match self {
+            NodeMark::Pass => (1, 2),
+            NodeMark::Invocant => (4, 8),
+            NodeMark::Nests => (16, 32),
+        }
+    }
+}
+
+impl<T> SharedList<T> {
+    /// The fact `m` of this list, found by `find` the first time asked.
+    fn fact(&self, m: NodeMark, find: impl FnOnce(&[T]) -> bool) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (known, holds) = m.bits();
+        let now = self.facts.load(Relaxed);
+        if now & known != 0 {
+            return now & holds != 0;
+        }
+        let yes = find(&self.items);
+        self.facts.fetch_or(known | if yes { holds } else { 0 }, Relaxed);
+        yes
+    }
+}
 
 impl<T> Drop for Shared<T> {
     fn drop(&mut self) {
@@ -340,10 +400,10 @@ impl Held {
 
 impl<T> Shared<T> {
     pub fn new(v: Vec<T>) -> Self {
-        Shared::of(std::sync::Arc::new(v))
+        Shared::of(std::sync::Arc::new(SharedList { items: v, facts: std::sync::atomic::AtomicU8::new(0) }))
     }
 
-    fn of(list: std::sync::Arc<Vec<T>>) -> Self {
+    fn of(list: std::sync::Arc<SharedList<T>>) -> Self {
         Shared(std::mem::ManuallyDrop::new(list))
     }
 
@@ -415,7 +475,10 @@ impl<T: Clone> Shared<T> {
     /// Copy-on-write access for the one mutation path (shape extension).
     /// Clones the list only when the allocation is shared.
     pub fn to_mut(&mut self) -> &mut Vec<T> {
-        std::sync::Arc::make_mut(&mut self.0)
+        let list = std::sync::Arc::make_mut(&mut self.0);
+        // What it holds is about to change: every fact found is void.
+        *list.facts.get_mut() = 0;
+        &mut list.items
     }
 }
 
@@ -554,9 +617,40 @@ impl HoldsShared for (String, Option<Held>) {
     }
 }
 
+/// What a list's element says of mark `m` below it.
+pub(crate) trait HoldsMark {
+    fn holds_mark_below(&self, m: NodeMark) -> bool;
+}
+
+impl HoldsMark for InferredType {
+    fn holds_mark_below(&self, m: NodeMark) -> bool {
+        self.holds_mark(m)
+    }
+}
+
+impl HoldsMark for Held {
+    fn holds_mark_below(&self, m: NodeMark) -> bool {
+        self.holds_mark(m)
+    }
+}
+
+impl HoldsMark for (String, Option<Held>) {
+    fn holds_mark_below(&self, m: NodeMark) -> bool {
+        self.1.as_ref().is_some_and(|h| h.holds_mark(m))
+    }
+}
+
+impl<T: HoldsMark> Shared<T> {
+    /// Whether any node below this list is of mark `m`, found once per
+    /// allocation.
+    pub(crate) fn holds_mark(&self, m: NodeMark) -> bool {
+        self.0.fact(m, |items| items.iter().any(|t| t.holds_mark_below(m)))
+    }
+}
+
 impl<T: HoldsShared> Shared<T> {
     fn nests(&self) -> bool {
-        self.0.iter().any(HoldsShared::holds_shared)
+        self.0.fact(NodeMark::Nests, |items| items.iter().any(HoldsShared::holds_shared))
     }
 }
 
@@ -609,14 +703,14 @@ impl<T: PartialEq + HoldsShared> PartialEq for Shared<T> {
             return false;
         }
         if !self.nests() && !other.nests() {
-            return **self.0 == **other.0;
+            return self.0.items == other.0.items;
         }
         let pair = (self.addr(), other.addr());
         shared_walk::within(shared_walk::Kind::Eq, |t| {
             if t.equal.borrow().contains(&pair) {
                 return true;
             }
-            let eq = with_stack_headroom(|| **self.0 == **other.0);
+            let eq = with_stack_headroom(|| self.0.items == other.0.items);
             if eq {
                 t.equal.borrow_mut().insert(pair);
             }
@@ -655,7 +749,7 @@ impl<T: Serialize + HoldsShared> Serialize for Shared<T> {
             if let Some(n) = t.written.borrow().get(&self.addr()) {
                 return s.serialize_newtype_variant("SharedWire", 1, "Ref", n);
             }
-            let out = with_stack_headroom(|| s.serialize_newtype_variant("SharedWire", 0, "Def", &**self.0))?;
+            let out = with_stack_headroom(|| s.serialize_newtype_variant("SharedWire", 0, "Def", &self.0.items))?;
             let mut written = t.written.borrow_mut();
             let n = written.len() as u32;
             written.insert(self.addr(), n);
@@ -668,7 +762,7 @@ impl<'de, T: serde::Deserialize<'de> + Send + Sync + 'static> serde::Deserialize
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         shared_walk::within(shared_walk::Kind::De, |t| match with_stack_headroom(|| SharedWire::<T>::deserialize(d))? {
             SharedWire::Def(v) => {
-                let arc = std::sync::Arc::new(v);
+                let arc = std::sync::Arc::new(SharedList { items: v, facts: std::sync::atomic::AtomicU8::new(0) });
                 t.read.borrow_mut().push(arc.clone());
                 Ok(Shared::of(arc))
             }
@@ -676,7 +770,7 @@ impl<'de, T: serde::Deserialize<'de> + Send + Sync + 'static> serde::Deserialize
                 .read
                 .borrow()
                 .get(n as usize)
-                .and_then(|a| a.clone().downcast::<Vec<T>>().ok())
+                .and_then(|a| a.clone().downcast::<SharedList<T>>().ok())
                 .map(Shared::of)
                 .ok_or_else(|| serde::de::Error::custom("a shared list referred to before it was written")),
         })
@@ -1958,7 +2052,7 @@ impl InferredType {
     /// Whether the value is, or holds, a method's own invocant: a value
     /// that stands for whatever object the method is called on.
     pub fn names_invocant(&self) -> bool {
-        self.any_node(&mut |t| matches!(t, InferredType::FirstParam { .. }))
+        self.holds_mark(NodeMark::Invocant)
     }
 
     /// The value with each invocant it holds replaced by what `f` says a
@@ -3290,6 +3384,24 @@ impl Held {
             t => t.any_node_in(f, seen),
         }
     }
+
+    fn any_node_marked_in(
+        &self,
+        m: NodeMark,
+        f: &mut dyn FnMut(&InferredType) -> bool,
+        seen: &mut std::collections::HashSet<usize, crate::model::witnesses::FixedState>,
+    ) -> bool {
+        match self.term() {
+            t @ InferredType::Rec(r) => {
+                f(t) || r.defs().holds_mark(m) && seen.insert(r.defs().addr()) && r.defs().iter().any(|d| d.any_node_marked_in(m, f, seen))
+            }
+            t => t.any_node_marked_in(m, f, seen),
+        }
+    }
+
+    fn holds_mark(&self, m: NodeMark) -> bool {
+        self.any_node_marked_in(m, &mut |t| t.is_mark(m), &mut Default::default())
+    }
 }
 
 impl InferredType {
@@ -3425,6 +3537,61 @@ impl InferredType {
     /// returns.
     pub fn any_node(&self, f: &mut dyn FnMut(&InferredType) -> bool) -> bool {
         self.any_node_in(f, &mut Default::default())
+    }
+
+    /// Whether any node of this value is of mark `m` (`any_node` with that
+    /// test), each shared list below answered by what it remembers.
+    pub(crate) fn holds_mark(&self, m: NodeMark) -> bool {
+        self.any_node_marked(m, &mut |t| t.is_mark(m))
+    }
+
+    fn is_mark(&self, m: NodeMark) -> bool {
+        match m {
+            NodeMark::Pass => matches!(self, InferredType::Pending { .. }),
+            NodeMark::Invocant => matches!(self, InferredType::FirstParam { .. }),
+            NodeMark::Nests => self.holds_shared(),
+        }
+    }
+
+    /// `any_node` where `f` can only answer `true` on a node of mark `m`: a
+    /// shared list holding none is passed over without a walk.
+    pub(crate) fn any_node_marked(&self, m: NodeMark, f: &mut dyn FnMut(&InferredType) -> bool) -> bool {
+        self.any_node_marked_in(m, f, &mut Default::default())
+    }
+
+    fn any_node_marked_in(
+        &self,
+        m: NodeMark,
+        f: &mut dyn FnMut(&InferredType) -> bool,
+        seen: &mut std::collections::HashSet<usize, crate::model::witnesses::FixedState>,
+    ) -> bool {
+        use InferredType as T;
+        if f(self) {
+            return true;
+        }
+        with_stack_headroom(|| match self {
+            T::HashWithKeys { keys, rest, .. } => {
+                rest.as_ref().is_some_and(|r| r.key.any_node_marked_in(m, f, seen) || r.value.any_node_marked_in(m, f, seen))
+                    || keys.holds_mark(m)
+                        && (!keys.nests() || seen.insert(keys.addr()))
+                        && keys.iter().filter_map(|(_, v)| v.as_ref()).any(|s| s.any_node_marked_in(m, f, seen))
+            }
+            T::Sequence(seq) => {
+                let elems = seq.slots();
+                elems.holds_mark(m) && (!elems.nests() || seen.insert(elems.addr())) && elems.iter().any(|s| s.any_node_marked_in(m, f, seen))
+            }
+            T::Parametric(ParametricType::Instance { args, .. }) => args.iter().any(|t| t.any_node_marked_in(m, f, seen)),
+            T::Union(arms) => arms.iter().any(|t| t.any_node_marked_in(m, f, seen)),
+            T::Optional(t)
+            | T::Open(t)
+            | T::Hopefully(t)
+            | T::TypeConstraintOf(Some(t))
+            | T::Pending {
+                so_far: Some(t), ..
+            } => t.any_node_marked_in(m, f, seen),
+            T::Branded { base, .. } => base.any_node_marked_in(m, f, seen),
+            _ => false,
+        })
     }
 
     fn any_node_in(
