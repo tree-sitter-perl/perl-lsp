@@ -77,6 +77,24 @@ switch replaces all of it with one rule:
 - **Deleted.** Pass rounds, loop rounds, round stops, the nesting and pass
   caps, the seeds, and `Pending::so_far`.
 
+Conditions the proofs put on it (Bekić plus uniqueness of the least fixed
+point; `PORT-CHECKLIST.md`):
+
+- A key's equation is a function of the key alone. A name read in a chase is
+  held or memoised with its group's final answer, never a partial one. No
+  budget or depth cut may trip on the path that reached a body: a cut is a
+  function of the body. Everything read from the caller (callable, class,
+  demand, arity, the asker's narrowing) is in the key or is a parse fact.
+- Whether an operation is a term or the top depends on its syntax only,
+  never on whether an operand happens to be held or solved when the chase
+  meets it. An operation evaluated natively on a solved operand must give
+  what the solver's term gives on it, so the engine's own joins and reads
+  follow the lattice above, not only the solver's.
+- A part read off a hold applies the read rules at solve time. The top a
+  part read falls back to is the absence-inclusive `~Top`.
+- An edit to a fact the index delivers late resets every reader of it,
+  transitively, to the bottom before the group is solved again.
+
 The census (`solver.shadow.*` under ghost stats) solves each recurring frame's
 first answer beside the rounds. On the eq set (240 files): of about 214 root
 frames, 197 answer as the rounds do. 7 are wider: the rounds drop absence under
