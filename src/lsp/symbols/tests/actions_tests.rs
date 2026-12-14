@@ -835,3 +835,57 @@ fn syntax_topic_at_names_the_construct_under_the_cursor() {
         assert_eq!(got, *want, "{src:?} at {row}:{col}");
     }
 }
+
+/// A bare sigil offers Perl's own variables after the file's, but not where
+/// it starts the name of a new lexical (`my $|`, `state ($a, $|`), which
+/// none of them can be; `local $|` localizes one, so it keeps them.
+#[test]
+fn bare_sigil_offers_runtime_variables_except_in_a_new_lexical() {
+    let labels_at = |source: &str, line: u32, character: u32| -> Vec<String> {
+        let analysis = parse_analysis(source);
+        let idx = ModuleIndex::new_for_test();
+        idx.set_workspace_root(None);
+        let tree = crate::index::document::Document::new(source.to_string()).unwrap().tree;
+        completion_items_for_test(&analysis, &tree, source, Position { line, character }, &idx, None)
+            .into_iter()
+            .map(|i| i.label)
+            .collect()
+    };
+    let use_site = labels_at("my $name = 1;\nprint $", 1, 7);
+    for want in ["$name", "$_", "$0", "$ENV{}", "$ARGV[]"] {
+        assert!(use_site.iter().any(|l| l == want), "{want} after $; got {use_site:?}");
+    }
+    let local = labels_at("local $", 0, 7);
+    assert!(local.iter().any(|l| l == "$/"), "local $ keeps Perl's variables; got {local:?}");
+    for (source, character) in [("my $", 4), ("state ($a, $", 12), ("my (  $", 7)] {
+        let got = labels_at(source, 0, character);
+        assert!(!got.iter().any(|l| l == "$_" || l == "$0"), "{source:?} names a new lexical; got {got:?}");
+    }
+}
+
+/// A name typed after the sigil keeps the variable arm, runtime variables
+/// included: `$E|` offers `$ENV{}`, `$AR|` offers `$ARGV` and `$ARGV[]`
+/// and no function (`abs` cannot follow a `$`). `my $fo|` names a new
+/// lexical, so it offers none of Perl's.
+#[test]
+fn typed_variable_name_offers_runtime_variables_and_no_functions() {
+    let labels_at = |source: &str, line: u32, character: u32| -> Vec<String> {
+        let analysis = parse_analysis(source);
+        let idx = ModuleIndex::new_for_test();
+        idx.set_workspace_root(None);
+        let tree = crate::index::document::Document::new(source.to_string()).unwrap().tree;
+        completion_items_for_test(&analysis, &tree, source, Position { line, character }, &idx, None)
+            .into_iter()
+            .map(|i| i.label)
+            .collect()
+    };
+    let env = labels_at("print $E", 0, 8);
+    assert!(env.iter().any(|l| l == "$ENV{}"), "$E: {env:?}");
+    let argv = labels_at("my $y = $AR", 0, 11);
+    for want in ["$ARGV", "$ARGV[]"] {
+        assert!(argv.iter().any(|l| l == want), "{want} after $AR: {argv:?}");
+    }
+    assert!(!argv.iter().any(|l| l == "abs" || l == "accept"), "no functions after $: {argv:?}");
+    let declaring = labels_at("my $fo", 0, 6);
+    assert!(!declaring.iter().any(|l| l == "$_" || l == "$ENV{}"), "my $fo names a new lexical: {declaring:?}");
+}
