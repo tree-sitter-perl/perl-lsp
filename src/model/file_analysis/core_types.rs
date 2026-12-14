@@ -2472,8 +2472,15 @@ impl Ref {
             | RefBinding::Receiver(_)
             | RefBinding::CallArgKey { .. }
             | RefBinding::CallValueKey { .. }
-            | RefBinding::ElementValueKey { .. } => None,
+            | RefBinding::ElementValueKey { .. }
+            | RefBinding::CurrentPackage => None,
         }
+    }
+
+    /// The site names its target without spelling it (`__PACKAGE__` for
+    /// the package it is written in): references list it, rename leaves it.
+    pub fn spells_no_name(&self) -> bool {
+        matches!(self.binding, Some(RefBinding::CurrentPackage))
     }
 
     /// The method whose receiver a spelled-receiver ref (`$this`) reads.
@@ -3131,6 +3138,11 @@ pub enum RefBinding {
     /// query time (`FileAnalysis::deferred_hash_key_owner`). Kept at the
     /// END for bincode variant-index stability.
     ElementValueKey { element: crate::model::witnesses::RefIdx },
+    /// `PackageRef` written as `__PACKAGE__`: it names the package it is
+    /// written in without spelling it. Goto-def and references reach the
+    /// package; rename leaves the token (`SiteRewrite::Skip`). Kept at the
+    /// END for bincode variant-index stability.
+    CurrentPackage,
 }
 
 /// What kind of entity is being renamed — determines single-file vs cross-file scope.
