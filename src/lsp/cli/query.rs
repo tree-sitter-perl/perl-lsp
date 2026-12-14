@@ -536,6 +536,7 @@ fn run_one(
             // presents the CandidateSet's hover projection (matches the LSP
             // server — the same construction goto-def uses).
             let driver = language_driver::LanguageRegistry::served();
+            let syntax = crate::lsp::cursor_slot::syntax_doc_at(&tree, &source, point, driver.id());
             if !driver.caps().hover_info {
                 let lang = driver.id();
                 let abs = std::fs::canonicalize(file)
@@ -547,6 +548,7 @@ fn run_one(
                 )
                 .with_source(&source);
                 return symbols::pack_hover_markdown(&cs, lang)
+                    .or_else(|| syntax?.markdown())
                     .ok_or_else(|| format!("No hover info at {}:{}", req.line, req.col));
             }
             resolve_imports_blocking(idx, &analysis);
@@ -563,7 +565,7 @@ fn run_one(
                 Some(idx), resolve::OverrideScope::default(),
             )
             .with_source(&source);
-            symbols::perl_hover_markdown(&cs, idx, Some(&tree))
+            symbols::perl_hover_markdown(&cs, idx, syntax)
                 .ok_or_else(|| format!("No hover info at {}:{}", req.line, req.col))
         }
         "type-at" => {

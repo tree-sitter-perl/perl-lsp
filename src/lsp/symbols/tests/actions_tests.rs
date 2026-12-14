@@ -790,52 +790,6 @@ fn a_dependencys_internal_member_waits_for_its_prefix() {
     }
 }
 
-/// Hover on Perl's own syntax names the core POD section that documents
-/// it: a keyword by the construct it opens (a compound statement or a
-/// modifier), a special literal, the I/O operator, `isa`, the class
-/// keywords, the phase blocks and the subs Perl calls itself.
-#[test]
-fn syntax_topic_at_names_the_construct_under_the_cursor() {
-    use crate::model::builtins::SyntaxTopic as T;
-    let cases: &[(&str, (usize, usize), Option<T>)] = &[
-        ("if ($a) { } elsif ($b) { } else { }\n", (0, 1), Some(T::CompoundStatement)),
-        ("if ($a) { } elsif ($b) { } else { }\n", (0, 13), Some(T::CompoundStatement)),
-        ("if ($a) { } elsif ($b) { } else { }\n", (0, 28), Some(T::CompoundStatement)),
-        ("unless ($a) { }\n", (0, 2), Some(T::CompoundStatement)),
-        ("until ($a) { }\n", (0, 2), Some(T::CompoundStatement)),
-        ("foreach my $v (@a) { }\n", (0, 2), Some(T::CompoundStatement)),
-        ("for ($i = 0; $i < 1; $i++) { }\n", (0, 1), Some(T::CompoundStatement)),
-        ("say 1 if $a;\n", (0, 7), Some(T::StatementModifier)),
-        ("say 1 while $a;\n", (0, 8), Some(T::StatementModifier)),
-        ("say 1 foreach @a;\n", (0, 8), Some(T::StatementModifier)),
-        ("say __FILE__;\n", (0, 5), Some(T::SpecialLiteral)),
-        ("say __PACKAGE__;\n", (0, 5), Some(T::SpecialLiteral)),
-        ("say 1;\n__DATA__\nx\n", (1, 3), Some(T::SpecialLiteral)),
-        ("@l = <>;\n", (0, 6), Some(T::IoOperator)),
-        ("$a isa Foo;\n", (0, 4), Some(T::ClassInstanceOperator)),
-        ("class Foo { field $x; ADJUST { } method m { } }\n", (0, 1), Some(T::ClassKeyword)),
-        ("class Foo { field $x; ADJUST { } method m { } }\n", (0, 13), Some(T::FieldKeyword)),
-        ("class Foo { field $x; ADJUST { } method m { } }\n", (0, 23), Some(T::AdjustBlock)),
-        ("class Foo { field $x; ADJUST { } method m { } }\n", (0, 34), Some(T::MethodKeyword)),
-        ("BEGIN { }\n", (0, 2), Some(T::PhaseBlock)),
-        ("sub DESTROY { }\n", (0, 6), Some(T::Destructor)),
-        ("AUTOLOAD {\n}\n", (0, 2), Some(T::Autoload)),
-        // Not Perl's syntax, or not a keyword of it.
-        ("if ($a) { }\n", (0, 3), None),
-        ("if ($a) { }\n", (0, 5), None),
-        ("my $x;\n", (0, 1), None),
-        ("sub foo { }\n", (0, 5), None),
-        ("use Future::AsyncAwait;\nasync method x { }\n", (1, 2), None),
-    ];
-    for (src, (row, col), want) in cases {
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
-        let tree = parser.parse(src, None).unwrap();
-        let got = crate::lsp::symbols::hover::syntax_topic_at(&tree, src, tree_sitter::Point::new(*row, *col));
-        assert_eq!(got, *want, "{src:?} at {row}:{col}");
-    }
-}
-
 /// A bare sigil offers Perl's own variables after the file's, but not where
 /// it starts the name of a new lexical (`my $|`, `state ($a, $|`), which
 /// none of them can be; `local $|` localizes one, so it keeps them.
@@ -888,4 +842,36 @@ fn typed_variable_name_offers_runtime_variables_and_no_functions() {
     assert!(!argv.iter().any(|l| l == "abs" || l == "accept"), "no functions after $: {argv:?}");
     let declaring = labels_at("my $fo", 0, 6);
     assert!(!declaring.iter().any(|l| l == "$_" || l == "$ENV{}"), "my $fo names a new lexical: {declaring:?}");
+}
+
+/// Hover on a keyword shows the section the cursor tier names; a name under
+/// the cursor still answers first, so the file's own `DESTROY` shows itself.
+#[test]
+fn keyword_hover_shows_its_section_after_the_name_ladder() {
+    let source = "package Foo;\nsub DESTROY { 1 }\nif ($x) { }\n";
+    let hover_at = |point: Point| {
+        let analysis = parse_analysis(source);
+        let module_index = ModuleIndex::new_for_test();
+        module_index.set_workspace_root(None);
+        let files = crate::index::open_docs::OpenDocs::new();
+        let idx: &dyn crate::model::file_analysis::CrossFileLookup = &module_index;
+        let cs = crate::index::resolve::resolve(
+            &files,
+            &analysis,
+            crate::index::open_docs::FileKey::Url(Url::parse("file:///test.pl").unwrap(), Default::default()),
+            point,
+            Some(idx),
+            crate::index::resolve::OverrideScope::default(),
+        )
+        .with_source(source);
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(source, None).unwrap();
+        let syntax = crate::lsp::cursor_slot::syntax_doc_at(&tree, source, point, "perl");
+        crate::lsp::symbols::perl_hover_markdown(&cs, &module_index, syntax)
+    };
+    let keyword = hover_at(Point::new(2, 0)).expect("hover on `if`");
+    assert!(keyword.starts_with("### Compound Statements") && keyword.contains("*from perlsyn.pod (perl "), "{keyword}");
+    let own = hover_at(Point::new(1, 6)).expect("hover on the file's DESTROY");
+    assert!(!own.contains("### Destructors"), "{own}");
 }

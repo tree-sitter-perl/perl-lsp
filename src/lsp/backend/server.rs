@@ -1094,11 +1094,13 @@ impl LanguageServer for Backend {
                     crate::index::resolve::OverrideScope::default(),
                 )
                 .with_source(&text);
+            let syntax =
+                crate::lsp::cursor_slot::syntax_doc_at(&tree, &text, symbols::position_to_point(pos), language);
             let caps = crate::build::language_driver::LanguageRegistry::caps(language);
             if !caps.hover_info {
-                return symbols::pack_hover(&cs, language);
+                return symbols::pack_hover(&cs, language, syntax);
             }
-            symbols::perl_hover(&cs, cx.index(), Some(&tree))
+            symbols::perl_hover(&cs, cx.index(), syntax)
         })
         .await
     }

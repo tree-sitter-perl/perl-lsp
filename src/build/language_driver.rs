@@ -155,6 +155,12 @@ pub trait LanguageDriver: Send + Sync {
     /// language's analyses (python's `__init__.py`). The index records
     /// where a walk saw it (`walk_markers`) and the pack invalidator notes
     /// each one created or deleted. `None` = no such file.
+    /// The documents keyword hover reads: which tokens name which
+    /// documented construct, and where it is documented
+    /// (`build::syntax_docs`). `None` = no keyword hover.
+    fn syntax_docs(&self) -> Option<crate::build::syntax_docs::SyntaxDocs> {
+        None
+    }
     fn module_marker(&self) -> Option<&'static str> {
         None
     }
@@ -285,6 +291,13 @@ impl LanguageDriver for PerlDriver {
     }
     fn dependency_spellings(&self) -> &'static [crate::build::dependency_map::ModuleSpelling] {
         std::slice::from_ref(&crate::build::inc::SPELLING)
+    }
+    fn syntax_docs(&self) -> Option<crate::build::syntax_docs::SyntaxDocs> {
+        Some(crate::build::syntax_docs::SyntaxDocs {
+            query: include_str!("../../queries/perl/syntax-docs.scm"),
+            topics: include_str!("../../queries/perl/syntax-docs.json"),
+            section: crate::build::core_pods::syntax_section,
+        })
     }
 }
 

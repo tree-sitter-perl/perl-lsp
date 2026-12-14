@@ -42,16 +42,9 @@ pub fn parse_perlfunc() -> Option<ParsedBuiltins> {
 }
 
 fn parse_runtime_perlfunc() -> Option<ParsedBuiltins> {
-    let perl_version = run_perl(&["-e", r#"printf "%vd", $^V"#])?;
-    let priv_lib = run_perl(&["-MConfig", "-e", "print $Config{privlibexp}"])?;
-    if perl_version.is_empty() || priv_lib.is_empty() {
-        return None;
-    }
-    let pod = ["pods", "pod"].iter().find_map(|dir| {
-        let path = std::path::PathBuf::from(&priv_lib).join(dir).join("perlfunc.pod");
-        std::fs::read_to_string(&path).ok()
-    })?;
-    let tag = format!("{} (runtime)", perl_version);
+    let runtime = crate::build::core_pods::runtime()?;
+    let pod = std::fs::read_to_string(runtime.dir.join("perlfunc.pod")).ok()?;
+    let tag = format!("{} (runtime)", runtime.version);
     Some(ParsedBuiltins {
         entries: render_entries(&pod, &tag),
         perl_version: tag,
@@ -67,18 +60,6 @@ fn parse_bundled_perlfunc() -> Option<ParsedBuiltins> {
     })
 }
 
-fn run_perl(args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("perl")
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
 /// Walk perlfunc.pod via the shared POD parser and decorate each
 /// entry with the source-perl footer. The footer tells hover panels
 /// whether the docs came from the user's perl or the bundled
@@ -91,54 +72,6 @@ fn render_entries(pod: &str, perl_version_tag: &str) -> HashMap<String, String> 
         body.push_str(&footer);
     }
     entries
-}
-
-/// Hover markdown for Perl syntax that a core POD page documents in a
-/// section of its own (`perlsyn`'s "Compound Statements" for `if`, ...),
-/// read from the running perl's pods. Loaded on the first ask, once per
-/// process: a handful of pages, parsed only for the sections asked.
-/// `None` where the perl ships no pods; there is no bundled copy.
-pub fn syntax_doc(topic: crate::model::builtins::SyntaxTopic) -> Option<String> {
-    static SECTIONS: std::sync::OnceLock<HashMap<crate::model::builtins::SyntaxTopic, String>> =
-        std::sync::OnceLock::new();
-    SECTIONS.get_or_init(load_syntax_sections).get(&topic).cloned()
-}
-
-fn load_syntax_sections() -> HashMap<crate::model::builtins::SyntaxTopic, String> {
-    let Some((perl_version, pod_dir)) = runtime_pod_dir() else { return HashMap::new() };
-    syntax_sections_from(|page| std::fs::read_to_string(pod_dir.join(format!("{page}.pod"))).ok(), &perl_version)
-}
-
-/// Each topic's section, read from the page `read_page` returns, with
-/// the footer naming the page and the perl it came from.
-fn syntax_sections_from(
-    read_page: impl Fn(&str) -> Option<String>,
-    perl_version: &str,
-) -> HashMap<crate::model::builtins::SyntaxTopic, String> {
-    let mut pages: HashMap<&str, Option<String>> = HashMap::new();
-    let mut out = HashMap::new();
-    for topic in crate::model::builtins::SyntaxTopic::ALL {
-        let (page, heading) = topic.doc_section();
-        let Some(pod) = pages.entry(page).or_insert_with(|| read_page(page)).as_deref() else { continue };
-        if let Some(body) = crate::build::pod::extract_heading_section(heading, pod) {
-            out.insert(topic, format!("### {heading}\n\n{body}\n\n*from {page}.pod (perl {perl_version})*"));
-        }
-    }
-    out
-}
-
-/// The running perl's version and the directory holding its pods.
-fn runtime_pod_dir() -> Option<(String, std::path::PathBuf)> {
-    let perl_version = run_perl(&["-e", r#"printf "%vd", $^V"#])?;
-    let priv_lib = run_perl(&["-MConfig", "-e", "print $Config{privlibexp}"])?;
-    if perl_version.is_empty() || priv_lib.is_empty() {
-        return None;
-    }
-    let dir = ["pods", "pod"]
-        .iter()
-        .map(|d| std::path::PathBuf::from(&priv_lib).join(d))
-        .find(|d| d.is_dir())?;
-    Some((perl_version, dir))
 }
 
 #[cfg(test)]

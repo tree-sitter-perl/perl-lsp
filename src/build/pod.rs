@@ -629,4 +629,3 @@ fn extract_item_method_name(item_rest: &str) -> Option<&str> {
 #[cfg(test)]
 #[path = "pod_tests.rs"]
 mod tests;
-

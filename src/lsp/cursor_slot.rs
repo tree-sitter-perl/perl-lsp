@@ -206,6 +206,20 @@ impl Slot {
     }
 }
 
+/// The construct of the language's own syntax under the cursor (`if`,
+/// `__FILE__`, `class`), as the language's syntax documents say it is
+/// documented: what hover shows where no name answers. A language that
+/// registers no such documents has none.
+pub fn syntax_doc_at(
+    tree: &Tree,
+    source: &str,
+    point: Point,
+    language: &str,
+) -> Option<crate::build::syntax_docs::SyntaxDocAt> {
+    let docs = crate::build::language_driver::LanguageRegistry::compiled().for_id(language)?.syntax_docs()?;
+    crate::build::syntax_docs::syntax_doc_at(&docs, tree, source.as_bytes(), point)
+}
+
 /// The one identity-question entry (`docs/adr/cursor-slots.md`). Which
 /// detector serves a language is the DRIVER's answer, not this function's:
 /// `DriverCaps::cursor_context` means "my slots come from the live document
