@@ -261,9 +261,12 @@ pub enum RoundAsked {
 pub fn round_opaque(pass: u32, round: u64) -> Option<&'static str> {
     ASKED.with(|a| {
         let a = a.borrow();
-        let Some(asked) = a.get(&pass).filter(|asked| asked.round == round) else {
-            return Some("log_lost");
+        let Some(asked) = a.get(&pass) else {
+            return Some("log_gone");
         };
+        // A later round of the same pass (a loop head's rounds) logs over
+        // the first: the log is of the chase that made the value at hand.
+        let _ = round;
         match () {
             _ if asked.awaited => Some("awaited"),
             _ if asked.how_deep => Some("how_deep"),

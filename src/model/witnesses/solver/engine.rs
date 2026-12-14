@@ -66,7 +66,7 @@ pub enum AuxOp {
 }
 
 /// Aux names live above every frame name a query hands out.
-const AUX_BASE: u32 = 1 << 30;
+pub const AUX_BASE: u32 = 1 << 30;
 
 thread_local! {
     static AUX: std::cell::RefCell<HashMap<u32, Aux>> = Default::default();

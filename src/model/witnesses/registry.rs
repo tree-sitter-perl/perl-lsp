@@ -1965,7 +1965,14 @@ impl QueryState {
     /// no later pass binds.
     fn name_pass(&mut self) -> u32 {
         self.passes_named += 1;
-        self.passes_named
+        // Unique on the thread, not only in this query: a query nested in
+        // this one (another file's answer) logs its passes in the same
+        // tables (`round_begins`, the solver's frames).
+        PASS_NAMES.with(|n| {
+            let v = n.get();
+            n.set(if v + 1 >= super::solver::engine::AUX_BASE { 1 } else { v + 1 });
+            v
+        })
     }
 
     /// The name of the frame at `pos` (`frame_names`), given one on first
@@ -3304,6 +3311,10 @@ struct LoopPass;
 const MAX_LOOP_PASSES: u64 = 8;
 
 /// How many passes round loops may be open at once on one path.
+thread_local! {
+    static PASS_NAMES: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
+}
+
 const MAX_PASS_NESTING: usize = 2;
 
 /// Whether a pass's rounds end before one leaves the value it read
@@ -6804,7 +6815,94 @@ impl ReducerRegistry {
                 }
                 recurring.iter().map(|_| None).collect()
             }
-            Some((join, mut seed)) => {
+            Some((join, seed)) => match self.solve_loop_head(bag, q, state, join, &seed, &recurring, read, sole_witness) {
+                Some(solved) => solved,
+                None => self.loop_head_rounds(bag, q, state, join, seed, &recurring, read, sole_witness),
+            },
+        };
+        for ((w, _, _), resolved) in recurring.into_iter().zip(resolved) {
+            out.push(Witness {
+                attachment: w.attachment.clone(),
+                source: w.source.clone(),
+                payload: WitnessPayload::InferredType(resolved.unwrap_or(InferredType::Unknown)),
+                span: w.span,
+            });
+        }
+    }
+
+    /// The loop head `join`, its arms that come back round the loop chased
+    /// once with the head held by name: the join of `seed` and those arms is
+    /// the head's equation, which the order-free solver takes whole (no
+    /// rounds, no depth bound). Each recurring arm reads the head's least
+    /// value, which holds what the arm adds. `None` where the system is no
+    /// whole equation (counted): the rounds answer instead.
+    #[allow(clippy::too_many_arguments)]
+    fn solve_loop_head(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        join: u32,
+        seed: &InferredType,
+        recurring: &[(&Witness, &WitnessAttachment, u32)],
+        read: Option<ReadPoint>,
+        sole_witness: bool,
+    ) -> Option<Vec<Option<InferredType>>> {
+        let order = super::reducers::class_order(q);
+        let name = state.frame_name(join);
+        state.forget_solved_since(join);
+        let aside = state.set_aside_answers_through(join);
+        state.join_seeds.insert(join, InferredType::pending(name, None));
+        let outer_low = std::mem::replace(&mut state.low_cut, Taint::CLEAN);
+        let arms: Vec<Option<InferredType>> = recurring
+            .iter()
+            .map(|&(w, target, _)| self.chase_edge(bag, q, w, target, read, sole_witness, state))
+            .collect();
+        state.low_cut = outer_low.min(state.low_cut);
+        state.join_seeds.remove(&join);
+        // An arm that answers nothing is a value nothing names: the top in
+        // the head's equation, as the rounds pushed it.
+        let ts: Vec<InferredType> = arms.iter().map(|r| r.clone().filter(InferredType::is_known).unwrap_or(InferredType::Unknown)).collect();
+        let body = super::reducers::join_arms_at(q.attachment, &[std::slice::from_ref(seed), &ts].concat(), order);
+        let Some(body) = body else {
+            crate::util::ghost_stats::count("solver.head.fallback.untyped_arm");
+            state.restore_answers_through(join, aside, false);
+            return None;
+        };
+        match state.solve_frame_system(name, ReducedValue::Type(body), q, true) {
+            Ok(ReducedValue::Type(sol)) => {
+                crate::util::ghost_stats::count("solver.head.solved");
+                state.restore_answers_through(join, aside, true);
+                Some(recurring.iter().map(|_| Some(sol.clone())).collect())
+            }
+            Ok(_) => {
+                crate::util::ghost_stats::count("solver.head.solved");
+                state.restore_answers_through(join, aside, true);
+                Some(recurring.iter().map(|_| None).collect())
+            }
+            Err(_) => {
+                crate::util::ghost_stats::count("solver.head.fallback");
+                state.restore_answers_through(join, aside, false);
+                None
+            }
+        }
+    }
+
+    /// The rounds of a loop head the solver could not take whole.
+    #[allow(clippy::too_many_arguments)]
+    fn loop_head_rounds(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        join: u32,
+        mut seed: InferredType,
+        recurring: &[(&Witness, &WitnessAttachment, u32)],
+        read: Option<ReadPoint>,
+        sole_witness: bool,
+    ) -> Vec<Option<InferredType>> {
+        {
+            {
                 let order = super::reducers::class_order(q);
                 let name = state.frame_name(join);
                 let stops = loop_stops();
@@ -6915,14 +7013,6 @@ impl ReducerRegistry {
                     }
                 }
             }
-        };
-        for ((w, _, _), resolved) in recurring.into_iter().zip(resolved) {
-            out.push(Witness {
-                attachment: w.attachment.clone(),
-                source: w.source.clone(),
-                payload: WitnessPayload::InferredType(resolved.unwrap_or(InferredType::Unknown)),
-                span: w.span,
-            });
         }
     }
 
