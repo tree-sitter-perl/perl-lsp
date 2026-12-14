@@ -10,6 +10,7 @@
 //! `ty` the TYPE spelling a value prints as, which is `InferredType`'s serde
 //! form. Design: docs/adr/order-free-solver.md.
 
+pub mod engine;
 pub mod graph;
 pub mod ir;
 pub mod solve;

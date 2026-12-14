@@ -13,7 +13,8 @@ pub struct Outcome {
     pub refs: Vec<(Value, Value, bool)>,
     pub unknown_rows: Vec<(u32, Option<Ty>, Value, bool)>,
     /// Every unknown's answer, by the id the file gave it (the order check
-    /// compares all of them, aux unknowns included).
+    /// compares all of them, aux unknowns included), unsettled: a method
+    /// invocant stays `FirstParam` for the frame that hands it on.
     pub every: Vec<(u32, Option<Ty>)>,
     /// `[[equiv_key, {"type": T} | null], ...]`, as `--equiv-dump` writes answers.
     pub answers: Vec<(Value, Option<Ty>)>,
@@ -238,7 +239,7 @@ pub fn run_with(doc: &Value, seed: Option<u64>, every: bool) -> Result<Outcome, 
     roots.extend(every_ids.iter().map(|x| sol.get(x).copied().unwrap_or(store.unknown)));
     let mut tys = store.finalize(&roots);
     let etys = tys.split_off(asks.len() + urows.len());
-    let mut every: Vec<(u32, Option<Ty>)> = every_ids.iter().map(|x| *original.get(x).unwrap_or(x)).zip(etys.into_iter().map(|t| t.map(Ty::settled))).collect();
+    let mut every: Vec<(u32, Option<Ty>)> = every_ids.iter().map(|x| *original.get(x).unwrap_or(x)).zip(etys).collect();
     every.sort_by_key(|e| e.0);
     let utys = tys.split_off(asks.len());
     let answers = asks.into_iter().zip(tys).map(|((_, k), t)| (k, t.map(Ty::settled))).collect();
@@ -246,9 +247,6 @@ pub fn run_with(doc: &Value, seed: Option<u64>, every: bool) -> Result<Outcome, 
     store.stats.max_cell_evals = store.max_cell_evals();
     store.stats.cells_by_kind = store.cell_kinds();
     let graph = store.stats.clone();
-    // the store dies with the process: freeing it cell by cell costs more
-    // than the answers took to print on the big shapes
-    std::mem::forget(store);
     Ok(Outcome { answers, refs, unknown_rows, every, solve, parse, graph, notes, rounds })
 }
 

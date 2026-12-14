@@ -2984,12 +2984,10 @@ impl Core {
     fn from_ty_in(&mut self, t: &Ty, env: &[N]) -> N {
         match t {
             Ty::Unit(u) => self.atom(u),
-            // a bare query's receiver is its class (`Ty::settled`): read as
-            // one from the start, so the solve and the answer read it alike
-            Ty::Other(o) => match serde_json::from_str::<serde_json::Value>(o).ok().and_then(|v| v.get("FirstParam")?.get("package")?.as_str().map(str::to_string)) {
-                Some(p) => self.class(&p),
-                None => self.atom(o),
-            },
+            // a method invocant (`FirstParam`) stays itself: which class it
+            // is is the asker's to settle (`registry::settle_invocant`), and
+            // a frame keyed by its receiver's class hands it on unsettled
+            Ty::Other(o) => self.atom(o),
             Ty::Class(c) => self.class(c),
             Ty::Hash { form, keys, rest } => {
                 for (k, _) in keys {
