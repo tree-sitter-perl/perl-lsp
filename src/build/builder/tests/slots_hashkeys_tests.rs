@@ -2153,3 +2153,19 @@ fn a_list_assignment_reading_its_own_target_after_a_branch() {
     assert_eq!(crate::model::file_analysis::format_type_shape(&t), "Hopefully<unknown>");
 }
 
+
+/// A push adds the values it is given: `push @a, @b` with `@b` still
+/// growing in the loop splices `@b`'s elements into `@a`, never `@b` as
+/// one element (a list of lists).
+#[test]
+fn a_push_of_a_list_growing_in_the_same_loop_splices() {
+    for (src, want) in [
+        ("package C;\nsub p { my (@a, @b); for my $x (1, 2) { push @a, @b; push @b, $x; } return \\@a; }\n1;\n", "Sequence<Numeric…>"),
+        ("package C;\nsub p { my (@a, @b); while (rand) { push @a, @b; push @b, 'x'; } return \\@a; }\n1;\n", "Sequence<String…>"),
+        ("package C;\nsub p { my (@a, @b); while (rand) { unshift @a, @b; push @b, 'x'; } return \\@a; }\n1;\n", "Sequence<String…>"),
+    ] {
+        let fa = build_fa(src);
+        let t = fa.sub_return_type_at_arity("p", None).expect("typed");
+        assert_eq!(crate::model::file_analysis::format_type_shape(&t), want, "{src}");
+    }
+}

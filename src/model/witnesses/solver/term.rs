@@ -624,6 +624,7 @@ fn show_node(t: &T) -> String {
             Step::W(h) => format!("<{h:?}>"),
             Step::P(p) => format!(".{p:?}"),
             Step::Refs => ".refs".into(),
+            Step::Single => ".single".into(),
         }
     }
     let p = |p: &Vec<Step>| p.iter().map(st).collect::<String>();

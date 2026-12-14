@@ -274,6 +274,10 @@ pub enum Step {
     /// keyed by the read's base (a site), so a list holding it closes as a
     /// cycle through it.
     Refs,
+    /// The base less its lists of values (form 1): what a push of it adds
+    /// as one value, beside the lists it splices (`write_spliced`), as a
+    /// cell of its own keyed by the base (a site).
+    Single,
 }
 
 impl Step {
@@ -285,7 +289,7 @@ impl Step {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
             Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
             Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::Slot(_)) => true,
-            Step::Deref | Step::W(_) | Step::Refs | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Other(_)) => false,
+            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Other(_)) => false,
         }
     }
 
@@ -2252,6 +2256,10 @@ impl Core {
             let arms = v.arms.iter().filter(|a| matches!(a, Arm::Seq { form: 0, .. } | Arm::Hash { form: 0, .. })).cloned().collect();
             return (self.norm(Val { arms, ..Val::default() }), vec![]);
         }
+        if let Step::Single = st {
+            let arms = v.arms.iter().filter(|a| !matches!(a, Arm::Seq { form: 1, .. })).cloned().collect();
+            return (self.norm(Val { arms, ..v.clone() }), vec![]);
+        }
         let mut out = Parts::default();
         if v.top {
             out.top();
@@ -2642,6 +2650,129 @@ impl Core {
     }
 
     fn write_val(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Val {
+        if let (Some(x), [h @ (Hop::Append | Hop::Prepend | Hop::AppendStar | Hop::PrependStar | Hop::Insert)]) = (vt, hops) {
+            return self.write_spliced(vals, v, h, x, replaces, site);
+        }
+        self.write_one(vals, v, hops, vt, replaces, site)
+    }
+
+    /// A push, unshift or splice adds the values it is given (the engine's
+    /// `Seq::measured`): a list of values (form 1) among them splices, every
+    /// other arm is one value. The write distributes over the value's arms:
+    /// the one-value arms are one slot (`Step::Single`, a site), each list
+    /// is its slots. A value that is nothing adds nothing: the write is
+    /// nothing (strict, as a read of nothing).
+    fn write_spliced(&mut self, vals: &[Val], v: &Val, h: &Hop, x: N, replaces: bool, site: &Site) -> Val {
+        let xv = self.cur(vals, x);
+        let mut lists: Vec<(Vec<Slot>, usize, usize)> = xv
+            .arms
+            .iter()
+            .filter_map(|a| match a {
+                Arm::Seq { form: 1, slots, rest, suffix } => Some((slots.clone(), *rest as usize, *suffix as usize)),
+                _ => None,
+            })
+            .collect();
+        // anything may be a list of any length
+        if xv.top {
+            lists.push((vec![Slot { n: self.unknown }], 1, 0));
+        }
+        if lists.is_empty() {
+            return self.write_one(vals, v, &[h.clone()], Some(x), replaces, site);
+        }
+        let mut out = Val { open: v.open, abs: v.abs, arms: vec![], never: v.never, top: false };
+        if xv.top || xv.open || xv.never || xv.abs != Abs::Proven || xv.arms.iter().any(|a| !matches!(a, Arm::Seq { form: 1, .. })) {
+            let one = self.read(x, &[Step::Single]);
+            let w = self.write_one(vals, v, &[h.clone()], Some(one), replaces, site);
+            self.join_into(&mut out, &w);
+        }
+        for (ls, lr, lf) in lists {
+            let mut w = Val { open: v.open, abs: v.abs, arms: vec![], never: v.never, top: false };
+            for a in &self.read_arms(v) {
+                for a2 in self.splice_arm(a, h, &ls, lr, lf) {
+                    self.insert_arm(&mut w.arms, a2);
+                }
+            }
+            // what may not be a list yet becomes the list of these values
+            if v.open || v.abs != Abs::Proven {
+                let empty = Self::seq_arm(0, vec![], 0, 0);
+                for a2 in self.splice_arm(&empty, h, &ls, lr, lf) {
+                    self.insert_arm(&mut w.arms, a2);
+                }
+                if !matches!(h, Hop::AppendStar | Hop::PrependStar) {
+                    w.abs = Abs::Proven;
+                }
+            }
+            self.join_into(&mut out, &w);
+        }
+        out
+    }
+
+    /// `a` with the list (`slots`, `r` repeated, `sf` suffix) added by `h`.
+    /// A layout the result cannot keep exactly joins into one repeated
+    /// slot, as a one-value push onto a list with a rest does.
+    fn splice_arm(&mut self, a: &Arm, h: &Hop, ls: &[Slot], lr: usize, lf: usize) -> Vec<Arm> {
+        let Arm::Seq { form, slots, rest, suffix } = a else {
+            // a list write on anything else dies, the arm goes on as it was
+            return vec![a.clone()];
+        };
+        let (form, r, sf) = (*form, *rest as usize, *suffix as usize);
+        let exact = r == 0 && sf == 0;
+        let p = slots.len() - r - sf;
+        let none_added = lr == 0 && ls.is_empty();
+        let seq = |slots: Vec<Slot>, r: usize, sf: usize| Self::seq_arm(form, slots, r as u32, sf as u32);
+        let all_of = |xs: &[Slot]| xs.iter().map(|s| s.n).collect::<Vec<N>>();
+        match h {
+            Hop::Append if exact => {
+                let mut s2 = slots.clone();
+                s2.extend_from_slice(ls);
+                vec![seq(s2, lr, lf)]
+            }
+            Hop::Prepend if exact && lr == 0 => {
+                let mut s2 = ls.to_vec();
+                s2.extend_from_slice(slots);
+                vec![seq(s2, 0, 0)]
+            }
+            Hop::Prepend if exact => {
+                let mut s2 = ls.to_vec();
+                s2.extend_from_slice(slots);
+                vec![seq(s2, lr, lf + slots.len())]
+            }
+            _ if none_added && !matches!(h, Hop::Insert) => vec![a.clone()],
+            Hop::Append => {
+                let mut all = all_of(&slots[p..]);
+                all.extend(all_of(ls));
+                let one = self.join(&all);
+                let mut s2 = slots[..p].to_vec();
+                s2.push(Self::lslot(one));
+                vec![seq(s2, 1, 0)]
+            }
+            Hop::Prepend => {
+                let mut all = all_of(ls);
+                all.extend(all_of(&slots[..p + r]));
+                let one = self.join(&all);
+                let mut s2 = vec![Self::lslot(one)];
+                s2.extend_from_slice(&slots[p + r..]);
+                vec![seq(s2, 1, sf)]
+            }
+            // a closure adds the list any number of times: its values repeat
+            Hop::AppendStar | Hop::PrependStar => {
+                let g = self.join(&all_of(ls));
+                let h1 = if matches!(h, Hop::AppendStar) { Hop::Append } else { Hop::Prepend };
+                let mut out = vec![a.clone()];
+                out.extend(self.splice_arm(a, &h1, &[Self::lslot(g)], 1, 0));
+                out
+            }
+            Hop::Insert => {
+                let mut all = all_of(slots);
+                all.extend(all_of(ls));
+                let one = self.join(&all);
+                vec![seq(vec![Self::lslot(one)], 1, 0)]
+            }
+            _ => vec![a.clone()],
+        }
+    }
+
+    fn write_one(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Val {
         let mut out = Val { open: v.open, abs: v.abs, arms: vec![], never: v.never, top: false };
         // a write sees the arms as a read does (`ArrayRef` a list of anything)
         for a in &self.read_arms(v) {
