@@ -179,9 +179,6 @@ struct Asked {
     /// A read found the pass with no value yet, and read nothing known: a
     /// round that hands one out answers otherwise.
     unsolved: bool,
-    /// An arm of a join was dropped while the pass's frame waited to be
-    /// asked again: a round that seeds the frame chases the arm.
-    awaited: bool,
 }
 
 thread_local! {
@@ -224,16 +221,9 @@ pub fn asked_unsolved_at(pass: u32, site: &str) {
     asked(pass, |a| a.unsolved = true);
 }
 
-/// A join dropped an arm because the frame of `pass` waits to be asked
-/// again.
-pub fn asked_while_awaited(pass: u32) {
-    asked(pass, |a| a.awaited = true);
-}
-
 /// Why the round marked `round` of `pass` is no equation the solver can
 /// take whole: a reader found the pass with no value and read nothing
-/// (an operation with no term), a join dropped an arm while the frame
-/// waited. `None`: every operation on the
+/// (an operation with no term). `None`: every operation on the
 /// pass's name is in the answer as a term.
 pub fn round_opaque(pass: u32, round: u64) -> Option<&'static str> {
     ASKED.with(|a| {
@@ -245,7 +235,6 @@ pub fn round_opaque(pass: u32, round: u64) -> Option<&'static str> {
         // the first: the log is of the chase that made the value at hand.
         let _ = round;
         match () {
-            _ if asked.awaited => Some("awaited"),
             _ if asked.unsolved => Some("unsolved"),
             _ => None,
         }

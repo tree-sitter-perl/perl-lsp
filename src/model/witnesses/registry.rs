@@ -2060,7 +2060,11 @@ impl QueryState {
     /// the frame read the top there, counted, never dropped.
     fn solve_frame_system(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, name: u32, result: ReducedValue, q: &ReducerQuery, rounds: bool) -> Result<ReducedValue, ReducedValue> {
         use super::solver::engine as eng;
-        let count = |what: &str| crate::util::ghost_stats::count(&format!("solver.frame.{what}"));
+        let count = |what: &str| {
+            let tag = format!("solver.frame.{what}");
+            crate::util::ghost_stats::count(&tag);
+            crate::util::ghost_stats::count_for_file(&tag, 1);
+        };
         // A frame set aside for an outer system answers its own name until
         // that system is solved.
         if eng::is_deferred(name) {
@@ -6015,36 +6019,16 @@ impl ReducerRegistry {
                     if let (true, Some(outer_low)) = (joined, outer_low) {
                         let cut = state.low_cut;
                         state.low_cut = outer_low.min(cut);
-                        // An arm whose chase closed at this join or at a frame
-                        // still open above it, and came back untyped, is a
-                        // recurrence through the join (`$n = $n->parent` in a
-                        // loop). Closed at the join itself, it is chased again
-                        // below, once the other arms say what the join holds.
-                        // Closed above it (a read inside the loop asked first),
-                        // it drops out of this pass rather than making the join
-                        // untyped, while a frame above the join still waits to
-                        // be asked again round the loop (`pass_round_loop`):
-                        // the arm read nothing from it, and types there. Once
-                        // every such frame answers what it holds so far, an
-                        // arm still untyped is untyped, as it is where the
-                        // cycle closes at the join.
-                        // One that came back typed (`$s = $s . 'x'`) says what
-                        // it adds.
+                        // An arm whose chase closed at this join and came back
+                        // untyped is a recurrence through the join (`$n =
+                        // $n->parent` in a loop): it is chased again below,
+                        // once the other arms say what the join holds. Closed
+                        // at a frame above the join, an untyped arm is untyped:
+                        // no later round asks it again, so it stands as what
+                        // nothing names. One that came back typed (`$s = $s .
+                        // 'x'`) says what it adds.
                         let untyped = matches!(resolved, None | Some(InferredType::Unknown));
                         let join = state.open_joins.last().copied().filter(|_| cut != Taint::TRUNCATED);
-                        let awaited = |join: u32| state.recurs_at.iter().any(|&at| at < join);
-                        if untyped && join.is_some_and(|join| cut < join && awaited(join)) {
-                            crate::util::ghost_stats::count("join.recurrence_dropped");
-                            // The arm is dropped only while those frames
-                            // wait: a round that seeds one chases it.
-                            let dropped_at = join.expect("checked above");
-                            for at in state.recurs_at.iter().filter(|&&at| at < dropped_at) {
-                                if let Some(&name) = state.frame_names.get(at) {
-                                    crate::model::file_analysis::asked_while_awaited(name);
-                                }
-                            }
-                            continue;
-                        }
                         // One that came back as the join's own pass and nothing
                         // else read the join and found nothing standing yet (a
                         // path round the loop that writes nothing, or a write

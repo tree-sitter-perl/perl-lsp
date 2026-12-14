@@ -28,7 +28,7 @@ mod types;
 mod list_reads;
 pub use list_reads::{ListOp, COMPUTED_SLOTS};
 mod recursion;
-pub use recursion::{asked_unsolved, asked_unsolved_at, asked_while_awaited, close_pass, close_passes, pass_ends, round_begins, round_opaque, DeclSite, DefIndex, DefName, Naming, RecName, Recursion};
+pub use recursion::{asked_unsolved, asked_unsolved_at, close_pass, close_passes, pass_ends, round_begins, round_opaque, DeclSite, DefIndex, DefName, Naming, RecName, Recursion};
 pub use types::*;
 mod dispatch;
 pub use dispatch::*;

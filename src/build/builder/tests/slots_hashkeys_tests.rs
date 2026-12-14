@@ -2138,3 +2138,18 @@ fn a_slot_filled_by_a_same_named_call_in_a_loop_closes() {
     let t = fa.sub_return_type_at_arity("next", None).expect("typed");
     assert_eq!(crate::model::file_analysis::format_type_shape(&t), "unknown");
 }
+
+/// A list assignment reading the variable it assigns, after a branch that
+/// wrote it: the join's arms are terms of the frame the read closes,
+/// never dropped to wait for a round.
+#[test]
+fn a_list_assignment_reading_its_own_target_after_a_branch() {
+    let fa = build_fa("package C;\nsub p { my ($x, $v) = @_; if ($x) { $v = 1 } my $c; ($c, $v) = ($v); return $v; }\n1;\n");
+    let t = fa.sub_return_type_at_arity("p", None).expect("typed");
+    // TODO(scalar-entry-one-value): `($v)` is one value by its syntax
+    // whatever `$v` holds, so slot 1 is `Undef`; an open or untyped
+    // scalar entry counts as a list of unknown length today (owner: the
+    // solver port thread).
+    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "Hopefully<unknown>");
+}
+
