@@ -145,15 +145,7 @@ impl Seq {
         let mut suffix: Vec<Held> = Vec::new();
         let mut spliced = false;
         for t in entries {
-            // A value the solver holds by name is taken for one value, as
-            // any value that is no list is; its system checks, once solved,
-            // that it is none (`engine::assume_one_value`).
-            if let Some(held) = t.held_by_solver() {
-                held.into_iter().for_each(crate::model::witnesses::solver::engine::assume_one_value);
-                (if rest.is_empty() { &mut prefix } else { &mut suffix }).push(Held::new(t));
-                continue;
-            }
-            let Some(s) = t.spread(order) else {
+            let Some(s) = t.spread_unless_held(order) else {
                 (if rest.is_empty() { &mut prefix } else { &mut suffix }).push(Held::new(t));
                 continue;
             };
@@ -235,6 +227,18 @@ impl InferredType {
             }
             _ => None,
         }
+    }
+
+    /// `spread`, where a value the solver holds by name is taken for one
+    /// value (`None`), as any value that is no list is; its system checks,
+    /// once solved, that it is none (`engine::assume_one_value`). Every
+    /// place that splices a value it is given reads it through here.
+    pub(crate) fn spread_unless_held(&self, order: &dyn TypeOrder) -> Option<Seq> {
+        if let Some(held) = self.held_by_solver() {
+            held.into_iter().for_each(crate::model::witnesses::solver::engine::assume_one_value);
+            return None;
+        }
+        self.spread(order)
     }
 
     /// The names the solver holds bare that this value is or has as an arm,

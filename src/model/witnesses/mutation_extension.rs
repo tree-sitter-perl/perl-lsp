@@ -312,7 +312,7 @@ fn extend_on_stack(
                 WriteKey::Insert => {
                     let added = vtype.map(|v| {
                         let list = values(Some(v));
-                        list.spread(order).map_or(list, |s| s.any_element(order).unwrap_or(InferredType::Unknown))
+                        list.spread_unless_held(order).map_or(list, |s| s.any_element(order).unwrap_or(InferredType::Unknown))
                     });
                     let all: Vec<InferredType> = seq.slots().iter().map(|h| h.open().into_owned()).chain(added).collect();
                     let one = crate::model::file_analysis::join_all(&all, order).unwrap_or(InferredType::Unknown);
@@ -347,7 +347,7 @@ fn extend_on_stack(
                         values.form = ListForm::Values;
                         Seq::measured(vec![InferredType::Sequence(values), v], seq.form, order)
                     } else {
-                        let v = v.spread(order).map_or(v, |s| s.any_element(order).unwrap_or(InferredType::Unknown));
+                        let v = v.spread_unless_held(order).map_or(v, |s| s.any_element(order).unwrap_or(InferredType::Unknown));
                         let joined: Vec<InferredType> = seq.rest().iter().chain(seq.suffix()).map(|h| h.open().into_owned()).chain([v]).collect();
                         let one = crate::model::file_analysis::join_all(&joined, order).unwrap_or(InferredType::Unknown);
                         Seq::new(seq.prefix().to_vec(), vec![Held::new(one)], Vec::new(), seq.form)
@@ -501,7 +501,7 @@ pub(crate) fn append_on_head(
         (true, Some(list)) => list,
         _ => v,
     };
-    let elem = match v.spread(order) {
+    let elem = match v.spread_unless_held(order) {
         // Adding nothing leaves the head as it entered.
         Some(s) if s.is_exact() && s.slots().is_empty() => return false,
         Some(s) => s.any_element(order).unwrap_or(InferredType::Unknown),
