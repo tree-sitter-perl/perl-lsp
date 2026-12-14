@@ -1599,7 +1599,7 @@ impl InferredType {
     /// open union: an undef arm beside one nothing names says only that the
     /// value may be absent, never what it is.
     pub fn may_be_undef(&self) -> bool {
-        matches!(self, InferredType::Optional(_) | InferredType::Undef)
+        matches!(self.without_hope(), InferredType::Optional(_) | InferredType::Undef)
     }
 
     /// Whether a `defined` test says something of this value: it may be
@@ -1608,20 +1608,24 @@ impl InferredType {
         self.may_be_undef() || matches!(self, InferredType::Hopefully(_))
     }
 
-    /// `t` as a slot not proven present holds it ([`InferredType::Hopefully`]):
-    /// nothing to mark on a value nothing names or one already undef-able
-    /// (`Optional` says more), and the mark goes inside an open union's
-    /// known part, the way an `Optional` does.
+    /// `t` as a slot not proven present holds it ([`InferredType::Hopefully`]).
+    /// Absence is its own fact beside every other (`docs/adr/order-free-solver.md`
+    /// §The lattice): the mark goes outermost, over an open value, an undef
+    /// one and `Unknown` alike, so neither `…` nor `Optional` swallows it.
     pub fn hoped(t: InferredType) -> InferredType {
         match t {
-            InferredType::Unknown
-            | InferredType::Never
-            | InferredType::Undef
-            | InferredType::Optional(_)
-            | InferredType::Hopefully(_)
-            | InferredType::Pending { .. } => t,
-            InferredType::Open(known) => InferredType::Open(Box::new(InferredType::hoped(*known))),
+            InferredType::Never | InferredType::Hopefully(_) | InferredType::Pending { .. } => t,
             t => InferredType::Hopefully(Box::new(t)),
+        }
+    }
+
+    /// The value with its absence mark taken off, and whether it had one:
+    /// the one place the join reads absence, so it joins the rest and puts
+    /// the mark back once.
+    fn split_absence(&self) -> (bool, &InferredType) {
+        match self {
+            InferredType::Hopefully(inner) => (true, inner),
+            t => (false, t),
         }
     }
 
@@ -1637,7 +1641,11 @@ impl InferredType {
     /// Whether some path holds a value nothing could name (`X | …`): the
     /// known arms are possibilities, never the whole story.
     pub fn is_open(&self) -> bool {
-        matches!(self, InferredType::Open(_))
+        match self {
+            InferredType::Open(_) => true,
+            InferredType::Hopefully(inner) => inner.is_open(),
+            _ => false,
+        }
     }
 
     /// `f` over each value a receiver may be (`receiver_arms`), joined
@@ -1698,6 +1706,18 @@ impl InferredType {
     /// the distinction is for future diagnostics.
     /// Hash-shaped rep, regardless of key knowledge — the predicate
     /// every "is this a hashref" gate asks instead of `== HashRef`.
+    /// A hash nothing is known of: `HashRef`, or a shape with no keys whose
+    /// rest takes any key to any value.
+    pub fn is_any_hash(&self) -> bool {
+        match self {
+            InferredType::HashRef => true,
+            InferredType::HashWithKeys { keys, rest: Some(r), .. } => {
+                keys.is_empty() && !r.key.is_hoped() && !r.value.is_hoped() && *r.key.term() == InferredType::Unknown && *r.value.term() == InferredType::Unknown
+            }
+            _ => false,
+        }
+    }
+
     pub fn is_hash_shaped(&self) -> bool {
         matches!(
             self,
@@ -1998,7 +2018,7 @@ impl InferredType {
     /// verdicts that need a CONFIDENT type ask this instead of matching the
     /// variant, so "no information" is spelled once.
     pub fn is_known(&self) -> bool {
-        !matches!(self, InferredType::Unknown)
+        !matches!(self.without_hope(), InferredType::Unknown)
     }
 
     /// A closed hash shape that has no `key`: its known keys, which a read
@@ -2307,6 +2327,11 @@ fn refines(value: &InferredType, bound: &InferredType, order: &dyn TypeOrder) ->
             let elem = b.rest()[0].open();
             s.slots().iter().all(|v| fits(&v.open(), &elem))
         }
+        // A shaped hash is a hash: it sits under a bare `HashRef` though the
+        // join keeps it beside one (its keys stay readable). So is a list
+        // where every list is a map.
+        (InferredType::HashWithKeys { .. }, InferredType::HashRef) => true,
+        (InferredType::Sequence(_) | InferredType::ArrayRef, InferredType::HashRef) => order.holds(Subsumption::ListIntoMap),
         // An instance of the class a generic bound names, its arguments
         // unwritten, is one of the bound's.
         (v, InferredType::Parametric(ParametricType::Instance { base, .. }))
@@ -2366,6 +2391,10 @@ fn join_exact(
     }
     if b.is_never() {
         return a.clone();
+    }
+    let ((ha, a), (hb, b)) = (a.split_absence(), b.split_absence());
+    if ha || hb {
+        return InferredType::hoped(join_exact(a, b, order, trace));
     }
     join_arms(a, b, order, trace)
 }
@@ -2608,8 +2637,13 @@ fn insert_arm(
 /// How many arms count against [`UNION_WIDTH_CAP`]. An arm that is the
 /// value's own name (a pass's seed, a callable's cycle on itself) is no arm
 /// of its own once the pass closes: it adds no width.
+/// Each list form counts once (its lists merge only past the cap, L8).
 fn width(arms: &[InferredType]) -> usize {
-    arms.iter().filter(|t| !t.is_pending()).count()
+    let forms = [ListForm::Ref, ListForm::Values]
+        .iter()
+        .filter(|f| arms.iter().any(|t| matches!(t, InferredType::Sequence(s) if s.form == **f)))
+        .count();
+    forms + arms.iter().filter(|t| !t.is_pending() && !matches!(t, InferredType::Sequence(_))).count()
 }
 
 /// The canonical type over `arms` (none a union, `Optional`, `Hopefully`,
@@ -2627,7 +2661,7 @@ fn from_arms(
     for t in arms {
         insert_arm(&mut out, t, order, trace);
     }
-    if width(&out) > UNION_WIDTH_CAP {
+    if over_cap(&out) {
         ONE_JOIN.with(|(_, wide)| wide.set(true));
     }
     out.sort();
@@ -2645,7 +2679,11 @@ fn from_arms(
 }
 
 /// Arms past [`UNION_WIDTH_CAP`], widened: their classes to the one class
-/// above them all, then their lists merged, then `Unknown`.
+/// above them all; the lists of a form merged once there are more than the
+/// cap of them, and only those; `Unknown` once the kinds (each list form
+/// counting once, [`width`]) pass the cap. Exact lists of two lengths sit
+/// under nothing but lists of their length or an open list, so a bigger
+/// value has at least as many or is already merged: monotone (L8).
 fn capped(
     mut out: Vec<InferredType>,
     order: &dyn TypeOrder,
@@ -2664,23 +2702,22 @@ fn capped(
         }
     }
     if width(&out) > UNION_WIDTH_CAP {
-        merge_sequence_arms(&mut out, order, trace);
-        out = std::mem::take(&mut out)
-            .into_iter()
-            .fold(Vec::new(), |mut acc, t| {
-                insert_arm(&mut acc, t, order, trace);
-                acc
-            });
-    }
-    out.sort();
-    if width(&out) > UNION_WIDTH_CAP {
+        out.sort();
         trace(&|| Widening::Top { members: out.clone() });
         return InferredType::Unknown;
     }
+    merge_sequence_arms(&mut out, order, trace);
+    out.sort();
     match out.len() {
         1 => out.pop().expect("one arm"),
         _ => InferredType::Union(UnionArms(out)),
     }
+}
+
+/// More arms than [`UNION_WIDTH_CAP`], counting each list: a value
+/// [`capped`] has work to do on.
+fn over_cap(arms: &[InferredType]) -> bool {
+    arms.iter().filter(|t| !t.is_pending()).count() > UNION_WIDTH_CAP
 }
 
 thread_local! {
@@ -2698,8 +2735,13 @@ impl InferredType {
         use InferredType as T;
         let trace = std::cell::RefCell::new(trace);
         let narrow = self.rewrite(&mut |_| None, &mut |t| match t {
-            T::Union(arms) if width(arms) > UNION_WIDTH_CAP => {
+            T::Union(arms) if over_cap(arms) => {
                 let capped = capped(arms.to_vec(), order, &mut **trace.borrow_mut());
+                // Within the cap as it stands (more lists than kinds, none
+                // past the cap of its form): its arms widen on their own.
+                if matches!(&capped, T::Union(c) if c.0 == arms.0) {
+                    return None;
+                }
                 // Lists merged here hold joins of their own. Widening them
                 // can meet this very value again (a recursion read back over
                 // the union it was merged from), and from there it would
@@ -2719,8 +2761,9 @@ impl InferredType {
                 let _pop = Pop;
                 Some(capped.widened(order, &mut **trace.borrow_mut()))
             }
-            // Nothing names the value now, so nothing says it may be absent.
-            T::Optional(t) | T::Open(t) | T::Hopefully(t) if **t == T::Unknown => Some(T::Unknown),
+            // `Unknown` swallows undef and `…`, never absence: a value
+            // nothing names may still be missing (`hoped`).
+            T::Optional(t) | T::Open(t) if **t == T::Unknown => Some(T::Unknown),
             // A list whose every slot was cut to `Unknown` is an array
             // nothing is known of.
             T::Sequence(seq) if seq.is_any_array() => Some(T::ArrayRef),
@@ -2754,8 +2797,7 @@ fn merge_sequence_arms(
             _ => true,
         });
         match seqs.len() {
-            0 => {}
-            1 => out.extend(seqs),
+            n if n <= UNION_WIDTH_CAP => out.extend(seqs),
             _ => {
                 seqs.sort();
                 let refs: Vec<&Seq> = seqs
@@ -2819,10 +2861,12 @@ fn join_precise(
         (Some(x), Some(y)) if order.isa(x, y) => return Some(b.clone()),
         (Some(x), Some(y)) if order.isa(y, x) => return Some(a.clone()),
         (Some(_), Some(_)) => return None,
-        (Some(_), None) if b.is_hash_shaped() && order.holds(Subsumption::ObjectAbsorbsHash) => {
+        // A class takes in a hash nothing is known of; a shaped hash keeps
+        // its keys beside it, since a read of the join must still see them.
+        (Some(_), None) if *b == T::HashRef && order.holds(Subsumption::ObjectAbsorbsHash) => {
             return Some(a.clone())
         }
-        (None, Some(_)) if a.is_hash_shaped() && order.holds(Subsumption::ObjectAbsorbsHash) => {
+        (None, Some(_)) if *a == T::HashRef && order.holds(Subsumption::ObjectAbsorbsHash) => {
             return Some(b.clone())
         }
         (Some(_), None) | (None, Some(_)) => return None,
@@ -2893,7 +2937,12 @@ fn join_precise(
                 form: *form,
             })
         }
-        _ if a.is_hash_shaped() && b.is_hash_shaped() => Some(T::HashRef),
+        // `HashRef` beside a shaped hash: the shape's keys stay readable,
+        // the bare hash's part answers anything.
+        // A shape with no keys whose rest takes anything is `HashRef`, spelled
+        // the other way.
+        (T::HashRef, h) | (h, T::HashRef) if h.is_any_hash() => Some(T::HashRef),
+        (T::HashRef, T::HashWithKeys { .. }) | (T::HashWithKeys { .. }, T::HashRef) => None,
         // Tuples of two lengths stay arms with their lengths intact
         // (`(A, B) | (A, B, C)`); past the union cap [`from_arms`] merges
         // them. A list of no known length takes in every list it meets,

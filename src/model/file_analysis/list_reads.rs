@@ -271,7 +271,7 @@ impl InferredType {
     /// no list, or a slot nothing types.
     pub fn element(&self, i: i32, order: &dyn TypeOrder) -> Option<InferredType> {
         match self {
-            InferredType::Sequence(seq) => Some(seq.element_at(i, order)).filter(|t| !matches!(t, InferredType::Unknown)),
+            InferredType::Sequence(seq) => Some(seq.element_at(i, order)).filter(InferredType::is_known),
             InferredType::Hopefully(inner) => inner.element(i, order).map(InferredType::hoped),
             _ => None,
         }

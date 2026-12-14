@@ -30,7 +30,19 @@ impl ty::Ty {
     /// The engine type this TYPE spells; `None` when the engine has no
     /// spelling for it.
     pub fn to_inferred(&self) -> Option<InferredType> {
-        serde_json::from_value(self.to_json()).ok()
+        // The solver's absorbing top is the engine's `Unknown`: both stand
+        // for any value, and the engine has no second spelling of it.
+        fn engine_top(v: &mut serde_json::Value) {
+            match v {
+                serde_json::Value::String(s) if s == "Top" => *s = "Unknown".into(),
+                serde_json::Value::Array(a) => a.iter_mut().for_each(engine_top),
+                serde_json::Value::Object(m) => m.values_mut().for_each(engine_top),
+                _ => {}
+            }
+        }
+        let mut v = self.to_json();
+        engine_top(&mut v);
+        serde_json::from_value(v).ok()
     }
 }
 
@@ -38,3 +50,5 @@ impl ty::Ty {
 mod laws_tests;
 #[cfg(test)]
 mod fixtures_tests;
+#[cfg(test)]
+mod join_agreement_tests;

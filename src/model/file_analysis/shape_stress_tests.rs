@@ -601,7 +601,7 @@ fn unlike_recursions_in_one_value() {
         ("lf", "μT1. { f: Sequence<T1> }"),
         (
             "any",
-            "String|Sequence<String, Sequence<String>|Sequence<String, μT1. Sequence<String>|Sequence<String, T1>>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2, T2>, T2>…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, f: Hopefully<μT3. Sequence<{ f: T3 }>>, next: Hopefully<μT4. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, next: Hopefully<T4> }> }",
+            "String|Sequence<String>|Sequence<String, μT1. Sequence<String>|Sequence<String, T1>>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2, T2>, T2>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, f: Hopefully<μT3. Sequence<{ f: T3 }>>, next: Hopefully<μT4. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, next: Hopefully<T4> }> }",
         ),
         // The recursions `again` holds are the ones `v` holds, so the
         // text names them once, though each lies in its own answer.

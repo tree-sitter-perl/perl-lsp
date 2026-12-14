@@ -470,21 +470,25 @@ fn past_the_cap_sequences_merge_to_a_prefix_and_a_rest() {
 }
 
 #[test]
-fn a_hoped_for_value_joins_up_to_optional() {
+fn a_hoped_for_value_joined_with_undef_keeps_both_marks() {
+    // Absence and undef are two facts: a key that may be missing and may
+    // hold undef is both (absence outermost), as the solver's lattice has it.
     let foo = class("Foo");
     let hoped = InferredType::hoped(foo.clone());
     assert_eq!(join(&hoped, &foo, &Unordered), hoped);
     assert_eq!(
         join(&hoped, &InferredType::Undef, &Unordered),
-        InferredType::Optional(Box::new(foo.clone()))
+        InferredType::hoped(InferredType::Optional(Box::new(foo.clone())))
     );
     // It dispatches as what it holds, and a `defined` guard strips it.
     assert_eq!(hoped.class_name(), Some("Foo"));
     assert_eq!(hoped.defined_part(), Some(&foo));
+    // `Unknown` swallows undef and `…`, never absence: `~Top` is the top.
     assert_eq!(
         InferredType::hoped(InferredType::Unknown),
-        InferredType::Unknown
+        InferredType::Hopefully(Box::new(InferredType::Unknown))
     );
+    assert!(!InferredType::hoped(InferredType::Unknown).is_known());
 }
 
 #[test]
