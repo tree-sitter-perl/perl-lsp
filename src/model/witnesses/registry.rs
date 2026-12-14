@@ -6439,7 +6439,7 @@ impl ReducerRegistry {
                         }
                     });
                     if let Some(base_raw) = base_t {
-                        let base_ty = base_raw.clone().into_so_far();
+                        let base_ty = so_far_keeping_held(base_raw.clone(), class_order(q));
                         let project = |t: &InferredType, state: &mut QueryState| -> Option<InferredType> {
                             // A read out of a value held by name (a frame
                             // still being solved) is a term the solver
@@ -8458,5 +8458,25 @@ fn holds_solver_name(t: &InferredType) -> bool {
         InferredType::Union(arms) => arms.iter().any(held),
         InferredType::Optional(inner) | InferredType::Open(inner) | InferredType::Hopefully(inner) => holds_solver_name(inner),
         t => held(t),
+    }
+}
+
+/// What a read into `t` reads, as `InferredType::into_so_far`, except a
+/// name the solver holds bare, which stays: a read into it is a term of its
+/// system (an aux unknown), never the top read now.
+fn so_far_keeping_held(t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+    use crate::model::file_analysis::{join, join_all};
+    if !holds_solver_name(&t) {
+        return t.into_so_far();
+    }
+    match t {
+        InferredType::Union(arms) => {
+            let read: Vec<InferredType> = arms.iter().map(|a| so_far_keeping_held(a.clone(), order)).collect();
+            join_all(&read, order).unwrap_or(InferredType::Unknown)
+        }
+        InferredType::Hopefully(inner) => InferredType::hoped(so_far_keeping_held(*inner, order)),
+        InferredType::Optional(inner) => join(&so_far_keeping_held(*inner, order), &InferredType::Undef, order),
+        InferredType::Open(inner) => join(&so_far_keeping_held(*inner, order), &InferredType::Unknown, order),
+        t => t,
     }
 }

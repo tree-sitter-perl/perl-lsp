@@ -544,8 +544,8 @@ sub walk { my ($s, $d) = @_; return ('leaf', $s) unless $d; my @r = $s->walk($d 
     let _scope = crate::model::witnesses::FoldMemoScope::enter();
     let _ = fa.sub_return_type_at_arity("walk", None);
     assert_eq!((at(&fa, "$first", 3), at(&fa, "$second", 3)), fresh);
-    // A slot read past what the recursion proves may be missing (`~Top`).
-    assert_eq!(fresh.0, "Hopefully<String|…>");
+    // Every list the recursion returns has a first value: a string.
+    assert_eq!(fresh.0, "String");
 }
 
 /// A sub's return is one question whoever asks: in a framework's package,
