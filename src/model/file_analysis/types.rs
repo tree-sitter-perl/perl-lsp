@@ -3128,30 +3128,51 @@ fn join_keys(
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening),
 ) -> SharedKeys {
-    let held = |v: &Option<Held>| v.clone().unwrap_or_else(|| Held::raw(InferredType::Unknown));
+    // Borrowed, never copied: a slot's term is boxed, and a copy per key
+    // per join was most of a join's cost.
+    let unknown = Held::raw(InferredType::Unknown);
+    fn slot_or<'a>(v: &'a Option<Held>, unknown: &'a Held) -> &'a Held {
+        v.as_ref().unwrap_or(unknown)
+    }
     // On the slot, so a placeholder of the graph settling a recursion
     // carries the mark too.
     let one_sided = |v: &Option<Held>,
                      other_rest: Option<&KeyRest>,
                      trace: &mut dyn FnMut(&dyn Fn() -> Widening)| {
-        let v = held(v);
+        let v = slot_or(v, &unknown);
         match other_rest {
-            Some(r) => super::recursion::join_slots(&v, &r.value, order, trace),
-            None => v,
+            Some(r) => super::recursion::join_slots(v, &r.value, order, trace),
+            None => v.clone(),
         }
         .hoped(true)
     };
+    // Both sides hold their keys in `key_order`: one walk over the two
+    // gives every key once, already in order.
     let mut keys: Vec<(String, Option<Held>)> = Vec::with_capacity(ka.len().max(kb.len()));
-    for (k, va) in ka.iter() {
-        let joined = match kb.place(k) {
-            Ok(i) => super::recursion::join_slots(&held(va), &held(&kb[i].1), order, trace),
-            Err(_) => one_sided(va, rb, trace),
+    let (mut i, mut j) = (0, 0);
+    while i < ka.len() || j < kb.len() {
+        let side = match (ka.get(i), kb.get(j)) {
+            (Some((x, _)), Some((y, _))) => key_order(x, y),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, _) => std::cmp::Ordering::Greater,
         };
-        keys.push((k.clone(), Some(joined)));
-    }
-    for (k, vb) in kb.iter() {
-        if ka.place(k).is_err() {
-            keys.push((k.clone(), Some(one_sided(vb, ra, trace))));
+        match side {
+            std::cmp::Ordering::Equal => {
+                let ((k, va), (_, vb)) = (&ka[i], &kb[j]);
+                keys.push((k.clone(), Some(super::recursion::join_slots(slot_or(va, &unknown), slot_or(vb, &unknown), order, trace))));
+                i += 1;
+                j += 1;
+            }
+            std::cmp::Ordering::Less => {
+                let (k, va) = &ka[i];
+                keys.push((k.clone(), Some(one_sided(va, rb, trace))));
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                let (k, vb) = &kb[j];
+                keys.push((k.clone(), Some(one_sided(vb, ra, trace))));
+                j += 1;
+            }
         }
     }
     SharedKeys::in_order(keys)
