@@ -603,9 +603,10 @@ enum CutEntry {
     FanOut((FanOutKey, Option<super::reducers::ArgTypes>)),
 }
 
-/// What the fold memo may hold before it empties: entries die with their
-/// generation, but within one a file can store an answer per attachment, and
-/// every worker thread holds its own memo.
+/// What the fold memo may hold: entries die with their generation, but
+/// within one a file can store an answer per attachment, and every worker
+/// thread holds its own memo. Half of it is the entries stored since the
+/// memo last aged, half the ones before (`FoldMemo::age`).
 const FOLD_MEMO_BYTES_CAP: usize = 32 << 20;
 
 /// A shared entry with more rungs than this is not stored: a ladder that long
@@ -626,9 +627,12 @@ struct FoldMemo {
     /// query that can reach an index. `Some`: a pass's, which admits exactly
     /// one bag under exactly one lookup (`FoldMemoScope::for_pass`).
     owner: Option<PassOwner>,
-    answers: super::QueryMap<MemoKey, (MemoAnswer, std::sync::Arc<ChaseTrace>, Paid)>,
-    /// Estimated bytes `answers` holds (`fold_memo_entry_bytes`).
+    answers: super::QueryMap<MemoKey, MemoEntryShared>,
+    /// Estimated bytes `answers` and `by_reads` hold (`fold_memo_entry_bytes`).
     bytes: usize,
+    /// What `answers` and `by_reads` held when the memo last aged: still
+    /// served, and an entry served from here is stored again as young.
+    older: Option<Box<(super::QueryMap<MemoKey, MemoEntryShared>, ReadKeyed)>>,
     /// Keys whose root query is being computed beneath the current one: a
     /// read that reaches one again answers on its own path instead.
     in_flight: Vec<FoldMemoKey>,
@@ -694,6 +698,8 @@ enum MemoKey {
     Fold(FoldMemoKey),
     KeyOwners(crate::model::file_analysis::KeyOwnersQuestion),
 }
+
+type MemoEntryShared = (MemoAnswer, std::sync::Arc<ChaseTrace>, Paid);
 
 /// The binders a memo keys an answer by.
 const KEYED_BINDERS: super::Binders =
@@ -831,6 +837,47 @@ impl FoldMemo {
         self.answers.clear();
         self.bytes = 0;
         self.by_reads.answers.clear();
+        self.older = None;
+    }
+
+    /// Full: what was stored since the last aging becomes the older half,
+    /// and the older half before it is dropped. A memo that emptied
+    /// whenever it filled threw away the answers every later query asks
+    /// again (a file's hot reads), and re-solved them all.
+    fn age(&mut self) {
+        crate::util::ghost_stats::count("fold_memo.age");
+        self.older = Some(Box::new((std::mem::take(&mut self.answers), std::mem::take(&mut self.by_reads))));
+        self.bytes = 0;
+    }
+
+    fn get(&self, key: &MemoKey) -> Option<&MemoEntryShared> {
+        self.answers.get(key).or_else(|| self.older.as_ref()?.0.get(key))
+    }
+
+    /// `get`, storing an entry found in the older half again as young.
+    fn get_kept(&mut self, key: &MemoKey) -> Option<MemoEntryShared> {
+        if let Some(entry) = self.answers.get(key) {
+            return Some(entry.clone());
+        }
+        let entry = self.older.as_ref()?.0.get(key)?.clone();
+        crate::util::ghost_stats::count("fold_memo.hit_older");
+        self.store(key.clone(), entry.clone());
+        Some(entry)
+    }
+
+    fn find_read_keyed(&self, fk: &FoldMemoKey, bag: usize, agree: super::Binders) -> Option<Box<ReadKeyedEntry>> {
+        self.by_reads.find(fk, bag, agree).or_else(|| self.older.as_ref()?.1.find(fk, bag, agree))
+    }
+
+    fn store(&mut self, key: MemoKey, entry: MemoEntryShared) {
+        let charge = fold_memo_entry_bytes(&key, &entry.0, &entry.1, &entry.2);
+        if self.bytes + charge > FOLD_MEMO_BYTES_CAP / 2 {
+            self.age();
+        }
+        crate::util::ghost_stats::count("fold_memo.store");
+        let replaced = self.answers.insert(key.clone(), entry);
+        let freed = replaced.map_or(0, |(old, old_effect, old_paid)| fold_memo_entry_bytes(&key, &old, &old_effect, &old_paid));
+        self.bytes = self.bytes + charge - freed;
     }
 }
 
@@ -1182,7 +1229,7 @@ fn fold_memo_probe(
     let mut bagless = key.clone();
     bagless.0 = 0;
     let fk = fold_memo_key(bagless, q);
-    let hit = with_current_memo(&stamp, |memo| memo.answers.get(&MemoKey::Fold(fk.clone())).cloned()).flatten();
+    let hit = with_current_memo(&stamp, |memo| memo.get_kept(&MemoKey::Fold(fk.clone()))).flatten();
     if hit.is_some() && state.on_path(key) {
         crate::util::ghost_stats::count("fold_memo.hit_on_path");
         return Err(None);
@@ -1192,7 +1239,7 @@ fn fold_memo_probe(
         // The audit is the check of this lookup: under it the found answer
         // is scored against a fresh solve instead of served.
         if read_keyed_on() && !super::read_audit::enabled() && !state.on_path(key) {
-            let found = with_current_memo(&stamp, |memo| memo.by_reads.find(&fk, key.0, SHARED_ONLY_UNDER_ONE_DEMAND)).flatten();
+            let found = with_current_memo(&stamp, |memo| memo.find_read_keyed(&fk, key.0, SHARED_ONLY_UNDER_ONE_DEMAND)).flatten();
             if let Some(found) = found.filter(|found| found.paid.serve()) {
                 crate::util::ghost_stats::count("fold_memo.read_keyed_hit");
                 if crate::util::ghost_stats::enabled() {
@@ -1205,7 +1252,7 @@ fn fold_memo_probe(
             }
         }
         let audited = super::read_audit::enabled()
-            .then(|| with_current_memo(&stamp, |memo| memo.by_reads.find(&fk, key.0, SHARED_ONLY_UNDER_ONE_DEMAND)).flatten())
+            .then(|| with_current_memo(&stamp, |memo| memo.find_read_keyed(&fk, key.0, SHARED_ONLY_UNDER_ONE_DEMAND)).flatten())
             .flatten();
         return Err(Some(Box::new(FoldPending { stamp, fk, bag: key.0, audited })));
     };
@@ -1321,15 +1368,7 @@ fn fold_memo_store(
 fn fold_memo_insert(stamp: &FoldMemoStamp, fk: MemoKey, answer: MemoAnswer, effect: &std::sync::Arc<ChaseTrace>, paid: Paid) {
     FOLD_MEMO.with(|m| {
         if let Some(memo) = m.borrow_mut().as_mut().filter(|memo| stamp.matches(memo)) {
-            let charge = fold_memo_entry_bytes(&fk, &answer, effect, &paid);
-            if memo.bytes + charge > FOLD_MEMO_BYTES_CAP {
-                crate::util::ghost_stats::count("fold_memo.clear_cap");
-                memo.clear();
-            }
-            crate::util::ghost_stats::count("fold_memo.store");
-            let replaced = memo.answers.insert(fk.clone(), (answer, std::sync::Arc::clone(effect), paid));
-            let freed = replaced.map_or(0, |(old, old_effect, old_paid)| fold_memo_entry_bytes(&fk, &old, &old_effect, &old_paid));
-            memo.bytes = memo.bytes + charge - freed;
+            memo.store(fk, (answer, std::sync::Arc::clone(effect), paid));
         }
     });
 }
@@ -1365,7 +1404,7 @@ fn slot_owners_lookup(bag: &WitnessBag, q: &ReducerQuery, bucket: &WitnessAttach
         if memo.in_flight.contains(&fk) {
             return SlotOwnersLookup::Reentered;
         }
-        match memo.answers.get(&MemoKey::Fold(fk.clone())) {
+        match memo.get(&MemoKey::Fold(fk.clone())) {
             Some((MemoAnswer::SlotOwners(index), effect, paid)) if paid.serve() => {
                 SlotOwnersLookup::Hit(std::sync::Arc::clone(index), std::sync::Arc::clone(effect))
             }
@@ -1424,7 +1463,7 @@ pub(crate) fn key_owners_lookup(
     }
     let stamp = FoldMemoStamp { generation: None, parents_generation: None, epoch: Some(idx.resolution_epoch()) };
     let key = MemoKey::KeyOwners(question.clone());
-    with_current_memo(&stamp, |memo| match memo.answers.get(&key) {
+    with_current_memo(&stamp, |memo| match memo.get(&key) {
         Some((MemoAnswer::KeyOwners(entry), _, paid)) if paid.serve() => {
             KeyOwnersLookup::Hit(std::sync::Arc::clone(entry))
         }
@@ -3363,7 +3402,8 @@ thread_local! {
 pub(crate) fn fold_memo_entries(att: &WitnessAttachment) -> usize {
     FOLD_MEMO.with(|m| {
         m.borrow().as_ref().map_or(0, |memo| {
-            memo.answers.keys().filter(|k| matches!(k, MemoKey::Fold(fk) if fk.0 .1 == *att)).count()
+            let older = memo.older.iter().flat_map(|o| o.0.keys().filter(|k| !memo.answers.contains_key(*k)));
+            memo.answers.keys().chain(older).filter(|k| matches!(k, MemoKey::Fold(fk) if fk.0 .1 == *att)).count()
         })
     })
 }
