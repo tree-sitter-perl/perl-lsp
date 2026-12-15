@@ -392,21 +392,13 @@ fn a_place_with_its_writes_laid_is_monotone_in_its_value() {
         K::Shift,
         K::Pop,
         K::Clear,
+        // A write at no known place (an escape, a merge of keys nothing
+        // names) weak-updates every key and slot it may overwrite.
+        K::Unknown,
+        K::Merge,
     ];
     for reading in [Reading::Meanings, Reading::Hints] {
         let report = writes_laid_are_monotone(&writes, reading);
         assert!(report.is_empty(), "{report}");
     }
-}
-
-// TODO(escape-write-monotone): a write at no known place (an escape, a
-// merge of keys nothing names) opens an exact shape's rest but leaves the
-// keys and slots it may overwrite as they were: `{}` merged reads `{ … }`,
-// `{ d: E }` merged still reads `{ d: E, … }`, so the larger value reads
-// less. Owner: the solver port thread (card to Veesh: weak-update every key).
-#[test]
-#[ignore = "an escape opens only an exact shape"]
-fn a_place_with_its_writes_laid_is_monotone_in_its_value_past_an_escape() {
-    let report = writes_laid_are_monotone(&[WriteKey::Unknown, WriteKey::Merge], Reading::Meanings);
-    assert!(report.is_empty(), "{report}");
 }

@@ -255,6 +255,42 @@ fn extend_on_stack(
                 }
                 // The order of a map's keys is no part of its shape.
                 WriteKey::Reorder => return false,
+                // Whoever holds the hash may store any key, or delete one:
+                // every key it names may be missing and may hold anything
+                // else as well (`a?: T|…`), and its rest reads `E|…` (a
+                // closed shape opens one nothing types). A weak update to
+                // every slot, so a larger hash never escapes narrower.
+                WriteKey::Unknown if rest.is_empty() => {
+                    let mut changed = false;
+                    for (_, v) in keys.to_mut().iter_mut() {
+                        match v {
+                            Some(held) => {
+                                changed |= held.map(|old| {
+                                    let new = InferredType::hoped(join(old, &InferredType::Unknown, order));
+                                    let changed = new != *old;
+                                    (new, changed)
+                                })
+                            }
+                            None => {
+                                *v = Some(Held::new(InferredType::Unknown).hoped(true));
+                                changed = true;
+                            }
+                        }
+                    }
+                    match key_rest {
+                        Some(r) => {
+                            let key = join(&r.key.open(), &InferredType::Unknown, order);
+                            let value = join(&r.value.open(), &InferredType::Unknown, order);
+                            changed |= key != *r.key.open() || value != *r.value.open();
+                            *r = KeyRest { key: Held::new(key), value: Held::new(value) };
+                        }
+                        None => {
+                            *key_rest = Some(KeyRest::unknown());
+                            changed = true;
+                        }
+                    }
+                    return changed;
+                }
                 WriteKey::Default(k) if rest.is_empty() => {
                     if keys.iter().any(|(name, _)| name == k) {
                         return false;
@@ -266,8 +302,28 @@ fn extend_on_stack(
                     return true;
                 }
                 WriteKey::Merge if rest.is_empty() => {
-                    let Some((more, more_rest)) = vtype.and_then(|v| v.spread_keys(order)) else { return open_shape(key_rest) };
+                    // A merge never deletes a key, but one it cannot name
+                    // may land on any key: each key it does not name takes
+                    // what its unnamed keys hold too (anything, from a value
+                    // that spreads no keys). A weak update, so a larger hash
+                    // never reads narrower after the merge.
+                    let (more, more_rest) = vtype.and_then(|v| v.spread_keys(order)).unwrap_or_else(|| (Vec::new(), Some(KeyRest::unknown())));
+                    if let Some(unnamed) = &more_rest {
+                        let unnamed = unnamed.value.open();
+                        for (k, v) in keys.to_mut().iter_mut() {
+                            if let Some(held) = v.as_mut().filter(|_| !more.iter().any(|(name, _)| name == k)) {
+                                held.map(|old| (join(old, &unnamed, order), ()));
+                            }
+                        }
+                    }
                     for (k, v) in more {
+                        // A key the merged value only hopes for may not
+                        // land: what stood there may still stand.
+                        let v = match (keys.iter().find(|(name, _)| *name == k), v) {
+                            (Some((_, None)), Some(new)) if new.is_hoped() => None,
+                            (Some((_, Some(old))), Some(new)) if new.is_hoped() => Some(Held::new(join(&old.open(), &new.open(), order)).hoped(old.is_hoped())),
+                            (_, v) => v,
+                        };
                         keys.put(k, v);
                     }
                     if let Some(more) = more_rest {
@@ -494,20 +550,23 @@ fn extend_on_stack(
                     }
                 }
                 WriteKey::AnyIndex | WriteKey::AnyEntry => join_into_unknown_positions(seq, vtype, order, true),
-                // Whoever holds the list may add to it: an exact list
-                // opens a rest nothing types.
-                // It stays a shape, as an escaped hash does, so a read takes
-                // it over the closed list it grew from.
-                WriteKey::Unknown if seq.is_exact() => {
-                    *seq = Seq::new(seq.slots().to_vec(), vec![Held::new(InferredType::Unknown)], Vec::new(), seq.form);
-                    true
-                }
+                // Whoever holds the list may add to it, or store anything
+                // at any position: every slot reads `T|…` and the list
+                // takes any length past its known start, as a write at a
+                // position nothing names does. A weak update to every
+                // slot, so a larger list never escapes narrower. It stays a
+                // shape, as an escaped hash does, so a read takes it over
+                // the closed list it grew from.
+                WriteKey::Unknown if rest.is_empty() => join_into_unknown_positions(seq, Some(&InferredType::Unknown), order, true),
                 WriteKey::Hash(_) | WriteKey::AnyKey | WriteKey::Unknown => false,
             }
         }
         InferredType::ArrayRef => {
-            let mut grown = written_as_shape(shape).expect("a list of anything").into_owned();
-            let changed = extend_in_place(&mut grown, hops, vtype, replaces, order);
+            let start = written_as_shape(shape).expect("a list of anything").into_owned();
+            let mut grown = start.clone();
+            // A write that leaves a list of anything as it was leaves the
+            // value as it was written.
+            let changed = extend_in_place(&mut grown, hops, vtype, replaces, order) && grown != start;
             if changed {
                 *shape = grown;
             }

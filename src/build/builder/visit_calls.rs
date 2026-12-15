@@ -111,10 +111,14 @@ impl<'a> Builder<'a> {
             // reference of (`\@$r`).
             let derefs_in_place = crate::cst::deref_of(self.syntax, node)
                 .is_some_and(|d| !self.syntax.parent(d).is_some_and(|p| p.is(Kind::RefgenExpression)));
+            // A returned value is moved, not shared: the frame that held it
+            // ends, so no later read here can see another holder's writes.
+            let moved = crate::cst::is_returned_value(self.syntax, node);
             if access == AccessKind::Read
                 && text.starts_with('$')
                 && !crate::cst::is_element_access_base(self.syntax, node)
                 && !derefs_in_place
+                && !moved
                 && self.escape_recorded.insert(self.binding_key_here(text, node.start_position()))
             {
                 self.record_escape_write(text.to_string(), node);
@@ -133,6 +137,7 @@ impl<'a> Builder<'a> {
             // escape (unlike a scalar, whose value IS the shared ref).
             if (text.starts_with('%') || text.starts_with('@'))
                 && self.syntax.parent(node).is_some_and(|p| p.is(Kind::RefgenExpression))
+                && !moved
                 && self.escape_recorded.insert(self.binding_key_here(text, node.start_position()))
             {
                 self.record_escape_write(text.to_string(), node);

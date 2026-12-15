@@ -6211,7 +6211,7 @@ class Item {}
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 18, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["c", "l", "q", "m", "n", "r", "t"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["array{host: Item|string, port: int|float}", "array{int|float, string}", "list<Item>", "array{a: int|float|string, …}", "array{int|float, string}", "array{a: int|float, …}", "array{a: array{b: int|float, c: string}}"]);
+    assert_eq!(got, ["array{host: Item|string, port: int|float}", "array{int|float, string}", "list<Item>", "array{a: int|float|string, …}", "array{int|float, string}", "array{a: Hopefully<int|float|…>, …}", "array{a: array{b: int|float, c: string}}"]);
 }
 
 #[cfg(feature = "php")]
@@ -6230,7 +6230,7 @@ class A {
     // leaves room for writes this file does not see, as a read out of
     // any property does. A write on a value that may be anything makes
     // what it wrote there too, so even `a` may be missing.
-    assert_eq!(shown, "array{a: Hopefully<int|float>, b: Hopefully<string>, …}|…");
+    assert_eq!(shown, "array{a: Hopefully<int|float|…>, b: Hopefully<string|…>, …}|…");
 }
 
 #[cfg(feature = "php")]
@@ -6284,5 +6284,5 @@ class F {
     // A property is written by code this file need not hold, and its open
     // tuple ends as an open shape does.
     let open: Vec<String> = ["s", "b", "m"].iter().map(|v| shown(v)).collect();
-    assert_eq!(open, ["array{string, string, …}", "array{string, string, …}", "array{k: int|float, …}"]);
+    assert_eq!(open, ["array{string|…, string|…, …}", "array{string|…, string|…, …}", "array{k: Hopefully<int|float|…>, …}"]);
 }

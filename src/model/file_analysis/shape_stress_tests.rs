@@ -56,6 +56,14 @@ fn under(t: &InferredType, key: &str) -> InferredType {
     t.key_value(key).flatten().unwrap_or_else(|| panic!("no `{key}` under {}", format_type_shape(t)))
 }
 
+/// What a key holds, past the hope and the openness an escape gives it.
+fn held(t: &InferredType) -> &InferredType {
+    match t.without_hope() {
+        InferredType::Open(inner) => inner,
+        t => t,
+    }
+}
+
 fn keys_of(t: &InferredType) -> Vec<String> {
     match t {
         InferredType::HashWithKeys { keys, .. } => {
@@ -288,13 +296,13 @@ fn subs_that_hold_their_own_answer() {
         // back, so the least value has nothing there. `next` waits on the
         // same frame through a write the solver does not spell yet and
         // reads the top (`docs/adr/order-free-solver.md` §The switch).
-        ("by_write", "{ down: { deeper }, next: Hopefully<unknown>, val: Numeric, … }"),
+        ("by_write", "{ down: { deeper }, next: Hopefully<unknown>, val: Numeric }"),
         ("ping", "μT1. { n: Numeric, pong: { ping: Hopefully<T1>, s: String } }"),
         ("pong", "μT1. { ping: Hopefully<{ n: Numeric, pong: T1 }>, s: String }"),
         // Two tuples of unlike length stay two arms below the union cap.
         ("tuple", "μT1. Sequence<Numeric>|Sequence<Numeric, T1>"),
         // Two of one length are one tuple, slot by slot.
-        ("ra", "{ b: μT1. { c: Sequence<{ b: T1 }|…, String>, tag: String, … } }"),
+        ("ra", "{ b: μT1. { c: Sequence<{ b: T1 }|…, String>, tag: String } }"),
         // Nothing but itself is no value.
         ("only_itself", "-"),
         ("only_each_other_a", "-"),
@@ -334,7 +342,7 @@ fn loops_that_grow_what_they_hold() {
         ("push_copy", "Sequence<Numeric>|…"),
         ("push_self", "ArrayRef"),
         // A slot written with a reference to its own list holds the list.
-        ("self_ref_array", "μT1. Sequence<T1, Numeric, unknown…>"),
+        ("self_ref_array", "Sequence<μT1. Sequence<T1, Numeric|…, unknown…>|…, Numeric|…, unknown…>"),
         // Each loop leaves what it adds: the innermost every key, the
         // middle one its row, the outer its plane.
         (
@@ -343,11 +351,11 @@ fn loops_that_grow_what_they_hold() {
         ),
         ("loop_in_recursion", "μT1. { base: Hopefully<Numeric>, step: Hopefully<T1>, sub: Hopefully<T1> }"),
         // A write of a value into itself holds the value itself.
-        ("self_ref_write", "μT1. { name: String, r: T1, … }"),
+        ("self_ref_write", "μT1. { name: Hopefully<String|…>, r: Hopefully<{ name: Hopefully<String|…>, r: T1, … }|…>, … }"),
         ("walk_down", "Hopefully<μT1. { i: Hopefully<Numeric>, leaf: Hopefully<Numeric>, prev: Hopefully<T1> }>"),
         (
             "combos",
-            "{ flags: Numeric|…, stack: Sequence<Sequence<{ pair: Hopefully<μT1. Sequence<μT2. { pair: Hopefully<T1>, under: Hopefully<T2>, v: Numeric|… }, unknown>>, under: Hopefully<T2>, v: Numeric|…, … }, unknown, Numeric>…>, top: T2 }",
+            "{ flags: Numeric|…, stack: Sequence<(Sequence<{ pair: Hopefully<Sequence<μT1. { pair: Hopefully<μT2. Sequence<T1, unknown>>, under: Hopefully<T1>, v: Numeric|… }, unknown>|…>, under: Hopefully<{ pair: Hopefully<T2>, under: Hopefully<T1>, v: Numeric|… }|…>, v: Hopefully<Numeric|…>, … }, unknown, Numeric>|…)…>, top: T1 }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
@@ -583,14 +591,17 @@ fn a_long_run_of_literals_and_writes() {
     let top = ask(&fa, "lit", 4_000).expect("typed");
     let mut t = top.clone();
     let mut depth = 0;
+    // Each literal is stored into the next one, so each is escaped there:
+    // the key holds it hoped and open.
     while let Some(Some(next)) = t.key_value("a") {
-        assert_eq!(keys_of(&t), ["a", "b", "c"], "at {depth}");
-        assert_eq!(under(&t, "b"), next);
-        t = next;
+        assert_eq!(keys_of(held(&t)), ["a", "b", "c"], "at {depth}");
+        assert_eq!(under(held(&t), "b"), next);
+        t = held(&next).clone();
         depth += 1;
     }
-    assert!(depth >= 64, "reached {depth} literals");
-    assert!(wire(&top) < n * 80, "{} bytes", wire(&top));
+    assert!(depth >= 64, "reached {depth} literals; stopped at {}", &format_type_shape(&t).chars().take(400).collect::<String>());
+    // Linear in the run: each level is held escaped (hoped, open, a rest).
+    assert!(wire(&top) < n * 320, "{} bytes", wire(&top));
 
     let top = ask(&fa, "written", 4_000).expect("typed");
     let mut t = top.clone();
@@ -617,7 +628,7 @@ fn unlike_recursions_in_one_value() {
         // text names them once, though each lies in its own answer.
         (
             "ternaries",
-            "{ again: μT1. Maybe<{ again: T1, v: Sequence<String, (Sequence<String>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2>>|Sequence<String, μT3. Sequence<String>|Sequence<String, T3, T3>, T3>|…)…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<μT4. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T4> }>, … } }>, v: Sequence<String, (Sequence<String>|Sequence<String, T2>|Sequence<String, T3, T3>|…)…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T4>, … } }",
+            "{ again: μT1. Maybe<{ again: T1, v: Sequence<String|…, (Sequence<String>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2>>|Sequence<String, μT3. Sequence<String>|Sequence<String, T3, T3>, T3>|…)…>|{ a: Hopefully<Numeric|…>, b: Hopefully<Numeric|…>, next: Hopefully<{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<μT4. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T4> }> }|…>, … } }>, v: Sequence<String|…, (Sequence<String>|Sequence<String, T2>|Sequence<String, T3, T3>|…)…>|{ a: Hopefully<Numeric|…>, b: Hopefully<Numeric|…>, next: Hopefully<{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T4> }|…>, … } }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
@@ -969,3 +980,4 @@ fn slot_copies_of_caching_accessors() {
     want.sort();
     assert_eq!(keys_of(&t), want);
 }
+

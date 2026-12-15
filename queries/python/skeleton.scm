@@ -508,11 +508,11 @@
  (#any-of? @_m "sort" "reverse"))
 
 ; ---- escapes: a value is handed on by reference wherever it is passed,
-; aliased, stored or returned ----
+; aliased or stored. A returned name is moved: its frame ends, so no later
+; read there sees another holder's writes. ----
 (argument_list (identifier) @flow.escape)
 (keyword_argument value: (identifier) @flow.escape)
 (assignment right: (identifier) @flow.escape)
-(return_statement (identifier) @flow.escape)
 (yield (identifier) @flow.escape)
 ([(list) (tuple) (set)] (identifier) @flow.escape)
 (pair value: (identifier) @flow.escape)

@@ -173,6 +173,10 @@ impl Ty {
             Ty::Hopefully(t) => json!({ "Hopefully": t.to_json() }),
             Ty::Open(t) => json!({ "Open": t.to_json() }),
             Ty::Union(a) => json!({ "Union": a.iter().map(|t| t.to_json()).collect::<Vec<_>>() }),
+            // TODO(solver-mu-names): a def is the value of the unknowns whose
+            // root cell it is; name it by them (the frame's or the place's
+            // `recursion_name`), agreeing as `add_name` does, so a label reads
+            // `$n` and not `T1`.
             Ty::Rec { defs, root } => json!({ "Rec": { "defs": { "Def": defs.iter().map(|t| t.to_json()).collect::<Vec<_>>() }, "names": null, "root": root } }),
             Ty::Back(i) => json!({ "RecVar": i }),
             Ty::Other(s) => serde_json::from_str(s).unwrap_or(Value::Null),
@@ -274,6 +278,11 @@ impl Ty {
     /// recursion whose value may be missing reads back as `μT. ~{..T..}`;
     /// the engine spells that `~μT. {..~T..}` (`T = ~T'`, `T' = {..~T'..}`),
     /// and one value has one spelling only if every reader writes it so.
+    // TODO(open-into-binder): openness has two spellings the same way. A
+    // value stored into itself and escaped reads `{ tail: (μT. {tail: T?}|…)? }`
+    // or `μR. { tail: (R|…)? }`, and the closing graph picks by which path
+    // built it; push the `|…` into the binder as absence is pushed out here.
+    // Owner: the solver port thread.
     pub fn hope_outermost(self) -> Ty {
         fn hoped(t: Ty) -> Ty {
             match t {

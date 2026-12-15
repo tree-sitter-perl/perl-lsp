@@ -1869,6 +1869,29 @@ pub(crate) fn element_arrow_deref(element: Node, src: &[u8]) -> bool {
         .is_some_and(|gap| gap.windows(2).any(|w| w == b"->"))
 }
 
+/// `node` is a value its callable hands to the caller: the operand of a
+/// `return`, or the value of the body's last statement, itself, a
+/// reference to it (`return \%h`), or one of a returned list's values.
+/// The frame ends there, so nothing in it holds the value afterwards.
+pub(crate) fn is_returned_value<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> bool {
+    let mut at = node;
+    while let Some(p) = syn.parent(at) {
+        match p.kind_of() {
+            Kind::ReturnExpression => return true,
+            Kind::RefgenExpression | Kind::ListExpression => at = p,
+            Kind::ExpressionStatement => {
+                return syn.parent(p).is_some_and(|body| {
+                    body.is(Kind::Block)
+                        && last_element(body) == Some(p)
+                        && syn.parent(body).is_some_and(|c| is_callable_boundary(c.kind_of()))
+                })
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// True when this node is the *container* of an element access —
 /// `$c` in `$c->{k}` / `$c->[0]` / `$foo{k}` / `$foo[0]`. The element
 /// expressions put the key/index in a named field; the container is the

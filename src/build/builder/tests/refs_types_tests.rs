@@ -425,8 +425,8 @@ fn test_non_bless_hashref_stays_hashref() {
     let src = "sub mk {\n  my $h = {};\n  return $h;\n}\n";
     let fa = build_fa(src);
     let ty = fa.inferred_type_via_bag("$h", Point::new(2, 9));
-    // `return $h` is an escape, which opens the shape.
-    assert_eq!(ty, Some(escaped_empty_hash_shape()), "unblessed hashref stays a hash");
+    // `return $h` moves the hash to the caller: it stays as written.
+    assert_eq!(ty, Some(InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: None, form: crate::model::file_analysis::ListForm::Ref }), "unblessed hashref stays a hash");
 }
 
 // ---- Literal constructor extraction tests (via build_fa) ----

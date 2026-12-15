@@ -137,8 +137,8 @@ fn a_part_a_closure_writes_opens_the_variable_past_it() {
     };
     // The class stands.
     assert_eq!(read(true, "$self").as_deref(), Some("Foo"));
-    assert_eq!(read(true, "$h").as_deref(), Some("{ n: Numeric, … }"));
-    assert_eq!(read(true, "$hn").as_deref(), Some("Numeric"));
+    assert_eq!(read(true, "$h").as_deref(), Some("{ n: Hopefully<Numeric|…>, … }"));
+    assert_eq!(read(true, "$hn").as_deref(), Some("Hopefully<Numeric|…>"));
     // Without the cut the written key is an arm.
     assert_eq!(read(false, "$h").as_deref(), Some("{ m: Hopefully<Numeric>, n: Numeric }"));
 }
