@@ -442,6 +442,17 @@ fn a_returned_captured_hash_escapes() {
     assert_eq!(format_type_shape(&own), "{ a: Numeric }");
 }
 
+/// A value handed to a method as its invocant escapes there like any
+/// argument: the method may write it, or hand it back to be written
+/// (`my $o2 = $obj->set(1); $o2->{k} = 2` writes `$obj`).
+#[test]
+fn an_invocant_escapes_at_the_call() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa("sub t { my $obj = { a => 1 }; my $o2 = $obj->set(1); return $obj }\n");
+    let t = fa.sub_return_type_at_arity("t", None).expect("typed");
+    assert_eq!(format_type_shape(&t), "{ a: Hopefully<Numeric|…>, … }");
+}
+
 /// An escape reaches everything the value holds: a key read through the
 /// escaped hash reads open however deep it goes.
 #[test]
