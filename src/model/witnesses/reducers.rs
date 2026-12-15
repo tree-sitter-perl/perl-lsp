@@ -798,7 +798,7 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                 .max();
             // The narrowest region wins. Regions that tie are arms of one
             // value (a member's class-wide writes), so they join.
-            let mut narrow: Option<u64> = None;
+            let mut narrow: Option<(std::cmp::Reverse<Point>, Point)> = None;
             let mut tied: Vec<&Witness> = Vec::new();
             for w in ws {
                 if let WitnessPayload::InferredType(_) = w.payload {
@@ -807,7 +807,7 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                         && window.admits(w)
                         && latest_point_fact.is_none_or(|p| p <= w.span.start)
                     {
-                        let area = span_area(&w.span);
+                        let area = crate::model::file_analysis::inner_first(&w.span);
                         match narrow {
                             Some(a) if area > a => {}
                             Some(a) if a == area => tied.push(*w),
@@ -1065,17 +1065,6 @@ fn span_contains(span: &Span, point: tree_sitter::Point) -> bool {
 
 fn span_is_zero(span: &Span) -> bool {
     span.start == span.end
-}
-
-/// "Area" measure — rows * many + cols. Used only for picking the
-/// narrowest span; overflow isn't a concern for Perl source.
-fn span_area(span: &Span) -> u64 {
-    let rows = span.end.row.saturating_sub(span.start.row) as u64;
-    if rows == 0 {
-        span.end.column.saturating_sub(span.start.column) as u64
-    } else {
-        rows * 10_000 + (span.end.column as u64)
-    }
 }
 
 // ---- Branch-arm fold reducer (ternary `$c ? A : B`) ----

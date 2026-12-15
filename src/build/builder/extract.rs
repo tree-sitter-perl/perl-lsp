@@ -728,24 +728,6 @@ impl<'a> Builder<'a> {
             .collect()
     }
 
-    /// Innermost scope id containing `point` (the same smallest-span rule
-    /// `apply_chain_typing_assignments` uses), `ScopeId(0)` when none.
-    pub(super) fn innermost_scope_id_at(&self, point: Point) -> ScopeId {
-        self.scopes
-            .iter()
-            .filter(|s| crate::model::file_analysis::contains_point(&s.span, point))
-            .min_by_key(|s| {
-                let r = (s.span.end.row.saturating_sub(s.span.start.row)) as u64;
-                let c = if s.span.start.row == s.span.end.row {
-                    s.span.end.column.saturating_sub(s.span.start.column) as u64
-                } else {
-                    0
-                };
-                r * 1_000_000 + c
-            })
-            .map(|s| s.id)
-            .unwrap_or(ScopeId(0))
-    }
 
     pub(super) fn get_var_text_from_lhs(&self, lhs: Node<'a>) -> Option<String> {
         if lhs.is(Kind::VariableDeclaration) {

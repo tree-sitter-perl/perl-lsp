@@ -298,7 +298,7 @@ impl FileAnalysis {
             // builtins at 30) or the rank-then-cut cap deletes the asker's
             // own variables in favor of the workspace firehose. The old
             // `min(scope_size, 255)` spelling saturated to 255 for any
-            // multi-line scope (span_size counts rows*10000), which parked
+            // multi-line scope (its size counted rows*10000), which parked
             // every real lexical BELOW all of those tiers — invisible while
             // completion was uncapped, candidate loss the day it wasn't.
             // Innermost-shadow selection still rides the scope-depth sort
@@ -1294,17 +1294,6 @@ fn generate_cross_sigil_candidates(
 pub(crate) fn contains_point(span: &Span, point: Point) -> bool {
     (span.start.row < point.row || (span.start.row == point.row && span.start.column <= point.column))
         && (point.row < span.end.row || (point.row == span.end.row && point.column <= span.end.column))
-}
-
-pub(super) fn span_size(span: &Span) -> usize {
-    // Use row difference as primary size metric; column as tiebreaker
-    let rows = span.end.row.saturating_sub(span.start.row);
-    let cols = if rows == 0 {
-        span.end.column.saturating_sub(span.start.column)
-    } else {
-        0
-    };
-    rows * 10000 + cols
 }
 
 /// Strip the implicit invocant param from a handler signature so hover

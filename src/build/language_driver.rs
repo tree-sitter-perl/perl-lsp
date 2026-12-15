@@ -1067,10 +1067,7 @@ fn stamp_access_regions(fa: &mut FileAnalysis, regions: &[crate::build::cpp_repa
         let access = regions
             .iter()
             .filter(|r| contains(&r.span, &sym.span))
-            .min_by_key(|r| {
-                let s = r.span;
-                (s.end.row - s.start.row, s.end.column.saturating_sub(s.start.column))
-            })
+            .min_by_key(|r| crate::model::file_analysis::inner_first(&r.span))
             .map_or(crate::model::file_analysis::SymbolFlags::empty(), |r| r.access);
         sym.flags.insert(access);
     }
