@@ -300,25 +300,33 @@ fn the_join_is_a_lattice_join_over_recursions() {
 /// held for a loop head alone and not for the head joined with a write's aux
 /// unknown dropped every write past a guarded one. (Writes on a value the
 /// solver holds by name are its terms, monotone by the solver's own laws.)
-fn writes_laid_are_monotone(writes: &[WriteKey]) -> String {
+/// Read on meanings a failure is a soundness bug; read on hints, a value
+/// that grew showing less than it did, so a hint that hangs on ask order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Reading {
+    Meanings,
+    Hints,
+}
+
+fn writes_laid_are_monotone(writes: &[WriteKey], reading: Reading) -> String {
     use crate::model::witnesses::{extend_in_place, lays_writes, takes_writes};
     let mut report = String::new();
     for (name, order) in [("no order", &Unordered as &dyn TypeOrder), ("classes", &Classes)] {
-        // The top takes no write and needs none: join(x, Unknown) keeps x beside the rest (`x|…`), so read Unknown as above everything.
-        // The comparison is on meanings: `ArrayRef` and `[unknown…]` are one
-        // value spelled twice (the solver reads the one as the other), and
-        // `x|…` admits anything, as the top does.
+        // `ArrayRef` and `[unknown…]` are one value spelled twice (the solver
+        // reads the one as the other). On meanings `x|…` admits anything, as
+        // the top does; on hints it shows `x`, and `x ⊔ unknown = x|…` puts
+        // the untyped value below every open one.
         let norm = |t: &InferredType| {
             let mut pre = |t: &InferredType| match t {
                 InferredType::ArrayRef => Some(InferredType::Sequence(Seq::new(vec![], vec![Held::new(InferredType::Unknown)], vec![], ListForm::Ref))),
-                InferredType::Open(_) => Some(InferredType::Unknown),
+                InferredType::Open(_) if reading == Reading::Meanings => Some(InferredType::Unknown),
                 _ => None,
             };
             t.rewrite(&mut pre, &mut |_| None).unwrap_or_else(|| t.clone())
         };
         let le = |x: &InferredType, y: &InferredType| {
             let y_meant = norm(y);
-            y_meant == InferredType::Unknown || norm(&join(x, y, order)) == y_meant
+            (reading == Reading::Meanings && y_meant == InferredType::Unknown) || norm(&join(x, y, order)) == y_meant
         };
         let mut rng = Rng(0x2545_F491_4F6C_DD1D);
         for _ in 0..4_000 {
@@ -331,8 +339,10 @@ fn writes_laid_are_monotone(writes: &[WriteKey]) -> String {
             let ab = join(&a, &b, order);
             // An open value swallows undef (an untyped arm may be anything,
             // undef too), so what a write vivifies from undef is the open
-            // arm's to cover, and a read off it hopes for every key.
-            if a.may_be_absent() && matches!(ab, InferredType::Open(_)) {
+            // arm's to cover, and a read off it hopes for every key. On hints
+            // that loses the vivified shape: undef written reads `{ k: N }`,
+            // undef ⊔ untyped written reads untyped (the lab does the same).
+            if a.may_be_absent() && matches!(ab, InferredType::Open(_) | InferredType::Unknown) {
                 continue;
             }
             for write in writes {
@@ -351,7 +361,7 @@ fn writes_laid_are_monotone(writes: &[WriteKey]) -> String {
                     let (ra, rab) = (laid(&a), laid(&ab));
                     if !le(&ra, &rab) && report.len() < 6_000 {
                         report.push_str(&format!(
-                            "\n{name}, {gate}, write {write:?}:\na = {}\nb = {}\na ⊔ b = {}\nlaid(a) = {}\nlaid(a ⊔ b) = {}\nlaid(a) ⊔ laid(a ⊔ b) = {}\n",
+                            "\n{reading:?}, {name}, {gate}, write {write:?}:\na = {}\nb = {}\na ⊔ b = {}\nlaid(a) = {}\nlaid(a ⊔ b) = {}\nlaid(a) ⊔ laid(a ⊔ b) = {}\n",
                             show(&a), show(&b), show(&ab), show(&ra), show(&rab), show(&join(&ra, &rab, order))
                         ));
                     }
@@ -365,7 +375,7 @@ fn writes_laid_are_monotone(writes: &[WriteKey]) -> String {
 #[test]
 fn a_place_with_its_writes_laid_is_monotone_in_its_value() {
     use WriteKey as K;
-    let report = writes_laid_are_monotone(&[
+    let writes = [
         K::Hash("k".into()),
         K::AnyKey,
         K::Default("k".into()),
@@ -382,8 +392,11 @@ fn a_place_with_its_writes_laid_is_monotone_in_its_value() {
         K::Shift,
         K::Pop,
         K::Clear,
-    ]);
-    assert!(report.is_empty(), "{report}");
+    ];
+    for reading in [Reading::Meanings, Reading::Hints] {
+        let report = writes_laid_are_monotone(&writes, reading);
+        assert!(report.is_empty(), "{report}");
+    }
 }
 
 // TODO(escape-write-monotone): a write at no known place (an escape, a
@@ -394,6 +407,6 @@ fn a_place_with_its_writes_laid_is_monotone_in_its_value() {
 #[test]
 #[ignore = "an escape opens only an exact shape"]
 fn a_place_with_its_writes_laid_is_monotone_in_its_value_past_an_escape() {
-    let report = writes_laid_are_monotone(&[WriteKey::Unknown, WriteKey::Merge]);
+    let report = writes_laid_are_monotone(&[WriteKey::Unknown, WriteKey::Merge], Reading::Meanings);
     assert!(report.is_empty(), "{report}");
 }
