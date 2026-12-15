@@ -1669,10 +1669,9 @@ impl<'a> Builder<'a> {
             self.record_key_write(left, Some(stored), None, true, self.current_scope());
         }
         // Slice / keyval writes (`@h{qw(a b)} = …`, `%h{k} = …`,
-        // `@$h{…}`) land several keys at once — record an
-        // open-switching write (`key: None`) on the container so
-        // a closed shape can't claim the slice-written keys as
-        // misses.
+        // `@$h{…}`) land several keys at once: a write of any key of
+        // a hash, so a closed shape can't claim the slice-written keys
+        // as misses, and an undef container vivifies to a hash.
         if matches!(left.kind_of(), Kind::SliceExpression | Kind::KeyvalExpression) {
             {
                 // Three container spellings: sigil (`@h{…}` →
@@ -1701,7 +1700,7 @@ impl<'a> Builder<'a> {
                     let span = node_to_span(left);
                     self.key_writes.push(crate::model::file_analysis::KeyWrite {
                         var_text,
-                        key: crate::model::file_analysis::WriteKey::Unknown,
+                        key: crate::model::file_analysis::WriteKey::AnyKey,
                         path: Vec::new(),
                         scope: self
                             .scope_stack

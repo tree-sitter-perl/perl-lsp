@@ -7648,7 +7648,7 @@ impl ReducerRegistry {
     /// file. Only skips work; a name it misses answers the top.
     fn name_may_not_complete(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, name: &str) -> bool {
         let Some(ctx) = q.context else { return false };
-        if ctx.index.lookup().is_some_and(|idx| idx.callable_ends(name).is_some()) {
+        if ctx.index.lookup().is_some_and(|idx| idx.callable_never_completes(name)) {
             return true;
         }
         ctx.symbols

@@ -864,6 +864,7 @@ fn enriched_present_default_is_the_raw_bag() {
             store_closedness_certificate,
             conclusions_for,
             callable_ends,
+            callable_never_completes,
             member_ends,
             get_cached_scoped,
             def_candidates,
@@ -2954,6 +2955,23 @@ fn a_module_name_s_ends_row_speaks_for_every_file_under_it() {
         let ends = edges.callable_ends("bail").expect("a never-returning declarer is recorded");
         assert!(ends.contains(Ends::COMPLETES), "the returning declaration was dropped: {ends:?}");
     }
+}
+
+#[test]
+fn a_callable_that_writes_its_arguments_is_not_one_that_never_comes_back() {
+    // A sub writing `$_[0]` has a row as a never-returning one does, so a
+    // row's presence does not say a call may not come back: asked of the
+    // writer alone it is no, and one never-returning declarer among
+    // returning ones is still yes.
+    use crate::index::module_index::ModuleEdgeIndexes;
+    let bump = build_fa("package Pkg;\nsub bump { $_[0] = 5 }\n1;\n");
+    let dies = build_fa("package Die;\nsub bump { die 'x' }\n1;\n");
+    let edges = ModuleEdgeIndexes::new();
+    edges.feed("Pkg", &PathBuf::from("/fake/pkg.pm"), &bump);
+    assert!(edges.callable_ends("bump").is_some(), "the writer has a row");
+    assert!(!edges.callable_never_completes("bump"));
+    edges.feed("Die", &PathBuf::from("/fake/die.pm"), &dies);
+    assert!(edges.callable_never_completes("bump"));
 }
 
 #[test]

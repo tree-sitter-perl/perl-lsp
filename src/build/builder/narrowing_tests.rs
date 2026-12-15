@@ -1503,6 +1503,14 @@ fn a_declaration_in_a_list_assignment_is_not_bare() {
     assert_ne!(fa_type_at(src, "$pack", Point::new(4, 8)), Some(InferredType::Undef));
 }
 
+/// A `return` inside a callable written in an arm leaves that callable, not
+/// the arm: the write beside it reaches the join after.
+#[test]
+fn a_return_in_a_closure_does_not_leave_the_arm_around_it() {
+    let src = "package P;\nsub f {\n    my ($p) = @_;\n    my $m;\n    if ($p) { $m = P->new(h => sub { return 1 }); }\n    $m;\n}";
+    assert_ne!(fa_type_at(src, "$m", Point::new(5, 4)), Some(InferredType::Undef));
+}
+
 /// An arm closed by `X = … if G` comes out written or untouched: where G
 /// fails, the value read is the one from before the statement.
 #[test]
