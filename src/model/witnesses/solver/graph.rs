@@ -647,6 +647,8 @@ pub struct Core {
     ext_memo: HashMap<(N, Vec<Step>, N), N>,
     when_memo: HashMap<(N, Guard, N), N>,
     atom_memo: HashMap<String, N>,
+    /// Every constant by its value (`done_keyed`).
+    const_memo: HashMap<Val, N>,
     class_memo: HashMap<String, N>,
     /// Every static write by its cell: what a `Below` of it lays.
     sites: HashMap<N, (N, Vec<Step>, N)>,
@@ -1340,6 +1342,7 @@ impl Core {
             ext_memo: HashMap::default(),
             when_memo: HashMap::default(),
             atom_memo: HashMap::default(),
+            const_memo: HashMap::default(),
             class_memo: HashMap::default(),
             sites: HashMap::default(),
             below_memo: HashMap::default(),
@@ -1377,9 +1380,19 @@ impl Core {
 
     /// `done` for a site-keyed constructor (`atom`, `class`, `vivify`): its
     /// memo names the cell by program names and cells, a finite alphabet.
+    ///
+    /// Constants are interned by value: a type a system spells in many
+    /// equations (a frame's declared shape, once per writer) is one cell, so
+    /// a join over its copies names one member, not one per copy (49_SSCam.pm:
+    /// 120 copies of one hash type made every merged slot a new join set).
     fn done_keyed(&mut self, v: Val) -> N {
         let v = self.norm(v);
-        self.push(Op::Const, v, true)
+        if let Some(&n) = self.const_memo.get(&v) {
+            return n;
+        }
+        let n = self.push(Op::Const, v.clone(), true);
+        self.const_memo.insert(v, n);
+        n
     }
 
     fn push(&mut self, op: Op, v: Val, frozen: bool) -> N {
