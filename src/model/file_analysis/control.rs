@@ -1326,6 +1326,12 @@ pub fn body_joins(
             ats.push(w);
         }
     }
+    // Named subs run in any order, any number of times: what any of them
+    // may leave a place holding is one value, the join of all their writes,
+    // read past the variable's binding everywhere. One join per place (keyed
+    // by the variable's own span), so every read asks the same question and
+    // the cycle through the bodies' writes is solved once.
+    let mut hoisted_maybe: HashSet<super::SymbolId> = HashSet::new();
     for key in order {
         let (sid, s) = key;
         let body = body_of[&s];
@@ -1337,18 +1343,38 @@ pub fn body_joins(
         let opens = !body.hoisted && crate::model::witnesses::safe_cuts::safe_cut(crate::model::witnesses::safe_cuts::SafeCut::Callbacks);
         let (opened, kept): (Vec<&BoundWrite>, Vec<&BoundWrite>) = by_body[&key].iter().partition(|w| opens && w.part);
         let role = if opened.is_empty() { JoinRole::Writes } else { JoinRole::WritesOpen };
-        let join = WitnessAttachment::Join { place: Box::new(Place::variable(Binding::Lexical(sid))), of: body.span, role };
+        let shared = body.hoisted && opened.is_empty() && shared_writes_join();
+        // The shared join is named by where the variable is bound: an empty
+        // span there, which no read sits in (a read inside `of` is the
+        // body's own, which a per-body join leaves out).
+        let of = match shared {
+            true => {
+                let at = symbols[sid.0 as usize].span.start;
+                Span { start: at, end: at }
+            }
+            false => body.span,
+        };
+        let join = WitnessAttachment::Join { place: Box::new(Place::variable(Binding::Lexical(sid))), of, role };
         let from = match body.hoisted {
             true => symbols[sid.0 as usize].span.start,
             false => scopes[s.0 as usize].span.end,
         };
-        out.push(Witness { attachment: read_of(sid), source: source(), payload: WitnessPayload::MayBe(join.clone()), span: Span { start: from, end: from } });
+        if !shared || hoisted_maybe.insert(sid) {
+            out.push(Witness { attachment: read_of(sid), source: source(), payload: WitnessPayload::MayBe(join.clone()), span: Span { start: from, end: from } });
+        }
         if !opened.is_empty() {
             out.push(arm(&join, sid, body.made_before.unwrap_or(scopes[s.0 as usize].span.start), None));
         }
         out.extend(kept.iter().map(|w| arm(&join, sid, w.at, w.value)));
     }
     out
+}
+
+/// `PERL_LSP_SHARED_WRITES=0`: one `Writes` join per named sub (the A/B
+/// control).
+fn shared_writes_join() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("PERL_LSP_SHARED_WRITES").as_deref() != Ok("0"))
 }
 
 /// Where each write made inside a later-running body stops holding: the

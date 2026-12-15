@@ -7787,7 +7787,10 @@ impl ReducerRegistry {
             let also = state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(t.clone()),
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
-            })?;
+            });
+            // What a body may leave that nothing names is the top, as any
+            // arm that answers nothing.
+            let also = also.unwrap_or(InferredType::Unknown);
             t = crate::model::file_analysis::join(&t, &also, super::reducers::class_order(q));
         }
         Some(t)
