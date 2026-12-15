@@ -1188,6 +1188,13 @@ pub(crate) fn element_deref_base(node: Node) -> Option<Node> {
     access_base(node).and_then(|(base, through_ref)| through_ref.then_some(base))
 }
 
+/// The operand an element or slice access subscripts: the named container
+/// (`%h` of `$h{k}`) or the expression holding the reference (`$x` of
+/// `$x->[0]`).
+pub(crate) fn element_base(node: Node) -> Option<Node> {
+    access_base(node).map(|(base, _)| base)
+}
+
 /// A scalar variable read as itself (`$x`), not through a deref (`$$x`).
 pub(crate) fn is_plain_scalar(node: Node) -> bool {
     node.is(Kind::Scalar) && deref_operand(node).is_none()

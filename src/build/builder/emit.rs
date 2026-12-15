@@ -1003,6 +1003,57 @@ impl<'a> Builder<'a> {
         (edits && crate::cst::nth_element(call, 0) == Some(node)).then(|| node_to_span(call))
     }
 
+    /// The write a read of `node` runs before, though the write lands
+    /// first in the source: a part write through the variable `node` reads
+    /// (`$h->{l} = [ @{$h->{l}}, 1 ]`, `push @$r, @$r`) evaluates its value
+    /// before it stores it, so a read of the variable's contents there sees
+    /// the variable as it was. A whole read of the reference is not one: the
+    /// value it hands on is the place written, which holds the write by the
+    /// time anything reads through it (`$n->{tail} = $n` is a recursion).
+    fn written_after_read(&self, node: Node<'a>) -> Option<Span> {
+        if !node.is(Kind::Scalar) || self.reads_the_reference(node) {
+            return None;
+        }
+        let text = node.utf8_text(self.source).ok()?;
+        let same_root = |n: Node<'a>| self.read_root(n).and_then(|r| r.utf8_text(self.source).ok()) == Some(text);
+        let mut below = node;
+        while let Some(up) = self.syntax.parent(below) {
+            if up.is(Kind::AssignmentExpression) && up.field(Field::Right) == Some(below) {
+                // A whole reassignment resets the variable where it lands,
+                // after its right-hand side, so only a part write needs this.
+                let part = |l: &Node<'a>| matches!(l.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression | Kind::SliceExpression);
+                return up.field(Field::Left).filter(|l| part(l) && same_root(*l)).map(|_| node_to_span(up));
+            }
+            if self.builtin_call_name(up).is_some_and(|n| crate::model::builtins::modifies_its_array_argument(&n)) {
+                return crate::cst::nth_element(up, 0).filter(|a| !a.byte_range().contains(&node.start_byte()) && same_root(*a)).map(|_| node_to_span(up));
+            }
+            below = up;
+        }
+        None
+    }
+
+    /// The variable a part write or an edit of `node` goes through: the
+    /// base under its element and deref steps.
+    fn read_root(&self, node: Node<'a>) -> Option<Node<'a>> {
+        let mut n = node;
+        loop {
+            n = match n.kind_of() {
+                Kind::HashElementExpression | Kind::ArrayElementExpression | Kind::SliceExpression => crate::cst::element_base(n)?,
+                _ => match crate::cst::deref_operand_expr(n) {
+                    Some(operand) => operand,
+                    None => return n.is(Kind::Scalar).then_some(n),
+                },
+            }
+        }
+    }
+
+    /// Whether a read of scalar `node` hands on the reference it holds, not
+    /// what it refers to: no element, deref or method call reads through it.
+    fn reads_the_reference(&self, node: Node<'a>) -> bool {
+        let invocant = self.syntax.parent(node).is_some_and(|up| up.is(Kind::MethodCallExpression) && up.field(Field::Invocant) == Some(node));
+        !(invocant || crate::cst::is_element_access_base(self.syntax, node) || crate::cst::deref_of(self.syntax, node).is_some())
+    }
+
     /// A `shift` / `pop` of a named array and the index of the slot it
     /// takes (`@_`'s are the argument window's, `is_shift_call`).
     fn list_end_take(&self, node: Node<'a>) -> Option<(Node<'a>, i32)> {
@@ -1160,7 +1211,10 @@ impl<'a> Builder<'a> {
             });
             // A read the source places after a statement it runs before
             // must not see that statement's writes (`$x = f($x) if defined $x`).
-            if let Some(stmt) = reads_binding.then(|| self.runs_before(node).or_else(|| self.edited_after_read(node))).flatten() {
+            if let Some(stmt) = reads_binding
+                .then(|| self.runs_before(node).or_else(|| self.edited_after_read(node)).or_else(|| self.written_after_read(node)))
+                .flatten()
+            {
                 self.push_witness(Witness {
                     attachment: WitnessAttachment::Expr(span),
                     source: WitnessSource::Builder("evaluation_order".into()),

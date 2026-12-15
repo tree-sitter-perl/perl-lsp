@@ -2220,3 +2220,21 @@ fn every_write_in_a_loop_reaches_the_head_past_guards_and_inner_loops() {
         assert_eq!(crate::model::file_analysis::format_type_shape(&t), want, "{src}");
     }
 }
+
+/// A write evaluates the value it stores before it stores it, so a read of
+/// the written variable's contents inside that value sees the variable as
+/// it was; a bare reference to the variable hands on the place written,
+/// which holds the write by the time anything reads through it.
+#[test]
+fn a_write_reads_its_own_variable_as_it_was_but_hands_on_the_place() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa(
+        "sub grow { my $h = { l => [] }; $h->{l} = [ @{$h->{l}}, 1 ]; return $h->{l} }\n\
+         sub count { my $h = { c => 1 }; $h->{c} = $h->{c} + 1; return $h->{c} }\n\
+         sub kids { my $h = {}; $h->{kids} = [ $h ]; return $h }\n",
+    );
+    let shape = |name| format_type_shape(&fa.sub_return_type_at_arity(name, None).expect("typed"));
+    assert_eq!(shape("grow"), "Sequence<Numeric>");
+    assert_eq!(shape("count"), "Numeric");
+    assert_eq!(shape("kids"), "μT1. { kids: Sequence<T1>, … }");
+}
