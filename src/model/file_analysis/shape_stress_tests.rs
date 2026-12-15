@@ -329,7 +329,9 @@ fn loops_that_grow_what_they_hold() {
     let fa = build(include_str!("../../../stress/shapes/lib/Loops.pm"));
     for (sub, expected) in [
         ("wrap_in_loop", "μT1. { i: Hopefully<Numeric>, leaf: Hopefully<Numeric>, prev: Hopefully<T1> }"),
-        ("spread_self", "μT1. { k: Hopefully<T1>, seed: Hopefully<Numeric|…>, … }"),
+        // `%$h` copies what `$h` holds out, so its parts read opened, and
+        // the recursion closes two levels in, past the opened copy.
+        ("spread_self", "{ k: Hopefully<{ k: Hopefully<μT1. { k: Hopefully<T1>, seed: Hopefully<Numeric|…>, … }|…>, seed: Hopefully<Numeric|…>, … }>, seed: Hopefully<Numeric|…>, … }"),
         ("double_hash", "μT1. { l: Hopefully<T1>, leaf: Hopefully<Numeric>, r: Hopefully<T1> }"),
         // An array literal round a loop joins with the empty array before
         // it, at the loop head: a list of what it holds.
@@ -352,10 +354,12 @@ fn loops_that_grow_what_they_hold() {
         ("loop_in_recursion", "μT1. { base: Hopefully<Numeric>, step: Hopefully<T1>, sub: Hopefully<T1> }"),
         // A write of a value into itself holds the value itself.
         ("self_ref_write", "μT1. { name: Hopefully<String|…>, r: Hopefully<{ name: Hopefully<String|…>, r: T1, … }|…>, … }"),
-        ("walk_down", "Hopefully<μT1. { i: Hopefully<Numeric>, leaf: Hopefully<Numeric>, prev: Hopefully<T1> }>"),
+        // `$n = $n->{prev}` copies each level out, so the levels read opened.
+        ("walk_down", "Hopefully<{ i: Hopefully<Numeric|…>, leaf: Hopefully<Numeric|…>, prev: Hopefully<{ i: Hopefully<Numeric>, leaf: Hopefully<Numeric>, prev: Hopefully<μT1. { i: Hopefully<Numeric>, leaf: Hopefully<Numeric>, prev: Hopefully<T1> }> }|…>, … }|…>"),
+        // `\@stack` is moved into the returned hash: no escape opens it.
         (
             "combos",
-            "{ flags: Numeric|…, stack: Sequence<(Sequence<{ pair: Hopefully<Sequence<μT1. { pair: Hopefully<μT2. Sequence<T1, unknown>>, under: Hopefully<T1>, v: Numeric|… }, unknown>|…>, under: Hopefully<{ pair: Hopefully<T2>, under: Hopefully<T1>, v: Numeric|… }|…>, v: Hopefully<Numeric|…>, … }, unknown, Numeric>|…)…>, top: T1 }",
+            "{ flags: Numeric|…, stack: Sequence<Sequence<{ pair: Hopefully<Sequence<μT1. { pair: Hopefully<μT2. Sequence<T1, unknown>>, under: Hopefully<T1>, v: Numeric|… }, unknown>|…>, under: Hopefully<{ pair: Hopefully<T2>, under: Hopefully<T1>, v: Numeric|… }|…>, v: Hopefully<Numeric|…>, … }, unknown, Numeric>…>, top: T1 }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
@@ -625,10 +629,11 @@ fn unlike_recursions_in_one_value() {
             "String|Sequence<String>|Sequence<String, μT1. Sequence<String>|Sequence<String, T1>>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2, T2>, T2>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, f: Hopefully<μT3. Sequence<{ f: T3 }>>, next: Hopefully<μT4. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, next: Hopefully<T4> }> }",
         ),
         // The recursions `again` holds are the ones `v` holds, so the
-        // text names them once, though each lies in its own answer.
+        // text names them once, though each lies in its own answer. `$v`
+        // is moved into the returned hash, so it stays as it was.
         (
             "ternaries",
-            "{ again: μT1. Maybe<{ again: T1, v: Sequence<String|…, (Sequence<String>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2>>|Sequence<String, μT3. Sequence<String>|Sequence<String, T3, T3>, T3>|…)…>|{ a: Hopefully<Numeric|…>, b: Hopefully<Numeric|…>, next: Hopefully<{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<μT4. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T4> }> }|…>, … } }>, v: Sequence<String|…, (Sequence<String>|Sequence<String, T2>|Sequence<String, T3, T3>|…)…>|{ a: Hopefully<Numeric|…>, b: Hopefully<Numeric|…>, next: Hopefully<{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T4> }|…>, … } }",
+            "{ again: μT1. Maybe<{ again: T1, v: Sequence<String>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2>>|Sequence<String, μT3. Sequence<String>|Sequence<String, T3, T3>, T3>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<μT4. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T4> }> } }>, v: Sequence<String>|Sequence<String, T2>|Sequence<String, T3, T3>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T4> } }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");

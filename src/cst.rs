@@ -1871,14 +1871,15 @@ pub(crate) fn element_arrow_deref(element: Node, src: &[u8]) -> bool {
 
 /// `node` is a value its callable hands to the caller: the operand of a
 /// `return`, or the value of the body's last statement, itself, a
-/// reference to it (`return \%h`), or one of a returned list's values.
+/// reference to it (`return \%h`), one of a returned list's values, or a
+/// value of a literal the return builds (`return [$n->{a}, $n->{b}]`).
 /// The frame ends there, so nothing in it holds the value afterwards.
 pub(crate) fn is_returned_value<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> bool {
     let mut at = node;
     while let Some(p) = syn.parent(at) {
         match p.kind_of() {
             Kind::ReturnExpression => return true,
-            Kind::RefgenExpression | Kind::ListExpression => at = p,
+            Kind::RefgenExpression | Kind::ListExpression | Kind::AnonymousArrayExpression | Kind::AnonymousHashExpression => at = p,
             Kind::ExpressionStatement => {
                 return syn.parent(p).is_some_and(|body| {
                     body.is(Kind::Block)

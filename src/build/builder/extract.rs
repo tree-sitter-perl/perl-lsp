@@ -158,7 +158,12 @@ impl<'a> Builder<'a> {
     /// One recorded escape stands for every later one, unless it sits in an
     /// arm that always leaves: the join past that arm takes it away.
     pub(super) fn first_escape_of(&mut self, binding: crate::model::file_analysis::Binding, node: Node<'a>) -> bool {
-        if self.escape_recorded.contains(&binding) {
+        self.first_escape_at((binding, Vec::new()), node)
+    }
+
+    /// [`Self::first_escape_of`] for a place below a variable.
+    fn first_escape_at(&mut self, place: super::EscapedPlace, node: Node<'a>) -> bool {
+        if self.escape_recorded.contains(&place) {
             return false;
         }
         // Any arm around the escape that leaves drops it at its join, not
@@ -170,8 +175,111 @@ impl<'a> Builder<'a> {
             *leaving.entry(arm.id()).or_insert_with(|| always_leaves(arm))
         });
         match arm {
-            Some(arm) => self.escape_in_leaving_arm.insert((binding, arm.id())),
-            None => self.escape_recorded.insert(binding),
+            Some(arm) => self.escape_in_leaving_arm.insert((place, arm.id())),
+            None => self.escape_recorded.insert(place),
+        }
+    }
+
+    /// A read that copies a value out of a container (`my $x = $h->{inner}`,
+    /// `for (@rows)`, `shift @q`) hands it to a second name, which may write
+    /// it: an escape of what it copies, `key` and `path` below `var_text`.
+    /// It holds from the start of the read, so the copy itself reads the
+    /// opened value, as a variable's copy does.
+    pub(super) fn record_copy_out(
+        &mut self,
+        var_text: String,
+        key: crate::model::file_analysis::WriteKey,
+        path: Vec<crate::model::file_analysis::WriteKey>,
+        node: Node<'a>,
+    ) {
+        // `@_` holds the caller's arguments, which escaped at the call; its
+        // reads are the argument window's (`consume_arg_head`).
+        if var_text == "@_" {
+            return;
+        }
+        let binding = self.binding_key_here(&var_text, node.start_position());
+        // A return moves what it reads out of the callable's own lexical:
+        // nothing here holds the container past it.
+        if self.moves_out(&binding, node) {
+            return;
+        }
+        let mut hops = vec![key.clone()];
+        hops.extend(path.iter().cloned());
+        if !self.first_escape_at((binding, hops), node) {
+            return;
+        }
+        let at = node.start_position();
+        self.key_writes.push(crate::model::file_analysis::KeyWrite {
+            var_text,
+            key,
+            path,
+            scope: self.current_scope(),
+            span: Span { start: at, end: at },
+            rhs_span: None,
+            rhs_slot: None,
+            replaces: false,
+        });
+    }
+
+    /// Whether reading `container` (a whole array or hash, or a deref of
+    /// one) copies its values out: anywhere but as what an assignment or a
+    /// list assignment writes, or what a builtin only adds to (`push`).
+    pub(super) fn copies_values_out(&self, container: Node<'a>) -> bool {
+        if self.syntax.parent(container).is_some_and(|p| p.is(Kind::AssignmentExpression) && p.field(Field::Left) == Some(container)) {
+            return false;
+        }
+        if crate::cst::list_assignment_target_of(self.syntax, container).is_some() {
+            return false;
+        }
+        // Read as one value, a container is its count (`if (@rows)`,
+        // `scalar @a`), and `keys %h` lists only names: no value leaves.
+        match self.builtin_editing(container) {
+            Some(name) => {
+                crate::model::builtins::hands_on_operand_values(name)
+                    && !(crate::model::builtins::list_end_edit(name).is_some() && crate::model::builtins::takes_list_end(name).is_none())
+            }
+            None => !matches!(
+                self.call_demand(container),
+                Some(crate::model::witnesses::SiteDemand::Is(crate::model::witnesses::CallDemand::Scalar | crate::model::witnesses::CallDemand::Void))
+            ),
+        }
+    }
+
+    /// The hops below a deref's operand its read copies out: each value of
+    /// the array or hash it flattens (`@{$h->{l}}`), or the container itself
+    /// when a reference to it is taken (`\@{$h->{l}}`). `None`: it copies
+    /// nothing out (`push @{$h->{l}}, …`), or is no container deref.
+    pub(super) fn deref_copies(&self, deref: Node<'a>) -> Option<Vec<crate::model::file_analysis::WriteKey>> {
+        use crate::model::file_analysis::WriteKey;
+        if self.syntax.parent(deref).is_some_and(|p| p.is(Kind::RefgenExpression)) {
+            return Some(vec![WriteKey::Unknown]);
+        }
+        let each = match deref.kind_of() {
+            Kind::Array | Kind::ArrayDerefExpression => WriteKey::AnyIndex,
+            Kind::Hash | Kind::HashDerefExpression => WriteKey::AnyKey,
+            _ => return None,
+        };
+        self.copies_values_out(deref).then(|| vec![each, WriteKey::Unknown])
+    }
+
+    /// An element read that copies its value out to a second name records
+    /// the escape of that value ([`Self::record_copy_out`]); a read through
+    /// it to a deeper element copies nothing yet.
+    pub(super) fn record_element_copy_out(&mut self, elem: Node<'a>) {
+        use crate::model::file_analysis::WriteKey;
+        if crate::cst::is_element_access_base(self.syntax, elem) || self.on_write_path(elem) || self.determine_access(elem) != AccessKind::Read {
+            return;
+        }
+        let tail = match crate::cst::deref_of(self.syntax, elem) {
+            None => vec![WriteKey::Unknown],
+            Some(d) => match self.deref_copies(d) {
+                Some(tail) => tail,
+                None => return,
+            },
+        };
+        if let ElementPlace::Variable { var_text, key, mut path, typed: true } = self.element_place(elem) {
+            path.extend(tail);
+            self.record_copy_out(var_text, key, path, elem);
         }
     }
 
@@ -251,7 +359,11 @@ impl<'a> Builder<'a> {
             Some(ElementWrite::Escaped) => self.record_place_escape(elem),
             // Stores no value, as `$h{k} = undef` stores none a type names.
             Some(ElementWrite::Reset) => self.record_key_write(elem, None, None, true, self.current_scope()),
-            Some(ElementWrite::Plain | ElementWrite::Compound) | None => return false,
+            Some(ElementWrite::Plain | ElementWrite::Compound) => return false,
+            None => {
+                self.record_element_copy_out(elem);
+                return false;
+            }
         }
         true
     }
@@ -306,70 +418,21 @@ impl<'a> Builder<'a> {
         tail: Option<crate::model::file_analysis::WriteKey>,
         write: Option<Node<'a>>,
     ) {
-        use crate::model::file_analysis::{KeyWrite, WriteKey};
+        use crate::model::file_analysis::KeyWrite;
         // The write lands once its target is read, so the target's own read
         // does not see it, and before the value it stores is read: that
         // value may be a reference to the very place written, which holds
         // the write by the time anything reads through it (`$n->{tail} = $n`
         // is a recursion).
         let lands = Span { start: left.end_position(), end: left.end_position() };
-        let mut innermost = left;
-        // The hops above the innermost, innermost-first.
-        let mut outer_hops: Vec<Node<'a>> = Vec::new();
-        loop {
-            let Some(c) = innermost.named_child(0) else { return };
-            match c.kind_of() {
-                Kind::HashElementExpression | Kind::ArrayElementExpression => {
-                    outer_hops.push(innermost);
-                    innermost = c;
-                }
-                Kind::Scalar | Kind::ContainerVariable => break,
-                // Through a value read out of storage with no variable
-                // between (`$self->items->[0] = …`): a write on the slot.
-                _ => {
-                    self.record_write_through_store(left, rhs, rhs_slot, replaces, tail, lands);
-                    return;
-                }
+        let (var_text, key, mut path, typed) = match self.element_place(left) {
+            ElementPlace::Variable { var_text, key, path, typed } => (var_text, key, path, typed),
+            ElementPlace::Store => {
+                self.record_write_through_store(left, rhs, rhs_slot, replaces, tail, lands);
+                return;
             }
-        }
-        outer_hops.reverse();
-        let Some(container) = innermost.named_child(0) else { return };
-        // Container form `$h{k}` / `$a[N]` writes `%h` / `@a` (canonical
-        // name); deref form `$v->{k}` / `$v->[N]` writes through scalar `$v`,
-        // arrow required (`$foo{k}` without one would be `%foo` mis-keyed to
-        // `$foo`).
-        let var_text: String = match (innermost.kind_of(), container.kind_of()) {
-            (Kind::HashElementExpression | Kind::ArrayElementExpression, Kind::ContainerVariable) => {
-                match crate::cst::canonical_container_name(self.syntax, container, self.source) {
-                    Some(n) => n,
-                    None => return,
-                }
-            }
-            _ => {
-                if !crate::cst::element_arrow_deref(innermost, self.source) {
-                    return;
-                }
-                let Ok(t) = container.utf8_text(self.source) else { return };
-                if !t.starts_with('$') {
-                    return;
-                }
-                t.to_string()
-            }
+            ElementPlace::Unknown => return,
         };
-        let (key, _) = self.write_key_of(innermost);
-        // A hop below the first is a write into that key's value. The path
-        // stops at the first dynamic hop, the last thing it knows.
-        let mut path = Vec::new();
-        for hop in &outer_hops {
-            let (k, _) = self.write_key_of(*hop);
-            let last = !k.is_static();
-            path.push(k);
-            if last {
-                break;
-            }
-        }
-        // The RHS types the written key only when the path reaches it.
-        let typed = path.len() == outer_hops.len() && path.last().map_or(true, WriteKey::is_static);
         if let Some(tail) = tail.filter(|_| typed) {
             path.push(tail);
         }
@@ -390,6 +453,66 @@ impl<'a> Builder<'a> {
         });
         let var = self.key_writes.last().expect("pushed above").var_text.clone();
         self.part_writes.push((write, var));
+    }
+
+    /// The place an element expression names: the variable it goes through,
+    /// the first hop's key and the hops below it, outward. The path stops at
+    /// the first dynamic hop, the last thing it knows; `typed` says it
+    /// reached the element itself.
+    pub(super) fn element_place(&self, left: Node<'a>) -> ElementPlace {
+        use crate::model::file_analysis::WriteKey;
+        let mut innermost = left;
+        // The hops above the innermost, innermost-first.
+        let mut outer_hops: Vec<Node<'a>> = Vec::new();
+        loop {
+            let Some(c) = innermost.named_child(0) else { return ElementPlace::Unknown };
+            match c.kind_of() {
+                Kind::HashElementExpression | Kind::ArrayElementExpression => {
+                    outer_hops.push(innermost);
+                    innermost = c;
+                }
+                Kind::Scalar | Kind::ContainerVariable => break,
+                // Through a value read out of storage with no variable
+                // between (`$self->items->[0] = …`): a write on the slot.
+                _ => return ElementPlace::Store,
+            }
+        }
+        outer_hops.reverse();
+        let Some(container) = innermost.named_child(0) else { return ElementPlace::Unknown };
+        // Container form `$h{k}` / `$a[N]` writes `%h` / `@a` (canonical
+        // name); deref form `$v->{k}` / `$v->[N]` writes through scalar `$v`,
+        // arrow required (`$foo{k}` without one would be `%foo` mis-keyed to
+        // `$foo`).
+        let var_text: String = match (innermost.kind_of(), container.kind_of()) {
+            (Kind::HashElementExpression | Kind::ArrayElementExpression, Kind::ContainerVariable) => {
+                match crate::cst::canonical_container_name(self.syntax, container, self.source) {
+                    Some(n) => n,
+                    None => return ElementPlace::Unknown,
+                }
+            }
+            _ => {
+                if !crate::cst::element_arrow_deref(innermost, self.source) {
+                    return ElementPlace::Unknown;
+                }
+                let Ok(t) = container.utf8_text(self.source) else { return ElementPlace::Unknown };
+                if !t.starts_with('$') {
+                    return ElementPlace::Unknown;
+                }
+                t.to_string()
+            }
+        };
+        let (key, _) = self.write_key_of(innermost);
+        let mut path = Vec::new();
+        for hop in &outer_hops {
+            let (k, _) = self.write_key_of(*hop);
+            let last = !k.is_static();
+            path.push(k);
+            if last {
+                break;
+            }
+        }
+        let typed = path.len() == outer_hops.len() && path.last().map_or(true, WriteKey::is_static);
+        ElementPlace::Variable { var_text, key, path, typed }
     }
 
     /// The object an element or member access goes through, as the edge a
@@ -1301,4 +1424,14 @@ fn always_leaves(arm: Node<'_>) -> bool {
         _ => s,
     });
     last.is_some_and(|e| matches!(e.kind_of(), Kind::ReturnExpression | Kind::GotoExpression | Kind::LoopexExpression))
+}
+
+/// What an element expression names (`Builder::element_place`).
+pub(super) enum ElementPlace {
+    /// A place under a variable.
+    Variable { var_text: String, key: crate::model::file_analysis::WriteKey, path: Vec<crate::model::file_analysis::WriteKey>, typed: bool },
+    /// Under a value read out of storage with no variable between.
+    Store,
+    /// Nothing the write path can name.
+    Unknown,
 }

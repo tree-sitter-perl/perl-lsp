@@ -463,6 +463,67 @@ fn an_escape_reaches_what_the_value_holds() {
     assert_eq!(format_type_shape(&k), "Hopefully<Numeric|…>");
 }
 
+/// A value read out of a container is the same value under a second name, so
+/// a write through that name reaches the container: the copy-out records an
+/// escape on what it copies, at the start of the read.
+#[test]
+fn a_write_through_a_copied_element_reaches_the_container() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa("sub t { my $h = { inner => { a => 1 } }; my $x = $h->{inner}; $x->{k} = 'x'; return $h->{inner} }\n");
+    let t = fa.sub_return_type_at_arity("t", None).expect("typed");
+    assert_ne!(format_type_shape(&t), "{ a: Numeric }");
+    assert!(format_type_shape(&t).contains('…'), "{}", format_type_shape(&t));
+}
+
+/// foreach aliases its variable to each element: a write through `$_` reaches
+/// the rows.
+#[test]
+fn a_foreach_write_reaches_the_rows() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa("sub t { my @rows = ({ a => 1 }); for (@rows) { $_->{seen} = 1 } return $rows[0] }\n");
+    let t = fa.sub_return_type_at_arity("t", None).expect("typed");
+    assert!(format_type_shape(&t).contains('…'), "{}", format_type_shape(&t));
+}
+
+/// The reverse: a write through the container is seen through the copy.
+#[test]
+fn a_write_through_the_container_reaches_the_copy() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa("sub t { my $h = { inner => { k => 1 } }; my $x = $h->{inner}; $h->{inner}{k} = 'y'; return $x->{k} }\n");
+    let t = fa.sub_return_type_at_arity("t", None).expect("typed");
+    assert_ne!(format_type_shape(&t), "Numeric");
+}
+
+/// A container that only takes values in (push) copies nothing out.
+#[test]
+fn a_push_copies_nothing_out() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa("sub t { my %h = (a => 1); my @l; push @l, 2; $h{b} = 2; return \\%h }\n");
+    let t = fa.sub_return_type_at_arity("t", None).expect("typed");
+    assert_eq!(format_type_shape(&t), "{ a: Numeric, b: Numeric }");
+}
+
+#[test]
+fn a_write_after_a_closure_keeps_what_the_closure_may_write() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa("sub t { my ($s) = @_; my %h; $s->each(sub { $h{a} = 'x' }); $h{b} = 1; return \\%h }\n");
+    let t = fa.sub_return_type_at_arity("t", None).expect("typed");
+    // The closure may have written any key, so the hash is open, and a
+    // write on an open value keeps its keys hoped.
+    assert_eq!(format_type_shape(&t), "{ b: Hopefully<Numeric|…>, … }");
+}
+
+#[test]
+fn a_returned_literal_moves_only_what_the_sub_owns() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa("my @outer = (1); sub t { return { l => \\@outer } } sub u { $outer[0]{k} = 1; 1 } sub v { my @own = (1); return { l => \\@own } }\n");
+    let t = fa.sub_return_type_at_arity("v", None).expect("typed");
+    assert_eq!(format_type_shape(&t), "{ l: Sequence<Numeric> }");
+    // `@outer` is not the sub's own: handing it out is a copy, an escape.
+    let t = fa.sub_return_type_at_arity("t", None).expect("typed");
+    assert_eq!(format_type_shape(&t), "{ l: Sequence<Numeric|{ k: Numeric, … }|…, unknown…> }");
+}
+
 // ---- Literal constructor extraction tests (via build_fa) ----
 
 #[test]

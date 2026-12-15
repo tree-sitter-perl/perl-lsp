@@ -2830,6 +2830,9 @@ impl Core {
     /// slots below are `vivify` constants. `None`: the hops make nothing.
     fn vivify_val(&mut self, vals: &[Val], e: N, hops: &[Hop], vt: Option<N>, open: bool) -> Option<Val> {
         let one = |a: Arm| Some(Val { arms: vec![a], ..Val::default() });
+        if escapes(hops, vt) {
+            return None;
+        }
         let Some((first, rest)) = hops.split_first() else {
             return vt.map(|n| self.cur(vals, n));
         };
@@ -3065,6 +3068,14 @@ impl Core {
                 let mut krest = *krest;
                 match first {
                     Hop::Hash(k) => match keys.iter().position(|(x, _)| x == k) {
+                        // an escape makes no key: what the rest may hold
+                        // under it is what it may open
+                        None if escapes(rest, vt) => {
+                            let Some((ks, vs)) = krest else { return vec![a.clone()] };
+                            let at = self.pos_in(a, In::Key(k));
+                            let m = self.below(site, at);
+                            krest = Some((ks, Slot { n: self.join(&[vs.n, m]) }));
+                        }
                         None => {
                             let mut n = self.vivify(vals, site.e, rest, vt, false).unwrap_or(unk);
                             // an unlisted key the rest covers may be there
@@ -3089,8 +3100,9 @@ impl Core {
                             // a hoped key may be missing: the write makes it
                             // (made as an absent key is made, so the two agree)
                             if self.cur(vals, keys[i].1.n).abs.absent() {
-                                let m = self.vivify(vals, site.e, rest, vt, false).unwrap_or(unk);
-                                n = self.join(&[n, m]);
+                                if let Some(m) = self.vivify(vals, site.e, rest, vt, false) {
+                                    n = self.join(&[n, m]);
+                                }
                             }
                             keys[i].1 = Slot { n };
                         }
@@ -3117,6 +3129,21 @@ impl Core {
                             *s = Slot { n: self.join(&[s.n, unk, h]) };
                         }
                         krest = self.open_rest(krest);
+                    }
+                    // an escape through a computed key: each key it may be
+                    // opens what it holds (each at its own site), and so does
+                    // the rest, if there is one
+                    Hop::AnyKey if escapes(rest, vt) => {
+                        for j in 0..keys.len() {
+                            let at = self.pos_in(a, In::Key(&keys[j].0));
+                            let m = self.below(site, at);
+                            keys[j].1 = Slot { n: self.join(&[keys[j].1.n, m]) };
+                        }
+                        if let Some((ks, vs)) = krest {
+                            self.stats.pos_clamped += 1;
+                            let m = self.below(site, Pos::Far);
+                            krest = Some((ks, Slot { n: self.join(&[vs.n, m]) }));
+                        }
                     }
                     // a computed key with hops below (NamedKeys::Computed): each named key may hold anything
                     Hop::AnyKey => {
@@ -3160,8 +3187,11 @@ impl Core {
                                 let m = self.below(site, at);
                                 slots[j] = Slot { n: self.join(&[slots[j].n, m]) };
                             }
-                            let e = self.vivify(vals, site.e, rest, vt, false).unwrap_or(unk);
-                            return vec![self.join_unknown_positions(slots, r, sf, e, true, form)];
+                            // an escape makes no element
+                            return match self.vivify(vals, site.e, rest, vt, false) {
+                                Some(e) => vec![self.join_unknown_positions(slots, r, sf, e, true, form)],
+                                None => vec![seq(slots, r, sf)],
+                            };
                         }
                         // push/unshift of a container made by the hops below
                         Hop::Append | Hop::Prepend => {
@@ -3183,6 +3213,9 @@ impl Core {
                             slots[i] = Slot { n: m };
                             vec![seq(slots, r, sf)]
                         }
+                        // past what the list surely holds, an escape finds
+                        // nothing, or what the slots it may be hold
+                        Ok(_) if escapes(rest, vt) && exact => vec![a.clone()],
                         Ok(i) if exact && i == p => {
                             let m = self.vivify(vals, site.e, rest, vt, false).unwrap_or(unk);
                             slots.push(Self::lslot(m));
@@ -3220,7 +3253,9 @@ impl Core {
                                 let m = self.below(site, at);
                                 slots[j] = Slot { n: self.join(&[slots[j].n, m]) };
                             }
-                            let mut e = self.vivify(vals, site.e, rest, vt, false).unwrap_or(unk);
+                            let Some(mut e) = self.vivify(vals, site.e, rest, vt, false) else {
+                                return vec![seq(slots, r, sf)];
+                            };
                             if *i > p as i64 {
                                 let u = self.undef;
                                 e = self.join(&[e, u]);
@@ -4477,4 +4512,11 @@ impl Store {
         }
         true
     }
+}
+
+/// Whether a write is an escape: it writes nothing named at its end, so it
+/// only opens what it finds, making no key, element or container on its way
+/// (`mutation_extension::escapes`, the engine's twin).
+fn escapes(hops: &[Hop], vt: Option<N>) -> bool {
+    vt.is_none() && hops.last() == Some(&Hop::Unknown)
 }

@@ -408,6 +408,13 @@ pub fn gives_operand_as_one_value(name: &str) -> bool {
     handles(name) == Some(&Handles::OneValue)
 }
 
+/// Whether a builtin hands on the values of the container it is handed
+/// (`values %h`, `shift @q`, `map … @l`): not where it reads the container
+/// as one value (`scalar @a`) or lists only its keys (`keys %h`).
+pub fn hands_on_operand_values(name: &str) -> bool {
+    !matches!(handles(name), Some(Handles::OneValue | Handles::Views(super::file_analysis::ListOp::Keys)))
+}
+
 /// The builtins whose value where a list is read is one value: a stable
 /// scalar contract, the operand read as one value, the slot an end edit
 /// takes off, the count an append leaves, the demand reported.

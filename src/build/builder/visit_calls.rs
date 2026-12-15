@@ -112,6 +112,17 @@ impl<'a> Builder<'a> {
             // reference of (`\@$r`).
             let derefs_in_place = crate::cst::deref_of(self.syntax, node)
                 .is_some_and(|d| !self.syntax.parent(d).is_some_and(|p| p.is(Kind::RefgenExpression)));
+            // A deref that flattens copies the referent's values out
+            // (`for (@$rows)`), each to a second name.
+            if let Some(tail) = crate::cst::deref_of(self.syntax, node)
+                .filter(|d| !self.syntax.parent(*d).is_some_and(|p| p.is(Kind::RefgenExpression)))
+                .and_then(|d| self.deref_copies(d))
+            {
+                let mut hops = tail.into_iter();
+                if let Some(key) = hops.next() {
+                    self.record_copy_out(text.to_string(), key, hops.collect(), node);
+                }
+            }
             // A returned owned lexical is moved, not shared (`moves_out`).
             if access == AccessKind::Read
                 && text.starts_with('$')
@@ -135,6 +146,20 @@ impl<'a> Builder<'a> {
             // `\@a`): a bare `%h` in a call or list FLATTENS TO COPIES — the
             // callee can't add keys to the original, so it's not an
             // escape (unlike a scalar, whose value IS the shared ref).
+            // Read whole, an array or hash copies each value out
+            // (`for (@rows)`, `my ($a) = @rows`, `values %h`).
+            if (text.starts_with('%') || text.starts_with('@'))
+                && access == AccessKind::Read
+                && !self.syntax.parent(node).is_some_and(|p| p.is(Kind::RefgenExpression))
+                && !crate::cst::is_element_access_base(self.syntax, node)
+                && self.copies_values_out(node)
+            {
+                let each = match text.starts_with('@') {
+                    true => crate::model::file_analysis::WriteKey::AnyIndex,
+                    false => crate::model::file_analysis::WriteKey::AnyKey,
+                };
+                self.record_copy_out(text.to_string(), each, vec![crate::model::file_analysis::WriteKey::Unknown], node);
+            }
             if (text.starts_with('%') || text.starts_with('@'))
                 && self.syntax.parent(node).is_some_and(|p| p.is(Kind::RefgenExpression))
             {

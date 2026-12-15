@@ -588,13 +588,15 @@ my $open = { %$config, extra => 'x' };
     let host = fa
         .inferred_type_via_bag("$host", Point::new(3, 0))
         .expect("$host typed from ->{host}");
-    assert_eq!(host, InferredType::String);
+    // `$db` shares the hash `$config->{db}` holds, so a write through either
+    // name may reach the other: the copy reads that value opened.
+    assert_eq!(host, InferredType::hoped(InferredType::Open(Box::new(InferredType::String))));
 
     // Direct double-drill, no intermediate variable.
     let port = fa
         .inferred_type_via_bag("$port", Point::new(4, 0))
         .expect("$port typed from ->{db}->{port}");
-    assert_eq!(port, InferredType::Numeric);
+    assert_eq!(port, InferredType::hoped(InferredType::Open(Box::new(InferredType::Numeric))));
 
     // A spread merges the keys of what it spreads.
     let merged = fa

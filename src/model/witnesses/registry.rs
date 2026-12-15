@@ -5736,8 +5736,21 @@ impl ReducerRegistry {
         };
         Ok(match answer {
             ReducedValue::Type(t) => {
-                let passes = t.passes_standing();
-                (t.standing(class_order(q)), pass, passes, on_head)
+                // A body made earlier that may run before the write (a
+                // closure) may have written the place: the write lays over
+                // what the read there gives, which joins it in.
+                // One that holds no type leaves the place untyped.
+                let t = match q.attachment.is_temporal() {
+                    true => self.join_may_be(bag, &base_q, Some(t), state),
+                    false => Some(t),
+                };
+                match t {
+                    Some(t) => {
+                        let passes = t.passes_standing();
+                        (t.standing(class_order(q)), pass, passes, on_head)
+                    }
+                    None => (None, pass, None, on_head),
+                }
             }
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => (None, pass, None, on_head),
         })
