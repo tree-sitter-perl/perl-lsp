@@ -2198,3 +2198,25 @@ fn a_deref_of_a_maybe_undef_ref_reads_the_empty_container_there() {
 }
 
 
+
+/// A loop's writes each reach the head round the back edge: past a guarded
+/// write the place holds the head joined with that write (its aux unknown),
+/// and the next write grows that join too; an inner loop's head set aside
+/// for the outer loop's system keeps its writes until that system solves.
+#[test]
+fn every_write_in_a_loop_reaches_the_head_past_guards_and_inner_loops() {
+    for (src, want) in [
+        (
+            "package C;\nsub p { my ($fh) = @_; my %m; while (<$fh>) { $m{A} = 1 if /a/; $m{B} = 2 if /b/; $m{C} = 3 if /c/; } return \\%m; }\n1;\n",
+            "{ A: Hopefully<Numeric>, B: Hopefully<Numeric>, C: Hopefully<Numeric>, … }",
+        ),
+        (
+            "package C;\nsub p { my ($a, $b) = @_; my %rgb; for my $x (@$a) { for (@$b) { $rgb{$1} = 1 if $x =~ /(\\w+)/; } } return $rgb{red}; }\n1;\n",
+            "Hopefully<Numeric>",
+        ),
+    ] {
+        let fa = build_fa(src);
+        let t = fa.sub_return_type_at_arity("p", None).expect("typed");
+        assert_eq!(crate::model::file_analysis::format_type_shape(&t), want, "{src}");
+    }
+}

@@ -5129,10 +5129,11 @@ impl ReducerRegistry {
         };
         // A pass still being solved (a loop head read from inside the loop)
         // may be one, which its passes say, when a write there adds to it;
-        // an escape only opens what it finds.
+        // an escape only opens what it finds. So may a join holding one (the
+        // head joined with a write's aux unknown past a guarded write).
         let adds = || writes.iter().any(|w| matches!(&w.payload, WitnessPayload::Extend(x) if !x.escapes()));
         let may_grow = match self.reduce_materialized(&plain, q) {
-            ReducedValue::Type(t) => t.may_be_shape() || (t.is_pending() && adds()),
+            ReducedValue::Type(t) => t.receiver_arms().iter().any(|a| a.is_shape() || (a.is_pending() && adds())),
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
         };
         // A write to a part changes neither the classes nor the kind of
@@ -6736,8 +6737,13 @@ impl ReducerRegistry {
         crate::util::ghost_stats::count(if solved { "solver.head.solved" } else { "solver.head.fallback" });
         state.restore_answers_through(join, aside, solved);
         // Every remembered answer that holds the head's name holds its
-        // value, which the head now has.
-        state.close_aux_over(vec![(name, at.clone())], &Closing::of(q));
+        // value, which the head now has. A head set aside for an outer
+        // system has no value yet: it answers its own name, and the answers
+        // holding that name wait for the outer solve (closing the name over
+        // itself would read it as the least value, nothing).
+        if !super::solver::engine::is_deferred(name) {
+            state.close_aux_over(vec![(name, at.clone())], &Closing::of(q));
+        }
         Some(recurring.iter().map(|_| at.clone()).collect())
     }
 
