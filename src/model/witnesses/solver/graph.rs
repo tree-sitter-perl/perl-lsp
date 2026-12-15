@@ -173,10 +173,9 @@ impl Arm {
 
     /// `self.key().cmp(&other.key())` without formatting either key (a
     /// value's arms are re-sorted on every insert: formatting was a third
-    /// of a long-list solve). Falls back to the keys when a hash key would
-    /// print escaped or a form takes two digits.
+    /// of a long-list solve, and of 95_Astro.pm's, whose hash keys print
+    /// escaped). Each side is the bytes its key prints, streamed.
     pub fn key_cmp(&self, other: &Arm) -> std::cmp::Ordering {
-        use std::cmp::Ordering;
         fn tag(a: &Arm) -> u8 {
             match a {
                 Arm::Atom(_) => 0,
@@ -185,36 +184,15 @@ impl Arm {
                 Arm::Seq { .. } => 3,
             }
         }
-        fn plain(k: &str) -> bool {
-            k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        }
-        fn dec(mut x: u64, buf: &mut [u8; 20]) -> &[u8] {
-            let mut i = 20;
-            loop {
-                i -= 1;
-                buf[i] = b'0' + (x % 10) as u8;
-                x /= 10;
-                if x == 0 {
-                    break;
-                }
-            }
-            &buf[i..]
-        }
         match tag(self).cmp(&tag(other)) {
-            Ordering::Equal => {}
+            std::cmp::Ordering::Equal => {}
             o => return o,
         }
         match (self, other) {
             (Arm::Atom(x), Arm::Atom(y)) | (Arm::Class(x), Arm::Class(y)) => x.as_bytes().cmp(y.as_bytes()),
-            (Arm::Hash { form: fa, keys: ka, rest: ra }, Arm::Hash { form: fb, keys: kb, rest: rb })
-                if *fa < 10 && *fb < 10 && ka.iter().chain(kb).all(|(k, _)| plain(k)) =>
-            {
-                fn bytes(form: u8, keys: &[(Name, Slot)], rest: bool) -> impl Iterator<Item = u8> + '_ {
-                    std::iter::once(b'0' + form)
-                        .chain(keys.iter().flat_map(|(k, _)| std::iter::once(b'"').chain(k.bytes()).chain(std::iter::once(b'"'))))
-                        .chain(if rest { &b".."[..] } else { &b""[..] }.iter().copied())
-                }
-                bytes(*fa, ka, ra.is_some()).cmp(bytes(*fb, kb, rb.is_some()))
+            (Arm::Hash { form: fa, keys: ka, rest: ra }, Arm::Hash { form: fb, keys: kb, rest: rb }) => {
+                let (mut a, mut b) = ([0u8; 20], [0u8; 20]);
+                hash_key_bytes(dec(u64::from(*fa), &mut a), ka, ra.is_some()).cmp(hash_key_bytes(dec(u64::from(*fb), &mut b), kb, rb.is_some()))
             }
             (Arm::Seq { form: fa, slots: sa, rest: ra, suffix: xa }, Arm::Seq { form: fb, slots: sb, rest: rb, suffix: xb }) => {
                 let mut b = [[0u8; 20]; 8];
@@ -223,7 +201,7 @@ impl Arm {
                 let c = [dec(*fb as u64, b4), b"/", dec(sb.len() as u64, b5), b"/", dec(*rb as u64, b6), b"/", dec(*xb as u64, b7)];
                 a.iter().flat_map(|x| x.iter()).cmp(c.iter().flat_map(|x| x.iter()))
             }
-            _ => self.key().cmp(&other.key()),
+            _ => unreachable!("equal tags"),
         }
     }
 
@@ -4532,4 +4510,43 @@ impl Store {
 /// (`mutation_extension::escapes`, the engine's twin).
 fn escapes(hops: &[Hop], vt: Option<N>) -> bool {
     vt.is_none() && hops.last() == Some(&Hop::Unknown)
+}
+
+/// `x` in decimal, in the tail of `buf`.
+fn dec(mut x: u64, buf: &mut [u8; 20]) -> &[u8] {
+    let mut i = 20;
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (x % 10) as u8;
+        x /= 10;
+        if x == 0 {
+            break;
+        }
+    }
+    &buf[i..]
+}
+
+/// The bytes a hash arm's `Arm::key` prints after its tag: the form, `{`,
+/// each key as `{:?}` prints it, and `..` for a rest.
+fn hash_key_bytes<'a>(form: &'a [u8], keys: &'a [(Name, Slot)], rest: bool) -> impl Iterator<Item = u8> + 'a {
+    form.iter()
+        .copied()
+        .chain(std::iter::once(b'{'))
+        .chain(keys.iter().flat_map(|(k, _)| std::iter::once(b'"').chain(debug_str_bytes(k)).chain(std::iter::once(b'"'))))
+        .chain(if rest { &b".."[..] } else { &b""[..] }.iter().copied())
+}
+
+/// The UTF-8 bytes `<str as Debug>` prints between the quotes: each char's
+/// `escape_debug`, except that a single quote is not escaped in a string.
+fn debug_str_bytes(k: &str) -> impl Iterator<Item = u8> + '_ {
+    k.chars().flat_map(|c| {
+        let mut buf = [0u8; 16];
+        let mut n = 0;
+        let mut put = |e: char| n += e.encode_utf8(&mut buf[n..]).len();
+        match c {
+            '\'' => put('\''),
+            c => c.escape_debug().for_each(&mut put),
+        }
+        buf.into_iter().take(n)
+    })
 }
