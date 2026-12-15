@@ -1553,8 +1553,9 @@ impl<'a> Builder<'a> {
 
         // Collect all declared variables
         let vars = self.collect_vars_from_decl(node);
-        // `my $x = …` and `(my $x, $y) = …` both store into what they declare.
-        let assigned = crate::cst::is_assignment_target(self.syntax, node);
+        // `my $x = …` and `(my $x, $y) = …` store into what they declare,
+        // and `my $x->{k} = …` writes through it as it declares it.
+        let assigned = crate::cst::is_assignment_target(self.syntax, node) || crate::cst::is_element_access_base(self.syntax, node);
         for (name, var_span) in &vars {
             let sigil = name.chars().next().unwrap_or('$');
             let sym_kind = if decl_kind == DeclKind::Field { SymKind::Field } else { SymKind::Variable };
@@ -1597,8 +1598,9 @@ impl<'a> Builder<'a> {
             }
             // A lexical declared bare starts empty, so the writes that
             // follow grow it from nothing: an array or hash with nothing in
-            // it, a scalar undef.
-            if matches!(decl_kind, DeclKind::My | DeclKind::State) && !assigned {
+            // it, a scalar undef. A `state` one holds what the last call
+            // left, so only its first run starts empty.
+            if decl_kind == DeclKind::My && !assigned {
                 let empty = match sigil {
                     '$' => Some(InferredType::Undef),
                     '@' => Some(InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), Vec::new(), ListForm::Values))),

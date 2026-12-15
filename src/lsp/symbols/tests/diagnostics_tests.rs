@@ -1585,6 +1585,31 @@ fn a_read_past_a_stored_list_or_hash_is_not_a_proven_miss() {
     assert_eq!(found, [("undef-deref".to_string(), 13)]);
 }
 
+/// A slice write through a variable declared bare (`my $h; @$h{qw(a b)} =
+/// …`) vivifies a hash that may hold any key, so a later key write does not
+/// make the keys the slice wrote misses.
+#[test]
+fn a_slice_write_through_an_undef_variable_vivifies_an_open_hash() {
+    let src = "package P;\nsub f {\n    my ($b, $h);\n    @$h{qw(a b)} = (1, 2);\n    $h->{c} = 3;\n    return $h->{a};\n}\n1;\n";
+    let analysis = parse_analysis(src);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = collect_diagnostics(&analysis, &module_index, Default::default());
+    let found: Vec<&Diagnostic> = diags.iter().filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unknown-hash-key")).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// `my $x->{k} = …` writes through what it declares: no bare undef, and the
+/// key it writes is no miss. `state $s;` holds what the last call left.
+#[test]
+fn a_declaration_written_through_or_kept_across_calls_is_not_undef() {
+    let src = "package P;\nsub a { my $x->{k} = 1; $x->{j} = 2; return $x->{k}; }\nsub b { state $s; if ($s) { $s->go } $s = P->new; }\n1;\n";
+    let analysis = parse_analysis(src);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = collect_diagnostics(&analysis, &module_index, Default::default());
+    let found: Vec<&Diagnostic> = diags.iter().filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unknown-hash-key" || c == "undef-deref")).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
 /// An untyped entry whose syntax can give a list — of a list written out or
 /// of a call's arguments — leaves the positions after it unknown, so no
 /// index past it reads a proven `undef`; one whose syntax gives one value

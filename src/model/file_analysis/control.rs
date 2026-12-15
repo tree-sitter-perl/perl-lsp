@@ -385,7 +385,10 @@ impl<'v> JoinPlan<'v> {
                 continue;
             }
             let held = self.holding_ix(l.span.start).find(|&i| contains(self.arm_span(i), l.span));
-            if let Some(i) = held.filter(|&i| !self.jumped_past(i, l.span)) {
+            // A callable written inside the arm (`f(sub { return 1 })`) is
+            // left by its own `return`; the arm runs on past it.
+            let in_callable = |i: usize| view.bodies.iter().any(|b| contains(b.span, l.span) && contains(self.arm_span(i), b.span));
+            if let Some(i) = held.filter(|&i| !self.jumped_past(i, l.span) && !in_callable(i)) {
                 self.mark_left(i);
             }
         }
