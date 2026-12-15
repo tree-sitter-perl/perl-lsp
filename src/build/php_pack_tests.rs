@@ -6228,8 +6228,9 @@ class A {
     let shown = fa.inferred_type_via_bag("o", tree_sitter::Point { row: 4, column: 40 }).map(|t| fa.render_type(&t)).unwrap_or_default();
     // `set` may not have run: `b` is hoped for, and the declaration
     // leaves room for writes this file does not see, as a read out of
-    // any property does.
-    assert_eq!(shown, "array{a: int|float, b: Hopefully<string>, …}|…");
+    // any property does. A write on a value that may be anything makes
+    // what it wrote there too, so even `a` may be missing.
+    assert_eq!(shown, "array{a: Hopefully<int|float>, b: Hopefully<string>, …}|…");
 }
 
 #[cfg(feature = "php")]

@@ -136,7 +136,7 @@ pub(super) fn read_from_store(t: InferredType, order: &dyn crate::model::file_an
 pub(crate) fn lays_writes(t: &InferredType, adds: impl Fn() -> bool) -> bool {
     let arms = t.receiver_arms();
     arms.iter().any(|a| written_as_shape(a).is_some())
-        || ((arms.iter().any(InferredType::is_pending) || (t.may_be_absent() && !t.receiver_is_open())) && adds())
+        || ((arms.iter().any(InferredType::is_pending) || t.may_be_absent() || t.receiver_is_open()) && adds())
 }
 
 /// The shape a write on `t` grows: a shape itself, or `ArrayRef`, the list
@@ -157,7 +157,8 @@ fn written_as_shape(t: &InferredType) -> Option<std::borrow::Cow<'_, InferredTyp
 
 pub(crate) fn takes_writes(t: &InferredType) -> bool {
     match t {
-        InferredType::Open(inner) => takes_writes(inner),
+        // A value nothing types may be undef, which a write vivifies.
+        InferredType::Open(_) | InferredType::Unknown => true,
         InferredType::Union(arms) => arms.iter().any(takes_writes),
         // A write through no reference vivifies (`extend_in_place`).
         InferredType::Undef | InferredType::Optional(_) | InferredType::Hopefully(_) => true,
@@ -512,8 +513,22 @@ fn extend_on_stack(
             }
             changed
         }
-        // A write lands on whichever value the place holds: each arm grows.
-        InferredType::Open(inner) => extend_in_place(inner, hops, vtype, replaces, order),
+        // A write lands on whichever value the place holds: each arm grows,
+        // and the untyped part, which may be undef, holds what the write
+        // vivifies (`$x->{k} = 1` on an untyped `$x` reads `{ k: N }|…`), as
+        // the solver's write does.
+        InferredType::Open(_) | InferredType::Unknown => {
+            let mut grown = shape.clone();
+            if let InferredType::Open(inner) = &mut grown {
+                extend_in_place(inner, hops, vtype, replaces, order);
+            }
+            if let Some(made) = vivify(hops, vtype, false) {
+                grown = join(&grown, &made, order);
+            }
+            let changed = grown != *shape;
+            *shape = grown;
+            changed
+        }
         // A part of a pass still being solved grows from what it is so far.
         // A write on a frame still being solved is a term the solver
         // applies: an aux unknown the holder holds by name.
