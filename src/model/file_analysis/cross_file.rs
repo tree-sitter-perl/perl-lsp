@@ -605,8 +605,13 @@ pub trait CrossFileLookup {
     ) -> Option<std::sync::Arc<crate::model::witnesses::ConclusionMap>>;
     /// How a call to a callable named `name` defined in another indexed
     /// file ends, from what each declaring file alone says: `None` when
-    /// none is known not to come back (the top).
+    /// none is known not to come back or to write its arguments (the top).
     fn callable_ends(&self, _name: &str) -> Option<crate::model::witnesses::Ends>;
+    /// Whether some callable named `name` that another indexed file
+    /// declares is known never to come back. Not `callable_ends`'s
+    /// `is_some`: a callable that comes back and writes its arguments has
+    /// a row too.
+    fn callable_never_completes(&self, _name: &str) -> bool;
     /// How a call to the `name` that `class` itself defines ends, from the
     /// files that provide `class`. `Unknown` where nothing indexed provides
     /// it.
@@ -1066,6 +1071,11 @@ macro_rules! lookup_defaults {
     (@one callable_ends) => {
         fn callable_ends(&self, _name: &str) -> Option<$crate::model::witnesses::Ends> {
             None
+        }
+    };
+    (@one callable_never_completes) => {
+        fn callable_never_completes(&self, _name: &str) -> bool {
+            false
         }
     };
     (@one member_ends) => {
@@ -1842,6 +1852,9 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn callable_ends(&self, name: &str) -> Option<crate::model::witnesses::Ends> {
         self.inner.callable_ends(name)
+    }
+    fn callable_never_completes(&self, name: &str) -> bool {
+        self.inner.callable_never_completes(name)
     }
     fn member_ends(&self, class: &str, name: &str) -> MemberEnds {
         self.inner.member_ends(class, name)

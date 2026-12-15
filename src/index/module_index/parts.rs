@@ -551,10 +551,18 @@ impl ModuleEdgeIndexes {
         }
     }
 
+    /// Whether some module's callable named `name` never comes back.
+    pub fn callable_never_completes(&self, name: &str) -> bool {
+        self.ends.get(name).is_some_and(|rows| {
+            rows.iter().any(|r| r.by_package.iter().any(|(_, e)| !e.completes()))
+        })
+    }
+
     /// How a call to a callable named `name` that another file defines
     /// ends, joined over every indexed module declaring the name: `None`
-    /// when none of them is known not to come back (the top, and the
-    /// pre-filter: such a gate passes unresolved).
+    /// when none has a row (each comes back and writes none of its
+    /// arguments: the top, and the pre-filter, so such a gate passes
+    /// unresolved).
     // TODO(effect-visibility): every declaring module is a candidate, not
     // only those the caller sees, so a name a returning callable shares
     // anywhere answers the top. The owner is the free-function visibility

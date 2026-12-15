@@ -332,6 +332,10 @@ impl CrossFileLookup for IndexReads<'_> {
         self.free(name);
         self.inner().and_then(|i| i.callable_ends(name))
     }
+    fn callable_never_completes(&self, name: &str) -> bool {
+        self.free(name);
+        self.inner().is_some_and(|i| i.callable_never_completes(name))
+    }
     fn modules_with_symbol(&self, name: &str) -> Vec<String> {
         self.free(name);
         self.inner().map_or_else(Vec::new, |i| i.modules_with_symbol(name))
