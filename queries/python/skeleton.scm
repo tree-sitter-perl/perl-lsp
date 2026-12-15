@@ -508,11 +508,14 @@
  (#any-of? @_m "sort" "reverse"))
 
 ; ---- escapes: a value is handed on by reference wherever it is passed,
-; aliased or stored. A returned name is moved: its frame ends, so no later
-; read there sees another holder's writes. ----
+; aliased, stored or returned. A returned local is moved (its frame ends,
+; nothing is left to write it), but a returned global or closure name is a
+; copy: TODO(pack-returned-moves), the escape stays until the extractor can
+; tell the two apart. ----
 (argument_list (identifier) @flow.escape)
 (keyword_argument value: (identifier) @flow.escape)
 (assignment right: (identifier) @flow.escape)
+(return_statement (identifier) @flow.escape)
 (yield (identifier) @flow.escape)
 ([(list) (tuple) (set)] (identifier) @flow.escape)
 (pair value: (identifier) @flow.escape)

@@ -112,17 +112,16 @@ impl<'a> Builder<'a> {
             // reference of (`\@$r`).
             let derefs_in_place = crate::cst::deref_of(self.syntax, node)
                 .is_some_and(|d| !self.syntax.parent(d).is_some_and(|p| p.is(Kind::RefgenExpression)));
-            // A returned value is moved, not shared: the frame that held it
-            // ends, so no later read here can see another holder's writes.
-            let moved = crate::cst::is_returned_value(self.syntax, node);
+            // A returned owned lexical is moved, not shared (`moves_out`).
             if access == AccessKind::Read
                 && text.starts_with('$')
                 && !crate::cst::is_element_access_base(self.syntax, node)
                 && !derefs_in_place
-                && !moved
-                && self.first_escape_of(self.binding_key_here(text, node.start_position()), node)
             {
-                self.record_escape_write(text.to_string(), node);
+                let binding = self.binding_key_here(text, node.start_position());
+                if !self.moves_out(&binding, node) && self.first_escape_of(binding, node) {
+                    self.record_escape_write(text.to_string(), node);
+                }
             }
             // Write with the variable itself as assignment target =
             // reassignment. An element write (`$v->{k} = …`, where this
@@ -138,10 +137,11 @@ impl<'a> Builder<'a> {
             // escape (unlike a scalar, whose value IS the shared ref).
             if (text.starts_with('%') || text.starts_with('@'))
                 && self.syntax.parent(node).is_some_and(|p| p.is(Kind::RefgenExpression))
-                && !moved
-                && self.first_escape_of(self.binding_key_here(text, node.start_position()), node)
             {
-                self.record_escape_write(text.to_string(), node);
+                let binding = self.binding_key_here(text, node.start_position());
+                if !self.moves_out(&binding, node) && self.first_escape_of(binding, node) {
+                    self.record_escape_write(text.to_string(), node);
+                }
             }
             // Fully-qualified read (`$Foo::Bar::x`): the span is the bare
             // tail (rule #7) so rename rewrites only `x` and the qualifier

@@ -1882,7 +1882,7 @@ pub(crate) fn is_returned_value<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> b
             Kind::ExpressionStatement => {
                 return syn.parent(p).is_some_and(|body| {
                     body.is(Kind::Block)
-                        && last_element(body) == Some(p)
+                        && syn.is_last_element(body, p)
                         && syn.parent(body).is_some_and(|c| is_callable_boundary(c.kind_of()))
                 })
             }

@@ -429,6 +429,29 @@ fn test_non_bless_hashref_stays_hashref() {
     assert_eq!(ty, Some(InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: None, form: crate::model::file_analysis::ListForm::Ref }), "unblessed hashref stays a hash");
 }
 
+/// Only a lexical the returning callable declared is moved by a return.
+/// A captured name stays held outside the frame, so returning it is a copy:
+/// it escapes, and a later read of it sees any key may have been written.
+#[test]
+fn a_returned_captured_hash_escapes() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa("my %c = (a => 1);\nsub get { return \\%c }\nmy $v = $c{a};\nsub own { my %h = (a => 1); return \\%h }\n");
+    let v = fa.inferred_type_via_bag("$v", Point::new(3, 0)).expect("typed");
+    assert_eq!(format_type_shape(&v), "Hopefully<Numeric|…>");
+    let own = fa.sub_return_type_at_arity("own", None).expect("typed");
+    assert_eq!(format_type_shape(&own), "{ a: Numeric }");
+}
+
+/// An escape reaches everything the value holds: a key read through the
+/// escaped hash reads open however deep it goes.
+#[test]
+fn an_escape_reaches_what_the_value_holds() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa("sub g { my %h = (inner => { k => 1 }); f(\\%h); my $k = $h{inner}{k}; return $k }\n");
+    let k = fa.sub_return_type_at_arity("g", None).expect("typed");
+    assert_eq!(format_type_shape(&k), "Hopefully<Numeric|…>");
+}
+
 // ---- Literal constructor extraction tests (via build_fa) ----
 
 #[test]

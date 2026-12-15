@@ -175,6 +175,20 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Whether the read of `binding` at `node` hands its value out of the
+    /// frame that owns it: a lexical this callable declared, returned. The
+    /// frame ends there, so nothing is left to write the value later — a
+    /// move, no escape. A captured or package name is still held outside
+    /// the frame, so returning it is a copy and escapes; a value stored
+    /// somewhere first already escaped at the store.
+    pub(super) fn moves_out(&self, binding: &crate::model::file_analysis::Binding, node: Node<'a>) -> bool {
+        use crate::model::file_analysis::{owning_callable, Binding};
+        let Binding::Lexical(sid) = binding else { return false };
+        let Some(callable) = owning_callable(&self.scopes, self.scope_stack.last().copied()) else { return false };
+        self.symbols.get(sid.0 as usize).is_some_and(|s| owning_callable(&self.scopes, Some(s.scope)) == Some(callable))
+            && crate::cst::is_returned_value(self.syntax, node)
+    }
+
     pub(super) fn record_escape_write(&mut self, var_text: String, node: Node<'a>) {
         let span = node_to_span(node);
         self.key_writes.push(crate::model::file_analysis::KeyWrite {
