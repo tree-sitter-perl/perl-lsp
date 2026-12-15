@@ -125,15 +125,18 @@ pub(super) fn read_from_store(t: InferredType, order: &dyn crate::model::file_an
     opened(t, order)
 }
 
-/// Whether some value `t` may be is one [`extend_in_place`] grows: a shape,
-/// on any arm of a union and under an open value.
 /// Whether a place holding `t` lays its part writes over it: some value it
-/// may be is a shape, or a pass still being solved when a write there adds
-/// to it (`adds`), or nothing at all, which a write vivifies. Upward-closed
-/// in the join, as every gate on a value is: a value that grew still takes
-/// the writes it took.
+/// may be is a shape, or, when a write there adds to it (`adds`: one that
+/// is not an escape, which only opens what it finds), a pass still being
+/// solved, or nothing at all, which the write vivifies. A value that may be
+/// anything (`x|…`) already holds what a write vivifies from nothing, so its
+/// absence lays nothing. Upward-closed in the join on meanings, where `x|…`
+/// is the top: a value that grew reads at least what it read with the
+/// writes laid.
 pub(crate) fn lays_writes(t: &InferredType, adds: impl Fn() -> bool) -> bool {
-    t.may_be_absent() || t.receiver_arms().iter().any(|a| written_as_shape(a).is_some() || (a.is_pending() && adds()))
+    let arms = t.receiver_arms();
+    arms.iter().any(|a| written_as_shape(a).is_some())
+        || ((arms.iter().any(InferredType::is_pending) || (t.may_be_absent() && !t.receiver_is_open())) && adds())
 }
 
 /// The shape a write on `t` grows: a shape itself, or `ArrayRef`, the list
