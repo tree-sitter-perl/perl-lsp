@@ -305,7 +305,21 @@ fn writes_laid_are_monotone(writes: &[WriteKey]) -> String {
     let mut report = String::new();
     for (name, order) in [("no order", &Unordered as &dyn TypeOrder), ("classes", &Classes)] {
         // The top takes no write and needs none: join(x, Unknown) keeps x beside the rest (`x|…`), so read Unknown as above everything.
-        let le = |x: &InferredType, y: &InferredType| *y == InferredType::Unknown || join(x, y, order) == *y;
+        // The comparison is on meanings: `ArrayRef` and `[unknown…]` are one
+        // value spelled twice (the solver reads the one as the other), and
+        // `x|…` admits anything, as the top does.
+        let norm = |t: &InferredType| {
+            let mut pre = |t: &InferredType| match t {
+                InferredType::ArrayRef => Some(InferredType::Sequence(Seq::new(vec![], vec![Held::new(InferredType::Unknown)], vec![], ListForm::Ref))),
+                InferredType::Open(_) => Some(InferredType::Unknown),
+                _ => None,
+            };
+            t.rewrite(&mut pre, &mut |_| None).unwrap_or_else(|| t.clone())
+        };
+        let le = |x: &InferredType, y: &InferredType| {
+            let y_meant = norm(y);
+            y_meant == InferredType::Unknown || norm(&join(x, y, order)) == y_meant
+        };
         let mut rng = Rng(0x2545_F491_4F6C_DD1D);
         for _ in 0..4_000 {
             // Exact, as the order laws are read: past the width cap the join
@@ -350,18 +364,36 @@ fn writes_laid_are_monotone(writes: &[WriteKey]) -> String {
 
 #[test]
 fn a_place_with_its_writes_laid_is_monotone_in_its_value() {
-    let report = writes_laid_are_monotone(&[WriteKey::Hash("k".into()), WriteKey::AnyKey]);
+    use WriteKey as K;
+    let report = writes_laid_are_monotone(&[
+        K::Hash("k".into()),
+        K::AnyKey,
+        K::Default("k".into()),
+        K::Reorder,
+        K::Index(0),
+        K::Index(2),
+        K::Index(-1),
+        K::AnyIndex,
+        K::AnyEntry,
+        K::Append,
+        K::Prepend,
+        K::Extend,
+        K::Insert,
+        K::Shift,
+        K::Pop,
+        K::Clear,
+    ]);
     assert!(report.is_empty(), "{report}");
 }
 
-// TODO(escape-write-monotone): a write at no known place (an escape, an
-// index into a hash) opens an exact shape's rest but leaves a rest already
-// typed, and the keys and slots it may overwrite, as they were: `[]` escaped
-// reads `[unknown…]`, `[E…]` escaped still reads `[E…]`, so the larger value
-// reads less. Owner: the array-types stack (escapes).
+// TODO(escape-write-monotone): a write at no known place (an escape, a
+// merge of keys nothing names) opens an exact shape's rest but leaves the
+// keys and slots it may overwrite as they were: `{}` merged reads `{ … }`,
+// `{ d: E }` merged still reads `{ d: E, … }`, so the larger value reads
+// less. Owner: the solver port thread (card to Veesh: weak-update every key).
 #[test]
 #[ignore = "an escape opens only an exact shape"]
 fn a_place_with_its_writes_laid_is_monotone_in_its_value_past_an_escape() {
-    let report = writes_laid_are_monotone(&[WriteKey::AnyIndex, WriteKey::Unknown]);
+    let report = writes_laid_are_monotone(&[WriteKey::Unknown, WriteKey::Merge]);
     assert!(report.is_empty(), "{report}");
 }

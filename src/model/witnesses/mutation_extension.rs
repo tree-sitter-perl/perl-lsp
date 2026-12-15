@@ -133,7 +133,23 @@ pub(super) fn read_from_store(t: InferredType, order: &dyn crate::model::file_an
 /// in the join, as every gate on a value is: a value that grew still takes
 /// the writes it took.
 pub(crate) fn lays_writes(t: &InferredType, adds: impl Fn() -> bool) -> bool {
-    t.may_be_absent() || t.receiver_arms().iter().any(|a| a.is_shape() || (a.is_pending() && adds()))
+    t.may_be_absent() || t.receiver_arms().iter().any(|a| written_as_shape(a).is_some() || (a.is_pending() && adds()))
+}
+
+/// The shape a write on `t` grows: a shape itself, or `ArrayRef`, the list
+/// of anything (`[unknown…]`) the join takes it for. Written apart, it would
+/// take less before a join took it in than after.
+fn written_as_shape(t: &InferredType) -> Option<std::borrow::Cow<'_, InferredType>> {
+    match t {
+        t if t.is_shape() => Some(std::borrow::Cow::Borrowed(t)),
+        InferredType::ArrayRef => Some(std::borrow::Cow::Owned(InferredType::Sequence(Seq::new(
+            Vec::new(),
+            vec![Held::new(InferredType::Unknown)],
+            Vec::new(),
+            ListForm::Ref,
+        )))),
+        _ => None,
+    }
 }
 
 pub(crate) fn takes_writes(t: &InferredType) -> bool {
@@ -144,7 +160,7 @@ pub(crate) fn takes_writes(t: &InferredType) -> bool {
         InferredType::Undef | InferredType::Optional(_) | InferredType::Hopefully(_) => true,
         // A name the solver holds takes the write as an aux unknown.
         InferredType::Pending { pass, so_far: None, part } if part.is_empty() => super::solver::engine::solves(*pass),
-        t => t.is_shape(),
+        t => written_as_shape(t).is_some(),
     }
 }
 
@@ -384,10 +400,16 @@ fn extend_on_stack(
                     true
                 }
                 WriteKey::Shift => {
-                    if seq.prefix().is_empty() {
+                    if !seq.prefix().is_empty() {
+                        *seq = seq.tail(1, order);
+                        return true;
+                    }
+                    // Off the front of a repeating group, whichever slot
+                    // starts the list: every rotation of the group.
+                    if seq.is_exact() || (seq.rest().len() == 1 && seq.suffix().is_empty()) {
                         return false;
                     }
-                    *seq = seq.tail(1, order);
+                    *seq = one_group(seq, seq.prefix().len(), order);
                     true
                 }
                 WriteKey::Pop => {
@@ -396,11 +418,14 @@ fn extend_on_stack(
                         *seq = Seq::tuple(seq.slots()[..n - 1].to_vec().into(), seq.form);
                         return true;
                     }
-                    if seq.suffix().is_empty() {
+                    // Off the end of an open list, whatever its length: the
+                    // last slot it surely has may be the one taken, and the
+                    // slot before a repeating group's end may be any of it.
+                    let p = seq.prefix().len();
+                    if seq.is_exact() || (p == 0 && seq.rest().len() == 1 && seq.suffix().is_empty()) {
                         return false;
                     }
-                    let keep = seq.suffix().len() - 1;
-                    *seq = Seq::new(seq.prefix().to_vec(), seq.rest().to_vec(), seq.suffix()[..keep].to_vec(), seq.form);
+                    *seq = one_group(seq, p.saturating_sub(1), order);
                     true
                 }
                 WriteKey::Index(i) => {
@@ -424,15 +449,42 @@ fn extend_on_stack(
                             seq.slots_mut().to_mut().push(Held::new(vtype.cloned().unwrap_or(InferredType::Unknown)));
                             true
                         }
-                        // Past the end leaves holes: a list of what it held.
+                        // Past the end leaves holes: every slot it held stays,
+                        // and the tail repeats the value and the undef padding
+                        // (`my @a = (1, 'x'); $a[5] = 'z'` is
+                        // `[Numeric, String, (Undef|String)…]`).
                         Ok(_) if exact => {
-                            let all: Vec<InferredType> = seq.slots().iter().map(|h| h.open().into_owned()).chain(vtype.cloned()).collect();
-                            let one = crate::model::file_analysis::join_all(&all, order).unwrap_or(InferredType::Unknown);
-                            *seq = Seq::new(Vec::new(), vec![Held::new(one)], Vec::new(), seq.form);
+                            let tail = join(&vtype.cloned().unwrap_or(InferredType::Unknown), &InferredType::Undef, order);
+                            *seq = Seq::new(seq.slots().to_vec(), vec![Held::new(tail)], Vec::new(), seq.form);
                             true
                         }
                         // A negative index counts from an exact list's end.
                         Err(_) if exact && (i.unsigned_abs() as usize) <= n => set(&mut seq.slots_mut().to_mut()[n - i.unsigned_abs() as usize]),
+                        // From the end of an open list: a suffix slot, else
+                        // any slot of the group or (the group empty) of the
+                        // prefix's tail.
+                        Err(_) if !exact => {
+                            let (m, sf, r) = (i.unsigned_abs() as usize, seq.suffix().len(), seq.rest().len());
+                            if m <= sf {
+                                return set(&mut seq.slots_mut().to_mut()[n - m]);
+                            }
+                            let v = vtype.cloned().unwrap_or(InferredType::Unknown);
+                            let slots = seq.slots_mut().to_mut();
+                            for slot in &mut slots[p.saturating_sub(m - sf)..p + r] {
+                                slot.map(|old| (join(old, &v, order), ()));
+                            }
+                            true
+                        }
+                        // From the end, past an exact list's start: perl dies
+                        // ("Modification of non-creatable array value"), so
+                        // the list it found is all this arm leaves.
+                        Err(_) => false,
+                        // Past an open list's prefix: a list shorter than the
+                        // index is padded with undef up to it.
+                        Ok(i) if !exact && i > p => {
+                            let padded = join(&vtype.cloned().unwrap_or(InferredType::Unknown), &InferredType::Undef, order);
+                            join_into_unknown_positions(seq, Some(&padded), order, false)
+                        }
                         // Anywhere a rest makes unknown: every slot it may be.
                         _ => join_into_unknown_positions(seq, vtype, order, false),
                     }
@@ -448,6 +500,14 @@ fn extend_on_stack(
                 }
                 WriteKey::Hash(_) | WriteKey::AnyKey | WriteKey::Unknown => false,
             }
+        }
+        InferredType::ArrayRef => {
+            let mut grown = written_as_shape(shape).expect("a list of anything").into_owned();
+            let changed = extend_in_place(&mut grown, hops, vtype, replaces, order);
+            if changed {
+                *shape = grown;
+            }
+            changed
         }
         // A write lands on whichever value the place holds: each arm grows.
         InferredType::Open(inner) => extend_in_place(inner, hops, vtype, replaces, order),
@@ -586,6 +646,11 @@ fn join_into_unknown_positions(
 ) -> bool {
     use crate::model::file_analysis::join;
     let v = vtype.cloned().unwrap_or(InferredType::Unknown);
+    // A write past what a repeating group surely holds may leave the list
+    // at any length, which a group longer than one slot does not cover.
+    if !seq.is_exact() && (seq.rest().len() > 1 || !seq.suffix().is_empty()) {
+        *seq = one_group(seq, seq.prefix().len(), order);
+    }
     let p = if anywhere { 0 } else { seq.prefix().len() };
     let slots: Vec<Held> = seq.slots().iter().enumerate().map(|(i, h)| if i < p { h.clone() } else { Held::new(join(&h.open(), &v, order)) }).collect();
     let (r, s) = (seq.rest().len(), seq.suffix().len());
@@ -597,6 +662,16 @@ fn join_into_unknown_positions(
         Seq::new(slots[..n - r - s].to_vec(), slots[n - r - s..n - s].to_vec(), slots[n - s..].to_vec(), seq.form)
     };
     true
+}
+
+/// `seq` (open) with its first `keep` slots, at most its prefix, and one
+/// repeating slot holding every slot after them: it covers every length
+/// from `keep` on, so it holds whatever `seq` held at a length a write moved.
+fn one_group(seq: &Seq, keep: usize, order: &dyn crate::model::file_analysis::TypeOrder) -> Seq {
+    debug_assert!(!seq.is_exact() && keep <= seq.prefix().len());
+    let tail: Vec<InferredType> = seq.slots()[keep..].iter().map(|h| h.open().into_owned()).collect();
+    let one = crate::model::file_analysis::join_all(&tail, order).expect("an open list's group has a slot");
+    Seq::new(seq.slots()[..keep].to_vec(), vec![Held::new(one)], Vec::new(), seq.form)
 }
 
 /// Give a shape a rest nothing types, if it has none.

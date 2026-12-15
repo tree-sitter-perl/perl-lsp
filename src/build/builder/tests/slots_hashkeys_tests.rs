@@ -776,11 +776,17 @@ sub a {
     // An untyped value still makes the slot: a tuple has no untyped slot,
     // so it holds `Unknown`.
     assert_eq!(key("cells"), Some(&InferredType::Sequence(crate::model::file_analysis::Seq::tuple(vec![InferredType::Unknown].into(), crate::model::file_analysis::ListForm::Ref))));
-    // A write past the end leaves holes a tuple can't hold: a list of
-    // what it holds.
-    let list = InferredType::list_of(InferredType::Numeric, crate::model::file_analysis::ListForm::Ref);
-    assert_eq!(key("sparse"), Some(&list));
-    assert_eq!(key("tail"), Some(&list));
+    // A write past the end of a list keeps every slot it held, and its
+    // tail repeats the value and the undef padding.
+    let padded = InferredType::Sequence(crate::model::file_analysis::Seq::new(
+        vec![Held::new(InferredType::Numeric)],
+        vec![Held::new(InferredType::Optional(Box::new(InferredType::Numeric)))],
+        vec![],
+        crate::model::file_analysis::ListForm::Ref,
+    ));
+    // Made by the write, a list of what it holds.
+    assert_eq!(key("sparse"), Some(&InferredType::list_of(InferredType::Numeric, crate::model::file_analysis::ListForm::Ref)));
+    assert_eq!(key("tail"), Some(&padded));
     let v = at("$v").expect("$v typed");
     let InferredType::Sequence(seq) = &v else { panic!("$v: {:?}", v) };
     let slots = seq.slots();
