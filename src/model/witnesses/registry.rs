@@ -1635,9 +1635,6 @@ pub(super) struct QueryState {
     /// The path positions of the `Join` frames open on it. A cut closing at
     /// one is a loop's recurrence on itself (`docs/adr/cfg-tier.md` §Loops).
     open_joins: Vec<u32>,
-    /// How many of `open_joins` can recur: every join but an `if`'s
-    /// (`After` / `ArmStart`), which no back edge reaches.
-    open_recurring_joins: u32,
     /// What an open join answers to a recurring arm chased again
     /// (`rechase_recurring`), by its path position.
     join_seeds: std::collections::HashMap<u32, InferredType, super::FixedState>,
@@ -2662,7 +2659,6 @@ impl QueryState {
             effects: vec![EffectFrame::new(0, 0, super::Binders::NONE)],
             opaque_frames: 0,
             open_joins: Vec::new(),
-            open_recurring_joins: 0,
             join_seeds: Default::default(),
             recurs_at: Default::default(),
             frame_seeds: Default::default(),
@@ -3832,14 +3828,12 @@ impl ReducerRegistry {
         // A cut closing at an open join is a loop's recurrence on itself
         // (`docs/adr/cfg-tier.md` §Loops).
         let joined = matches!(q.attachment, WitnessAttachment::Join { .. });
-        let recurring = matches!(q.attachment, WitnessAttachment::Join { role, .. } if !matches!(role, super::JoinRole::After | super::JoinRole::ArmStart));
         let solved_mark = state.solved_inside.len();
         let framed = state.frame(Some(q), |s| &mut s.visited, &cycle_key(&key), |state, pos| {
             state.solved_marks.insert(pos, solved_mark);
             if joined {
                 state.open_joins.push(pos);
             }
-            state.open_recurring_joins += u32::from(recurring);
             #[cfg(test)]
             QUERY_REC_BODIES.with(|c| c.set(c.get() + 1));
             let body = self.query_rec_body(bag, q, pos, state);
@@ -3873,7 +3867,6 @@ impl ReducerRegistry {
             if joined {
                 state.open_joins.pop();
             }
-            state.open_recurring_joins -= u32::from(recurring);
             state.solved_marks.remove(&pos);
             std::sync::Arc::new(result)
         });
@@ -5230,12 +5223,13 @@ impl ReducerRegistry {
             return plain;
         }
         let adopted = self.owned_slot_writes(bag, q, state);
-        // Outside a loop being solved: there a dropped write's own base read
-        // is a question about the loop's passes, which the head's solving
-        // hears whether or not the write is live at this read.
-        let floor = point
-            .filter(|p| p.skips.is_none() && state.open_recurring_joins == 0)
-            .and_then(|p| bag.live_floor(q.attachment, p.at));
+        // Inside a loop being solved too: every path to the read, the back
+        // edge included, crosses the latest write that holds there after any
+        // write it retires, so those lie outside the read's cone (Lean
+        // `cone_exact`, formalisms Solver/Residual.lean). A loop head's
+        // equation is the program's, not the reads': a retired write that
+        // was the only one asking it means the head is built incompletely.
+        let floor = point.filter(|p| p.skips.is_none()).and_then(|p| bag.live_floor(q.attachment, p.at));
         if let Some(f) = floor {
             let raw: Vec<&Witness> = bag
                 .iter_attachment_indexed(q.attachment)

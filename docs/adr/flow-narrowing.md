@@ -572,9 +572,11 @@ N guarded writes are N such reads, and a read that folded every write of the
 variable would make the chain quadratic. A read that lays a place's part
 writes over its value drops the facts the latest write retired and those
 made past the read before lowering the rest (`LiveFloor::retires`): a write
-before it was already folded into the value the write stands for. Inside a
-loop or a later-running body being solved it lowers them all, since a
-dropped write's own base read is a question the recurrence hears. A join in
+before it was already folded into the value the write stands for. So does a
+read inside a loop being solved: every path to the read, the back edge
+included, crosses the latest write after the ones it retires (Lean
+`cone_exact`), and a loop head's equation is the program's, never the sum of
+the questions reads happen to ask. A join in
 the window that answers nothing hands its point back to the write before it,
 which the window dropped, so that read is read whole
 (`QueryState::silenced`). A frame is charged the window it reads, not the
