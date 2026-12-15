@@ -1395,6 +1395,13 @@ fn qw_word_values_type_as_their_quoted_spelling() {
         "sub f { my $h = { host => 'localhost', port => 80 }; $h }\n",
         &|fa| fa.sub_return_type_at_arity("f", None),
     );
+    // A `qw` list straddles pairs: its first word is a value, the next two
+    // a key and its value.
+    same(
+        "sub f { my $h = { sner => qw/bler tell sneel/ }; $h }\n",
+        "sub f { my $h = { sner => 'bler', tell => 'sneel' }; $h }\n",
+        &|fa| fa.sub_return_type_at_arity("f", None),
+    );
     // A key written by a lexical hash's list assignment.
     same(
         "my %conf = (qw(host localhost), port => 80);\nmy $h = $conf{host};\n",
@@ -1408,3 +1415,4 @@ fn qw_word_values_type_as_their_quoted_spelling() {
         &|fa| fa.sub_return_type_at_arity("name", None),
     );
 }
+
