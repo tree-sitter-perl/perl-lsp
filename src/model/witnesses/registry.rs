@@ -5546,6 +5546,13 @@ impl ReducerRegistry {
             }
             let value = x.value.as_ref().and_then(|v| self.written_value(bag, q, state, v));
             if !temporal {
+                // The slot's writes are a set (each may run any number of
+                // times), so a write already in it adds nothing: every copy
+                // out of a slot escapes it, which is one write per reader.
+                if slot_writes.iter().any(|(y, v)| y.hops == x.hops && *v == value) {
+                    crate::util::ghost_stats::count("slot_writes.same");
+                    continue;
+                }
                 slot_writes.push((x, value.clone()));
             }
             let Some(base) = current.as_mut() else {

@@ -289,21 +289,35 @@ fn extend_on_stack(
                 // closed shape opens one nothing types). A weak update to
                 // every slot, so a larger hash never escapes narrower.
                 WriteKey::Unknown if rest.is_empty() => {
+                    let opened = keys.opened_once(0, order, |items, order| {
+                        let mut changed = false;
+                        let open: Vec<_> = items
+                            .iter()
+                            .map(|(k, v)| {
+                                let v = match v {
+                                    Some(held) => {
+                                        let mut held = held.clone();
+                                        changed |= held.map(|old| {
+                                            let new = InferredType::hoped(join(old, &InferredType::Unknown, order));
+                                            let changed = new != *old;
+                                            (new, changed)
+                                        });
+                                        held
+                                    }
+                                    None => {
+                                        changed = true;
+                                        Held::new(InferredType::Unknown).hoped(true)
+                                    }
+                                };
+                                (k.clone(), Some(v))
+                            })
+                            .collect();
+                        changed.then_some(open)
+                    });
                     let mut changed = false;
-                    for (_, v) in keys.to_mut().iter_mut() {
-                        match v {
-                            Some(held) => {
-                                changed |= held.map(|old| {
-                                    let new = InferredType::hoped(join(old, &InferredType::Unknown, order));
-                                    let changed = new != *old;
-                                    (new, changed)
-                                })
-                            }
-                            None => {
-                                *v = Some(Held::new(InferredType::Unknown).hoped(true));
-                                changed = true;
-                            }
-                        }
+                    if let Some(open) = opened {
+                        *keys = open;
+                        changed = true;
                     }
                     match key_rest {
                         Some(r) => {
@@ -633,7 +647,7 @@ fn extend_on_stack(
                 // slot, so a larger list never escapes narrower. It stays a
                 // shape, as an escaped hash does, so a read takes it over
                 // the closed list it grew from.
-                WriteKey::Unknown if rest.is_empty() => join_into_unknown_positions(seq, Some(&InferredType::Unknown), order, true),
+                WriteKey::Unknown if rest.is_empty() => escape_list(seq, order),
                 WriteKey::Hash(_) | WriteKey::AnyKey | WriteKey::Unknown => false,
             }
         }
@@ -813,6 +827,31 @@ fn join_into_unknown_positions(
         Seq::new(slots, vec![Held::new(v)], Vec::new(), seq.form)
     } else {
         Seq::new(slots[..n - r - s].to_vec(), slots[n - r - s..n - s].to_vec(), slots[n - s..].to_vec(), seq.form)
+    };
+    true
+}
+
+/// `seq` as an escape leaves it: [`join_into_unknown_positions`] of a
+/// write of anything anywhere, kept once per slot allocation and layout
+/// ([`Shared::opened_once`](crate::model::file_analysis::Shared::opened_once)),
+/// as a stored list is opened by every read of it.
+fn escape_list(seq: &mut Seq, order: &dyn crate::model::file_analysis::TypeOrder) -> bool {
+    if !seq.is_exact() && (seq.rest().len() > 1 || !seq.suffix().is_empty()) {
+        *seq = one_group(seq, seq.prefix().len(), order);
+    }
+    let (r, s) = (seq.rest().len() as u32, seq.suffix().len() as u32);
+    let opened = seq.slots().opened_once((u64::from(r) << 32) | u64::from(s), order, |slots, order| {
+        let mut open: Vec<Held> = slots.iter().map(|h| Held::new(crate::model::file_analysis::join(&h.open(), &InferredType::Unknown, order))).collect();
+        if r == 0 {
+            // A computed index may land one past the end and grow it.
+            open.push(Held::new(InferredType::Unknown));
+        }
+        Some(open)
+    });
+    let open = opened.expect("an escape opens a list");
+    *seq = match r {
+        0 => Seq::laid_out(open, 1, 0, seq.form),
+        _ => Seq::laid_out(open, r, s, seq.form),
     };
     true
 }

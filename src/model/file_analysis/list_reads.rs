@@ -63,8 +63,7 @@ impl Seq {
 
     /// Any of the values it holds: the join of every slot.
     pub fn any_element(&self, order: &dyn TypeOrder) -> Option<InferredType> {
-        let values: Vec<InferredType> = self.slots().iter().map(present).collect();
-        join_all(&values, order)
+        self.slots().joined_once(order, |slots, order| join_all(&slots.iter().map(present).collect::<Vec<_>>(), order))
     }
 
     /// The list from index `n` on (`my ($a, @rest) = …`). Past the prefix
@@ -355,6 +354,11 @@ impl InferredType {
     pub fn any_element(&self, order: &dyn TypeOrder) -> Option<InferredType> {
         match self {
             InferredType::Sequence(seq) => seq.any_element(order),
+            // A shape whose keys are all its keys joins as its key list,
+            // kept on the list (`Shared::joined_once`).
+            InferredType::HashWithKeys { keys, rest: None, .. } => keys.joined_once(order, |keys, order| {
+                join_all(&keys.iter().map(|(_, v)| v.as_ref().map_or(InferredType::Unknown, present)).collect::<Vec<_>>(), order)
+            }),
             InferredType::HashWithKeys { keys, rest, .. } => {
                 let values: Vec<InferredType> = keys
                     .iter()

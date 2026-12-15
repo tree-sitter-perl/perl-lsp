@@ -48,11 +48,135 @@ pub struct Shared<T>(std::mem::ManuallyDrop<std::sync::Arc<SharedList<T>>>);
 pub struct SharedList<T> {
     items: Vec<T>,
     facts: std::sync::atomic::AtomicU8,
+    /// What is made once of this list ([`ListMemo`]), boxed so a list
+    /// nothing asks it of spends one word on it.
+    memo: std::sync::OnceLock<Box<ListMemo<T>>>,
+}
+
+/// Values made of a [`SharedList`] once, as each is a function of the
+/// list and of what its maker asked the class order: a stored value is
+/// opened, and a list's elements joined, by every read of it, and a copy per
+/// read held one literal once per reader (a 4,300-key package hash whose
+/// every key reads it took 8 GB). A kept value carries the order's answers
+/// it was made from ([`OrderLog`]) and serves only an order that gives them
+/// again, as the same allocation may be read under another order.
+struct ListMemo<T> {
+    /// The list as an escape leaves it ([`Shared::opened_once`]).
+    opened: std::sync::OnceLock<Kept<Opened<T>>>,
+    /// Any one of its items, joined ([`Shared::joined_once`]).
+    joined: std::sync::OnceLock<Kept<Option<InferredType>>>,
+}
+
+/// A value made once, with the order's answers it was made from.
+struct Kept<V> {
+    value: V,
+    answers: Vec<Asked>,
+}
+
+/// What [`Shared::opened_once`] made of a list: the layout it was opened
+/// under, and the list it became (`None`: opening changed nothing).
+struct Opened<T> {
+    layout: u64,
+    list: Option<Shared<T>>,
+}
+
+impl<T> SharedList<T> {
+    fn fresh(items: Vec<T>) -> Self {
+        SharedList { items, facts: std::sync::atomic::AtomicU8::new(0), memo: std::sync::OnceLock::new() }
+    }
+
+    fn memo(&self) -> &ListMemo<T> {
+        self.memo.get_or_init(|| Box::new(ListMemo { opened: std::sync::OnceLock::new(), joined: std::sync::OnceLock::new() }))
+    }
+}
+
+/// One question a [`TypeOrder`] was asked, with its answer.
+#[derive(Clone, PartialEq)]
+enum Asked {
+    Isa(String, String, bool),
+    Common(Vec<String>, Option<String>),
+    Holds(Subsumption, bool),
+    Closed(String, bool),
+    Merges(bool),
+}
+
+impl Asked {
+    fn holds_under(&self, order: &dyn TypeOrder) -> bool {
+        match self {
+            Asked::Isa(c, a, yes) => order.isa(c, a) == *yes,
+            Asked::Common(cs, out) => order.common_class(&cs.iter().map(String::as_str).collect::<Vec<_>>()) == *out,
+            Asked::Holds(rule, yes) => order.holds(*rule) == *yes,
+            Asked::Closed(c, yes) => order.ancestry_closed(c) == *yes,
+            Asked::Merges(yes) => order.merges_lists() == *yes,
+        }
+    }
+}
+
+/// More questions than this and a value is made afresh: replaying them
+/// would cost about what making it does.
+const KEPT_ANSWERS: usize = 16;
+
+/// A class order that writes down what it is asked: a value made through
+/// it is the same under every order that answers the same.
+pub(crate) struct OrderLog<'a> {
+    order: &'a dyn TypeOrder,
+    asked: std::cell::RefCell<Vec<Asked>>,
+}
+
+impl<'a> OrderLog<'a> {
+    pub(crate) fn new(order: &'a dyn TypeOrder) -> Self {
+        OrderLog { order, asked: std::cell::RefCell::new(Vec::new()) }
+    }
+
+    fn note(&self, a: Asked) {
+        let mut asked = self.asked.borrow_mut();
+        if asked.len() <= KEPT_ANSWERS && !asked.contains(&a) {
+            asked.push(a);
+        }
+    }
+
+    /// The answers given, or `None` when too many were asked to keep.
+    fn answers(self) -> Option<Vec<Asked>> {
+        let asked = self.asked.into_inner();
+        (asked.len() <= KEPT_ANSWERS).then_some(asked)
+    }
+}
+
+impl TypeOrder for OrderLog<'_> {
+    fn isa(&self, child: &str, ancestor: &str) -> bool {
+        let yes = self.order.isa(child, ancestor);
+        self.note(Asked::Isa(child.to_string(), ancestor.to_string(), yes));
+        yes
+    }
+
+    fn common_class(&self, classes: &[&str]) -> Option<String> {
+        let out = self.order.common_class(classes);
+        self.note(Asked::Common(classes.iter().map(|c| c.to_string()).collect(), out.clone()));
+        out
+    }
+
+    fn holds(&self, rule: Subsumption) -> bool {
+        let yes = self.order.holds(rule);
+        self.note(Asked::Holds(rule, yes));
+        yes
+    }
+
+    fn ancestry_closed(&self, class: &str) -> bool {
+        let yes = self.order.ancestry_closed(class);
+        self.note(Asked::Closed(class.to_string(), yes));
+        yes
+    }
+
+    fn merges_lists(&self) -> bool {
+        let yes = self.order.merges_lists();
+        self.note(Asked::Merges(yes));
+        yes
+    }
 }
 
 impl<T: Clone> Clone for SharedList<T> {
     fn clone(&self) -> Self {
-        SharedList { items: self.items.clone(), facts: std::sync::atomic::AtomicU8::new(0) }
+        SharedList::fresh(self.items.clone())
     }
 }
 
@@ -199,6 +323,14 @@ impl Seq {
         let (r, s) = (rest.len() as u32, if rest.is_empty() { 0 } else { suffix.len() as u32 });
         let slots = prefix.into_iter().chain(rest).chain(suffix).collect::<Vec<_>>();
         Seq { slots: SharedSeq::new(slots), rest: r, suffix: s, form }
+    }
+
+    /// `slots` laid out as a group of `rest` slots and `suffix` slots after
+    /// it, the rest the prefix: for a walker that made the slots of a
+    /// layout it knows (an escape's opening, kept once per allocation).
+    pub fn laid_out(slots: SharedSeq, rest: u32, suffix: u32, form: ListForm) -> Seq {
+        debug_assert!((rest + suffix) as usize <= slots.len() && (rest > 0 || suffix == 0));
+        Seq { slots, rest, suffix, form }
     }
 
     /// This sequence's layout over other slots, in the same order.
@@ -415,7 +547,7 @@ impl Held {
 
 impl<T> Shared<T> {
     pub fn new(v: Vec<T>) -> Self {
-        Shared::of(std::sync::Arc::new(SharedList { items: v, facts: std::sync::atomic::AtomicU8::new(0) }))
+        Shared::of(std::sync::Arc::new(SharedList::fresh(v)))
     }
 
     fn of(list: std::sync::Arc<SharedList<T>>) -> Self {
@@ -429,6 +561,43 @@ impl<T> Shared<T> {
     /// The allocation's identity, what a walker memoizes by.
     pub fn addr(&self) -> usize {
         std::sync::Arc::as_ptr(&self.0) as usize
+    }
+}
+
+impl<T: Clone> Shared<T> {
+    /// This list as an escape leaves it, under `layout` (what besides the
+    /// items the opening reads: a list's group bounds) and `order`. `open`
+    /// answers the opened items, or `None` when opening changes nothing.
+    /// Kept on the list ([`ListMemo`]), so every holder of the allocation
+    /// opens to one allocation too.
+    pub fn opened_once(&self, layout: u64, order: &dyn TypeOrder, open: impl FnOnce(&[T], &dyn TypeOrder) -> Option<Vec<T>>) -> Option<Shared<T>> {
+        let kept = self.0.memo.get().and_then(|m| m.opened.get());
+        if let Some(done) = kept.filter(|k| k.value.layout == layout && k.answers.iter().all(|a| a.holds_under(order))) {
+            crate::util::ghost_stats::count("list_memo.opened.hit");
+            return done.value.list.clone();
+        }
+        let log = OrderLog::new(order);
+        let list = open(&self.0.items, &log).map(Shared::new);
+        if let (None, Some(answers)) = (kept, log.answers()) {
+            let _ = self.0.memo().opened.set(Kept { value: Opened { layout, list: list.clone() }, answers });
+        }
+        list
+    }
+
+    /// Any one of this list's items, as `join` makes it under `order`,
+    /// kept on the list ([`ListMemo`]).
+    pub fn joined_once(&self, order: &dyn TypeOrder, join: impl FnOnce(&[T], &dyn TypeOrder) -> Option<InferredType>) -> Option<InferredType> {
+        let kept = self.0.memo.get().and_then(|m| m.joined.get());
+        if let Some(done) = kept.filter(|k| k.answers.iter().all(|a| a.holds_under(order))) {
+            crate::util::ghost_stats::count("list_memo.joined.hit");
+            return done.value.clone();
+        }
+        let log = OrderLog::new(order);
+        let joined = join(&self.0.items, &log);
+        if let (None, Some(answers)) = (kept, log.answers()) {
+            let _ = self.0.memo().joined.set(Kept { value: joined.clone(), answers });
+        }
+        joined
     }
 }
 
@@ -493,6 +662,7 @@ impl<T: Clone> Shared<T> {
         let list = std::sync::Arc::make_mut(&mut self.0);
         // What it holds is about to change: every fact found is void.
         *list.facts.get_mut() = 0;
+        list.memo = std::sync::OnceLock::new();
         &mut list.items
     }
 }
@@ -777,7 +947,7 @@ impl<'de, T: serde::Deserialize<'de> + Send + Sync + 'static> serde::Deserialize
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         shared_walk::within(shared_walk::Kind::De, |t| match with_stack_headroom(|| SharedWire::<T>::deserialize(d))? {
             SharedWire::Def(v) => {
-                let arc = std::sync::Arc::new(SharedList { items: v, facts: std::sync::atomic::AtomicU8::new(0) });
+                let arc = std::sync::Arc::new(SharedList::fresh(v));
                 t.read.borrow_mut().push(arc.clone());
                 Ok(Shared::of(arc))
             }
