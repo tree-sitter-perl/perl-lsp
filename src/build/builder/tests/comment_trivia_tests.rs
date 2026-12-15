@@ -179,7 +179,7 @@ fn anon_sub_last_statement_before_a_trailing_comment() {
 
 #[test]
 fn match_operand_after_a_comment() {
-    let fa = build_fa("my $re;\nmy $s;\n$s =~ # c\n $re;\n");
+    let fa = build_fa("my $re = f();\nmy $s;\n$s =~ # c\n $re;\n");
     assert_eq!(fa.inferred_type_via_bag("$re", Point::new(3, 10)), Some(InferredType::Regexp));
 }
 

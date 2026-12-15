@@ -1188,10 +1188,17 @@ fn a_conditional_write_widens_instead_of_asserting() {
     let fa = build_fa(
         "sub f {\n  my $isbn = get_isbn();\n  $isbn = undef if $isbn && !$isbn->is_valid;\n  return $isbn;\n}",
     );
-    for (label, point) in [("inside the guard condition", Point::new(3, 30)), ("after the statement", Point::new(4, 9))] {
+    // Read where the code reads it: the condition's `$isbn` and the
+    // returned one, each an expression.
+    // With an index, as every reader asks: alone, a file reads its params
+    // as nothing yet, which the undef arm would then stand in for.
+    let idx = crate::index::module_index::ModuleIndex::new_for_cli();
+    let read = |row, col| fa.expr_type_at_span(Span { start: Point::new(row, col), end: Point::new(row, col + 5) }, Some(&idx));
+    for (label, (row, col)) in [("inside the guard condition", (2, 19)), ("after the statement", (3, 9))] {
         assert!(
-            !matches!(fa.inferred_type_via_bag("$isbn", point), Some(InferredType::Undef)),
-            "{label}: a conditional write must not assert its value",
+            !matches!(read(row, col), Some(InferredType::Undef)),
+            "{label}: a conditional write must not assert its value: {:?}",
+            read(row, col),
         );
     }
 }
@@ -1480,6 +1487,22 @@ fn a_write_in_a_file_with_no_trailing_newline_still_joins() {
     assert_ne!(fa_type_at(src, "$x", Point::new(5, 4)), Some(InferredType::String));
 }
 
+/// A list assignment rebinds each variable it lists, so a join after the
+/// construct holding it takes what each arm left.
+#[test]
+fn a_list_assignment_in_each_arm_joins_after() {
+    let src = "package P;\nsub f {\n    my ($c, $x);\n    if ($_[0]) { ($c, $x) = (1, 'a'); } else { ($c, $x) = (2, [1]); }\n    $x;\n}";
+    let read = fa_type_at(src, "$x", Point::new(4, 4));
+    assert!(matches!(read, Some(InferredType::Union(_))), "both arms: {read:?}");
+}
+
+/// A `my` inside a list assignment's targets is assigned, not declared bare.
+#[test]
+fn a_declaration_in_a_list_assignment_is_not_bare() {
+    let src = "package P;\nsub f {\n    my $file;\n    while ((my $pack, $file) = caller(0)) {\n        $pack;\n    }\n}";
+    assert_ne!(fa_type_at(src, "$pack", Point::new(4, 8)), Some(InferredType::Undef));
+}
+
 /// An arm closed by `X = … if G` comes out written or untouched: where G
 /// fails, the value read is the one from before the statement.
 #[test]
@@ -1493,7 +1516,9 @@ fn an_arm_closed_by_a_postfix_write_may_come_out_untouched() {
 #[test]
 fn a_defined_path_of_an_untyped_value_keeps_the_join_untyped() {
     let src = "package P;\nsub f {\n    my ($s) = @_;\n    my $j = $s->read;\n    if (!defined $j) {\n        $j = undef if $s;\n    }\n    $j;\n}";
-    assert_ne!(fa_type_at(src, "$j", Point::new(7, 4)), Some(InferredType::Undef));
+    let idx = crate::index::module_index::ModuleIndex::new_for_cli();
+    let read = build_fa(src).inferred_type_via_bag_ctx("$j", crate::model::witnesses::ReadPoint::position(Point::new(7, 4)), Some(&idx));
+    assert_ne!(read, Some(InferredType::Undef));
 }
 
 /// A write in one arm of a chain never reaches a later arm, whatever closes
@@ -1712,7 +1737,9 @@ fn check_without_an_expressible_constraint_narrows_nothing() {
     let fa = build_fa(
         "package P;\nuse Types::Standard qw(is_Object);\nsub f {\n    my ($x) = @_;\n    if (is_Object($x)) {\n        my $v = $x;\n    }\n}",
     );
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), None);
+    // Nothing narrows it; a call to code this file cannot see may have
+    // written it, which leaves it open.
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), Some(InferredType::Unknown));
 }
 
 #[test]

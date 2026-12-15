@@ -1249,17 +1249,16 @@ impl FileAnalysis {
         )
     }
 
-    /// How a call to `sym_id` ends as far as this file alone can tell:
-    /// `None` where a path to one of its ends runs through a call to a
-    /// callable defined elsewhere and may come back, which that callable's
-    /// own file decides. A call elsewhere can only end the path early, so
-    /// where no path comes back with every such call coming back
-    /// (`die shortmess(@_)`, `my $m = f(); die $m`), none comes back at all:
-    /// the answer is known, widened by whatever way out those calls may take.
-    pub fn local_ends(&self, sym_id: SymbolId) -> Option<crate::model::witnesses::Ends> {
+    /// How a call to `sym_id` ends as far as this file alone can tell. A
+    /// path through a call to a callable defined elsewhere may end any way
+    /// that callable's own file decides, so such a path adds every way out.
+    /// A call elsewhere can only end the path early, so where no path comes
+    /// back with every such call coming back (`die shortmess(@_)`,
+    /// `my $m = f(); die $m`), none comes back at all.
+    pub fn local_ends(&self, sym_id: SymbolId) -> crate::model::witnesses::Ends {
         crate::util::ghost_stats::timed("effect.local_ends", || self.local_ends_inner(sym_id))
     }
-    fn local_ends_inner(&self, sym_id: SymbolId) -> Option<crate::model::witnesses::Ends> {
+    fn local_ends_inner(&self, sym_id: SymbolId) -> crate::model::witnesses::Ends {
         use crate::model::witnesses::{Callee, WitnessAttachment, WitnessPayload};
         let mut seen: std::collections::HashSet<SymbolId> = std::collections::HashSet::new();
         let mut work = vec![sym_id];
@@ -1287,11 +1286,17 @@ impl FileAnalysis {
             }
         }
         use crate::model::witnesses::Ends;
-        let ends = self.symbol_ends(sym_id);
+        // Whether it writes its arguments is what its own body states:
+        // handing `@_` on is itself a write (`record_argument_aliases`), so
+        // no callee elsewhere adds one, and the top a body stating nothing
+        // about how it ends reads as does not. Read off the symbol, which a
+        // copy whose bag is gone still holds.
+        let stated = self.symbols().get(sym_id.0 as usize).is_some_and(|s| s.flags.contains(super::SymbolFlags::WRITES_ARGS));
+        let ends = self.symbol_ends(sym_id) - Ends::WRITES_ARGS;
+        let ends = if stated { ends | Ends::WRITES_ARGS } else { ends };
         match elsewhere {
-            false => Some(ends),
-            true if !ends.completes() => Some(ends | Ends::UNWINDS | Ends::EXITS),
-            true => None,
+            false => ends,
+            true => ends | Ends::UNWINDS | Ends::EXITS,
         }
     }
 

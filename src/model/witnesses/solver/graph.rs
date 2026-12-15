@@ -3923,8 +3923,6 @@ impl Store {
             }
             pruned.insert(*n, Val { open: v.open, abs: v.abs, arms, never: false, top: v.top });
         }
-        let t2 = std::time::Instant::now();
-        let t3 = std::time::Instant::now(); let mut iters = 0u64;
         // 4. minimise (Moore refinement over the finite graph).
         let mut nodes: Vec<N> = pruned.keys().copied().collect();
         nodes.sort_unstable();
@@ -3952,7 +3950,7 @@ impl Store {
             })
             .collect();
 
-        loop { iters += 1;
+        loop {
             let mut m: HashMap<(usize, Vec<usize>), usize> = HashMap::with_capacity_and_hasher(nodes.len(), Default::default());
             let next: Vec<usize> = (0..nodes.len())
                 .map(|i| {

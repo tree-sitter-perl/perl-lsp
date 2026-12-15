@@ -190,7 +190,8 @@ impl FileAnalysis {
     /// resolves to — this file's, an imported one under its own name, or
     /// the one the index files under the name's identity; a member call
     /// runs what its receiver's MRO dispatches it to. `None` when the
-    /// call has no single callee (a union receiver reaches one per arm).
+    /// call has no single callee (a union receiver reaches one per arm);
+    /// an open receiver's one class (`Foo|…`) is hoped to be the one.
     pub fn callee_of(&self, call: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
         // A value call reaches the callable its operand holds; so does a
         // call by a name that holds one (python's `g = lambda …; g(…)`).
@@ -202,7 +203,7 @@ impl FileAnalysis {
             return Some(self.handler_callee(key, index));
         }
         if !matches!(call.kind, RefKind::FunctionCall) {
-            let class = self.receiver_classes(call, index, ReceiverPolicy::Edge).single()?.to_string();
+            let class = self.receiver_classes(call, index, ReceiverPolicy::Edge).hoped()?.to_string();
             let receiver = Some(self.names().receiver);
             return self.member_callee(call, &class, index).map(|c| Callee { receiver, ..c });
         }

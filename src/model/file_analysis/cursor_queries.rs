@@ -1215,7 +1215,7 @@ impl FileAnalysis {
                         // One class names one kind; a union member's arms are
                         // grouped by the CandidateSet, which asks per arm.
                         if let Some(class) =
-                            self.receiver_classes(r, module_index, ReceiverPolicy::Navigate).single().map(str::to_string)
+                            self.receiver_classes(r, module_index, ReceiverPolicy::Navigate).hoped().map(str::to_string)
                         {
                             // FQ `$o->Foo::Bar::m` renames the bare `m` tail; the
                             // qualifier scopes the class (same as Function above).

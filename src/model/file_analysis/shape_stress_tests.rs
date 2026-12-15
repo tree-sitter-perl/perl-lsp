@@ -302,7 +302,7 @@ fn subs_that_hold_their_own_answer() {
         // Two tuples of unlike length stay two arms below the union cap.
         ("tuple", "μT1. Sequence<Numeric>|Sequence<Numeric, T1>"),
         // Two of one length are one tuple, slot by slot.
-        ("ra", "{ b: μT1. { c: Sequence<{ b: T1 }|…, String>, tag: String } }"),
+        ("ra", "{ b: μT1. { c: Sequence<Maybe<{ b: T1 }>, String>, tag: String } }"),
         // Nothing but itself is no value.
         ("only_itself", "-"),
         ("only_each_other_a", "-"),

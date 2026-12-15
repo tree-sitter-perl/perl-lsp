@@ -426,7 +426,7 @@ fn recognize_atom<'a>(builder: &Builder<'a>, cond: Node<'a>) -> Option<GuardFact
 /// check proves: a function (`is_ArrayRef($x)` / `assert_Str($x)`), or a
 /// method of a constraint value (`$type->check($x)`, `Int->assert_valid($x)`).
 /// The second answer says whether the call dies when the check fails.
-fn recognize_type_check<'a>(builder: &Builder<'a>, call: Node<'a>) -> Option<(GuardFact<'a>, bool)> {
+pub(super) fn recognize_type_check<'a>(builder: &Builder<'a>, call: Node<'a>) -> Option<(GuardFact<'a>, bool)> {
     if let Some(mc) = crate::cst::MethodCall::cast(call) {
         let check = builder.plugins.type_check_method(mc.method()?.utf8_text(builder.source).ok()?)?;
         let arg = crate::cst::peel_groups(call.field(Field::Arguments)?);

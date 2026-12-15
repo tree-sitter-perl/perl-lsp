@@ -296,7 +296,7 @@ impl<'a> CandidateSet<'a> {
             // An overload set is one class's; a union receiver falls through
             // to the member lane, which offers every arm's definition.
             RefKind::MethodCall { .. } => {
-                Some(analysis.receiver_classes(r, Some(idx), ReceiverPolicy::Navigate).single()?.to_string())
+                Some(analysis.receiver_classes(r, Some(idx), ReceiverPolicy::Navigate).hoped()?.to_string())
             }
             RefKind::FunctionCall | RefKind::ImportedName => r.resolved_package().map(str::to_string).or_else(|| {
                 analysis.find_definition(self.point, Some(idx)).and_then(|sp| {

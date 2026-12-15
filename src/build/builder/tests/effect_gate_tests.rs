@@ -250,11 +250,16 @@ fn a_name_one_package_of_a_file_returns_from_keeps_its_gate_open() {
 fn a_die_of_an_unknown_call_does_not_come_back() {
     let fa = build_fa("sub fail2 { die shortm(@_) }\nsub fail3 { die Nope::thing(@_) }\nsub fail4 { my $m = shortm(@_); die $m }\nsub back { shortm(@_); 1 }\n");
     for name in ["fail2", "fail3", "fail4"] {
-        assert_eq!(ends_of(&fa, name), Ends::UNWINDS, "{name}");
+        // Handing `@_` on lets the callee write the caller's scalars.
+        assert_eq!(ends_of(&fa, name), Ends::UNWINDS | Ends::WRITES_ARGS, "{name}");
         let local = fa.local_ends(sub_id(&fa, name));
-        assert!(local.is_some_and(|e| !e.completes()), "{name}: this file alone decides it never comes back: {local:?}");
+        assert!(!local.completes(), "{name}: this file alone decides it never comes back: {local:?}");
     }
-    assert_eq!(fa.local_ends(sub_id(&fa, "back")), None, "a sub that may come back waits for its callee's file");
+    assert_eq!(
+        fa.local_ends(sub_id(&fa, "back")),
+        Ends::all(),
+        "a sub that may come back may end any way its callee's file says"
+    );
 }
 
 /// A glob that installs a named sub installs that sub: each name the loop
@@ -273,5 +278,5 @@ fn a_glob_installed_sub_ends_as_the_sub_it_names() {
     assert_eq!(in_pkg("Carp", "shout"), Ends::UNWINDS, "a single install pairs directly");
     assert_eq!(in_pkg("Other", "later"), Ends::UNWINDS, "the sub it names may be declared after the install");
     let alias = fa.symbols().iter().find(|s| s.name == "croak" && s.package.as_deref() == Some("warnings")).unwrap().id;
-    assert!(fa.local_ends(alias).is_some_and(|e| !e.completes()), "this file alone decides it");
+    assert!(!fa.local_ends(alias).completes(), "this file alone decides it");
 }
