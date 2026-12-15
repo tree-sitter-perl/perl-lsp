@@ -243,7 +243,7 @@ impl<'a> Builder<'a> {
         // (`InstanceOf['Foo']`) `extract_node_string` drops the value
         // (it isn't a bareword/string), so the node is the only handle.
         // Read structurally, never re-parsed.
-        let mut isa_value_node: Option<Node<'a>> = None;
+        let mut isa_value_node: Option<crate::cst::Element<'a>> = None;
         let mut mojo_default_node: Option<Node<'a>> = None;
         // The constructor key's own spelling, when the framework's option
         // gives one: `Some(None)` is `undef`, no key at all.
@@ -304,35 +304,37 @@ impl<'a> Builder<'a> {
 
         // After first arg: options (Moo/Moose) or default value (Mojo::Base).
         // Both the nested `=> (is => ...)` and the flat `, is => ...` forms
-        // route through `has_option_pair_nodes`.
+        // route through `has_option_pairs`.
         let rest: Vec<Node> = first_named_idx
             .map(|first| args_children[first + 1..].to_vec())
             .unwrap_or_default();
         if mode == FrameworkMode::MojoBase {
             mojo_default_node = rest.iter().copied().find(|c| c.is_named());
         } else {
-            for (k_node, val_node) in self.has_option_pair_nodes(&rest) {
-                let key = self.extract_node_string(k_node);
+            for (key, value) in self.has_option_pairs(&rest) {
+                let key = self.extract_element_string(&key);
                 if ctor_key.is_none() && key.is_some() && key == ctor_key_option {
-                    ctor_key = Some(if val_node.is(Kind::UndefExpression) {
-                        None
-                    } else {
-                        self.extract_node_string(val_node).map(|k| (k, crate::cst::string_content_span(val_node)))
+                    ctor_key = Some(match &value {
+                        crate::cst::Element::Node(n) if n.is(Kind::UndefExpression) => None,
+                        crate::cst::Element::Node(n) => {
+                            self.extract_node_string(*n).map(|k| (k, crate::cst::string_content_span(*n)))
+                        }
+                        crate::cst::Element::Word { text, span, .. } => Some((text.clone(), *span)),
                     });
                     continue;
                 }
                 match key.as_deref() {
                     Some("is") => {
                         if is_value.is_none() {
-                            is_value = self.extract_node_string(val_node);
+                            is_value = self.extract_element_string(&value);
                         }
                     }
                     Some("isa") => {
                         if isa_value.is_none() {
-                            isa_value = self.extract_node_string(val_node);
+                            isa_value = self.extract_element_string(&value);
                         }
                         if isa_value_node.is_none() {
-                            isa_value_node = Some(val_node);
+                            isa_value_node = Some(value);
                         }
                     }
                     _ => {}
@@ -346,7 +348,12 @@ impl<'a> Builder<'a> {
                 // A spelling (`'Str'`, `'My::Class'`, `InstanceOf['Foo']`)
                 // folds through the vocabulary; any other value (`isa =>
                 // $t`) is read at query time for what it constrains.
-                isa_value_node.and_then(|n| self.isa_type_of(n, mode))
+                isa_value_node.and_then(|value| match value {
+                    crate::cst::Element::Node(n) => self.isa_type_of(n, mode),
+                    crate::cst::Element::Word { text, .. } => self
+                        .isa_type_of_string(&text, mode)
+                        .map(crate::model::witnesses::ReturnExpr::Concrete),
+                })
             }
             FrameworkMode::MojoBase => {
                 // Fluent return: ClassName(current_package)
@@ -689,23 +696,23 @@ impl<'a> Builder<'a> {
             vec![args_node]
         };
         let first = args_children.iter().position(|c| c.is_named())?;
-        for (k_node, v_node) in self.has_option_pair_nodes(&args_children[first + 1..]) {
-            let Some(key) = self.extract_node_string(k_node) else {
-                continue;
-            };
-            if key != "isa" {
+        for (key, value) in self.has_option_pairs(&args_children[first + 1..]) {
+            if self.extract_element_string(&key).as_deref() != Some("isa") {
                 continue;
             }
-            return self.isa_spelled(v_node, mode);
+            return match value {
+                crate::cst::Element::Node(n) => self.isa_spelled(n, mode),
+                crate::cst::Element::Word { text, .. } => self.isa_type_of_string(&text, mode),
+            };
         }
         None
     }
 
-    /// Collect a call's option-tail fat-comma pairs as `(key_node, value_node)`,
-    /// regardless of surface form — `has 'n' => (k => v)` (one nested list) or
-    /// `has 'n', k => v` (flat siblings). Owned Vec so the caller can run
-    /// `&self` classifiers over each pair without a borrow tangle.
-    pub(super) fn has_option_pair_nodes(&self, rest: &[Node<'a>]) -> Vec<(Node<'a>, Node<'a>)> {
+    /// Collect a call's option-tail pairs, regardless of surface form —
+    /// `has 'n' => (k => v)` (one nested list) or `has 'n', k => v` (flat
+    /// siblings). Owned Vec so the caller can run `&self` classifiers over
+    /// each pair without a borrow tangle.
+    pub(super) fn has_option_pairs(&self, rest: &[Node<'a>]) -> Vec<(crate::cst::Element<'a>, crate::cst::Element<'a>)> {
         let named: Vec<Node<'a>> = rest
             .iter()
             .copied()
@@ -713,10 +720,13 @@ impl<'a> Builder<'a> {
             .collect();
         if let [only] = named.as_slice() {
             if crate::cst::is_list_literal(*only) {
-                return crate::cst::pair_nodes(*only, self.source);
+                return crate::cst::pairs(*only, self.source);
             }
         }
-        crate::cst::pair_nodes_in(rest, self.source)
+        crate::cst::pair_items(rest, crate::cst::Spreads::AsElements, self.source)
+            .into_iter()
+            .filter_map(crate::cst::PairItem::into_pair)
+            .collect()
     }
 
     /// Classify a fat-comma value node into the generic [`plugin::ValueShape`]
@@ -734,7 +744,7 @@ impl<'a> Builder<'a> {
                 plugin::ValueShape::Str(node.utf8_text(self.source).unwrap_or("").to_string())
             }
             Kind::AnonymousHashExpression => {
-                // Pair-walk by POSITION (`cst::pair_nodes` — separator-
+                // Pair-walk by POSITION (`cst::pairs` — separator-
                 // agnostic, per the fat-comma rule). Flattening to a token
                 // list first loses alignment the moment a value is not a
                 // string: the value contributes nothing, the next key slides
@@ -747,9 +757,10 @@ impl<'a> Builder<'a> {
                 // (`local => [remote, @curried_args]`), which names its
                 // remote method there.
                 let mut pairs = Vec::new();
-                for (k, v) in crate::cst::pair_nodes(node, self.source) {
-                    let Some(key) = self.extract_node_string(k) else { continue };
-                    let val = self.extract_node_string(v).or_else(|| {
+                for (k, v) in crate::cst::pairs(node, self.source) {
+                    let Some(key) = self.extract_element_string(&k) else { continue };
+                    let val = self.extract_element_string(&v).or_else(|| {
+                        let v = v.node();
                         (v.is(Kind::AnonymousArrayExpression))
                             .then(|| self.extract_string_list(v).into_iter().next())
                             .flatten()
@@ -779,6 +790,23 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// A pair element's string: a `qw` word's text, or what
+    /// [`Self::extract_node_string`] reads from a node.
+    pub(super) fn extract_element_string(&self, element: &crate::cst::Element<'a>) -> Option<String> {
+        match element {
+            crate::cst::Element::Node(n) => self.extract_node_string(*n),
+            crate::cst::Element::Word { text, .. } => Some(text.clone()),
+        }
+    }
+
+    /// The names a pair element lists: a `qw` word is one, a node lists
+    /// what [`Self::extract_string_names`] reads from it.
+    pub(super) fn extract_element_names(&self, element: &crate::cst::Element<'a>) -> Vec<String> {
+        match element {
+            crate::cst::Element::Node(n) => self.extract_string_names(*n),
+            crate::cst::Element::Word { text, .. } => vec![text.clone()],
+        }
+    }
 
     /// Extract arguments from `use Mojo::Base ...` including barewords like -strict, -base.
     /// Put `pkg` into Mojo::Base mode (accessor synthesis via `has`) and wire
@@ -836,22 +864,22 @@ impl<'a> Builder<'a> {
     // otherwise goto-def stops at the `use` line. Conditional/dynamic
     // exports built at runtime are unmodeled.
 
-    /// Walk a pair list, invoking `f(key_string, value_node)` for each
+    /// Walk a pair list, invoking `f(key_string, value)` for each
     /// positional `key, value` pair. The single pair scanner — every "find the
     /// value after a key" caller routes here. The separator is irrelevant: `=>`
     /// is a comma that autoquotes a bareword LHS, so `a => 1` and `'a', 1` are
     /// the same flat sequence (elem[2k]→key, elem[2k+1]→value). Accepts a bare
     /// `list_expression` / `parenthesized_expression` or an
     /// `anonymous_hash_expression` (its inner list is unwrapped). Keys are
-    /// barewords, autoquoted barewords (`-setup`), or strings; the inter-token
-    /// commas / `=>` are skipped positionally. Stops early when `f` returns
-    /// `false`.
+    /// barewords, autoquoted barewords (`-setup`), strings, or `qw` words; the
+    /// inter-token commas / `=>` are skipped positionally. Stops early when
+    /// `f` returns `false`.
     pub(super) fn for_each_pair_in_list<F>(&self, container: Node<'a>, mut f: F)
     where
-        F: FnMut(&str, Node<'a>) -> bool,
+        F: FnMut(&str, crate::cst::Element<'a>) -> bool,
     {
-        for (k_node, val) in crate::cst::pair_nodes(container, self.source) {
-            if let Some(key) = self.extract_node_string(k_node) {
+        for (key, val) in crate::cst::pairs(container, self.source) {
+            if let Some(key) = self.extract_element_string(&key) {
                 if !f(&key, val) {
                     return;
                 }
@@ -859,24 +887,10 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Node-level pair walker over a flat sibling sequence — see
-    /// `cst::pair_nodes_in` for the pairing rule. Stops early when `f`
-    /// returns `false`.
-    pub(super) fn for_each_pair_node_in_children<F>(&self, children: &[Node<'a>], mut f: F)
-    where
-        F: FnMut(Node<'a>, Node<'a>) -> bool,
-    {
-        for (k_node, val) in crate::cst::pair_nodes_in(children, self.source) {
-            if !f(k_node, val) {
-                return;
-            }
-        }
-    }
-
-    /// Find the value node following a `key` in a list-like container. Thin
+    /// Find the value following a `key` in a list-like container. Thin
     /// single-key lookup over `for_each_pair_in_list`. Pairs positionally —
     /// works for both `key => value` and the plain-comma `'key', value`.
-    pub(super) fn value_node_after_key(&self, container: Node<'a>, key: &str) -> Option<Node<'a>> {
+    pub(super) fn value_after_key(&self, container: Node<'a>, key: &str) -> Option<crate::cst::Element<'a>> {
         let mut found = None;
         self.for_each_pair_in_list(container, |k, v| {
             if k == key {
@@ -900,7 +914,8 @@ impl<'a> Builder<'a> {
             .filter_map(|i| use_node.named_child(i))
             .find(|c| crate::cst::is_list_literal(*c));
         let Some(args) = args else { return; };
-        let setup = self.value_node_after_key(args, "-setup");
+        // A config is a hash or a list: a `qw` word is neither.
+        let setup = self.value_after_key(args, "-setup").and_then(|v| v.as_node());
         // `-setup => { exports => [...] }` or top-level `exports => [...]`.
         let config = setup.unwrap_or(args);
         self.fold_sub_exporter_config(config);
@@ -913,7 +928,7 @@ impl<'a> Builder<'a> {
     /// `:tag` selector, not a sub, so it never joins the surface — only its
     /// members do). Records per-member sites for the post-walk ref pass.
     pub(super) fn fold_sub_exporter_config(&mut self, config: Node<'a>) {
-        if let Some(list) = self.value_node_after_key(config, "exports") {
+        if let Some(list) = self.value_after_key(config, "exports").and_then(|v| v.as_node()) {
             let members = self.sub_exporter_member_sites(list);
             self.record_sub_exporter_members(members);
         }
@@ -921,12 +936,12 @@ impl<'a> Builder<'a> {
         // member names join the same surface as `exports`. The group key is a
         // selector, never folded — it's a fat-comma key we descend past to its
         // value (the member array), not a member itself.
-        if let Some(groups) = self.value_node_after_key(config, "groups") {
+        if let Some(groups) = self.value_after_key(config, "groups").and_then(|v| v.as_node()) {
             // `for_each_pair_in_list` holds a shared borrow; collect the
             // group member nodes first, then fold them.
             let mut member_nodes: Vec<Node<'a>> = Vec::new();
-            self.for_each_pair_in_list(groups, |_group_name, members_node| {
-                member_nodes.push(members_node);
+            self.for_each_pair_in_list(groups, |_group_name, members| {
+                member_nodes.extend(members.as_node());
                 true
             });
             for members_node in member_nodes {
@@ -1090,8 +1105,8 @@ impl<'a> Builder<'a> {
                 // Moose::Exporter: with_meta + as_is are exported names.
                 let mut names = Vec::new();
                 for key in ["with_meta", "as_is"] {
-                    if let Some(list) = self.value_node_after_key(args, key) {
-                        names.extend(self.extract_string_names(list));
+                    if let Some(list) = self.value_after_key(args, key) {
+                        names.extend(self.extract_element_names(&list));
                     }
                 }
                 self.record_runtime_exports(names);
@@ -1101,8 +1116,8 @@ impl<'a> Builder<'a> {
                 // Exporter::Tiny equivalent uses the same `also =>` key shape,
                 // so recognizing by the key (not a module allowlist, rule #10)
                 // covers both.
-                if let Some(list) = self.value_node_after_key(args, "also") {
-                    for module in self.extract_string_names(list) {
+                if let Some(list) = self.value_after_key(args, "also") {
+                    for module in self.extract_element_names(&list) {
                         self.record_reexport_edge(&module);
                     }
                 }
@@ -1121,8 +1136,8 @@ impl<'a> Builder<'a> {
                 // Type::Library / Exporter::Tiny: __PACKAGE__->add_type({ name => 'X' })
                 // registers `X` as an exported constant sub. Bare-name form
                 // `add_type(Foo => ...)` / `add_type('Foo')` also seen.
-                if let Some(name_node) = self.value_node_after_key(args, "name") {
-                    self.record_runtime_exports(self.extract_string_names(name_node));
+                if let Some(name) = self.value_after_key(args, "name") {
+                    self.record_runtime_exports(self.extract_element_names(&name));
                 } else if let Some(first) = crate::cst::nth_element(args, 0) {
                     // `add_type Foo, ...` — first positional is the name.
                     if matches!(first.kind_of(), Kind::StringLiteral | Kind::InterpolatedStringLiteral | Kind::Bareword | Kind::AutoquotedBareword) {

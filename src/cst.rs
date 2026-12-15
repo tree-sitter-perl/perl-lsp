@@ -6,7 +6,7 @@
 //! grammar trap is encoded exactly once:
 //!
 //! - `=>` is a comma that autoquotes its LHS — pair walking
-//!   ([`pair_nodes`]) is separator-agnostic by construction, so the
+//!   ([`pair_items`]) is separator-agnostic by construction, so the
 //!   plain-comma spelling can't be silently dropped.
 //! - a plain comma list is flat (tree-sitter-perl ≥1.1.4), but EXPLICIT parens
 //!   still nest a sub-list (`a => (b => c)` → `a, (b, c)`) — [`flatten_list`]
@@ -749,21 +749,6 @@ pub(crate) fn first_named_child_where<'a>(
 }
 
 
-/// The key/value pairs of a positional list whose key and value are both
-/// nodes ([`pair_items`] under [`Spreads::AsElements`]): pairs by position,
-/// never matched on the `fat_comma` node, which would drop the plain-comma
-/// spelling (`{ 'GAMMA', 3 }` is identical to `{ GAMMA => 3 }`). A pair a
-/// `qw` word takes part in is left out, and the pairs after it stay aligned.
-pub(crate) fn pair_nodes_in<'a>(children: &[Node<'a>], src: &[u8]) -> Vec<(Node<'a>, Node<'a>)> {
-    pair_items(children, Spreads::AsElements, src)
-        .into_iter()
-        .filter_map(|item| match item {
-            PairItem::Pair(Element::Node(k), Element::Node(v)) => Some((k, v)),
-            PairItem::Pair(..) | PairItem::Spread(_) | PairItem::Dangling(_) => None,
-        })
-        .collect()
-}
-
 /// How [`pair_items`] treats a flattening element (`%other`, `@_`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Spreads {
@@ -792,12 +777,26 @@ impl<'a> Element<'a> {
         }
     }
 
+    /// The element's node, when it is one: a word has none of its own.
+    pub(crate) fn as_node(&self) -> Option<Node<'a>> {
+        match self {
+            Element::Node(n) => Some(*n),
+            Element::Word { .. } => None,
+        }
+    }
+
     /// Where the element is written: a word's own span, not its list's.
     pub(crate) fn span(&self) -> Span {
         match self {
             Element::Node(n) => node_to_span(*n),
             Element::Word { span, .. } => *span,
         }
+    }
+
+    /// Whether the element is written over `point`, ends included.
+    pub(crate) fn covers(&self, point: Point) -> bool {
+        let span = self.span();
+        span.start <= point && point <= span.end
     }
 }
 
@@ -808,6 +807,16 @@ pub(crate) enum PairItem<'a> {
     Spread(Node<'a>),
     /// A trailing key with no value.
     Dangling(Element<'a>),
+}
+
+impl<'a> PairItem<'a> {
+    /// The key and value, when this position is a pair.
+    pub(crate) fn into_pair(self) -> Option<(Element<'a>, Element<'a>)> {
+        match self {
+            PairItem::Pair(k, v) => Some((k, v)),
+            PairItem::Spread(_) | PairItem::Dangling(_) => None,
+        }
+    }
 }
 
 /// The pair walk every positional key/value reader shares: `children` paired
@@ -888,11 +897,12 @@ pub(crate) fn literal_body(literal: Node) -> Node {
     literal.named().find(|c| is_list_literal(*c)).unwrap_or(literal)
 }
 
-/// Pair-walk a container node: a bare `list_expression` /
+/// The key/value pairs of a container: a bare `list_expression` /
 /// `parenthesized_expression`, or an `anonymous_hash_expression` (walked
-/// through [`literal_body`]). Composition of [`flatten_list`] +
-/// [`pair_nodes_in`].
-pub(crate) fn pair_nodes<'a>(container: Node<'a>, src: &[u8]) -> Vec<(Node<'a>, Node<'a>)> {
+/// through [`literal_body`]). [`flatten_list`] then [`pair_items`] under
+/// [`Spreads::AsElements`], pairs only: a `qw` word is an element like any
+/// other, so `(qw(host localhost), port => 80)` holds two pairs.
+pub(crate) fn pairs<'a>(container: Node<'a>, src: &[u8]) -> Vec<(Element<'a>, Element<'a>)> {
     let list = if container.is(Kind::AnonymousHashExpression) {
         literal_body(container)
     } else {
@@ -900,7 +910,10 @@ pub(crate) fn pair_nodes<'a>(container: Node<'a>, src: &[u8]) -> Vec<(Node<'a>, 
     };
     let mut children = Vec::new();
     flatten_list(list, &mut children);
-    pair_nodes_in(&children, src)
+    pair_items(&children, Spreads::AsElements, src)
+        .into_iter()
+        .filter_map(PairItem::into_pair)
+        .collect()
 }
 
 /// The `varname` child of a variable node (`scalar` / `array` / `hash` /

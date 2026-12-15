@@ -1158,6 +1158,51 @@ $c->{port};
     }
 }
 
+/// A `qw` list in a pair list is as many elements as it has words, in every
+/// pair reader: its even words are keys at their own spans, and the pairs
+/// after it keep their alignment.
+#[test]
+fn qw_words_in_a_lexical_hash_literal_are_keys() {
+    let src = "my %conf = (qw(host localhost), port => 80);\n$conf{host};\n";
+    let fa = build_fa(src);
+    let written: Vec<_> = fa
+        .refs()
+        .iter()
+        .filter(|r| r.span.start.row == 0)
+        .filter(|r| matches!(&r.kind, RefKind::HashKeyAccess { var_text, .. } if var_text == "%conf"))
+        .map(|r| (r.target_name.to_string(), r.span.start.column))
+        .collect();
+    assert_eq!(written, [("host".to_string(), 15), ("port".to_string(), 32)]);
+}
+
+#[test]
+fn qw_words_in_a_blessed_hash_are_key_defs() {
+    let src = "package Config;\nsub new { bless { qw(host localhost), port => 5432 }, shift }\n";
+    let fa = build_fa(src);
+    let defs: Vec<_> = fa
+        .symbols()
+        .iter()
+        .filter(|s| matches!(s.detail, SymbolDetail::HashKeyDef { .. }))
+        .map(|s| (s.name.to_string(), s.selection_span.start.column))
+        .collect();
+    assert!(defs.contains(&("host".to_string(), 21)), "{defs:?}");
+    assert!(defs.contains(&("port".to_string(), 38)), "{defs:?}");
+    assert!(!defs.iter().any(|(n, _)| n == "localhost"), "a value word is no key: {defs:?}");
+}
+
+#[test]
+fn qw_words_in_has_options_are_options() {
+    let fa = build_fa("package Foo;\nuse Moo;\nhas n => (qw(is ro isa Int));\n1;\n");
+    assert_eq!(fa.sub_return_type_at_arity("n", Some(0)), Some(InferredType::Numeric));
+}
+
+#[test]
+fn qw_words_in_an_as_alias_rename() {
+    let fa = build_fa("use ModX always_here => { qw(-as here) };\nhere();\n");
+    let renamed = fa.imports.iter().flat_map(|i| i.imported_symbols().iter()).find(|s| s.local_name == "here");
+    assert!(renamed.is_some_and(|s| s.remote() == "always_here"), "{:?}", fa.imports);
+}
+
 /// An untyped chain (`$obj->mystery->{host}` where `mystery` has no
 /// resolvable return type) still records the key, bound to its call, and
 /// answers no owner: honest about ignorance rather than a wrong-owner latch.

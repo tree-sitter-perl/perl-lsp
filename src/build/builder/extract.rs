@@ -652,24 +652,53 @@ impl<'a> Builder<'a> {
         });
     }
 
+    /// A pair walk's key when a literal spells it: its text and the span a
+    /// rename writes — a quoted key's content (rewriting the quotes turns
+    /// `{ "name", 2 }` into a bareword, a `strict subs` error in a
+    /// plain-comma list), a bareword or `qw` word itself. `None` for a
+    /// dynamic key.
+    pub(super) fn literal_key(&self, key: &crate::cst::Element<'a>) -> Option<(String, Span)> {
+        let node = match key {
+            crate::cst::Element::Word { text, span, .. } => return Some((text.clone(), *span)),
+            crate::cst::Element::Node(n) => *n,
+        };
+        if !matches!(
+            node.kind_of(),
+            Kind::Bareword | Kind::AutoquotedBareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral
+        ) {
+            return None;
+        }
+        let (text, false) = self.extract_key_text(node)? else { return None };
+        let span = if matches!(node.kind_of(), Kind::StringLiteral | Kind::InterpolatedStringLiteral) {
+            crate::cst::string_content_span(node)
+        } else {
+            node_to_span(node)
+        };
+        Some((text, span))
+    }
+
+    /// A hash literal's key as its definition: an autoquoted bareword, a
+    /// string or a `qw` word, at its whole span. `None` for any other key
+    /// and for a dynamic one.
+    pub(super) fn defined_key(&self, key: &crate::cst::Element<'a>) -> Option<(String, Span)> {
+        let node = match key {
+            crate::cst::Element::Word { text, span, .. } => return Some((text.clone(), *span)),
+            crate::cst::Element::Node(n) => *n,
+        };
+        if !matches!(node.kind_of(), Kind::AutoquotedBareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral) {
+            return None;
+        }
+        let (text, false) = self.extract_key_text(node)? else { return None };
+        Some((text, node_to_span(node)))
+    }
+
     pub(super) fn emit_lexical_hash_literal_keys(&mut self, hash_name: &str, rhs: Node<'a>) {
-        for (key_node, value) in crate::cst::pair_nodes(rhs, self.source) {
-            if !matches!(
-                key_node.kind_of(),
-                Kind::Bareword | Kind::AutoquotedBareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral
-            ) {
-                continue;
+        for (key_elem, value) in crate::cst::pairs(rhs, self.source) {
+            let Some((key, span)) = self.literal_key(&key_elem) else { continue };
+            // A `qw` word as value is no expression to read the value of.
+            if let Some(value) = value.as_node() {
+                self.note_key_value(span, node_to_span(value));
             }
-            let Some((key, is_dynamic)) = self.extract_key_text(key_node) else { continue };
-            if is_dynamic {
-                continue;
-            }
-            let span = if matches!(key_node.kind_of(), Kind::StringLiteral | Kind::InterpolatedStringLiteral) {
-                crate::cst::string_content_span(key_node)
-            } else {
-                node_to_span(key_node)
-            };
-            self.note_key_value(span, node_to_span(value));
             self.refs.push(Ref {
                 kind: RefKind::HashKeyAccess { var_text: hash_name.to_string(), dies_on_undef: false },
                 span,
@@ -679,7 +708,7 @@ impl<'a> Builder<'a> {
                 binding: None,
                 folded_from: None,
                 arg_count: None,
-                evaluated_before: self.evaluated_before(key_node),
+                evaluated_before: self.evaluated_before(key_elem.node()),
             });
         }
     }
@@ -724,7 +753,8 @@ impl<'a> Builder<'a> {
                     (Gate::StrictOrDefer(o, c), Some(ps)) => Gate::StrictOrDefer(o.clone().with_slot(slot_at_place(ps, receiver, place)), *c),
                     _ => gate.clone(),
                 };
-                self.emit_arg_key_pairs(crate::cst::pair_nodes(*el, self.source), &gate, Some(place));
+                let keys = crate::cst::pairs(*el, self.source).into_iter().map(|(k, _)| k).collect();
+                self.emit_arg_keys(keys, &gate, Some(place));
             }
         }
         // A callee that takes places before its names (`my ($x, %o) = @_`)
@@ -748,7 +778,8 @@ impl<'a> Builder<'a> {
                 {
                     continue;
                 }
-                self.emit_arg_key(*el, crate::model::file_analysis::RefBinding::CallArgKey { call, place: None, arg: Some(place) });
+                let binding = crate::model::file_analysis::RefBinding::CallArgKey { call, place: None, arg: Some(place) };
+                self.emit_arg_key(&crate::cst::Element::Node(*el), binding);
             }
             return;
         }
@@ -759,7 +790,7 @@ impl<'a> Builder<'a> {
         };
         for (el, place) in elements.iter().zip(places) {
             if place.from_end != Some(0) && place.is_key(names_at) && !self.framework_read.contains(&el.id()) {
-                self.emit_arg_key_pairs(vec![(*el, *el)], gate, None);
+                self.emit_arg_keys(vec![crate::cst::Element::Node(*el)], gate, None);
             }
         }
     }
@@ -788,9 +819,9 @@ impl<'a> Builder<'a> {
 
     /// The keys of a pair walk, each bound as `gate` says; `place` is the
     /// written argument whose hash literal they sit in.
-    pub(super) fn emit_arg_key_pairs(&mut self, pairs: Vec<(Node<'a>, Node<'a>)>, gate: &Gate, place: Option<u32>) {
+    pub(super) fn emit_arg_keys(&mut self, keys: Vec<crate::cst::Element<'a>>, gate: &Gate, place: Option<u32>) {
         use crate::model::file_analysis::RefBinding;
-        for (child, _value) in pairs {
+        for child in &keys {
             // Gate decides whether to emit + what owner to record.
             // Strict checks the local symbol table for a matching
             // HashKeyDef (prevents `Foo::bar(name=>1)` from latching
@@ -812,7 +843,7 @@ impl<'a> Builder<'a> {
     }
 
     /// A key-shaped argument's ref, bound as given.
-    fn emit_arg_key(&mut self, child: Node<'a>, binding: crate::model::file_analysis::RefBinding) {
+    fn emit_arg_key(&mut self, child: &crate::cst::Element<'a>, binding: crate::model::file_analysis::RefBinding) {
         self.emit_arg_key_with(child, |_, _| Some(binding));
     }
 
@@ -820,36 +851,20 @@ impl<'a> Builder<'a> {
     /// `None` emits nothing.
     fn emit_arg_key_with(
         &mut self,
-        child: Node<'a>,
+        child: &crate::cst::Element<'a>,
         bind: impl FnOnce(&Self, &str) -> Option<crate::model::file_analysis::RefBinding>,
     ) {
-        if !matches!(
-            child.kind_of(),
-            Kind::Bareword | Kind::AutoquotedBareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral
-        ) {
-            return;
-        }
-        let Some((key, is_dynamic)) = self.extract_key_text(child) else { return };
-        if is_dynamic {
-            return;
-        }
+        let Some((key, span)) = self.literal_key(child) else { return };
         let Some(binding) = bind(self, &key) else { return };
-        let access = self.determine_access(child);
+        // A `qw` word is read where its list is.
+        let node = child.node();
+        let access = self.determine_access(node);
         // `scope_at_point` instead of `current_scope` so this
         // works both inside the walk (function-call args path)
         // and post-walk (method-call args path; scope_stack is
         // empty by then). Equivalent at walk-time because a
         // node's innermost containing scope IS what
         // current_scope would return.
-        //
-        // A quoted key (`{ "name", 2 }`) must rename its CONTENT, not the
-        // whole literal — rewriting the quotes turns it into a bareword
-        // (`{ fullname, 2 }`), a `strict subs` error in a plain-comma list.
-        let span = if matches!(child.kind_of(), Kind::StringLiteral | Kind::InterpolatedStringLiteral) {
-            crate::cst::string_content_span(child)
-        } else {
-            node_to_span(child)
-        };
         self.refs.push(Ref {
             kind: RefKind::HashKeyAccess {
                 var_text: String::new(),
@@ -862,7 +877,7 @@ impl<'a> Builder<'a> {
             binding: Some(binding),
             folded_from: None,
             arg_count: None,
-            evaluated_before: self.evaluated_before(child),
+            evaluated_before: self.evaluated_before(node),
         });
     }
 
@@ -923,21 +938,16 @@ impl<'a> Builder<'a> {
     /// `owner` (e.g. a blessed `{ ... }`). Keys are the even-position elements
     /// of the flat pair sequence — `{ a => 1, 'b', 2 }` is `{ 'a', 1, 'b', 2 }`,
     /// so the separator (`,` vs `=>`) is irrelevant; we pair positionally via
-    /// the shared node-level walker and take each key node.
+    /// the shared walk and take each key, a `qw` word included.
     pub(super) fn collect_pair_keys(&mut self, node: Node<'a>, owner: &HashKeyOwner) -> Vec<String> {
         let mut defs: Vec<(String, Span)> = Vec::new();
-        for (k_node, val) in crate::cst::pair_nodes(node, self.source) {
-            if matches!(
-                k_node.kind_of(),
-                Kind::AutoquotedBareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral
-            ) {
-                if let Some((key, is_dynamic)) = self.extract_key_text(k_node) {
-                    if !is_dynamic {
-                        self.note_key_value(node_to_span(k_node), node_to_span(val));
-                        defs.push((key, node_to_span(k_node)));
-                    }
-                }
+        for (key, val) in crate::cst::pairs(node, self.source) {
+            let Some((key, span)) = self.defined_key(&key) else { continue };
+            // A `qw` word as value is no expression to read the value of.
+            if let Some(val) = val.as_node() {
+                self.note_key_value(span, node_to_span(val));
             }
+            defs.push((key, span));
         }
         let keys: Vec<String> = defs.iter().map(|(k, _)| k.clone()).collect();
         for (key, span) in defs {

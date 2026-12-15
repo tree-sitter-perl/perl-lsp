@@ -1085,35 +1085,31 @@ impl<'a> Builder<'a> {
     /// `unary_expression` wrapping `as` in the fat-comma form, a `string_literal`
     /// in the plain-comma form), never on a `=>` gate.
     pub(super) fn extract_as_alias(&self, hashref: Node<'a>) -> Option<(String, Span)> {
-        let mut children: Vec<Node<'a>> = Vec::new();
-        crate::cst::flatten_list(crate::cst::literal_body(hashref), &mut children);
-        let mut alias = None;
-        self.for_each_pair_node_in_children(&children, |k_node, v_node| {
-            let key = k_node
-                .utf8_text(self.source)
-                .unwrap_or("")
-                .trim()
-                .trim_matches(|c| c == '\'' || c == '"')
-                .trim_start_matches('-')
-                .to_string();
-            if key == "as" {
-                let local = v_node
-                    .utf8_text(self.source)
-                    .unwrap_or("")
-                    .trim()
-                    .trim_matches(|c| c == '\'' || c == '"')
-                    .trim_start_matches('-')
-                    .to_string();
-                if !local.is_empty() {
-                    // Content span (inside the quotes) so rename rewrites just
-                    // the alias name, not `'renamed_beta'`.
-                    alias = Some((local, crate::cst::string_content_span(v_node)));
-                    return false;
-                }
+        // A key or value's text without its quotes or leading `-`.
+        let text = |e: &crate::cst::Element<'a>| -> String {
+            let raw = match e {
+                crate::cst::Element::Node(n) => n.utf8_text(self.source).unwrap_or(""),
+                crate::cst::Element::Word { text, .. } => text.as_str(),
+            };
+            raw.trim().trim_matches(|c| c == '\'' || c == '"').trim_start_matches('-').to_string()
+        };
+        for (key, value) in crate::cst::pairs(hashref, self.source) {
+            if text(&key) != "as" {
+                continue;
             }
-            true
-        });
-        alias
+            let local = text(&value);
+            if local.is_empty() {
+                continue;
+            }
+            // Content span (inside the quotes) so rename rewrites just the
+            // alias name, not `'renamed_beta'`.
+            let span = match value {
+                crate::cst::Element::Node(n) => crate::cst::string_content_span(n),
+                crate::cst::Element::Word { span, .. } => span,
+            };
+            return Some((local, span));
+        }
+        None
     }
 
     /// Extract the import list from a use statement: each word with its
