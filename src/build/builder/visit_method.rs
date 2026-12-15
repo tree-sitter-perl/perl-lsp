@@ -539,6 +539,11 @@ impl<'a> Builder<'a> {
         // Write. Needed for invocant mutations.
         let element_access = if self.record_positional_element_write(node) {
             AccessKind::Write
+        } else if self.on_write_path(node) {
+            // A level on a write's path is autovivified: it fills the key
+            // only while it holds nothing (`$m{a}{b} = 1` makes `a`), and is
+            // never a read the key may miss.
+            AccessKind::WriteIfUnset
         } else {
             self.determine_access(node)
         };

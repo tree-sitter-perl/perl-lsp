@@ -4254,3 +4254,16 @@ fn where_a_list_is_a_map_a_list_joins_a_keyed_shape() {
     // Elsewhere a list and a map stay two arms.
     assert!(matches!(join(&list, &map, &Unordered), InferredType::Union(_)));
 }
+
+/// The levels on a deep write's path are autovivified, never read: each
+/// fills its key while the key holds nothing, so the first write of a new
+/// top-level key is no read of a key the shape lacks (FHEM 24_TPLinkHS110).
+/// A plain read of a missing key still is.
+#[test]
+fn a_deep_write_fills_the_levels_on_its_path() {
+    let fa = build_fa_from_source(
+        "sub f { my %m = (); $m{'1.0'}{sys}{info} = 'a'; $m{'2.0'}{sys} = 1; return $m{'3.0'} }\n",
+    );
+    let typos: Vec<String> = fa.closed_shape_key_typos(None).into_iter().map(|t| t.key).collect();
+    assert_eq!(typos, ["3.0"]);
+}
