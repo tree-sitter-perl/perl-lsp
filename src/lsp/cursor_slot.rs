@@ -217,7 +217,7 @@ pub fn syntax_doc_at(
     language: &str,
 ) -> Option<crate::build::syntax_docs::SyntaxDocAt> {
     let docs = crate::build::language_driver::LanguageRegistry::compiled().for_id(language)?.syntax_docs()?;
-    crate::build::syntax_docs::syntax_doc_at(&docs, tree, source.as_bytes(), point)
+    crate::build::syntax_docs::syntax_doc_at(docs, tree, source.as_bytes(), point)
 }
 
 /// The one identity-question entry (`docs/adr/cursor-slots.md`). Which

@@ -155,10 +155,10 @@ pub trait LanguageDriver: Send + Sync {
     /// language's analyses (python's `__init__.py`). The index records
     /// where a walk saw it (`walk_markers`) and the pack invalidator notes
     /// each one created or deleted. `None` = no such file.
-    /// The documents keyword hover reads: which tokens name which
-    /// documented construct, and where it is documented
+    /// The documents keyword hover reads, compiled once per process: which
+    /// tokens name which documented construct, and where it is documented
     /// (`build::syntax_docs`). `None` = no keyword hover.
-    fn syntax_docs(&self) -> Option<crate::build::syntax_docs::SyntaxDocs> {
+    fn syntax_docs(&self) -> Option<&'static crate::build::syntax_docs::SyntaxDocs> {
         None
     }
     fn module_marker(&self) -> Option<&'static str> {
@@ -292,13 +292,22 @@ impl LanguageDriver for PerlDriver {
     fn dependency_spellings(&self) -> &'static [crate::build::dependency_map::ModuleSpelling] {
         std::slice::from_ref(&crate::build::inc::SPELLING)
     }
-    fn syntax_docs(&self) -> Option<crate::build::syntax_docs::SyntaxDocs> {
-        Some(crate::build::syntax_docs::SyntaxDocs {
-            query: include_str!("../../queries/perl/syntax-docs.scm"),
-            topics: include_str!("../../queries/perl/syntax-docs.json"),
-            section: crate::build::core_pods::syntax_section,
-        })
+    fn syntax_docs(&self) -> Option<&'static crate::build::syntax_docs::SyntaxDocs> {
+        perl_syntax_docs().as_ref().ok()
     }
+}
+
+/// Perl's keyword-hover documents, compiled on the first ask.
+pub(crate) fn perl_syntax_docs() -> &'static Result<crate::build::syntax_docs::SyntaxDocs, String> {
+    static DOCS: std::sync::OnceLock<Result<crate::build::syntax_docs::SyntaxDocs, String>> = std::sync::OnceLock::new();
+    DOCS.get_or_init(|| {
+        crate::build::syntax_docs::SyntaxDocs::compile(
+            &ts_parser_perl::LANGUAGE.into(),
+            include_str!("../../queries/perl/syntax-docs.scm"),
+            include_str!("../../queries/perl/syntax-docs.json"),
+            crate::build::core_pods::syntax_section,
+        )
+    })
 }
 
 /// A pack-language driver — the generic, query-driven path. One value

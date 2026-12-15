@@ -1,5 +1,4 @@
 use super::*;
-use crate::build::language_driver::LanguageDriver;
 
 /// Every section Perl's syntax docs map a topic to is in its bundled page,
 /// so a perl without pods still answers. A later perl that renames a
@@ -7,9 +6,8 @@ use crate::build::language_driver::LanguageDriver;
 /// (`scripts/vendor-syntax-pods.pl`), not in a user's hover.
 #[test]
 fn every_syntax_topic_is_in_its_bundled_page() {
-    let docs = crate::build::language_driver::PerlDriver.syntax_docs().expect("perl registers syntax docs");
-    let sections = crate::build::syntax_docs::sections(&ts_parser_perl::LANGUAGE.into(), &docs).expect("compiles");
-    for (page, heading) in sections {
+    let docs = crate::build::language_driver::perl_syntax_docs().as_ref().expect("perl's syntax docs compile");
+    for (page, heading) in docs.sections() {
         let pod = bundled_page(page).unwrap_or_else(|| panic!("{page}.pod is not bundled"));
         let body = crate::build::pod::extract_heading_section(heading, pod)
             .unwrap_or_else(|| panic!("{page}.pod bundles no \"{heading}\""));

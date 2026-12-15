@@ -2188,7 +2188,6 @@ fn build_facts_are_not_keyed_by_position() {
         ("build/dependency_map.rs", 1, "a dependency map's name table, searched by name, not a position"),
         ("build/language_driver.rs", 3, "the line index (a byte to its row, text not tree); macro expansion sites by span, which cross from an expansion to its call site (the macro rework's)"),
         ("build/query_extract/extract/narrowing.rs", 1, "how far past each construct a test's join holds, by the construct's span, the key the model's `GuardFacts::bounds` is read by"),
-        ("build/syntax_docs.rs", 1, "a compiled syntax-docs document by the addresses of its two sources, not a position"),
         ("build/query_extract/skeleton.rs", 5, "call arguments and claimed refs, which cross from a macro's expansion to its call site (the macro rework's); how far past each construct a test's join holds, by the construct's span, the key the model's `GuardFacts::bounds` is read by"),
     ];
     let drift = allowlist_drift("position-keyed side indexes", &seen, allow);
