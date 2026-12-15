@@ -1379,3 +1379,32 @@ fn same_package_glob_synthesizes_under_current_package() {
             .collect::<Vec<_>>()
     );
 }
+
+/// A `qw` word in value position is the string literal it is: each spelling
+/// below types exactly as its quoted twin.
+#[test]
+fn qw_word_values_type_as_their_quoted_spelling() {
+    let same = |qw: &str, quoted: &str, ask: &dyn Fn(&FileAnalysis) -> Option<InferredType>| {
+        let (a, b) = (ask(&build_fa(qw)), ask(&build_fa(quoted)));
+        assert!(a.is_some(), "{qw:?} untyped");
+        assert_eq!(a, b, "{qw:?} vs {quoted:?}");
+    };
+    // A hash literal's shape: every key, each with its value.
+    same(
+        "sub f { my $h = { qw(host localhost), port => 80 }; $h }\n",
+        "sub f { my $h = { host => 'localhost', port => 80 }; $h }\n",
+        &|fa| fa.sub_return_type_at_arity("f", None),
+    );
+    // A key written by a lexical hash's list assignment.
+    same(
+        "my %conf = (qw(host localhost), port => 80);\nmy $h = $conf{host};\n",
+        "my %conf = (host => 'localhost', port => 80);\nmy $h = $conf{host};\n",
+        &|fa| fa.inferred_type_via_bag("$h", Point::new(2, 0)),
+    );
+    // A slot a constructor writes, read back through a method.
+    same(
+        "package C;\nsub new { bless { qw(name Bob) }, shift }\nsub name { $_[0]{name} }\n1;\n",
+        "package C;\nsub new { bless { name => 'Bob' }, shift }\nsub name { $_[0]{name} }\n1;\n",
+        &|fa| fa.sub_return_type_at_arity("name", None),
+    );
+}

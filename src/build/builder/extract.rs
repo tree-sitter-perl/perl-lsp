@@ -695,10 +695,8 @@ impl<'a> Builder<'a> {
     pub(super) fn emit_lexical_hash_literal_keys(&mut self, hash_name: &str, rhs: Node<'a>) {
         for (key_elem, value) in crate::cst::pairs(rhs, self.source) {
             let Some((key, span)) = self.literal_key(&key_elem) else { continue };
-            // A `qw` word as value is no expression to read the value of.
-            if let Some(value) = value.as_node() {
-                self.note_key_value(span, node_to_span(value));
-            }
+            let value = self.element_value_span(&value);
+            self.note_key_value(span, value);
             self.refs.push(Ref {
                 kind: RefKind::HashKeyAccess { var_text: hash_name.to_string(), dies_on_undef: false },
                 span,
@@ -943,10 +941,8 @@ impl<'a> Builder<'a> {
         let mut defs: Vec<(String, Span)> = Vec::new();
         for (key, val) in crate::cst::pairs(node, self.source) {
             let Some((key, span)) = self.defined_key(&key) else { continue };
-            // A `qw` word as value is no expression to read the value of.
-            if let Some(val) = val.as_node() {
-                self.note_key_value(span, node_to_span(val));
-            }
+            let val = self.element_value_span(&val);
+            self.note_key_value(span, val);
             defs.push((key, span));
         }
         let keys: Vec<String> = defs.iter().map(|(k, _)| k.clone()).collect();

@@ -695,13 +695,14 @@ impl<'a> Builder<'a> {
             return;
         };
         for (key, value) in crate::cst::pairs(node, self.source) {
-            // A `qw` word as value is no expression to type.
-            let Some(v_node) = value.as_node() else { continue };
             let Some((key, key_span)) = self.defined_key(&key) else { continue };
             // The slot write files only a typed value, and the walk reaches
             // this value after the literal; emitting is idempotent per span.
-            self.emit_expr_witness(v_node);
-            self.literal_slot_writes.push((key, key_span, node_to_span(v_node), object.clone()));
+            if let crate::cst::Element::Node(v) = value {
+                self.emit_expr_witness(v);
+            }
+            let value = self.element_value_span(&value);
+            self.literal_slot_writes.push((key, key_span, value, object.clone()));
         }
     }
 
