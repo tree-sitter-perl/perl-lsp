@@ -32,9 +32,15 @@ impl<'a> Builder<'a> {
 
         let mut keys: Vec<(String, WitnessAttachment)> = Vec::new();
         let mut open = false;
-        for item in crate::cst::pair_items(&flat, crate::cst::Spreads::AsUnits) {
+        for item in crate::cst::pair_items(&flat, crate::cst::Spreads::AsUnits, self.source) {
             let (elem, v_node) = match item {
-                crate::cst::PairItem::Pair(k, v) => (k, v),
+                crate::cst::PairItem::Pair(crate::cst::Element::Node(k), crate::cst::Element::Node(v)) => (k, v),
+                // A `qw` word as key or value has no expression to witness:
+                // the shape stays open, as it did for the whole `qw` node.
+                crate::cst::PairItem::Pair(..) => {
+                    open = true;
+                    continue;
+                }
                 // Spread (`%other` / `%$ref` / `@_` / `@rest`): the key set
                 // is no longer exhaustive. Arrays included: `my %h =
                 // (default => 1, @_)` is the canonical args-with-defaults
