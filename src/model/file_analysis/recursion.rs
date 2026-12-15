@@ -893,10 +893,12 @@ pub fn close_pass(
 pub fn close_passes(passes: &[(u32, Option<InferredType>)], holders: &[&InferredType], names: &Naming, order: &dyn TypeOrder) -> Vec<Option<InferredType>> {
     // Each body is a solution: closed, so no body waits on another pass of
     // the batch, and the order the batch is written in says nothing.
-    debug_assert!(
-        passes.iter().all(|(_, body)| body.as_ref().is_none_or(|b| b.passes_named().iter().all(|p| passes.iter().all(|(q, _)| q != p)))),
-        "a body of a batch names a pass of the batch"
-    );
+    if cfg!(any(test, debug_assertions)) {
+        assert!(
+            passes.iter().all(|(_, body)| body.as_ref().is_none_or(|b| b.passes_named().iter().all(|p| passes.iter().all(|(q, _)| q != p)))),
+            "a body of a batch names a pass of the batch"
+        );
+    }
     let mut ignore = |_: &dyn Fn() -> Widening| {};
     let mut g = Graph::new(order, &mut ignore);
     let mut roots = Vec::new();

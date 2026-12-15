@@ -997,7 +997,9 @@ pub struct KeyWrite {
     #[serde(default)]
     pub path: Vec<WriteKey>,
     pub scope: ScopeId,
-    /// Key-node span — temporal anchor and per-var ordering.
+    /// Where the write lands, past the read of its target and ahead of the
+    /// value it stores (`Builder::record_key_write_through`): its temporal
+    /// anchor and per-var ordering.
     pub span: Span,
     /// RHS expression span — types the extended key's value.
     pub rhs_span: Option<Span>,

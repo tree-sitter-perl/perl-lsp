@@ -272,6 +272,12 @@ impl<'a> Builder<'a> {
         write: Option<Node<'a>>,
     ) {
         use crate::model::file_analysis::{KeyWrite, WriteKey};
+        // The write lands once its target is read, so the target's own read
+        // does not see it, and before the value it stores is read: that
+        // value may be a reference to the very place written, which holds
+        // the write by the time anything reads through it (`$n->{tail} = $n`
+        // is a recursion).
+        let lands = Span { start: left.end_position(), end: left.end_position() };
         let mut innermost = left;
         // The hops above the innermost, innermost-first.
         let mut outer_hops: Vec<Node<'a>> = Vec::new();
@@ -286,7 +292,7 @@ impl<'a> Builder<'a> {
                 // Through a value read out of storage with no variable
                 // between (`$self->items->[0] = …`): a write on the slot.
                 _ => {
-                    self.record_write_through_store(left, rhs, rhs_slot, replaces, tail);
+                    self.record_write_through_store(left, rhs, rhs_slot, replaces, tail, lands);
                     return;
                 }
             }
@@ -315,7 +321,7 @@ impl<'a> Builder<'a> {
                 t.to_string()
             }
         };
-        let (key, span) = self.write_key_of(innermost);
+        let (key, _) = self.write_key_of(innermost);
         // A hop below the first is a write into that key's value. The path
         // stops at the first dynamic hop, the last thing it knows.
         let mut path = Vec::new();
@@ -337,7 +343,7 @@ impl<'a> Builder<'a> {
             key,
             path,
             scope,
-            span,
+            span: lands,
             rhs_span: if typed { rhs.map(node_to_span) } else { None },
             rhs_slot,
             replaces: replaces && typed,
@@ -434,14 +440,14 @@ impl<'a> Builder<'a> {
         rhs_slot: Option<i32>,
         replaces: bool,
         tail: Option<crate::model::file_analysis::WriteKey>,
+        lands: Span,
     ) {
         let Some(root) = self.stored_root(left) else { return };
         let below: Vec<_> = tail.into_iter().collect();
         if root.hops.is_empty() && below.is_empty() {
             return;
         }
-        let span = node_to_span(left);
-        self.record_stored_write(root, below, rhs, rhs_slot, replaces, span);
+        self.record_stored_write(root, below, rhs, rhs_slot, replaces, lands);
     }
 
     /// File a write landing `below` the hops of a value read out of

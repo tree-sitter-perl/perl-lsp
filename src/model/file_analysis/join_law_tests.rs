@@ -293,3 +293,75 @@ fn the_join_is_a_lattice_join_over_recursions() {
     hold("recursions", &crate::model::conventions::PERL_CONVENTIONS.lattice, &recursions(), equal_as_types);
 }
 
+
+/// A place's value with its part writes laid over it is monotone in the
+/// value: whatever gate decides whether a write is laid, a value that grew
+/// reads at least what the smaller one read with the write laid. A gate that
+/// held for a loop head alone and not for the head joined with a write's aux
+/// unknown dropped every write past a guarded one. (Writes on a value the
+/// solver holds by name are its terms, monotone by the solver's own laws.)
+fn writes_laid_are_monotone(writes: &[WriteKey]) -> String {
+    use crate::model::witnesses::{extend_in_place, lays_writes, takes_writes};
+    let mut report = String::new();
+    for (name, order) in [("no order", &Unordered as &dyn TypeOrder), ("classes", &Classes)] {
+        // The top takes no write and needs none: join(x, Unknown) keeps x beside the rest (`x|…`), so read Unknown as above everything.
+        let le = |x: &InferredType, y: &InferredType| *y == InferredType::Unknown || join(x, y, order) == *y;
+        let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+        for _ in 0..4_000 {
+            // Exact, as the order laws are read: past the width cap the join
+            // widens to an untyped value, which an untyped side joins as
+            // open rather than absorbs.
+            let _exact = Exact::enter();
+            let (da, db) = (1 + rng.below(3), 1 + rng.below(3));
+            let (a, b) = (value(&mut rng, da, &[], order), value(&mut rng, db, &[], order));
+            let ab = join(&a, &b, order);
+            // An open value swallows undef (an untyped arm may be anything,
+            // undef too), so what a write vivifies from undef is the open
+            // arm's to cover, and a read off it hopes for every key.
+            if a.may_be_absent() && matches!(ab, InferredType::Open(_)) {
+                continue;
+            }
+            for write in writes {
+                let hops = std::slice::from_ref(write);
+                for (gate, holds) in [
+                    ("lays_writes", &(|t: &InferredType| lays_writes(t, || true)) as &dyn Fn(&InferredType) -> bool),
+                    ("takes_writes", &takes_writes),
+                ] {
+                    let laid = |t: &InferredType| {
+                        let mut t = t.clone();
+                        if holds(&t) {
+                            extend_in_place(&mut t, hops, Some(&InferredType::Numeric), true, order);
+                        }
+                        t
+                    };
+                    let (ra, rab) = (laid(&a), laid(&ab));
+                    if !le(&ra, &rab) && report.len() < 6_000 {
+                        report.push_str(&format!(
+                            "\n{name}, {gate}, write {write:?}:\na = {}\nb = {}\na ⊔ b = {}\nlaid(a) = {}\nlaid(a ⊔ b) = {}\nlaid(a) ⊔ laid(a ⊔ b) = {}\n",
+                            show(&a), show(&b), show(&ab), show(&ra), show(&rab), show(&join(&ra, &rab, order))
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    report
+}
+
+#[test]
+fn a_place_with_its_writes_laid_is_monotone_in_its_value() {
+    let report = writes_laid_are_monotone(&[WriteKey::Hash("k".into()), WriteKey::AnyKey]);
+    assert!(report.is_empty(), "{report}");
+}
+
+// TODO(escape-write-monotone): a write at no known place (an escape, an
+// index into a hash) opens an exact shape's rest but leaves a rest already
+// typed, and the keys and slots it may overwrite, as they were: `[]` escaped
+// reads `[unknown…]`, `[E…]` escaped still reads `[E…]`, so the larger value
+// reads less. Owner: the array-types stack (escapes).
+#[test]
+#[ignore = "an escape opens only an exact shape"]
+fn a_place_with_its_writes_laid_is_monotone_in_its_value_past_an_escape() {
+    let report = writes_laid_are_monotone(&[WriteKey::AnyIndex, WriteKey::Unknown]);
+    assert!(report.is_empty(), "{report}");
+}

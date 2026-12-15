@@ -127,7 +127,16 @@ pub(super) fn read_from_store(t: InferredType, order: &dyn crate::model::file_an
 
 /// Whether some value `t` may be is one [`extend_in_place`] grows: a shape,
 /// on any arm of a union and under an open value.
-pub(super) fn takes_writes(t: &InferredType) -> bool {
+/// Whether a place holding `t` lays its part writes over it: some value it
+/// may be is a shape, or a pass still being solved when a write there adds
+/// to it (`adds`), or nothing at all, which a write vivifies. Upward-closed
+/// in the join, as every gate on a value is: a value that grew still takes
+/// the writes it took.
+pub(crate) fn lays_writes(t: &InferredType, adds: impl Fn() -> bool) -> bool {
+    t.may_be_absent() || t.receiver_arms().iter().any(|a| a.is_shape() || (a.is_pending() && adds()))
+}
+
+pub(crate) fn takes_writes(t: &InferredType) -> bool {
     match t {
         InferredType::Open(inner) => takes_writes(inner),
         InferredType::Union(arms) => arms.iter().any(takes_writes),
@@ -168,7 +177,7 @@ pub(super) fn opened(mut t: InferredType, order: &dyn crate::model::file_analysi
 /// In place because the fold owns the shape it grows: a key list is copied
 /// only while it is still shared with the value it started from, so N writes
 /// copy it once, not N times.
-pub(super) fn extend_in_place(
+pub(crate) fn extend_in_place(
     shape: &mut InferredType,
     hops: &[WriteKey],
     vtype: Option<&InferredType>,
@@ -178,6 +187,11 @@ pub(super) fn extend_in_place(
     // Entered from deep inside a query chase, and its own frame is large in
     // a debug build.
     crate::model::stack::with_stack_headroom(|| extend_on_stack(shape, hops, vtype, replaces, order))
+}
+
+/// A slot proven present over a value nothing names: a key with no value.
+fn untyped_slot(h: &Held) -> bool {
+    !h.is_hoped() && *h.open() == InferredType::Unknown
 }
 
 fn extend_on_stack(
@@ -200,9 +214,11 @@ fn extend_on_stack(
                 WriteKey::Hash(k) => k,
                 // A computed key may be any key, or a new one.
                 WriteKey::AnyKey | WriteKey::AnyEntry if rest.is_empty() => {
+                    // A key with no value holds one nothing names, and the write joins into it as into any other.
                     for (_, v) in keys.to_mut().iter_mut() {
-                        if let Some(held) = v {
-                            *held = Held::new(any(&held.open()));
+                        match v {
+                            Some(held) => held.map(|old| (any(old), ())),
+                            None => *v = Some(Held::new(any(&InferredType::Unknown))).filter(|h| !untyped_slot(h)),
                         }
                     }
                     *key_rest = Some(match key_rest.take() {
@@ -475,8 +491,11 @@ fn extend_on_stack(
         // container its first hop names, closed: nothing else stood there.
         // Only a read of such a deref sees the empty container instead.
         // TODO(write-through-undef-var): a variable whose only value is
-        // `undef` (`my $r; push @$r, 'x'`) never brings its writes here,
-        // so `$r->[0]` answers nothing (owner: the solver port thread).
+        // `undef` (`my $r; push @$r, 'x'`) reaches its writes as the rep
+        // its own deref demands (`ArrayRef`), never as `Undef`, so `$r`
+        // answers `ArrayRef`, not `Sequence<String>`. Rule: a deref's
+        // demanded rep is a fact about the deref, not a value the place
+        // holds (owner: the solver port thread).
         InferredType::Undef => match vivify(hops, vtype, false) {
             Some(made) => {
                 *shape = made;
@@ -603,10 +622,18 @@ pub(super) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
         ))),
         // Holes before the slot: a list of what it holds.
         WriteKey::Index(i) if *i > 0 => Some(list_holding(vivify(rest, vtype, open))),
-        // A computed key still names the container it writes into.
+        // A computed key still names the container it writes into, and
+        // the one entry it made, as a computed key into a hash with no rest
+        // makes its rest.
         WriteKey::AnyKey => Some(InferredType::HashWithKeys {
             keys: SharedKeys::new(Vec::new()),
-            rest: Some(KeyRest::unknown()),
+            rest: Some(match open {
+                true => KeyRest::unknown(),
+                false => KeyRest {
+                    key: Held::new(InferredType::String),
+                    value: Held::new(vivify(rest, vtype, false).unwrap_or(InferredType::Unknown)),
+                },
+            }),
             form: ListForm::Ref,
         }),
         WriteKey::AnyIndex => Some(list_holding(vivify(rest, vtype, open))),

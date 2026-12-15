@@ -390,10 +390,25 @@ impl Held {
     }
 
     /// Change the value the slot holds in place.
+    ///
+    /// A write proves nothing present, so the mark stays: through the value
+    /// alone it would not, as a slot that may only be missing opens as
+    /// `Never`, which carries no mark.
     pub fn edit<R>(&mut self, f: impl FnOnce(&mut InferredType) -> R) -> R {
-        let mut value = std::mem::replace(self, Held::raw(InferredType::Unknown)).into_open();
-        let out = f(&mut value);
-        *self = Held::new(value);
+        self.map(|value| {
+            let mut value = value.clone();
+            let out = f(&mut value);
+            (value, out)
+        })
+    }
+
+    /// The slot holding what `f` makes of its value, the mark kept (see [`Self::edit`]).
+    pub fn map<R>(&mut self, f: impl FnOnce(&InferredType) -> (InferredType, R)) -> R {
+        let hoped = self.hoped;
+        let (value, out) = f(&self.open());
+        let new = Held::new(value);
+        let hoped = hoped || new.hoped;
+        *self = new.hoped(hoped);
         out
     }
 }

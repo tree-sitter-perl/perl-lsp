@@ -2133,8 +2133,9 @@ impl QueryState {
                         };
                         t.rewrite(&mut |_| None, &mut sub).unwrap_or_else(|| t.clone())
                     };
-                    self.close_aux_over(auxes, &closing);
+                    // Solved, so no longer set aside: then closed, once.
                     eng::forget_aux(&solved);
+                    self.close_aux_over(auxes, &closing);
                     let frame = frame.map(|sol| {
                         let mu = (!own.passes_named().iter().any(|p| *p != name))
                             .then(|| crate::model::file_analysis::close_pass(name, Some(&own), &[], &Default::default(), class_order(q)).value)
@@ -2190,8 +2191,8 @@ impl QueryState {
             .iter()
             .map(|&k| (k, Some(eng::deferred_body(k).map_or(InferredType::Unknown, read_top))))
             .collect();
-        self.close_aux_over(values, closing);
         eng::forget_aux(&group);
+        self.close_aux_over(values, closing);
         eng::forget_one_values(&[&group[..], &[name]].concat());
         read_top(t.clone())
     }
@@ -2294,6 +2295,16 @@ impl QueryState {
     fn close_aux_over(&mut self, auxes: Vec<(u32, Option<InferredType>)>, closing: &Closing) {
         if auxes.is_empty() {
             return;
+        }
+        // A name is closed once, by the system that solved it: a name still
+        // set aside for an outer system has no value yet, and closing it
+        // (over itself, the least value) reads it as nothing in every answer
+        // holding it. A value may still hold other live names: its holders
+        // are filed under them (`settle_holders`), so a hold stays a hold.
+        if cfg!(any(test, debug_assertions)) {
+            for (k, _) in &auxes {
+                assert!(!super::solver::engine::is_deferred(*k), "closed name {k} is set aside for an outer system");
+            }
         }
         self.settled.extend(auxes.iter().cloned());
         let names: Vec<u32> = auxes.iter().map(|(k, _)| *k).collect();
@@ -5133,7 +5144,7 @@ impl ReducerRegistry {
         // head joined with a write's aux unknown past a guarded write).
         let adds = || writes.iter().any(|w| matches!(&w.payload, WitnessPayload::Extend(x) if !x.escapes()));
         let may_grow = match self.reduce_materialized(&plain, q) {
-            ReducedValue::Type(t) => t.receiver_arms().iter().any(|a| a.is_shape() || (a.is_pending() && adds())),
+            ReducedValue::Type(t) => super::lays_writes(&t, adds),
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
         };
         // A write to a part changes neither the classes nor the kind of
