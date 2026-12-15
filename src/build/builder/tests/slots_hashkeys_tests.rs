@@ -2120,9 +2120,8 @@ fn a_hint_label_names_its_declarations() {
     let texts: Vec<String> = labels.iter().map(TypeLabel::to_string).collect();
     assert_eq!(texts, ["→ Sequence<Numeric, tree()>", "→ Sequence<Hopefully<μT1. { head, tail, … }|…>, Hopefully<T1>>", "→ Self", "→ Shop::Item"]);
     assert_eq!(labels[0].parts(), [text("→ Sequence<Numeric, "), named("tree()", site(0, 4, 4)), text(">")]);
-    // TODO(solver-mu-names): a recursion a solver system closes carries no
-    // names yet, so the back-reference reads `T1`; it should name `$n` at
-    // its declaration, site(1, 12, 2).
+    // The store escapes `$n`, so the cycle runs through the escaped copy
+    // (`$n` opened), which no name holds: the back-reference is `T1`.
     assert_eq!(labels[1].parts(), [text("→ Sequence<Hopefully<μT1. { head, tail, … }|…>, Hopefully<T1>>")]);
     let class = LabelTarget::Class(InferredType::ClassName("Shop::Item".into()));
     assert_eq!(labels[3].parts(), [text("→ "), named("Shop::Item", class)]);
@@ -2134,6 +2133,24 @@ fn a_hint_label_names_its_declarations() {
     assert_eq!(labels.iter().map(TypeLabel::to_string).collect::<Vec<_>>(), texts);
     assert_eq!(labels[0].parts(), [text("→ Sequence<Numeric, tree()>")]);
     assert!(labels[3].names_any());
+}
+
+/// A recursion a loop's solver system closes is named by the variable it
+/// is the value of, as one a frame closes is.
+#[test]
+fn a_loop_recursion_names_its_variable() {
+    use crate::model::file_analysis::{LabelPart, LabelTarget};
+    let mut fa = build_fa("sub lp { my $n = { v => 1 }; while (c()) { $n = { next => $n, v => 2 } } return [$n->{next}, $n->{next}] }\n");
+    fa.set_origin(Some(std::path::Path::new("/w/lib/Foo.pm")));
+    let hints = fa.type_hints(Point::new(0, 0)..=Point::new(99, 0), None);
+    let texts: Vec<String> = hints.iter().map(|h| h.label.to_string()).collect();
+    let site = hints.iter().flat_map(|h| h.label.parts()).find_map(|p| match p {
+        LabelPart::Named { text, target: LabelTarget::Site(site) } if text == "$n" => Some(site.clone()),
+        _ => None,
+    });
+    let site = site.unwrap_or_else(|| panic!("`$n` names its declaration: {texts:?}"));
+    assert_eq!(site.span.start, Point::new(0, 12));
+    assert_eq!(texts, ["→ Sequence<Hopefully<{ next, v }>, Hopefully<$n>>"]);
 }
 
 /// A recursion closed in another file names its declaration there.

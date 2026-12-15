@@ -3481,7 +3481,7 @@ impl Core {
                 let ns: Vec<N> = xs.iter().map(|x| self.from_ty_in(x, env)).collect();
                 self.join(&ns)
             }
-            Ty::Rec { defs, root } => {
+            Ty::Rec { defs, root, .. } => {
                 let start = self.ops.len() as N;
                 let holes: Vec<N> = defs.iter().map(|_| self.hole()).collect();
                 for (i, d) in defs.iter().enumerate() {
@@ -3727,8 +3727,23 @@ impl Store {
     /// are strict in an unsolved bottom), move a slot's hope onto the slot,
     /// minimise (bisimulation), and write each root as a TYPE.
     pub fn finalize(&mut self, roots: &[N]) -> Vec<Option<Ty>> {
+        self.finalize_tagged(roots, &[])
+    }
+
+    /// `finalize`, each recursion's defs tagged with the unknowns `tags`
+    /// names for the roots whose value they are (`tags[i]` for `roots[i]`).
+    pub fn finalize_tagged(&mut self, roots: &[N], tags: &[Option<u32>]) -> Vec<Option<Ty>> {
         let (rep, cls, never_roots) = self.minimised(roots, true);
-        let w = Writer::new(&rep, self.cfg.print_budget);
+        let mut w = Writer::new(&rep, self.cfg.print_budget);
+        for (&c, tag) in cls.iter().zip(tags) {
+            if let Some(x) = tag {
+                let t = w.tags.entry(c).or_default();
+                if !t.contains(x) {
+                    t.push(*x);
+                    t.sort_unstable();
+                }
+            }
+        }
         let out: Vec<Option<Ty>> = cls
             .iter()
             .zip(never_roots)
@@ -3945,6 +3960,8 @@ struct Writer<'a> {
     scc: Vec<usize>,
     cyclic: Vec<bool>,
     members: Vec<Vec<usize>>,
+    /// Per class, the unknowns whose value it is (`Ty::Rec`'s `of`).
+    tags: HashMap<usize, Vec<u32>>,
 }
 
 impl<'a> Writer<'a> {
@@ -4008,7 +4025,7 @@ impl<'a> Writer<'a> {
             members[scc[v]].push(v);
         }
         let cyclic = (0..n).map(|v| members[scc[v]].len() > 1 || succ(v).contains(&v)).collect();
-        Writer { left: std::cell::Cell::new(0), cut: std::cell::Cell::new(false), budget, g, scc, cyclic, members }
+        Writer { left: std::cell::Cell::new(0), cut: std::cell::Cell::new(false), budget, g, scc, cyclic, members, tags: HashMap::default() }
     }
 
     fn top(&self, c: usize) -> Option<Ty> {
@@ -4061,7 +4078,8 @@ impl<'a> Writer<'a> {
                 return Ty::Unit("Unknown".into());
             }
             let tys = defs.iter().map(|&d| self.head(d, Some(&defs))).collect();
-            Ty::Rec { defs: tys, root: 0 }
+            let of = super::ty::Tags(defs.iter().map(|d| self.tags.get(d).cloned().unwrap_or_default()).collect());
+            Ty::Rec { defs: tys, root: 0, of }
         } else {
             self.head(w, None)
         };

@@ -10,7 +10,7 @@
 
 use super::ir;
 use super::ty::Ty;
-use crate::model::file_analysis::InferredType;
+use crate::model::file_analysis::{DefName, InferredType};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
@@ -375,14 +375,16 @@ pub fn aux_reached(t: &InferredType) -> Vec<u32> {
 /// the system (the frame, other aux of it). Solved by the order-free
 /// solver: the frame's least value, and each aux unknown's. `Foreign`
 /// when the body or an aux it reaches holds a frame still open above.
-pub fn solve_frame(name: u32, body: &InferredType) -> Result<(Option<InferredType>, Vec<(u32, Option<InferredType>)>), Unspelled> {
+/// `names`: what each frame of the system is the value of, where the
+/// engine knows (a recursion the solve closes is named by it).
+pub fn solve_frame(name: u32, body: &InferredType, names: &dyn Fn(u32) -> Option<DefName>) -> Result<(Option<InferredType>, Vec<(u32, Option<InferredType>)>), Unspelled> {
     let inside = system(name, body);
     let auxes: Vec<(u32, Aux)> = AUX.with(|a| inside.iter().filter_map(|k| a.borrow().get(k).map(|x| (*k, x.clone()))).collect());
     let frames: Vec<(u32, InferredType)> = DEFERRED.with(|d| inside.iter().filter_map(|k| d.borrow().get(k).map(|b| (*k, b.clone()))).collect());
     let mut eqs = vec![Equation { name, term: EqTerm::Body(body) }];
     eqs.extend(frames.iter().map(|(k, b)| Equation { name: *k, term: EqTerm::Body(b) }));
     eqs.extend(auxes.iter().map(|(k, a)| Equation { name: *k, term: EqTerm::Aux(a) }));
-    let out = solve_frames(&eqs)?;
+    let out = solve_frames_named(&eqs, names)?;
     let mut it = out.into_iter();
     let (_, frame) = it.next().expect("the frame's own equation");
     Ok((frame, it.collect()))
@@ -635,6 +637,45 @@ pub fn document(eqs: &[Equation<'_>]) -> Result<Value, Unspelled> {
 /// The least solution of the frames' equations, per frame name, as engine
 /// types. `None` for a frame is the bottom (no value: the frame never ends).
 pub fn solve_frames(eqs: &[Equation<'_>]) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
+    solve_frames_named(eqs, &|_| None)
+}
+
+/// What names unknown `name`: its own name, or, for a write on a value held
+/// by name, the name of that value (`$n` after `$n->{tail} = $n` is `$n`).
+fn unknown_name(name: u32, names: &dyn Fn(u32) -> Option<DefName>) -> Option<DefName> {
+    let mut at = name;
+    // A chain of writes on one value; bounded, as every aux was minted on
+    // an older name.
+    for _ in 0..64 {
+        if let Some(n) = names(at) {
+            return Some(n);
+        }
+        match aux_of(at) {
+            Some(Aux { base: InferredType::Pending { pass, so_far: None, part }, op: AuxOp::Extend { .. } }) if part.is_empty() => at = pass,
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// One name for a def that is the value of several unknowns, agreeing as
+/// the engine's own recursions do: one text keeps a site only while every
+/// unknown gives the same one, and two texts name nothing.
+fn agreed_name(of: &[u32], eqs: &[Equation<'_>], names: &dyn Fn(u32) -> Option<DefName>) -> Option<Value> {
+    let mut agreed: Option<DefName> = None;
+    for &i in of {
+        let Some(n) = eqs.get(i as usize).and_then(|e| unknown_name(e.name, names)) else { continue };
+        match &mut agreed {
+            None => agreed = Some(n),
+            Some(a) if a.name != n.name => return None,
+            Some(a) if a.site != n.site => a.site = None,
+            Some(_) => {}
+        }
+    }
+    agreed.and_then(|n| serde_json::to_value(n).ok())
+}
+
+pub fn solve_frames_named(eqs: &[Equation<'_>], names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
     let doc = crate::util::ghost_stats::timed("solver.document", || document(eqs))?;
     if crate::util::ghost_stats::enabled() {
         // the same system solved again (a memo the queries miss)
@@ -650,7 +691,10 @@ pub fn solve_frames(eqs: &[Equation<'_>]) -> Result<Vec<(u32, Option<InferredTyp
     Ok(eqs
         .iter()
         .enumerate()
-        .map(|(i, e)| (e.name, by_id.get(&(i as u32)).cloned().flatten().and_then(|t| t.to_inferred())))
+        .map(|(i, e)| {
+            let name_of = |of: &[u32]| agreed_name(of, eqs, names);
+            (e.name, by_id.get(&(i as u32)).cloned().flatten().and_then(|t| t.to_inferred_named(Some(&name_of))))
+        })
         .collect())
 }
 

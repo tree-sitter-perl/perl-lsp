@@ -22,11 +22,47 @@ pub enum Ty {
     Hopefully(Box<Ty>),
     Open(Box<Ty>),
     Union(Vec<Ty>),
-    Rec { defs: Vec<Ty>, root: u32 },
+    /// `of`: for each def, the unknowns whose value it is (presentation:
+    /// what names the def in a label).
+    Rec { defs: Vec<Ty>, root: u32, of: Tags },
     Back(u32),
     /// Any other variant, verbatim (canonical JSON text, so it orders).
     Other(String),
 }
+
+/// Which unknowns each def of a recursion is the value of. Presentation
+/// only, as the engine's def names are: two recursions that differ only in
+/// it are one type, so it never splits a comparison.
+#[derive(Debug, Clone, Default)]
+pub struct Tags(pub Vec<Vec<u32>>);
+
+impl PartialEq for Tags {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Tags {}
+
+impl PartialOrd for Tags {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Tags {
+    fn cmp(&self, _: &Self) -> std::cmp::Ordering {
+        std::cmp::Ordering::Equal
+    }
+}
+
+impl std::hash::Hash for Tags {
+    fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
+}
+
+/// What names a def by the unknowns it is the value of (`Tags`): its
+/// engine `DefName` as JSON, or `None`.
+pub type NameOf<'a> = &'a dyn Fn(&[u32]) -> Option<Value>;
 
 pub fn unit(s: &str) -> Ty {
     Ty::Unit(s.to_string())
@@ -132,7 +168,7 @@ impl Ty {
                     "Union" => Ok(Ty::Union(list(x)?.iter().map(Ty::from_json).collect::<Result<_, _>>()?)),
                     "Rec" => {
                         let defs = list(&x["defs"])?.iter().map(Ty::from_json).collect::<Result<_, _>>()?;
-                        Ok(Ty::Rec { defs, root: x["root"].as_u64().unwrap_or(0) as u32 })
+                        Ok(Ty::Rec { defs, root: x["root"].as_u64().unwrap_or(0) as u32, of: Tags::default() })
                     }
                     "RecVar" => Ok(Ty::Back(x.as_u64().unwrap_or(0) as u32)),
                     _ => Ok(Ty::Other(v.to_string())),
@@ -148,17 +184,23 @@ impl Ty {
     }
 
     pub fn to_json(&self) -> Value {
+        self.to_json_named(None)
+    }
+
+    /// `to_json`, each recursion's defs named by `names` where it names
+    /// them.
+    pub fn to_json_named(&self, names: Option<NameOf<'_>>) -> Value {
         match self {
             Ty::Unit(s) => Value::String(s.clone()),
             Ty::Class(c) => json!({ "ClassName": c }),
             Ty::Hash { form, keys, rest } => {
                 let ks: Vec<Value> = keys
                     .iter()
-                    .map(|(k, v)| json!([k, v.as_ref().map(|t| t.to_json()).unwrap_or(Value::Null)]))
+                    .map(|(k, v)| json!([k, v.as_ref().map(|t| t.to_json_named(names)).unwrap_or(Value::Null)]))
                     .collect();
                 let rest = match rest {
                     None => Value::Null,
-                    Some((k, v)) => json!({ "key": k.to_json(), "value": v.to_json() }),
+                    Some((k, v)) => json!({ "key": k.to_json_named(names), "value": v.to_json_named(names) }),
                 };
                 json!({ "HashWithKeys": { "form": form, "keys": { "Def": ks }, "rest": rest } })
             }
@@ -167,17 +209,23 @@ impl Ty {
                     None => Value::Null,
                     Some((r, s)) => json!([r, s]),
                 };
-                json!({ "Sequence": { "form": form, "layout": layout, "slots": { "Def": slots.iter().map(|t| t.to_json()).collect::<Vec<_>>() } } })
+                json!({ "Sequence": { "form": form, "layout": layout, "slots": { "Def": slots.iter().map(|t| t.to_json_named(names)).collect::<Vec<_>>() } } })
             }
-            Ty::Optional(t) => json!({ "Optional": t.to_json() }),
-            Ty::Hopefully(t) => json!({ "Hopefully": t.to_json() }),
-            Ty::Open(t) => json!({ "Open": t.to_json() }),
-            Ty::Union(a) => json!({ "Union": a.iter().map(|t| t.to_json()).collect::<Vec<_>>() }),
-            // TODO(solver-mu-names): a def is the value of the unknowns whose
-            // root cell it is; name it by them (the frame's or the place's
-            // `recursion_name`), agreeing as `add_name` does, so a label reads
-            // `$n` and not `T1`.
-            Ty::Rec { defs, root } => json!({ "Rec": { "defs": { "Def": defs.iter().map(|t| t.to_json()).collect::<Vec<_>>() }, "names": null, "root": root } }),
+            Ty::Optional(t) => json!({ "Optional": t.to_json_named(names) }),
+            Ty::Hopefully(t) => json!({ "Hopefully": t.to_json_named(names) }),
+            Ty::Open(t) => json!({ "Open": t.to_json_named(names) }),
+            Ty::Union(a) => json!({ "Union": a.iter().map(|t| t.to_json_named(names)).collect::<Vec<_>>() }),
+            Ty::Rec { defs, root, of } => {
+                let named: Vec<Value> = match names {
+                    Some(name) => (0..defs.len()).map(|i| of.0.get(i).and_then(|t| name(t)).unwrap_or(Value::Null)).collect(),
+                    None => Vec::new(),
+                };
+                let names_json = match named.iter().any(|n| !n.is_null()) {
+                    true => json!({ "Def": named }),
+                    false => Value::Null,
+                };
+                json!({ "Rec": { "defs": { "Def": defs.iter().map(|t| t.to_json_named(names)).collect::<Vec<_>>() }, "names": names_json, "root": root } })
+            }
             Ty::Back(i) => json!({ "RecVar": i }),
             Ty::Other(s) => serde_json::from_str(s).unwrap_or(Value::Null),
         }
@@ -235,7 +283,7 @@ impl std::fmt::Display for Ty {
                 }
                 Ok(())
             }
-            Ty::Rec { defs, root } => {
+            Ty::Rec { defs, root, .. } => {
                 write!(f, "μ{root}.")?;
                 for (i, d) in defs.iter().enumerate() {
                     write!(f, "{}T{i}={d}", if i > 0 { "; " } else { "<" })?;
@@ -322,7 +370,7 @@ impl Ty {
             Ty::Open(t) => Ty::Open(b(t)),
             Ty::Hopefully(t) => hoped(t.hope_outermost()),
             Ty::Union(arms) => Ty::Union(arms.into_iter().map(Ty::hope_outermost).collect()),
-            Ty::Rec { defs, root } => {
+            Ty::Rec { defs, root, of } => {
                 let mut defs: Vec<Ty> = defs.into_iter().map(Ty::hope_outermost).collect();
                 let mut hoped_defs = vec![false; defs.len()];
                 // A def that is only a hoped back-reference (`~Back`) would
@@ -344,7 +392,7 @@ impl Ty {
                         .collect();
                     hoped_defs.iter_mut().zip(&now).for_each(|(h, n)| *h |= *n);
                 }
-                let rec = Ty::Rec { defs, root };
+                let rec = Ty::Rec { defs, root, of };
                 match hoped_defs.get(root as usize).copied().unwrap_or(false) {
                     true => Ty::Hopefully(Box::new(rec)),
                     false => rec,
@@ -386,7 +434,7 @@ impl Ty {
                     _ => Ty::Union(arms),
                 }
             }
-            Ty::Rec { defs, root } => Ty::Rec { defs: defs.into_iter().map(Ty::settled).collect(), root },
+            Ty::Rec { defs, root, of } => Ty::Rec { defs: defs.into_iter().map(Ty::settled).collect(), root, of },
             t => t,
         }
     }

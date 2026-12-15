@@ -237,7 +237,11 @@ pub fn run_with(doc: &Value, seed: Option<u64>, every: bool) -> Result<Outcome, 
     let mut every_ids: Vec<u32> = if every { sys.unknowns.iter().copied().collect() } else { vec![] };
     every_ids.sort();
     roots.extend(every_ids.iter().map(|x| sol.get(x).copied().unwrap_or(store.unknown)));
-    let mut tys = store.finalize(&roots);
+    // Each unknown printed is the value of its own root: what names a def
+    // of a recursion it is (by the file's id, as `every` reports it).
+    let mut tags: Vec<Option<u32>> = vec![None; asks.len() + urows.len()];
+    tags.extend(every_ids.iter().map(|x| Some(*original.get(x).unwrap_or(x))));
+    let mut tys = store.finalize_tagged(&roots, &tags);
     let etys = tys.split_off(asks.len() + urows.len());
     let mut every: Vec<(u32, Option<Ty>)> = every_ids.iter().map(|x| *original.get(x).unwrap_or(x)).zip(etys).collect();
     every.sort_by_key(|e| e.0);

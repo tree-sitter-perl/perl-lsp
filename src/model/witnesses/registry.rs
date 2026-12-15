@@ -1640,6 +1640,9 @@ pub(super) struct QueryState {
     /// The name a frame's value is held by beneath it, by its path
     /// position: what its own cycle answers, and its passes' seeds carry.
     frame_names: std::collections::HashMap<u32, u32, super::FixedState>,
+    /// What each frame name a system solved is the value of, where known:
+    /// a recursion the solver closes is named by it (`solve_frame`).
+    unknown_names: std::collections::HashMap<u32, crate::model::file_analysis::DefName, super::FixedState>,
     /// The mark of each named pass's first chase (`round_begins`): what
     /// it asked of the pass decides whether its answer is an equation.
     first_rounds: std::collections::HashMap<u32, u64, super::FixedState>,
@@ -1814,7 +1817,7 @@ impl QueryState {
                     let v = match (v, system) {
                         (Some(ReducedValue::Type(t)), _) if eng::aux_holding(name).is_empty() && eng::aux_reached(&t).is_empty() => Some(ReducedValue::Type(t)),
                         (Some(r @ ReducedValue::Type(_)), Some((reg, bag, q))) => {
-                            let r = s.solve_frame_system(reg, bag, name, r, q, false).unwrap_or_else(|v| v);
+                            let r = s.solve_frame_system(reg, bag, name, r, q, false, fan_out_name(&key)).unwrap_or_else(|v| v);
                             if eng::is_deferred(name) {
                                 return Some(r);
                             }
@@ -2108,8 +2111,23 @@ impl QueryState {
     /// to go on with when the system is no whole equation (an operation
     /// with no term, a frame still open above): the aux unknowns that hold
     /// the frame read the top there, counted, never dropped.
-    fn solve_frame_system(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, name: u32, result: ReducedValue, q: &ReducerQuery, rounds: bool) -> Result<ReducedValue, ReducedValue> {
+    /// `naming`: what the frame is the value of, as `close_pass_over` names
+    /// it.
+    #[allow(clippy::too_many_arguments)]
+    fn solve_frame_system(
+        &mut self,
+        reg: &ReducerRegistry,
+        bag: &WitnessBag,
+        name: u32,
+        result: ReducedValue,
+        q: &ReducerQuery,
+        rounds: bool,
+        naming: Option<crate::model::file_analysis::DefName>,
+    ) -> Result<ReducedValue, ReducedValue> {
         use super::solver::engine as eng;
+        if let Some(n) = naming {
+            self.unknown_names.insert(name, n);
+        }
         let count = |what: &str| {
             let tag = format!("solver.frame.{what}");
             crate::util::ghost_stats::count(&tag);
@@ -2145,7 +2163,7 @@ impl QueryState {
         };
         let why = match gap {
             Some(why) => why,
-            None => match eng::solve_frame(name, t) {
+            None => match eng::solve_frame(name, t, &|k| self.unknown_names.get(&k).cloned()) {
                 // A list that took one of the system's unknowns for one value
                 // was wrong where it solved to a list: the system says nothing.
                 Ok((frame, auxes)) if !eng::one_values_hold(&[std::slice::from_ref(&(name, frame.clone())), &auxes[..]].concat()) => {
@@ -2639,6 +2657,7 @@ impl QueryState {
             recurs_at: Default::default(),
             frame_seeds: Default::default(),
             frame_names: Default::default(),
+            unknown_names: Default::default(),
             first_rounds: Default::default(),
             passes_named: 0,
             holders: Default::default(),
@@ -3826,7 +3845,7 @@ impl ReducerRegistry {
             let name = state.frame_names.remove(&pos);
             let result = match name {
                 Some(name) => {
-                    let result = state.solve_frame_system(self, bag, name, result, q, false).unwrap_or_else(|v| v);
+                    let result = state.solve_frame_system(self, bag, name, result, q, false, recursion_name(q)).unwrap_or_else(|v| v);
                     super::solver::engine::frame_closes(name);
                     state.end_rounds(name);
                     // A frame set aside for an outer system answers its own
@@ -3951,7 +3970,7 @@ impl ReducerRegistry {
     /// `solver.frame.fallback.*`): nothing is guessed in rounds.
     fn pass_rounds(&self, bag: &WitnessBag, q: &ReducerQuery, pos: u32, first: ReducedValue, state: &mut QueryState) -> ReducedValue {
         let Some(name) = state.frame_names.get(&pos).copied() else { return first };
-        match state.solve_frame_system(self, bag, name, first, q, true) {
+        match state.solve_frame_system(self, bag, name, first, q, true, recursion_name(q)) {
             Ok(solved) => solved,
             Err(body) => bailed(name, body),
         }
@@ -6774,7 +6793,7 @@ impl ReducerRegistry {
             state.restore_answers_through(join, aside, false);
             return None;
         };
-        let (solved, at) = match state.solve_frame_system(self, bag, name, ReducedValue::Type(body), q, true) {
+        let (solved, at) = match state.solve_frame_system(self, bag, name, ReducedValue::Type(body), q, true, recursion_name(q)) {
             Ok(ReducedValue::Type(sol)) => (true, Some(sol)),
             Ok(_) => (true, None),
             Err(body) => (

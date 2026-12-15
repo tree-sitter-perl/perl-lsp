@@ -981,3 +981,4 @@ fn slot_copies_of_caching_accessors() {
     assert_eq!(keys_of(&t), want);
 }
 
+

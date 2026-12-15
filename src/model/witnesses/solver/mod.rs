@@ -30,6 +30,11 @@ impl ty::Ty {
     /// The engine type this TYPE spells; `None` when the engine has no
     /// spelling for it.
     pub fn to_inferred(&self) -> Option<InferredType> {
+        self.to_inferred_named(None)
+    }
+
+    /// `to_inferred`, each recursion's defs named by `names` (`ty::NameOf`).
+    pub fn to_inferred_named(&self, names: Option<ty::NameOf<'_>>) -> Option<InferredType> {
         // The solver's absorbing top is the engine's `Unknown`: both stand
         // for any value, and the engine has no second spelling of it.
         fn engine_top(v: &mut serde_json::Value) {
@@ -40,7 +45,7 @@ impl ty::Ty {
                 _ => {}
             }
         }
-        let mut v = self.clone().hope_outermost().to_json();
+        let mut v = self.clone().hope_outermost().to_json_named(names);
         engine_top(&mut v);
         serde_json::from_value(v).ok()
     }
