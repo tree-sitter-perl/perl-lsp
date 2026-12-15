@@ -258,6 +258,17 @@ fn extend_on_stack(
                     }
                     return true;
                 }
+                // A list write on a hash: where a list is a map it lands on
+                // some key, as a computed key does; elsewhere it dies, so the
+                // hash it found is all this arm leaves.
+                WriteKey::Index(_) | WriteKey::AnyIndex | WriteKey::Append | WriteKey::Prepend | WriteKey::Insert | WriteKey::Extend => {
+                    if !order.holds(crate::model::file_analysis::Subsumption::ListIntoMap) {
+                        return false;
+                    }
+                    let hops: Vec<WriteKey> = std::iter::once(WriteKey::AnyKey).chain(rest.iter().cloned()).collect();
+                    return extend_in_place(shape, &hops, vtype, replaces, order);
+                }
+                WriteKey::Shift | WriteKey::Pop if !order.holds(crate::model::file_analysis::Subsumption::ListIntoMap) => return false,
                 _ => return open_shape(key_rest),
             };
             let Some(i) = keys.iter().position(|(name, _)| name == k) else {
