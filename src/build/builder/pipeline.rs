@@ -499,6 +499,8 @@ fn build_once(
         method_call_invocant: std::collections::HashMap::new(),
         attr_projections: Vec::new(),
         escape_recorded: std::collections::HashSet::new(),
+        escape_in_leaving_arm: std::collections::HashSet::new(),
+        leaving_arms: std::collections::HashMap::new(),
         stored_aliases: std::collections::HashMap::new(),
         stored_writes: Vec::new(),
         role_requires: std::collections::HashMap::new(),

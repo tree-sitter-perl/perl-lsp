@@ -105,7 +105,8 @@ impl<'a> Builder<'a> {
             // record it as an open-switching KeyWrite at the escape span,
             // and the mutation-extension pass widens the shape from that
             // point on — temporal, so reads BEFORE the first escape keep
-            // their closed shape. One site per variable suffices.
+            // their closed shape. One site per variable suffices
+            // (`first_escape_of`: one outside an arm that always leaves).
             // A deref reads or edits the referent where it stands: the
             // reference escapes only when the deref is itself taken a
             // reference of (`\@$r`).
@@ -115,7 +116,7 @@ impl<'a> Builder<'a> {
                 && text.starts_with('$')
                 && !crate::cst::is_element_access_base(self.syntax, node)
                 && !derefs_in_place
-                && self.escape_recorded.insert(self.binding_key_here(text, node.start_position()))
+                && self.first_escape_of(self.binding_key_here(text, node.start_position()), node)
             {
                 self.record_escape_write(text.to_string(), node);
             }
@@ -133,7 +134,7 @@ impl<'a> Builder<'a> {
             // escape (unlike a scalar, whose value IS the shared ref).
             if (text.starts_with('%') || text.starts_with('@'))
                 && self.syntax.parent(node).is_some_and(|p| p.is(Kind::RefgenExpression))
-                && self.escape_recorded.insert(self.binding_key_here(text, node.start_position()))
+                && self.first_escape_of(self.binding_key_here(text, node.start_position()), node)
             {
                 self.record_escape_write(text.to_string(), node);
             }

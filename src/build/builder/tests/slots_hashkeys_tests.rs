@@ -1533,6 +1533,34 @@ sub b2 { my $q = { url => 1 }; print $q->{typo}; }
     assert_eq!(typos, vec![("typo".to_string(), 4)]);
 }
 
+/// An escape inside an arm that always leaves goes with the arm (the join
+/// past it drops what the arm did), so an escape after it stands on its
+/// own: FHEM Meta.pm's `if (…) { $ret{web} = …; return \\%ret }` then
+/// `__FindForumBoard($q, \\%ret)`, whose writes the later `$ret{boardId}`
+/// reads. A read no escape reaches still reports.
+#[test]
+fn an_escape_after_a_leaving_arm_still_opens() {
+    let src = "\
+package Foo;
+sub fill { my ($q, $r) = @_; $r->{boardId} = 3; }
+sub f { my ($q) = @_; my %ret; if ($q) { $ret{web} = $q; return \\%ret; } fill($q, \\%ret); $ret{forum} = 1; return $ret{boardId}; }
+sub g { my ($q) = @_; my $r = {}; if ($q) { $r->{web} = $q; return $r; } fill($q, $r); $r->{forum} = 1; return $r->{boardId}; }
+sub h { my %h = ( a => 1 ); fill(1, \\%h); fill(2, \\%h); return $h{b}; }
+sub k { my %h = ( a => 1 ); if ($_[0]) { $h{x} = 1; fill(1, \\%h); return; } return $h{typo}; }
+sub m { my %h = ( a => 1 ); if ($_[0]) { if ($_[1]) { fill(1, \\%h); } return; } fill(2, \\%h); return $h{b}; }
+sub n { my %h = ( a => 1 ); if ($_[0]) { $h{x} = 1; } else { fill(1, \\%h); return; } fill(2, \\%h); return $h{b}; }
+sub p { my %h = ( a => 1 ); if ($_[0]) { if ($_[1]) { fill(1, \\%h); return; } fill(2, \\%h); return $h{c}; } return; }
+1;
+";
+    let fa = build_fa(src);
+    let typos: Vec<(String, u32)> =
+        fa.closed_shape_key_typos(None).into_iter().map(|t| (t.key, t.span.start.row as u32)).collect();
+    // `m`: the escape's own arm runs on, but the arm around it leaves.
+    // `n`: an `else` is an arm too. `p`: past the inner leaving arm, the
+    // second escape still opens what the outer arm reads.
+    assert_eq!(typos, vec![("typo".to_string(), 5)]);
+}
+
 /// A qualified global and a special variable are variables too: their
 /// writes bind to one identity whatever package the use is written in
 /// (Foswiki's `local %Foswiki::cfg = (…)` then `%Foswiki::cfg = %$upper`).
@@ -2110,3 +2138,4 @@ fn a_hint_back_reference_names_the_file_it_closed_in() {
     assert_eq!(site.file, std::path::Path::new("/w/lib/Foo.pm"));
     assert_eq!(site.span.start, Point::new(3, 12));
 }
+
