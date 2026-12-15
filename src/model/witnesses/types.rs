@@ -279,6 +279,10 @@ bitflags::bitflags! {
         const UNWINDS = 1 << 1;
         /// It leaves and nothing catches it (`exit`, `abort`, `exec`).
         const EXITS = 1 << 2;
+        /// It may assign the scalars it was handed: Perl passes a sub its
+        /// arguments by alias (`$_[0] = …`, `for (@_) { s/x// }`). Not a
+        /// way of ending; carried here so one effect lane answers both.
+        const WRITES_ARGS = 1 << 3;
     }
 }
 
@@ -571,7 +575,7 @@ impl WitnessPayload {
             | WitnessPayload::Receives { .. }
             | WitnessPayload::MayBe(_) => false,
             WitnessPayload::Gated { arm, .. } => arm.as_ref().is_some_and(|a| a.is_windowed()),
-            WitnessPayload::WhereIsa { arm, .. } => arm.is_windowed(),
+            WitnessPayload::WhereIsa { arm, .. } | WitnessPayload::ArgWritten { arm, .. } => arm.is_windowed(),
             WitnessPayload::Demanded(d) => d.arm.is_windowed(),
             WitnessPayload::ScalarOf { .. } => true,
         }
@@ -628,6 +632,10 @@ impl WitnessPayload {
                 }
             }
             WitnessPayload::WhereIsa { arm, .. } => arm.for_each_attachment_mut(f),
+            WitnessPayload::ArgWritten { call, arm } => {
+                f(call);
+                arm.for_each_attachment_mut(f);
+            }
             WitnessPayload::Demanded(d) => d.arm.for_each_attachment_mut(f),
             WitnessPayload::PassedIn(p) => {
                 f(&mut p.value);
@@ -678,7 +686,7 @@ impl WitnessPayload {
                     arm.for_each_span_mut(f)
                 }
             }
-            WitnessPayload::WhereIsa { arm, .. } => arm.for_each_span_mut(f),
+            WitnessPayload::WhereIsa { arm, .. } | WitnessPayload::ArgWritten { arm, .. } => arm.for_each_span_mut(f),
             WitnessPayload::Demanded(d) => {
                 if let ScalarReads::Of(s) = &mut d.reads {
                     f(s);
@@ -1023,6 +1031,12 @@ pub enum WitnessPayload {
     /// `reads` to the value of `of` at every read. Kept at the END for
     /// bincode variant-index stability.
     ScalarOf { of: WitnessAttachment, reads: ScalarReads },
+    /// What a call handed a scalar may leave in it (`$_[0] = …` in the
+    /// callee): `arm` where the call's callee may write the arguments it is
+    /// handed (`Ends::WRITES_ARGS`, the top where nothing says how it
+    /// ends), no witness where it writes none. Kept at the END for bincode
+    /// variant-index stability.
+    ArgWritten { call: WitnessAttachment, arm: Box<WitnessPayload> },
 }
 
 /// What a caller does with a call's value: Perl's context. Closed, and

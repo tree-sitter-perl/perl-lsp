@@ -524,6 +524,60 @@ fn a_returned_literal_moves_only_what_the_sub_owns() {
     assert_eq!(format_type_shape(&t), "{ l: Sequence<Numeric|{ k: Numeric, … }|…, unknown…> }");
 }
 
+#[test]
+fn a_call_opens_a_scalar_only_when_its_callee_may_write_it() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa(concat!(
+        "sub pure { my ($v) = @_; length $v }\n",
+        "sub bump { $_[0] = 5 }\n",
+        "sub trim { $_[0] =~ s/^\\s+//; 1 }\n",
+        "sub fwd { bump(@_) }\n",
+        "sub tail { &bump; }\n",
+        "sub copies { my $x = 'a'; pure($x); return $x }\n",
+        "sub writes { my $x = 'a'; bump($x); return $x }\n",
+        "sub edits { my $x = 'a'; trim($x); return $x }\n",
+        "sub forwards { my $x = 'a'; fwd($x); return $x }\n",
+        "sub tails { my $x = 'a'; tail($x); return $x }\n",
+        "sub unseen { my $x = 'a'; nowhere($x); return $x }\n",
+        "sub reads { read(STDIN, my $buf, 10); return $buf }\n",
+        "sub fresh { my $x; return $x }\n",
+        "sub explicit { my $x = undef; return $x }\n",
+    ));
+    let ret = |n: &str| fa.sub_return_type_at_arity(n, None).map(|t| format_type_shape(&t));
+    // A sub that copies its arguments first cannot write the caller's.
+    assert_eq!(ret("copies").as_deref(), Some("String"));
+    // `@_` holds the caller's scalars by alias.
+    assert_eq!(ret("writes").as_deref(), Some("String|…"));
+    assert_eq!(ret("edits").as_deref(), Some("String|…"));
+    assert_eq!(ret("forwards").as_deref(), Some("String|…"));
+    assert_eq!(ret("tails").as_deref(), Some("String|…"));
+    // Code this file cannot see may write what it is handed.
+    assert_eq!(ret("unseen").as_deref(), Some("String|…"));
+    // A builtin writes the positions its row names.
+    assert_ne!(ret("reads").as_deref(), Some("Undef"));
+    assert_eq!(ret("fresh").as_deref(), Some("Undef"));
+    assert_eq!(ret("explicit").as_deref(), Some("Undef"));
+}
+
+#[test]
+fn a_method_call_opens_a_scalar_only_when_the_method_may_write_it() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa(concat!(
+        "package A;\n",
+        "sub meth { my ($c, $v) = @_; 1 }\n",
+        "sub wr { my $c = shift; $_[0] = 1 }\n",
+        "sub copies { my $x = 'a'; A->meth($x); return $x }\n",
+        "sub writes { my $x = 'a'; A->wr($x); return $x }\n",
+        "sub own { my $self = shift; my $x = 'a'; $self->meth($x); return $x }\n",
+    ));
+    let ret = |n: &str| fa.sub_return_type_at_arity(n, None).map(|t| format_type_shape(&t));
+    assert_eq!(ret("copies").as_deref(), Some("String"));
+    assert_eq!(ret("writes").as_deref(), Some("String|…"));
+    // A call dispatched on a receiver's value may write what it is handed
+    // until its callee is solved once per site (TODO(dispatched-arg-writes)).
+    assert_eq!(ret("own").as_deref(), Some("String|…"));
+}
+
 // ---- Literal constructor extraction tests (via build_fa) ----
 
 #[test]
@@ -853,24 +907,26 @@ fn test_extract_constructor_still_works() {
 }
 
 // ---- Operator-based type inference tests (Step 3) ----
+// The variable holds an unknown call's answer: how it is used is then the
+// only evidence. A bare `my $x;` holds undef, which a use does not change.
 
 #[test]
 fn test_arrow_hash_deref_infers_hashref() {
-    let fa = build_fa("my $x;\n$x->{key};");
+    let fa = build_fa("my $x = f();\n$x->{key};");
     let ty = fa.inferred_type_via_bag("$x", Point::new(1, 10));
     assert!(ty.is_some_and(|t| t.is_hash_shaped()), "hash-shaped");
 }
 
 #[test]
 fn test_arrow_array_deref_infers_arrayref() {
-    let fa = build_fa("my $x;\n$x->[0];");
+    let fa = build_fa("my $x = f();\n$x->[0];");
     let ty = fa.inferred_type_via_bag("$x", Point::new(1, 8));
     assert!(ty.is_some_and(|t| t.is_array_shaped()), "array-shaped");
 }
 
 #[test]
 fn test_arrow_code_deref_infers_coderef() {
-    let fa = build_fa("my $x;\n$x->(1, 2);");
+    let fa = build_fa("my $x = f();\n$x->(1, 2);");
     let ty = fa.inferred_type_via_bag("$x", Point::new(1, 10));
     // Deref-context inference: `$x->(...)` says `$x` is a coderef
     // but reveals nothing about its body (the binding is opaque).
@@ -896,25 +952,25 @@ fn test_coderef_call_propagates_return_type() {
 
 #[test]
 fn test_postfix_array_deref_infers_arrayref() {
-    let fa = build_fa("my $x;\nmy @a = $x->@*;\nmy $z;");
+    let fa = build_fa("my $x = f();\nmy @a = $x->@*;\nmy $z;");
     let ty = fa.inferred_type_via_bag("$x", Point::new(2, 0));
     assert!(ty.is_some_and(|t| t.is_array_shaped()), "array-shaped");
 }
 
 #[test]
 fn test_postfix_hash_deref_infers_hashref() {
-    let fa = build_fa("my $y;\nmy %h = $y->%*;\nmy $z;");
+    let fa = build_fa("my $y = f();\nmy %h = $y->%*;\nmy $z;");
     let ty = fa.inferred_type_via_bag("$y", Point::new(2, 0));
     assert!(ty.is_some_and(|t| t.is_hash_shaped()), "hash-shaped");
 }
 
 #[test]
 fn test_binary_numeric_ops_infer_numeric() {
-    let fa = build_fa("my $x;\nmy $a = $x + 1;\nmy $z;");
+    let fa = build_fa("my $x = f();\nmy $a = $x + 1;\nmy $z;");
     let ty = fa.inferred_type_via_bag("$x", Point::new(2, 0));
     assert_eq!(ty, Some(InferredType::Numeric), "+ operator");
 
-    let fa = build_fa("my $x;\nmy $a = $x * 2;\nmy $z;");
+    let fa = build_fa("my $x = f();\nmy $a = $x * 2;\nmy $z;");
     let ty = fa.inferred_type_via_bag("$x", Point::new(2, 0));
     assert_eq!(ty, Some(InferredType::Numeric), "* operator");
 }
@@ -943,21 +999,21 @@ fn test_assignment_from_string_concat_infers_result() {
 
 #[test]
 fn test_string_concat_infers_string() {
-    let fa = build_fa("my $s;\nmy $a = $s . \"x\";\nmy $z;");
+    let fa = build_fa("my $s = f();\nmy $a = $s . \"x\";\nmy $z;");
     let ty = fa.inferred_type_via_bag("$s", Point::new(2, 0));
     assert_eq!(ty, Some(InferredType::String), ". operator");
 }
 
 #[test]
 fn test_string_repeat_infers_string() {
-    let fa = build_fa("my $s;\n$s x 3;\nmy $z;");
+    let fa = build_fa("my $s = f();\n$s x 3;\nmy $z;");
     let ty = fa.inferred_type_via_bag("$s", Point::new(2, 0));
     assert_eq!(ty, Some(InferredType::String), "x operator");
 }
 
 #[test]
 fn test_numeric_comparison_infers_numeric() {
-    let fa = build_fa("my $x;\nmy $y;\n$x == $y;\nmy $z;");
+    let fa = build_fa("my $x = f();\nmy $y = f();\n$x == $y;\nmy $z;");
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(3, 0)),
         Some(InferredType::Numeric)
@@ -970,7 +1026,7 @@ fn test_numeric_comparison_infers_numeric() {
 
 #[test]
 fn test_string_comparison_infers_string() {
-    let fa = build_fa("my $x;\nmy $y;\n$x eq $y;\nmy $z;");
+    let fa = build_fa("my $x = f();\nmy $y = f();\n$x eq $y;\nmy $z;");
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(3, 0)),
         Some(InferredType::String)
@@ -983,42 +1039,42 @@ fn test_string_comparison_infers_string() {
 
 #[test]
 fn test_increment_infers_numeric() {
-    let fa = build_fa("my $x;\n$x++;\nmy $z;");
+    let fa = build_fa("my $x = f();\n$x++;\nmy $z;");
     let ty = fa.inferred_type_via_bag("$x", Point::new(2, 0));
     assert_eq!(ty, Some(InferredType::Numeric));
 }
 
 #[test]
 fn test_regex_match_infers_string() {
-    let fa = build_fa("my $s;\n$s =~ /pattern/;\nmy $z;");
+    let fa = build_fa("my $s = f();\n$s =~ /pattern/;\nmy $z;");
     let ty = fa.inferred_type_via_bag("$s", Point::new(2, 0));
     assert_eq!(ty, Some(InferredType::String));
 }
 
 #[test]
 fn test_preinc_infers_numeric() {
-    let fa = build_fa("my $x;\n++$x;\nmy $z;");
+    let fa = build_fa("my $x = f();\n++$x;\nmy $z;");
     let ty = fa.inferred_type_via_bag("$x", Point::new(2, 0));
     assert_eq!(ty, Some(InferredType::Numeric));
 }
 
 #[test]
 fn test_block_array_deref_infers_arrayref() {
-    let fa = build_fa("my $x;\nmy @items = @{$x};\nmy $z;");
+    let fa = build_fa("my $x = f();\nmy @items = @{$x};\nmy $z;");
     let ty = fa.inferred_type_via_bag("$x", Point::new(2, 0));
     assert!(ty.is_some_and(|t| t.is_array_shaped()), "array-shaped");
 }
 
 #[test]
 fn test_block_hash_deref_infers_hashref() {
-    let fa = build_fa("my $y;\nmy %t = %{$y};\nmy $z;");
+    let fa = build_fa("my $y = f();\nmy %t = %{$y};\nmy $z;");
     let ty = fa.inferred_type_via_bag("$y", Point::new(2, 0));
     assert!(ty.is_some_and(|t| t.is_hash_shaped()), "hash-shaped");
 }
 
 #[test]
 fn test_block_code_deref_infers_coderef() {
-    let fa = build_fa("my $z;\n&{$z}();\nmy $w;");
+    let fa = build_fa("my $z = f();\n&{$z}();\nmy $w;");
     let ty = fa.inferred_type_via_bag("$z", Point::new(2, 0));
     assert_eq!(ty, Some(InferredType::CodeRef { return_edge: None }));
 }
@@ -1048,7 +1104,7 @@ fn test_builtin_push_infers_arrayref() {
 
 #[test]
 fn test_builtin_length_infers_string_arg() {
-    let fa = build_fa("my $s;\nmy $n = length($s);\nmy $z;");
+    let fa = build_fa("my $s = f();\nmy $n = length($s);\nmy $z;");
     let ty = fa.inferred_type_via_bag("$s", Point::new(2, 0));
     assert_eq!(
         ty,
@@ -1059,7 +1115,7 @@ fn test_builtin_length_infers_string_arg() {
 
 #[test]
 fn test_builtin_abs_infers_numeric_arg() {
-    let fa = build_fa("my $x;\nmy $n = abs($x);\nmy $z;");
+    let fa = build_fa("my $x = f();\nmy $n = abs($x);\nmy $z;");
     let ty = fa.inferred_type_via_bag("$x", Point::new(2, 0));
     assert_eq!(ty, Some(InferredType::Numeric), "abs arg should be Numeric");
 }

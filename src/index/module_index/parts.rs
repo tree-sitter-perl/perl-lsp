@@ -209,7 +209,8 @@ pub struct ModuleEdgeIndexes {
 }
 
 /// One module's callables of one name, where at least one of them never
-/// comes back: how each package's ends, so a call that names its package
+/// comes back or writes the arguments it is handed: how each package's
+/// ends, so a call that names its package
 /// (`Carp::croak`, or `croak` imported from Carp) reads that package's
 /// alone, and a sibling of the name in another package (Carp's
 /// `*{"warnings::$_"} = \&$_` installs) cannot widen it.
@@ -218,8 +219,9 @@ pub(super) struct EndsRow {
     module: String,
     /// `None`: a callable no package holds (a pack's free function).
     by_package: Vec<(Option<String>, crate::model::witnesses::Ends)>,
-    /// Another file of the module declares the name and comes back, in a
-    /// package the name list does not say: every package may.
+    /// Another file of the module declares the name and comes back without
+    /// writing its arguments (it has no row), in a package the name list
+    /// does not say: every package may.
     widened: bool,
 }
 
@@ -272,8 +274,8 @@ struct FedNames {
     providers: Vec<String>,
     bridges: Vec<String>,
     /// The file's callables by name and package, for each name one of
-    /// them never comes back under: local answers that need the bag, so
-    /// recorded from the whole copy too.
+    /// them never comes back or writes its arguments under: local answers
+    /// that need the bag, so recorded from the whole copy too.
     ends: Vec<(String, Vec<(Option<String>, crate::model::witnesses::Ends)>)>,
 }
 
@@ -565,8 +567,10 @@ impl ModuleEdgeIndexes {
             .names
             .get(name)
             .is_some_and(|definers| definers.as_slice().iter().any(|m| !rows.iter().any(|r| r.module == *m)));
+        // A definer without a row comes back without writing what it is
+        // handed, but may end any other way.
         if unknown {
-            out |= Ends::all();
+            out |= Ends::all() - Ends::WRITES_ARGS;
         }
         Some(out)
     }
@@ -586,13 +590,14 @@ impl ModuleEdgeIndexes {
                 continue;
             }
             // A module with no row declares only callables of the name that
-            // may come back; one with a row says which package's is which.
+            // may come back and write none of their arguments; one with a
+            // row says which package's is which.
             let e = match rows.as_ref().and_then(|r| r.iter().find(|r| r.module == *m).cloned()) {
                 Some(row) => match row.of_package(class) {
                     Some(e) => e,
                     None => continue,
                 },
-                None => Ends::all(),
+                None => Ends::all() - Ends::WRITES_ARGS,
             };
             out = Some(out.map_or(e, |o| o | e));
         }
@@ -616,19 +621,19 @@ impl ModuleEdgeIndexes {
             // any package, joined, so a returning one anywhere in the file
             // keeps the row from closing a gate it may answer.
             // Every package's callable of a name, kept for each name one of
-            // them never comes back under, so a returning one anywhere in
+            // them never comes back under or writes its arguments under, so a returning one anywhere in
             // the file keeps an unqualified ask from closing a gate it may
             // answer, and a qualified ask reads its own package.
             ends: {
                 type ByPackage<'s> = std::collections::BTreeMap<Option<&'s str>, Ends>;
                 let mut by_name: std::collections::BTreeMap<&str, ByPackage> = std::collections::BTreeMap::new();
                 for s in analysis.symbols().iter().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
-                    let e = analysis.local_ends(s.id).unwrap_or(Ends::all());
+                    let e = analysis.local_ends(s.id);
                     *by_name.entry(s.name.as_str()).or_default().entry(s.package.as_deref()).or_insert(Ends::empty()) |= e;
                 }
                 by_name
                     .into_iter()
-                    .filter(|(_, packages)| packages.values().any(|e| !e.contains(Ends::COMPLETES)))
+                    .filter(|(_, packages)| packages.values().any(|e| !e.contains(Ends::COMPLETES) || e.contains(Ends::WRITES_ARGS)))
                     .map(|(n, packages)| (n.to_string(), packages.into_iter().map(|(p, e)| (p.map(str::to_string), e)).collect()))
                     .collect()
             },

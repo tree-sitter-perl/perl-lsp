@@ -655,8 +655,12 @@ impl<'v> JoinPlan<'v> {
             lands.sort();
             lands.dedup();
             // Unbound on entry, an arm's read never comes from the entry.
+            // Entered at its own start, the value entering it is read just
+            // before: what its arms make there (a test written after them
+            // narrows from their start) is not yet made.
+            let entering = if entry == k.span.start { before(entry) } else { entry };
             if !lands.is_empty() && bound(&entry) {
-                out.push(BranchJoin { role: JoinRole::ArmStart, of: k.span, lands, arms: vec![read(entry)] });
+                out.push(BranchJoin { role: JoinRole::ArmStart, of: k.span, lands, arms: vec![read(entering)] });
             }
         }
         out

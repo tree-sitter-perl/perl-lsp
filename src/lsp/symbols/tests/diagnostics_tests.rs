@@ -458,7 +458,7 @@ sub f {
 #[test]
 fn d1_a_postfix_condition_reads_none_of_its_statements_writes() {
     // `$c->ping` runs before the statement writes `$c`: its receiver is the
-    // `my $c` the analysis holds no value for, never the `Foo` written.
+    // undef `my $c` starts with, never the `Foo` written.
     // TODO(narrowing-cutoff-read-order): with `return if defined $c` ahead,
     // the exit's `Undef` region is cut at the statement's write, which
     // precedes the read in the source, so the die still goes unreported.
@@ -477,7 +477,8 @@ sub f {
         .filter(|s| matches!(&s.form, crate::model::file_analysis::DerefForm::Method(m) if m == "ping"))
         .map(|s| s.receiver_ty)
         .collect();
-    assert!(typed.is_empty(), "{typed:?}");
+    // A bare `my $c` holds undef until the statement writes it.
+    assert_eq!(typed, vec![crate::model::file_analysis::InferredType::Undef], "{typed:?}");
 }
 
 // D8 — extend `unresolved-method` to cross-file-resolvable classes. A

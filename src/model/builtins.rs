@@ -82,6 +82,10 @@ pub enum Handles {
     Removes,
     /// Reports the demand its callable was asked under (`wantarray`).
     ReportsDemand,
+    /// Assigns the scalars it is handed at these argument positions
+    /// (`read($fh, $buf, …)` fills `$buf`, `open(my $fh, …)` makes `$fh`);
+    /// empty: every one it is handed (`chomp($a, $b)`).
+    Assigns(&'static [u8]),
 }
 
 /// `(name, kind, return_type, first_arg_use, ends, handles, as_one_value)` — sorted by name (ASCII:
@@ -97,7 +101,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservat
     ("STDIN", K::BarewordFilehandle, X, XU, XE, XH, XS),
     ("STDOUT", K::BarewordFilehandle, X, XU, XE, XH, XS),
     ("abs", K::Function, N, NU, XE, XH, XS),
-    ("accept", K::Function, X, XU, XE, XH, XS),
+    ("accept", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
     ("alarm", K::Function, X, XU, XE, XH, XS),
     ("and", K::Keyword, X, XU, XE, XH, XS),
     ("atan2", K::Function, X, NU, XE, XH, XS),
@@ -109,8 +113,8 @@ static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservat
     ("catch", K::Keyword, X, XU, XE, XH, XS),
     ("chdir", K::Function, X, XU, XE, XH, XS),
     ("chmod", K::Function, X, XU, XE, XH, XS),
-    ("chomp", K::Function, X, SU, XE, XH, XS),
-    ("chop", K::Function, X, SU, XE, XH, XS),
+    ("chomp", K::Function, X, SU, XE, Some(Handles::Assigns(&[])), XS),
+    ("chop", K::Function, X, SU, XE, Some(Handles::Assigns(&[])), XS),
     ("chown", K::Function, X, XU, XE, XH, XS),
     ("chr", K::Function, S, NU, XE, XH, XS),
     ("chroot", K::Function, X, XU, XE, XH, XS),
@@ -149,7 +153,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservat
     ("exit", K::Function, X, XU, EX, XH, XS),
     ("exp", K::Function, X, NU, XE, XH, XS),
     ("fc", K::Function, X, XU, XE, XH, XS),
-    ("fcntl", K::Function, X, XU, XE, XH, XS),
+    ("fcntl", K::Function, X, XU, XE, Some(Handles::Assigns(&[2])), XS),
     ("field", K::Keyword, X, XU, XE, XH, XS),
     ("fileno", K::Function, N, XU, XE, XH, XS),
     ("finally", K::Keyword, X, XU, XE, XH, XS),
@@ -197,7 +201,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservat
     ("import", K::Function, X, XU, XE, XH, XS),
     ("index", K::Function, N, SU, XE, XH, XS),
     ("int", K::Function, N, NU, XE, XH, XS),
-    ("ioctl", K::Function, X, XU, XE, XH, XS),
+    ("ioctl", K::Function, X, XU, XE, Some(Handles::Assigns(&[2])), XS),
     ("isa", K::Keyword, X, XU, XE, XH, XS),
     ("join", K::Function, S, XU, XE, XH, XS),
     ("keys", K::Function, X, XU, XE, Some(Handles::Views(ListOp::Keys)), CT),
@@ -221,7 +225,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservat
     ("mkdir", K::Function, X, XU, XE, XH, XS),
     ("msgctl", K::Function, X, XU, XE, XH, XS),
     ("msgget", K::Function, X, XU, XE, XH, XS),
-    ("msgrcv", K::Function, X, XU, XE, XH, XS),
+    ("msgrcv", K::Function, X, XU, XE, Some(Handles::Assigns(&[1])), XS),
     ("msgsnd", K::Function, X, XU, XE, XH, XS),
     ("my", K::Keyword, X, XU, XE, XH, XS),
     ("ne", K::Keyword, X, XU, XE, XH, XS),
@@ -229,14 +233,14 @@ static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservat
     ("no", K::Keyword, X, XU, XE, XH, XS),
     ("not", K::Keyword, X, XU, XE, XH, XS),
     ("oct", K::Function, N, SU, XE, XH, XS),
-    ("open", K::Function, X, XU, XE, XH, XS),
-    ("opendir", K::Function, X, XU, XE, XH, XS),
+    ("open", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
+    ("opendir", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
     ("or", K::Keyword, X, XU, XE, XH, XS),
     ("ord", K::Function, N, SU, XE, XH, XS),
     ("our", K::Keyword, X, XU, XE, XH, XS),
     ("pack", K::Function, S, XU, XE, XH, XS),
     ("package", K::Keyword, X, XU, XE, XH, XS),
-    ("pipe", K::Function, X, XU, XE, XH, XS),
+    ("pipe", K::Function, X, XU, XE, Some(Handles::Assigns(&[0, 1])), XS),
     ("pop", K::Function, X, XU, XE, Some(Handles::Edits(WriteKey::Pop)), XS),
     ("pos", K::Function, N, XU, XE, XH, XS),
     ("print", K::Function, X, XU, XE, XH, XS),
@@ -245,12 +249,12 @@ static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservat
     ("push", K::Function, X, XU, XE, Some(Handles::Edits(WriteKey::Append)), XS),
     ("quotemeta", K::Function, S, SU, XE, XH, XS),
     ("rand", K::Function, N, XU, XE, XH, XS),
-    ("read", K::Function, X, XU, XE, XH, XS),
+    ("read", K::Function, X, XU, XE, Some(Handles::Assigns(&[1])), XS),
     ("readdir", K::Function, X, XU, XE, XH, GS),
     ("readline", K::Function, S, XU, XE, XH, GS),
     ("readlink", K::Function, S, XU, XE, XH, XS),
     ("readpipe", K::Function, X, XU, XE, XH, GS),
-    ("recv", K::Function, X, XU, XE, XH, XS),
+    ("recv", K::Function, X, XU, XE, Some(Handles::Assigns(&[1])), XS),
     ("redo", K::Keyword, X, XU, XE, XH, XS),
     ("ref", K::Function, S, XU, XE, XH, XS),
     ("rename", K::Function, X, XU, XE, XH, XS),
@@ -283,13 +287,13 @@ static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservat
     ("shift", K::Function, X, XU, XE, Some(Handles::Edits(WriteKey::Shift)), XS),
     ("shmctl", K::Function, X, XU, XE, XH, XS),
     ("shmget", K::Function, X, XU, XE, XH, XS),
-    ("shmread", K::Function, X, XU, XE, XH, XS),
+    ("shmread", K::Function, X, XU, XE, Some(Handles::Assigns(&[2])), XS),
     ("shmwrite", K::Function, X, XU, XE, XH, XS),
     ("shutdown", K::Function, X, XU, XE, XH, XS),
     ("sin", K::Function, X, NU, XE, XH, XS),
     ("sleep", K::Function, X, XU, XE, XH, XS),
-    ("socket", K::Function, X, XU, XE, XH, XS),
-    ("socketpair", K::Function, X, XU, XE, XH, XS),
+    ("socket", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
+    ("socketpair", K::Function, X, XU, XE, Some(Handles::Assigns(&[0, 1])), XS),
     ("sort", K::Function, X, XU, XE, XH, UK),
     ("splice", K::Function, X, XU, XE, Some(Handles::Edits(WriteKey::Insert)), UK),
     ("split", K::Function, X, XU, XE, XH, CT),
@@ -303,8 +307,8 @@ static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservat
     ("substr", K::Function, S, SU, XE, XH, XS),
     ("symlink", K::Function, X, XU, XE, XH, XS),
     ("syscall", K::Function, X, XU, XE, XH, XS),
-    ("sysopen", K::Function, X, XU, XE, XH, XS),
-    ("sysread", K::Function, X, XU, XE, XH, XS),
+    ("sysopen", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
+    ("sysread", K::Function, X, XU, XE, Some(Handles::Assigns(&[1])), XS),
     ("sysseek", K::Function, X, XU, XE, XH, XS),
     ("system", K::Function, X, XU, XE, XH, XS),
     ("syswrite", K::Function, X, XU, XE, XH, XS),
@@ -320,7 +324,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservat
     ("uc", K::Function, S, SU, XE, XH, XS),
     ("ucfirst", K::Function, S, SU, XE, XH, XS),
     ("umask", K::Function, X, XU, XE, XH, XS),
-    ("undef", K::Function, X, XU, XE, XH, XS),
+    ("undef", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
     ("unless", K::Keyword, X, XU, XE, XH, XS),
     ("unlink", K::Function, X, XU, XE, XH, XS),
     ("unpack", K::Function, X, XU, XE, XH, UK),
@@ -428,6 +432,29 @@ pub fn gives_one_value(name: &str) -> bool {
                     | Handles::Edits(WriteKey::Shift | WriteKey::Pop | WriteKey::Append | WriteKey::Prepend)
             )
         )
+}
+
+/// Whether a call to `name` may assign the scalar it is handed at argument
+/// `pos`. Perl hands a callee its arguments by alias, so a sub may write
+/// any of them (`$_[0] = …`); a builtin writes only where its row says.
+pub fn assigns_argument(name: Option<&str>, pos: usize) -> bool {
+    match name.and_then(row) {
+        None => true,
+        Some(r) => match &r.5 {
+            Some(Handles::Assigns(at)) => at.is_empty() || at.iter().any(|&p| p as usize == pos),
+            _ => false,
+        },
+    }
+}
+
+/// Whether a builtin may assign one of the scalars a list flattened into
+/// its arguments from `pos` on hands it (`chomp(@lines)`).
+pub fn assigns_a_flattened_argument(name: &str, pos: usize) -> bool {
+    match row(name).map(|r| &r.5) {
+        None => true,
+        Some(Some(Handles::Assigns(at))) => at.is_empty() || at.iter().any(|&p| p as usize >= pos),
+        Some(_) => false,
+    }
 }
 
 /// The builtins that take the element they are handed out of its container

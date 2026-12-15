@@ -297,6 +297,196 @@ impl<'a> Builder<'a> {
             && crate::cst::is_returned_value(self.syntax, node)
     }
 
+    /// The call `node` is handed to as an argument, with its position among
+    /// the arguments as written and the builtin it may name. Reached
+    /// through the declaration (`read($fh, my $buf, 10)`) or the reference
+    /// (`f(\$x)`, `true` here) wrapping the variable.
+    fn argument_of(&self, node: Node<'a>) -> Option<(Node<'a>, usize, Option<&'a str>, bool)> {
+        let mut arg = node;
+        if let Some(p) = self.syntax.parent(arg).filter(|p| p.is(Kind::VariableDeclaration)) {
+            arg = p;
+        }
+        let by_ref = match self.syntax.parent(arg).filter(|p| p.is(Kind::RefgenExpression)) {
+            Some(p) => {
+                arg = p;
+                true
+            }
+            None => false,
+        };
+        let (call, pos) = match self.syntax.parent(arg)? {
+            list if crate::cst::is_list_literal(list) => {
+                let pos = list.elements().position(|e| e == arg)?;
+                (self.syntax.parent(list)?, pos)
+            }
+            other => (other, 0),
+        };
+        let held = |args: Node<'a>| args == arg || crate::cst::is_list_literal(args) && self.syntax.parent(arg).is_some_and(|l| l == args);
+        let name = match call.kind_of() {
+            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
+                call.field(Field::Function).and_then(|f| f.utf8_text(self.source).ok())
+            }
+            Kind::Func1opCallExpression => call.child(0).and_then(|k| k.utf8_text(self.source).ok()),
+            Kind::MethodCallExpression => None,
+            _ => return None,
+        };
+        let args = match call.kind_of() {
+            Kind::Func1opCallExpression => crate::cst::nth_element(call, 0)?,
+            _ => call.field(Field::Arguments)?,
+        };
+        held(args).then_some((call, pos, name, by_ref))
+    }
+
+    /// A scalar variable handed to a call may come back written: a sub gets
+    /// its arguments by alias (`$_[0] = …`), or a reference to it, and a
+    /// builtin writes the positions its row names (`read($fh, $buf, 10)`).
+    /// The call is a write of the variable: past it the variable holds what
+    /// it held or anything, the `Writes` join of the two, until the next
+    /// write.
+    // TODO(call-arg-writes): an element or a flattened container handed to
+    // a call is aliased too (`f($h{k})`, `f(@a)`): a write through `$_[0]`
+    // lands in it. Rule: the call writes each such part with nothing typing
+    // it, as an untyped part write. Owner: the alias stack's call-summary
+    // layer, which also wins back the callees that write nothing.
+    pub(super) fn record_call_out_write(&mut self, var_text: &str, node: Node<'a>, binding: impl FnOnce(&Self) -> crate::model::file_analysis::Binding) {
+        use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        if !var_text.starts_with('$') {
+            return;
+        }
+        let Some((call, pos, name, by_ref)) = self.argument_of(node) else { return };
+        let builtin = name.is_some_and(crate::model::builtins::is_builtin);
+        if if by_ref { builtin } else { !crate::model::builtins::assigns_argument(name, pos) } {
+            return;
+        }
+        // A callee whose contract a library declares (a type check, a
+        // ref-tag function) writes nothing: the contract is its summary.
+        if super::narrowing::recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some() {
+            return;
+        }
+        let place = crate::model::file_analysis::Place::variable(binding(self));
+        let span = node_to_span(call);
+        // A builtin writes what its row says; a sub, what its body states
+        // (`record_argument_aliases`), the top where nothing does.
+        let written = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        let written = match builtin {
+            true => written,
+            false => WitnessPayload::ArgWritten { call: WitnessAttachment::Expr(span), arm: Box::new(written) },
+        };
+        // Untouched, it holds what it held once the call read it: an escape
+        // the read made stands.
+        self.lay_weak_write(&place, span, node.end_position(), span.end, &written);
+        self.call_writes.push((call, var_text.to_string(), place, written));
+    }
+
+    /// A write that may not happen: from `lands` on, `place` holds what it
+    /// held at `read` joined with `written`, which no branch around it
+    /// needs to join (the old value is in it). The join is its own (`of`),
+    /// so a `written` that answers nothing leaves it the value read alone.
+    pub(super) fn lay_weak_write(
+        &mut self,
+        place: &crate::model::file_analysis::Place,
+        of: Span,
+        read: Point,
+        lands: Point,
+        written: &crate::model::witnesses::WitnessPayload,
+    ) {
+        use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let at = |p: Point| Span { start: p, end: p };
+        let whole = WitnessAttachment::Place(Box::new(place.clone()));
+        let join = WitnessAttachment::Join { place: Box::new(place.clone()), of, role: JoinRole::Writes };
+        let w = |attachment: &WitnessAttachment, payload, s: Span| Witness { attachment: attachment.clone(), source: WitnessSource::Builder("call_out_write".into()), payload, span: s };
+        self.push_witness(w(&join, WitnessPayload::Edge(whole.clone()), at(read)));
+        self.push_witness(w(&join, written.clone(), at(lands)));
+        // It replaces what came before as any write does, with that and the
+        // write joined: an untyped arm alone would leave the old value
+        // standing.
+        self.push_witness(w(&whole, WitnessPayload::Reset, at(lands)));
+        self.push_witness(w(&whole, WitnessPayload::Edge(join), at(lands)));
+    }
+
+    /// A callable that may assign the scalars its caller handed it states
+    /// so on its effect lane (`Ends::WRITES_ARGS`), which a call's
+    /// `ArgWritten` arm reads: a write through `$_[0]`, an alias of `@_`'s
+    /// elements (`for (@_)`, `map`/`grep` over it, a reference to it), or
+    /// `@_` handed on to a call (`f(@_)`, `&f;`, `goto &f`), whose callee
+    /// may write them. A copy writes nothing back: `my (...) = @_`,
+    /// `shift`, a count, an element read.
+    pub(super) fn record_argument_aliases(&mut self) {
+        use crate::model::witnesses::{Ends, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let mut writers: std::collections::BTreeSet<SymbolId> = std::collections::BTreeSet::new();
+        let nodes = self.syntax.file_nodes_of_kind(&[Kind::Array, Kind::ArrayElementExpression, Kind::FunctionCallExpression]);
+        for n in nodes {
+            let n = n.ts();
+            let aliases = match n.kind_of() {
+                Kind::Array => n.utf8_text(self.source).ok() == Some("@_") && self.aliases_arguments(n),
+                Kind::ArrayElementExpression => {
+                    n.field(Field::Array).and_then(|a| a.utf8_text(self.source).ok()) == Some("$_") && self.writes_element(n)
+                }
+                // `&f;`: the call hands the caller's `@_` on as it is.
+                _ => n.field(Field::Arguments).is_none()
+                    && n.field(Field::Function).and_then(|f| f.utf8_text(self.source).ok()).is_some_and(|t| t.starts_with('&')),
+            };
+            if let Some(sid) = aliases.then(|| self.enclosing_callable(n.start_position())).flatten() {
+                writers.insert(sid);
+            }
+        }
+        for sid in writers {
+            // The flag is what the index reads of a copy whose bag is gone;
+            // the effect arm, what a query in this file reads.
+            self.symbols[sid.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::WRITES_ARGS;
+            let span = self.symbols[sid.0 as usize].span;
+            self.push_witness(Witness {
+                attachment: WitnessAttachment::SymbolEffects(sid),
+                source: WitnessSource::Builder("argument_alias".into()),
+                // Joined into the arms of how it ends, it adds the write and
+                // nothing about ending.
+                payload: WitnessPayload::Effect(crate::model::witnesses::Effect::Ends(Ends::WRITES_ARGS)),
+                span: Span { start: span.start, end: span.start },
+            });
+        }
+    }
+
+    /// Whether this read of `@_` hands its elements on by alias rather than
+    /// copying them out.
+    fn aliases_arguments(&self, n: Node<'a>) -> bool {
+        let Some(p) = self.syntax.parent(n) else { return false };
+        if p.is(Kind::AssignmentExpression) && p.field(Field::Right) == Some(n) {
+            return false;
+        }
+        if crate::cst::list_assignment_target_of(self.syntax, n).is_some() {
+            return false;
+        }
+        // A builtin handed `@_` among its arguments writes only what its
+        // row names (`chomp(@_)`); `die @_`, `join(',', @_)` copy.
+        if let Some((_, pos, Some(name), _)) = self.argument_of(n) {
+            if crate::model::builtins::is_builtin(name) {
+                return crate::model::builtins::assigns_a_flattened_argument(name, pos);
+            }
+        }
+        match self.builtin_editing(n) {
+            // `shift`, `pop`, `scalar @_`, `wantarray`-style counts copy.
+            Some(name) => !matches!(name, "shift" | "pop" | "scalar" | "defined") && crate::model::builtins::hands_on_operand_values(name) && crate::model::builtins::list_end_edit(name).is_none(),
+            None => !matches!(
+                self.call_demand(n),
+                Some(crate::model::witnesses::SiteDemand::Is(crate::model::witnesses::CallDemand::Scalar | crate::model::witnesses::CallDemand::Void))
+            ) && !p.is(Kind::ReturnExpression),
+        }
+    }
+
+    /// Whether `$_[n]` is written as a scalar: assigned, edited in place
+    /// (`=~ s///`, `++`), referenced or handed to a call by alias.
+    fn writes_element(&self, n: Node<'a>) -> bool {
+        let Some(p) = self.syntax.parent(n) else { return false };
+        match p.kind_of() {
+            Kind::AssignmentExpression => p.field(Field::Left) == Some(n),
+            Kind::BinaryExpression => {
+                p.field(Field::Left) == Some(n)
+                    && p.field(Field::Right).is_some_and(|r| r.is(Kind::SubstitutionRegexp) || r.is(Kind::TransliterationExpression))
+            }
+            Kind::PreincExpression | Kind::PostincExpression | Kind::RefgenExpression => true,
+            _ => self.argument_of(n).is_some(),
+        }
+    }
+
     pub(super) fn record_escape_write(&mut self, var_text: String, node: Node<'a>) {
         let span = node_to_span(node);
         self.key_writes.push(crate::model::file_analysis::KeyWrite {
@@ -727,7 +917,6 @@ impl<'a> Builder<'a> {
             .filter_map(|c| c.utf8_text(self.source).ok().map(str::to_string))
             .collect()
     }
-
 
     pub(super) fn get_var_text_from_lhs(&self, lhs: Node<'a>) -> Option<String> {
         if lhs.is(Kind::VariableDeclaration) {

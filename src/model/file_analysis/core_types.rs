@@ -803,6 +803,11 @@ bitflags::bitflags! {
         /// `DESTROY`, `BUILDARGS`, `import`; python's `__eq__`; php's
         /// `__get`): code rarely writes the call itself.
         const HOOK = 1 << 30;
+        /// A callable that may assign the arguments it is handed (Perl's
+        /// `$_[0] = …`, `for (@_)`; a by-reference parameter): a caller's
+        /// scalar passed to it may hold anything after the call. Minted from
+        /// the body that makes the write, never spelled as an attribute.
+        const WRITES_ARGS = 1 << 31;
     }
 }
 
@@ -2857,6 +2862,17 @@ impl ReceiverClasses {
     pub fn single(&self) -> Option<&str> {
         match self.0.as_slice() {
             [one] if !self.1 => Some(one),
+            _ => None,
+        }
+    }
+
+    /// The one class the receiver names, also when some path holds a
+    /// value nothing names (`Foo|…`): a hope, for a feature that offers
+    /// what the class would answer (an owner key, a rename's kind, a
+    /// slot's subject). Never proof: a diagnostic asks [`Self::single`].
+    pub fn hoped(&self) -> Option<&str> {
+        match self.0.as_slice() {
+            [one] => Some(one),
             _ => None,
         }
     }

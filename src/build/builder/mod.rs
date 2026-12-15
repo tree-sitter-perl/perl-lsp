@@ -618,6 +618,12 @@ struct Builder<'a> {
     /// for a rebind.
     part_writes: Vec<(Node<'a>, String)>,
 
+    /// Each call that may write a scalar it is handed: the call, the
+    /// variable, the place and the weak arm laid at the call.
+    /// `assemble_joins` lays the arm again where each pass of a loop
+    /// around the call starts.
+    call_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Place, crate::model::witnesses::WitnessPayload)>,
+
     /// Per-role `requires` lists. Flushed into
     /// `FileAnalysis.role_requires`.
     role_requires: std::collections::HashMap<String, Vec<String>>,

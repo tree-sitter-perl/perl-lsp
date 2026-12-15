@@ -520,6 +520,7 @@ fn build_once(
         reassigning_refs: Vec::new(),
         key_writes: Vec::new(),
         part_writes: Vec::new(),
+        call_writes: Vec::new(),
         method_call_args: std::collections::HashMap::new(),
         method_call_demand: std::collections::HashMap::new(),
         call_refs: std::collections::HashMap::new(),
@@ -682,6 +683,7 @@ fn build_once(
 
     // Where paths rejoin, a rebound variable holds every path's value: the
     // joins, minted once from the control document and the bound writes.
+    b.record_argument_aliases();
     bphase!("assemble_joins", b.assemble_joins());
 
     // Export-list member refs: a `@EXPORT` / `@EXPORT_OK` / `%EXPORT_TAGS`

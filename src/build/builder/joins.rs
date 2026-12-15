@@ -27,9 +27,18 @@ impl<'a> Builder<'a> {
             .file_nodes_of_kind(&[Kind::AssignmentExpression])
             .into_iter()
             .map(|n| n.ts())
-            .filter_map(|n| {
-                let left = n.field(Field::Left).filter(|l| !l.is(Kind::VariableDeclaration))?;
-                Some((n, self.get_var_text_from_lhs(left)?))
+            .flat_map(|n| {
+                let left = n.field(Field::Left).filter(|l| !l.is(Kind::VariableDeclaration));
+                // A list assignment rebinds each variable it lists
+                // (`($c, $x) = f()`), as one assignment to each.
+                let vars: Vec<String> = match left {
+                    None => Vec::new(),
+                    Some(left) => match self.get_var_text_from_lhs(left) {
+                        Some(var) => vec![var],
+                        None => self.lhs_list_targets(left).into_iter().flatten().map(|(var, _)| var).collect(),
+                    },
+                };
+                vars.into_iter().map(move |var| (n, var))
             })
             .chain(parts.iter().cloned())
             .collect();
@@ -93,6 +102,65 @@ impl<'a> Builder<'a> {
             .chain(parts.iter().filter_map(|&(node, ref var)| {
                 let at = crate::cst::assignment_write_point(node);
                 let scope = self.scope_at_point(node.start_position());
+                match self.binding_of(var, at, scope).0 {
+                    Binding::Lexical(sym) => Some(BoundWrite { sym, at, scope, reassigns: false, value: None, part: true }),
+                    _ => None,
+                }
+            }))
+            .collect();
+        // A call's write lands in the variable as a weak arm at the call
+        // (`record_call_out_write`); a later pass of a loop around it, or of
+        // a block run again (a callback), reads it from its start on.
+        let call_writes = std::mem::take(&mut self.call_writes);
+        // Its gate asks the call how it ends, so the call is named as a
+        // gating statement's is.
+        let named: HashSet<usize> = self.gate_calls.iter().map(|n| n.id()).collect();
+        let unnamed: Vec<Node<'a>> = call_writes.iter().map(|&(call, ..)| call).filter(|c| !named.contains(&c.id())).collect();
+        let mut seen_calls: HashSet<usize> = HashSet::new();
+        self.gate_calls.extend(unnamed.into_iter().filter(|c| seen_calls.insert(c.id())));
+        let mut copies: Vec<(Place, Span, Point, Point, WitnessPayload)> = Vec::new();
+        for (call, var, place, arm) in &call_writes {
+            let span = node_to_span(*call);
+            let sid = self.scope_at_point(span.start);
+            let (binding, home) = self.binding_of(var, span.end, sid);
+            let reach = self.reach(sid, home);
+            let born = match &binding {
+                Binding::Lexical(sym) => Some(self.symbols[sym.0 as usize].span.start),
+                _ => None,
+            };
+            let holding: Vec<&Construct> = plan
+                .arms_holding(span.end)
+                .filter(|(_, a)| contains(a.span, span))
+                .take_while(|(_, a)| contains(reach.within, a.span))
+                .filter(|(c, _)| contains(reach.within, c.span))
+                .map(|(c, _)| c)
+                .collect();
+            let loops = holding
+                .iter()
+                .filter(|c| matches!(c.kind, ControlKind::Loop { .. }) && born.is_none_or(|b| !plan.binds_each_pass(c, b)))
+                .map(|c| c.span.start);
+            let upto = reach.chain.iter().copied().take_while(|&s| s != reach.stop);
+            let blocks = upto
+                .map(|level| self.scopes[level.0 as usize].span)
+                .filter(|block| !holding.iter().any(|c| c.span == *block || c.arms.iter().any(|a| a.span == *block)))
+                .map(|block| block.start);
+            // Each pass after the first starts from the value the last one
+            // left, the call's write in it: laid just past where the pass
+            // starts, over what holds there (a head lands at the start).
+            for start in loops.chain(blocks) {
+                copies.push((place.clone(), Span { start, end: span.end }, start, Point { row: start.row, column: start.column + 1 }, arm.clone()));
+            }
+        }
+        for (place, of, read, lands, arm) in copies {
+            self.lay_weak_write(&place, of, read, lands, &arm);
+        }
+        // A call's write reaches past a later-running body as a part write
+        // does.
+        let writes: Vec<BoundWrite> = writes
+            .into_iter()
+            .chain(call_writes.iter().filter_map(|(call, var, _, _)| {
+                let at = node_to_span(*call).end;
+                let scope = self.scope_at_point(call.start_position());
                 match self.binding_of(var, at, scope).0 {
                     Binding::Lexical(sym) => Some(BoundWrite { sym, at, scope, reassigns: false, value: None, part: true }),
                     _ => None,

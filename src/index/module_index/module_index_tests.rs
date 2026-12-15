@@ -2956,6 +2956,38 @@ fn a_module_name_s_ends_row_speaks_for_every_file_under_it() {
     }
 }
 
+#[test]
+fn a_module_s_row_says_which_of_its_subs_write_their_arguments() {
+    // Whether a sub writes the scalars it is handed is its own body's
+    // syntax: the row holds it for a whole copy and its stripped replay
+    // alike, and a declarer with no row writes none.
+    use crate::index::module_index::ModuleEdgeIndexes;
+    use crate::model::file_analysis::MemberEnds;
+    use crate::model::witnesses::Ends;
+    let mut fa = build_fa("package Pkg;\nsub bump { $_[0] = 5 }\nsub pure { my ($v) = @_; 1 }\n1;\n");
+    let path = PathBuf::from("/fake/pkg.pm");
+    let edges = ModuleEdgeIndexes::new();
+    edges.feed("Pkg", &path, &fa);
+    let writes = |edges: &ModuleEdgeIndexes, name: &str| match edges.member_ends("Pkg", name) {
+        MemberEnds::Declared(e) => e.contains(Ends::WRITES_ARGS),
+        other => panic!("{name} is declared: {other:?}"),
+    };
+    assert!(writes(&edges, "bump"));
+    assert!(!writes(&edges, "pure"));
+    fa.evict_to(crate::model::file_analysis::Residency::Skeleton);
+    edges.purge_module("Pkg");
+    edges.feed("Pkg", &path, &fa);
+    assert!(writes(&edges, "bump"), "the stripped replay lost the write");
+    assert!(!writes(&edges, "pure"));
+    // A copy whose bag is gone (a warm start's) still spells it.
+    let mut fa = build_fa("package Pkg;\nsub bump { $_[0] = 5 }\nsub pure { my ($v) = @_; 1 }\n1;\n");
+    fa.evict_to(crate::model::file_analysis::Residency::RowsOnly);
+    let edges = ModuleEdgeIndexes::new();
+    edges.feed("Pkg", &path, &fa);
+    assert!(writes(&edges, "bump"), "a bag-less copy lost the write");
+    assert!(!writes(&edges, "pure"));
+}
+
 /// Candidate order is path order whatever order the files registered in,
 /// and a re-registered path replaces its own entry.
 #[test]

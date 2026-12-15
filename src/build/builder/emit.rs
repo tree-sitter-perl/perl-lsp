@@ -214,6 +214,7 @@ impl<'a> Builder<'a> {
                 Some(WitnessPayload::InferredType(InferredType::String))
             }
             Kind::Number => Some(WitnessPayload::InferredType(InferredType::Numeric)),
+            Kind::UndefExpression => Some(WitnessPayload::InferredType(InferredType::Undef)),
             Kind::AnonymousHashExpression => {
                 Some(self.hash_literal_payload(node, crate::model::file_analysis::ListForm::Ref))
             }

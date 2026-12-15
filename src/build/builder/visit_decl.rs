@@ -1553,7 +1553,8 @@ impl<'a> Builder<'a> {
 
         // Collect all declared variables
         let vars = self.collect_vars_from_decl(node);
-        let assigned = self.syntax.parent(node).is_some_and(|p| p.is(Kind::AssignmentExpression) && p.field(Field::Left) == Some(node));
+        // `my $x = …` and `(my $x, $y) = …` both store into what they declare.
+        let assigned = crate::cst::is_assignment_target(self.syntax, node);
         for (name, var_span) in &vars {
             let sigil = name.chars().next().unwrap_or('$');
             let sym_kind = if decl_kind == DeclKind::Field { SymKind::Field } else { SymKind::Variable };
@@ -1590,10 +1591,16 @@ impl<'a> Builder<'a> {
                 name.clone(),
                 AccessKind::Declaration,
             );
-            // A lexical array or hash declared bare starts empty, so the
-            // writes that follow grow it from nothing.
+            // `read($fh, my $buf, 10)`: declared where a call is handed it.
+            if vars.len() == 1 {
+                self.record_call_out_write(name, node, |_| crate::model::file_analysis::Binding::Lexical(sym_id));
+            }
+            // A lexical declared bare starts empty, so the writes that
+            // follow grow it from nothing: an array or hash with nothing in
+            // it, a scalar undef.
             if matches!(decl_kind, DeclKind::My | DeclKind::State) && !assigned {
                 let empty = match sigil {
+                    '$' => Some(InferredType::Undef),
                     '@' => Some(InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), Vec::new(), ListForm::Values))),
                     '%' => Some(InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: None, form: ListForm::Values }),
                     _ => None,
