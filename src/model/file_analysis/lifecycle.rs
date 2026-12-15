@@ -483,7 +483,7 @@ impl FileAnalysis {
         // a chase down a long chain hits the depth caps, and a capped answer
         // is neither complete nor shared. Ties keep ref order (stable sort).
         let mut order: Vec<usize> = (0..self.refs.len()).collect();
-        order.sort_by_key(|&i| (self.refs[i].span.start, self.refs[i].span.nesting_key()));
+        order.sort_by_key(|&i| (self.refs[i].span.start, self.refs[i].span.end));
         for (i, r) in order.into_iter().map(|i| (i, &self.refs[i])) {
             // A plugin-bridged invocant must NEVER freeze as a class:
             // its resolution needs the index + the owning plugin, absent

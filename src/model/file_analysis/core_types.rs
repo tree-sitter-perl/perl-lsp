@@ -303,6 +303,13 @@ pub fn namespace_range_at(ranges: &[NamespaceRange], point: Point) -> Option<&Na
         .max_by_key(|r| (r.span.start, std::cmp::Reverse(r.span.end)))
 }
 
+/// Orders spans that hold one point innermost first: the latest start, then
+/// the earliest end. Nested spans order by containment whatever their size
+/// in rows, so two spans ending on one row never tie.
+pub fn inner_first(span: &Span) -> (std::cmp::Reverse<Point>, Point) {
+    (std::cmp::Reverse(span.start), span.end)
+}
+
 /// The innermost scope containing `point`, over a bare slice — the one
 /// answer for the model (`FileAnalysis::scope_at`), the use-map and the
 /// builder alike. Containment, not size: the latest-starting scope, then
@@ -427,14 +434,6 @@ impl Span {
     pub fn contains(&self, other: &Span) -> bool {
         (self.start.row, self.start.column) <= (other.start.row, other.start.column)
             && (other.end.row, other.end.column) <= (self.end.row, self.end.column)
-    }
-
-    /// Sort key that puts a span before any span enclosing it. Passes that
-    /// visit nested calls inner-first sort on it, so each outer call finds
-    /// its receiver already answered.
-    pub fn nesting_key(&self) -> (usize, usize) {
-        let rows = self.end.row - self.start.row;
-        (rows, if rows == 0 { self.end.column - self.start.column } else { self.end.column })
     }
 }
 

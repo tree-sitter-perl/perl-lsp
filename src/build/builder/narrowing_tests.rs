@@ -1472,6 +1472,14 @@ fn a_postfix_guard_closing_an_arm_reads_the_write_before_it() {
     assert_ne!(fa_type_at(src, "$buf", Point::new(8, 29)), Some(InferredType::Undef));
 }
 
+/// A file whose last sub ends it, with no newline after: the write still
+/// binds the sub's lexical, so the join past it holds the untouched value.
+#[test]
+fn a_write_in_a_file_with_no_trailing_newline_still_joins() {
+    let src = "package P;\nsub f {\n    my ($c) = @_;\n    my $x = 1;\n    $x = 'a' if $c;\n    $x;\n}";
+    assert_ne!(fa_type_at(src, "$x", Point::new(5, 4)), Some(InferredType::String));
+}
+
 /// An arm closed by `X = … if G` comes out written or untouched: where G
 /// fails, the value read is the one from before the statement.
 #[test]
