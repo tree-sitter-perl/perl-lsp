@@ -332,6 +332,24 @@ impl<'t> SyntaxForest<'t> {
         self.lift(node)?.prev_sibling().map(|p| p.ts())
     }
 
+    /// Whether `node` is the last element of `parent`
+    /// (`crate::cst::last_element(parent) == Some(node)`), read off the
+    /// structure: O(depth of a paren around `node`) plus the trivia after it,
+    /// where the element walk scans every child of `parent`.
+    pub(crate) fn is_last_element(&self, parent: Node<'t>, node: Node<'t>) -> bool {
+        let Some(mut child) = self.lift(node) else { return false };
+        if child.parent().is_none_or(|p| p.ts().id() != parent.id()) {
+            return false;
+        }
+        // `node` may be the value a redundant paren holds: climb to the
+        // child `parent` itself holds.
+        while let Some(p) = child.parent_raw().filter(|p| p.ts().id() != parent.id()) {
+            child = p;
+        }
+        std::iter::successors(child.next_sibling(), |n| n.next_sibling())
+            .all(|n| !n.ts().is_named() || super::is_trivia(n.ts()))
+    }
+
     /// Strict ancestors of `node`, nearest first.
     pub(crate) fn ancestors(&self, node: Node<'t>) -> impl Iterator<Item = Node<'t>> + '_ {
         self.lift(node).into_iter().flat_map(|n| n.ancestors()).map(|n| n.ts())
@@ -453,6 +471,13 @@ impl<'a, 't> SyntaxNode<'a, 't> {
     /// Strict ancestors, nearest first.
     pub(crate) fn ancestors(&self) -> impl Iterator<Item = SyntaxNode<'a, 't>> {
         std::iter::successors(self.parent(), |n| n.parent())
+    }
+    /// The next child of the same parent: the node just past this one's
+    /// subtree in preorder — O(1), never a scan of the parent's children.
+    pub(crate) fn next_sibling(&self) -> Option<SyntaxNode<'a, 't>> {
+        let parent = self.entry().parent;
+        let next = self.entry().end;
+        (parent != NO_PARENT && next < self.at(parent).entry().end).then(|| self.at(next))
     }
     /// The previous child of the same parent: the node just before this one
     /// in preorder, climbed back up to the parent's level — O(depth), never

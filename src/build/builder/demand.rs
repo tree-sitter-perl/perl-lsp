@@ -54,7 +54,7 @@ impl<'a> Builder<'a> {
                 // A comma list hands its own demand to its last value; in
                 // scalar demand the others are evaluated and dropped.
                 Kind::ListExpression | Kind::ParenthesizedExpression => {
-                    let last = crate::cst::last_element(parent).is_some_and(|l| l == node);
+                    let last = self.syntax.is_last_element(parent, node);
                     match self.call_demand(parent)? {
                         SiteDemand::Is(CallDemand::List) => return list,
                         d if last => return Some(d),
@@ -108,7 +108,7 @@ impl<'a> Builder<'a> {
     /// of its block: a `do` / `eval` block, or a `map` / `grep` / `sort`
     /// callback.
     fn block_value_holder(&self, stmt: Node<'a>) -> Option<Node<'a>> {
-        let block = self.syntax.parent(stmt).filter(|b| b.is(Kind::Block) && crate::cst::last_element(*b) == Some(stmt))?;
+        let block = self.syntax.parent(stmt).filter(|b| b.is(Kind::Block) && self.syntax.is_last_element(*b, stmt))?;
         let holder = self.syntax.parent(block)?;
         match holder.kind_of() {
             Kind::DoExpression | Kind::EvalExpression => Some(holder),
@@ -156,7 +156,7 @@ impl<'a> Builder<'a> {
     fn ends_deref_block(&self, stmt: Node<'a>) -> bool {
         self.syntax
             .parent(stmt)
-            .filter(|b| b.is(Kind::Block) && crate::cst::last_element(*b) == Some(stmt))
+            .filter(|b| b.is(Kind::Block) && self.syntax.is_last_element(*b, stmt))
             .and_then(|b| self.syntax.parent(b))
             .is_some_and(|holder| holder.is(Kind::Varname))
     }
@@ -173,7 +173,7 @@ impl<'a> Builder<'a> {
         let mut stmt = stmt;
         loop {
             let Some(block) = self.syntax.parent(stmt) else { return false };
-            if !block.is(Kind::Block) || crate::cst::last_element(block) != Some(stmt) {
+            if !block.is(Kind::Block) || !self.syntax.is_last_element(block, stmt) {
                 return false;
             }
             let Some(holder) = self.syntax.parent(block) else { return false };

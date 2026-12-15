@@ -154,6 +154,27 @@ impl<'a> Builder<'a> {
     /// at the escape span — the modeled form of escape widening: once
     /// the reference is out of our sight, any key may have been
     /// written, which is exactly what a dynamic-key write claims.
+    /// Whether an escape of `binding` at `node` must be recorded, noting it.
+    /// One recorded escape stands for every later one, unless it sits in an
+    /// arm that always leaves: the join past that arm takes it away.
+    pub(super) fn first_escape_of(&mut self, binding: crate::model::file_analysis::Binding, node: Node<'a>) -> bool {
+        if self.escape_recorded.contains(&binding) {
+            return false;
+        }
+        // Any arm around the escape that leaves drops it at its join, not
+        // only the innermost one: `if ($a) { if ($b) { f(\%h) } return }`.
+        // Keyed by the innermost leaving arm, so a second escape inside an
+        // outer leaving arm, past an inner one, still counts.
+        let leaving = &mut self.leaving_arms;
+        let arm = super::control::find_arm_around(self.syntax, self.source, node, super::control::ArmBound::Sub, |arm| {
+            *leaving.entry(arm.id()).or_insert_with(|| always_leaves(arm))
+        });
+        match arm {
+            Some(arm) => self.escape_in_leaving_arm.insert((binding, arm.id())),
+            None => self.escape_recorded.insert(binding),
+        }
+    }
+
     pub(super) fn record_escape_write(&mut self, var_text: String, node: Node<'a>) {
         let span = node_to_span(node);
         self.key_writes.push(crate::model::file_analysis::KeyWrite {
@@ -1249,4 +1270,21 @@ impl<'a> Builder<'a> {
             .ok()
             .map(str::to_string)
     }
+}
+
+/// An arm whose last statement leaves (`return`, `goto`, `next`/`last`/
+/// `redo`), so control never reaches its end. A throw or exit through a
+/// call is the effect lane's, decided at query time, so an arm ending in
+/// one is taken to run to its end here, and its escape still stands for
+/// later ones.
+fn always_leaves(arm: Node<'_>) -> bool {
+    let last = match arm.kind_of() {
+        Kind::Block => crate::cst::last_element(arm),
+        _ => Some(arm),
+    };
+    let last = last.map(|s| match s.kind_of() {
+        Kind::ExpressionStatement => crate::cst::nth_element(s, 0).unwrap_or(s),
+        _ => s,
+    });
+    last.is_some_and(|e| matches!(e.kind_of(), Kind::ReturnExpression | Kind::GotoExpression | Kind::LoopexExpression))
 }
