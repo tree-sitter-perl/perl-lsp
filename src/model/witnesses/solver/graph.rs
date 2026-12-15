@@ -882,6 +882,13 @@ impl Store {
         // a moved slot by another cell than before (`at`), and that cell may
         // lag the old one in the rounds, never at the end
         let mut unmono: Vec<(N, Val, Val, u64)> = vec![];
+        // A join cell evaluated before takes only the members that moved
+        // since (its value already holds the rest): exact on meanings, as
+        // Lean's Solver/Incremental.lean proves, and the I1 check at the
+        // end evaluates every cell whole against the settled store.
+        let incremental = !full && !check_mono;
+        let mut joined_at: HashMap<N, (u64, Vec<N>)> = HashMap::default();
+        let mut moved_at: HashMap<N, u64> = HashMap::default();
         let mut rounds = 0u64;
         loop {
             rounds += 1;
@@ -903,7 +910,23 @@ impl Store {
                 if !self.live(c) {
                     continue;
                 }
-                let (op, read, keyed) = self.eval_logged(c);
+                let (op, read, keyed) = match (&self.core.ops[c as usize], incremental) {
+                    (Op::Join(set), true) => {
+                        let members: Vec<N> = set.iter().map(|&b| self.core.resolve(b)).collect();
+                        let op = match joined_at.get(&c) {
+                            Some((at, before)) => self.core.join_members(&self.vals, c, members.iter().copied().filter(|m| {
+                                !before.contains(m) || moved_at.get(m).is_some_and(|k| k >= at)
+                            })),
+                            None => self.core.join_members(&self.vals, c, members.iter().copied()),
+                        };
+                        let mut read = members.clone();
+                        read.sort_unstable();
+                        read.dedup();
+                        joined_at.insert(c, (rounds, members));
+                        (op, read, vec![])
+                    }
+                    _ => self.eval_logged(c),
+                };
                 rd.note(&self.core.frozen, c, read, keyed);
                 if check_mono {
                     if let Some(p) = last_op.get(&c) {
@@ -925,6 +948,7 @@ impl Store {
             }
             // a cell made this round is evaluated in it, and is the SCC's from now on
             for m in made..self.core.ops.len() {
+                moved_at.insert(m as N, rounds);
                 if self.live(m as N) {
                     pos.insert(m as N, cells.len());
                     cells.push(m as N);
@@ -937,6 +961,7 @@ impl Store {
             }
             let mut woken: Vec<N> = vec![];
             for (c, v) in &pending {
+                moved_at.insert(*c, rounds);
                 rd.wake(*c, changed_keys(&self.vals[*c as usize], v).as_deref(), &mut woken);
                 self.commit(*c, v.clone());
             }
@@ -956,7 +981,7 @@ impl Store {
         }
         self.judge_mono(unmono);
         if cfg!(any(test, debug_assertions)) {
-            self.check_idempotent(&cells);
+            self.check_idempotent(&cells, !incremental);
         }
         self.close_rounds(&cells, roots, &rd.deps);
         self.core.stats.rounds += rounds;
@@ -966,7 +991,7 @@ impl Store {
     /// I1 (Lean, identity laws): one more evaluation of every cell against
     /// the settled store makes no cell and moves no value, ids included.
     /// With every cell a site this is the equality stop the rounds test.
-    fn check_idempotent(&mut self, cells: &[N]) {
+    fn check_idempotent(&mut self, cells: &[N], whole: bool) {
         let made = self.core.ops.len();
         for &c in cells {
             if !self.live(c) {
@@ -978,7 +1003,22 @@ impl Store {
             self.core.join_into(&mut acc, &op);
             assert!(acc == now, "a settled cell {c} moved on one more evaluation: {now:?} -> {acc:?}");
         }
-        assert_eq!(self.core.ops.len(), made, "one more evaluation of a settled store made cells");
+        if whole {
+            assert_eq!(self.core.ops.len(), made, "one more evaluation of a settled store made cells");
+        } else {
+            // A join taken whole folds its members one by one, and the
+            // partial slot joins the fold passes through are cells of their
+            // own; rounds that join only the moved members never pass
+            // through them. Such a cell is no part of any settled value.
+            let held: HashSet<N> = cells.iter().flat_map(|&c| self.core.get(&self.vals, c).arms.iter().flat_map(|a| a.slots()).map(|s| s.n).collect::<Vec<_>>()).collect();
+            for m in made..self.core.ops.len() {
+                assert!(
+                    matches!(self.core.ops[m], Op::Join(_)) && !held.contains(&(m as N)),
+                    "one more evaluation of a settled store made a cell a value holds: n{m} {:?}",
+                    self.core.ops[m]
+                );
+            }
+        }
     }
 
     /// `op_c(S)`, the cells the evaluation read whole, and the cells it
@@ -1126,7 +1166,7 @@ impl Store {
             }
         }
         if cfg!(any(test, debug_assertions)) {
-            self.check_idempotent(&cells);
+            self.check_idempotent(&cells, true);
         }
         self.close_rounds(&cells, roots, &rd.deps);
         self.core.stats.rounds += passes;
@@ -1858,6 +1898,19 @@ impl Core {
     /// `op_c(S)`: the cell's equation over the last round's values. It may
     /// make cells; one made this round reads as its own equation over `S`
     /// (`cur`), whose operands are older than it, so the reading ends.
+    /// `Op::Join` at `c` over just `members` (resolved), as `eval` would
+    /// fold them; the reads go unlogged, the caller names the whole set.
+    fn join_members(&mut self, vals: &[Val], c: N, members: impl Iterator<Item = N>) -> Val {
+        self.stats.evals += 1;
+        self.cell_evals[c as usize] += 1;
+        let mut acc = Val::default();
+        for b in members {
+            let x = self.cur_unlogged(vals, b);
+            self.join_into(&mut acc, &x);
+        }
+        self.norm(acc)
+    }
+
     fn eval(&mut self, vals: &[Val], c: N) -> Val {
         self.stats.evals += 1;
         self.cell_evals[c as usize] += 1;
