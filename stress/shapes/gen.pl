@@ -94,3 +94,10 @@ for my $n (2, 3, 60) {
     $out .= "sub seqs { my \$self = shift;\n" . join('', map { "    return [ $_, \$self->seqs ] if \$self->{$_};\n" } 0 .. $n - 1) . "    return [];\n}\n";
     emit('ManyUnions', $out);
 }
+
+# One sub of N call statements: each call asks whether it ends its block,
+# which must not cost a walk over the block.
+{
+    my $n = 12000;
+    emit('ManyCalls', "sub f { return \$_[0] }\nsub body { my \$self = shift;\n" . join('', map { "    f($_);\n" } 1 .. $n) . "    return f(0);\n}\n");
+}
