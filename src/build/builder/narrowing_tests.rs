@@ -385,6 +385,15 @@ fn optional_blessed_narrows_to_inner() {
 }
 
 #[test]
+fn a_failed_blessed_test_proves_nothing() {
+    // An unblessed ref fails `blessed` too: the `else` arm is not `undef`.
+    let fa = build_fa(
+        "package P; use Scalar::Util qw(blessed);\nsub f {\n    my $r = Foo->new;\n    if (blessed $r) { 1 }\n    else { $r->go }\n}",
+    );
+    assert_eq!(invocant_class_of(&fa, "go").as_deref(), Some("Foo"));
+}
+
+#[test]
 fn a_defined_region_is_an_edge_to_its_read() {
     // The region holds the subject's read in the guard, stripped when
     // asked: no fold pass materializes the strip.

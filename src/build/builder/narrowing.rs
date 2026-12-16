@@ -127,11 +127,13 @@ pub(super) enum NarrowOp {
     /// the registry resolves when asked. The read sits in the guard, outside
     /// every region the guard decides, so it never reads its own narrowing.
     Defined { read: Span },
-    /// A subject tested for its own truth (`if ($x)`, `die unless $x`):
-    /// `undef` is false whatever an overload says, so where the test holds
-    /// the subject is defined, stated as `Defined`'s strip. A false value
-    /// may be defined (`0`, `''`), so it has no complement.
-    Truthy { read: Span },
+    /// A test that holds only on a defined subject but may fail on one:
+    /// its own truth (`if ($x)`, `die unless $x`; `undef` is false whatever
+    /// an overload says) or `blessed($x)`. Where it holds the subject is
+    /// defined, stated as `Defined`'s strip. Where it fails the subject may
+    /// still be defined (`0`, `''`, an unblessed ref), so it has no
+    /// complement, and it says nothing about definedness to D3/D4.
+    ImpliesDefined { read: Span },
     /// The tag a [`NarrowSubject::TagOf`] holds equals this literal.
     TagEq(String),
     /// The type-constraint value `constraint` holds admitted the subject:
@@ -148,14 +150,14 @@ pub(super) enum NarrowOp {
 }
 
 impl NarrowOp {
-    /// The op for the region where the guard is FALSE. Only `defined`/
-    /// `blessed` have a representable complement — the subject is `undef`
+    /// The op for the region where the guard is FALSE. Only `defined` has
+    /// a representable complement — the subject is `undef`
     /// there. "Not a class" (`isa`/`ref-eq` negated) has no positive
     /// target, so it self-suppresses (`None` → emit nothing, wide type
     /// wins). See `docs/adr/flow-narrowing.md` negative-polarity rows.
     fn negated(&self) -> Option<NarrowOp> {
         match self {
-            NarrowOp::To(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Truthy { .. } | NarrowOp::Admits { .. } => None,
+            NarrowOp::To(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::ImpliesDefined { .. } | NarrowOp::Admits { .. } => None,
             NarrowOp::Defined { .. } => Some(NarrowOp::To(InferredType::Undef)),
         }
     }
@@ -163,13 +165,13 @@ impl NarrowOp {
     /// The region holds the guard's read without its `undef`, so the read
     /// carries a witness.
     fn strips_undef(&self) -> bool {
-        matches!(self, NarrowOp::Defined { .. } | NarrowOp::Truthy { .. })
+        matches!(self, NarrowOp::Defined { .. } | NarrowOp::ImpliesDefined { .. })
     }
 
     /// The region holds a projection of the guard's read, so the read
     /// carries a witness.
     fn reads_its_subject(&self) -> bool {
-        matches!(self, NarrowOp::Defined { .. } | NarrowOp::Truthy { .. } | NarrowOp::Admits { .. })
+        matches!(self, NarrowOp::Defined { .. } | NarrowOp::ImpliesDefined { .. } | NarrowOp::Admits { .. })
     }
 
     /// The region's value as a witness payload, for an op that states one
@@ -178,7 +180,7 @@ impl NarrowOp {
         use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
         match self {
             NarrowOp::To(ty) => Some(WitnessPayload::InferredType(ty)),
-            NarrowOp::Defined { read } | NarrowOp::Truthy { read } => Some(WitnessPayload::Projected {
+            NarrowOp::Defined { read } | NarrowOp::ImpliesDefined { read } => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Expr(read),
                 step: ProjectionStep::Defined,
             }),
@@ -462,7 +464,7 @@ fn recognize_atom<'a>(builder: &Builder<'a>, cond: Node<'a>) -> Option<GuardFact
         }
         kind if is_subject_node_kind(kind) => Some(GuardFact {
             subject: builder.narrow_subject_of(cond)?,
-            op: NarrowOp::Truthy { read: node_to_span(cond) },
+            op: NarrowOp::ImpliesDefined { read: node_to_span(cond) },
             asserts_when_true: true,
             read: cond,
         }),
@@ -525,9 +527,9 @@ fn recognize_defined_guard<'a>(builder: &Builder<'a>, call: Node<'a>, source: &[
     })
 }
 
-/// `blessed $x` / `blessed($x)` → strip `Optional` off the subject (v1
-/// treats `blessed` as `defined`'s strip; the extra "is an object"
-/// precision has no lattice target yet).
+/// `blessed $x` / `blessed($x)` → strip `Optional` off the subject where
+/// it holds (the extra "is an object" precision has no lattice target
+/// yet); where it fails the subject may be any unblessed value.
 fn recognize_blessed_guard<'a>(builder: &Builder<'a>, call: Node<'a>) -> Option<GuardFact<'a>> {
     let (via, arg) = builder.ref_tag_call(call)?;
     if via != crate::model::file_analysis::RefTagFn::Blessed {
@@ -535,7 +537,7 @@ fn recognize_blessed_guard<'a>(builder: &Builder<'a>, call: Node<'a>) -> Option<
     }
     Some(GuardFact {
         subject: builder.narrow_subject_of(arg)?,
-        op: NarrowOp::Defined { read: node_to_span(arg) },
+        op: NarrowOp::ImpliesDefined { read: node_to_span(arg) },
         asserts_when_true: true,
         read: arg,
     })
@@ -652,7 +654,7 @@ impl<'a> Builder<'a> {
     /// Narrow an `if` / `elsif`* / `else` chain. Each arm runs only when its
     /// own condition holds (positive narrowing) AND every preceding
     /// condition fell through (cumulative negation). Only representable
-    /// negations survive — `defined`/`blessed` complement to `Undef`, while
+    /// negations survive — `defined` complements to `Undef`, while
     /// `isa`/`ref-eq` have no positive complement (stay wide). The `else`
     /// arm is pure cumulative negation; an `elsif` arm combines its own
     /// guard with the priors' negation. A chain with no `else` has an
@@ -775,9 +777,9 @@ impl<'a> Builder<'a> {
                 // What it proves is a fold answer; D3/D4 read the prior
                 // type at the guard, which a tag guard has no subject for.
                 NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } => continue,
-                // A truth test is no definedness test: `if ($n)` on a
-                // number that is always defined still decides something.
-                NarrowOp::Truthy { .. } => continue,
+                // A truth or `blessed` test is no definedness test: `if
+                // ($n)` on a number always defined still decides something.
+                NarrowOp::ImpliesDefined { .. } => continue,
                 // A container token's guard: the reftype it tests.
                 NarrowOp::Admits { needs, .. } => GuardPredicate::IsType(match needs.rep {
                     crate::model::witnesses::RefRep::Hash => InferredType::HashRef,

@@ -278,17 +278,18 @@ already says the write may not have run.
 ## Polarity and the negative lattice
 
 `GuardFact { subject, op, asserts_when_true, read }`; `op` is
-`NarrowOp::To(T)` (`isa`/`ref-eq`), `Defined { read }` (`defined`/`blessed`) or
-`Truthy { read }` (the subject as its own condition: `if ($x)`, `die unless
-$x`). The region a
+`NarrowOp::To(T)` (`isa`/`ref-eq`), `Defined { read }` (`defined`) or
+`ImpliesDefined { read }` (a test only a defined subject passes, though a
+defined one may fail it: the subject as its own condition, `if ($x)`, `die
+unless $x`, and `blessed($x)`). The region a
 guard dominates either asserts the guard TRUE or FALSE;
 `op_for_region(holds)` returns the fact's op when polarity matches, else
 `op.negated()`. `To(_).negated()` is `None` ("not Foo" has no positive
 lookup target → emit nothing, stay wide); `Defined.negated()` is
-`To(Undef)`; `Truthy.negated()` is `None`. `undef` is false whatever an
+`To(Undef)`; `ImpliesDefined.negated()` is `None`. `undef` is false whatever an
 overload says, so a true subject is defined (the same strip as `defined`),
-but a false one may be `0` or `''`, so a failed truth test proves nothing,
-and D3/D4 never judge one. So the `defined`-family negatives (`else` of `if (defined
+but a false one may be `0` or `''` (an unblessed ref, for `blessed`), so a
+failed test proves nothing, and D3/D4 never judge one. So the `defined`-family negatives (`else` of `if (defined
 $x)`, `return if defined $x`, `unless (defined $x)`) narrow to the bottom
 `Undef`, lighting up the early-exit rows **for free** through the
 existing polarity plumbing. `narrow_block_guard` walks the whole
@@ -465,7 +466,7 @@ a subject only when every arm of `$ref`'s value names the same one.
 
 ## `defined`/`blessed` strip as an edge to the guard's read
 
-A `defined`/`blessed` guard's region holds `Projected { base: Expr(read),
+A `defined`/`blessed`/truth guard's region holds `Projected { base: Expr(read),
 step: Defined }` on the subject's place, minted at walk time like any other
 region fact and cut at the same rebinds and disturbances. `read` is the
 subject as the guard reads it; the walker types that read
