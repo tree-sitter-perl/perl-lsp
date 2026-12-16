@@ -82,6 +82,9 @@ fn a_constructor_whose_parent_is_unseen_builds_its_receiver_or_anything() {
     for src in [
         "package Orphan;\nour @ISA = ('Unseen::Base');\nsub new {\n  my $self = shift->SUPER::new;\n  return $self;\n}\n1;\n",
         "package Orphan;\nsub new {\n  my ($class, %p) = @_;\n  my $self = $class->SUPER::new(%p);\n  return $self;\n}\n1;\n",
+        // A use as a hash says what the object is made of, never which
+        // class blessed it.
+        "package Orphan;\nour @ISA = ('Unseen::Base');\nsub new {\n  my $self = shift->SUPER::new;\n  $self->{k} = 1;\n  return $self;\n}\n1;\n",
     ] {
         let fa = build_fa(src);
         let t = fa.sub_return_type_at_arity("new", None).expect("typed");
