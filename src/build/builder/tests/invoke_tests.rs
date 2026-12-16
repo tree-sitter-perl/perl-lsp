@@ -75,12 +75,22 @@ fn a_spread_argument_leaves_the_arity_unknown() {
     assert_eq!(class(returns("my $k = Kid->new; my @v; return $k->name(@v);")), None);
 }
 
+/// A parent constructor nothing here declares returns what it returns: the
+/// receiver's class, or anything.
 #[test]
-fn a_constructor_whose_parent_is_unseen_still_builds_its_receiver() {
-    let src = "package Orphan;\nour @ISA = ('Unseen::Base');\nsub new {\n  my $self = shift->SUPER::new;\n  return $self;\n}\n1;\n";
-    let fa = build_fa(src);
-    let t = fa.sub_return_type_at_arity("new", None);
-    assert_eq!(class(t).as_deref(), Some("Orphan"));
+fn a_constructor_whose_parent_is_unseen_builds_its_receiver_or_anything() {
+    for src in [
+        "package Orphan;\nour @ISA = ('Unseen::Base');\nsub new {\n  my $self = shift->SUPER::new;\n  return $self;\n}\n1;\n",
+        "package Orphan;\nsub new {\n  my ($class, %p) = @_;\n  my $self = $class->SUPER::new(%p);\n  return $self;\n}\n1;\n",
+        // A use as a hash says what the object is made of, never which
+        // class blessed it.
+        "package Orphan;\nour @ISA = ('Unseen::Base');\nsub new {\n  my $self = shift->SUPER::new;\n  $self->{k} = 1;\n  return $self;\n}\n1;\n",
+    ] {
+        let fa = build_fa(src);
+        let t = fa.sub_return_type_at_arity("new", None).expect("typed");
+        assert!(t.receiver_is_open(), "{t:?}");
+        assert!(t.receiver_arms().iter().any(|a| a.class_name() == Some("Orphan")), "{t:?}");
+    }
 }
 
 #[test]

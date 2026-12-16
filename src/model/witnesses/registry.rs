@@ -6764,12 +6764,6 @@ impl ReducerRegistry {
         let seed = (!others.is_empty())
             .then(|| crate::model::file_analysis::join_all(&others, &crate::model::file_analysis::Unordered))
             .flatten();
-        // A head inside another loop's joins that loop's system: no depth
-        // bound.
-        let pass = match (join, seed) {
-            (Some(join), Some(seed)) => Some((join, seed)),
-            _ => None,
-        };
         // An arm already answered that holds the head's name (a remembered
         // answer read round the loop) is an arm of the head's equation like
         // the recurring ones: it sits in the seed, and reads what they read.
@@ -6784,6 +6778,23 @@ impl ReducerRegistry {
                 out.iter().enumerate().filter(|(_, w)| matches!(&w.payload, WitnessPayload::InferredType(t) if reaches(t))).map(|(i, _)| i).collect()
             }
             None => Vec::new(),
+        };
+        // The entry: an answered arm that does not come back round the loop.
+        // A head with none (every answered arm holds its own name, as when
+        // the entry read was cut) is `x = x ⊔ pass x`, whose least value is
+        // nothing: never the head's value (Lean `entry_needed`). It reads the
+        // top round the loop, as a head the solver cannot take does.
+        let has_entry = out.iter().enumerate().any(|(i, w)| {
+            !holds_head.contains(&i) && matches!(&w.payload, WitnessPayload::InferredType(t) if t.is_known())
+        });
+        if seed.is_some() && !has_entry {
+            crate::util::ghost_stats::count("solver.head.fallback.no_entry");
+        }
+        // A head inside another loop's joins that loop's system: no depth
+        // bound.
+        let pass = match (join, seed) {
+            (Some(join), Some(seed)) if has_entry => Some((join, seed)),
+            _ => None,
         };
         let resolved: Vec<Option<InferredType>> = match pass {
             None => {
@@ -7182,10 +7193,18 @@ impl ReducerRegistry {
         let constructs = matches!(callee, Callee::Method { constructs: true, .. });
         // An invocant leaves its method as the object this call passed.
         let found = found.map(|t| settle_invocant(t, &recv, q.context));
+        // A constructor no class here answers for still blesses into the
+        // class it dispatched on. Through SUPER, the parent that would run is
+        // one nothing here declares, and what it returns is its own to say:
+        // the class, or anything (`Selenium::Remote::Driver::new` in a class
+        // whose parent is loaded at run time).
+        let unseen_parent = matches!(callee, Callee::Method { lookup: Lookup::Super { .. }, .. });
         found.or_else(|| {
-            constructs
-                .then(|| recv?.class_name().map(|c| InferredType::ClassName(c.to_string())))
-                .flatten()
+            let class = constructs.then(|| recv?.class_name().map(|c| InferredType::ClassName(c.to_string()))).flatten()?;
+            Some(match unseen_parent {
+                true => crate::model::file_analysis::join(&class, &InferredType::Unknown, class_order(q)),
+                false => class,
+            })
         })
     }
 

@@ -977,11 +977,37 @@ impl WitnessReducer for FrameworkAwareTypeFold {
         // loop's test reads the value its head join lands right where the
         // test starts. A write lands past its RHS, so no use in the RHS ties
         // it.
-        if matches!(plain_type, Some(InferredType::Unknown | InferredType::Open(_)))
-            && last_observation_at.is_some()
-            && last_observation_at >= plain_type_at
-        {
-            plain_type = None;
+        // What the uses say the value is: the latest rep, else what a
+        // scalar context makes of it.
+        let used_as = rep_obs
+            .or(bless_rep)
+            .map(|r| match r {
+                Rep::Hash => InferredType::HashRef,
+                Rep::Array => InferredType::ArrayRef,
+                Rep::Code => InferredType::CodeRef { return_edge: None },
+                Rep::Scalar => InferredType::String,
+            })
+            .or_else(|| {
+                (re.then_some(InferredType::Regexp))
+                    .or_else(|| num.then_some(InferredType::Numeric))
+                    .or_else(|| str_.then_some(InferredType::String))
+            });
+        // Only the `…` yields: the arms an open value names stay standing
+        // beside what the use makes of the rest (`String|…` matched as a
+        // string is `String`). An object stays open: a use says what it is
+        // made of, never which class blessed it (`C|…` read as a hash, where
+        // C's unseen parent made it, is still `C|…`).
+        if last_observation_at.is_some() && last_observation_at >= plain_type_at {
+            match &plain_type {
+                Some(InferredType::Unknown) => plain_type = None,
+                Some(InferredType::Open(known)) if **known == InferredType::Unknown => plain_type = None,
+                Some(open @ InferredType::Open(known)) => {
+                    let object = known.receiver_arms().iter().any(|a| a.class_name().is_some());
+                    let rest = if object { open } else { &**known };
+                    plain_type = used_as.as_ref().map(|u| crate::model::file_analysis::join(rest, u, class_order(q)));
+                }
+                _ => {}
+            }
         }
 
         if let Some(b) = branded {
@@ -1029,25 +1055,9 @@ impl WitnessReducer for FrameworkAwareTypeFold {
             return ReducedValue::Type(t);
         }
 
-        // No class evidence, no plain type — project rep observations.
-        if let Some(r) = rep_obs.or(bless_rep) {
-            return ReducedValue::Type(match r {
-                Rep::Hash => InferredType::HashRef,
-                Rep::Array => InferredType::ArrayRef,
-                Rep::Code => InferredType::CodeRef { return_edge: None },
-                Rep::Scalar => InferredType::String,
-            });
-        }
-
-        // Scalar-context observations.
-        if re {
-            return ReducedValue::Type(InferredType::Regexp);
-        }
-        if num {
-            return ReducedValue::Type(InferredType::Numeric);
-        }
-        if str_ {
-            return ReducedValue::Type(InferredType::String);
+        // No class evidence, no plain type — project the uses.
+        if let Some(t) = used_as {
+            return ReducedValue::Type(t);
         }
 
         // A write that retired something and was never displaced is the

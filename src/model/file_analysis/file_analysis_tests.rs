@@ -2672,7 +2672,12 @@ fn constructor_slot_write_through_an_inherited_new_types_the_read() {
     let child_src = "package Child;\nour @ISA = ('Parent');\nsub new {\n    my ($class) = @_;\n    my $obj = $class->SUPER::new();\n    $obj->{conn} = My::Conn->new;\n    return $obj;\n}\nsub go {\n    my ($self) = @_;\n    my $x = $self->{conn};\n}\n1;\n";
     let mut parser = crate::build::builder::create_parser();
     let tree = parser.parse(child_src, None).unwrap();
-    let fa = crate::build::builder::build(&tree, child_src.as_bytes());
+    // The child is a project file like any other: the parent's `new` runs
+    // `$self->init` on the child, whose parents the index answers.
+    let fa = idx.insert_workspace_for_test(
+        std::path::PathBuf::from("/fake/Child.pm"),
+        crate::build::builder::build(&tree, child_src.as_bytes()),
+    );
 
     let t = fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point { row: 11, column: 0 }), Some(&idx));
     assert_eq!(t, Some(InferredType::ClassName("My::Conn".into())));
