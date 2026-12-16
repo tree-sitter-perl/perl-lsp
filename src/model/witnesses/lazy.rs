@@ -10,7 +10,7 @@ use crate::model::file_analysis::InferredType;
 /// so a question asked under other binders lays another term.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LazyRhs {
-    /// The bag the write is in (its address and generation): only a chase
+    /// The bag the write is in (`registry::lazy_bag_key`): only a chase
     /// over that bag, unchanged since, can force the term.
     pub bag: (usize, u64),
     pub expr: WitnessAttachment,

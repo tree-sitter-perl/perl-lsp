@@ -3538,6 +3538,16 @@ thread_local! {
     static PASS_NAMES: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
 }
 
+/// Which bag a lazy right side reads: its generation, which names its
+/// content, so a copy of the bag (an analysis moved or cloned between laying
+/// and forcing) is the same bag; an unstamped bag only by where it lives.
+fn lazy_bag_key(bag: &WitnessBag) -> (usize, u64) {
+    match bag.generation() {
+        0 => (bag as *const _ as usize, 0),
+        generation => (0, generation),
+    }
+}
+
 impl ReducerRegistry {
     pub fn new() -> Self {
         Self { reducers: Vec::new() }
@@ -5735,9 +5745,9 @@ impl ReducerRegistry {
     /// (`LazyRhs`), typed only when a read opens the slot, or typed now where
     /// the write's value decides structure (`docs/adr/lazy-right-sides.md`).
     /// Typed now: a write that moves positions or names keys by its value
-    /// (push, merge, splice), and any write a solver system holds by name
+    /// (push, merge, splice), any write a solver system holds by name
     /// (onto a pass, or under a binder that names one), which the system
-    /// takes whole.
+    /// takes whole, and a right side the bag states outright.
     fn laid_value(
         &self,
         bag: &WitnessBag,
@@ -5759,14 +5769,20 @@ impl ReducerRegistry {
         }
         // A right side that answers nothing is a value nothing names: the
         // slot holds the top, as a forced term that answers nothing does.
-        if solved() || !lazy_rhs_on() {
+        // A right side the bag states outright (a literal) has no chase to
+        // put off.
+        let stated = || {
+            let ws = bag.for_attachment(&v.expr);
+            !ws.is_empty() && ws.iter().all(|w| matches!(w.payload, WitnessPayload::InferredType(_)))
+        };
+        if solved() || !lazy_rhs_on() || stated() {
             return Some(self.written_value(bag, q, state, v).unwrap_or(InferredType::Unknown));
         }
         // The term carries the binders it reads under, so the answer laying
         // it depends on all of them.
         let (point, receiver, args) = (q.point(), q.receiver().clone(), q.args().clone());
         Some(InferredType::Lazy(Box::new(super::LazyRhs {
-            bag: (bag as *const _ as usize, bag.generation()),
+            bag: lazy_bag_key(bag),
             expr: v.expr.clone(),
             slot: v.slot,
             point,
@@ -5782,7 +5798,7 @@ impl ReducerRegistry {
     /// answers in its own frame. A term from another bag than the one being
     /// chased answers the top: every value crossing a bag is forced first.
     fn force_lazy(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, l: &super::LazyRhs) -> InferredType {
-        if l.bag != (bag as *const _ as usize, bag.generation()) {
+        if l.bag != lazy_bag_key(bag) {
             debug_assert!(false, "a lazy right side crossed its bag unforced");
             crate::util::ghost_stats::count("lazy_rhs.foreign_bag");
             return InferredType::Unknown;
