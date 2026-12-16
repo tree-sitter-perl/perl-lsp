@@ -1177,6 +1177,9 @@ impl<'a> Builder<'a> {
                 continue; // truncated to nothing
             };
             let subject = pn.subject.subject().clone();
+            if subject.is_variable() && matches!(pn.fact, RegionFact::Guard(NarrowOp::Defined { .. } | NarrowOp::Truthy { .. })) {
+                self.partition_guards.push((subject.clone(), region));
+            }
             if let RegionFact::Use { needs, .. } = &pn.fact {
                 let held = |(p, n, r): &(Place, crate::model::witnesses::UseNeeds, Span)| {
                     *p == subject && n == needs && r.start <= region.start && region.end <= r.end

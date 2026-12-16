@@ -204,6 +204,20 @@ group whole when its outermost frame closes. There are no rounds. A group
 the solver cannot take answers its body with its own name read as the top
 (`registry::bailed`), the same whichever question reached it first.
 
+### A guard on another carried variable
+
+`my ($k, $v); for (...) { if (defined $k) { $v->{name} } $k = ...; $v = {...} }`
+reads `$v` only on passes after one that set `$k`, so its entry (undef)
+never reaches the guard. Where a guard proves a variable the loop carries
+defined (`defined $k`, a truth test), and neither it nor another carried
+`$v` is written in the pass before the guard, `$v` inside the guarded
+region reads a second view of its head (`JoinRole::HeadDefined`): the same
+arms, each a `KeyedArm` that stands only where the key, read at the arm's
+own point, is not surely undef. This is trace partitioning on the key's
+definedness (formalisms `Solver/Partition.lean`). A `$v` written inside
+the region keeps the whole head: its partitioned and plain halves would be
+one system round the loop, which a per-place head does not take.
+
 ### Safe cuts
 
 Three rules skip rounds whose answer is known without running them, or

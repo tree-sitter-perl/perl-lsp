@@ -256,6 +256,12 @@ pub enum JoinRole {
     /// the place holds what it held where the body was made, its parts
     /// open. Kept at the END for bincode variant-index stability.
     WritesOpen,
+    /// A loop head read where a guard proves another loop-carried variable
+    /// defined: only the head's arms on which that variable may be defined
+    /// (each a `WitnessPayload::KeyedArm`), trace partitioning on the key's
+    /// definedness (formalisms `Solver/Partition.lean`). Kept at the END
+    /// for bincode variant-index stability.
+    HeadDefined,
 }
 
 /// The question a `Member` attachment asks of its member.
@@ -583,7 +589,7 @@ impl WitnessPayload {
             | WitnessPayload::Receives { .. }
             | WitnessPayload::MayBe(_) => false,
             WitnessPayload::Gated { arm, .. } => arm.as_ref().is_some_and(|a| a.is_windowed()),
-            WitnessPayload::WhereIsa { arm, .. } | WitnessPayload::ArgWritten { arm, .. } => arm.is_windowed(),
+            WitnessPayload::WhereIsa { arm, .. } | WitnessPayload::ArgWritten { arm, .. } | WitnessPayload::KeyedArm { arm, .. } => arm.is_windowed(),
             WitnessPayload::Demanded(d) => d.arm.is_windowed(),
             WitnessPayload::ScalarOf { .. } => true,
         }
@@ -641,8 +647,8 @@ impl WitnessPayload {
                 }
             }
             WitnessPayload::WhereIsa { arm, .. } => arm.for_each_attachment_mut(f),
-            WitnessPayload::ArgWritten { call, arm } => {
-                f(call);
+            WitnessPayload::ArgWritten { call: key, arm } | WitnessPayload::KeyedArm { key, arm } => {
+                f(key);
                 arm.for_each_attachment_mut(f);
             }
             WitnessPayload::Demanded(d) => d.arm.for_each_attachment_mut(f),
@@ -699,7 +705,7 @@ impl WitnessPayload {
                     arm.for_each_span_mut(f)
                 }
             }
-            WitnessPayload::WhereIsa { arm, .. } | WitnessPayload::ArgWritten { arm, .. } => arm.for_each_span_mut(f),
+            WitnessPayload::WhereIsa { arm, .. } | WitnessPayload::ArgWritten { arm, .. } | WitnessPayload::KeyedArm { arm, .. } => arm.for_each_span_mut(f),
             WitnessPayload::Demanded(d) => {
                 if let ScalarReads::Of(s) = &mut d.reads {
                     f(s);
@@ -1056,6 +1062,11 @@ pub enum WitnessPayload {
     /// writes past the use still land. Kept at the END for bincode
     /// variant-index stability.
     Used(UseNeeds),
+    /// `arm`, standing only where `key` read at the witness's point may be
+    /// defined: an arm on which it is surely undef cannot reach the region
+    /// a `defined key` guard decides. Kept at the END for bincode
+    /// variant-index stability.
+    KeyedArm { key: WitnessAttachment, arm: Box<WitnessPayload> },
 }
 
 /// What a caller does with a call's value: Perl's context. Closed, and

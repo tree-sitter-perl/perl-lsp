@@ -6259,6 +6259,7 @@ impl ReducerRegistry {
                     | WitnessPayload::Receives { .. }
                     | WitnessPayload::Demanded(_)
                     | WitnessPayload::ScalarOf { .. }
+                    | WitnessPayload::KeyedArm { .. }
                     | WitnessPayload::ArgWritten { .. }
             )
         });
@@ -6282,6 +6283,17 @@ impl ReducerRegistry {
                 }
                 WitnessPayload::Demanded(d) => open_demanded(d, q.demand()),
                 WitnessPayload::ScalarOf { of, reads } => read_as_one_value(&WitnessPayload::Edge(of.clone()), *reads),
+                // An arm on which the key is surely undef never reaches the
+                // region its guard decides.
+                WitnessPayload::KeyedArm { key, arm } => {
+                    let key_q = q.derive(key).at(Some(ReadPoint::position(w.span.start))).with_arity(None).with_demand(None).with_args(CallArgs::default());
+                    let undef = state.in_opaque_frame(|state| match &*self.query_rec(bag, &key_q, state) {
+                        ReducedValue::Type(t) => matches!(t, InferredType::Undef | InferredType::Never),
+                        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
+                    });
+                    crate::util::ghost_stats::count(if undef { "partition.arm.dropped" } else { "partition.arm.kept" });
+                    (!undef).then(|| (**arm).clone())
+                }
                 WitnessPayload::TagGuard(g) => {
                     let tag_q = q.derive(&g.tag).at(Some(ReadPoint::position(w.span.start))).with_arity(None).with_demand(None).with_args(CallArgs::default());
                     let read = state.in_opaque_frame(|state| match &*self.query_rec(bag, &tag_q, state) {

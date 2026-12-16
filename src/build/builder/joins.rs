@@ -148,6 +148,10 @@ impl<'a> Builder<'a> {
         }
         let mut minted: HashSet<(Place, Span, JoinRole)> = HashSet::new();
         let mut witnesses: Vec<Witness> = Vec::new();
+        // Each loop's head join for each place it carries, for the
+        // partitioned heads below.
+        // In write order, so what they mint is in source order.
+        let mut heads: Vec<(Span, Place, BranchJoin)> = Vec::new();
 
         let assignments: Vec<_> = assignments
             .into_iter()
@@ -206,12 +210,21 @@ impl<'a> Builder<'a> {
                 // Held to the scope around the construct, so a sibling arm
                 // never sees them.
                 let scope = reach.joins_scope(&self.scopes, c.span, &joins);
+                if matches!(c.kind, ControlKind::Loop { .. }) {
+                    if let Some(h) = joins.iter().find(|j| j.role == JoinRole::Head) {
+                        if !heads.iter().any(|(of, p, _)| *of == c.span && *p == place) {
+                            heads.push((c.span, place.clone(), h.clone()));
+                        }
+                    }
+                }
                 self.mint(&var, scope, &place, joins, &proofs, &mut minted, &mut witnesses);
             }
 
             // A write in a callable to a variable outside it reaches the
             // variable past the callable as a `MayBe` (`body_joins`).
         }
+
+        witnesses.extend(self.partitioned_heads(&plan, &heads, &writes_of, &proofs));
 
         // A test changes nothing a place holds, so its joins never replace
         // a value: each holds as a region past its construct, and where it
@@ -248,6 +261,78 @@ impl<'a> Builder<'a> {
         for w in witnesses.into_iter().chain(body_facts) {
             self.push_witness(w);
         }
+    }
+
+    /// Trace partitioning on a loop-carried key's definedness (formalisms
+    /// `Solver/Partition.lean`): where a guard proves a variable `$g` the
+    /// loop carries defined, and neither `$g` nor another carried `$v` was
+    /// written in the pass before the guard, `$v` there reads only its
+    /// head's arms on which `$g` may be defined. A `$v` written inside the
+    /// region reads the partitioned head and flows round the loop into its
+    /// own arms: the two halves of its head would be one system, which the
+    /// per-place head does not take, so such a region keeps the whole head.
+    fn partitioned_heads(
+        &mut self,
+        plan: &JoinPlan<'_>,
+        heads: &[(Span, Place, BranchJoin)],
+        writes_of: &HashMap<Binding, Vec<Written>>,
+        proofs: &Proofs<'_>,
+    ) -> Vec<Witness> {
+        let guards = std::mem::take(&mut self.partition_guards);
+        let mut out = Vec::new();
+        let written_in = |p: &Place, over: Span| {
+            self.rebinds.earliest_in(p, over).is_some()
+                || writes_of.get(&p.root).is_some_and(|ws| ws.iter().any(|w| w.at >= over.start && w.at < over.end))
+        };
+        for (g, region) in &guards {
+            let Some(c) = plan
+                .arms_holding(region.start)
+                .map(|(c, _)| c)
+                .find(|c| matches!(c.kind, ControlKind::Loop { .. }) && contains(c.span, *region))
+            else {
+                continue;
+            };
+            if !heads.iter().any(|(of, p, _)| *of == c.span && p == g) {
+                continue;
+            }
+            // From the construct's start, not the head's land: a test or a
+            // C-style step that writes the key runs before the body the
+            // head lands at, and the key at the guard is then that write.
+            let before = Span { start: c.span.start, end: region.start };
+            if written_in(g, before) {
+                crate::util::ghost_stats::count("partition.skip.key_written");
+                continue;
+            }
+            for (_, v, vh) in heads.iter().filter(|(of, v, _)| *of == c.span && v != g) {
+                if written_in(v, before) {
+                    crate::util::ghost_stats::count("partition.skip.var_written");
+                    continue;
+                }
+                if written_in(v, Span { start: region.start, end: Point { row: region.end.row, column: region.end.column + 1 } })
+                    || writes_of.get(&v.root).is_some_and(|ws| ws.iter().any(|w| contains(*region, w.tokens)))
+                {
+                    crate::util::ghost_stats::count("partition.skip.var_written_inside");
+                    continue;
+                }
+                let hd = WitnessAttachment::Join { place: Box::new(v.clone()), of: c.span, role: JoinRole::HeadDefined };
+                let key = WitnessAttachment::Place(Box::new(g.clone()));
+                for mut w in join_arms(&hd, v, &vh.arms, proofs) {
+                    if matches!(w.payload, WitnessPayload::Edge(_)) {
+                        let arm = std::mem::replace(&mut w.payload, WitnessPayload::Reset);
+                        w.payload = WitnessPayload::KeyedArm { key: key.clone(), arm: Box::new(arm) };
+                    }
+                    out.push(w);
+                }
+                out.push(Witness {
+                    attachment: WitnessAttachment::Place(Box::new(v.clone())),
+                    source: WitnessSource::Builder(JOIN_SOURCE.into()),
+                    payload: WitnessPayload::Edge(hd),
+                    span: *region,
+                });
+                crate::util::ghost_stats::count("partition.minted");
+            }
+        }
+        out
     }
 
     /// The file's subs by name, for [`Self::local_callee`].
