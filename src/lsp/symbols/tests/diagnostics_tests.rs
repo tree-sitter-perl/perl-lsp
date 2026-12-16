@@ -1681,3 +1681,28 @@ fn a_death_in_a_callable_written_in_a_try_is_its_own() {
     let found: Vec<&Diagnostic> = diags.iter().filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "undef-deref")).collect();
     assert!(found.is_empty(), "{found:?}");
 }
+
+#[test]
+fn d6_a_use_its_own_statement_rebinds_holds_nothing_past_it() {
+    // The use reads `$item` as an array, and the statement then rebinds it
+    // to a hash: past the statement `$item` is what the rebind wrote.
+    // TODO(narrowing-cutoff-read-order): the same shape under a modifier
+    // (`$item = {..$item->[0]..} if ref($item) eq 'ARRAY'`) still reads
+    // `ArrayRef` on the bypass path from the guard's region, as before the
+    // use layer.
+    let src = r#"
+package Main;
+sub g {
+    my ($item) = @_;
+    $item = { label => $item->[0] };
+    return $item->{label};
+}
+sub h {
+    my ($n) = @_;
+    $n = $n->[0];
+    return $n->{k};
+}
+1;
+"#;
+    assert!(deref_shape_diags(src).is_empty(), "{:?}", deref_shape_diags(src));
+}
