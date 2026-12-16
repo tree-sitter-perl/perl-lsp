@@ -323,6 +323,20 @@ fn visited_key(bag: &WitnessBag, q: &ReducerQuery) -> VisitedKey {
     )
 }
 
+/// How much of an answer its reader reads. A value leaving its bag leaves
+/// no lazy right side behind: a `Whole` reader has every one typed; a
+/// `Top` reader keeps only what the answer's top decides (the classes it
+/// dispatches on, each arm's rep, undef and absence), so the right sides a
+/// container's slots hold are dropped instead of typed. Exact for that
+/// projection while normalisation decides an answer's top arms from their
+/// skeleton alone (`force_top_keeps_the_top` checks it). A `Top` answer is
+/// the reader's own: never stored where a `Whole` reader could read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Reads {
+    Whole,
+    Top,
+}
+
 /// A wrapper around a forced right side, joined again: a term that forced
 /// to the top leaves `Open(Unknown)` or `Optional(Unknown)` where the eager
 /// join made the top, and `Open(Open(x))` where it made `Open(x)`.
@@ -337,6 +351,68 @@ fn rejoin_forced(n: &InferredType) -> Option<InferredType> {
         }
         _ => None,
     }
+}
+
+/// `t` with every lazy right side typed by `force`; one that leaves a term
+/// standing reads the top.
+pub(super) fn force_each_with(t: InferredType, force: &mut dyn FnMut(&super::LazyRhs) -> InferredType) -> InferredType {
+    if !t.holds_lazy() {
+        return t;
+    }
+    let forced = t.rewrite(
+        &mut |n| match n {
+            InferredType::Lazy(l) => Some(force(l)),
+            _ => None,
+        },
+        &mut rejoin_forced,
+    );
+    match forced {
+        Some(f) if !f.holds_lazy() => f,
+        _ => InferredType::Unknown,
+    }
+}
+
+/// `t` with the lazy right sides it IS typed by `force` (a read that
+/// opened a slot): those at its top, through the wrappers a slot read
+/// adds, and none held inside a container.
+pub(super) fn force_top_with(t: InferredType, force: &mut dyn FnMut(&super::LazyRhs) -> InferredType) -> InferredType {
+    fn at_top(t: &InferredType) -> bool {
+        match t {
+            InferredType::Lazy(_) => true,
+            InferredType::Union(arms) => arms.iter().any(at_top),
+            InferredType::Open(t) | InferredType::Optional(t) | InferredType::Hopefully(t) => at_top(t),
+            _ => false,
+        }
+    }
+    if !at_top(&t) {
+        return t;
+    }
+    let forced = t.rewrite(
+        &mut |n| match n {
+            InferredType::Lazy(l) => Some(force(l)),
+            InferredType::Union(_) | InferredType::Open(_) | InferredType::Optional(_) | InferredType::Hopefully(_) => None,
+            // A container's slots stay lazy.
+            other => Some(other.clone()),
+        },
+        &mut rejoin_forced,
+    );
+    forced.unwrap_or(InferredType::Unknown)
+}
+
+/// `t`, whose top holds no lazy right side, with those its containers'
+/// slots hold read as the top: what a `Reads::Top` reader is handed.
+pub(super) fn drop_slot_lazies(t: InferredType) -> InferredType {
+    if !t.holds_lazy() {
+        return t;
+    }
+    t.rewrite(
+        &mut |n| match n {
+            InferredType::Lazy(_) => Some(InferredType::Unknown),
+            _ => None,
+        },
+        &mut rejoin_forced,
+    )
+    .unwrap_or(InferredType::Unknown)
 }
 
 /// Whether slot writes lay their right sides lazily (`LazyRhs`).
@@ -3646,7 +3722,7 @@ impl ReducerRegistry {
         let depth_cuts_before = QUERY_REC_TRUNCATIONS.with(|c| c.get());
         let budget_cuts_before = crate::util::query_budget::cuts();
         let outermost = !crate::util::query_budget::metering();
-        let (out, effect) = self.query_effect(bag, q);
+        let (out, effect) = self.query_effect(bag, q, Reads::Whole);
         let budget_cut = crate::util::query_budget::cuts() != budget_cuts_before;
         // A cut nested in another query stopped one frame of that query's,
         // which no consumer may keep, as it may keep no depth-capped one.
@@ -3679,9 +3755,14 @@ impl ReducerRegistry {
     /// bag) and the inheritance fallback (which crosses bags), closing
     /// mutual-inheritance loops that span files.
     pub fn query(&self, bag: &WitnessBag, q: &ReducerQuery) -> ReducedValue {
+        self.query_reading(bag, q, Reads::Whole)
+    }
+
+    /// `query` for a reader that reads `reads` of the answer.
+    pub fn query_reading(&self, bag: &WitnessBag, q: &ReducerQuery, reads: Reads) -> ReducedValue {
         // An invocant is a value of the chase and of the stored conclusions.
         // A reader outside gets the object its query named, or the class.
-        match self.query_effect(bag, q).0 {
+        match self.query_effect(bag, q, reads).0 {
             ReducedValue::Type(t) => ReducedValue::Type(settle_invocant(t, q.receiver(), q.context)),
             v => v,
         }
@@ -3698,7 +3779,7 @@ impl ReducerRegistry {
         (out, effect.sorted_exits())
     }
 
-    fn query_effect(&self, bag: &WitnessBag, q: &ReducerQuery) -> (ReducedValue, ChaseTrace) {
+    fn query_effect(&self, bag: &WitnessBag, q: &ReducerQuery, reads: Reads) -> (ReducedValue, ChaseTrace) {
         // A query with no scope open answers through one of its own, so a
         // slot read resolves the bucket's owners by the same index a scoped
         // query does: an index-free answer does not depend on where it is asked.
@@ -3734,7 +3815,7 @@ impl ReducerRegistry {
         // internal recursion threads `Arc` to avoid deep clones per hop.
         let out = match (*self.query_rec(bag, q, &mut state)).clone() {
             ReducedValue::Type(t) => {
-                let t = self.force_all(bag, q.context, &mut state, t);
+                let t = self.force_leaving(bag, q.context, &mut state, t, reads);
                 ReducedValue::Type(state.leaving(t))
             }
             out => out,
@@ -5850,6 +5931,15 @@ impl ReducerRegistry {
         t.unwrap_or(InferredType::Unknown)
     }
 
+    /// `t` as it leaves its bag for a reader that reads `reads` of it: with
+    /// no lazy right side in it.
+    pub(super) fn force_leaving(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType, reads: Reads) -> InferredType {
+        match reads {
+            Reads::Whole => self.force_all(bag, ctx, state, t),
+            Reads::Top => drop_slot_lazies(self.force_top(bag, ctx, state, t)),
+        }
+    }
+
     /// `t` with every lazy right side in it typed. A spent budget leaves
     /// none standing: the value reads the top (`opened`).
     pub(super) fn force_all(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
@@ -5874,44 +5964,14 @@ impl ReducerRegistry {
     }
 
     fn force_each(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
-        let forced = t.rewrite(
-            &mut |n| match n {
-                InferredType::Lazy(l) => Some(self.force_lazy(bag, ctx, state, l)),
-                _ => None,
-            },
-            &mut rejoin_forced,
-        );
-        match forced {
-            Some(f) if !f.holds_lazy() => f,
-            _ => InferredType::Unknown,
-        }
+        force_each_with(t, &mut |l| self.force_lazy(bag, ctx, state, l))
     }
 
     /// `t` with the lazy right sides it IS typed (a read that opened a
     /// slot): those at its top, through the wrappers a slot read adds, and
     /// none held inside a container.
     fn force_top(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
-        fn at_top(t: &InferredType) -> bool {
-            match t {
-                InferredType::Lazy(_) => true,
-                InferredType::Union(arms) => arms.iter().any(at_top),
-                InferredType::Open(t) | InferredType::Optional(t) | InferredType::Hopefully(t) => at_top(t),
-                _ => false,
-            }
-        }
-        if !at_top(&t) {
-            return t;
-        }
-        let forced = t.rewrite(
-            &mut |n| match n {
-                InferredType::Lazy(l) => Some(self.force_lazy(bag, ctx, state, l)),
-                InferredType::Union(_) | InferredType::Open(_) | InferredType::Optional(_) | InferredType::Hopefully(_) => None,
-                // A container's slots stay lazy.
-                other => Some(other.clone()),
-            },
-            &mut rejoin_forced,
-        );
-        forced.unwrap_or(InferredType::Unknown)
+        force_top_with(t, &mut |l| self.force_lazy(bag, ctx, state, l))
     }
 
     /// Each grown shape as the witness standing at its delta, on the place
