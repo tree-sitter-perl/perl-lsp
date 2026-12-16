@@ -4132,7 +4132,10 @@ impl ReducerRegistry {
             // A place's arms are its writes, and which write a read sees is
             // the window's to say; the flow joins already keep what an
             // untyped path leaves open there.
-            ReducedValue::Type(t) if untyped_arm && !t.is_never() && !q.attachment.is_temporal() => {
+            // Every typed arm leaving says nothing of the untyped one,
+            // which may come back with any value.
+            ReducedValue::Type(InferredType::Never) if untyped_arm && !q.attachment.is_temporal() => ReducedValue::None,
+            ReducedValue::Type(t) if untyped_arm && !q.attachment.is_temporal() => {
                 ReducedValue::Type(crate::model::file_analysis::join(&t, &InferredType::Unknown, class_order(q)))
             }
             v => v,
@@ -4143,6 +4146,11 @@ impl ReducerRegistry {
         // arm leaves yields no value (its effect says why), and a place or a
         // member written only by expressions that leave holds none. So it
         // never reaches a return type, a conclusion or the Surface.
+        // TODO(never-at-place-reads): a place read at a point no value
+        // reaches should answer `Never` so the use there says "this branch
+        // never runs"; kept `None` until the wrong-undef and dying-use
+        // reads it surfaces are fixed (Evergreen ObalkyKnih/OpenAthens,
+        // Znuny Mail::Internet/Type::Params). Owner: solver port thread.
         if matches!(&v, ReducedValue::Type(InferredType::Never)) && !q.attachment.is_evaluation() {
             return ReducedValue::None;
         }
@@ -6629,6 +6637,9 @@ impl ReducerRegistry {
                         // the read keeps whatever else it knows. An arm of a
                         // join knows nothing else, so there it is the value.
                         let projected = match step {
+                            // No value of the base is defined, so no value
+                            // reaches past the guard: the arm never runs.
+                            ProjectionStep::Defined if base_ty.is_undef() => Some(crate::model::file_analysis::InferredType::Never),
                             ProjectionStep::Defined if !base_ty.may_be_absent()
                                 && !matches!(&base_ty, crate::model::file_analysis::InferredType::Open(known) if known.may_be_absent())
                                 && !matches!(q.attachment, WitnessAttachment::Join { .. }) => None,

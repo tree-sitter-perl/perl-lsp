@@ -734,11 +734,14 @@ fn collect_diagnostics_once(
         // (`use_verdict`): every arm dies on it (a runtime die), some do (a
         // path that dies), or no value reaches it (the code never runs).
         // Open receivers claim nothing.
-        if options.deref_shape {
+        // A use no value reaches is dead code, said whatever the options:
+        // the guard around it already rules out every value it could have.
+        {
             let arms = |ts: &[InferredType]| ts.iter().map(|t| analysis.render_type(t)).collect::<Vec<_>>().join(" or ");
             use crate::model::file_analysis::UseVerdict;
             let found = match analysis.use_verdict(&site) {
                 UseVerdict::Takes => None,
+                UseVerdict::Dies(_) | UseVerdict::MayDie(_) if !options.deref_shape => None,
                 UseVerdict::Dies(dropped) => Some((
                     DiagnosticSeverity::WARNING,
                     codes::DEREF_SHAPE_MISMATCH,
@@ -752,9 +755,9 @@ fn collect_diagnostics_once(
                     None,
                 )),
                 UseVerdict::NeverRuns => Some((
-                    DiagnosticSeverity::HINT,
+                    DiagnosticSeverity::WARNING,
                     codes::NEVER_RUNS,
-                    format!("this never runs: no value of '{}' reaches it", site.receiver),
+                    format!("this branch never runs: no value of '{}' reaches here", site.receiver),
                     Some(vec![tower_lsp::lsp_types::DiagnosticTag::UNNECESSARY]),
                 )),
             };

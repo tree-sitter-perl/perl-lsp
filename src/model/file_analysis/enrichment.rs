@@ -1112,16 +1112,16 @@ impl FileAnalysis {
     /// strict 'refs'`, so there it dies on nothing.
     pub fn use_verdict(&self, site: &DerefSite) -> UseVerdict {
         use crate::model::witnesses::{RefRep, UndefAtUse, UseNeeds};
+        let ty = &site.receiver_ty;
+        if ty.is_never() {
+            return UseVerdict::NeverRuns;
+        }
         let rep = match site.form.demands_rep() {
             Some(RepKind::Hash) => RefRep::Hash,
             Some(RepKind::Array) => RefRep::Array,
             Some(RepKind::Code) => RefRep::Code,
             None => return UseVerdict::Takes,
         };
-        let ty = &site.receiver_ty;
-        if ty.is_never() {
-            return UseVerdict::NeverRuns;
-        }
         if ty.receiver_is_open() || !ty.is_known() {
             return UseVerdict::Takes;
         }
