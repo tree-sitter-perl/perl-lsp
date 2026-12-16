@@ -64,6 +64,9 @@ pub struct LanguageConventions {
     /// The variables the runtime defines, sigil-led, as source spells them:
     /// what a bare sigil completes to besides the file's own.
     runtime_variables: &'static [(&'static str, crate::model::builtins::VariableHome)],
+    /// The functions the runtime defines under a namespace no file declares,
+    /// by the namespace's name: what a qualified path into it completes to.
+    runtime_functions: fn(&str) -> Vec<&'static str>,
     /// The language's own word for an engine type tag (`Bool` → php
     /// `bool`); `None` keeps the engine's.
     type_display: fn(&str) -> Option<&'static str>,
@@ -123,8 +126,9 @@ pub enum FreeNameLookup {
 
 impl LanguageConventions {
     /// A pack language's: its declared lattice and type words. No pack
-    /// declares variables its runtime owns, so another language's `$_` is
-    /// an ordinary name.
+    /// declares variables or namespaces its runtime owns, so another
+    /// language's `$_` is an ordinary name and its `CORE` an ordinary
+    /// namespace.
     pub fn of_pack(
         lattice: LatticeRules,
         type_display: fn(&str) -> Option<&'static str>,
@@ -138,6 +142,7 @@ impl LanguageConventions {
             lattice,
             special_variable: no_special_variable,
             runtime_variables: &[],
+            runtime_functions: no_runtime_functions,
             type_display,
             back_reference: named_as_written,
             construction,
@@ -157,6 +162,12 @@ impl LanguageConventions {
     /// The variables the runtime defines (`$_`, `@ARGV`, `${^MATCH}`).
     pub fn runtime_variables(&self) -> &'static [(&'static str, crate::model::builtins::VariableHome)] {
         self.runtime_variables
+    }
+
+    /// The functions the runtime defines under `namespace` (`CORE::say`,
+    /// `builtin::true`); empty for a namespace the runtime does not own.
+    pub fn runtime_functions(&self, namespace: &str) -> Vec<&'static str> {
+        (self.runtime_functions)(namespace)
     }
 
     /// How a human surface spells the engine type tag `tag` in this
@@ -187,6 +198,10 @@ fn no_special_variable(_: &str) -> bool {
     false
 }
 
+fn no_runtime_functions(_: &str) -> Vec<&'static str> {
+    Vec::new()
+}
+
 /// The engine's tags are Perl's own words.
 fn engine_type_words(_: &str) -> Option<&'static str> {
     None
@@ -199,6 +214,7 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     lattice: LatticeRules::new(&[Subsumption::ObjectAbsorbsHash, Subsumption::BoolIntoNumeric, Subsumption::ClassNameIsClass]),
     special_variable: is_special_variable,
     runtime_variables: crate::model::builtins::PERL_VARIABLES,
+    runtime_functions: perl_runtime_functions,
     type_display: engine_type_words,
     back_reference: named_as_written,
     // `Foo->new` calls its constructor by name.
@@ -246,6 +262,7 @@ static UNREGISTERED: LanguageConventions =
         lattice: LatticeRules::new(&[]),
         special_variable: no_special_variable,
         runtime_variables: &[],
+        runtime_functions: no_runtime_functions,
         type_display: engine_type_words,
         back_reference: named_as_written,
         construction: ConstructionKey::Constructor,
@@ -629,18 +646,19 @@ pub fn qualifier_names_a_package(qualifier: &str) -> bool {
     !(qualifier.is_empty() || qualifier == "SUPER" || core)
 }
 
-/// Whether `package` holds Perl's built-in functions under their own names:
-/// `CORE` (`CORE::say`), and `CORE::GLOBAL`, where a module overrides one.
-pub fn names_the_builtins(package: &str) -> bool {
-    package
-        .strip_prefix("CORE")
-        .is_some_and(|rest| rest.is_empty() || rest.strip_prefix(PERL_SEP) == Some("GLOBAL"))
-}
-
-/// Whether `package` is Perl's `builtin` namespace (`builtin::true`), whose
-/// functions the interpreter defines (`model::builtins::BUILTIN_NAMESPACE_FUNCTIONS`).
-pub fn is_builtin_namespace(package: &str) -> bool {
-    package == "builtin"
+/// The functions Perl defines under `namespace`: its built-ins under their
+/// own names in `CORE` (`CORE::say`) and `CORE::GLOBAL` (where a module
+/// overrides one), and the `builtin` namespace's (`builtin::true`).
+fn perl_runtime_functions(namespace: &str) -> Vec<&'static str> {
+    let core =
+        namespace.strip_prefix("CORE").is_some_and(|rest| rest.is_empty() || rest.strip_prefix(PERL_SEP) == Some("GLOBAL"));
+    if core {
+        crate::model::builtins::builtin_functions().collect()
+    } else if namespace == "builtin" {
+        crate::model::builtins::BUILTIN_NAMESPACE_FUNCTIONS.to_vec()
+    } else {
+        Vec::new()
+    }
 }
 
 /// The compile-time tokens that name where they are written. Each is a value,
@@ -986,6 +1004,23 @@ mod tests {
         assert!(sub_flags(SymKind::Method, "new", &none).contains(F::CONSTRUCTOR));
         // a variable's name says nothing
         assert_eq!(sub_flags(SymKind::Variable, "_x", &none), F::empty());
+    }
+
+    /// `CORE`, `CORE::GLOBAL` and `builtin` are Perl's runtime namespaces;
+    /// a namespace another language spells the same is its own.
+    #[test]
+    fn runtime_namespaces_are_perls_own() {
+        use super::{conventions_of, PERL_CONVENTIONS};
+        for core in ["CORE", "CORE::GLOBAL"] {
+            let functions = PERL_CONVENTIONS.runtime_functions(core);
+            assert!(functions.contains(&"say") && functions.contains(&"push"), "{core}: {functions:?}");
+        }
+        let builtin = PERL_CONVENTIONS.runtime_functions("builtin");
+        assert!(builtin.contains(&"true") && !builtin.contains(&"say"), "{builtin:?}");
+        for other in ["COREX", "CORE::GLOBALS", "CORE::Foo", "Builtin", "main", ""] {
+            assert!(PERL_CONVENTIONS.runtime_functions(other).is_empty(), "{other:?}");
+        }
+        assert!(conventions_of("php").runtime_functions("CORE").is_empty());
     }
 
     #[test]

@@ -265,16 +265,10 @@ impl<'a> CandidateSet<'a> {
             });
         }
 
-        // `CORE::` and `builtin::` name functions Perl defines itself, which
-        // no file declares.
-        let builtins: Vec<&str> = if crate::model::conventions::names_the_builtins(package) {
-            crate::model::builtins::builtin_functions().collect()
-        } else if crate::model::conventions::is_builtin_namespace(package) {
-            crate::model::builtins::BUILTIN_NAMESPACE_FUNCTIONS.to_vec()
-        } else {
-            Vec::new()
-        };
-        for name in builtins {
+        // A namespace the runtime owns (`CORE::`, `builtin::`) holds
+        // functions no file declares.
+        let conventions = crate::model::conventions::conventions_of(&self.origin.language);
+        for name in conventions.runtime_functions(package) {
             if !seen.insert(name.to_string()) {
                 continue;
             }
