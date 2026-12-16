@@ -364,10 +364,13 @@ impl<'a> Builder<'a> {
         }
         let binding = binding(self);
         let span = node_to_span(call);
-        // A builtin writes what its row says; a sub, what its body states
-        // (`record_argument_aliases`), the top where nothing does.
+        // A builtin writes what its row says; a sub handed the variable
+        // itself, what its body states (`record_argument_aliases`). A sub
+        // handed a reference writes through it wherever the reference goes
+        // (`_decode(\my $value, ..)` storing `$$valueref = ..`), which no
+        // flag on its own arguments states: the top.
         let written = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
-        let written = match builtin {
+        let written = match builtin || by_ref {
             true => written,
             false => WitnessPayload::ArgWritten { call: WitnessAttachment::Expr(span), arm: Box::new(written) },
         };

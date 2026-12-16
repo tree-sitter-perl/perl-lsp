@@ -2784,6 +2784,18 @@ fn a_call_writes_the_variable_declared_in_its_arguments() {
     assert_ne!(t, Some(InferredType::Undef));
 }
 
+/// A sub handed a reference may write through it however it was written:
+/// `$$r = ...` on a shifted parameter names no argument of its own.
+#[test]
+fn a_sub_handed_a_reference_may_write_through_it() {
+    let fa = build_fa_from_source(
+        "sub fill {\n    my $r = shift;\n    $$r = {};\n    return;\n}\n\
+         sub f {\n    fill(\\my $v);\n    return $v;\n}\n1;\n",
+    );
+    let t = fa.inferred_type_via_bag_ctx("$v", crate::model::witnesses::ReadPoint::position(Point { row: 7, column: 4 }), None);
+    assert_ne!(t, Some(InferredType::Undef));
+}
+
 #[test]
 fn ref_of_an_unblessed_value_stays_a_string() {
     let fa = build_fa_from_source("my $h = {};\nmy $t = ref $h;\nmy $u = ref($h) || 'HASH';\n1;\n");
