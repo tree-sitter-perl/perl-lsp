@@ -366,12 +366,25 @@ impl<'v> JoinPlan<'v> {
         let mut plan = JoinPlan { view, leaves: vec![false; n], gates: vec![Vec::new(); n], arms, around, index, at_span, ends, arm_spans, aims };
         plan.mark_leaving();
         for &g in &view.gates {
-            let held = plan.holding_ix(g.start).find(|&i| contains(plan.arm_span(i), g));
-            if let Some(i) = held {
+            if let Some(i) = plan.holding_arm(g) {
                 plan.gates[i].push(g);
             }
         }
         plan
+    }
+
+    /// The innermost arm holding `s` that `s` runs in. A callable written
+    /// inside an arm (`f(sub { return 1 })`, `local $SIG{ALRM} = sub { die }`)
+    /// runs where it is called: its leaves, its calls and its throws are its
+    /// own, and the arm runs on past it.
+    fn holding_arm(&self, s: Span) -> Option<usize> {
+        let i = self.holding_ix(s.start).find(|&i| contains(self.arm_span(i), s))?;
+        (!self.in_callable_within(self.arm_span(i), s)).then_some(i)
+    }
+
+    /// Whether `s` sits in a callable's body written inside `arm`.
+    fn in_callable_within(&self, arm: Span, s: Span) -> bool {
+        self.view.bodies.iter().any(|b| contains(b.span, s) && contains(arm, b.span))
     }
 
     /// Marks every arm control never comes out of: one a leaving statement
@@ -384,11 +397,7 @@ impl<'v> JoinPlan<'v> {
             if matches!(self.aims[i], Aim::Through | Aim::Block(_)) {
                 continue;
             }
-            let held = self.holding_ix(l.span.start).find(|&i| contains(self.arm_span(i), l.span));
-            // A callable written inside the arm (`f(sub { return 1 })`) is
-            // left by its own `return`; the arm runs on past it.
-            let in_callable = |i: usize| view.bodies.iter().any(|b| contains(b.span, l.span) && contains(self.arm_span(i), b.span));
-            if let Some(i) = held.filter(|&i| !self.jumped_past(i, l.span) && !in_callable(i)) {
+            if let Some(i) = self.holding_arm(l.span).filter(|&i| !self.jumped_past(i, l.span)) {
                 self.mark_left(i);
             }
         }
@@ -413,7 +422,10 @@ impl<'v> JoinPlan<'v> {
             if !gone {
                 continue;
             }
-            let holder = self.holding_ix(c.span.start).find(|&i| self.arms[i].0 != k && contains(self.arm_span(i), c.span));
+            let holder = self
+                .holding_ix(c.span.start)
+                .find(|&i| self.arms[i].0 != k && contains(self.arm_span(i), c.span))
+                .filter(|&i| !self.in_callable_within(self.arm_span(i), c.span));
             if let Some(i) = holder.filter(|&i| !self.jumped_past(i, c.span)) {
                 self.mark_left(i);
             }
@@ -1057,7 +1069,7 @@ impl<'v> JoinPlan<'v> {
             .map(|k| k.span.start)
             .min();
         let from = rerun.unwrap_or(w);
-        self.view.raises.iter().any(|&r| contains(arm, r) && r.end > from)
+        self.view.raises.iter().any(|&r| contains(arm, r) && r.end > from && !self.in_callable_within(arm, r))
     }
 
     /// Whether try `c` catches what its body throws.

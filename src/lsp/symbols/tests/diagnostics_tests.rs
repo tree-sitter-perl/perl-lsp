@@ -1663,3 +1663,17 @@ fn a_call_write_in_an_arm_stays_in_its_arm() {
     let found: Vec<&Diagnostic> = diags.iter().filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "undef-deref")).collect();
     assert!(found.is_empty(), "{found:?}");
 }
+
+/// A callable written inside an arm runs where it is called: a `die` in
+/// its body neither ends the arm nor unwinds the `try` around it.
+#[test]
+fn a_death_in_a_callable_written_in_a_try_is_its_own() {
+    let src = "package E;\nsub r1 { my ($ses) = @_; my $bib; try { local $SIG{ALRM} = sub { die \"T\\n\" }; $bib = $ses->r; } catch { 1 }; return unless $bib; $bib->m; }\n\
+               sub r2 { my ($ses) = @_; my $bib; eval { my $f = sub { die 'x' }; $bib = $ses->r; }; return unless $bib; $bib->m; }\n\
+               sub r3 { my ($ses, $x) = @_; my $bib; if ($x) { my $f = sub { if ($ses) { return 1 } else { return 2 } }; $bib = $ses->r; } return unless $bib; $bib->m; }\n1;\n";
+    let analysis = parse_analysis(src);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = collect_diagnostics(&analysis, &module_index, Default::default());
+    let found: Vec<&Diagnostic> = diags.iter().filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "undef-deref")).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
