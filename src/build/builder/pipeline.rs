@@ -222,7 +222,7 @@ pub(super) fn flow_capture_table(
         .capture_names()
         .iter()
         .map(|n| match Capture::parse(n) {
-            Ok(c @ Capture::Flow(FlowCap::Target | FlowCap::Clear | FlowCap::Rebind | FlowCap::Source)) => Ok(c),
+            Ok(c @ Capture::Flow(FlowCap::Target | FlowCap::Clear | FlowCap::Rebind | FlowCap::Pass | FlowCap::Source)) => Ok(c),
             _ => Err(format!("`@{n}` is not a capture the flow minter reads")),
         })
         .collect()

@@ -230,10 +230,10 @@ impl<'a> Builder<'a> {
         self.push_constant(name, write.end_position(), Some(Folded::Callable(callable)), None, false);
     }
 
-    /// A loop's binding of `name`, one value per iteration, from the end of
-    /// `write` (its list).
-    pub(super) fn write_iteration(&mut self, name: &str, write: Node<'_>, values: Vec<String>) {
-        self.push_constant(name, write.end_position(), Some(Folded::Strings(values)), None, true);
+    /// A loop's binding of `name`, one value per iteration, from `at` (where
+    /// its body starts).
+    pub(super) fn write_iteration(&mut self, name: &str, at: Point, values: Vec<String>) {
+        self.push_constant(name, at, Some(Folded::Strings(values)), None, true);
     }
 
     /// `write_constant` for a scalar bound to exactly one string literal,

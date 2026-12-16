@@ -244,6 +244,10 @@ spelled! {
         /// A rebind with no direct inflowing value: a loop variable, which
         /// takes each element of the `Source` beside it in turn.
         Rebind = "rebind",
+        /// The body a `Rebind` is bound through: each pass binds it where
+        /// the body starts, so the list beside it reads the name around
+        /// the loop (Perl's `for my $x (LIST) BLOCK`).
+        Pass = "pass",
         /// The collection a loop iterates: its `Rebind` takes an element of
         /// it each pass (`foreach ($xs as $x)`, `for x in xs`).
         Element = "element",

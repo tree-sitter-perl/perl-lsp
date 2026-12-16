@@ -25,6 +25,7 @@ pub(super) struct FlowMatch<'t> {
     target: Option<Node<'t>>,
     clear: Option<Node<'t>>,
     rebind: Option<Node<'t>>,
+    pass: Option<Node<'t>>,
     source: Option<Node<'t>>,
 }
 
@@ -32,12 +33,13 @@ impl<'t> FlowMatch<'t> {
     /// A match's captures; `None` when it binds nothing.
     pub(super) fn of(caps: impl IntoIterator<Item = (Option<crate::build::query_extract::Capture>, Node<'t>)>) -> Option<Self> {
         use crate::build::query_extract::{Capture, FlowCap};
-        let mut m = FlowMatch { target: None, clear: None, rebind: None, source: None };
+        let mut m = FlowMatch { target: None, clear: None, rebind: None, pass: None, source: None };
         for (cap, node) in caps {
             match cap {
                 Some(Capture::Flow(FlowCap::Target)) => m.target = Some(node),
                 Some(Capture::Flow(FlowCap::Clear)) => m.clear = Some(node),
                 Some(Capture::Flow(FlowCap::Rebind)) => m.rebind = Some(node),
+                Some(Capture::Flow(FlowCap::Pass)) => m.pass = Some(node),
                 Some(Capture::Flow(FlowCap::Source)) => m.source = Some(node),
                 other => unreachable!("flow_query admits only the captures read here, not {other:?}"),
             }
@@ -1401,10 +1403,11 @@ impl<'a> Builder<'a> {
             }
             if let Some(loopvar) = caps.rebind {
                 if let (Ok(name), Some(src)) = (loopvar.utf8_text(self.source), caps.source) {
+                    let site = caps.pass.unwrap_or(loopvar);
                     self.push_flow_edge(
                         name.to_string(),
-                        loopvar,
-                        loopvar.start_position(),
+                        site,
+                        site.start_position(),
                         node_to_span(src),
                         crate::model::file_analysis::Extraction::Rebind,
                         false,

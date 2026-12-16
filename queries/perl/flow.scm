@@ -10,6 +10,7 @@
 ;   @flow.clear    a bind with no value (`my $x;`, `local $x`, `undef $x`):
 ;                  the name resets to undef
 ;   @flow.rebind   a loop variable, rebound to each element of its source
+;   @flow.pass     the body a rebind is bound through, from its start
 ;
 ; Names are the shared capture vocabulary (`query_extract::vocab::FlowCap`),
 ; read through `Capture::parse`: a misspelt capture fails the compile.
@@ -59,7 +60,9 @@
 (undef_expression
   (parenthesized_expression [(scalar) (array) (hash)] @flow.clear))
 
-; `foreach my $x (LIST)` — the loop var rebinds per element (element type TBD).
+; `foreach my $x (LIST) BLOCK` — the loop var rebinds per element as each
+; pass enters the block; the list reads the name around the loop.
 (for_statement
   variable: (scalar) @flow.rebind
-  list: (_) @flow.source)
+  list: (_) @flow.source
+  block: (_)? @flow.pass)
