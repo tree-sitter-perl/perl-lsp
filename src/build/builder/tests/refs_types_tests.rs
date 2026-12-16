@@ -2162,6 +2162,15 @@ fn the_path_that_skips_a_modified_statement_keeps_its_tests_writes() {
     assert!(ret.as_deref().is_some_and(|t| t.ends_with('…')), "{ret:?}");
 }
 
+/// A deref of a value that may be missing and holds nothing typed when it
+/// is there reads the empty container OR anything: never the empty one alone.
+#[test]
+fn a_deref_of_a_maybe_missing_untyped_value_is_not_empty() {
+    let fa = build_fa("sub f { my ($c) = @_; my $h = {}; $h->{a} = g() if $c; my $j = $h->{a}; my %k = %$j; return \\%k }\n");
+    let ret = fa.sub_return_type_at_arity("f", None).map(|t| format_type_shape(&t));
+    assert!(ret.as_deref().is_some_and(|t| t.contains('…')), "{ret:?}");
+}
+
 /// `ref`/`reftype`/`blessed` return a tag naming the variable they were
 /// asked of; comparing the tag to a literal guards that variable, whether
 /// the call is inline or its result was kept (`my $ref = ref $x`).
