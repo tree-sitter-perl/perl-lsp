@@ -1286,6 +1286,35 @@ fn fold_memo_probe(
     Ok(cached)
 }
 
+thread_local! {
+    /// The places whose call chains `read_call_chain_earliest_first` is
+    /// reading on this thread.
+    static CALL_CHAIN_READING: std::cell::RefCell<Vec<crate::model::file_analysis::Place>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// One place's chain being read; leaves the set however the read ends.
+struct ChainReading;
+
+impl ChainReading {
+    fn enter(place: &crate::model::file_analysis::Place) -> Self {
+        CALL_CHAIN_READING.with(|c| c.borrow_mut().push(place.clone()));
+        ChainReading
+    }
+}
+
+impl Drop for ChainReading {
+    fn drop(&mut self) {
+        CALL_CHAIN_READING.with(|c| c.borrow_mut().pop());
+    }
+}
+
+/// `PERL_LSP_CALL_CHAIN=0` reads a chain of call joins in the order it
+/// recurses, the A/B control for `read_call_chain_earliest_first`.
+fn call_chain_off() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var("PERL_LSP_CALL_CHAIN").is_ok_and(|v| v == "0"))
+}
+
 /// The generations a query on `bag` answers under, when an open memo may
 /// share it (`None` when no scope is open, or when the answer may depend on
 /// more than the scope pins).
@@ -6034,6 +6063,11 @@ impl ReducerRegistry {
                         WitnessAttachment::Join { .. } => Some(ReadPoint::position(w.span.start)),
                         _ => read.or_else(|| binding_scope_end(ctx, &place.root).map(ReadPoint::position)),
                     };
+                    if let WitnessAttachment::Join { place: of_place, role: super::JoinRole::Writes, .. } = q.attachment {
+                        if **of_place == **place && !call_chain_off() {
+                            self.read_call_chain_earliest_first(bag, ctx, q, place, w.span.start, state);
+                        }
+                    }
                     self.query_variable_place(bag, ctx, place, point, Some(q), state)
                 })
             }
@@ -6101,6 +6135,60 @@ impl ReducerRegistry {
                     state.in_opaque_frame(chase)
                 }
             }
+        }
+    }
+
+    /// Each call handed a variable lays a `Writes` join that reads the
+    /// variable as it was before the call, so a read past N such calls
+    /// recurses N joins deep and, past the depth cap, is cut off unanswered
+    /// and remembered nowhere. Reading the place at each earlier call first,
+    /// earliest first, leaves each answer in the query's memo, so every join
+    /// in the chain recurses one step. The reads are the ones the chain
+    /// makes; only their order changes.
+    fn read_call_chain_earliest_first(
+        &self,
+        bag: &WitnessBag,
+        ctx: &BagContext,
+        q: &ReducerQuery,
+        place: &crate::model::file_analysis::Place,
+        mut at: Point,
+        state: &mut QueryState,
+    ) {
+        const SHORT: usize = 16;
+        // The reads below are the chain's own, earliest first: each finds
+        // the one before it answered, so none walks this place's chain again.
+        if CALL_CHAIN_READING.with(|c| c.borrow().contains(place)) {
+            return;
+        }
+        let whole = WitnessAttachment::Place(Box::new(place.clone()));
+        let mut chain: Vec<Point> = Vec::new();
+        loop {
+            let Some(live) = bag.live_at(&whole, at) else { break };
+            let call_join = live.iter().rev().find_map(|w| match &w.payload {
+                WitnessPayload::Edge(j @ WitnessAttachment::Join { place: p, role: super::JoinRole::Writes, .. }) if **p == *place => Some(j),
+                _ => None,
+            });
+            let before = call_join.and_then(|j| {
+                bag.iter_attachment(j).find_map(|m| match &m.payload {
+                    WitnessPayload::Edge(WitnessAttachment::Place(p)) if **p == *place => Some(m.span.start),
+                    _ => None,
+                })
+            });
+            match before {
+                Some(b) if b < at => {
+                    chain.push(b);
+                    at = b;
+                }
+                _ => break,
+            }
+        }
+        if chain.len() < SHORT {
+            return;
+        }
+        crate::util::ghost_stats::count_by("call_chain.reads", chain.len() as u64);
+        let _reading = ChainReading::enter(place);
+        for &p in chain.iter().rev() {
+            self.query_variable_place(bag, ctx, place, Some(ReadPoint::position(p)), Some(q), state);
         }
     }
 
