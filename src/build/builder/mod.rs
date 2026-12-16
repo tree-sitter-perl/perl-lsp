@@ -291,10 +291,9 @@ struct Builder<'a> {
     /// addresses, with the plugin stating it.
     callback_contracts: std::collections::HashMap<String, Vec<(String, plugin::CallbackContract)>>,
     method_or_helper_subs: Vec<MethodOrHelperSub>,
-    /// Each straight-line or conditional `shift` of `@_` the walk saw, in
-    /// source order: `(sub scope, point after it, conditional)`, replayed
-    /// by `seed_arg_window`.
-    arg_head_consumes: Vec<(ScopeId, Point, bool)>,
+    /// Each `shift` of `@_` the walk saw, in source order: `(sub scope,
+    /// point after it, the arms it lies in)`, replayed by `seed_arg_window`.
+    arg_head_consumes: Vec<(ScopeId, Point, Vec<control::ArmAround>)>,
     /// The argument windows the walk saw a head for (a declared invocant):
     /// `(sub scope, where the window opens, its values)`, laid with the
     /// rest by `seed_arg_windows`.

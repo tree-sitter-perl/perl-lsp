@@ -390,7 +390,7 @@ impl WitnessAttachment {
         self.is_temporal()
             || matches!(
                 self,
-                WitnessAttachment::SymbolReturnArm(_) | WitnessAttachment::Member { aspect: MemberAspect::Holds, .. }
+                WitnessAttachment::SymbolReturnArm(_) | WitnessAttachment::BranchArm(_) | WitnessAttachment::Member { aspect: MemberAspect::Holds, .. }
             )
     }
     /// Whether this names the evaluation of an expression (its value as it
@@ -1632,6 +1632,12 @@ impl ProjectionStep {
             ProjectionStep::ArrayIndex(i) => match t.without_hope() {
                 InferredType::Sequence(seq) => !seq.element_at(*i, order).is_known(),
                 other => bare(other),
+            },
+            // A list assignment's `n`-th target off a list whose `n`-th value
+            // nothing types (`my ($fh) = cond ? ($x, 1) : ()`).
+            ProjectionStep::Slot(n) => match t.without_hope().spread(order) {
+                Some(seq) => !seq.element_at(*n as i32, order).is_known(),
+                None => matches!(t.without_hope(), InferredType::Unknown),
             },
             _ => false,
         }

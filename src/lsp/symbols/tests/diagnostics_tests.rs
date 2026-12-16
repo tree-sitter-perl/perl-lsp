@@ -1610,6 +1610,18 @@ fn a_declaration_written_through_or_kept_across_calls_is_not_undef() {
     assert!(found.is_empty(), "{found:?}");
 }
 
+/// An arm nothing types is still an arm: a ternary or a list of returns
+/// with one is open beside the others, never just the typed arm.
+#[test]
+fn an_untyped_arm_keeps_a_join_open() {
+    let src = "package P;\nsub m1 { my ($p) = @_; my $fh = ext(); if ($p) { return ($fh, $p); } return (); }\nsub u { my ($fh, $t) = m1('x'); $fh->close; }\nsub v { my ($j) = @_; my $r = $j ? ext($j) : {}; return $r->{csp}; }\n1;\n";
+    let analysis = parse_analysis(src);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = collect_diagnostics(&analysis, &module_index, Default::default());
+    let found: Vec<&Diagnostic> = diags.iter().filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unknown-hash-key" || c == "undef-deref")).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
 /// An untyped entry whose syntax can give a list — of a list written out or
 /// of a call's arguments — leaves the positions after it unknown, so no
 /// index past it reads a proven `undef`; one whose syntax gives one value

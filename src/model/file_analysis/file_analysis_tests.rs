@@ -2755,6 +2755,23 @@ fn ref_of_the_invocant_names_its_class() {
     assert_eq!(fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point { row: 16, column: 0 }), None), Some(InferredType::Numeric));
 }
 
+/// A `shift` in one arm of a construct that runs one arm is not seen from
+/// its other arm; past the construct it may have run, so the window is
+/// unknown there.
+#[test]
+fn a_shift_in_one_arm_is_not_seen_from_the_other() {
+    let fa = build_fa_from_source(
+        "package Doc;\nsub new {\n    my $x = ref $_[0] ? do { shift; undef } : shift; bless {}, $x;\n    my $y = shift;\n    return $x;\n}\n1;\n",
+    );
+    let names = |var: &str| -> Vec<String> {
+        fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row: 4, column: 0 }), None)
+            .map(|t| t.receiver_arms().iter().filter_map(|a| a.dispatch_name().map(str::to_string)).collect())
+            .unwrap_or_default()
+    };
+    assert_eq!(names("$x"), vec!["Doc".to_string()]);
+    assert!(names("$y").is_empty(), "{:?}", names("$y"));
+}
+
 #[test]
 fn ref_of_an_unblessed_value_stays_a_string() {
     let fa = build_fa_from_source("my $h = {};\nmy $t = ref $h;\nmy $u = ref($h) || 'HASH';\n1;\n");

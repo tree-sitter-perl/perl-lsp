@@ -1090,7 +1090,7 @@ impl WitnessReducer for BranchArmFold {
         match &w.payload {
             WitnessPayload::InferredType(_) => true,
             WitnessPayload::Fact { family, .. } => {
-                family == tags::FACT_UNDEF_ARM || family == tags::FACT_SHORT_CIRCUIT
+                family == tags::FACT_UNDEF_ARM || family == tags::FACT_SHORT_CIRCUIT || family == tags::FACT_UNTYPED_ARM
             }
             _ => false,
         }
@@ -1102,6 +1102,7 @@ impl WitnessReducer for BranchArmFold {
         // a distinct source at emission so this fold can prefer them.
         let mut fallback: Vec<InferredType> = Vec::new();
         let mut undef_arms = 0usize;
+        let mut untyped_arms = 0usize;
         // Whether this is a short-circuit, whether or not its arms typed.
         let mut short_circuit = false;
         for w in ws {
@@ -1111,6 +1112,9 @@ impl WitnessReducer for BranchArmFold {
                 WitnessPayload::InferredType(t) if is_fallback => fallback.push(t.clone()),
                 WitnessPayload::InferredType(t) => typed.push(t.clone()),
                 WitnessPayload::Fact { family, .. } if family == tags::FACT_UNDEF_ARM => undef_arms += 1,
+                // An arm nothing types is an arm: the registry leaves the
+                // join open beside it (`X|…`).
+                WitnessPayload::Fact { family, .. } if family == tags::FACT_UNTYPED_ARM => untyped_arms += 1,
                 WitnessPayload::Fact { family, .. } if family == tags::FACT_SHORT_CIRCUIT => short_circuit = true,
                 _ => {}
             }
@@ -1153,7 +1157,7 @@ impl WitnessReducer for BranchArmFold {
         }
         // Both arms must have contributed — the ≥2 rule guards a single
         // materialized arm from masquerading as agreement.
-        if typed.len() + undef_arms < 2 {
+        if typed.len() + undef_arms + untyped_arms < 2 || typed.is_empty() && undef_arms == 0 {
             return ReducedValue::None;
         }
         // The arms' join; an `undef` arm makes it `Optional`.

@@ -347,6 +347,48 @@ pub(super) fn find_arm_around<'t>(
     None
 }
 
+/// An arm a node lies in, with the construct holding it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ArmAround {
+    pub arm: Span,
+    pub construct: Span,
+    /// The construct runs exactly one of its arms (a branch's then and
+    /// else), so a point in another of its arms never sees this one run.
+    pub exclusive: bool,
+}
+
+/// Every arm around `node` up to its callable, innermost first.
+pub(super) fn arms_around<'t>(syn: &crate::cst::SyntaxForest<'t>, source: &[u8], node: Node<'t>) -> Vec<ArmAround> {
+    use tree_sitter::StreamingIterator;
+    let (query, caps) = ctl_query();
+    let mut cursor = tree_sitter::QueryCursor::new();
+    cursor.set_max_start_depth(Some(0));
+    let mut path = std::collections::HashSet::from([node.id()]);
+    let mut out: Vec<ArmAround> = Vec::new();
+    for p in syn.ancestors(node) {
+        let kind: Kind = p.kind_of();
+        if crate::cst::is_callable_boundary(kind) || kind == Kind::SourceFile {
+            break;
+        }
+        let mut it = cursor.matches(query, p, source);
+        while let Some(m) = it.next() {
+            for c in m.captures {
+                let cap = caps[c.index as usize];
+                let arm = crate::cst::ungrouped(c.node);
+                if !cap.is_arm() || !path.contains(&arm.id()) {
+                    continue;
+                }
+                let found = ArmAround { arm: crate::cst::node_to_span(arm), construct: crate::cst::node_to_span(p), exclusive: matches!(cap, CtlCap::Then | CtlCap::Else) };
+                if !out.contains(&found) {
+                    out.push(found);
+                }
+            }
+        }
+        path.insert(p.id());
+    }
+    out
+}
+
 /// One arm of an `if`/`unless` chain.
 #[derive(Clone, Copy)]
 pub(super) struct CondArm<'a> {
