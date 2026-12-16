@@ -213,6 +213,15 @@ impl InferredType {
                     _ => Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], Vec::new(), ListForm::Values),
                 })
             }
+            // A list beside `…` is that list or another of any length.
+            InferredType::Open(known) => {
+                let s = known.spread(order)?;
+                let any = Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], Vec::new(), ListForm::Values);
+                Some(match merge_seqs(&[&s, &any], order, &mut |_| {}) {
+                    InferredType::Sequence(m) => m,
+                    _ => any,
+                })
+            }
             InferredType::Pending { pass, so_far: None, .. } => {
                 super::recursion::asked_unsolved_at(*pass, "spread");
                 None
@@ -369,8 +378,16 @@ impl InferredType {
                 join_all(&values, order)
             }
             InferredType::Hopefully(inner) => inner.any_element(order),
+            // A collection beside `…` may hold anything more.
+            InferredType::Open(known) if known.is_collection() => {
+                Some(known.any_element(order).map_or(InferredType::Unknown, |e| join(&e, &InferredType::Unknown, order)))
+            }
             _ => None,
         }
+    }
+
+    fn is_collection(&self) -> bool {
+        matches!(self.without_hope(), InferredType::Sequence(_) | InferredType::HashWithKeys { .. })
     }
 
     /// Any of a collection's keys: a list's are its positions, a keyed
@@ -396,6 +413,12 @@ impl InferredType {
     pub fn spread_keys(&self, order: &dyn TypeOrder) -> Option<(Vec<(String, Option<Held>)>, Option<KeyRest>)> {
         match self.without_hope() {
             InferredType::HashWithKeys { keys, rest, .. } => Some((keys.to_vec(), rest.clone())),
+            // Beside `…` every known key may be missing and any other there.
+            InferredType::Open(known) => {
+                let (keys, _) = known.spread_keys(order)?;
+                let hoped = keys.into_iter().map(|(k, v)| (k, Some(Held::new(InferredType::hoped(v.as_ref().map_or(InferredType::Unknown, present)))))).collect();
+                Some((hoped, Some(KeyRest { key: Held::new(InferredType::Unknown), value: Held::new(InferredType::Unknown) })))
+            }
             InferredType::Sequence(seq) if order.holds(Subsumption::ListIntoMap) => seq.as_keyed(order).spread_keys(order),
             InferredType::Sequence(seq) => {
                 let slots: Vec<InferredType> = seq.slots().iter().map(present).collect();
@@ -479,6 +502,15 @@ impl InferredType {
             InferredType::HashWithKeys { keys, rest, .. } if hash => {
                 Some(InferredType::HashWithKeys { keys: keys.clone(), rest: rest.clone(), form: ListForm::Values })
             }
+            // A bare reference holds a container of any length and values.
+            InferredType::ArrayRef if !hash => {
+                Some(InferredType::Sequence(Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], Vec::new(), ListForm::Values)))
+            }
+            InferredType::HashRef if hash => Some(InferredType::HashWithKeys {
+                keys: SharedKeys::in_order(vec![]),
+                rest: Some(KeyRest { key: Held::new(InferredType::Unknown), value: Held::new(InferredType::Unknown) }),
+                form: ListForm::Values,
+            }),
             InferredType::Open(inner) => inner.dereferenced(hash).map(|t| InferredType::Open(Box::new(t))),
             InferredType::Hopefully(inner) => inner.dereferenced(hash).map(InferredType::hoped),
             _ => None,
@@ -703,6 +735,12 @@ impl InferredType {
     /// The list a list operator or view makes of this value, where this is
     /// what it is given; `None` where this says nothing of what it holds.
     pub fn list_op(&self, op: ListOp, pass: Option<&InferredType>, order: &dyn TypeOrder) -> Option<InferredType> {
+        // `T|…` is `T ⊔ Unknown`: the operator applies to what is known of
+        // it, and the list it makes stays open beside it.
+        if let InferredType::Open(known) = self.without_hope() {
+            let made = known.list_op(op, pass, order)?;
+            return Some(join(&made, &InferredType::Unknown, order));
+        }
         let values = || self.without_hope().spread(order);
         let seq = match op {
             ListOp::Map => {

@@ -444,16 +444,15 @@ has max_redirects   => sub { $ENV{MOJO_MAX_REDIRECTS} // 5 };
 has ioloop          => sub { My::IOLoop->new };
 ",
     );
-    // `$ENV{X} || 10` → the literal floor is Numeric even though the LHS
-    // env-hash access can't be typed.
+    // `$ENV{X} || 10` → the literal floor beside a left nothing types.
     assert_eq!(
         fa.sub_return_type_at_arity("connect_timeout", Some(0)),
-        Some(InferredType::Numeric),
+        Some(InferredType::Open(Box::new(InferredType::Numeric))),
         "|| fallback getter types to the literal floor"
     );
     assert_eq!(
         fa.sub_return_type_at_arity("max_redirects", Some(0)),
-        Some(InferredType::Numeric),
+        Some(InferredType::Open(Box::new(InferredType::Numeric))),
         "// fallback getter types to the literal floor"
     );
     // A non-`||` default (a class constructor) still types to the class —
