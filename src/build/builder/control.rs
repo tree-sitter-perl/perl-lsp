@@ -170,8 +170,11 @@ fn captured<'t, 's>(caps: impl IntoIterator<Item = (CtlCap, Node<'t>)>, source: 
             // `do`, as `field` would hand it over.
             let n = crate::cst::ungrouped(n);
             let span = super::node_to_span(n);
+            // An arm ends with its last statement; a bare block is its own
+            // arm, and as a construct it ends where it does.
             let tail = match n.kind_of() {
                 Kind::Block => n.elements().last().map_or(span.end, crate::cst::value_end),
+                Kind::BlockStatement if c.is_arm() => n.elements().last().map_or(span.end, crate::cst::value_end),
                 _ => crate::cst::value_end(n),
             };
             let text = match c {
@@ -327,6 +330,14 @@ pub(super) fn find_arm_around<'t>(
     cursor.set_max_start_depth(Some(0));
     // The climb so far: an arm lies on it when it is one of these nodes.
     let mut path = std::collections::HashSet::from([node.id()]);
+    // A construct that is its own arm (a bare block) holds itself.
+    let mut it = cursor.matches(query, node, source);
+    while let Some(m) = it.next() {
+        let own = m.captures.iter().find(|c| caps[c.index as usize].is_arm() && c.node.id() == node.id());
+        if let Some(c) = own.filter(|c| pick(c.node)) {
+            return Some(c.node);
+        }
+    }
     for p in syn.ancestors(node) {
         let kind: Kind = p.kind_of();
         if crate::cst::is_callable_boundary(kind) || kind == Kind::SourceFile || (bound == ArmBound::Block && kind == Kind::Block) {
@@ -336,7 +347,7 @@ pub(super) fn find_arm_around<'t>(
         while let Some(m) = it.next() {
             // The climb skips a redundant paren, so the arm is its value.
             let mut arms = m.captures.iter().filter(|c| caps[c.index as usize].is_arm()).map(|c| crate::cst::ungrouped(c.node));
-            if let Some(arm) = arms.find(|a| path.contains(&a.id())) {
+            if let Some(arm) = arms.find(|a| path.contains(&a.id()) || a.id() == p.id()) {
                 if pick(arm) {
                     return Some(arm);
                 }

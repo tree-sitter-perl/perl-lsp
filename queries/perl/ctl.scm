@@ -61,8 +61,9 @@
 (postfix_for_expression . (_) @ctl.loop.body list: (_)) @ctl.loop
 (statement_label label: (_) @ctl.label statement: [(loop_statement) (cstyle_for_statement) (for_statement)] @ctl.loop)
 
-; A bare block is a loop that runs once: `last` and `next` leave it.
-(block_statement) @ctl.block.next
+; A bare block is a loop that runs once: `last` and `next` leave it. It
+; tests nothing, so its body is itself.
+(block_statement) @ctl.block.next @ctl.loop.body
 
 ; ---- try ----
 ; `try` runs its block; where the block dies, its `catch`; past both, its

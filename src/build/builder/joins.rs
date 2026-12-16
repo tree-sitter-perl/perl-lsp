@@ -202,7 +202,7 @@ impl<'a> Builder<'a> {
                     ControlKind::Branch => plan.branch_joins(c, None, self.scopes[sid.0 as usize].span, span, writes),
                     ControlKind::Loop { .. } => plan.loop_joins(c, None, writes),
                     ControlKind::Try { .. } => plan.try_joins(c, None, writes),
-                    ControlKind::Block { .. } => continue,
+                    ControlKind::Block { .. } => plan.block_joins(c, None, writes),
                 };
                 // Held to the scope around the construct, so a sibling arm
                 // never sees them.
