@@ -2296,3 +2296,16 @@ fn a_use_in_the_right_side_ends_before_its_write() {
     assert!(ret("mk").is_some_and(|t| t.ends_with("|…") && t != "…"), "{:?}", ret("mk"));
     assert_eq!(ret("tail"), ret("mk"));
 }
+
+/// A call that may write a variable it was handed (`$_[0]` aliases it)
+/// rebinds it: a use before the call says nothing of what it holds after.
+#[test]
+fn a_use_ends_at_a_call_that_may_write_its_subject() {
+    let fa = build_fa(concat!(
+        "sub kept { my ($class, $opts) = @_; my $v = $opts->{x}; return $opts }\n",
+        "sub handed { my ($class, $opts) = @_; my $v = $opts->{x}; $class->setup($opts); return $opts }\n",
+    ));
+    let ret = |n: &str| fa.sub_return_type_at_arity(n, None).map(|t| format_type_shape(&t));
+    assert_eq!(ret("kept").as_deref(), Some("HashRef"));
+    assert_eq!(ret("handed").as_deref(), Some("HashRef|…"));
+}

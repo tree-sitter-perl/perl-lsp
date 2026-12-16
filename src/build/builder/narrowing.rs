@@ -1222,13 +1222,18 @@ impl<'a> Builder<'a> {
         self.emit_tag_narrowing_witnesses();
     }
 
-    /// Every FlowEdge target as a write of the whole variable it binds:
-    /// what cuts a fact about that variable short.
+    /// Every FlowEdge target as a write of the whole variable it binds,
+    /// and every call that may write a variable it was handed (its
+    /// out-write lands at the call's end): what cuts a fact about that
+    /// variable short.
     fn rebind_index(&self) -> PlaceDisturbanceIndex {
         let mut idx = PlaceDisturbanceIndex::default();
         for fe in &self.flow_edges {
             let (binding, _) = self.binding_of(&fe.target_name, fe.target_at, fe.target_scope);
             idx.add(fe.target_at, Access::Write, Place::variable(binding));
+        }
+        for (call, _, binding) in &self.call_writes {
+            idx.add(call.end_position(), Access::Write, Place::variable(binding.clone()));
         }
         idx.seal();
         idx
