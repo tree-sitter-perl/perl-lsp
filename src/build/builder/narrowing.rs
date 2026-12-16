@@ -1237,6 +1237,13 @@ impl<'a> Builder<'a> {
         for (call, _, binding) in &self.call_writes {
             self.add_rebind(&mut idx, *call, call.end_position(), Place::variable(binding.clone()));
         }
+        for (construct, start, names) in &self.topic_rebinds {
+            for name in *names {
+                let binding = self.binding_key_in(name, *start, self.scope_at_point(*start));
+                idx.add(*start, Access::Write, Place::variable(binding.clone()));
+                idx.add(construct.end_position(), Access::Write, Place::variable(binding));
+            }
+        }
         idx.seal();
         idx
     }

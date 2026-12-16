@@ -38,13 +38,10 @@ fn an_assignment_is_worth_the_value_it_stores() {
     ] {
         assert_eq!(class(returns(body)).as_deref(), Some("Bar"), "{body}");
     }
-    // `cache` answers `{}`, and a key a closed hash lacks reads nothing, so
-    // the left is untyped and the join stays open beside the floor.
-    // TODO(absent-key-read): the solver reads that key as absent, which
-    // `||` and `//` drop, leaving `Bar`.
-    let open_bar = crate::model::file_analysis::join(&InferredType::ClassName("Bar".into()), &InferredType::Unknown, &crate::model::file_analysis::Unordered);
+    // `cache` answers `{}`, and a key a closed hash lacks reads absent,
+    // which `||` and `//` drop, leaving the floor.
     for body in ["return cache->{k} ||= Bar->new;", "return cache->{k} //= Bar->new;", "cache->{k} ||= Bar->new"] {
-        assert_eq!(returns(body), Some(open_bar.clone()), "{body}");
+        assert_eq!(class(returns(body)).as_deref(), Some("Bar"), "{body}");
     }
     for (op, want) in [
         (".=", InferredType::String),
@@ -193,9 +190,9 @@ fn element_writes_extend_an_empty_hash() {
         ("my $h = {}; $h->{k} = Bar->new; return $h->{k};", Some("Bar")),
         ("my %h; $h{k} = Bar->new; return $h{k};", Some("Bar")),
         ("my %h = (); $h{k} = Bar->new; return $h{k};", Some("Bar")),
-        // TODO(absent-key-read): `Bar|…` until a key `{}` lacks reads absent.
-        ("my $h = {}; $h->{k} ||= Bar->new; return $h->{k};", None),
-        ("my $h = {}; $h->{k} //= Bar->new; return $h->{k};", None),
+        // A key `{}` lacks reads absent, so `||=` and `//=` take the RHS.
+        ("my $h = {}; $h->{k} ||= Bar->new; return $h->{k};", Some("Bar")),
+        ("my $h = {}; $h->{k} //= Bar->new; return $h->{k};", Some("Bar")),
         // A write the walk can't pin to one key may be to any key.
         ("my $h = {}; $h->{$_} = Bar->new for 1; return $h->{k};", Some("Bar")),
     ] {

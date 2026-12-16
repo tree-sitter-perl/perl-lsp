@@ -2224,17 +2224,9 @@ impl QueryState {
         }
         let result = self.read_settled(result, q);
         let ReducedValue::Type(t) = &result else { return Err(result) };
-        // The solver reads only its own types: every lazy right side the
-        // system holds is typed before it is read.
-        let held_lazy = |k: &u32| eng::aux_of(*k).is_some_and(|a| a.holds_lazy()) || eng::deferred_body(*k).is_some_and(|b| b.holds_lazy());
-        let result = match t.holds_lazy() || eng::system(name, t).iter().any(held_lazy) {
-            true => {
-                let t = reg.force_all(bag, q.context, self, t.clone());
-                eng::rewrite_system(name, &t, &mut |x| reg.force_all(bag, q.context, self, x));
-                ReducedValue::Type(t)
-            }
-            false => result,
-        };
+        // A lazy right side the system holds stays a term (`graph::Val::
+        // lazy_opened`): only a read that opens its slot types it, never the
+        // solve, so typing one never walks back into the system's cycle.
         let ReducedValue::Type(t) = &result else { return Err(result) };
         let holding = eng::aux_holding(name);
         // A frame that recurs outside any loop closes as its body's μ
@@ -3972,6 +3964,14 @@ impl ReducerRegistry {
                     }
                 }
                 None => result,
+            };
+            // A solved system carries lazy right sides as terms, so its
+            // answer, or a hold it settled, may be one at its top: typed here,
+            // once every frame it named is closed, as any slot read is.
+            let result = match result {
+                ReducedValue::Type(t) if q.forcing() => ReducedValue::Type(self.force_all(bag, q.context, state, t)),
+                ReducedValue::Type(t) => ReducedValue::Type(self.force_top(bag, q.context, state, t)),
+                v => v,
             };
             state.settle_invocant_read(q, &result);
             crate::util::query_budget::charge_bytes(answer_bytes(&result));
@@ -6792,11 +6792,17 @@ impl ReducerRegistry {
                         };
                         // An rvalue deref of a value that may hold no
                         // reference reads the empty container there too
-                        // (the arms above see only the defined part).
+                        // (the arms above see only the defined part). A
+                        // defined part nothing types derefs to anything, so
+                        // the empty container never answers for it alone.
                         let projected = match step {
                             ProjectionStep::Deref { hash } if base_ty.may_be_absent() => {
                                 let empty = crate::model::file_analysis::InferredType::empty_container(*hash);
-                                Some(match projected {
+                                let present = match projected {
+                                    None if base_ty.receiver_is_open() => Some(crate::model::file_analysis::InferredType::Unknown),
+                                    p => p,
+                                };
+                                Some(match present {
                                     Some(t) => crate::model::file_analysis::join(&t, &empty, class_order(q)),
                                     None => empty,
                                 })

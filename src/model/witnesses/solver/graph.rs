@@ -258,6 +258,11 @@ impl Arm {
         }
     }
 
+    /// A lazy right side's atom (`Val::lazy_opened`).
+    fn is_lazy(&self) -> bool {
+        matches!(self, Arm::Atom(x) if x.starts_with("{\"Lazy\""))
+    }
+
     fn is_hash_shaped(&self) -> bool {
         matches!(self, Arm::Hash { .. }) || matches!(self, Arm::Atom(a) if a == "HashRef")
     }
@@ -293,6 +298,17 @@ impl Val {
     /// absent and nothing else (a key that is never there)
     pub fn is_absent_only(&self) -> bool {
         !self.open && self.abs == Abs::Unproven && self.arms.is_empty()
+    }
+    /// A lazy right side (`LazyRhs`, spelled as an opaque atom) is a value
+    /// nobody has typed yet: carried as it is, but anything to whatever
+    /// looks into it, so a value holding one reads, narrows and takes
+    /// writes as an open one does. The term stays among the arms for the
+    /// read that opens its slot to type.
+    fn lazy_opened(&self) -> std::borrow::Cow<'_, Val> {
+        match !self.open && self.arms.iter().any(Arm::is_lazy) {
+            true => std::borrow::Cow::Owned(Val { open: true, ..self.clone() }),
+            false => std::borrow::Cow::Borrowed(self),
+        }
     }
 }
 
@@ -2265,6 +2281,10 @@ impl Core {
         if v.top {
             return true;
         }
+        // a value nobody typed yet may be anything a guard asks for
+        if v.arms.iter().any(Arm::is_lazy) {
+            return true;
+        }
         match g {
             Guard::Isa(c) => v.arms.iter().any(|a| matches!(a, Arm::Class(x) if x == c)),
             Guard::Atom(c) => v.arms.iter().any(|a| matches!(a, Arm::Atom(x) if x == c)),
@@ -2496,6 +2516,7 @@ impl Core {
             let arms = v.arms.iter().filter(|a| !matches!(a, Arm::Seq { form: 1, .. })).cloned().collect();
             return (self.norm(Val { arms, ..v.clone() }), vec![]);
         }
+        let v = &*v.lazy_opened();
         let mut out = Parts::default();
         if v.top {
             out.top();
@@ -2669,6 +2690,7 @@ impl Core {
     }
 
     fn project_val(&mut self, v: &Val, ps: &PStep, base: N) -> (Val, Vec<N>) {
+        let v = &*v.lazy_opened();
         let mut out = Parts::default();
         if matches!(ps, PStep::HashKey(_) | PStep::ArrayIndex(_)) {
             if v.abs.undef() {
@@ -2967,6 +2989,7 @@ impl Core {
     }
 
     fn write_val(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Val {
+        let v = &*v.lazy_opened();
         if let (Some(x), [h @ (Hop::Append | Hop::Prepend | Hop::AppendStar | Hop::PrependStar | Hop::Insert)]) = (vt, hops) {
             return self.write_spliced(vals, v, h, x, replaces, site);
         }

@@ -404,7 +404,7 @@ impl WitnessAttachment {
         self.is_temporal()
             || matches!(
                 self,
-                WitnessAttachment::SymbolReturnArm(_) | WitnessAttachment::Member { aspect: MemberAspect::Holds, .. }
+                WitnessAttachment::SymbolReturnArm(_) | WitnessAttachment::BranchArm(_) | WitnessAttachment::Member { aspect: MemberAspect::Holds, .. }
             )
     }
     /// Whether this names the evaluation of an expression (its value as it

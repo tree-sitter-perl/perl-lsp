@@ -578,7 +578,7 @@ my $open = { %$config, extra => 'x' };
         "nested literal rides the value slot: {:?}",
         db_ty,
     );
-    assert!(cfg.key_value("typo").is_none(), "closed shape: unknown key is no key");
+    assert_eq!(cfg.key_value("typo"), Some(Some(InferredType::Undef)), "closed shape: an unknown key reads absent");
 
     // Narrowing through an assignment hop.
     let db = fa

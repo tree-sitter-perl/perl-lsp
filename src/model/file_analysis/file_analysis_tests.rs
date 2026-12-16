@@ -2784,6 +2784,34 @@ fn a_call_writes_the_variable_declared_in_its_arguments() {
     assert_ne!(t, Some(InferredType::Undef));
 }
 
+/// A sub handed a reference may write through it however it was written:
+/// `$$r = ...` on a shifted parameter names no argument of its own.
+#[test]
+fn a_sub_handed_a_reference_may_write_through_it() {
+    let fa = build_fa_from_source(
+        "sub fill {\n    my $r = shift;\n    $$r = {};\n    return;\n}\n\
+         sub f {\n    fill(\\my $v);\n    return $v;\n}\n1;\n",
+    );
+    let t = fa.inferred_type_via_bag_ctx("$v", crate::model::witnesses::ReadPoint::position(Point { row: 7, column: 4 }), None);
+    assert_ne!(t, Some(InferredType::Undef));
+}
+
+/// A string eval runs in the scope it is written in: it may write a lexical
+/// its text names, or any lexical when the text is not all there.
+#[test]
+fn a_string_eval_may_write_the_lexicals_it_can_reach() {
+    let fa = build_fa_from_source(
+        "sub f {\n    my $a = undef;\n    my $b = undef;\n    eval '$a = 1';\n    return;\n}\n\
+         sub g {\n    my ($code) = @_;\n    my $c = undef;\n    eval $code;\n    return;\n}\n\
+         sub h {\n    my $d = undef;\n    eval { 1 };\n    return;\n}\n1;\n",
+    );
+    let at = |var: &str, row| fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row, column: 4 }), None);
+    assert_ne!(at("$a", 4), Some(InferredType::Undef));
+    assert_eq!(at("$b", 4), Some(InferredType::Undef));
+    assert_ne!(at("$c", 10), Some(InferredType::Undef));
+    assert_eq!(at("$d", 15), Some(InferredType::Undef));
+}
+
 #[test]
 fn ref_of_an_unblessed_value_stays_a_string() {
     let fa = build_fa_from_source("my $h = {};\nmy $t = ref $h;\nmy $u = ref($h) || 'HASH';\n1;\n");

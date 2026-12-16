@@ -257,3 +257,23 @@ fn values_of_a_self_joined_list_settle() {
 fn values_of_a_list_holding_its_own_first_value_close() {
     check("values-of-own-ref", 0)
 }
+
+// ---- a lazy right side as a term ----
+
+/// A lazy right side the system carries stays itself, and anything to
+/// whatever looks into it: a read off it, a guard on it and a write
+/// through it treat it as an open value.
+#[test]
+fn a_lazy_term_is_carried_and_reads_anything() {
+    use graph::Step;
+    let mut s = graph::Store::new();
+    let lazy = s.from_ty(&answer_ty(&serde_json::json!({ "type": { "Lazy": 0 } })).unwrap());
+    let num = s.atom("Numeric");
+    let j = s.join(&[lazy, num]);
+    let key = s.read(lazy, &[Step::Key("a".into())]);
+    s.settle();
+    let tys = s.finalize(&[j, key]);
+    let show = |t: &Option<ty::Ty>| t.as_ref().map(|t| t.to_json().to_string()).unwrap_or_default();
+    assert!(show(&tys[0]).contains(r#"{"Lazy":0}"#), "carried: {}", show(&tys[0]));
+    assert_eq!(show(&tys[1]), r#"{"Hopefully":"Unknown"}"#, "a read off it reads anything: {}", show(&tys[1]));
+}
