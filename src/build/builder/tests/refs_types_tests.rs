@@ -2137,6 +2137,23 @@ fn postfix_guard_narrows_the_statement_it_guards() {
     assert_eq!(fa.inferred_type_via_bag("$e", Point::new(6, 10)), None, "`ref-eq` has no negation");
 }
 
+/// A path that skips a modified statement never ran it, so the facts its
+/// guard proves over the statement are not on that path: past
+/// `$x = {} if ref($x) eq 'ARRAY'` the variable is the new hash or
+/// whatever it was that was no array, read as the block form reads it.
+#[test]
+fn a_modifier_guard_proves_nothing_on_the_path_that_skips_it() {
+    let fa = build_fa(concat!(
+        "sub modified { my ($item) = @_; $item = { label => 1 } if ref($item) eq 'ARRAY'; return $item }\n",
+        "sub block { my ($item) = @_; if (ref($item) eq 'ARRAY') { $item = { label => 1 } } return $item }\n",
+        "sub scalar { my ($item) = @_; $item = 5 if ref($item) eq 'HASH'; return $item }\n",
+    ));
+    let ret = |n: &str| fa.sub_return_type_at_arity(n, None).map(|t| format_type_shape(&t));
+    assert_eq!(ret("block").as_deref(), Some("{ label: Numeric }|…"));
+    assert_eq!(ret("modified"), ret("block"));
+    assert_eq!(ret("scalar").as_deref(), Some("Numeric|…"));
+}
+
 /// `ref`/`reftype`/`blessed` return a tag naming the variable they were
 /// asked of; comparing the tag to a literal guards that variable, whether
 /// the call is inline or its result was kept (`my $ref = ref $x`).
