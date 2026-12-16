@@ -1746,16 +1746,8 @@ impl<'a> Builder<'a> {
             if let Ok(var_text) = var_node.utf8_text(self.source) {
                 let var_name = var_text.to_string();
 
-                // Find the body block
-                let body_span = node.field(Field::Body)
-                    .map(|b| node_to_span(b))
-                    .unwrap_or(node_to_span(node));
-
-                self.push_scope(
-                    ScopeKind::ForLoop { var: var_name.clone() },
-                    body_span,
-                    None,
-                );
+                let body = node.field(Field::Block).or_else(|| node.field(Field::Body)).unwrap_or(node);
+                self.push_scope(ScopeKind::ForLoop { var: var_name.clone() }, node_to_span(body), None);
 
                 let sigil = var_name.chars().next().unwrap_or('$');
                 self.add_symbol(
@@ -1804,8 +1796,10 @@ impl<'a> Builder<'a> {
                             }
                         }
                     }
-                    self.write_iteration(&var_name, list_node, values);
-                    self.bind_element(&var_name, list_node, var_node.start_position());
+                    // Each pass binds the name where its scope starts: the
+                    // list is read outside it.
+                    self.write_iteration(&var_name, body.start_position(), values);
+                    self.bind_element(&var_name, list_node, body.start_position());
                 }
 
                 self.queue_children_then(node, |b| { b.pop_scope(); });
