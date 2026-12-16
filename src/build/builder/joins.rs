@@ -219,6 +219,11 @@ impl<'a> Builder<'a> {
                 // A block a construct joins (its arm, or the construct when it
                 // is the scope, as `for my $i` is) is already accounted for.
                 if !holding.iter().any(|c| c.span == block || c.arms.iter().any(|a| a.span == block)) {
+                    // TODO(part-write-block-marker): a block's bound marker is
+                    // laid only for writes that rebind the variable; a part
+                    // write (`$v->{k} = …`, `++$v->{k}`) leaves the variable
+                    // bound to the same container, so it lays no valueless
+                    // reset. Owner: the solver port.
                     markers.push((var.clone(), parent, self.statement_end_holding(node, block)));
                 }
             }
