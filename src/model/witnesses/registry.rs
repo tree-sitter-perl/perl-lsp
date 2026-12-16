@@ -7182,10 +7182,18 @@ impl ReducerRegistry {
         let constructs = matches!(callee, Callee::Method { constructs: true, .. });
         // An invocant leaves its method as the object this call passed.
         let found = found.map(|t| settle_invocant(t, &recv, q.context));
+        // A constructor no class here answers for still blesses into the
+        // class it dispatched on. Through SUPER, the parent that would run is
+        // one nothing here declares, and what it returns is its own to say:
+        // the class, or anything (`Selenium::Remote::Driver::new` in a class
+        // whose parent is loaded at run time).
+        let unseen_parent = matches!(callee, Callee::Method { lookup: Lookup::Super { .. }, .. });
         found.or_else(|| {
-            constructs
-                .then(|| recv?.class_name().map(|c| InferredType::ClassName(c.to_string())))
-                .flatten()
+            let class = constructs.then(|| recv?.class_name().map(|c| InferredType::ClassName(c.to_string()))).flatten()?;
+            Some(match unseen_parent {
+                true => crate::model::file_analysis::join(&class, &InferredType::Unknown, class_order(q)),
+                false => class,
+            })
         })
     }
 
