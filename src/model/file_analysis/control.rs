@@ -921,7 +921,16 @@ impl<'v> JoinPlan<'v> {
         let has = |b: bool| c.arms.iter().any(|a: &Arm| a.role == ArmRole::When(b));
         if !(has(true) && has(false)) && !c.arms.is_empty() {
             let tested = c.cond.map_or(entry_point(c), |cond| cond.end);
-            out.push(JoinArm { at: entry_point(c), arm: None, untaken: Some(Untaken { of: c.span, tested }), gates: Vec::new(), mute: false });
+            // A test spelled after its arms (`$b = "" if $b->m`) still runs
+            // first, and the path that skips them leaves with what the test
+            // wrote. Text order can't put those writes ahead of the arm's,
+            // so that path reads past the test, arm writes and all: a
+            // wider answer, never a narrower one.
+            let at = match c.cond {
+                Some(cond) if entry_point(c) < cond.end && writes.iter().any(|w| contains(cond, w.tokens)) => cond.end,
+                _ => entry_point(c),
+            };
+            out.push(JoinArm { at, arm: None, untaken: Some(Untaken { of: c.span, tested }), gates: Vec::new(), mute: false });
         }
     }
 

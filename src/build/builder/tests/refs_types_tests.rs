@@ -2152,6 +2152,16 @@ fn a_modifier_guard_proves_nothing_on_the_path_that_skips_it() {
     assert_eq!(ret("scalar").as_deref(), Some("Numeric|…"));
 }
 
+/// The test of a modified statement runs first, so the path that skips
+/// the statement leaves with what the test wrote: past
+/// `$b = 5 if read($fh, $b, 10)`, `$b` may be what `read` put there.
+#[test]
+fn the_path_that_skips_a_modified_statement_keeps_its_tests_writes() {
+    let fa = build_fa("sub g { my ($fh) = @_; my $b = {}; $b = 5 if read($fh, $b, 10); return $b }\n");
+    let ret = fa.sub_return_type_at_arity("g", None).map(|t| format_type_shape(&t));
+    assert!(ret.as_deref().is_some_and(|t| t.ends_with('…')), "{ret:?}");
+}
+
 /// `ref`/`reftype`/`blessed` return a tag naming the variable they were
 /// asked of; comparing the tag to a literal guards that variable, whether
 /// the call is inline or its result was kept (`my $ref = ref $x`).
