@@ -525,7 +525,7 @@ impl FileAnalysis {
     ) -> ReceiverClasses {
         let mut classes: ReceiverClasses =
             t.receiver_arms().iter().filter_map(|arm| self.dispatch_class_of(arm, module_index)).collect();
-        if t.is_open() {
+        if t.dispatches_open() {
             classes.mark_open();
         }
         classes

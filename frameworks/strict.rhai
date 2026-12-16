@@ -1,7 +1,9 @@
-// strict: where every variable must be declared. `use strict` with no list
-// or a list naming `vars` turns it on for the rest of the enclosing scope,
-// `no strict` likewise turns it off, and a module that imports strict into
-// its caller turns it on at its `use`.
+// strict: where every variable must be declared, and where a string may
+// stand for a reference. `use strict` with no list or a list naming `vars`
+// turns declarations on for the rest of the enclosing scope, one naming
+// `refs` turns symbolic references off, `no strict` likewise turns them
+// the other way, and a module that imports strict into its caller does
+// both at its `use`.
 
 fn id() { "strict" }
 
@@ -19,18 +21,27 @@ fn strict_importers() {
 }
 
 fn rule(required, span) {
-    [ #{ RequireDeclaration: #{ required: required, span: span } } ]
+    #{ RequireDeclaration: #{ required: required, span: span } }
+}
+
+fn symbolic(on, span) {
+    #{ Hint: #{ hint: "SymbolicRefs", on: on, span: span } }
 }
 
 fn on_use(ctx) {
     if ctx.module_name == "strict" {
-        if ctx.imports.len() == 0 || "vars" in ctx.imports {
-            return rule(!ctx.negated, ctx.span);
+        let all = ctx.imports.len() == 0;
+        let out = [];
+        if all || "vars" in ctx.imports {
+            out.push(rule(!ctx.negated, ctx.span));
         }
-        return [];
+        if all || "refs" in ctx.imports {
+            out.push(symbolic(ctx.negated, ctx.span));
+        }
+        return out;
     }
     if !ctx.negated && ctx.module_name in strict_importers() {
-        return rule(true, ctx.span);
+        return [rule(true, ctx.span), symbolic(false, ctx.span)];
     }
     []
 }

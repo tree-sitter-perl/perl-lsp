@@ -986,7 +986,7 @@ impl<'a> Builder<'a> {
     /// hash literals write, is marked `returns_own_keys`: the answer the key
     /// chase would walk its bag for (`FileAnalysis::returned_keys_owner`).
     pub(super) fn bind_returned_keys(&mut self) {
-        use crate::model::witnesses::{Composite, TypeObservation, WitnessAttachment, WitnessPayload};
+        use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
         let mut returned: std::collections::HashMap<HashKeyOwner, HashKeyOwner> = std::collections::HashMap::new();
         let mut groups: Vec<(SymbolId, HashKeyOwner)> = Vec::new();
         // Per sub: whether every value arm seen so far is its own literal.
@@ -1040,7 +1040,7 @@ impl<'a> Builder<'a> {
                         any = true;
                         is_literal(&self.bag, value)
                     }
-                    WitnessPayload::Reset | WitnessPayload::Observation(TypeObservation::HashRefAccess) => true,
+                    WitnessPayload::Reset => true,
                     _ => false,
                 });
                 all && any

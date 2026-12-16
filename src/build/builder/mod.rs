@@ -742,7 +742,7 @@ struct Builder<'a> {
     tag_narrowings: Vec<narrowing::TagNarrowing>,
     /// Every tag computed of a variable (`ref $x`): its site, the variable
     /// and the builtin. A guard may compare any of them.
-    ref_tag_sites: Vec<(Span, String, crate::model::file_analysis::RefTagFn)>,
+    ref_tag_sites: Vec<(Span, String, crate::model::file_analysis::RefTagFn, Span)>,
     /// Recognized narrowings whose region cutoff resolves post-walk against the
     /// minted FlowEdges (`apply_narrowing_cutoffs`) — the edge-driven rebind
     /// truncation that replaced the `cst::rebinds_scalar` grammar scan.

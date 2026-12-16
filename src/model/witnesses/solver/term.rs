@@ -680,6 +680,23 @@ fn proj_step(v: &Value) -> PStep {
     if let Some(i) = v.get("Slot").and_then(|i| i.as_u64()) {
         return PStep::Slot(i as u32);
     }
+    if let Some(a) = v.get("Admits") {
+        use super::graph::{NeedRep, NeedUndef, Needs};
+        let rep = match a["rep"].as_str() {
+            Some("Hash") => NeedRep::Hash,
+            Some("Array") => NeedRep::Array,
+            Some("Code") => NeedRep::Code,
+            _ => return PStep::Other(v.to_string()),
+        };
+        let undef = match a["undef"].as_str() {
+            Some("Vivifies") => NeedUndef::Vivifies,
+            Some("Stays") => NeedUndef::Stays,
+            Some("Fails") => NeedUndef::Fails,
+            _ => return PStep::Other(v.to_string()),
+        };
+        let flag = |k: &str| a[k].as_bool().unwrap_or(false);
+        return PStep::Admits(Needs { rep, strings: flag("strings"), undef, objects: flag("objects") });
+    }
     if let Some(d) = v.get("Deref") {
         return PStep::Deref(d.get("hash").and_then(|h| h.as_bool()).unwrap_or(false));
     }

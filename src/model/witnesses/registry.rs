@@ -4160,6 +4160,7 @@ impl ReducerRegistry {
             v => v,
         };
         let v = self.cap_by_bound(bag, q, state, &materialized, v);
+        let v = meet_uses(bag, q, v);
         // `Never` types an evaluation, never a slot: a callable whose every
         // arm leaves yields no value (its effect says why), and a place or a
         // member written only by expressions that leave holds none. So it
@@ -6361,7 +6362,7 @@ impl ReducerRegistry {
                         ReducedValue::Type(t) => matches!(t, InferredType::RefTagOf { site, .. } if *site == g.site),
                         ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
                     });
-                    read.then(|| WitnessPayload::InferredType(g.ty.clone()))
+                    read.then(|| g.proves.clone())
                 }
                 // The contract's plugin states the type, so the opened
                 // witness carries its source, not the parameter's.
@@ -6563,6 +6564,12 @@ impl ReducerRegistry {
                             }
                         }
                     });
+                    // A use stands past itself whatever its read answers:
+                    // a value nothing types is still one the use took.
+                    let base_t = match step {
+                        ProjectionStep::Admits(_) => base_t.or(Some(crate::model::file_analysis::InferredType::Unknown)),
+                        _ => base_t,
+                    };
                     let answered = base_t.and_then(|base_raw| {
                         let base_ty = so_far_keeping_held(base_raw.clone(), class_order(q));
                         let project = |t: &InferredType, state: &mut QueryState| -> Option<InferredType> {
@@ -6633,6 +6640,7 @@ impl ReducerRegistry {
                                 // set, so the arm distribution below IS the
                                 // strip: the null is no arm.
                                 ProjectionStep::Defined => Some(t.clone()),
+                                ProjectionStep::Admits(needs) => Some(t.admitted(*needs, class_order(q))),
                                 ProjectionStep::ConstrainedInner => t.constrained_inner().cloned(),
                                 ProjectionStep::Element => t
                                     .any_element(class_order(q))
@@ -6711,6 +6719,12 @@ impl ReducerRegistry {
                             ProjectionStep::Defined if !base_ty.may_be_absent() && !base_ty.is_open() => Some(base_raw),
                             // The arm distribution below would drop the `…`.
                             ProjectionStep::Defined if base_ty.is_open() => base_ty.without_undef(),
+                            // A use's meet reads the whole value, its `…`
+                            // included; an arm the solver still holds meets
+                            // there, as an aux term.
+                            ProjectionStep::Admits(needs) => Some(base_ty.admitted_by(*needs, class_order(q), &mut |t| {
+                                project(t, state).unwrap_or(crate::model::file_analysis::InferredType::Unknown)
+                            })),
                             // What a constraint admits is a proof, and a
                             // value that may be no constraint proves nothing.
                             ProjectionStep::ConstrainedInner => {
@@ -7354,7 +7368,7 @@ impl ReducerRegistry {
                 let known = t.join_over_arms(class_order(q), |arm| {
                     self.dispatch_invoke(bag, q, state, site, callee, Some(arm.clone()), arg_types.clone(), exact, demand)
                 });
-                match t.receiver_is_open() {
+                match t.dispatches_open() {
                     true => Some(crate::model::file_analysis::join(&known.unwrap_or(InferredType::Unknown), &InferredType::Unknown, class_order(q))),
                     false => known,
                 }
@@ -8596,4 +8610,48 @@ fn arg_writes_stated(bag: &WitnessBag, att: &WitnessAttachment) -> Option<bool> 
         seen.push(a);
     }
     Some(false)
+}
+
+
+/// The uses of a place as a reference that hold at the read: past each
+/// one, the place holds only what that use takes (`UseNeeds`), so the
+/// stated value meets it. A meet after the fold, not a guard read of the
+/// operand: writes between the use and the read land first, and a part
+/// write commutes with the meet. A value the solver still holds by name
+/// meets as an aux term, never as a guess.
+fn meet_uses(bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
+    let WitnessAttachment::Place(place) = q.attachment else { return v };
+    let mut uses = bag.iter_attachment(&WitnessAttachment::PlaceUses(place.clone())).filter_map(|w| match &w.payload {
+        WitnessPayload::Used(needs) => Some((*needs, w.span)),
+        _ => None,
+    }).peekable();
+    if uses.peek().is_none() {
+        return v;
+    }
+    let Some(point) = q.point() else { return v };
+    let order = class_order(q);
+    let held = |needs: UseNeeds| {
+        move |t: &InferredType| {
+            if matches!(t.without_hope(), InferredType::Pending { pass, .. } if super::solver::engine::solves(*pass))
+                && t.without_hope().is_unsolved_name()
+            {
+                super::solver::engine::mint_aux(t.clone(), super::solver::engine::AuxOp::Project(ProjectionStep::Admits(needs)))
+            } else {
+                t.clone()
+            }
+        }
+    };
+    let mut t = match v {
+        ReducedValue::Type(t) => Some(t),
+        ReducedValue::None => None,
+        other => return other,
+    };
+    for (needs, span) in uses {
+        if span.start == span.end || !(span.start <= point.at && point.at <= span.end) {
+            continue;
+        }
+        let base = t.take().unwrap_or(InferredType::Unknown);
+        t = Some(base.admitted_by(needs, order, &mut held(needs)));
+    }
+    t.map_or(ReducedValue::None, ReducedValue::Type)
 }

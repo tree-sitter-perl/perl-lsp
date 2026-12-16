@@ -4,6 +4,7 @@
 
 use super::types::merge_seqs;
 use super::{join, join_all, Held, InferredType, KeyRest, ListForm, ListValues, Seq, SharedKeys, SharedSeq, Subsumption, TypeOrder, Unordered};
+use crate::model::witnesses::{RefRep, UndefAtUse, UseNeeds};
 
 fn value(h: &Held) -> InferredType {
     h.open().into_owned()
@@ -492,6 +493,61 @@ impl InferredType {
         match hash {
             true => InferredType::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: None, form: ListForm::Values },
             false => InferredType::Sequence(Seq::new(vec![], vec![], vec![], ListForm::Values)),
+        }
+    }
+
+    /// What a use as a reference leaves of this past the use
+    /// (`ProjectionStep::Admits`): each arm the use admits, an undef or
+    /// absent value as the use makes it, and nothing of the arms it dies on;
+    /// [`InferredType::Never`] when it dies on every one. A meet, so it is
+    /// monotone and idempotent; the solver's `PStep::Admits` reads the same.
+    /// What nothing names becomes the reference the use takes, unless a
+    /// string may name a package variable there.
+    pub fn admitted(&self, needs: UseNeeds, order: &dyn TypeOrder) -> InferredType {
+        self.admitted_by(needs, order, &mut |t| t.clone())
+    }
+
+    /// [`Self::admitted`], with `held` answering for the value of a pass
+    /// still being solved (an arm the solver meets once it closes).
+    pub fn admitted_by(&self, needs: UseNeeds, order: &dyn TypeOrder, held: &mut dyn FnMut(&InferredType) -> InferredType) -> InferredType {
+        use InferredType as T;
+        let bare = || match needs.rep {
+            RefRep::Hash => T::HashRef,
+            RefRep::Array => T::ArrayRef,
+            RefRep::Code => T::CodeRef { return_edge: None },
+        };
+        let unset = || match (needs.undef, needs.rep) {
+            (UndefAtUse::Vivifies, RefRep::Hash) => T::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: None, form: ListForm::Ref },
+            (UndefAtUse::Vivifies, RefRep::Array) => T::Sequence(Seq::new(vec![], vec![], vec![], ListForm::Ref)),
+            (UndefAtUse::Vivifies, RefRep::Code) | (UndefAtUse::Fails, _) => T::Never,
+            (UndefAtUse::Stays, _) => T::Undef,
+        };
+        let meet = |kept: bool| if kept { self.clone() } else { T::Never };
+        let join2 = |a: T, b: T| join(&a, &b, order);
+        match self {
+            T::Unknown if needs.strings => T::Unknown,
+            T::Unknown => bare(),
+            T::Open(known) => join2(known.admitted_by(needs, order, held), T::Unknown.admitted(needs, order)),
+            T::Hopefully(inner) if needs.undef == UndefAtUse::Stays => T::hoped(inner.admitted_by(needs, order, held)),
+            T::Hopefully(inner) | T::Optional(inner) => join2(inner.admitted_by(needs, order, held), unset()),
+            T::Undef => unset(),
+            T::Union(arms) => arms.iter().fold(T::Never, |acc, a| join2(acc, a.admitted_by(needs, order, held))),
+            T::HashRef => meet(needs.rep == RefRep::Hash),
+            T::ArrayRef => meet(needs.rep == RefRep::Array),
+            T::CodeRef { .. } => meet(needs.rep == RefRep::Code),
+            T::HashWithKeys { form: ListForm::Ref, .. } => meet(needs.rep == RefRep::Hash),
+            T::Sequence(seq) if seq.form == ListForm::Ref => meet(needs.rep == RefRep::Array),
+            // A container by value is no scalar a use could hold.
+            T::HashWithKeys { form: ListForm::Values, .. } | T::Sequence(_) => self.clone(),
+            T::ClassName(_) | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) => meet(needs.objects),
+            T::String | T::Numeric | T::Bool | T::RefTagOf { .. } => meet(needs.strings),
+            // A compiled pattern is a blessed scalar: no container is in it.
+            T::Regexp => T::Never,
+            T::Never => T::Never,
+            T::Pending { .. } => held(self),
+            // Held values, lazy sides and marked values say nothing yet of
+            // their arms: they stand.
+            T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => self.clone(),
         }
     }
 

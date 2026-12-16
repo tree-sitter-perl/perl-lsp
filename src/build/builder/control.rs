@@ -339,7 +339,7 @@ impl<'t> ControlRoles<'t> {
             let Some(construct) = m.captures.iter().map(|c| caps[c.index as usize]).find(|&c| is_construct(c)) else { continue };
             for c in m.captures {
                 let cap = caps[c.index as usize];
-                if !(cap.is_arm() || cap == CtlCap::Cond) {
+                if !(cap.is_arm() || matches!(cap, CtlCap::Cond | CtlCap::LoopList)) {
                     continue;
                 }
                 let node = crate::cst::ungrouped(c.node);
@@ -392,6 +392,45 @@ pub(super) fn find_arm_around<'t>(
             if part.cap.is_arm() && path.contains(&part.id) && pick(part.node) {
                 return Some(part.node);
             }
+        }
+        path.push(p.id());
+    }
+    None
+}
+
+/// Where control goes on once `node` has run: the end of the innermost
+/// head on the climb that its construct runs ahead of every arm it holds (a
+/// condition, a loop's list), or else of the statement around `node`. A
+/// point inside that unit may run before `node` (a modifier's condition, an
+/// assignment's right side, a loop's step), so only past it does every path
+/// that goes on carry what `node` did. `None` inside nothing that runs in
+/// order (a callable's boundary reached first).
+pub(super) fn runs_on_past<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &ControlRoles<'t>, node: Node<'t>) -> Option<tree_sitter::Point> {
+    let start = syn.lift(node)?;
+    let mut path = vec![start.id()];
+    let mut climb = start.ancestors().peekable();
+    while let Some(p) = climb.next() {
+        let kind: Kind = p.kind_of();
+        if crate::cst::is_callable_boundary(kind) || kind == Kind::SourceFile || kind == Kind::Block {
+            return None;
+        }
+        let mut head: Option<Node<'t>> = None;
+        let mut first_arm: Option<tree_sitter::Point> = None;
+        for part in roles.parts(syn, p).iter() {
+            if matches!(part.cap, CtlCap::Cond | CtlCap::LoopList) && path.contains(&part.id) {
+                head = Some(part.node);
+            } else if part.cap.is_arm() {
+                let at = part.node.start_position();
+                first_arm = Some(first_arm.map_or(at, |a| a.min(at)));
+            }
+        }
+        if let Some(head) = head {
+            if first_arm.is_none_or(|a| a >= head.end_position()) {
+                return Some(head.end_position());
+            }
+        }
+        if climb.peek().is_none_or(|q| matches!(q.kind_of::<Kind>(), Kind::Block | Kind::SourceFile)) {
+            return Some(p.ts().end_position());
         }
         path.push(p.id());
     }

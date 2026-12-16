@@ -194,6 +194,12 @@ pub enum WitnessAttachment {
     /// key only narrows the read; every site is checked the same way. Kept
     /// at the END for bincode variant-index stability.
     CallableArgs { callable: Option<SymbolId> },
+    /// The uses of `place` as a reference, each a `Used` region: past it
+    /// the place holds only what the use takes. Kept beside the place, as
+    /// its writes are, since only the meet after the fold reads them
+    /// (`registry::meet_uses`) and a read of the place never folds them.
+    /// Kept at the END for bincode variant-index stability.
+    PlaceUses(Box<crate::model::file_analysis::Place>),
 }
 
 impl WitnessAttachment {
@@ -217,6 +223,7 @@ impl WitnessAttachment {
             WitnessAttachment::PlaceWrites(_) => "PlaceWrites",
             WitnessAttachment::KeyValue(_) => "KeyValue",
             WitnessAttachment::CallableArgs { .. } => "CallableArgs",
+            WitnessAttachment::PlaceUses(_) => "PlaceUses",
         }
     }
 }
@@ -554,6 +561,7 @@ impl WitnessPayload {
             | WitnessPayload::Composite(_)
             | WitnessPayload::Observation(_) => true,
             WitnessPayload::ReturnExpr(_)
+            | WitnessPayload::Used(_)
             | WitnessPayload::Projected { .. }
             | WitnessPayload::Invoke { .. }
             | WitnessPayload::Tuple(_)
@@ -594,6 +602,7 @@ impl WitnessPayload {
             | WitnessPayload::ScalarOf { of: t, .. }
             | WitnessPayload::MayBe(t) => f(t),
             WitnessPayload::Bound { ty: BoundType::Type(t), .. } => t.for_each_attachment_mut(f),
+            WitnessPayload::Used(_) => {}
             WitnessPayload::Tuple(ts) => ts.iter_mut().for_each(|t| f(&mut t.value)),
             WitnessPayload::SlotWrite { receiver, value } => {
                 f(receiver);
@@ -602,7 +611,7 @@ impl WitnessPayload {
             WitnessPayload::MarksFrom { from, .. } => f(from),
             WitnessPayload::TagGuard(g) => {
                 f(&mut g.tag);
-                g.ty.for_each_attachment_mut(f);
+                g.proves.for_each_attachment_mut(f);
             }
             WitnessPayload::Composite(c) => c.for_each_attachment_mut(f),
             WitnessPayload::Extend(x) => x.for_each_attachment_mut(f),
@@ -679,8 +688,12 @@ impl WitnessPayload {
     /// new payload carries can't be skipped by a span rewrite.
     pub fn for_each_span_mut(&mut self, f: &mut dyn FnMut(&mut crate::model::file_analysis::Span)) {
         match self {
+            WitnessPayload::Used(_) => {}
             WitnessPayload::EvaluatedBefore(s) => f(s),
-            WitnessPayload::TagGuard(g) => f(&mut g.site),
+            WitnessPayload::TagGuard(g) => {
+                f(&mut g.site);
+                g.proves.for_each_span_mut(f);
+            }
             WitnessPayload::Gated { arm, .. } => {
                 if let Some(arm) = arm {
                     arm.for_each_span_mut(f)
@@ -1037,6 +1050,12 @@ pub enum WitnessPayload {
     /// ends), no witness where it writes none. Kept at the END for bincode
     /// variant-index stability.
     ArgWritten { call: WitnessAttachment, arm: Box<WitnessPayload> },
+    /// Over its span the attachment's value went through a use as a
+    /// reference: whatever its facts fold to there, only the arms the use
+    /// admits stand (`InferredType::admitted`). A meet after the fold, so
+    /// writes past the use still land. Kept at the END for bincode
+    /// variant-index stability.
+    Used(UseNeeds),
 }
 
 /// What a caller does with a call's value: Perl's context. Closed, and
@@ -1260,12 +1279,13 @@ impl Composite {
     }
 }
 
-/// A `WitnessPayload::TagGuard`'s condition and value.
+/// A `WitnessPayload::TagGuard`'s condition and what holds where it holds:
+/// a type, or the meet a reftype token proves of the tag's operand.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TagGuard {
     pub tag: WitnessAttachment,
     pub site: crate::model::file_analysis::Span,
-    pub ty: InferredType,
+    pub proves: WitnessPayload,
 }
 
 /// The type a bound states: a type, or an edge into the alias graph
@@ -1600,6 +1620,45 @@ pub enum ProjectionStep {
     /// a list and nothing else. Kept at the END for bincode variant-index
     /// stability (bump `EXTRACT_VERSION`).
     Slot(u32),
+    /// What a use of the base as a reference leaves standing past it
+    /// (`$x->{k}`, `@$x`, `$x->()`, `ref $x eq 'HASH'`): the base's arms
+    /// the use admits, the others dropped, since on their paths the use
+    /// dies. A meet with what the use needs (`docs/adr/uses-are-guards.md`).
+    /// Kept at the END for bincode variant-index stability (bump
+    /// `EXTRACT_VERSION`).
+    Admits(UseNeeds),
+}
+
+/// What a use needs of a value it treats as a reference
+/// ([`ProjectionStep::Admits`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct UseNeeds {
+    pub rep: RefRep,
+    /// A string names a package variable here (outside `strict refs`).
+    pub strings: bool,
+    pub undef: UndefAtUse,
+    /// A blessed value passes: a deref reaches through the blessing, a
+    /// `ref` test sees the class instead.
+    pub objects: bool,
+}
+
+/// The kind of reference a use takes its value as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RefRep {
+    Hash,
+    Array,
+    Code,
+}
+
+/// What an undef (or absent) value becomes at a use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum UndefAtUse {
+    /// The use makes it an empty container (`$x->{k}` on undef `$x`).
+    Vivifies,
+    /// It passes unchanged (`no autovivification`).
+    Stays,
+    /// The use fails on it (`$x->()`, `ref $x eq 'HASH'`).
+    Fails,
 }
 
 impl ProjectionStep {
@@ -1616,6 +1675,7 @@ impl ProjectionStep {
                 | ProjectionStep::Element
                 | ProjectionStep::Values
                 | ProjectionStep::Defined
+                | ProjectionStep::Admits(_)
         )
     }
 
@@ -1909,12 +1969,8 @@ impl ArgGuard {
 /// not the payload, so Hash on the observation isn't needed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TypeObservation {
-    /// `$v->{k}`, `%$v`, `@$v{...}` — hashref-like access.
-    HashRefAccess,
-    /// `$v->[i]`, `@$v`.
-    ArrayRefAccess,
-    /// `$v->()`, `&$v`.
-    CodeRefInvocation,
+    // A use as a reference is a guard, not an observation
+    // (`ProjectionStep::Admits`).
     NumericUse,
     StringUse,
     RegexpUse,

@@ -12,6 +12,8 @@ pub mod codes {
     pub const UNDEF_DEREF: &str = "undef-deref";
     pub const OPTIONAL_DEREF: &str = "optional-deref";
     pub const DEREF_SHAPE_MISMATCH: &str = "deref-shape-mismatch";
+    pub const DEREF_MAY_DIE: &str = "deref-may-die";
+    pub const NEVER_RUNS: &str = "never-runs";
     pub const ROLE_REQUIRES_UNFULFILLED: &str = "role-requires-unfulfilled";
     pub const HELPER_NOT_LOADED: &str = "helper-not-loaded";
     pub const UNRESOLVED_DISPATCH: &str = "unresolved-dispatch";
@@ -181,11 +183,11 @@ pub struct DiagnosticOptions {
     /// already `Foo` or an unrelated class). Off by default — needs confident
     /// prior types and MRO relatedness, so it earns trust before promotion.
     pub redundant_guard: bool,
-    /// Fire `deref-shape-mismatch` (D6): a deref whose form demands one
-    /// container rep while a `ref…eq` guard proved another (`$x->{k}` on
-    /// array/code, `$x->[i]` on hash/code, `$x->()` on hash/array) — a
-    /// guaranteed runtime die. Guard-narrowed reps only; objects are never a
-    /// mismatch. Off by default.
+    /// Fire the deref lane (D6) over what a deref makes of its receiver:
+    /// `deref-shape-mismatch` where every arm dies on it (`$x->{k}` on an
+    /// array ref or, under `strict refs`, a string), `deref-may-die` where
+    /// some do, `never-runs` where no value reaches it. Objects never die
+    /// on a deref; open receivers claim nothing. Off by default.
     pub deref_shape: bool,
     /// Turn OFF `missing-declaration` (an undeclared variable, what `use
     /// strict 'vars'` rejects), which is on by default. Spelled as an
@@ -728,35 +730,44 @@ fn collect_diagnostics_once(
             _ => {}
         }
 
-        // D6 — a deref whose form demands one container rep while a `ref…eq`
-        // guard proved the receiver is another (a guaranteed runtime die).
-        // Read the GUARD-narrowed rep specifically: a deref self-infers its
-        // own demanded rep as a zero-extent witness at the use point, masking
-        // any conflict under the merged query, so only a guard surfaces here.
-        // `RepKind::of` answers `None` for objects (overloadable) — never a
-        // mismatch.
+        // D6 — what the deref makes of its receiver, arm by arm
+        // (`use_verdict`): every arm dies on it (a runtime die), some do (a
+        // path that dies), or no value reaches it (the code never runs).
+        // Open receivers claim nothing.
         if options.deref_shape {
-            if let Some(demanded) = site.form.demands_rep() {
-                if let Some(rep) = analysis
-                    .guard_narrowed_rep(&site.subject, site.span.start)
-                    .and_then(|t| crate::model::file_analysis::RepKind::of(&t))
-                {
-                    if rep != demanded {
-                        diagnostics.push(Diagnostic {
-                            range: span_to_range(site.span),
-                            severity: Some(DiagnosticSeverity::WARNING),
-                            code: Some(NumberOrString::String(codes::DEREF_SHAPE_MISMATCH.into())),
-                            source: Some("perl-lsp".into()),
-                            message: format!(
-                                "'{}' is {} here; {} dies at runtime",
-                                site.receiver,
-                                rep.noun(),
-                                site.form.access_phrase(),
-                            ),
-                            ..Default::default()
-                        });
-                    }
-                }
+            let arms = |ts: &[InferredType]| ts.iter().map(|t| analysis.render_type(t)).collect::<Vec<_>>().join(" or ");
+            use crate::model::file_analysis::UseVerdict;
+            let found = match analysis.use_verdict(&site) {
+                UseVerdict::Takes => None,
+                UseVerdict::Dies(dropped) => Some((
+                    DiagnosticSeverity::WARNING,
+                    codes::DEREF_SHAPE_MISMATCH,
+                    format!("'{}' is {} here; {} dies at runtime", site.receiver, arms(&dropped), site.form.access_phrase()),
+                    None,
+                )),
+                UseVerdict::MayDie(dropped) => Some((
+                    DiagnosticSeverity::HINT,
+                    codes::DEREF_MAY_DIE,
+                    format!("'{}' may be {} here; {} dies on that path", site.receiver, arms(&dropped), site.form.access_phrase()),
+                    None,
+                )),
+                UseVerdict::NeverRuns => Some((
+                    DiagnosticSeverity::HINT,
+                    codes::NEVER_RUNS,
+                    format!("this never runs: no value of '{}' reaches it", site.receiver),
+                    Some(vec![tower_lsp::lsp_types::DiagnosticTag::UNNECESSARY]),
+                )),
+            };
+            if let Some((severity, code, message, tags)) = found {
+                diagnostics.push(Diagnostic {
+                    range: span_to_range(site.span),
+                    severity: Some(severity),
+                    code: Some(NumberOrString::String(code.into())),
+                    source: Some("perl-lsp".into()),
+                    message,
+                    tags,
+                    ..Default::default()
+                });
             }
         }
     }

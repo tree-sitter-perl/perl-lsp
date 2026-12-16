@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::file_analysis::Unordered;
 use tree_sitter::Point;
 
 fn p(row: usize, col: usize) -> Point {
@@ -39,12 +40,12 @@ fn witness_bag_stores_and_retrieves_by_attachment() {
     bag.push(wvar(
         "$self",
         0,
-        WitnessPayload::Observation(TypeObservation::HashRefAccess),
+        WitnessPayload::Observation(TypeObservation::StringUse),
     ));
     bag.push(wvar(
         "$other",
         0,
-        WitnessPayload::Observation(TypeObservation::ArrayRefAccess),
+        WitnessPayload::Observation(TypeObservation::NumericUse),
     ));
 
     let att = WitnessAttachment::Variable {
@@ -55,63 +56,39 @@ fn witness_bag_stores_and_retrieves_by_attachment() {
     assert_eq!(hits.len(), 2);
 }
 
-// ---- Part 6 core bug: Mojo sub name, blessed-hashref ----
+// ---- A use as a reference keeps an object and names what nothing types ----
 
-#[test]
-fn mojo_sub_name_does_not_flip_type_to_hashref() {
-    // `sub name { my $self = shift; return $self->{name} unless @_; … }`
-    // inside a Mojo::Base class — `$self` is blessed, and the
-    // hashref access is *backing-rep consistent* with Mojo::Base.
-    // The old flat-enum inference would overwrite ClassName with
-    // HashRef. The resolver must keep the class.
-    let mut bag = WitnessBag::new();
-    bag.push(wvar(
-        "$self",
-        0,
-        WitnessPayload::InferredType(InferredType::FirstParam {
-            package: "Mojolicious::Routes::Route".into(),
-        }),
-    ));
-    bag.push(wvar(
-        "$self",
-        0,
-        WitnessPayload::Observation(TypeObservation::HashRefAccess),
-    ));
-
-    let reg = ReducerRegistry::with_defaults();
-    let att = WitnessAttachment::Variable {
-        name: "$self".into(),
-        scope: ScopeId(0),
-    };
-    let q = ReducerQuery::new(&att, None);
-    let v = reg.query(&bag, &q);
-    assert_eq!(
-        v,
-        ReducedValue::Type(InferredType::ClassName("Mojolicious::Routes::Route".into()))
-    );
+fn hash_use() -> UseNeeds {
+    UseNeeds { rep: RefRep::Hash, strings: false, undef: UndefAtUse::Vivifies, objects: true }
 }
 
-// ---- Sanity: no class evidence — plain hash access folds to HashRef ----
+#[test]
+fn a_hash_use_keeps_the_class_it_reaches_through() {
+    // `sub name { my $self = shift; return $self->{name} }` in a Mojo::Base
+    // class: the class's objects are blessed hashes, so the use keeps it.
+    let class = InferredType::ClassName("Mojolicious::Routes::Route".into());
+    assert_eq!(class.admitted(hash_use(), &Unordered), class);
+}
 
 #[test]
-fn plain_hashref_access_without_class_evidence() {
-    let mut bag = WitnessBag::new();
-    bag.push(wvar(
-        "$cfg",
-        1,
-        WitnessPayload::Observation(TypeObservation::HashRefAccess),
-    ));
+fn a_hash_use_of_what_nothing_types_is_a_hash() {
+    assert_eq!(InferredType::Unknown.admitted(hash_use(), &Unordered), InferredType::HashRef);
+}
 
-    let reg = ReducerRegistry::with_defaults();
-    let att = WitnessAttachment::Variable {
-        name: "$cfg".into(),
-        scope: ScopeId(1),
-    };
-    let q = ReducerQuery::new(&att, None);
-    assert_eq!(
-        reg.query(&bag, &q),
-        ReducedValue::Type(InferredType::HashRef)
-    );
+#[test]
+fn a_hash_use_drops_the_arms_it_dies_on() {
+    // `my $x = $c ? 'name' : {}; $x->{k}` under strict refs: past the use
+    // the string arm is gone, and undef became the hash the use made.
+    let order = &Unordered;
+    let x = crate::model::file_analysis::join(&InferredType::String, &InferredType::Optional(Box::new(InferredType::HashRef)), order);
+    let past = x.admitted(hash_use(), order);
+    assert!(!past.may_be_undef(), "{past:?}");
+    assert!(!past.receiver_arms().iter().any(|a| *a == InferredType::String), "{past:?}");
+    // Outside `strict refs` the string names a package hash and stands.
+    let lax = UseNeeds { strings: true, ..hash_use() };
+    assert!(x.admitted(lax, order).receiver_arms().iter().any(|a| *a == InferredType::String));
+    // A use no arm survives dies on every path.
+    assert_eq!(InferredType::String.admitted(hash_use(), order), InferredType::Never);
 }
 
 // ---- Arrayref-backed class via bless target ----
@@ -131,11 +108,6 @@ fn bless_target_array_with_class_assertion_keeps_class() {
         2,
         WitnessPayload::Observation(TypeObservation::BlessTarget(Rep::Array)),
     ));
-    bag.push(wvar(
-        "$x",
-        2,
-        WitnessPayload::Observation(TypeObservation::ArrayRefAccess),
-    ));
 
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::Variable {
@@ -146,40 +118,6 @@ fn bless_target_array_with_class_assertion_keeps_class() {
     assert_eq!(
         reg.query(&bag, &q),
         ReducedValue::Type(InferredType::ClassName("Arr::Foo".into()))
-    );
-}
-
-// ---- CoreClass (Perl 5.38) — hashref access is a contradiction ----
-
-#[test]
-fn core_class_still_holds_class_against_hashref_access() {
-    // Perl 5.38 `class` uses opaque fields — `$self->{k}` inside
-    // is really a bug, but the type should stay ClassName so the
-    // rest of the chain types correctly. A separate diagnostic
-    // pass would warn.
-    let mut bag = WitnessBag::new();
-    bag.push(wvar(
-        "$self",
-        0,
-        WitnessPayload::InferredType(InferredType::FirstParam {
-            package: "MyApp::Thing".into(),
-        }),
-    ));
-    bag.push(wvar(
-        "$self",
-        0,
-        WitnessPayload::Observation(TypeObservation::HashRefAccess),
-    ));
-
-    let reg = ReducerRegistry::with_defaults();
-    let att = WitnessAttachment::Variable {
-        name: "$self".into(),
-        scope: ScopeId(0),
-    };
-    let q = ReducerQuery::new(&att, None);
-    assert_eq!(
-        reg.query(&bag, &q),
-        ReducedValue::Type(InferredType::ClassName("MyApp::Thing".into()))
     );
 }
 
