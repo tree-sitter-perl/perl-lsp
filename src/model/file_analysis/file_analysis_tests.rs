@@ -4293,3 +4293,19 @@ fn a_deep_write_fills_the_levels_on_its_path() {
     let typos: Vec<String> = fa.closed_shape_key_typos(None).into_iter().map(|t| t.key).collect();
     assert_eq!(typos, ["3.0"]);
 }
+
+/// An escape inside a loop opens what the loop head settles to, though the
+/// head is still being solved when the body is read.
+#[test]
+fn an_escape_in_a_loop_reaches_past_it() {
+    for body in [
+        "for (0,1) { perform(1, $d) }",
+        "for (0,1) { push @R::x, $d; $d = $d }",
+        "while (rand) { perform(1, $d) }",
+    ] {
+        let src = format!("sub perform {{ my ($s, $d) = @_; $d->{{ok}} = 1; return 0; }}\nsub lo {{\n    my $d = {{}};\n    {body}\n    return $d->{{ok}};\n}}\n1;\n");
+        let fa = build_fa_from_source(&src);
+        let t = fa.inferred_type_via_bag_ctx("$d", crate::model::witnesses::ReadPoint::position(Point { row: 4, column: 12 }), None);
+        assert!(t.as_ref().is_some_and(|t| t.closed_keys_lacking("ok").is_none()), "{body}: {t:?}");
+    }
+}

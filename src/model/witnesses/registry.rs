@@ -5217,8 +5217,7 @@ impl ReducerRegistry {
             _ => Vec::new(),
         };
         // A pass still being solved (a loop head read from inside the loop)
-        // may be one, which its passes say, when a write there adds to it;
-        // an escape only opens what it finds. So may a join holding one (the
+        // may be one, which its passes say; so may a join holding one (the
         // head joined with a write's aux unknown past a guarded write).
         let adds = || writes.iter().any(|w| matches!(&w.payload, WitnessPayload::Extend(x) if !x.escapes()));
         let may_grow = match self.reduce_materialized(&plain, q) {
