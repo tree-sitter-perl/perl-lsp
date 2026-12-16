@@ -1175,7 +1175,7 @@ impl<'a> Builder<'a> {
         for list in lists {
             self.for_each_pair_in_list(list, |key, val| {
                 if matches!(key, "export" | "export_ok") {
-                    names.extend(Self::keep_sub_export_names(self.extract_string_names(val)));
+                    names.extend(Self::keep_sub_export_names(self.extract_element_names(&val)));
                 }
                 true
             });
