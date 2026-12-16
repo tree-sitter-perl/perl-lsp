@@ -170,8 +170,10 @@ impl<'a> Builder<'a> {
         // only the innermost one: `if ($a) { if ($b) { f(\%h) } return }`.
         // Keyed by the innermost leaving arm, so a second escape inside an
         // outer leaving arm, past an inner one, still counts.
+        let source = self.source;
+        let roles = self.control_roles.get_or_init(|| super::control::ControlRoles::new(source));
         let leaving = &mut self.leaving_arms;
-        let arm = super::control::find_arm_around(self.syntax, self.source, node, super::control::ArmBound::Sub, |arm| {
+        let arm = super::control::find_arm_around(self.syntax, roles, node, super::control::ArmBound::Sub, |arm| {
             *leaving.entry(arm.id()).or_insert_with(|| always_leaves(arm))
         });
         match arm {

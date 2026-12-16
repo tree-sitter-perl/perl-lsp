@@ -33,6 +33,7 @@ fn disagreements(source: &str) -> Vec<String> {
     let tree = parse(source);
     let view = view_of(&tree, source);
     let syn = SyntaxForest::new(tree.root_node());
+    let roles = ControlRoles::new(source.as_bytes());
     let mut out = Vec::new();
     let mut stack = vec![tree.root_node()];
     while let Some(n) = stack.pop() {
@@ -43,7 +44,7 @@ fn disagreements(source: &str) -> Vec<String> {
             continue;
         }
         let Some(within) = syn.ancestors(n).find(|a| is_callable(a.kind())) else { continue };
-        let climb = arm_around(&syn, source.as_bytes(), n, ArmBound::Sub).map(node_to_span);
+        let climb = arm_around(&syn, &roles, n, ArmBound::Sub).map(node_to_span);
         let doc = view.arm_around(node_to_span(n), node_to_span(within));
         let doc = doc.map(|a| a.span);
         if climb != doc {

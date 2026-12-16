@@ -878,7 +878,7 @@ impl<'a> Builder<'a> {
                     }
                 }
                 Kind::ConditionalStatement => {
-                    let chain = super::control::branch_chain(self.source, stmt);
+                    let chain = super::control::branch_chain(self.syntax, self.control_roles(), stmt);
                     let Some(last_arm) = chain.last().copied() else {
                         arms.push(TailArm::Value(node_to_span(stmt), ArmDemand::runs(self.demands_at(stmt))));
                         continue;

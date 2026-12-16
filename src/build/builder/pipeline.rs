@@ -502,6 +502,7 @@ fn build_once(
         escape_recorded: std::collections::HashSet::new(),
         escape_in_leaving_arm: std::collections::HashSet::new(),
         leaving_arms: std::collections::HashMap::new(),
+        control_roles: std::cell::OnceCell::new(),
         stored_aliases: std::collections::HashMap::new(),
         stored_writes: Vec::new(),
         role_requires: std::collections::HashMap::new(),

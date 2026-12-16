@@ -595,6 +595,9 @@ struct Builder<'a> {
     /// Whether an arm always leaves, by arm node id: many escapes in one
     /// long arm read its last statement once.
     leaving_arms: std::collections::HashMap<usize, bool>,
+    /// The control document's roles per construct node, read on first use
+    /// (`control::ControlRoles`).
+    control_roles: std::cell::OnceCell<control::ControlRoles<'a>>,
 
     /// Scalars declared holding a value read out of an object's storage
     /// (`my $h = $self->{s}`, `my $l = $self->items`): a write through one

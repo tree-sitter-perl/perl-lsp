@@ -80,7 +80,7 @@ impl<'a> Builder<'a> {
     /// `seed_arg_window`, which knows the window it opened.
     pub(super) fn consume_arg_head(&mut self, node: Node<'a>) {
         let Some(scope) = self.enclosing_sub_scope() else { return };
-        let arms = super::control::arms_around(self.syntax, self.source, node);
+        let arms = super::control::arms_around(self.syntax, self.control_roles(), node);
         self.arg_head_consumes.push((scope, node.end_position(), arms));
     }
 
@@ -209,6 +209,11 @@ impl<'a> Builder<'a> {
     /// The scope `node` sits in: the nearest scope its arena chain opens
     /// (its own included), the file scope when the walk has opened none
     /// there yet.
+    /// The control document's roles, read over the file on first use.
+    pub(super) fn control_roles(&self) -> &control::ControlRoles<'a> {
+        self.control_roles.get_or_init(|| control::ControlRoles::new(self.source))
+    }
+
     pub(super) fn scope_of(&self, node: Node<'a>) -> ScopeId {
         self.syntax.lift(node).map_or(ScopeId(0), |n| self.scope_up_from(n))
     }
