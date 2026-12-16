@@ -405,6 +405,12 @@ spelled! {
         /// What a loop runs after each pass of its body, before the next
         /// test (a C-style `for`'s iterator, Perl's `continue` block).
         LoopStep = "loop.step",
+        /// A part of an expression or statement that runs after the parts
+        /// of it written after it: an assignment's target (after its right
+        /// side), a modifier's statement (after its condition), a C-style
+        /// `for`'s step (after its body). Everywhere else what is written
+        /// first runs first.
+        OrderLate = "order.late",
         /// A construct that tests nothing but that a `break` aimed at it
         /// leaves (a `switch`); `block.next` when a `continue` leaves it too
         /// (Perl's bare block, a loop that runs once; php's `switch`).

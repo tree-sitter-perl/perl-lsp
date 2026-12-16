@@ -648,10 +648,12 @@ fn conditional_deref_types_its_arm_only() {
         "sub f {\nmy ($a, $b, $c, $d, $e) = @_;\nmy @x = (@$a, $a) if $e;\nmy $y = $e ? $$b[0] : 0;\n$e && %$c;\nmy $n = @$d + 1;\nreturn;\n}\n",
     );
     let at = |v: &str, row: usize, col: usize| fa.inferred_type_via_bag(v, Point::new(row, col));
-    // A modified statement runs after its condition, and nothing yet orders
-    // the reads inside it, so the use stands from the statement's end, where
-    // its arm ends too. TODO(ctl-node-facts): evaluation order inside a
-    // statement (`(@$a, $a)` reads left before right) would narrow here.
+    // A modified statement runs after its condition (`@ctl.order.late`), so
+    // the use stands from the statement's end, where its arm ends too.
+    // TODO(late-part-region): inside the late part a later read still runs
+    // after the use (`(@$a, $a)` reads left before right); a use there holds
+    // from its end to the late part's end as well, a second region beside
+    // the one past the construct. Owner: the solver port.
     assert_eq!(at("$a", 2, 14), None, "inside the modified statement");
     for v in ["$a", "$b", "$c"] {
         assert_eq!(at(v, 6, 0), None, "{v} past its arm");

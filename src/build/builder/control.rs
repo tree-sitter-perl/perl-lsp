@@ -310,8 +310,9 @@ struct Part<'t> {
     node: Node<'t>,
     id: crate::cst::NodeId,
     cap: CtlCap,
-    /// The construct's own capture (`@ctl.branch`, `@ctl.loop`, …).
-    construct: CtlCap,
+    /// The construct's own capture (`@ctl.branch`, `@ctl.loop`, …); none
+    /// for an evaluation-order part.
+    construct: Option<CtlCap>,
 }
 
 fn is_construct(c: CtlCap) -> bool {
@@ -336,10 +337,10 @@ impl<'t> ControlRoles<'t> {
         let mut out = Vec::new();
         let mut it = cursor.matches(query, at.ts(), self.source);
         while let Some(m) = it.next() {
-            let Some(construct) = m.captures.iter().map(|c| caps[c.index as usize]).find(|&c| is_construct(c)) else { continue };
+            let construct = m.captures.iter().map(|c| caps[c.index as usize]).find(|&c| is_construct(c));
             for c in m.captures {
                 let cap = caps[c.index as usize];
-                if !(cap.is_arm() || matches!(cap, CtlCap::Cond | CtlCap::LoopList)) {
+                if !(cap.is_arm() || matches!(cap, CtlCap::Cond | CtlCap::LoopList | CtlCap::OrderLate)) {
                     continue;
                 }
                 let node = crate::cst::ungrouped(c.node);
@@ -398,15 +399,17 @@ pub(super) fn find_arm_around<'t>(
     None
 }
 
-/// Where control goes on once `node` has run: the end of the innermost
-/// head on the climb that its construct runs ahead of every arm it holds (a
-/// condition, a loop's list), or else of the statement around `node`. A
-/// point inside that unit may run before `node` (a modifier's condition, an
-/// assignment's right side, a loop's step), so only past it does every path
-/// that goes on carry what `node` did. `None` inside nothing that runs in
-/// order (a callable's boundary reached first).
+/// Where control goes on once `node` has run: its own end, unless a part
+/// around it runs after what is written after it (`@ctl.order.late`: an
+/// assignment's target, a modifier's statement, a C-style `for`'s step);
+/// then the end of the innermost such part's construct, since a point
+/// inside it may run before `node`. Only past that point does every path
+/// that goes on carry what `node` did. The climb stops at the statement
+/// around `node`; `None` inside nothing that runs in order (a callable's
+/// boundary or a block reached first).
 pub(super) fn runs_on_past<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &ControlRoles<'t>, node: Node<'t>) -> Option<tree_sitter::Point> {
     let start = syn.lift(node)?;
+    let mut past = node.end_position();
     let mut path = vec![start.id()];
     let mut climb = start.ancestors().peekable();
     while let Some(p) = climb.next() {
@@ -414,23 +417,11 @@ pub(super) fn runs_on_past<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &Contr
         if crate::cst::is_callable_boundary(kind) || kind == Kind::SourceFile || kind == Kind::Block {
             return None;
         }
-        let mut head: Option<Node<'t>> = None;
-        let mut first_arm: Option<tree_sitter::Point> = None;
-        for part in roles.parts(syn, p).iter() {
-            if matches!(part.cap, CtlCap::Cond | CtlCap::LoopList) && path.contains(&part.id) {
-                head = Some(part.node);
-            } else if part.cap.is_arm() {
-                let at = part.node.start_position();
-                first_arm = Some(first_arm.map_or(at, |a| a.min(at)));
-            }
-        }
-        if let Some(head) = head {
-            if first_arm.is_none_or(|a| a >= head.end_position()) {
-                return Some(head.end_position());
-            }
+        if roles.parts(syn, p).iter().any(|part| part.cap == CtlCap::OrderLate && path.contains(&part.id)) {
+            past = past.max(p.ts().end_position());
         }
         if climb.peek().is_none_or(|q| matches!(q.kind_of::<Kind>(), Kind::Block | Kind::SourceFile)) {
-            return Some(p.ts().end_position());
+            return Some(past);
         }
         path.push(p.id());
     }
@@ -515,7 +506,7 @@ pub(super) fn branch_at<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &ControlR
 
 fn branch_parts<'t>(parts: &[Part<'t>]) -> Option<(Option<Node<'t>>, Vec<(bool, Node<'t>)>)> {
     let mut found = None;
-    for part in parts.iter().filter(|p| p.construct == CtlCap::Branch) {
+    for part in parts.iter().filter(|p| p.construct == Some(CtlCap::Branch)) {
         let (cond, arms) = found.get_or_insert_with(|| (None, Vec::new()));
         match part.cap {
             CtlCap::Cond => *cond = cond.or(Some(part.node)),
