@@ -1937,7 +1937,7 @@ impl<'v> TypeRender<'v> {
             ),
             InferredType::Undef => self.tag_label("Undef"),
             InferredType::Bool => self.tag_label("Bool"),
-            InferredType::Unknown | InferredType::Pending { .. } => self.tag_label("unknown"),
+            InferredType::Unknown | InferredType::Pending { .. } | InferredType::Lazy(_) => self.tag_label("unknown"),
             InferredType::Never => self.tag_label("never"),
             InferredType::Union(arms) => {
                 let arms: Vec<TypeLabel> = arms.iter().map(|a| self.fmt(a)).collect();

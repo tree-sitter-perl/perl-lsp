@@ -196,6 +196,8 @@ pub(crate) enum NodeMark {
     Invocant,
     /// A shared list (`HoldsShared`), one level down.
     Nests,
+    /// A lazy right side (`Lazy`), which no answer leaving the registry holds.
+    Lazy,
 }
 
 impl NodeMark {
@@ -204,6 +206,7 @@ impl NodeMark {
             NodeMark::Pass => (1, 2),
             NodeMark::Invocant => (4, 8),
             NodeMark::Nests => (16, 32),
+            NodeMark::Lazy => (64, 128),
         }
     }
 }
@@ -1210,6 +1213,12 @@ pub enum InferredType {
     /// (`docs/adr/sequence-types.md` §Proven and hoped-for slots). Kept at
     /// the END for bincode variant-index stability.
     Hopefully(Box<InferredType>),
+    /// The right side of a slot write, typed only when a read opens the
+    /// slot (`docs/adr/lazy-right-sides.md`): the write's expression under
+    /// the binders of the query that laid it. Never leaves the registry:
+    /// every answer it hands out is forced (`ReducerRegistry::query`). Kept
+    /// at the END for bincode variant-index stability.
+    Lazy(Box<crate::model::witnesses::LazyRhs>),
 }
 
 /// Which builtin minted a [`InferredType::RefTagOf`] — what its string can
@@ -3719,6 +3728,9 @@ impl InferredType {
             | T::Never
             | T::Rec(_)
             | T::RecVar(_)
+            // A term names no pass (none is laid over a pending binder), so
+            // nothing settles inside it.
+            | T::Lazy(_)
             | T::Pending { so_far: None, .. } => None,
         };
         let out = match (rw.post)(parts.as_ref().unwrap_or(self)) {
@@ -3756,6 +3768,7 @@ impl InferredType {
             NodeMark::Pass => matches!(self, InferredType::Pending { .. }),
             NodeMark::Invocant => matches!(self, InferredType::FirstParam { .. }),
             NodeMark::Nests => self.holds_shared(),
+            NodeMark::Lazy => matches!(self, InferredType::Lazy(_)),
         }
     }
 
@@ -3796,8 +3809,20 @@ impl InferredType {
                 so_far: Some(t), ..
             } => t.any_node_marked_in(m, f, seen),
             T::Branded { base, .. } => base.any_node_marked_in(m, f, seen),
+            // A recursion is settled from shapes no pass names any more, but
+            // a slot in it may still hold a lazy right side.
+            T::Rec(r) if matches!(m, NodeMark::Lazy) => {
+                let defs = r.defs();
+                defs.holds_mark(m) && seen.insert(defs.addr()) && defs.iter().any(|d| d.any_node_marked_in(m, f, seen))
+            }
             _ => false,
         })
+    }
+
+    /// Does any part of this value hold a lazy right side? No answer that
+    /// leaves the registry does.
+    pub fn holds_lazy(&self) -> bool {
+        self.holds_mark(NodeMark::Lazy)
     }
 
     fn any_node_in(

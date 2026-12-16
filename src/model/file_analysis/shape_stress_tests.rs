@@ -293,10 +293,11 @@ fn subs_that_hold_their_own_answer() {
         ("maybe_list", "μT1. Maybe<{ head: Numeric, tail: T1 }>"),
         ("tree", "μT1. { kids: Hopefully<Sequence<T1, T1>>, left: Hopefully<T1>, right: Hopefully<T1>, val: Numeric }"),
         // `deeper` calls itself before it returns, every time: no call comes
-        // back, so the least value has nothing there. `next` waits on the
-        // same frame through a write the solver does not spell yet and
-        // reads the top (`docs/adr/order-free-solver.md` §The switch).
-        ("by_write", "{ down: { deeper }, next: Hopefully<unknown>, val: Numeric }"),
+        // back, so the least value has nothing there. A slot's right side is
+        // typed when a read opens it, after the frame closed
+        // (`docs/adr/lazy-right-sides.md`): both slots read the frame's whole
+        // value, wider than the least one at `deeper`.
+        ("by_write", "μT1. { down: { deeper: T1 }, next: Hopefully<T1>, val: Numeric }"),
         ("ping", "μT1. { n: Numeric, pong: { ping: Hopefully<T1>, s: String } }"),
         ("pong", "μT1. { ping: Hopefully<{ n: Numeric, pong: T1 }>, s: String }"),
         // Two tuples of unlike length stay two arms below the union cap.
@@ -358,7 +359,9 @@ fn loops_that_grow_what_they_hold() {
         ),
         ("loop_in_recursion", "μT1. { base: Hopefully<Numeric>, step: Hopefully<μT2. { base: Hopefully<Numeric|…>, step: Hopefully<μT3. { base: Hopefully<Numeric|…>, step: Hopefully<T3>, sub: Hopefully<μT4. { base: Hopefully<Numeric>, step: Hopefully<T2>, sub: Hopefully<T1> }|…>, … }|…>, sub: Hopefully<T4>, … }>, sub: Hopefully<T1> }"),
         // A write of a value into itself holds the value itself.
-        ("self_ref_write", "μT1. { name: Hopefully<String|…>, r: Hopefully<{ name: Hopefully<String|…>, r: T1, … }|…>, … }"),
+        // The writes' right sides are typed when `r` is opened, so the same
+        // tree rolls one level later, with `r` below `r` hoped.
+        ("self_ref_write", "{ name: Hopefully<String|…>, r: Hopefully<μT1. { name: Hopefully<String|…>, r: Hopefully<T1>, … }|…>, … }"),
         // `$n = $n->{prev}` copies each level out, so the levels read opened.
         ("walk_down", "Hopefully<μT1. { i: Hopefully<Numeric|…>, leaf: Hopefully<Numeric|…>, prev: Hopefully<T1>, … }|…>"),
         // `\@stack` is moved into the returned hash: no escape opens it.

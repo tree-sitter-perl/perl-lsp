@@ -162,6 +162,7 @@ pub fn query_variable_place(
     let t = reg.query_variable_place(bag, ctx, place, Some(point), None, &mut state);
     state
         .answer_type(t, &crate::model::file_analysis::Unordered, "Variable")
+        .map(|t| reg.force_all(bag, Some(ctx), &mut state, t))
         .map(|t| super::registry::settle_invocant(state.leaving(t), &None, Some(ctx)))
 }
 
@@ -185,5 +186,6 @@ pub fn query_variable_type(
     let t = reg.query_variable_with_visited(bag, ctx, var, scope, point, None, &mut state);
     state
         .answer_type(t, &crate::model::file_analysis::Unordered, "Variable")
+        .map(|t| reg.force_all(bag, Some(ctx), &mut state, t))
         .map(|t| super::registry::settle_invocant(state.leaving(t), &None, Some(ctx)))
 }
