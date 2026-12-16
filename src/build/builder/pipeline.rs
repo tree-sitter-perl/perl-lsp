@@ -521,6 +521,7 @@ fn build_once(
         key_writes: Vec::new(),
         part_writes: Vec::new(),
         call_writes: Vec::new(),
+        topic_rebinds: Vec::new(),
         method_call_args: std::collections::HashMap::new(),
         method_call_demand: std::collections::HashMap::new(),
         call_refs: std::collections::HashMap::new(),

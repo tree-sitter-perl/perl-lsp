@@ -621,6 +621,12 @@ struct Builder<'a> {
     /// and what it binds to: `assemble_joins` joins it as it joins a rebind.
     call_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Binding)>,
 
+    /// Each construct that binds a topic (`$_` in a `map`/`grep` pass or a
+    /// loop with no variable, `$a`/`$b` in a `sort` block), with where its
+    /// pass starts: the topic is rebound there and restored where the
+    /// construct ends, so nothing known of one binding holds in another.
+    topic_rebinds: Vec<(Node<'a>, Point, &'static [&'static str])>,
+
     /// Per-role `requires` lists. Flushed into
     /// `FileAnalysis.role_requires`.
     role_requires: std::collections::HashMap<String, Vec<String>>,

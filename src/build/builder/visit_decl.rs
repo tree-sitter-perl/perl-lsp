@@ -81,6 +81,16 @@ impl<'a> Builder<'a> {
                 self.record_logical_exit_guard(node);
                 self.queue_children(node);
             }
+            Kind::MapGrepExpression | Kind::SortExpression => {
+                let names: &'static [&'static str] = match node.kind_of() {
+                    Kind::MapGrepExpression => &[crate::model::conventions::TOPIC_VARIABLE],
+                    _ => &crate::model::conventions::SORT_OPERANDS,
+                };
+                if let Some(pass) = node.field(Field::Callback) {
+                    self.topic_rebinds.push((node, pass.start_position(), names));
+                }
+                self.queue_children(node);
+            }
             Kind::EvalExpression => {
                 self.record_string_eval_writes(node);
                 self.queue_children(node);
@@ -1807,6 +1817,7 @@ impl<'a> Builder<'a> {
         // No loop variable: the body iterates with `$_`.
         if let (Some(list_node), Some(body)) = (node.field(Field::List), node.field(Field::Block).or_else(|| node.field(Field::Body))) {
             let topic = crate::model::conventions::TOPIC_VARIABLE;
+            self.topic_rebinds.push((node, body.start_position(), &[crate::model::conventions::TOPIC_VARIABLE]));
             self.push_scope(ScopeKind::ForLoop { var: topic.to_string() }, node_to_span(body), None);
             self.bind_element(topic, list_node, body.start_position());
             self.queue_children_then(node, |b| { b.pop_scope(); });
@@ -1852,6 +1863,15 @@ impl<'a> Builder<'a> {
         };
         self.emit_expr_witness(iterable);
         let scope = self.current_scope();
+        // Each pass binds the name afresh: an element nothing types is
+        // still this binding, never the one around it (`$_` of an outer
+        // `map` inside an inner `grep` over untyped rows).
+        self.push_witness(Witness {
+            attachment: WitnessAttachment::Variable { name: name.to_string(), scope },
+            source: WitnessSource::Builder("iteration".into()),
+            payload: WitnessPayload::Reset,
+            span: Span { start: at, end: at },
+        });
         self.push_witness(Witness {
             attachment: WitnessAttachment::Variable { name: name.to_string(), scope },
             source: WitnessSource::Builder("iteration".into()),
@@ -1894,6 +1914,7 @@ impl<'a> Builder<'a> {
         if !topic_values.is_empty() {
             self.with_topic(node, topic_values);
         }
+        self.topic_rebinds.push((node, node.start_position(), &[crate::model::conventions::TOPIC_VARIABLE]));
         self.queue_children(node);
     }
 

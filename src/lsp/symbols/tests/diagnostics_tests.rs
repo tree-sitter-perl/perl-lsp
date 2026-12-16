@@ -1704,6 +1704,26 @@ sub n {
 }
 
 #[test]
+fn d6_a_topic_holds_nothing_of_another_binding() {
+    // Each `map`/`grep`/`for` binds `$_` afresh and restores it at its
+    // end: a use of one binding says nothing of the next, nested or not.
+    let src = r#"
+package Main;
+sub f {
+    my ($rows, $frames) = @_;
+    my @pre = map $_->[1], @$rows;
+    my @keys = map { join(',', $_->@{qw(a b)}) } @$frames;
+    my @ids = map { my $r = $_; grep { $_->{id} } @{ $r->[0] } } @$rows;
+    for (@$frames) { $_->{seen} = 1 }
+    my @found = map { my $id = $_; grep { $_->{id} eq $id } @{ $rows->[0]{items} } } qw(a b);
+    return (@pre, @keys, @ids, @found);
+}
+1;
+"#;
+    assert!(deref_shape_diags(src).is_empty(), "{:?}", deref_shape_diags(src));
+}
+
+#[test]
 fn d6_a_use_its_own_statement_rebinds_holds_nothing_past_it() {
     // The use reads `$item` as an array, and the statement then rebinds it
     // to a hash: past the statement `$item` is what the rebind wrote. Under
