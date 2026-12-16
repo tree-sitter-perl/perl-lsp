@@ -117,3 +117,11 @@ for my $n (2, 3, 60) {
     }
     emit('SharedLexical', $out);
 }
+
+# One variable handed to N calls with a use of it after each: every read
+# past a write must find its window, its markers and its uses from the
+# variable's order, not by walking each of its N facts.
+{
+    my $n = 10000;
+    emit('ManyUses', "sub run { my (\$h) = \@_;\n" . join('', map { "    ManyUses::Ext::log_it(\$h, $_);\n    my \$v$_ = \$h->{k$_};\n" } 1 .. $n) . "    return \$h;\n}\n");
+}

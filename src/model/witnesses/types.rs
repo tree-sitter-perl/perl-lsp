@@ -369,6 +369,13 @@ impl WitnessAttachment {
         matches!(self, WitnessAttachment::Variable { .. } | WitnessAttachment::Place(_))
     }
 
+    /// Does the bag keep this attachment's witnesses in source order once it
+    /// has enough of them? A temporal read windows by it; a place's part
+    /// writes are read from a floor to the read by it.
+    pub fn is_ordered(&self) -> bool {
+        self.is_temporal() || matches!(self, WitnessAttachment::PlaceWrites(_))
+    }
+
     /// A place code outside the reader's sight may write: an object's
     /// slot, a package variable. What a read takes out of it is open
     /// (`read_from_store`). A member of a namespace its language fixes

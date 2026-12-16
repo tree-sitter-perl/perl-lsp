@@ -72,15 +72,15 @@ pub struct WitnessBag {
     /// order would be memory every small variable pays.
     #[serde(skip)]
     spans: BagMap<WitnessAttachment, SpanOrder>,
-    /// Each place's `MayBe` witnesses, which every read of it past their
-    /// site joins in, so a read finds them without walking the rest.
+    /// Each attachment's witnesses of the rare payload kinds that every read
+    /// of it asks for (`Lane`), so a read finds them without walking the rest
+    /// and a bag with none of a kind costs one probe of an empty map.
     #[serde(skip)]
-    may_be: BagMap<WitnessAttachment, Vec<usize>>,
-    /// The `Bound` witnesses of each attachment that has any, so the
-    /// registry's cap step (`cap_by_bound`) costs one probe of an empty map
-    /// on a bag with no declarations.
+    lanes: [BagMap<WitnessAttachment, Vec<usize>>; Lane::COUNT],
+    /// Each place's uses (`PlaceUses`), one entry per kind, so a read finds
+    /// the kinds whose region holds it without walking every use.
     #[serde(skip)]
-    bounds: BagMap<WitnessAttachment, Vec<usize>>,
+    uses: BagMap<WitnessAttachment, Vec<UseKind>>,
     /// Names this bag's content: every mutation draws a fresh value from
     /// [`next_generation`], so a memo that outlives one query can tell
     /// whether the bag it answered from is still the bag being asked.
@@ -98,6 +98,35 @@ pub struct WitnessBag {
 /// bucket. Point lookups only: what walks the bag's attachments walks them
 /// in bag order (`attachments`), never in this map's.
 pub(crate) type BagMap<K, V> = HashMap<K, V, ahash::RandomState>;
+
+/// A payload kind every read of an attachment asks for and few attachments
+/// hold: each has its own index on the bag (`WitnessBag::lane`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    /// A place's `MayBe`s, which every read past their site joins in.
+    MayBe,
+    /// `Bound`s, which the registry's cap step (`cap_by_bound`) reads.
+    Bound,
+    /// `BrandOverlay` / `MarksFrom`, which every answer is overlaid with.
+    Brand,
+    /// A part write that grows what it lands on (an `Extend` that does not
+    /// only escape): whether a place's writes may grow its value.
+    Grows,
+}
+
+impl Lane {
+    const COUNT: usize = 4;
+
+    fn of(payload: &WitnessPayload) -> Option<Lane> {
+        match payload {
+            WitnessPayload::MayBe(_) => Some(Lane::MayBe),
+            WitnessPayload::Bound { .. } => Some(Lane::Bound),
+            WitnessPayload::BrandOverlay { .. } | WitnessPayload::MarksFrom { .. } => Some(Lane::Brand),
+            WitnessPayload::Extend(x) if !x.escapes() => Some(Lane::Grows),
+            _ => None,
+        }
+    }
+}
 
 /// The solver's hasher, for a query's own tables: seeded the same in every
 /// process, so a table whose order reaches the work a query does walks it
@@ -144,10 +173,64 @@ pub(crate) fn reaches(w: &Witness, point: Point) -> bool {
 
 const SPAN_ORDER_MIN: usize = 16;
 
-/// One temporal attachment's witnesses ordered by source position, for
-/// `WitnessBag::live_at`. Bag indices throughout.
+/// One kind of use on a place: its regions by start, and the furthest any
+/// of the first k reaches, so whether one holds at a point is a binary
+/// search. A use spanning nothing holds nowhere and is not kept.
+#[derive(Debug, Clone)]
+struct UseKind {
+    needs: UseNeeds,
+    regions: Vec<(Point, Point)>,
+    reach: Vec<Point>,
+}
+
+impl UseKind {
+    fn note(uses: &mut BagMap<WitnessAttachment, Vec<UseKind>>, w: &Witness) {
+        let WitnessPayload::Used(needs) = &w.payload else { return };
+        if w.span.start == w.span.end {
+            return;
+        }
+        let kinds = uses.entry(w.attachment.clone()).or_default();
+        let kind = match kinds.iter().position(|k| k.needs == *needs) {
+            Some(k) => &mut kinds[k],
+            None => {
+                kinds.push(UseKind { needs: *needs, regions: Vec::new(), reach: Vec::new() });
+                kinds.last_mut().expect("just pushed")
+            }
+        };
+        // Uses mostly land in source order, so the insert is at the end.
+        let at = kind.regions.partition_point(|r| r.0 <= w.span.start);
+        kind.regions.insert(at, (w.span.start, w.span.end));
+        kind.reach.truncate(at);
+        let mut far = at.checked_sub(1).map(|k| kind.reach[k]);
+        for r in &kind.regions[at..] {
+            let f = far.map_or(r.1, |f| f.max(r.1));
+            kind.reach.push(f);
+            far = Some(f);
+        }
+    }
+
+    fn holds(&self, at: Point) -> bool {
+        let k = self.regions.partition_point(|r| r.0 <= at);
+        k > 0 && self.reach[k - 1] >= at
+    }
+
+    fn heap_bytes(&self) -> usize {
+        std::mem::size_of::<Self>() + (self.regions.capacity() * 2 + self.reach.capacity()) * std::mem::size_of::<Point>()
+    }
+}
+
+/// One ordered attachment's witnesses by source position, for
+/// `WitnessBag::live_at` and the floor reads. Bag indices throughout.
 #[derive(Debug, Default, Clone)]
 struct SpanOrder {
+    /// Every witness by `(span.start, bag index)`.
+    by_start: Vec<usize>,
+    /// The write markers (`Reset`, `Unbind`) by the same order.
+    markers: Vec<usize>,
+    /// The windowed witnesses (repeated uses too) that span more than a
+    /// point, by the same order: the ones a floor may leave standing
+    /// behind it (`WitnessBag::floor_window`).
+    regions: Vec<usize>,
     /// Windowed witnesses by `(span.start, bag index)`, but for the
     /// repeated uses below.
     windowed: Vec<usize>,
@@ -203,8 +286,14 @@ impl LiveFloor {
 impl SpanOrder {
     /// Count the witness at `idx` in, at the end of its lists.
     fn note(&mut self, w: &Witness, idx: usize) {
+        self.by_start.push(idx);
+        if matches!(w.payload, WitnessPayload::Reset | WitnessPayload::Unbind) {
+            self.markers.push(idx);
+        }
         if w.span.start == w.span.end {
             self.zero_width += 1;
+        } else if w.payload.is_windowed() {
+            self.regions.push(idx);
         }
         if matches!(w.payload, WitnessPayload::Extend(_)) {
             self.opaque = true;
@@ -230,7 +319,8 @@ impl SpanOrder {
         self.note(&ws[idx], idx);
         let at = ws[idx].span.start;
         let chains = std::iter::once(&mut self.resets).chain(self.repeats.iter_mut().map(|u| &mut u.chain));
-        for v in std::iter::once(&mut self.windowed).chain(chains.map(|c| &mut c.members)) {
+        let plain = [&mut self.by_start, &mut self.markers, &mut self.regions, &mut self.windowed];
+        for v in plain.into_iter().chain(chains.map(|c| &mut c.members)) {
             if v.last() != Some(&idx) {
                 continue;
             }
@@ -257,7 +347,9 @@ impl SpanOrder {
         for &i in members {
             order.note(&ws[i], i);
         }
-        order.windowed.sort_by_key(|&i| (ws[i].span.start, i));
+        for v in [&mut order.by_start, &mut order.markers, &mut order.regions, &mut order.windowed] {
+            v.sort_by_key(|&i| (ws[i].span.start, i));
+        }
         for c in std::iter::once(&mut order.resets).chain(order.repeats.iter_mut().map(|u| &mut u.chain)) {
             c.members.sort_by_key(|&i| (ws[i].span.start, i));
             c.relink_from(ws, 0);
@@ -277,6 +369,14 @@ impl SpanOrder {
             _ => self.resets.latest_reaching_before(ws, latest, point)?,
         };
         Some(LiveFloor { latest, before, at: point })
+    }
+
+    /// The witnesses placed from `lo` to `hi` (inclusive), by start.
+    fn placed(&self, ws: &[Witness], lo: Point, hi: Point) -> &[usize] {
+        let start = |i: usize| ws[i].span.start;
+        let from = self.by_start.partition_point(|&i| start(i) < lo);
+        let to = self.by_start.partition_point(|&i| start(i) <= hi);
+        &self.by_start[from..to.max(from)]
     }
 
     fn live_at<'b>(&self, ws: &'b [Witness], point: Point) -> Option<Vec<&'b Witness>> {
@@ -306,7 +406,7 @@ impl SpanOrder {
     fn heap_bytes(&self) -> usize {
         let chains = std::iter::once(&self.resets).chain(self.repeats.iter().map(|u| &u.chain));
         let chained: usize = chains.map(|c| c.members.capacity() + c.up.capacity()).sum();
-        (self.windowed.capacity() + self.kept.capacity() + chained) * std::mem::size_of::<usize>()
+        (self.by_start.capacity() + self.markers.capacity() + self.regions.capacity() + self.windowed.capacity() + self.kept.capacity() + chained) * std::mem::size_of::<usize>()
             + self.repeats.capacity() * std::mem::size_of::<Uses>()
     }
 }
@@ -400,8 +500,8 @@ impl<'de> Deserialize<'de> for WitnessBag {
             index: Default::default(),
             var_scopes: Default::default(),
             spans: Default::default(),
-            may_be: Default::default(),
-            bounds: Default::default(),
+            lanes: Default::default(),
+            uses: Default::default(),
             generation: 0,
             content: None,
         };
@@ -433,9 +533,15 @@ impl WitnessBag {
         for o in self.spans.values() {
             idx_bytes += o.heap_bytes();
         }
-        idx_bytes += self.bounds.capacity() * idx_entry;
-        for v in self.bounds.values() {
-            idx_bytes += v.capacity() * std::mem::size_of::<usize>();
+        idx_bytes += self.uses.capacity() * std::mem::size_of::<(WitnessAttachment, Vec<UseKind>)>();
+        for kinds in self.uses.values() {
+            idx_bytes += kinds.iter().map(UseKind::heap_bytes).sum::<usize>();
+        }
+        for lane in &self.lanes {
+            idx_bytes += lane.capacity() * idx_entry;
+            for v in lane.values() {
+                idx_bytes += v.capacity() * std::mem::size_of::<usize>();
+            }
         }
         (vec_bytes, idx_bytes)
     }
@@ -494,15 +600,13 @@ impl WitnessBag {
             }
         }
         slot.push(idx);
-        let ordered = (w.attachment.is_temporal() && slot.len() >= SPAN_ORDER_MIN).then(|| w.attachment.clone());
-        if matches!(w.payload, WitnessPayload::MayBe(_)) {
-            self.may_be.entry(w.attachment.clone()).or_default().push(idx);
+        let ordered = (w.attachment.is_ordered() && slot.len() >= SPAN_ORDER_MIN).then(|| w.attachment.clone());
+        if let Some(lane) = Lane::of(&w.payload) {
+            self.lanes[lane as usize].entry(w.attachment.clone()).or_default().push(idx);
         }
+        UseKind::note(&mut self.uses, &w);
         if let Some(c) = &mut self.content {
             *c = c.wrapping_add(witness_hash(&w));
-        }
-        if matches!(w.payload, WitnessPayload::Bound { .. }) {
-            self.bounds.entry(w.attachment.clone()).or_default().push(idx);
         }
         self.witnesses.push(w);
         if let Some(att) = ordered {
@@ -554,7 +658,19 @@ impl WitnessBag {
 
     /// The `MayBe` witnesses on `att`.
     pub fn may_be<'b>(&'b self, att: &WitnessAttachment) -> impl Iterator<Item = &'b Witness> + 'b {
-        self.may_be.get(att).into_iter().flatten().map(|&i| &self.witnesses[i])
+        self.lane(Lane::MayBe, att)
+    }
+
+    /// The `BrandOverlay` and `MarksFrom` witnesses on `att`, in push order.
+    pub fn brands_of<'b>(&'b self, att: &WitnessAttachment) -> impl Iterator<Item = &'b Witness> + 'b {
+        self.lane(Lane::Brand, att)
+    }
+
+    /// `att`'s witnesses of one `Lane`, in push order.
+    fn lane<'b>(&'b self, lane: Lane, att: &WitnessAttachment) -> impl Iterator<Item = &'b Witness> + 'b {
+        let map = &self.lanes[lane as usize];
+        let ixs = if map.is_empty() { None } else { map.get(att) };
+        ixs.into_iter().flatten().map(|&i| &self.witnesses[i])
     }
 
     /// The scopes `name` has witnesses on.
@@ -613,12 +729,13 @@ impl WitnessBag {
         self.index.clear();
         self.var_scopes.clear();
         self.spans.clear();
-        self.may_be.clear();
-        self.bounds.clear();
+        self.lanes.iter_mut().for_each(BagMap::clear);
+        self.uses.clear();
         for (i, w) in self.witnesses.iter().enumerate() {
-            if matches!(w.payload, WitnessPayload::MayBe(_)) {
-                self.may_be.entry(w.attachment.clone()).or_default().push(i);
+            if let Some(lane) = Lane::of(&w.payload) {
+                self.lanes[lane as usize].entry(w.attachment.clone()).or_default().push(i);
             }
+            UseKind::note(&mut self.uses, w);
             let slot = self.index.entry(w.attachment.clone()).or_default();
             if slot.is_empty() {
                 if let WitnessAttachment::Variable { name, scope } = &w.attachment {
@@ -626,12 +743,9 @@ impl WitnessBag {
                 }
             }
             slot.push(i);
-            if matches!(w.payload, WitnessPayload::Bound { .. }) {
-                self.bounds.entry(w.attachment.clone()).or_default().push(i);
-            }
         }
         for (att, members) in &self.index {
-            if att.is_temporal() && members.len() >= SPAN_ORDER_MIN {
+            if att.is_ordered() && members.len() >= SPAN_ORDER_MIN {
                 self.spans.insert(att.clone(), SpanOrder::of(&self.witnesses, members));
             }
         }
@@ -650,7 +764,7 @@ impl WitnessBag {
     /// wherever it sits. It answers only for an attachment with two point
     /// facts, so the full read it stands for never holds a sole witness.
     pub(crate) fn live_at(&self, att: &WitnessAttachment, point: Point) -> Option<Vec<&Witness>> {
-        self.spans.get(att)?.live_at(&self.witnesses, point)
+        self.temporal_order(att)?.live_at(&self.witnesses, point)
     }
 
     /// Where a read of `att` at `point` stands in its writes (`LiveFloor`),
@@ -658,7 +772,101 @@ impl WitnessBag {
     /// `None` when the attachment has no order or nothing before its latest
     /// write is retired.
     pub(crate) fn live_floor(&self, att: &WitnessAttachment, point: Point) -> Option<LiveFloor> {
-        self.spans.get(att)?.floor(&self.witnesses, point)
+        self.temporal_order(att)?.floor(&self.witnesses, point)
+    }
+
+    /// The witnesses a read of temporal `att` keeps past its floor `f` (those
+    /// `LiveFloor::retires` leaves standing), in bag order, read from the
+    /// attachment's order: the ones placed from the floor to the read, the
+    /// regions begun before the floor that still hold at it, the earlier
+    /// marker, and every payload no window decides.
+    pub(crate) fn floor_window(&self, att: &WitnessAttachment, f: LiveFloor) -> Vec<&Witness> {
+        let ws = &self.witnesses;
+        let Some(order) = self.temporal_order(att) else {
+            return self.iter_attachment_indexed(att).filter(|&(i, w)| !f.retires(i, w)).map(|(_, w)| w).collect();
+        };
+        let start = |i: usize| ws[i].span.start;
+        let placed = order.placed(ws, f.latest, f.at);
+        let mut kept: Vec<usize> = placed.to_vec();
+        kept.extend(order.kept.iter().copied().filter(|&i| !(f.latest..=f.at).contains(&start(i))));
+        let before = order.regions.partition_point(|&i| start(i) < f.latest);
+        kept.extend(order.regions[..before].iter().copied().filter(|&i| ws[i].span.end >= f.latest));
+        kept.push(f.before);
+        kept.sort_unstable();
+        kept.dedup();
+        if cfg!(any(test, debug_assertions)) {
+            assert!(
+                kept.iter().copied().eq(self.iter_attachment_indexed(att).filter(|&(i, w)| !f.retires(i, w)).map(|(i, _)| i)),
+                "floor_window differs from the scan it stands for on {att:?}"
+            );
+        }
+        kept.into_iter().map(|i| &ws[i]).collect()
+    }
+
+    /// `att`'s witnesses placed from `lo` to `hi` (inclusive), in bag order:
+    /// a binary search over its order when it has one, else a scan of its
+    /// few witnesses.
+    pub(crate) fn starting_in(&self, att: &WitnessAttachment, lo: Point, hi: Point) -> Vec<&Witness> {
+        let ws = &self.witnesses;
+        let Some(order) = self.spans.get(att) else {
+            return self.iter_attachment(att).filter(|w| (lo..=hi).contains(&w.span.start)).collect();
+        };
+        let mut placed = order.placed(ws, lo, hi).to_vec();
+        placed.sort_unstable();
+        placed.into_iter().map(|i| &ws[i]).collect()
+    }
+
+    /// Did the latest write before `point` leave `att` bound to nothing: is
+    /// the latest marker (`Reset` or `Unbind`) it reaches an `Unbind`? Writes
+    /// at one site stand in bag order, so of markers at one position the
+    /// last pushed decides.
+    pub(crate) fn unbound_at(&self, att: &WitnessAttachment, point: ReadPoint) -> bool {
+        let ws = &self.witnesses;
+        let scan = || {
+            let mut latest: Option<(Point, bool)> = None;
+            for w in self.iter_attachment(att).filter(|w| point.reaches(w.span.start)) {
+                let unbinds = match w.payload {
+                    WitnessPayload::Unbind => true,
+                    WitnessPayload::Reset => false,
+                    _ => continue,
+                };
+                if latest.is_none_or(|(at, _)| at <= w.span.start) {
+                    latest = Some((w.span.start, unbinds));
+                }
+            }
+            latest.is_some_and(|(_, u)| u)
+        };
+        let Some(order) = self.temporal_order(att) else { return scan() };
+        let upto = order.markers.partition_point(|&i| ws[i].span.start <= point.at);
+        let found = order.markers[..upto]
+            .iter()
+            .rev()
+            .find(|&&i| point.reaches(ws[i].span.start))
+            .is_some_and(|&i| matches!(ws[i].payload, WitnessPayload::Unbind));
+        if cfg!(any(test, debug_assertions)) {
+            assert_eq!(found, scan(), "unbound_at differs from the scan it stands for on {att:?}");
+        }
+        found
+    }
+
+    /// The kinds of use on `uses` (a `PlaceUses` attachment) one of whose
+    /// regions holds at `at`, each once, in the order each kind first
+    /// appeared. A use is a meet with a constant, so one region of a kind
+    /// says all its regions do (Lean, 2026-12-16).
+    pub(crate) fn uses_holding(&self, uses: &WitnessAttachment, at: Point) -> Vec<UseNeeds> {
+        self.uses.get(uses).map_or_else(Vec::new, |kinds| kinds.iter().filter(|k| k.holds(at)).map(|k| k.needs).collect())
+    }
+
+    /// Does any of `att`'s witnesses grow what it lands on (`Lane::Grows`)?
+    pub(crate) fn grows(&self, att: &WitnessAttachment) -> bool {
+        self.lane(Lane::Grows, att).next().is_some()
+    }
+
+    /// `att`'s order, when it is a temporal attachment that has one: the
+    /// windowed readers' (a part-write bucket is ordered for `starting_in`
+    /// only).
+    fn temporal_order(&self, att: &WitnessAttachment) -> Option<&SpanOrder> {
+        att.is_temporal().then(|| self.spans.get(att)).flatten()
     }
 
     /// Where the latest write marker on `att` that a read at `point` reaches
@@ -666,7 +874,7 @@ impl WitnessBag {
     /// attachment's `SpanOrder` when it has one, else a scan of its few
     /// witnesses.
     pub(crate) fn latest_reset(&self, att: &WitnessAttachment, point: Option<ReadPoint>) -> Option<Point> {
-        let Some(order) = self.spans.get(att) else {
+        let Some(order) = self.temporal_order(att) else {
             return self
                 .iter_attachment(att)
                 .filter(|w| matches!(w.payload, WitnessPayload::Reset))
@@ -747,13 +955,12 @@ impl WitnessBag {
 
     /// Does any declaration bound anything in this bag?
     pub fn has_bounds(&self) -> bool {
-        !self.bounds.is_empty()
+        !self.lanes[Lane::Bound as usize].is_empty()
     }
 
     /// The `Bound` witnesses on `att`, in push order.
     pub fn bounds_of<'b>(&'b self, att: &WitnessAttachment) -> impl Iterator<Item = &'b Witness> + 'b {
-        let ixs = if self.bounds.is_empty() { None } else { self.bounds.get(att) };
-        ixs.into_iter().flatten().map(|&i| &self.witnesses[i])
+        self.lane(Lane::Bound, att)
     }
 
     /// Drop every `Builder(tag)`-sourced witness and rebuild the index;

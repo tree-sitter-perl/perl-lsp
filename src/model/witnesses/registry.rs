@@ -3099,8 +3099,8 @@ impl ReducerRegistry {
             t.class_name().is_some_and(|c| c == on_class || q.context.is_some_and(|ctx| is_subclass_of(c, on_class, ctx)))
         };
         // Inherited marks first: the value's own overlays set over them.
-        let inherited = bag.iter_attachment(q.attachment).filter(|w| matches!(w.payload, WitnessPayload::MarksFrom { .. }));
-        let own = bag.iter_attachment(q.attachment).filter(|w| !matches!(w.payload, WitnessPayload::MarksFrom { .. }));
+        let inherited = bag.brands_of(q.attachment).filter(|w| matches!(w.payload, WitnessPayload::MarksFrom { .. }));
+        let own = bag.brands_of(q.attachment).filter(|w| !matches!(w.payload, WitnessPayload::MarksFrom { .. }));
         for w in inherited.chain(own) {
             match &w.payload {
                 WitnessPayload::BrandOverlay { ns, on_class, set, drop } if is_instance(&t, on_class) => {
@@ -5321,21 +5321,22 @@ impl ReducerRegistry {
         // there, and only a shape pays for laying them over it. A value that
         // may be one (`Maybe<{..}>`) still lays them, since a guard around a
         // write may have narrowed it to the shape there.
-        let writes = match q.attachment {
-            WitnessAttachment::Place(place) => bag.for_attachment(&WitnessAttachment::PlaceWrites(place.clone())),
-            _ => Vec::new(),
+        let writes_at = match q.attachment {
+            WitnessAttachment::Place(place) => Some(WitnessAttachment::PlaceWrites(place.clone())),
+            _ => None,
         };
+        let Some(writes_at) = writes_at.filter(|w| bag.witness_count(w) > 0) else { return plain };
         // A pass still being solved (a loop head read from inside the loop)
         // may be one, which its passes say; so may a join holding one (the
         // head joined with a write's aux unknown past a guarded write).
-        let adds = || writes.iter().any(|w| matches!(&w.payload, WitnessPayload::Extend(x) if !x.escapes()));
+        let adds = || bag.grows(&writes_at);
         let may_grow = match self.reduce_materialized(&plain, q) {
             ReducedValue::Type(t) => super::lays_writes(&t, adds),
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
         };
         // A write to a part changes neither the classes nor the kind of
         // what holds it.
-        if writes.is_empty() || !may_grow || q.identity() {
+        if !may_grow || q.identity() {
             return plain;
         }
         let adopted = self.owned_slot_writes(bag, q, state);
@@ -5347,12 +5348,14 @@ impl ReducerRegistry {
         // was the only one asking it means the head is built incompletely.
         let floor = point.filter(|p| p.skips.is_none()).and_then(|p| bag.live_floor(q.attachment, p.at));
         if let Some(f) = floor {
+            // Both read from the attachments' orders: a scan of every witness
+            // on the place per read made a variable read N times past N
+            // writes cost N².
             let raw: Vec<&Witness> = bag
-                .iter_attachment_indexed(q.attachment)
-                .filter(|&(i, w)| !f.retires(i, w))
-                .map(|(_, w)| w)
+                .floor_window(q.attachment, f)
+                .into_iter()
                 .chain(adopted.iter())
-                .chain(writes.iter().copied().filter(|w| (f.latest..=f.at).contains(&w.span.start)))
+                .chain(bag.starting_in(&writes_at, f.latest, f.at))
                 .collect();
             let (out, silenced) = state.noting_silenced(|state| self.lower_and_reach(bag, q, state, &raw));
             // As in `materialize_plain`: a silent join reopens what the
@@ -5363,7 +5366,7 @@ impl ReducerRegistry {
         }
         let mut raw = bag.for_attachment(q.attachment);
         raw.extend(adopted.iter());
-        raw.extend(writes);
+        raw.extend(bag.iter_attachment(&writes_at));
         self.lower_and_reach(bag, q, state, &raw)
     }
 
@@ -8251,20 +8254,7 @@ fn defines_member_here(bag: &WitnessBag, owner: &str, space: crate::model::file_
 /// nothing (`WitnessPayload::Unbind`, pushed after its write's `Reset`).
 fn unbound_at(bag: &WitnessBag, q: &ReducerQuery) -> bool {
     let Some(point) = q.attachment.is_temporal().then(|| q.point()).flatten() else { return false };
-    let mut latest: Option<(Point, bool)> = None;
-    for w in bag.iter_attachment(q.attachment).filter(|w| point.reaches(w.span.start)) {
-        let unbinds = match w.payload {
-            WitnessPayload::Unbind => true,
-            WitnessPayload::Reset => false,
-            _ => continue,
-        };
-        // Writes at one site stand in bag order: a join landing where an
-        // arm ends is pushed after the arm's own writes.
-        if latest.is_none_or(|(at, _)| at <= w.span.start) {
-            latest = Some((w.span.start, unbinds));
-        }
-    }
-    latest.is_some_and(|(_, u)| u)
+    bag.unbound_at(q.attachment, point)
 }
 
 /// Whether `att` states of itself an effect that never completes.
@@ -8649,14 +8639,11 @@ fn arg_writes_stated(bag: &WitnessBag, att: &WitnessAttachment) -> Option<bool> 
 /// meets as an aux term, never as a guess.
 fn meet_uses(bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
     let WitnessAttachment::Place(place) = q.attachment else { return v };
-    let mut uses = bag.iter_attachment(&WitnessAttachment::PlaceUses(place.clone())).filter_map(|w| match &w.payload {
-        WitnessPayload::Used(needs) => Some((*needs, w.span)),
-        _ => None,
-    }).peekable();
-    if uses.peek().is_none() {
+    let Some(point) = q.point() else { return v };
+    let uses = bag.uses_holding(&WitnessAttachment::PlaceUses(place.clone()), point.at);
+    if uses.is_empty() {
         return v;
     }
-    let Some(point) = q.point() else { return v };
     let order = class_order(q);
     let held = |needs: UseNeeds| {
         move |t: &InferredType| {
@@ -8674,10 +8661,7 @@ fn meet_uses(bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue) -> ReducedValu
         ReducedValue::None => None,
         other => return other,
     };
-    for (needs, span) in uses {
-        if span.start == span.end || !(span.start <= point.at && point.at <= span.end) {
-            continue;
-        }
+    for needs in uses {
         let base = t.take().unwrap_or(InferredType::Unknown);
         t = Some(base.admitted_by(needs, order, &mut held(needs)));
     }
