@@ -283,3 +283,56 @@ fn detect_slot_perl_braced_sigil_is_the_sigil_trigger() {
     let detected = detect_slot(&analysis, &tree, src, Point::new(1, 3), "perl", None, None, None);
     assert!(!matches!(detected.slot, Slot::Variable { .. }), "a hash subscript: {:?}", detected.slot);
 }
+
+/// The cursor tier names the core POD section that documents Perl's own
+/// syntax under the cursor, from `queries/perl/syntax-docs.scm`: a keyword
+/// by the construct it opens (a compound statement or a modifier), a
+/// special literal, the I/O operator, `isa`, the class keywords, the phase
+/// blocks and the subs Perl calls itself.
+#[test]
+fn syntax_doc_at_names_the_section_of_the_construct_under_the_cursor() {
+    const COMPOUND: (&str, &str) = ("perlsyn", "Compound Statements");
+    const MODIFIER: (&str, &str) = ("perlsyn", "Statement Modifiers");
+    const LITERAL: (&str, &str) = ("perldata", "Special Literals");
+    let cases: &[(&str, (usize, usize), Option<(&str, &str)>)] = &[
+        ("if ($a) { } elsif ($b) { } else { }\n", (0, 1), Some(COMPOUND)),
+        ("if ($a) { } elsif ($b) { } else { }\n", (0, 13), Some(COMPOUND)),
+        ("if ($a) { } elsif ($b) { } else { }\n", (0, 28), Some(COMPOUND)),
+        ("unless ($a) { }\n", (0, 2), Some(COMPOUND)),
+        ("until ($a) { }\n", (0, 2), Some(COMPOUND)),
+        ("while (1) { }\n", (0, 0), Some(COMPOUND)),
+        ("foreach my $v (@a) { }\n", (0, 2), Some(COMPOUND)),
+        ("for ($i = 0; $i < 1; $i++) { }\n", (0, 1), Some(COMPOUND)),
+        ("say 1 if $a;\n", (0, 7), Some(MODIFIER)),
+        ("say 1 unless $a;\n", (0, 7), Some(MODIFIER)),
+        ("say 1 while $a;\n", (0, 8), Some(MODIFIER)),
+        ("say 1 foreach @a;\n", (0, 8), Some(MODIFIER)),
+        ("say __FILE__;\n", (0, 5), Some(LITERAL)),
+        ("say __PACKAGE__;\n", (0, 5), Some(LITERAL)),
+        ("say 1;\n__DATA__\nx\n", (1, 3), Some(LITERAL)),
+        ("say 1;\n__END__\nx\n", (1, 3), Some(LITERAL)),
+        ("@l = <>;\n", (0, 6), Some(("perlop", "I/O Operators"))),
+        ("$l = <STDIN>;\n", (0, 7), Some(("perlop", "I/O Operators"))),
+        ("$a isa Foo;\n", (0, 4), Some(("perlop", "Class Instance Operator"))),
+        ("class Foo { field $x; ADJUST { } method m { } }\n", (0, 1), Some(("perlclass", "class"))),
+        ("class Foo { field $x; ADJUST { } method m { } }\n", (0, 13), Some(("perlclass", "field"))),
+        ("class Foo { field $x; ADJUST { } method m { } }\n", (0, 23), Some(("perlclass", "Adjustment"))),
+        ("class Foo { field $x; ADJUST { } method m { } }\n", (0, 34), Some(("perlclass", "method"))),
+        ("BEGIN { }\n", (0, 2), Some(("perlmod", "BEGIN, UNITCHECK, CHECK, INIT and END"))),
+        ("END { }\n", (0, 1), Some(("perlmod", "BEGIN, UNITCHECK, CHECK, INIT and END"))),
+        ("sub DESTROY { }\n", (0, 6), Some(("perlobj", "Destructors"))),
+        ("AUTOLOAD {\n}\n", (0, 2), Some(("perlsub", "Autoloading"))),
+        // Not Perl's syntax, or not a keyword of it.
+        ("if ($a) { }\n", (0, 3), None),
+        ("if ($a) { }\n", (0, 5), None),
+        ("my $x;\n", (0, 1), None),
+        ("sub foo { }\n", (0, 5), None),
+        ("say time;\n", (0, 5), None),
+        ("use Future::AsyncAwait;\nasync method x { }\n", (1, 2), None),
+    ];
+    for (src, (row, col), want) in cases {
+        let (tree, _) = build(src);
+        let got = syntax_doc_at(&tree, src, Point::new(*row, *col), "perl").map(|d| (d.page, d.heading));
+        assert_eq!(got, *want, "{src:?} at {row}:{col}");
+    }
+}

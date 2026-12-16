@@ -521,7 +521,7 @@ fn test_hover_on_builtin_uses_module_index() {
         crate::index::resolve::OverrideScope::default(),
     )
     .with_source(source);
-    let hover = perl_hover(&cs, &module_index).expect("expected hover on `push`");
+    let hover = perl_hover(&cs, &module_index, None).expect("expected hover on `push`");
     let text = match hover.contents {
         HoverContents::Markup(m) => m.value,
         _ => panic!("expected markdown hover"),
@@ -547,7 +547,7 @@ fn presenter_hover(source: &str, point: Point) -> Option<String> {
     )
     .with_source(source);
     let has_defs = !cs.definitions().is_empty();
-    let hover = crate::lsp::symbols::perl_hover_markdown(&cs, &module_index);
+    let hover = crate::lsp::symbols::perl_hover_markdown(&cs, &module_index, None);
     // Hover and goto-def answer one resolution: a hover without a
     // definition is a hover goto-def would refuse.
     if hover.is_some() {
@@ -842,4 +842,36 @@ fn typed_variable_name_offers_runtime_variables_and_no_functions() {
     assert!(!argv.iter().any(|l| l == "abs" || l == "accept"), "no functions after $: {argv:?}");
     let declaring = labels_at("my $fo", 0, 6);
     assert!(!declaring.iter().any(|l| l == "$_" || l == "$ENV{}"), "my $fo names a new lexical: {declaring:?}");
+}
+
+/// Hover on a keyword shows the section the cursor tier names; a name under
+/// the cursor still answers first, so the file's own `DESTROY` shows itself.
+#[test]
+fn keyword_hover_shows_its_section_after_the_name_ladder() {
+    let source = "package Foo;\nsub DESTROY { 1 }\nif ($x) { }\n";
+    let hover_at = |point: Point| {
+        let analysis = parse_analysis(source);
+        let module_index = ModuleIndex::new_for_test();
+        module_index.set_workspace_root(None);
+        let files = crate::index::open_docs::OpenDocs::new();
+        let idx: &dyn crate::model::file_analysis::CrossFileLookup = &module_index;
+        let cs = crate::index::resolve::resolve(
+            &files,
+            &analysis,
+            crate::index::open_docs::FileKey::Url(Url::parse("file:///test.pl").unwrap(), Default::default()),
+            point,
+            Some(idx),
+            crate::index::resolve::OverrideScope::default(),
+        )
+        .with_source(source);
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(source, None).unwrap();
+        let syntax = crate::lsp::cursor_slot::syntax_doc_at(&tree, source, point, "perl");
+        crate::lsp::symbols::perl_hover_markdown(&cs, &module_index, syntax)
+    };
+    let keyword = hover_at(Point::new(2, 0)).expect("hover on `if`");
+    assert!(keyword.starts_with("### Compound Statements") && keyword.contains("*from perlsyn.pod (perl "), "{keyword}");
+    let own = hover_at(Point::new(1, 6)).expect("hover on the file's DESTROY");
+    assert!(!own.contains("### Destructors"), "{own}");
 }

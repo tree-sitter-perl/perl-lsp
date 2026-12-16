@@ -694,15 +694,15 @@ impl<'a> Builder<'a> {
         } else {
             return;
         };
-        for (k_node, v_node) in crate::cst::pair_nodes(node) {
-            if !matches!(k_node.kind_of(), Kind::AutoquotedBareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral) {
-                continue;
-            }
-            let Some((key, false)) = self.extract_key_text(k_node) else { continue };
+        for (key, value) in crate::cst::pairs(node, self.source) {
+            let Some((key, key_span)) = self.defined_key(&key) else { continue };
             // The slot write files only a typed value, and the walk reaches
             // this value after the literal; emitting is idempotent per span.
-            self.emit_expr_witness(v_node);
-            self.literal_slot_writes.push((key, node_to_span(k_node), node_to_span(v_node), object.clone()));
+            if let crate::cst::Element::Node(v) = value {
+                self.emit_expr_witness(v);
+            }
+            let value = self.element_value_span(&value);
+            self.literal_slot_writes.push((key, key_span, value, object.clone()));
         }
     }
 
