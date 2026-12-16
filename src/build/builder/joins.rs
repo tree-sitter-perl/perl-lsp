@@ -148,7 +148,6 @@ impl<'a> Builder<'a> {
         }
         let mut minted: HashSet<(Place, Span, JoinRole)> = HashSet::new();
         let mut witnesses: Vec<Witness> = Vec::new();
-        let mut markers: Vec<(String, ScopeId, Point)> = Vec::new();
 
         let assignments: Vec<_> = assignments
             .into_iter()
@@ -210,19 +209,6 @@ impl<'a> Builder<'a> {
                 self.mint(&var, scope, &place, joins, &proofs, &mut minted, &mut witnesses);
             }
 
-            // A block no construct runs conditionally (a bare block, `eval`,
-            // a `map` callback) still bounds the write; past it the
-            // variable is unknown, as no join says what the block left.
-            let upto = |end: ScopeId| reach.chain.iter().copied().take_while(move |&s| s != end).zip(reach.chain.iter().copied().skip(1));
-            for (level, parent) in upto(reach.stop) {
-                let block = self.scopes[level.0 as usize].span;
-                // A block a construct joins (its arm, or the construct when it
-                // is the scope, as `for my $i` is) is already accounted for.
-                if !holding.iter().any(|c| c.span == block || c.arms.iter().any(|a| a.span == block)) {
-                    markers.push((var.clone(), parent, self.statement_end_holding(node, block)));
-                }
-            }
-
             // A write in a callable to a variable outside it reaches the
             // variable past the callable as a `MayBe` (`body_joins`).
         }
@@ -261,9 +247,6 @@ impl<'a> Builder<'a> {
 
         for w in witnesses.into_iter().chain(body_facts) {
             self.push_witness(w);
-        }
-        for (variable, scope, at) in markers {
-            self.push_reset_marker(variable, scope, at);
         }
     }
 
@@ -385,15 +368,6 @@ impl<'a> Builder<'a> {
             payload,
             span: Span { start: at, end: at },
         }
-    }
-
-    /// The end of the statement that holds `block`, seen from `node` inside
-    /// it: where the block rejoins its parent.
-    fn statement_end_holding(&self, node: Node<'a>, block: Span) -> Point {
-        self.syntax
-            .ancestors(node)
-            .find(|a| a.kind().ends_with("_statement") && a.start_position() <= block.start && a.end_position() >= block.end)
-            .map_or(block.end, crate::cst::value_end)
     }
 }
 

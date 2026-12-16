@@ -2146,7 +2146,6 @@ fn node_kinds_are_read_by_id() {
     let allow: &[(&str, usize, &str)] = &[
         ("build/builder/extract.rs", 1, "the declarator keyword (`my` / `our` / `state` / `field`): a token"),
         ("build/builder/frameworks.rs", 1, "the kind's name, handed to a plugin as text"),
-        ("build/builder/joins.rs", 1, "a suffix every statement kind's name shares: legacy"),
         ("build/builder/narrowing.rs", 1, "the `until` keyword: a token"),
         ("build/builder/visit_decl.rs", 1, "the `sub` keyword: a token"),
         ("build/cpp_reparse/defs.rs", 11, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
