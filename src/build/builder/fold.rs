@@ -224,6 +224,7 @@ impl<'a> Builder<'a> {
                 kind: RefKind::HashKeyAccess {
                     var_text: String::new(),
                     dies_on_undef: false,
+                    literal: false,
                 },
                 span,
                 scope: self.scope_at_point(span.start),

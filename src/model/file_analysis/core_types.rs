@@ -3248,6 +3248,11 @@ pub enum RefKind {
         /// under the `autovivification` hints in force here.
         #[serde(default)]
         dies_on_undef: bool,
+        /// A key a literal assigned to the variable spells (`$h = { k => 1 }`):
+        /// it becomes the new value's key where the write lands, and nothing
+        /// is reached through the variable, so it is no dereference.
+        #[serde(default)]
+        literal: bool,
     },
     /// The container variable in `$hash{key}`, `@arr[0]`, etc.
     ContainerAccess,
