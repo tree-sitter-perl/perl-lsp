@@ -494,6 +494,10 @@ struct Builder<'a> {
 
     // Walk state
     scope_stack: Vec<ScopeId>,
+    /// The scope each node opens, by forest id (`u32::MAX`: none): a node's
+    /// scope is the nearest one up its arena chain, so no lookup scans
+    /// every scope's span.
+    scope_opened: Vec<u32>,
     current_package: Option<String>,
     next_scope_id: u32,
     next_symbol_id: u32,

@@ -107,7 +107,7 @@ impl<'a> Builder<'a> {
             // body the variable may be what the write left.
             .chain(parts.iter().filter_map(|&(node, ref var)| {
                 let at = crate::cst::assignment_write_point(node);
-                let scope = self.scope_at_point(node.start_position());
+                let scope = self.scope_of(node);
                 match self.binding_of(var, at, scope).0 {
                     Binding::Lexical(sym) => Some(BoundWrite { sym, at, scope, reassigns: false, value: None, part: true }),
                     _ => None,
@@ -126,7 +126,7 @@ impl<'a> Builder<'a> {
             .into_iter()
             .chain(call_writes.iter().filter_map(|(call, _, binding)| {
                 let at = node_to_span(*call).end;
-                let scope = self.scope_at_point(call.start_position());
+                let scope = self.scope_of(*call);
                 match binding {
                     Binding::Lexical(sym) => Some(BoundWrite { sym: *sym, at, scope, reassigns: false, value: None, part: true }),
                     _ => None,
@@ -155,7 +155,7 @@ impl<'a> Builder<'a> {
             .map(|(node, var, written)| {
                 let span = node_to_span(node);
                 let at = crate::cst::assignment_write_point(node);
-                let sid = self.scope_at_point(span.start);
+                let sid = self.scope_of(node);
                 let (binding, home) = match written {
                     Some(b) => {
                         let home = self.home_of(&b, sid);

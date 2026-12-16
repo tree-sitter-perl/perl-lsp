@@ -236,7 +236,7 @@ impl<'a> Builder<'a> {
                     let name =
                         crate::cst::canonical_container_name(self.syntax, container, self.source)?;
                     let scope = self.scope_stack.last().copied()
-                        .unwrap_or_else(|| self.scope_at_point(node.start_position()));
+                        .unwrap_or_else(|| self.scope_of(node));
                     return Some(WitnessPayload::Projected {
                         base: WitnessAttachment::Variable { name, scope },
                         step: crate::model::witnesses::ProjectionStep::HashKey(key),
@@ -328,7 +328,7 @@ impl<'a> Builder<'a> {
             _ if self.is_shift_call(node) => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Variable {
                     name: "@_".into(),
-                    scope: self.scope_at_point(node.start_position()),
+                    scope: self.scope_of(node),
                 },
                 step: crate::model::witnesses::ProjectionStep::ArrayIndex(0),
             }),
@@ -403,7 +403,7 @@ impl<'a> Builder<'a> {
                     // nested-constraint param typing) when the live scope stack
                     // is gone; recover the scope from the node's position.
                     scope: self.scope_stack.last().copied()
-                        .unwrap_or_else(|| self.scope_at_point(node.start_position())),
+                        .unwrap_or_else(|| self.scope_of(node)),
                 }))
             }
 
@@ -547,7 +547,7 @@ impl<'a> Builder<'a> {
                 Some(WitnessPayload::Projected {
                     base: WitnessAttachment::Variable {
                         name,
-                        scope: self.scope_at_point(node.start_position()),
+                        scope: self.scope_of(node),
                     },
                     step: crate::model::witnesses::ProjectionStep::ArrayIndex(idx),
                 })
@@ -877,7 +877,7 @@ impl<'a> Builder<'a> {
             if let Ok(text) = var.utf8_text(self.source) {
                 // A call a pass emits after the walk has no scope stack.
                 let at = var.start_position();
-                let scope = self.scope_stack.last().copied().unwrap_or_else(|| self.scope_at_point(at));
+                let scope = self.scope_stack.last().copied().unwrap_or_else(|| self.scope_of(var));
                 if self.first_escape_of(self.binding_key_in(text, at, scope), var) {
                     self.record_escape_write(text.to_string(), var);
                 }
@@ -1616,7 +1616,7 @@ impl<'a> Builder<'a> {
             return true;
         }
         let at = node.start_position();
-        let scope = self.scope_at_point(at);
+        let scope = self.scope_of(node);
         // Most files never say `no autovivification`; asking the scopes
         // first spares every element access its climb to its context.
         let any_off = [VivifyAccess::Fetch, VivifyAccess::Store, VivifyAccess::Exists, VivifyAccess::Delete]

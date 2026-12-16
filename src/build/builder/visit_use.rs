@@ -1588,6 +1588,7 @@ impl<'a> Builder<'a> {
             if let Some(vt) = self.get_var_text_from_lhs(left) {
                 self.push_flow_edge(
                     vt,
+                    left,
                     at,
                     value_span,
                     crate::model::file_analysis::Extraction::Whole,

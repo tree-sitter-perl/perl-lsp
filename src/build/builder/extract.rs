@@ -373,27 +373,29 @@ impl<'a> Builder<'a> {
         };
         // Untouched, it holds what it held once the call read it: an escape
         // the read made stands.
-        self.lay_weak_write(binding.clone(), span, node.end_position(), span.end, &written);
+        self.lay_weak_write(binding.clone(), call, node.end_position(), span.end, &written);
         self.call_writes.push((call, var_text.to_string(), binding));
     }
 
     /// A write that may not happen: from `lands` on, `binding` holds what
-    /// it held at `read` joined with `written`. The join is its own (`of`),
-    /// so a `written` that answers nothing leaves it the value read alone.
+    /// it held at `read` joined with `written`. The join is the call's own
+    /// (`of`), so a `written` that answers nothing leaves it the value read
+    /// alone.
     /// The write stands as an assignment's does, to the end of the scope it
     /// runs in when the variable lives further out, so the arm around it
     /// bounds it and the branch joins carry it on.
     fn lay_weak_write(
         &mut self,
         binding: crate::model::file_analysis::Binding,
-        of: Span,
+        of: Node<'a>,
         read: Point,
         lands: Point,
         written: &crate::model::witnesses::WitnessPayload,
     ) {
         use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let at = |p: Point| Span { start: p, end: p };
-        let runs_in = self.scope_at_point(lands);
+        let runs_in = self.scope_of(of);
+        let of = node_to_span(of);
         let stands = match self.home_of(&binding, runs_in) == runs_in {
             true => at(lands),
             false => Span { start: lands, end: self.scopes[runs_in.0 as usize].span.end },
@@ -1170,7 +1172,7 @@ impl<'a> Builder<'a> {
             self.refs.push(Ref {
                 kind: RefKind::HashKeyAccess { var_text: hash_name.to_string(), dies_on_undef: false },
                 span,
-                scope: self.scope_at_point(span.start),
+                scope: self.scope_of(key_node),
                 target_name: key,
                 access: AccessKind::Write,
                 binding: None,
@@ -1332,12 +1334,9 @@ impl<'a> Builder<'a> {
         }
         let Some(binding) = bind(self, &key) else { return };
         let access = self.determine_access(child);
-        // `scope_at_point` instead of `current_scope` so this
-        // works both inside the walk (function-call args path)
-        // and post-walk (method-call args path; scope_stack is
-        // empty by then). Equivalent at walk-time because a
-        // node's innermost containing scope IS what
-        // current_scope would return.
+        // The node's own scope, not `current_scope`: this runs both
+        // inside the walk (function-call args) and after it (method-call
+        // args), when the scope stack is empty.
         //
         // A quoted key (`{ "name", 2 }`) must rename its CONTENT, not the
         // whole literal — rewriting the quotes turns it into a bareword
@@ -1353,7 +1352,7 @@ impl<'a> Builder<'a> {
                 dies_on_undef: false,
             },
             span,
-            scope: self.scope_at_point(span.start),
+            scope: self.scope_of(child),
             target_name: key,
             access,
             binding: Some(binding),

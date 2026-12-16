@@ -36,7 +36,7 @@ impl<'a> Builder<'a> {
             // scope (a `my` inside must not shadow past the close).
             Kind::BlockStatement => {
                 self.add_fold_range(node);
-                self.push_scope(ScopeKind::Block, node_to_span(node), None);
+                self.push_scope(ScopeKind::Block, node, None);
                 self.walk_block_package_scoped_then(node, |b| { b.pop_scope(); });
             }
 
@@ -51,7 +51,7 @@ impl<'a> Builder<'a> {
                     Kind::Varname // block-deref: @{expr}, %{expr}, &{expr}
                 )) {
                     self.add_fold_range(node);
-                    self.push_scope(ScopeKind::Block, node_to_span(node), None);
+                    self.push_scope(ScopeKind::Block, node, None);
                     self.bind_callback_topics(node);
                     self.walk_block_package_scoped_then(node, |b| { b.pop_scope(); });
                     return;
@@ -266,7 +266,7 @@ impl<'a> Builder<'a> {
                             steps.push(Box::new(move |b: &mut Builder<'a>| b.queue_node(c)));
                         } else if let Some(root) = code {
                             steps.push(Box::new(move |b: &mut Builder<'a>| {
-                                b.push_scope(ScopeKind::Block, node_to_span(repl), None);
+                                b.push_scope(ScopeKind::Block, repl, None);
                                 b.queue_children_then(root, |b| {
                                     b.pop_scope();
                                 });
@@ -554,7 +554,7 @@ impl<'a> Builder<'a> {
             let prev_package = self.current_package.take();
             self.push_block_package_range(name.clone(), node_to_span(node));
             self.current_package = Some(name.clone());
-            self.push_scope(ScopeKind::Class { name: name.clone() }, node_to_span(node), Some(name));
+            self.push_scope(ScopeKind::Class { name: name.clone() }, node, Some(name));
             self.queue_children_then(node, move |b| {
                 b.pop_scope();
                 b.current_package = prev_package;
@@ -725,7 +725,7 @@ impl<'a> Builder<'a> {
         } else {
             ScopeKind::Sub { name: name.clone() }
         };
-        self.push_callable_scope(scope_kind, node_to_span(node), sub_id);
+        self.push_callable_scope(scope_kind, node, sub_id);
 
         // Record signature params as Variable symbols in the sub scope
         self.record_signature_params(node, &params, Some(HashKeyOwner::named_input(package.clone(), &name)));
@@ -813,9 +813,8 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        let span = node_to_span(node);
         let sub_id = self.ensure_anon_sub_symbol(node, &params);
-        self.push_callable_scope(ScopeKind::Sub { name: "(anon)".into() }, span, sub_id);
+        self.push_callable_scope(ScopeKind::Sub { name: "(anon)".into() }, node, sub_id);
         let input = HashKeyOwner::AnonInput { callable: sub_id, slot: crate::model::file_analysis::InputSlot::Named };
         self.record_signature_params(node, &params, Some(input));
         self.detect_first_param_type(&params, node, self.current_package.clone());
@@ -1733,16 +1732,8 @@ impl<'a> Builder<'a> {
             if let Ok(var_text) = var_node.utf8_text(self.source) {
                 let var_name = var_text.to_string();
 
-                // Find the body block
-                let body_span = node.field(Field::Body)
-                    .map(|b| node_to_span(b))
-                    .unwrap_or(node_to_span(node));
-
-                self.push_scope(
-                    ScopeKind::ForLoop { var: var_name.clone() },
-                    body_span,
-                    None,
-                );
+                let body = node.field(Field::Body).unwrap_or(node);
+                self.push_scope(ScopeKind::ForLoop { var: var_name.clone() }, body, None);
 
                 let sigil = var_name.chars().next().unwrap_or('$');
                 self.add_symbol(
@@ -1803,7 +1794,7 @@ impl<'a> Builder<'a> {
         // No loop variable: the body iterates with `$_`.
         if let (Some(list_node), Some(body)) = (node.field(Field::List), node.field(Field::Block).or_else(|| node.field(Field::Body))) {
             let topic = crate::model::conventions::TOPIC_VARIABLE;
-            self.push_scope(ScopeKind::ForLoop { var: topic.to_string() }, node_to_span(body), None);
+            self.push_scope(ScopeKind::ForLoop { var: topic.to_string() }, body, None);
             self.bind_element(topic, list_node, body.start_position());
             self.queue_children_then(node, |b| { b.pop_scope(); });
             return;

@@ -467,6 +467,7 @@ fn build_once(
         package_framework: std::collections::HashMap::new(),
         blessing_packages: std::collections::HashSet::new(),
         scope_stack: Vec::new(),
+        scope_opened: vec![u32::MAX; syntax.len()],
         // Perl's implicit top-level package. Without this seed,
         // top-level scripts (`Mojolicious::Lite` apps, one-off
         // `.pl` files) have `current_package = None` until they
@@ -614,7 +615,7 @@ fn build_once(
             .any(|r| r.requires_action_attr);
 
     // Create file-level scope and walk
-    let file_scope = b.push_scope(ScopeKind::File, node_to_span(tree.root_node()), None);
+    let file_scope = b.push_scope(ScopeKind::File, tree.root_node(), None);
     bphase!("walk", b.drive_walk(tree.root_node()));
     // Still inside the file scope: synthesize Sub symbols for AutoLoader /
     // SelfLoader packages whose real definitions live in the `data_section`

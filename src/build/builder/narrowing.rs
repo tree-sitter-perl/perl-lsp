@@ -90,13 +90,12 @@ impl crate::cst::PlaceBinder for WalkBinder<'_, '_> {
 /// Binds a surveyed place's spellings by position, for the roots some
 /// narrowing is about: a root no subject names cannot disturb one, so it
 /// is never resolved.
-struct SurveyBinder<'b, 'a, 's> {
+struct SurveyBinder<'b, 'a> {
     builder: &'b Builder<'a>,
-    scopes: super::infra::ScopeCursor<'s>,
     wanted: &'b std::collections::HashSet<String>,
 }
 
-impl crate::cst::PlaceBinder for SurveyBinder<'_, '_, '_> {
+impl crate::cst::PlaceBinder for SurveyBinder<'_, '_> {
     fn root(&mut self, spelling: &str, at: Point) -> Option<Binding> {
         let key = crate::model::conventions::name_match_key(spelling, &crate::model::conventions::PERL_SPELLINGS);
         if !self.wanted.contains(&key) {
@@ -105,7 +104,7 @@ impl crate::cst::PlaceBinder for SurveyBinder<'_, '_, '_> {
         Some(self.key(spelling, at))
     }
     fn key(&mut self, spelling: &str, at: Point) -> Binding {
-        let scope = self.scopes.at(at);
+        let scope = self.builder.scope_at_point(at);
         self.builder.binding_key_in(spelling, at, scope)
     }
 }
@@ -1137,8 +1136,7 @@ impl<'a> Builder<'a> {
         let mut idx = PlaceDisturbanceIndex::default();
         let mut sites = Vec::new();
         for root in roots {
-            // Each tree runs in document order; an injected tree restarts it.
-            let mut binder = SurveyBinder { builder: self, scopes: super::infra::ScopeCursor::new(&self.scopes), wanted };
+            let mut binder = SurveyBinder { builder: self, wanted };
             let mut read_through = std::collections::HashSet::new();
             super::pipeline::survey(root, |node| {
                 let kind: Kind = node.kind_of();
@@ -1228,7 +1226,7 @@ impl<'a> Builder<'a> {
                     if name.starts_with('%') && bare.is(Kind::VariableDeclaration) {
                         self.push_type_constraint(crate::model::file_analysis::TypeConstraint {
                             variable: name.clone(),
-                            scope: self.scope_at_point(at),
+                            scope: self.scope_of(bare),
                             constraint_span: node_to_span(bare),
                             inferred_type: crate::model::file_analysis::InferredType::HashWithKeys {
                                 keys: crate::model::file_analysis::SharedKeys::new(Vec::new()),
@@ -1244,6 +1242,7 @@ impl<'a> Builder<'a> {
                     // region+cutoff compose), not as a plain bag witness here.
                     self.push_flow_edge(
                         name,
+                        bare,
                         at,
                         node_to_span(bare),
                         crate::model::file_analysis::Extraction::Rebind,
@@ -1256,6 +1255,7 @@ impl<'a> Builder<'a> {
                 if let (Ok(name), Some(src)) = (loopvar.utf8_text(self.source), caps.source) {
                     self.push_flow_edge(
                         name.to_string(),
+                        loopvar,
                         loopvar.start_position(),
                         node_to_span(src),
                         crate::model::file_analysis::Extraction::Rebind,
@@ -1290,7 +1290,7 @@ impl<'a> Builder<'a> {
                         let (vt, extraction) = match slot {
                             ListSlot::Var(vt, extraction) => (vt, extraction),
                             ListSlot::Element(elem, n) => {
-                                let scope = self.scope_at_point(elem.start_position());
+                                let scope = self.scope_of(elem);
                                 match (n.filter(|_| plain), &elem_nodes) {
                                     (Some(n), Some(nodes)) => {
                                         self.record_key_write(elem, nodes.get(n).copied(), None, true, scope)
@@ -1312,7 +1312,7 @@ impl<'a> Builder<'a> {
                             }
                             _ => (source_span, extraction),
                         };
-                        self.push_flow_edge(vt, at, source, extraction, reassigns);
+                        self.push_flow_edge(vt, lhs_node, at, source, extraction, reassigns);
                     }
                 } else if let Some(vt) = self.get_var_text_from_lhs(lhs_node) {
                     let reassigns = !lhs_node.is(Kind::VariableDeclaration);
@@ -1326,6 +1326,7 @@ impl<'a> Builder<'a> {
                     }
                     self.push_flow_edge(
                         vt,
+                        lhs_node,
                         write_at.unwrap_or_else(|| lhs_node.start_position()),
                         source_span,
                         crate::model::file_analysis::Extraction::Whole,
@@ -1367,15 +1368,18 @@ impl<'a> Builder<'a> {
     /// Mint a FlowEdge and lower it to the variable's value edge. Every
     /// write lowers, declaration or reassignment: the edge is the value the
     /// fold reads at the write. The single mint+lower for the query pass.
+    /// The write is in `site`'s scope: `at` may be where an inner block
+    /// ends (`$x ||= do { … }`), which no longer holds it.
     pub(super) fn push_flow_edge(
         &mut self,
         name: String,
+        site: Node<'a>,
         at: Point,
         source: Span,
         extraction: crate::model::file_analysis::Extraction,
         reassigns: bool,
     ) {
-        let scope = self.scope_at_point(at);
+        let scope = self.scope_of(site);
         // The write's reset marker, idempotent with the walk's own — the two
         // lanes agree on every write site by construction.
         self.push_reset_marker(name.clone(), scope, at);
