@@ -28,7 +28,7 @@ use super::*;
 /// is resolving, which is a different question, not a cycle. Every other
 /// attachment ignores the point and keeps it out of the key, so the memo
 /// still collapses their diamonds.
-type VisitedKey = (usize, WitnessAttachment, Option<String>, Option<u32>, Option<ReadPoint>, bool, Option<super::CallDemand>);
+type VisitedKey = (usize, WitnessAttachment, Option<String>, Option<u32>, Option<ReadPoint>, (bool, bool), Option<super::CallDemand>);
 /// A remembered answer's key: the visited key, and the arguments the
 /// question was asked under. The cycle guard leaves the arguments out, so a
 /// callable that calls itself on ever-new argument types still meets itself.
@@ -318,9 +318,33 @@ fn visited_key(bag: &WitnessBag, q: &ReducerQuery) -> VisitedKey {
         receiver_key(b.receiver),
         b.arity_hint,
         point,
-        q.identity(),
+        (q.identity(), q.forcing()),
         b.demand,
     )
+}
+
+/// A wrapper around a forced right side, joined again: a term that forced
+/// to the top leaves `Open(Unknown)` or `Optional(Unknown)` where the eager
+/// join made the top, and `Open(Open(x))` where it made `Open(x)`.
+fn rejoin_forced(n: &InferredType) -> Option<InferredType> {
+    let top = |t: &InferredType| matches!(t, InferredType::Unknown | InferredType::Open(_) | InferredType::Never);
+    match n {
+        InferredType::Open(inner) if top(inner) => {
+            Some(crate::model::file_analysis::join(inner, &InferredType::Unknown, &crate::model::file_analysis::Unordered))
+        }
+        InferredType::Optional(inner) if top(inner) || matches!(**inner, InferredType::Undef | InferredType::Optional(_)) => {
+            Some(crate::model::file_analysis::join(inner, &InferredType::Undef, &crate::model::file_analysis::Unordered))
+        }
+        _ => None,
+    }
+}
+
+/// Whether slot writes lay their right sides lazily (`LazyRhs`).
+/// `PERL_LSP_LAZY_RHS=0` types them as they are laid, the control of the
+/// equality the two must keep.
+fn lazy_rhs_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("PERL_LSP_LAZY_RHS").map_or(true, |v| v != "0"))
 }
 
 /// `(value, effect, taint)` — see `QueryState::memo`.
@@ -712,7 +736,7 @@ const KEYED_BINDERS: super::Binders =
 /// shares across a bag's copies: bound arguments are keyed by it
 /// (`CallArgsKey`), so answers from two copies never met the same entries
 /// beneath them.
-type AuditBase = (usize, WitnessAttachment, Option<ReadPoint>, bool, usize);
+type AuditBase = (usize, WitnessAttachment, Option<ReadPoint>, (bool, bool), usize);
 
 /// The keyed binders a question was asked under: receiver, arity, demand,
 /// arguments. Blanked to the ones an answer read, it is what the audit
@@ -1399,7 +1423,7 @@ fn slot_owners_lookup(bag: &WitnessBag, q: &ReducerQuery, bucket: &WitnessAttach
         return SlotOwnersLookup::Unshared;
     };
     let bucket_q = ReducerQuery::new(bucket, q.context);
-    let fk = fold_memo_key((0, bucket.clone(), None, None, None, false, None), &bucket_q);
+    let fk = fold_memo_key((0, bucket.clone(), None, None, None, (false, false), None), &bucket_q);
     with_current_memo(&stamp, |memo| {
         if memo.in_flight.contains(&fk) {
             return SlotOwnersLookup::Reentered;
@@ -1650,6 +1674,11 @@ pub(super) struct QueryState {
     /// What each frame name a system solved is the value of, where known:
     /// a recursion the solver closes is named by it (`solve_frame`).
     unknown_names: std::collections::HashMap<u32, crate::model::file_analysis::DefName, super::FixedState>,
+    /// Each shared container forced in this query and what it forced to
+    /// (`force_all`), the input held so its address names it: a value two
+    /// reads hand over (one callable's answer at two call sites) forces to
+    /// one value, shared as the eager answer is.
+    forced: std::collections::HashMap<usize, (InferredType, InferredType), super::FixedState>,
     /// The mark of each named pass's first chase (`round_begins`): what
     /// it asked of the pass decides whether its answer is an equation.
     first_rounds: std::collections::HashMap<u32, u64, super::FixedState>,
@@ -2146,6 +2175,18 @@ impl QueryState {
             return Ok(result);
         }
         let result = self.read_settled(result, q);
+        let ReducedValue::Type(t) = &result else { return Err(result) };
+        // The solver reads only its own types: every lazy right side the
+        // system holds is typed before it is read.
+        let held_lazy = |k: &u32| eng::aux_of(*k).is_some_and(|a| a.holds_lazy()) || eng::deferred_body(*k).is_some_and(|b| b.holds_lazy());
+        let result = match t.holds_lazy() || eng::system(name, t).iter().any(held_lazy) {
+            true => {
+                let t = reg.force_all(bag, q.context, self, t.clone());
+                eng::rewrite_system(name, &t, &mut |x| reg.force_all(bag, q.context, self, x));
+                ReducedValue::Type(t)
+            }
+            false => result,
+        };
         let ReducedValue::Type(t) = &result else { return Err(result) };
         let holding = eng::aux_holding(name);
         // A frame that recurs outside any loop closes as its body's μ
@@ -2664,6 +2705,7 @@ impl QueryState {
             frame_seeds: Default::default(),
             frame_names: Default::default(),
             unknown_names: Default::default(),
+            forced: Default::default(),
             first_rounds: Default::default(),
             passes_named: 0,
             holders: Default::default(),
@@ -3641,7 +3683,10 @@ impl ReducerRegistry {
         // Sole boundary where an owned `ReducedValue` is required; the
         // internal recursion threads `Arc` to avoid deep clones per hop.
         let out = match (*self.query_rec(bag, q, &mut state)).clone() {
-            ReducedValue::Type(t) => ReducedValue::Type(state.leaving(t)),
+            ReducedValue::Type(t) => {
+                let t = self.force_all(bag, q.context, &mut state, t);
+                ReducedValue::Type(state.leaving(t))
+            }
             out => out,
         };
         let out = match state.cut_short() {
@@ -3839,6 +3884,14 @@ impl ReducerRegistry {
             let body = self.query_rec_body(bag, q, pos, state);
             let result = match self.apply_brand_overlays(bag, q, body, state) {
                 ReducedValue::None => no_answer(q),
+                v => v,
+            };
+            // A question that opened a slot types the right side it read; a
+            // forcing one types every right side in its answer, inside this
+            // frame, so one that reaches the frame again closes here.
+            let result = match result {
+                ReducedValue::Type(t) if q.forcing() => ReducedValue::Type(self.force_all(bag, q.context, state, t)),
+                ReducedValue::Type(t) => ReducedValue::Type(self.force_top(bag, q.context, state, t)),
                 v => v,
             };
             let result = self.pass_round_loop(bag, q, pos, result, state);
@@ -4589,7 +4642,11 @@ impl ReducerRegistry {
                             .at(None)
                             .with_context(Some(&cached_ctx))
                     };
-                    (*self.query_rec(&full.witnesses, &sub_q, state)).clone()
+                    // A value leaving its bag leaves no term behind.
+                    match (*self.query_rec(&full.witnesses, &sub_q, state)).clone() {
+                        ReducedValue::Type(t) => ReducedValue::Type(self.force_all(&full.witnesses, sub_q.context, state, t)),
+                        v => v,
+                    }
                 };
             // This candidate's contribution, remembered ACROSS
             // top-level queries. `attempt` is a pure function of
@@ -5556,7 +5613,7 @@ impl ReducerRegistry {
             if temporal && !current.as_ref().is_some_and(super::takes_writes) {
                 continue;
             }
-            let value = x.value.as_ref().and_then(|v| self.written_value(bag, q, state, v));
+            let value = x.value.as_ref().and_then(|v| self.laid_value(bag, q, state, &x.hops, current.as_ref(), v));
             if !temporal {
                 // The slot's writes are a set (each may run any number of
                 // times), so a write already in it adds nothing: every copy
@@ -5643,6 +5700,150 @@ impl ReducerRegistry {
             Some(n) => t.element(n, class_order(q)),
             None => Some(t),
         }
+    }
+
+    /// What a write lays in the slot it names: its right side as a term
+    /// (`LazyRhs`), typed only when a read opens the slot, or typed now where
+    /// the write's value decides structure (`docs/adr/lazy-right-sides.md`).
+    /// Typed now: a write that moves positions or names keys by its value
+    /// (push, merge, splice), and any write a solver system holds by name
+    /// (onto a pass, or under a binder that names one), which the system
+    /// takes whole.
+    fn laid_value(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        hops: &[crate::model::file_analysis::WriteKey],
+        base: Option<&InferredType>,
+        v: &super::WrittenValue,
+    ) -> Option<InferredType> {
+        use crate::model::file_analysis::WriteKey;
+        let slot_leaf = matches!(hops.last(), Some(WriteKey::Hash(_) | WriteKey::Index(_) | WriteKey::AnyKey));
+        let solved = || {
+            base.is_some_and(InferredType::names_a_pass)
+                || q.keyed().receiver.as_ref().is_some_and(InferredType::names_a_pass)
+                || q.keyed().args.iter().any(InferredType::names_a_pass)
+        };
+        if !slot_leaf {
+            return self.written_value(bag, q, state, v);
+        }
+        // A right side that answers nothing is a value nothing names: the
+        // slot holds the top, as a forced term that answers nothing does.
+        if solved() || !lazy_rhs_on() {
+            return Some(self.written_value(bag, q, state, v).unwrap_or(InferredType::Unknown));
+        }
+        // The term carries the binders it reads under, so the answer laying
+        // it depends on all of them.
+        let (point, receiver, args) = (q.point(), q.receiver().clone(), q.args().clone());
+        Some(InferredType::Lazy(Box::new(super::LazyRhs {
+            bag: (bag as *const _ as usize, bag.generation()),
+            expr: v.expr.clone(),
+            slot: v.slot,
+            point,
+            arity: None,
+            demand: None,
+            receiver,
+            args,
+        })))
+    }
+
+    /// A lazy right side typed: the query the eager lay makes
+    /// (`written_value`), under the binders it was laid with, forcing what it
+    /// answers in its own frame. A term from another bag than the one being
+    /// chased answers the top: every value crossing a bag is forced first.
+    fn force_lazy(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, l: &super::LazyRhs) -> InferredType {
+        if l.bag != (bag as *const _ as usize, bag.generation()) {
+            debug_assert!(false, "a lazy right side crossed its bag unforced");
+            crate::util::ghost_stats::count("lazy_rhs.foreign_bag");
+            return InferredType::Unknown;
+        }
+        crate::util::ghost_stats::count("lazy_rhs.forced");
+        let fq = ReducerQuery::new(&l.expr, ctx)
+            .at(l.point)
+            .with_arity(l.arity)
+            .with_demand(l.demand)
+            .with_receiver(l.receiver.clone())
+            .with_args(l.args.clone())
+            .forced();
+        let t = state.in_opaque_frame(|state| match &*self.query_rec(bag, &fq, state) {
+            ReducedValue::Type(t) => Some(t.clone()),
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        });
+        let t = match (t, l.slot) {
+            (Some(t), Some(n)) => t.element(n, class_order(&fq)),
+            (t, _) => t,
+        };
+        // A right side that answers nothing lays a key that holds a value
+        // nothing names, as the eager write lays it.
+        if t.is_none() {
+            crate::util::ghost_stats::count("lazy_rhs.forced_nothing");
+        }
+        t.unwrap_or(InferredType::Unknown)
+    }
+
+    /// `t` with every lazy right side in it typed. A spent budget leaves
+    /// none standing: the value reads the top (`opened`).
+    pub(super) fn force_all(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
+        if !t.holds_lazy() {
+            return t;
+        }
+        let addr = match &t {
+            InferredType::HashWithKeys { keys, .. } => Some(keys.addr()),
+            InferredType::Sequence(seq) => Some(seq.slots().addr()),
+            _ => None,
+        };
+        if let Some((_, out)) = addr.and_then(|a| state.forced.get(&a)).filter(|(input, _)| *input == t) {
+            return out.clone();
+        }
+        let out = self.force_each(bag, ctx, state, t.clone());
+        // An answer that still names a pass is the pass's so far: a later
+        // force may meet it settled.
+        if let Some(a) = addr.filter(|_| !out.names_a_pass()) {
+            state.forced.insert(a, (t, out.clone()));
+        }
+        out
+    }
+
+    fn force_each(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
+        let forced = t.rewrite(
+            &mut |n| match n {
+                InferredType::Lazy(l) => Some(self.force_lazy(bag, ctx, state, l)),
+                _ => None,
+            },
+            &mut rejoin_forced,
+        );
+        match forced {
+            Some(f) if !f.holds_lazy() => f,
+            _ => InferredType::Unknown,
+        }
+    }
+
+    /// `t` with the lazy right sides it IS typed (a read that opened a
+    /// slot): those at its top, through the wrappers a slot read adds, and
+    /// none held inside a container.
+    fn force_top(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
+        fn at_top(t: &InferredType) -> bool {
+            match t {
+                InferredType::Lazy(_) => true,
+                InferredType::Union(arms) => arms.iter().any(at_top),
+                InferredType::Open(t) | InferredType::Optional(t) | InferredType::Hopefully(t) => at_top(t),
+                _ => false,
+            }
+        }
+        if !at_top(&t) {
+            return t;
+        }
+        let forced = t.rewrite(
+            &mut |n| match n {
+                InferredType::Lazy(l) => Some(self.force_lazy(bag, ctx, state, l)),
+                InferredType::Union(_) | InferredType::Open(_) | InferredType::Optional(_) | InferredType::Hopefully(_) => None,
+                // A container's slots stay lazy.
+                other => Some(other.clone()),
+            },
+            &mut rejoin_forced,
+        );
+        forced.unwrap_or(InferredType::Unknown)
     }
 
     /// Each grown shape as the witness standing at its delta, on the place
@@ -7342,7 +7543,8 @@ impl ReducerRegistry {
                 .with_receiver(receiver.clone())
                 .with_args(CallArgs::passed(args.to_vec(), arity_hint));
             match &*self.query_rec(&full.witnesses, &q, state) {
-                ReducedValue::Type(t) => Some(t.clone()),
+                // A value leaving its bag leaves no term behind.
+                ReducedValue::Type(t) => Some(self.force_all(&full.witnesses, q.context, state, t.clone())),
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
             }
         };

@@ -63,6 +63,11 @@ pub struct ReducerQuery<'a> {
     /// it. Carried only along hops whose answer is the whole value read
     /// (`ReducerQuery::whole_as`); a derived question is a full one.
     identity: bool,
+    /// The question forces what it answers: every lazy right side in the
+    /// value is typed before it is handed back (`LazyRhs`), inside this
+    /// frame, so a right side that reaches the frame again closes the cycle
+    /// here as the eager lay did.
+    forcing: bool,
 }
 
 /// A set of a query's binders (`ReducerQuery`).
@@ -142,6 +147,7 @@ impl<'a> ReducerQuery<'a> {
             passed: Binders::NONE,
             reads: std::cell::Cell::new(Binders::NONE),
             identity: false,
+            forcing: false,
         }
     }
 
@@ -162,6 +168,7 @@ impl<'a> ReducerQuery<'a> {
             passed: Binders::ALL,
             reads: std::cell::Cell::new(Binders::NONE),
             identity: false,
+            forcing: false,
         }
     }
 
@@ -237,6 +244,16 @@ impl<'a> ReducerQuery<'a> {
         self.identity
     }
 
+    /// This question forcing its answer (`ReducerQuery::forcing`).
+    pub(super) fn forced(mut self) -> Self {
+        self.forcing = true;
+        self
+    }
+
+    pub(super) fn forcing(&self) -> bool {
+        self.forcing
+    }
+
     pub fn with_context<'b>(self, context: Option<&'b BagContext<'b>>) -> ReducerQuery<'b>
     where
         'a: 'b,
@@ -253,6 +270,7 @@ impl<'a> ReducerQuery<'a> {
             passed: q.passed,
             reads: std::cell::Cell::new(q.reads.take()),
             identity: q.identity,
+            forcing: q.forcing,
         }
     }
 
