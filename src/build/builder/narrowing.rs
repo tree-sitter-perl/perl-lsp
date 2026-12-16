@@ -959,10 +959,10 @@ impl<'a> Builder<'a> {
         self.use_as_reference(operand, node, rep);
     }
 
-    /// `operand` is used as a `rep` reference by `context`: a guard whose
-    /// region starts where control goes on past the use
-    /// (`control::runs_on_past`), since a value the use dies on goes no
-    /// further. It holds, like an observation, to the end of the arm or
+    /// `operand` is used as a `rep` reference by `context`: a guard over
+    /// what runs after the use (`control::runs_after`: the rest of a late
+    /// part around it, then past its construct), since a value the use dies
+    /// on goes no further. It holds, like an observation, to the end of the arm or
     /// block around the use and until the subject's next rebind. Outside
     /// `no strict 'refs'` a string dies there too; an undef the use makes
     /// a container, unless `no autovivification` leaves it be, and a call
@@ -995,12 +995,12 @@ impl<'a> Builder<'a> {
             undef,
             objects: true,
         };
-        let Some(start) = super::control::runs_on_past(self.syntax, self.control_roles(), context) else { return };
-        let region = Span { start, end: extent.end_position() };
-        if region.start >= region.end {
-            return;
+        let Some(after) = super::control::runs_after(self.syntax, self.control_roles(), context) else { return };
+        let end = extent.end_position();
+        let regions = after.within.into_iter().chain([Span { start: after.past, end }]);
+        for region in regions.map(|r| Span { start: r.start, end: r.end.min(end) }).filter(|r| r.start < r.end) {
+            self.emit_region_fact(&subject, RegionFact::Use { needs, from: context.start_position() }, region);
         }
-        self.emit_region_fact(&subject, RegionFact::Use { needs, from: context.start_position() }, region);
     }
 
     /// Record what `operand`'s use at `context` reveals about it. A use
@@ -1222,25 +1222,33 @@ impl<'a> Builder<'a> {
     /// and every call that may write a variable it was handed (its
     /// out-write lands at the call's end): what cuts a fact about that
     /// variable short.
-    /// Each write disturbs its variable where control goes on past it
-    /// (`control::runs_on_past`), not where it is written: a write in a
+    /// Each write disturbs its variable where it lands and again where
+    /// control goes on past it (`control::runs_on_past`): a write in a
     /// modified statement (`$x = … if C`) runs after the modifier's head,
-    /// so a region over the head is not cut ahead of the head's reads.
+    /// so a region that starts at the head is cut only past the statement,
+    /// while one inside the statement (the rest of a late part, which runs
+    /// after the write) is cut where the write lands.
     fn rebind_index(&self) -> PlaceDisturbanceIndex {
         let mut idx = PlaceDisturbanceIndex::default();
         for (fe, &site) in self.flow_edges.iter().zip(&self.flow_edge_sites) {
             let (binding, _) = self.binding_of(&fe.target_name, fe.target_at, fe.target_scope);
-            let past = super::control::runs_on_past(self.syntax, self.control_roles(), site);
-            let at = past.map_or(fe.target_at, |p| p.max(fe.target_at));
-            idx.add(at, Access::Write, Place::variable(binding));
+            self.add_rebind(&mut idx, site, fe.target_at, Place::variable(binding));
         }
         for (call, _, binding) in &self.call_writes {
-            let past = super::control::runs_on_past(self.syntax, self.control_roles(), *call);
-            let at = past.map_or(call.end_position(), |p| p.max(call.end_position()));
-            idx.add(at, Access::Write, Place::variable(binding.clone()));
+            self.add_rebind(&mut idx, *call, call.end_position(), Place::variable(binding.clone()));
         }
         idx.seal();
         idx
+    }
+
+    /// `site`'s write of `place`, landing at `at`, in `idx`: there and,
+    /// when control goes on past `site` only later, there too.
+    fn add_rebind(&self, idx: &mut PlaceDisturbanceIndex, site: Node<'a>, at: Point, place: Place) {
+        let past = super::control::runs_on_past(self.syntax, self.control_roles(), site).filter(|p| *p > at);
+        if let Some(past) = past {
+            idx.add(past, Access::Write, place.clone());
+        }
+        idx.add(at, Access::Write, place);
     }
 
     /// The unqualified, sigiled name a binding was declared or written

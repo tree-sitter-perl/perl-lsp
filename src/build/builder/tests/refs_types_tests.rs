@@ -649,12 +649,10 @@ fn conditional_deref_types_its_arm_only() {
     );
     let at = |v: &str, row: usize, col: usize| fa.inferred_type_via_bag(v, Point::new(row, col));
     // A modified statement runs after its condition (`@ctl.order.late`), so
-    // the use stands from the statement's end, where its arm ends too.
-    // TODO(late-part-region): inside the late part a later read still runs
-    // after the use (`(@$a, $a)` reads left before right); a use there holds
-    // from its end to the late part's end as well, a second region beside
-    // the one past the construct. Owner: the solver port.
-    assert_eq!(at("$a", 2, 14), None, "inside the modified statement");
+    // past the construct the use stands from the statement's end, where its
+    // arm ends too; inside the statement a later read still runs after the
+    // use (`(@$a, $a)` reads left before right).
+    assert_eq!(at("$a", 2, 14), Some(InferredType::ArrayRef), "later in the modified statement");
     for v in ["$a", "$b", "$c"] {
         assert_eq!(at(v, 6, 0), None, "{v} past its arm");
     }

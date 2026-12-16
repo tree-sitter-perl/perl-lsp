@@ -408,8 +408,22 @@ pub(super) fn find_arm_around<'t>(
 /// around `node`; `None` inside nothing that runs in order (a callable's
 /// boundary or a block reached first).
 pub(super) fn runs_on_past<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &ControlRoles<'t>, node: Node<'t>) -> Option<tree_sitter::Point> {
+    runs_after(syn, roles, node).map(|r| r.past)
+}
+
+/// What runs after `node`, in source order: the rest of each late part
+/// around it ([`RunsAfter::within`]: a late part runs last in its
+/// construct, so from where `node`'s run resumes to the part's end, and
+/// on from its construct's end), then everything from [`RunsAfter::past`].
+pub(super) struct RunsAfter {
+    pub within: Vec<Span>,
+    pub past: tree_sitter::Point,
+}
+
+pub(super) fn runs_after<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &ControlRoles<'t>, node: Node<'t>) -> Option<RunsAfter> {
     let start = syn.lift(node)?;
     let mut past = node.end_position();
+    let mut within = Vec::new();
     let mut path = vec![start.id()];
     let mut climb = start.ancestors().peekable();
     while let Some(p) = climb.next() {
@@ -417,11 +431,15 @@ pub(super) fn runs_on_past<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &Contr
         if crate::cst::is_callable_boundary(kind) || kind == Kind::SourceFile || kind == Kind::Block {
             return None;
         }
-        if roles.parts(syn, p).iter().any(|part| part.cap == CtlCap::OrderLate && path.contains(&part.id)) {
+        if let Some(late) = roles.parts(syn, p).iter().find(|part| part.cap == CtlCap::OrderLate && path.contains(&part.id)) {
+            let end = late.node.end_position();
+            if past < end {
+                within.push(Span { start: past, end });
+            }
             past = past.max(p.ts().end_position());
         }
         if climb.peek().is_none_or(|q| matches!(q.kind_of::<Kind>(), Kind::Block | Kind::SourceFile)) {
-            return Some(past);
+            return Some(RunsAfter { within, past });
         }
         path.push(p.id());
     }
