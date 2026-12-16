@@ -239,7 +239,10 @@ pub(super) enum RegionFact {
     /// A use as a reference: past it, the subject holds only what the use
     /// takes. A meet on the subject's stated value, not a guard read of the
     /// operand, so writes between the use and the read still land.
-    Use(crate::model::witnesses::UseNeeds),
+    /// `from` is where the use reads its subject: a rebind between it and
+    /// the region (`$x = $x->{next}`, `$i = {..} if ..` reading `$i->[0]`)
+    /// leaves a value the use never took.
+    Use { needs: crate::model::witnesses::UseNeeds, from: Point },
 }
 
 /// A recognized narrowing whose region cutoff is computed AFTER the walk
@@ -998,7 +1001,7 @@ impl<'a> Builder<'a> {
         if region.start >= region.end {
             return;
         }
-        self.emit_region_fact(&subject, RegionFact::Use(needs), region);
+        self.emit_region_fact(&subject, RegionFact::Use { needs, from: context.start_position() }, region);
     }
 
     /// Record what `operand`'s use at `context` reveals about it. A use
@@ -1152,13 +1155,18 @@ impl<'a> Builder<'a> {
             // TODO(narrowing-cutoff-read-order): a write in a modified
             // statement runs after the modifier's head, so the cut should not
             // end the region ahead of the head's reads.
+            // A use's subject must not be rebound from where the use read it.
+            let rebind_span = match &pn.fact {
+                RegionFact::Use { from, .. } => Span { start: *from, end: pn.region.end },
+                RegionFact::Guard(_) | RegionFact::Observe(_) => pn.region,
+            };
             let rebound = |var: &str| {
                 let var = Place::variable(self.binding_of(var, pn.region.start, pn.scope).0);
-                self.rebinds.earliest_in(&var, pn.region)
+                self.rebinds.earliest_in(&var, rebind_span)
             };
             let cuts: Vec<Option<Point>> = match &pn.subject {
                 NarrowSubject::TagOf(var) => vec![self.rebinds.earliest_in(var, pn.region)],
-                NarrowSubject::Place { place, .. } if place.is_variable() => vec![self.rebinds.earliest_in(place, pn.region)],
+                NarrowSubject::Place { place, .. } if place.is_variable() => vec![self.rebinds.earliest_in(place, rebind_span)],
                 NarrowSubject::Place { place, key_vars, .. } => {
                     std::iter::once(places.as_ref().and_then(|idx| idx.earliest_in(place, pn.region)))
                         .chain(key_vars.iter().map(|kv| rebound(kv)))
@@ -1169,7 +1177,7 @@ impl<'a> Builder<'a> {
                 continue; // truncated to nothing
             };
             let subject = pn.subject.subject().clone();
-            if let RegionFact::Use(needs) = &pn.fact {
+            if let RegionFact::Use { needs, .. } = &pn.fact {
                 let held = |(p, n, r): &(Place, crate::model::witnesses::UseNeeds, Span)| {
                     *p == subject && n == needs && r.start <= region.start && region.end <= r.end
                 };
@@ -1189,7 +1197,7 @@ impl<'a> Builder<'a> {
                         });
                     }
                 }
-                RegionFact::Use(needs) => {
+                RegionFact::Use { needs, .. } => {
                     facts.push(Witness {
                         attachment: crate::model::witnesses::WitnessAttachment::PlaceUses(Box::new(subject.clone())),
                         source: WitnessSource::Builder("use".into()),
