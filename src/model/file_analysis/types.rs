@@ -2051,17 +2051,19 @@ impl InferredType {
     }
 
     /// What `->{key}` reads off this value: `None` for a value that is no
-    /// keyed shape or has no such key, `Some(None)` for a key nothing types.
-    /// A key the shape does not name reads its rest's value, hoped for; a
-    /// key read through a shape that may be absent is hoped for too.
+    /// keyed shape, `Some(None)` for a key nothing types. A key the shape
+    /// does not name reads its rest's value, hoped for; a key a closed shape
+    /// lacks is absent, which reads `undef` (as the solver reads it); a key
+    /// read through a shape that may be absent is hoped for too.
     pub fn key_value(&self, key: &str) -> Option<Option<InferredType>> {
         match self {
             InferredType::HashWithKeys { keys, rest, .. } => match keys.iter().find(|(k, _)| k == key) {
                 Some((_, t)) => Some(t.as_ref().map(|s| s.open().into_owned())),
-                None => rest
-                    .as_ref()
-                    .filter(|r| !matches!(*r.value.open(), InferredType::Unknown))
-                    .map(|r| Some(InferredType::hoped(r.value.open().into_owned()))),
+                None => match rest {
+                    None => Some(Some(InferredType::Undef)),
+                    Some(r) => (!matches!(*r.value.open(), InferredType::Unknown))
+                        .then(|| Some(InferredType::hoped(r.value.open().into_owned()))),
+                },
             },
             InferredType::Hopefully(inner) => inner.key_value(key).map(|v| v.map(InferredType::hoped)),
             _ => None,

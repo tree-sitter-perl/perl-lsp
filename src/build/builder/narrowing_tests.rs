@@ -1298,7 +1298,8 @@ fn a_declaration_is_in_force_after_its_statement() {
     // The same in one scope: a redeclaration's RHS reads the first binding.
     let fa = build_fa("package P;\nsub m {\n  my $x = {};\n  my $x = $x->{k};\n  my $o = $x;\n}\n1;\n");
     assert!(matches!(fa.inferred_type_via_bag("$x", Point::new(3, 11)), Some(InferredType::HashWithKeys { .. })));
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 11)), None);
+    // A key `{}` lacks reads absent.
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 11)), Some(InferredType::Undef));
     // The read binds to the outer declaration, so goto-def agrees.
     let outer = fa.symbols().iter().find(|s| s.name == "$x").unwrap().id;
     let rhs = fa.refs().iter().find(|r| r.target_name == "$x" && r.span.start == Point::new(3, 10)).unwrap();
