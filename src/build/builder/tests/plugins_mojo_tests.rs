@@ -1218,7 +1218,7 @@ sub get { my $self = shift; return $self; }
         crate::index::resolve::OverrideScope::default(),
     )
     .with_source(app_src);
-    let hover = crate::lsp::symbols::perl_hover_markdown(&cs, &idx)
+    let hover = crate::lsp::symbols::perl_hover_markdown(&cs, &idx, None)
         .expect("hover on DSL verb `get` returns text");
 
     assert!(

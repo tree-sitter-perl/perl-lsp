@@ -1158,6 +1158,51 @@ $c->{port};
     }
 }
 
+/// A `qw` list in a pair list is as many elements as it has words, in every
+/// pair reader: its even words are keys at their own spans, and the pairs
+/// after it keep their alignment.
+#[test]
+fn qw_words_in_a_lexical_hash_literal_are_keys() {
+    let src = "my %conf = (qw(host localhost), port => 80);\n$conf{host};\n";
+    let fa = build_fa(src);
+    let written: Vec<_> = fa
+        .refs()
+        .iter()
+        .filter(|r| r.span.start.row == 0)
+        .filter(|r| matches!(&r.kind, RefKind::HashKeyAccess { var_text, .. } if var_text == "%conf"))
+        .map(|r| (r.target_name.to_string(), r.span.start.column))
+        .collect();
+    assert_eq!(written, [("host".to_string(), 15), ("port".to_string(), 32)]);
+}
+
+#[test]
+fn qw_words_in_a_blessed_hash_are_key_defs() {
+    let src = "package Config;\nsub new { bless { qw(host localhost), port => 5432 }, shift }\n";
+    let fa = build_fa(src);
+    let defs: Vec<_> = fa
+        .symbols()
+        .iter()
+        .filter(|s| matches!(s.detail, SymbolDetail::HashKeyDef { .. }))
+        .map(|s| (s.name.to_string(), s.selection_span.start.column))
+        .collect();
+    assert!(defs.contains(&("host".to_string(), 21)), "{defs:?}");
+    assert!(defs.contains(&("port".to_string(), 38)), "{defs:?}");
+    assert!(!defs.iter().any(|(n, _)| n == "localhost"), "a value word is no key: {defs:?}");
+}
+
+#[test]
+fn qw_words_in_has_options_are_options() {
+    let fa = build_fa("package Foo;\nuse Moo;\nhas n => (qw(is ro isa Int));\n1;\n");
+    assert_eq!(fa.sub_return_type_at_arity("n", Some(0)), Some(InferredType::Numeric));
+}
+
+#[test]
+fn qw_words_in_an_as_alias_rename() {
+    let fa = build_fa("use ModX always_here => { qw(-as here) };\nhere();\n");
+    let renamed = fa.imports.iter().flat_map(|i| i.imported_symbols().iter()).find(|s| s.local_name == "here");
+    assert!(renamed.is_some_and(|s| s.remote() == "always_here"), "{:?}", fa.imports);
+}
+
 /// An untyped chain (`$obj->mystery->{host}` where `mystery` has no
 /// resolvable return type) still records the key, bound to its call, and
 /// answers no owner: honest about ignorance rather than a wrong-owner latch.
@@ -1334,3 +1379,40 @@ fn same_package_glob_synthesizes_under_current_package() {
             .collect::<Vec<_>>()
     );
 }
+
+/// A `qw` word in value position is the string literal it is: each spelling
+/// below types exactly as its quoted twin.
+#[test]
+fn qw_word_values_type_as_their_quoted_spelling() {
+    let same = |qw: &str, quoted: &str, ask: &dyn Fn(&FileAnalysis) -> Option<InferredType>| {
+        let (a, b) = (ask(&build_fa(qw)), ask(&build_fa(quoted)));
+        assert!(a.is_some(), "{qw:?} untyped");
+        assert_eq!(a, b, "{qw:?} vs {quoted:?}");
+    };
+    // A hash literal's shape: every key, each with its value.
+    same(
+        "sub f { my $h = { qw(host localhost), port => 80 }; $h }\n",
+        "sub f { my $h = { host => 'localhost', port => 80 }; $h }\n",
+        &|fa| fa.sub_return_type_at_arity("f", None),
+    );
+    // A `qw` list straddles pairs: its first word is a value, the next two
+    // a key and its value.
+    same(
+        "sub f { my $h = { sner => qw/bler tell sneel/ }; $h }\n",
+        "sub f { my $h = { sner => 'bler', tell => 'sneel' }; $h }\n",
+        &|fa| fa.sub_return_type_at_arity("f", None),
+    );
+    // A key written by a lexical hash's list assignment.
+    same(
+        "my %conf = (qw(host localhost), port => 80);\nmy $h = $conf{host};\n",
+        "my %conf = (host => 'localhost', port => 80);\nmy $h = $conf{host};\n",
+        &|fa| fa.inferred_type_via_bag("$h", Point::new(2, 0)),
+    );
+    // A slot a constructor writes, read back through a method.
+    same(
+        "package C;\nsub new { bless { qw(name Bob) }, shift }\nsub name { $_[0]{name} }\n1;\n",
+        "package C;\nsub new { bless { name => 'Bob' }, shift }\nsub name { $_[0]{name} }\n1;\n",
+        &|fa| fa.sub_return_type_at_arity("name", None),
+    );
+}
+
