@@ -4,7 +4,7 @@
 
 use crate::build::query_extract::{Capture, CtlCap};
 use crate::cst::{Kind, NodeExt};
-use crate::model::file_analysis::{Arm, ArmRole, CallableBody, Construct, ControlKind, ControlView, Leave, LeaveKind, LeaveTarget, Span};
+use crate::model::file_analysis::{Arm, ArmRole, CallableBody, Catches, Construct, ControlKind, ControlView, Leave, LeaveKind, LeaveTarget, Span};
 use std::collections::HashMap;
 use tree_sitter::{Node, Point, Query};
 
@@ -59,10 +59,12 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
         let construct = m.iter().find_map(|&(cap, id, span, _, tail)| {
             let kind = match cap {
                 CtlCap::Branch => ControlKind::Branch,
-                CtlCap::Loop => ControlKind::Loop { once: false },
-                CtlCap::LoopOnce => ControlKind::Loop { once: true },
-                CtlCap::Block => ControlKind::Block { next: false },
-                CtlCap::BlockNext => ControlKind::Block { next: true },
+                CtlCap::Loop => ControlKind::Loop { once: false, catches: Catches::Both },
+                CtlCap::LoopOnce => ControlKind::Loop { once: true, catches: Catches::Both },
+                CtlCap::LoopThrough => ControlKind::Loop { once: false, catches: Catches::Nothing },
+                CtlCap::Block => ControlKind::Block { catches: Catches::Break },
+                CtlCap::BlockNext => ControlKind::Block { catches: Catches::Both },
+                CtlCap::BlockThrough => ControlKind::Block { catches: Catches::Nothing },
                 CtlCap::Try => ControlKind::Try { quiet: false },
                 CtlCap::TryQuiet => ControlKind::Try { quiet: true },
                 _ => return None,
@@ -94,7 +96,7 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
             view.constructs.len() - 1
         });
         // A body that runs before its first test says so in one pattern.
-        if kind == (ControlKind::Loop { once: true }) {
+        if matches!(kind, ControlKind::Loop { once: true, .. }) {
             view.constructs[ix].kind = kind;
         }
         for &(cap, _, span, text, tail) in &m {
@@ -170,8 +172,11 @@ fn captured<'t, 's>(caps: impl IntoIterator<Item = (CtlCap, Node<'t>)>, source: 
             // `do`, as `field` would hand it over.
             let n = crate::cst::ungrouped(n);
             let span = super::node_to_span(n);
+            // An arm ends with its last statement; a bare block is its own
+            // arm, and as a construct it ends where it does.
             let tail = match n.kind_of() {
                 Kind::Block => n.elements().last().map_or(span.end, crate::cst::value_end),
+                Kind::BlockStatement if c.is_arm() => n.elements().last().map_or(span.end, crate::cst::value_end),
                 _ => crate::cst::value_end(n),
             };
             let text = match c {
@@ -384,13 +389,19 @@ pub(super) fn find_arm_around<'t>(
     let start = syn.lift(node)?;
     // The climb so far: an arm lies on it when it is one of these nodes.
     let mut path = vec![start.id()];
+    // A construct that is its own arm (a bare block) holds itself.
+    for part in roles.parts(syn, start).iter() {
+        if part.cap.is_arm() && part.id == start.id() && pick(part.node) {
+            return Some(part.node);
+        }
+    }
     for p in start.ancestors() {
         let kind: Kind = p.kind_of();
         if crate::cst::is_callable_boundary(kind) || kind == Kind::SourceFile || (bound == ArmBound::Block && kind == Kind::Block) {
             return None;
         }
         for part in roles.parts(syn, p).iter() {
-            if part.cap.is_arm() && path.contains(&part.id) && pick(part.node) {
+            if part.cap.is_arm() && (path.contains(&part.id) || part.id == p.id()) && pick(part.node) {
                 return Some(part.node);
             }
         }

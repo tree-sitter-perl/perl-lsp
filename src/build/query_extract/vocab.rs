@@ -397,6 +397,9 @@ spelled! {
         Loop = "loop",
         /// A loop whose body runs once before its first test (`do … while`).
         LoopOnce = "loop.once",
+        /// A loop no jump in it leaves: a `last` or `next` goes to the loop
+        /// around (Perl's `map`/`grep`/`sort` callbacks).
+        LoopThrough = "loop.through",
         /// What a loop runs each time its test holds.
         LoopBody = "loop.body",
         /// What a loop iterates (a `foreach` list): run once, ahead of its
@@ -416,6 +419,8 @@ spelled! {
         /// (Perl's bare block, a loop that runs once; php's `switch`).
         Block = "block",
         BlockNext = "block.next",
+        /// A block that runs once and that no jump leaves (Perl's `do {}`).
+        BlockThrough = "block.through",
         /// A construct that runs its body and, where the body unwinds, a
         /// handler (`try`); `try.quiet` when an unwinding body lands past
         /// it with no handler (Perl's `eval`).

@@ -419,7 +419,7 @@ pub(super) fn finish(st: &mut ExtractState) {
                 .control
                 .constructs
                 .iter()
-                .find(|c| c.span == of && matches!(c.kind, ControlKind::Branch | ControlKind::Loop { once: false }));
+                .find(|c| c.span == of && matches!(c.kind, ControlKind::Branch | ControlKind::Loop { once: false, .. }));
             for holds in [true, false] {
                 let runs = |r: ArmRole| r == ArmRole::When(holds) || (holds && r == ArmRole::Body);
                 if construct.is_some_and(|c| c.arms.iter().any(|a| runs(a.role))) {

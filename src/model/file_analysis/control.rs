@@ -14,14 +14,25 @@ pub enum ControlKind {
     /// Its arms are alternatives (`if`, `?:`, a short-circuit).
     Branch,
     /// It runs its body while its test holds; `once` when the body runs
-    /// before the first test.
-    Loop { once: bool },
-    /// It tests nothing, but a `break` aimed at it leaves it (a `switch`),
-    /// and a `continue` too when `next` (Perl's bare block).
-    Block { next: bool },
+    /// before the first test. A `map` callback catches no jump: one in it
+    /// leaves the loop around.
+    Loop { once: bool, catches: Catches },
+    /// It runs its body once, testing nothing. A `break` aimed at it leaves
+    /// it (a `switch`), a `continue` too for Perl's bare block; a `do`
+    /// block catches no jump.
+    Block { catches: Catches },
     /// It runs its body, and where the body unwinds, a handler; `quiet`
     /// when an unwinding body lands past it with no handler (Perl's `eval`).
     Try { quiet: bool },
+}
+
+/// The jumps that leave a construct when aimed at it; the rest pass
+/// through to one around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Catches {
+    Nothing,
+    Break,
+    Both,
 }
 
 /// Where an arm runs relative to its construct.
@@ -200,8 +211,11 @@ fn aims(view: &ControlView) -> Vec<Aim> {
             open.pop();
         }
         let leaves = |k: &&usize| match (view.constructs[**k].kind, l.kind) {
-            (ControlKind::Loop { .. }, _) | (ControlKind::Block { .. }, LeaveKind::Break) => true,
-            (ControlKind::Block { next }, _) => next,
+            (ControlKind::Loop { catches, .. } | ControlKind::Block { catches }, kind) => match catches {
+                Catches::Nothing => false,
+                Catches::Break => kind == LeaveKind::Break,
+                Catches::Both => true,
+            },
             (ControlKind::Branch | ControlKind::Try { .. }, _) => false,
         };
         let mut around = open.iter().rev().filter(leaves);
@@ -299,6 +313,8 @@ pub struct JoinPlan<'v> {
     around: Vec<Option<usize>>,
     /// Per arm in `arms`: control never comes out of its end.
     leaves: Vec<bool>,
+    /// Per construct: control never comes out of it.
+    gone: Vec<bool>,
     /// Per arm in `arms`: the gates it holds with no arm between them.
     gates: Vec<Vec<Span>>,
     /// Each construct's index, by its address.
@@ -365,7 +381,7 @@ impl<'v> JoinPlan<'v> {
         }
         let aims = aims(view);
         let n = arms.len();
-        let mut plan = JoinPlan { view, leaves: vec![false; n], gates: vec![Vec::new(); n], arms, around, index, at_span, ends, arm_spans, aims };
+        let mut plan = JoinPlan { view, leaves: vec![false; n], gone: vec![false; view.constructs.len()], gates: vec![Vec::new(); n], arms, around, index, at_span, ends, arm_spans, aims };
         plan.mark_leaving();
         for &g in &view.gates {
             if let Some(i) = plan.holding_arm(g) {
@@ -419,11 +435,15 @@ impl<'v> JoinPlan<'v> {
                     self.try_points(c, &mut out, &mut vec![c], &[]);
                     out.is_empty()
                 }
+                // A block is gone when its body leaves: a body a jump out of
+                // the block runs ahead of the leave never counts as left.
+                ControlKind::Block { .. } => !c.arms.is_empty() && (0..c.arms.len()).all(|a| self.leaves[self.arm_ix(k, a)]),
                 _ => false,
             };
             if !gone {
                 continue;
             }
+            self.gone[k] = true;
             let holder = self
                 .holding_ix(c.span.start)
                 .find(|&i| self.arms[i].0 != k && contains(self.arm_span(i), c.span))
@@ -558,15 +578,11 @@ impl<'v> JoinPlan<'v> {
             cut |= direct(l.span);
             out.push((ends, l.span.start, Vec::new()));
         }
-        // A branch with both ways covered whose every arm leaves, sitting in
-        // the body itself, leaves too.
+        // A construct control never comes out of (a branch whose every arm
+        // leaves, a block whose body does), sitting in the body itself,
+        // leaves too.
         cut |= self.view.constructs.iter().enumerate().any(|(k, c)| {
-            let has = |b: bool| c.arms.iter().any(|a| a.role == ArmRole::When(b));
-            c.kind == ControlKind::Branch
-                && has(true)
-                && has(false)
-                && direct(c.span)
-                && (0..c.arms.len()).all(|a| self.leaves[self.arm_ix(k, a)])
+            matches!(c.kind, ControlKind::Branch | ControlKind::Block { .. }) && self.gone[k] && direct(c.span)
         });
         if !cut {
             let gates = self.view.gates.iter().copied().filter(|&g| direct(g)).collect();
@@ -747,7 +763,7 @@ impl<'v> JoinPlan<'v> {
         let role = |r: ArmRole| c.arms.iter().position(|a| a.role == r);
         let (body, step, other) = (role(ArmRole::Body)?, role(ArmRole::Step), role(ArmRole::When(false)));
         let span = |a: usize| c.arms[a].span;
-        let once = c.kind == (ControlKind::Loop { once: true });
+        let once = matches!(c.kind, ControlKind::Loop { once: true, .. });
         let mut heads = vec![span(body).start];
         match c.cond {
             Some(_) if once => {}
@@ -774,7 +790,7 @@ impl<'v> JoinPlan<'v> {
     /// the test, for a body that runs before it).
     fn pass_end(&self, c: &'v Construct, body: usize, out: &mut Vec<JoinArm>, writes: &[Written]) {
         match c.cond {
-            Some(cond) if c.kind == (ControlKind::Loop { once: true }) => {
+            Some(cond) if matches!(c.kind, ControlKind::Loop { once: true, .. }) => {
                 let mut ended = Vec::new();
                 self.arm_end(c, body, &mut ended, &mut Vec::new(), writes);
                 if !ended.is_empty() {
@@ -815,7 +831,19 @@ impl<'v> JoinPlan<'v> {
 
     /// Each `kind` jump aimed at loop `ix`, as the place stands there.
     fn aimed(&self, ix: usize, kind: LeaveKind) -> impl Iterator<Item = JoinArm> + '_ {
-        self.view.leaves.iter().zip(&self.aims).filter(move |(l, aim)| **aim == Aim::Loop(ix) && l.kind == kind).map(|(l, _)| read(l.span.start))
+        self.aimed_at(Aim::Loop(ix), kind)
+    }
+
+    /// Each `kind` jump aimed at `at`, as the place stands there.
+    fn aimed_at(&self, at: Aim, kind: LeaveKind) -> impl Iterator<Item = JoinArm> + '_ {
+        self.view.leaves.iter().zip(&self.aims).filter(move |(l, aim)| **aim == at && l.kind == kind).map(|(l, _)| read(l.span.start))
+    }
+
+    /// The join past block `c`: what its body leaves, and what each jump
+    /// out of it carries.
+    pub fn block_joins(&self, c: &'v Construct, bound_from: Option<Point>, writes: &[Written]) -> Vec<BranchJoin> {
+        let (after, _) = self.after_join(c, bound_from, writes);
+        if after.arms.is_empty() { Vec::new() } else { vec![after] }
     }
 
     /// The join past `c` for a place bound from `bound_from`, and every
@@ -826,6 +854,8 @@ impl<'v> JoinPlan<'v> {
         let mut reached = vec![c];
         match c.kind {
             ControlKind::Loop { .. } => arms = self.exit_points(c, writes),
+            // A block comes out at its body's end and at each jump that
+            // leaves it.
             _ => self.arm_points(c, &mut arms, &mut reached, writes),
         }
         arms.retain(|a| bound_from.is_none_or(|b| b <= a.at));
@@ -863,7 +893,7 @@ impl<'v> JoinPlan<'v> {
             (of, Some(BranchJoin { role: JoinRole::After, of, lands: vec![past(of)], arms: vec![on] }), None, true)
         } else {
             // A loop's test holding never leads out of it: only failing does.
-            let looped = self.construct_at(of, ControlKind::Loop { once: false });
+            let looped = self.construct_at(of, ControlKind::Loop { once: false, catches: Catches::Both });
             let Some(found) = self.construct_at(of, ControlKind::Branch).or(looped) else { return Vec::new() };
             let c = self.lifted_into(found);
             if !(looped.is_some() || self.drops_a_path(c)) {
@@ -918,8 +948,22 @@ impl<'v> JoinPlan<'v> {
         for ai in 0..c.arms.len() {
             self.arm_end(c, ai, out, reached, writes);
         }
+        // A block comes out at its body's end and at each jump that leaves
+        // it; a body that leaves leaves first, so no jump in it runs.
+        if let ControlKind::Block { catches } = c.kind {
+            let ix = self.index[&(c as *const Construct)];
+            if (0..c.arms.len()).any(|a| self.leaves[self.arm_ix(ix, a)]) {
+                return;
+            }
+            out.extend(self.aimed_at(Aim::Block(ix), LeaveKind::Break));
+            if catches == Catches::Both {
+                out.extend(self.aimed_at(Aim::Block(ix), LeaveKind::Continue));
+            }
+            return;
+        }
         let has = |b: bool| c.arms.iter().any(|a: &Arm| a.role == ArmRole::When(b));
-        if !(has(true) && has(false)) && !c.arms.is_empty() {
+        // A block tests nothing: its body runs every time it is reached.
+        if c.kind == ControlKind::Branch && !(has(true) && has(false)) && !c.arms.is_empty() {
             let tested = c.cond.map_or(entry_point(c), |cond| cond.end);
             // A test spelled after its arms (`$b = "" if $b->m`) still runs
             // first, and the path that skips them leaves with what the test
@@ -943,7 +987,7 @@ impl<'v> JoinPlan<'v> {
         let ix = self.arm_ix(k, ai);
         let from = out.len();
         match self.closing(c, a, writes).filter(|k| reached.len() < 64 && !reached.iter().any(|r| std::ptr::eq(*r, *k))) {
-            Some(inner) if matches!(inner.kind, ControlKind::Branch | ControlKind::Try { .. }) => {
+            Some(inner) if matches!(inner.kind, ControlKind::Branch | ControlKind::Try { .. } | ControlKind::Block { .. }) => {
                 reached.push(inner);
                 self.arm_points(inner, out, reached, writes);
             }
@@ -1770,7 +1814,7 @@ impl super::FileAnalysis {
                 ControlKind::Branch => plan.branch_joins(c, site.bound_from, self.scopes[site.scope.0 as usize].span, site.written, site.writes),
                 ControlKind::Loop { .. } => plan.loop_joins(c, site.bound_from, site.writes),
                 ControlKind::Try { .. } => plan.try_joins(c, site.bound_from, site.writes),
-                ControlKind::Block { .. } => continue,
+                ControlKind::Block { .. } => plan.block_joins(c, site.bound_from, site.writes),
             };
             // Held to the scope around the construct, so a sibling block
             // never sees them.
@@ -1991,3 +2035,4 @@ impl super::FileAnalysis {
 #[cfg(test)]
 #[path = "control_tests.rs"]
 mod tests;
+
