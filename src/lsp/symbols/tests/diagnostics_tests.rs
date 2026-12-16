@@ -1682,12 +1682,9 @@ fn a_death_in_a_callable_written_in_a_try_is_its_own() {
 #[test]
 fn d6_a_use_its_own_statement_rebinds_holds_nothing_past_it() {
     // The use reads `$item` as an array, and the statement then rebinds it
-    // to a hash: past the statement `$item` is what the rebind wrote.
-    // TODO(modifier-guard-bypass): the same shape under a modifier
-    // (`$item = {..} if ref($item) eq 'ARRAY'`) still reads `ArrayRef` past
-    // the statement, where the block form (`if (…) { $item = {..} }`) reads
-    // `{ label }|…`: the guard's region leaks onto the bypass path. Owner:
-    // the solver port.
+    // to a hash: past the statement `$item` is what the rebind wrote. Under
+    // a modifier (`k`) the path that skips the write reads the value
+    // entering the statement, so the guard's narrowing stays on its arm.
     let src = r#"
 package Main;
 sub g {
@@ -1698,6 +1695,11 @@ sub g {
 sub h {
     my ($n) = @_;
     $n = $n->[0];
+    return $n->{k};
+}
+sub k {
+    my ($n) = @_;
+    $n = $n->[0] if ref($n) eq 'ARRAY';
     return $n->{k};
 }
 1;
