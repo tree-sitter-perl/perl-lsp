@@ -61,6 +61,17 @@
 (postfix_for_expression . (_) @ctl.loop.body list: (_)) @ctl.loop
 (statement_label label: (_) @ctl.label statement: [(loop_statement) (cstyle_for_statement) (for_statement)] @ctl.loop)
 
+; A `map`/`grep`/`sort` callback runs once per element, maybe never; a
+; `last` or `next` in it leaves the loop around, not the callback.
+(map_grep_expression callback: (_) @ctl.loop.body) @ctl.loop.through
+(map_grep_expression list: (_) @ctl.loop.list) @ctl.loop.through
+(sort_expression callback: (_) @ctl.loop.body) @ctl.loop.through
+(sort_expression list: (_) @ctl.loop.list) @ctl.loop.through
+
+; A `do` block runs once where it stands; a jump in it leaves the loop
+; around.
+(do_expression (block) @ctl.loop.body) @ctl.block.through
+
 ; A bare block is a loop that runs once: `last` and `next` leave it. It
 ; tests nothing, so its body is itself.
 (block_statement) @ctl.block.next @ctl.loop.body

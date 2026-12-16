@@ -2342,3 +2342,22 @@ fn a_write_in_a_bare_block_reaches_past_it() {
     let l = ret("l").map(|t| format_type_shape(&t)).unwrap_or_default();
     assert!(l.contains("String") && l.contains("Numeric"), "a `last` leaves with what stood there: {l}");
 }
+
+#[test]
+fn a_write_in_a_do_block_or_callback_reaches_past_it() {
+    let fa = build_fa(concat!(
+        "sub a { my $h = {}; do { $h->{a} = 1 }; return $h->{a} }\n",
+        "sub g { my $h = {}; my $x = do { $h->{a} = 1; 2 }; return $h }\n",
+        "sub m { my $h = {}; map { $h->{a} = 1 } @_; return $h->{a} }\n",
+        "sub n { my $h = 1; for (@_) { my @y = map { next if $_; $h = 'x' } @_; } return $h }\n",
+        "sub o { my $h = 1; for (@_) { do { last if $_; $h = 'x' }; } return $h }\n",
+    ));
+    let ret = |s: &str| fa.sub_return_type_at_arity(s, None).map(|t| format_type_shape(&t)).unwrap_or_default();
+    assert_eq!(ret("a"), "Numeric", "a `do` block runs once");
+    assert!(ret("g").contains("a: Numeric"), "{}", ret("g"));
+    assert_eq!(ret("m"), "Hopefully<Numeric>", "a callback may never run");
+    for s in ["n", "o"] {
+        let t = ret(s);
+        assert!(t.contains("String") && t.contains("Numeric"), "a jump in {s} leaves the loop around: {t}");
+    }
+}

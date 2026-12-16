@@ -14,14 +14,25 @@ pub enum ControlKind {
     /// Its arms are alternatives (`if`, `?:`, a short-circuit).
     Branch,
     /// It runs its body while its test holds; `once` when the body runs
-    /// before the first test.
-    Loop { once: bool },
-    /// It tests nothing, but a `break` aimed at it leaves it (a `switch`),
-    /// and a `continue` too when `next` (Perl's bare block).
-    Block { next: bool },
+    /// before the first test. A `map` callback catches no jump: one in it
+    /// leaves the loop around.
+    Loop { once: bool, catches: Catches },
+    /// It runs its body once, testing nothing. A `break` aimed at it leaves
+    /// it (a `switch`), a `continue` too for Perl's bare block; a `do`
+    /// block catches no jump.
+    Block { catches: Catches },
     /// It runs its body, and where the body unwinds, a handler; `quiet`
     /// when an unwinding body lands past it with no handler (Perl's `eval`).
     Try { quiet: bool },
+}
+
+/// The jumps that leave a construct when aimed at it; the rest pass
+/// through to one around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Catches {
+    Nothing,
+    Break,
+    Both,
 }
 
 /// Where an arm runs relative to its construct.
@@ -200,8 +211,11 @@ fn aims(view: &ControlView) -> Vec<Aim> {
             open.pop();
         }
         let leaves = |k: &&usize| match (view.constructs[**k].kind, l.kind) {
-            (ControlKind::Loop { .. }, _) | (ControlKind::Block { .. }, LeaveKind::Break) => true,
-            (ControlKind::Block { next }, _) => next,
+            (ControlKind::Loop { catches, .. } | ControlKind::Block { catches }, kind) => match catches {
+                Catches::Nothing => false,
+                Catches::Break => kind == LeaveKind::Break,
+                Catches::Both => true,
+            },
             (ControlKind::Branch | ControlKind::Try { .. }, _) => false,
         };
         let mut around = open.iter().rev().filter(leaves);
@@ -749,7 +763,7 @@ impl<'v> JoinPlan<'v> {
         let role = |r: ArmRole| c.arms.iter().position(|a| a.role == r);
         let (body, step, other) = (role(ArmRole::Body)?, role(ArmRole::Step), role(ArmRole::When(false)));
         let span = |a: usize| c.arms[a].span;
-        let once = c.kind == (ControlKind::Loop { once: true });
+        let once = matches!(c.kind, ControlKind::Loop { once: true, .. });
         let mut heads = vec![span(body).start];
         match c.cond {
             Some(_) if once => {}
@@ -776,7 +790,7 @@ impl<'v> JoinPlan<'v> {
     /// the test, for a body that runs before it).
     fn pass_end(&self, c: &'v Construct, body: usize, out: &mut Vec<JoinArm>, writes: &[Written]) {
         match c.cond {
-            Some(cond) if c.kind == (ControlKind::Loop { once: true }) => {
+            Some(cond) if matches!(c.kind, ControlKind::Loop { once: true, .. }) => {
                 let mut ended = Vec::new();
                 self.arm_end(c, body, &mut ended, &mut Vec::new(), writes);
                 if !ended.is_empty() {
@@ -879,7 +893,7 @@ impl<'v> JoinPlan<'v> {
             (of, Some(BranchJoin { role: JoinRole::After, of, lands: vec![past(of)], arms: vec![on] }), None, true)
         } else {
             // A loop's test holding never leads out of it: only failing does.
-            let looped = self.construct_at(of, ControlKind::Loop { once: false });
+            let looped = self.construct_at(of, ControlKind::Loop { once: false, catches: Catches::Both });
             let Some(found) = self.construct_at(of, ControlKind::Branch).or(looped) else { return Vec::new() };
             let c = self.lifted_into(found);
             if !(looped.is_some() || self.drops_a_path(c)) {
@@ -936,13 +950,13 @@ impl<'v> JoinPlan<'v> {
         }
         // A block comes out at its body's end and at each jump that leaves
         // it; a body that leaves leaves first, so no jump in it runs.
-        if let ControlKind::Block { next } = c.kind {
+        if let ControlKind::Block { catches } = c.kind {
             let ix = self.index[&(c as *const Construct)];
             if (0..c.arms.len()).any(|a| self.leaves[self.arm_ix(ix, a)]) {
                 return;
             }
             out.extend(self.aimed_at(Aim::Block(ix), LeaveKind::Break));
-            if next {
+            if catches == Catches::Both {
                 out.extend(self.aimed_at(Aim::Block(ix), LeaveKind::Continue));
             }
             return;

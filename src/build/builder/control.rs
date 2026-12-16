@@ -4,7 +4,7 @@
 
 use crate::build::query_extract::{Capture, CtlCap};
 use crate::cst::{Kind, NodeExt};
-use crate::model::file_analysis::{Arm, ArmRole, CallableBody, Construct, ControlKind, ControlView, Leave, LeaveKind, LeaveTarget, Span};
+use crate::model::file_analysis::{Arm, ArmRole, CallableBody, Catches, Construct, ControlKind, ControlView, Leave, LeaveKind, LeaveTarget, Span};
 use std::collections::HashMap;
 use tree_sitter::{Node, Point, Query};
 
@@ -59,10 +59,12 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
         let construct = m.iter().find_map(|&(cap, id, span, _, tail)| {
             let kind = match cap {
                 CtlCap::Branch => ControlKind::Branch,
-                CtlCap::Loop => ControlKind::Loop { once: false },
-                CtlCap::LoopOnce => ControlKind::Loop { once: true },
-                CtlCap::Block => ControlKind::Block { next: false },
-                CtlCap::BlockNext => ControlKind::Block { next: true },
+                CtlCap::Loop => ControlKind::Loop { once: false, catches: Catches::Both },
+                CtlCap::LoopOnce => ControlKind::Loop { once: true, catches: Catches::Both },
+                CtlCap::LoopThrough => ControlKind::Loop { once: false, catches: Catches::Nothing },
+                CtlCap::Block => ControlKind::Block { catches: Catches::Break },
+                CtlCap::BlockNext => ControlKind::Block { catches: Catches::Both },
+                CtlCap::BlockThrough => ControlKind::Block { catches: Catches::Nothing },
                 CtlCap::Try => ControlKind::Try { quiet: false },
                 CtlCap::TryQuiet => ControlKind::Try { quiet: true },
                 _ => return None,
@@ -94,7 +96,7 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
             view.constructs.len() - 1
         });
         // A body that runs before its first test says so in one pattern.
-        if kind == (ControlKind::Loop { once: true }) {
+        if matches!(kind, ControlKind::Loop { once: true, .. }) {
             view.constructs[ix].kind = kind;
         }
         for &(cap, _, span, text, tail) in &m {
