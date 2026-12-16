@@ -806,6 +806,18 @@ fn a_loop_exit_reads_short_of_an_abutting_step() {
     assert_ne!(t, Some(InferredType::String), "a loop that never ran leaves it undef: {t:?}");
 }
 
+/// A loop head whose entry read was cut answers only through itself
+/// (`x = x ⊔ pass x`, least value nothing): it reads the top round the
+/// loop, never nothing (Lean `entry_needed`).
+#[test]
+fn a_loop_head_with_no_entry_reads_the_top() {
+    let fa = build_fa("sub merge {\nmy (@seqs) = @_;\nmy %tails;\nwhile (1) {\nmy $winner;\nforeach (@seqs) {\nnext if !@$_;\nif (!$winner) {\n$winner = $_->[0];\nshift @$_;\n$tails{$_->[0]}-- if @$_;\n}\nelsif ($_->[0] eq $winner) {\nshift @$_;\n$tails{$_->[0]}-- if @$_;\n}\n}\nlast unless $winner;\n}\nreturn \\%tails;\n}\n");
+    for row in [8, 12] {
+        let t = fa.inferred_type_via_bag("$_", Point::new(row, 2));
+        assert!(t.as_ref().is_some_and(|t| t.receiver_arms().iter().any(|a| matches!(a, InferredType::ArrayRef | InferredType::Sequence(_)))), "row {row}: {t:?}");
+    }
+}
+
 /// A loop's head join lands where its test starts, and the test's first
 /// read is a use of the joined value, not of what came before it.
 #[test]

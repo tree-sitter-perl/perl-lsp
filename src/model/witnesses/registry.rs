@@ -6764,12 +6764,6 @@ impl ReducerRegistry {
         let seed = (!others.is_empty())
             .then(|| crate::model::file_analysis::join_all(&others, &crate::model::file_analysis::Unordered))
             .flatten();
-        // A head inside another loop's joins that loop's system: no depth
-        // bound.
-        let pass = match (join, seed) {
-            (Some(join), Some(seed)) => Some((join, seed)),
-            _ => None,
-        };
         // An arm already answered that holds the head's name (a remembered
         // answer read round the loop) is an arm of the head's equation like
         // the recurring ones: it sits in the seed, and reads what they read.
@@ -6784,6 +6778,23 @@ impl ReducerRegistry {
                 out.iter().enumerate().filter(|(_, w)| matches!(&w.payload, WitnessPayload::InferredType(t) if reaches(t))).map(|(i, _)| i).collect()
             }
             None => Vec::new(),
+        };
+        // The entry: an answered arm that does not come back round the loop.
+        // A head with none (every answered arm holds its own name, as when
+        // the entry read was cut) is `x = x ⊔ pass x`, whose least value is
+        // nothing: never the head's value (Lean `entry_needed`). It reads the
+        // top round the loop, as a head the solver cannot take does.
+        let has_entry = out.iter().enumerate().any(|(i, w)| {
+            !holds_head.contains(&i) && matches!(&w.payload, WitnessPayload::InferredType(t) if t.is_known())
+        });
+        if seed.is_some() && !has_entry {
+            crate::util::ghost_stats::count("solver.head.fallback.no_entry");
+        }
+        // A head inside another loop's joins that loop's system: no depth
+        // bound.
+        let pass = match (join, seed) {
+            (Some(join), Some(seed)) if has_entry => Some((join, seed)),
+            _ => None,
         };
         let resolved: Vec<Option<InferredType>> = match pass {
             None => {
