@@ -35,7 +35,11 @@ never a search per fact — every use observes, so a per-fact scan is a
 scan per use (Znuny `PDF.t`: a whole-block CST scan per place use took
 one file's build to 100 s). A variable's cutoff is its first rebind, a
 write of its whole place in the same index (`rebind_index`, from the
-FlowEdges, shared with the pack narrowing and the pack observations); a
+FlowEdges, shared with the pack narrowing and the pack observations). A
+rebind cuts where control goes on past its write, as the control
+document's evaluation order says (`control::runs_on_past`), not where it
+is written: `$c = connect() unless $c->ping` writes after the head reads,
+so a region over the head is not cut ahead of it. A
 place's is its first disturbance (`PlaceDisturbanceIndex`, one pass over the
 file's trees, `s///e` code included). Conservative by construction — it under-narrows, never lies. The bias is
 load-bearing for the diagnostics built on top: they miss some real bugs
@@ -534,10 +538,6 @@ What the shape cannot say:
 - **Nested heads.** A read in a head nested in another's head (`$o =
   Bar->new if do { 1 if $o->alive }`) runs before both statements; a
   `ReadPoint` skips one, the innermost (`TODO(nested-modifier-skips)`).
-- **A narrowing cut at the statement's write.** A guard region is cut at
-  the first write to its subject in the source, so `return if defined $c;
-  $c = connect() unless $c->ping` ends the exit's `Undef` region at the
-  write, ahead of the head that reads it (`TODO(narrowing-cutoff-read-order)`).
 - **Later writes.** A skip can only remove facts that precede the read.
   The statement's reads of a write its condition makes (`push @out, $l
   while defined($l = <$fh>)`), a C-style `for`'s step reading its body's

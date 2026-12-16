@@ -598,6 +598,10 @@ struct Builder<'a> {
     /// The control document's roles per construct node, read on first use
     /// (`control::ControlRoles`).
     control_roles: std::cell::OnceCell<control::ControlRoles<'a>>,
+    /// The node each of `flow_edges` writes through, in step with it
+    /// (`push_flow_edge` is the one writer): where a rebind cuts is where
+    /// control goes on past that node.
+    flow_edge_sites: Vec<Node<'a>>,
 
     /// Scalars declared holding a value read out of an object's storage
     /// (`my $h = $self->{s}`, `my $l = $self->items`): a write through one

@@ -459,9 +459,6 @@ sub f {
 fn d1_a_postfix_condition_reads_none_of_its_statements_writes() {
     // `$c->ping` runs before the statement writes `$c`: its receiver is the
     // undef `my $c` starts with, never the `Foo` written.
-    // TODO(narrowing-cutoff-read-order): with `return if defined $c` ahead,
-    // the exit's `Undef` region is cut at the statement's write, which
-    // precedes the read in the source, so the die still goes unreported.
     let src = r#"
 package P;
 sub f {
@@ -1686,10 +1683,11 @@ fn a_death_in_a_callable_written_in_a_try_is_its_own() {
 fn d6_a_use_its_own_statement_rebinds_holds_nothing_past_it() {
     // The use reads `$item` as an array, and the statement then rebinds it
     // to a hash: past the statement `$item` is what the rebind wrote.
-    // TODO(narrowing-cutoff-read-order): the same shape under a modifier
-    // (`$item = {..$item->[0]..} if ref($item) eq 'ARRAY'`) still reads
-    // `ArrayRef` on the bypass path from the guard's region, as before the
-    // use layer.
+    // TODO(modifier-guard-bypass): the same shape under a modifier
+    // (`$item = {..} if ref($item) eq 'ARRAY'`) still reads `ArrayRef` past
+    // the statement, where the block form (`if (…) { $item = {..} }`) reads
+    // `{ label }|…`: the guard's region leaks onto the bypass path. Owner:
+    // the solver port.
     let src = r#"
 package Main;
 sub g {

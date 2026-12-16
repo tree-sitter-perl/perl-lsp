@@ -1151,9 +1151,6 @@ impl<'a> Builder<'a> {
                 });
                 continue;
             }
-            // TODO(narrowing-cutoff-read-order): a write in a modified
-            // statement runs after the modifier's head, so the cut should not
-            // end the region ahead of the head's reads.
             // A use's subject must not be rebound from where the use read it.
             let rebind_span = match &pn.fact {
                 RegionFact::Use { from, .. } => Span { start: *from, end: pn.region.end },
@@ -1223,11 +1220,17 @@ impl<'a> Builder<'a> {
 
     /// Every FlowEdge target as a write of the whole variable it binds:
     /// what cuts a fact about that variable short.
+    /// Each write disturbs its variable where control goes on past it
+    /// (`control::runs_on_past`), not where it is written: a write in a
+    /// modified statement (`$x = … if C`) runs after the modifier's head,
+    /// so a region over the head is not cut ahead of the head's reads.
     fn rebind_index(&self) -> PlaceDisturbanceIndex {
         let mut idx = PlaceDisturbanceIndex::default();
-        for fe in &self.flow_edges {
+        for (fe, &site) in self.flow_edges.iter().zip(&self.flow_edge_sites) {
             let (binding, _) = self.binding_of(&fe.target_name, fe.target_at, fe.target_scope);
-            idx.add(fe.target_at, Access::Write, Place::variable(binding));
+            let past = super::control::runs_on_past(self.syntax, self.control_roles(), site);
+            let at = past.map_or(fe.target_at, |p| p.max(fe.target_at));
+            idx.add(at, Access::Write, Place::variable(binding));
         }
         idx.seal();
         idx
@@ -1525,5 +1528,6 @@ impl<'a> Builder<'a> {
             self.bag.push(w);
         }
         self.flow_edges.push(fe);
+        self.flow_edge_sites.push(site);
     }
 }
