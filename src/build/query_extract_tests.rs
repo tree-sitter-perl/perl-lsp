@@ -596,8 +596,9 @@ fn operator_evidence_ends_at_a_rebind() {
         .filter(|w| matches!(w.payload, WitnessPayload::Observation(_)))
         .collect();
     assert_eq!(obs.len(), 1);
-    // A write lands at its assignment's end, once the right side is read.
-    assert_eq!(obs[0].span.end, tree_sitter::Point { row: 2, column: 8 }, "cut where `$x = g()` lands");
+    // A write lands at its assignment's end, once the right side is read,
+    // and a read there sees the write: the observation ends just before.
+    assert_eq!(obs[0].span.end, tree_sitter::Point { row: 2, column: 7 }, "cut where `$x = g()` lands");
 }
 
 #[test]

@@ -2282,3 +2282,17 @@ fn shift_spelled_with_the_argument_array_is_the_receiver() {
         assert_eq!(ty, Some(InferredType::ClassName("Calculator".into())), "{pull}");
     }
 }
+
+/// A fact a write cuts ends just before the write: a read at the write's
+/// own point (an arm's last statement, read where the arm ends) sees what
+/// was written, not the use the right side made of the old value.
+#[test]
+fn a_use_in_the_right_side_ends_before_its_write() {
+    let fa = build_fa(concat!(
+        "sub mk { my ($ref) = @_; if (ref($ref) eq 'ARRAY') { $ref = { map { $_ => 1 } @$ref }; } return $ref }\n",
+        "sub tail { my ($ref) = @_; if (ref($ref) eq 'ARRAY') { $ref = { map { $_ => 1 } @$ref } } return $ref }\n",
+    ));
+    let ret = |n: &str| fa.sub_return_type_at_arity(n, None).map(|t| format_type_shape(&t));
+    assert!(ret("mk").is_some_and(|t| t.ends_with("|…") && t != "…"), "{:?}", ret("mk"));
+    assert_eq!(ret("tail"), ret("mk"));
+}

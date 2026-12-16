@@ -225,7 +225,7 @@ struct PathNode {
 /// The first of `points` (sorted) inside `region`.
 fn first_in(points: &[Point], region: Span) -> Option<Point> {
     let i = points.partition_point(|p| *p < region.start);
-    points.get(i).copied().filter(|p| *p < region.end)
+    points.get(i).copied().filter(|p| *p <= region.end)
 }
 
 impl PlaceDisturbanceIndex {
@@ -263,15 +263,16 @@ impl PlaceDisturbanceIndex {
         self.paths.values_mut().for_each(seal_node);
     }
 
-    /// The earliest disturbance of `place` within `region` (start
-    /// inclusive, end exclusive).
+    /// The earliest disturbance of `place` within `region`, both ends
+    /// inclusive like every region span: a write on a region's last point
+    /// still disturbs a read there.
     pub fn earliest_in(&self, place: &Place, region: Span) -> Option<Point> {
         if !place.path.iter().all(PathStep::is_exact) {
             let sites = self.sites.get(&place.root)?;
             let i = sites.partition_point(|(p, ..)| *p < region.start);
             return sites[i..]
                 .iter()
-                .take_while(|(p, ..)| *p < region.end)
+                .take_while(|(p, ..)| *p <= region.end)
                 .find(|(_, access, other)| place.disturbed_by(*access, other))
                 .map(|(p, ..)| *p);
         }
@@ -285,7 +286,7 @@ impl PlaceDisturbanceIndex {
             let i = node.inexact.partition_point(|(p, ..)| *p < region.start);
             let inexact = node.inexact[i..]
                 .iter()
-                .take_while(|(p, ..)| *p < region.end)
+                .take_while(|(p, ..)| *p <= region.end)
                 .find(|(_, access, other)| place.disturbed_by(*access, other))
                 .map(|(p, ..)| *p);
             best = earliest_point(best, inexact);
