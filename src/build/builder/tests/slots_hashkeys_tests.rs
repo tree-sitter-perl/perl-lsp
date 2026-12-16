@@ -1339,7 +1339,7 @@ fn test_plugin_declared_framework_mode_maker_grants_has_semantics() {
     );
     assert!(
         fa.imports.keyword_names().contains("has") && fa.imports.keyword_names().contains("with"),
-        "the maker's declared keyword surface lands in framework_imports",
+        "the maker's declared keyword surface lands as keyword rows",
     );
 }
 

@@ -1554,8 +1554,8 @@ fn framework_keywords_bind_in_the_package_that_used_the_framework() {
     let source = "package A;\nuse Moo;\nhas x => (is => 'ro');\npackage B;\nhas(1);\n";
     let analysis = parse_analysis(source);
     let at = |row| analysis.import_scope_at(tree_sitter::Point::new(row, 0));
-    assert!(analysis.imports.keyword(at(2), "has"));
-    assert!(!analysis.imports.keyword(at(4), "has"), "B never used Moo");
+    assert!(analysis.imports.keyword(at(2), "has").is_some());
+    assert!(analysis.imports.keyword(at(4), "has").is_none(), "B never used Moo");
 }
 
 #[test]

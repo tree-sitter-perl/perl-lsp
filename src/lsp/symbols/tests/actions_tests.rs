@@ -913,3 +913,38 @@ fn keyword_hover_shows_its_section_after_the_name_ladder() {
     let own = hover_at(Point::new(1, 6)).expect("hover on the file's DESTROY");
     assert!(!own.contains("### Destructors"), "{own}");
 }
+
+/// A keyword binds through its import row like any imported name: hover
+/// names the module whose `use` installed it, and goto-def lands on that
+/// `use` when the module declares no sub of the name.
+#[test]
+fn test_framework_keyword_hover_and_goto_def_reach_its_use() {
+    let source = "package Foo;\nuse Moo;\nhas name => (is => 'ro');\n";
+    let analysis = parse_analysis(source);
+    let module_index = ModuleIndex::new_for_test();
+    module_index.set_workspace_root(None);
+    module_index.register_workspace_module(
+        std::path::PathBuf::from("/tmp/perl_lsp_keyword_Moo.pm"),
+        std::sync::Arc::new(parse_analysis("package Moo;\nsub import { }\n1;\n")),
+    );
+    let files = crate::index::open_docs::OpenDocs::new();
+    let idx: &dyn crate::model::file_analysis::CrossFileLookup = &module_index;
+    let uri = Url::parse("file:///keyword.pm").unwrap();
+    let cs = crate::index::resolve::resolve(
+        &files,
+        &analysis,
+        crate::index::open_docs::FileKey::Url(uri, Default::default()),
+        Point::new(2, 1),
+        Some(idx),
+        crate::index::resolve::OverrideScope::default(),
+    )
+    .with_source(source);
+    let hover = perl_hover(&cs, &module_index, None).expect("hover on `has`");
+    let text = match hover.contents {
+        HoverContents::Markup(m) => m.value,
+        _ => panic!("expected markdown hover"),
+    };
+    assert!(text.contains("`Moo`"), "hover names the installing module: {text}");
+    let rows: Vec<u32> = cs.definitions().iter().map(|d| d.span.start.row as u32).collect();
+    assert_eq!(rows, vec![1], "goto-def lands on `use Moo;`");
+}

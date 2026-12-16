@@ -1554,7 +1554,7 @@ mod tests {
                 [ #{ name: "wanted_call", query: "(function_call_expression) @call" } ]
             }
             fn on_match(pattern, m) {
-                if pattern == "wanted_call" { return [#{ FrameworkImport: #{ keyword: "ok" } }]; }
+                if pattern == "wanted_call" { return [#{ PackageParent: #{ "package": "A", parent: "B" } }]; }
                 []
             }
         "#;
