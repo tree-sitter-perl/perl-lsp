@@ -357,7 +357,7 @@ impl Step {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
             Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
             Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::Slot(_)) => true,
-            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Other(_)) => false,
+            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Admits(_) | PStep::Other(_)) => false,
         }
     }
 
@@ -381,7 +381,34 @@ pub enum PStep {
     Deref(bool),
     Defined,
     Slot(u32),
+    /// `ProjectionStep::Admits`: the arms a use as a reference leaves
+    /// standing (`InferredType::admitted`).
+    Admits(Needs),
     Other(String),
+}
+
+/// `UseNeeds`, as the lab spells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Needs {
+    /// `"HashRef"`, `"ArrayRef"` or the code reference's atom
+    pub rep: NeedRep,
+    pub strings: bool,
+    pub undef: NeedUndef,
+    pub objects: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum NeedRep {
+    Hash,
+    Array,
+    Code,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum NeedUndef {
+    Vivifies,
+    Stays,
+    Fails,
 }
 
 /// `WriteKey`, plus what an `extend` term says around its hops, and the
@@ -2343,18 +2370,15 @@ impl Core {
         Slot { n: self.join(&[a.n, b.n]) }
     }
 
-    /// `types.rs::join_precise` for Perl's rules (ObjectAbsorbsHash,
-    /// BoolIntoNumeric), with no class graph (a class is only itself).
+    /// `types.rs::join_precise` for Perl's rules (BoolIntoNumeric), with no
+    /// class graph (a class is only itself).
     fn precise(&mut self, a: &Arm, b: &Arm) -> Option<Arm> {
         use Arm::*;
         match (a, b) {
             (Atom(x), Atom(y)) if x == y => Some(a.clone()),
             (Class(x), Class(y)) if x == y => Some(a.clone()),
             (Class(_), Class(_)) => None,
-            // a class stands for a blessed hash whose keys say nothing; it
-            // takes in a bare `HashRef`, but a shaped hash keeps its keys
-            // beside it (a read of the join must see them)
-            (Class(_), Atom(h)) | (Atom(h), Class(_)) if h == "HashRef" => Some(if matches!(a, Class(_)) { a.clone() } else { b.clone() }),
+            // an object and a hash overlap, neither holding the other: two arms
             (Class(_), _) | (_, Class(_)) => None,
             (Hash { form: fa, .. }, Hash { form: fb, .. }) if fa != fb => None,
             (Hash { form, keys: ka, rest: ra }, Hash { keys: kb, rest: rb, .. }) => {
@@ -2690,6 +2714,10 @@ impl Core {
             let d = Val { abs: Abs::Proven, never: false, ..v.clone() };
             return (self.norm(d), vec![]);
         }
+        if let PStep::Admits(needs) = ps {
+            let a = self.admitted(v, *needs);
+            return (self.norm(a), vec![]);
+        }
         if v.open {
             out.unknown();
         }
@@ -2764,6 +2792,70 @@ impl Core {
             }
         }
         out.done(self)
+    }
+
+    /// `ProjectionStep::Admits`, as `InferredType::admitted` reads it: the
+    /// arms a use as a reference leaves standing, an undef or absent value
+    /// as the use makes it, what nothing names as the reference the use
+    /// takes; `Never` when the use dies on every arm.
+    fn admitted(&mut self, v: &Val, n: Needs) -> Val {
+        if v.top {
+            return v.clone();
+        }
+        let code = || serde_json::json!({ "CodeRef": { "return_edge": null } }).to_string();
+        let bare = match n.rep {
+            NeedRep::Hash => Arm::Atom("HashRef".into()),
+            NeedRep::Array => Arm::Atom("ArrayRef".into()),
+            NeedRep::Code => Arm::Atom(code().as_str().into()),
+        };
+        let mut out = Val { open: false, abs: Abs::Proven, arms: vec![], never: false, top: false };
+        if v.abs.undef() || v.abs.absent() {
+            match (n.undef, n.rep) {
+                (NeedUndef::Vivifies, NeedRep::Hash) => out.arms.push(Arm::Hash { form: 0, keys: vec![], rest: None }),
+                (NeedUndef::Vivifies, NeedRep::Array) => out.arms.push(Arm::Seq { form: 0, slots: vec![], rest: 0, suffix: 0 }),
+                (NeedUndef::Vivifies, NeedRep::Code) | (NeedUndef::Fails, _) => {}
+                (NeedUndef::Stays, _) => out.abs = v.abs,
+            }
+        }
+        if v.open {
+            match n.strings {
+                true => out.open = true,
+                false => out.arms.push(bare),
+            }
+        }
+        let opaque = |a: &str, kinds: &[&str]| kinds.iter().any(|k| a.starts_with(&format!("{{\"{k}\"")));
+        for a in &v.arms {
+            let kept = match a {
+                Arm::Hash { form: 0, .. } => n.rep == NeedRep::Hash,
+                Arm::Seq { form: 0, .. } => n.rep == NeedRep::Array,
+                // a container by value is no scalar a use could hold
+                Arm::Hash { .. } | Arm::Seq { .. } => true,
+                Arm::Class(_) => n.objects,
+                Arm::Atom(x) => match &**x {
+                    "HashRef" => n.rep == NeedRep::Hash,
+                    "ArrayRef" => n.rep == NeedRep::Array,
+                    "String" | "Numeric" | "Bool" => n.strings,
+                    "Regexp" => false,
+                    x if opaque(x, &["CodeRef"]) => n.rep == NeedRep::Code,
+                    x if opaque(x, &["RefTagOf"]) => n.strings,
+                    x if opaque(x, &["FirstParam", "Parametric", "TypeConstraintOf"]) => n.objects,
+                    _ => true,
+                },
+            };
+            if kept {
+                out.arms.push(a.clone());
+            }
+        }
+        // the arms left stand as a join holds them (a bare `ArrayRef` beside
+        // a list merges into it), so one more evaluation moves nothing
+        for a in std::mem::take(&mut out.arms) {
+            self.insert_arm(&mut out.arms, a);
+        }
+        if out.arms.len() > self.cfg.width_cap {
+            out = self.widened(out);
+        }
+        out.never = !out.open && out.arms.is_empty() && out.abs == Abs::Proven;
+        out
     }
 
     /// `ProjectionStep::Values` of one arm: a list's values, a hash's pairs,
@@ -4419,11 +4511,9 @@ impl Store {
         match (x, y) {
             (Arm::Atom(p), Arm::Atom(q)) => p == q || (p == "Bool" && q == "Numeric"),
             (Arm::Class(p), Arm::Class(q)) => p == q,
-            // the join's own absorptions, read as order: a class takes in
-            // `HashRef` (so every hash ref under it), `ArrayRef` is a list
-            // of anything
-            (Arm::Atom(p), Arm::Class(_)) => p == "HashRef",
-            (Arm::Hash { form: 0, .. }, Arm::Class(_)) => true,
+            // the join's own absorptions, read as order: `ArrayRef` is a
+            // list of anything. A class and a hash overlap, neither under
+            // the other (an object may be no hash, a hash ref any class's)
             (Arm::Atom(p), Arm::Seq { form: 0, slots, rest, suffix }) if p == "ArrayRef" => {
                 let any = vec![Slot { n: self.unknown }];
                 self.seq_le((&any, 1, 0), (slots, *rest as usize, *suffix as usize), assumed)

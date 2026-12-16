@@ -83,12 +83,13 @@ fn a_constructor_whose_parent_is_unseen_builds_its_receiver_or_anything() {
         "package Orphan;\nour @ISA = ('Unseen::Base');\nsub new {\n  my $self = shift->SUPER::new;\n  return $self;\n}\n1;\n",
         "package Orphan;\nsub new {\n  my ($class, %p) = @_;\n  my $self = $class->SUPER::new(%p);\n  return $self;\n}\n1;\n",
         // A use as a hash says what the object is made of, never which
-        // class blessed it.
+        // class blessed it: past it the rest is a hash ref that may be
+        // blessed (`Orphan|HashRef`), which still dispatches open.
         "package Orphan;\nour @ISA = ('Unseen::Base');\nsub new {\n  my $self = shift->SUPER::new;\n  $self->{k} = 1;\n  return $self;\n}\n1;\n",
     ] {
         let fa = build_fa(src);
         let t = fa.sub_return_type_at_arity("new", None).expect("typed");
-        assert!(t.receiver_is_open(), "{t:?}");
+        assert!(t.dispatches_open(), "{t:?}");
         assert!(t.receiver_arms().iter().any(|a| a.class_name() == Some("Orphan")), "{t:?}");
     }
 }

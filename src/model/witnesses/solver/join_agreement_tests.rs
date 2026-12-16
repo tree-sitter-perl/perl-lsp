@@ -89,7 +89,7 @@ fn census(count: u64, seed: u64) -> ([u64; 5], BTreeMap<String, (u64, String)>) 
             continue;
         };
         // Perl's rules: the solver's lattice is Perl's
-        let perl = LatticeRules::new(&[Subsumption::ObjectAbsorbsHash, Subsumption::BoolIntoNumeric, Subsumption::ClassNameIsClass]);
+        let perl = LatticeRules::new(&[Subsumption::BoolIntoNumeric, Subsumption::ClassNameIsClass]);
         let ej: InferredType = join(&ea, &eb, &perl);
         let Some(tej) = Ty::of_inferred(&ej) else {
             tally[4] += 1;

@@ -190,7 +190,12 @@ impl<'a> Builder<'a> {
             let subject = self.ref_tag_call(node)
                 .and_then(|(_, operand)| crate::cst::canonical_var_name(operand, self.source));
             if let Some(subject) = &subject {
-                self.ref_tag_sites.push((node_to_span(node), subject.clone(), via));
+                // A guard on the tag meets the operand's value at the tag.
+                let read = WitnessAttachment::Expr(node_to_span(operand));
+                if self.bag.for_attachment(&read).is_empty() {
+                    self.emit_expr_witness(operand);
+                }
+                self.ref_tag_sites.push((node_to_span(node), subject.clone(), via, node_to_span(operand)));
             }
             let of = via.can_name_a_class().then(|| {
                 let att = WitnessAttachment::Expr(node_to_span(operand));
@@ -1571,9 +1576,9 @@ impl<'a> Builder<'a> {
     /// Infer a type on the first named child (the operand) of a dereference expression.
     /// An arrow deref (`$x->{k}`, `$x->[0]`, `$x->()`, `$x->@*`) observes
     /// its operand's representation.
-    pub(super) fn infer_deref_type(&mut self, node: Node<'a>, rep: TypeObservation) {
+    pub(super) fn infer_deref_type(&mut self, node: Node<'a>, rep: crate::model::witnesses::RefRep) {
         if let Some(operand) = node.named_child(0) {
-            self.observe(operand, node, rep);
+            self.use_as_reference(operand, node, rep);
         }
     }
 

@@ -139,7 +139,7 @@ impl<'a> Builder<'a> {
 
             // Dereference expressions → rep observations on the operand
             Kind::ArrayElementExpression => {
-                self.infer_deref_type(node, TypeObservation::ArrayRefAccess);
+                self.infer_deref_type(node, crate::model::witnesses::RefRep::Array);
                 self.record_positional_element_write(node);
                 // The direct `$arr[i]` indexes the named array; only a
                 // subscript through a reference has a receiver.
@@ -151,7 +151,7 @@ impl<'a> Builder<'a> {
             Kind::CoderefCallExpression => {
                 // The call's value is the expr arm's `Invoke` on the
                 // operand; here only the operand's rep is observed.
-                self.infer_deref_type(node, TypeObservation::CodeRefInvocation);
+                self.infer_deref_type(node, crate::model::witnesses::RefRep::Code);
                 if let Some(operand) = crate::cst::NodeExt::elements(&node).next() {
                     self.record_arrow_deref(node, operand, crate::model::file_analysis::DerefForm::Call);
                 }
@@ -164,11 +164,11 @@ impl<'a> Builder<'a> {
                 self.queue_children(node);
             }
             Kind::ArrayDerefExpression => {
-                self.infer_deref_type(node, TypeObservation::ArrayRefAccess);
+                self.infer_deref_type(node, crate::model::witnesses::RefRep::Array);
                 self.queue_children(node);
             }
             Kind::HashDerefExpression => {
-                self.infer_deref_type(node, TypeObservation::HashRefAccess);
+                self.infer_deref_type(node, crate::model::witnesses::RefRep::Hash);
                 self.queue_children(node);
             }
 

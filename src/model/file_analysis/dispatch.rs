@@ -1486,6 +1486,20 @@ impl DerefForm {
     }
 }
 
+/// What a deref makes of the receiver it reaches, arm by arm
+/// ([`super::FileAnalysis::use_verdict`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum UseVerdict {
+    /// Every arm takes the use, or the value is open and nothing is claimed.
+    Takes,
+    /// These arms die on it; others go on.
+    MayDie(Vec<InferredType>),
+    /// Every arm dies on it: these are the arms.
+    Dies(Vec<InferredType>),
+    /// No value reaches the use: an earlier use or guard left none.
+    NeverRuns,
+}
+
 /// The container rep of a value — what `ref()` reports. The D6 axis: a deref
 /// form demands one rep; a guard may prove the receiver is another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

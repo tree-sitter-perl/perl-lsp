@@ -851,9 +851,9 @@ sub g {
     );
 }
 
-// D6 — hash deref on a guard-narrowed array/code-shaped receiver. Reads the
-// guard's rep specifically (the deref self-infers HashRef otherwise), so it
-// fires only when a `ref…eq` guard proved the non-hash rep.
+// D6 — a deref whose receiver holds nothing the deref takes dies there. The
+// value the deref reads is the receiver's before the use, so a guard's proof
+// and a literal both say what it holds.
 fn deref_shape_diags(source: &str) -> Vec<String> {
     let analysis = parse_analysis(source);
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
@@ -880,7 +880,7 @@ sub g {
 "#;
     let diags = deref_shape_diags(src);
     assert_eq!(diags.len(), 1, "hash deref on a ref-eq-ARRAY-narrowed receiver fires: {:?}", diags);
-    assert!(diags[0].contains("array ref"), "{}", diags[0]);
+    assert!(diags[0].contains("ArrayRef") && diags[0].contains("hash deref"), "{}", diags[0]);
 }
 
 #[test]
@@ -898,13 +898,11 @@ sub g {
 "#;
     let diags = deref_shape_diags(src);
     assert_eq!(diags.len(), 1, "{:?}", diags);
-    assert!(diags[0].contains("code ref"), "{}", diags[0]);
+    assert!(diags[0].contains("CodeRef") && diags[0].contains("hash deref"), "{}", diags[0]);
 }
 
 #[test]
-fn d6_no_guard_does_not_fire() {
-    // Not guard-narrowed → D6 stays silent (the literal's rep is masked by the
-    // deref's own HashRef belief; firing here is out of scope by design).
+fn d6_a_hash_deref_of_an_array_literal_fires() {
     let src = r#"
 package Main;
 sub g {
@@ -913,7 +911,9 @@ sub g {
 }
 1;
 "#;
-    assert!(deref_shape_diags(src).is_empty(), "non-guard deref is the documented residual");
+    let diags = deref_shape_diags(src);
+    assert_eq!(diags.len(), 1, "{:?}", diags);
+    assert!(diags[0].contains("hash deref"), "{}", diags[0]);
 }
 
 #[test]
@@ -970,10 +970,14 @@ sub f {
 }
 1;
 "#;
+    // The element read vivifies `$x` into an array, so the call dies on an
+    // array, not on undef.
     let diags = undef_deref_diags(src);
-    assert_eq!(diags.len(), 1, "the code deref fires; the array deref autovivifies: {:?}",
+    assert!(diags.is_empty(), "the array deref autovivifies: {:?}",
         diags.iter().map(|d| &d.message).collect::<Vec<_>>());
-    assert!(diags[0].message.contains("call"), "{}", diags[0].message);
+    let shape = deref_shape_diags(src);
+    assert_eq!(shape.len(), 1, "{shape:?}");
+    assert!(shape[0].contains("call"), "{}", shape[0]);
 }
 
 #[test]
@@ -1042,7 +1046,7 @@ sub g {
 "#;
     let diags = deref_shape_diags(src);
     assert_eq!(diags.len(), 1, "array deref on a HASH-narrowed receiver fires: {:?}", diags);
-    assert!(diags[0].contains("hash ref") && diags[0].contains("array deref"), "{}", diags[0]);
+    assert!(diags[0].contains("HashRef") && diags[0].contains("array deref"), "{}", diags[0]);
 }
 
 #[test]

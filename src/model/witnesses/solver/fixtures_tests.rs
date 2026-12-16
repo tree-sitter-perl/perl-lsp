@@ -178,7 +178,6 @@ fn holds() {
     for (a, b) in [
         (r#""Bool""#, r#""Numeric""#),
         (r#""Undef""#, r#""Unknown""#),
-        (r#""HashRef""#, r#"{"ClassName":"Foo"}"#),
         (H_A, r#""HashRef""#),
         (H_A, H_HOPE_A),
         (SEQ_NN, SEQ_NSTAR),
@@ -206,6 +205,8 @@ fn does_not_hold() {
         (r#""Numeric""#, r#""Bool""#),
         (r#"{"ClassName":"Foo"}"#, r#"{"ClassName":"Bar"}"#),
         (r#"{"ClassName":"Foo"}"#, r#""HashRef""#),
+        // a class and a hash ref overlap, neither under the other
+        (r#""HashRef""#, r#"{"ClassName":"Foo"}"#),
         (r#""Undef""#, r#""Numeric""#),
         (r#"{"Optional":"Numeric"}"#, r#""Numeric""#),
         (r#"{"Open":"Numeric"}"#, r#""Numeric""#),

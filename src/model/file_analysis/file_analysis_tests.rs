@@ -364,8 +364,9 @@ fn past_the_cap_classes_are_the_top() {
 #[test]
 fn subsumption_is_the_languages_call() {
     let foo = class("Foo");
-    // Perl: an object is a blessed hash, truth is a number.
-    assert_eq!(join(&foo, &InferredType::HashRef, &Perl), foo);
+    // Perl: truth is a number. An object and a hash ref overlap (an object
+    // may be no hash, a hash ref may be any class's), so both stay.
+    assert!(matches!(join(&foo, &InferredType::HashRef, &Perl), InferredType::Union(_)));
     assert_eq!(join(&InferredType::Bool, &InferredType::Numeric, &Perl), InferredType::Numeric);
     // A language declaring neither keeps both arms.
     assert!(matches!(join(&foo, &InferredType::HashRef, &Unordered), InferredType::Union(_)));
@@ -561,17 +562,13 @@ fn join_of_keyed_hashes_is_commutative_and_sorted() {
 }
 
 #[test]
-fn test_resolve_return_type_object_subsumes_hashref() {
-    // Object + HashRef → Object wins (overloaded objects)
-    assert_eq!(
-        join_all(&[InferredType::ClassName("Foo".into()), InferredType::HashRef,], &Perl),
-        Some(InferredType::ClassName("Foo".into())),
-    );
+fn test_resolve_return_type_object_beside_hashref() {
+    // Object + HashRef → both: a bare hash ref may be blessed into a class
+    // nothing here names, so the object does not stand for it.
+    let both = join_all(&[InferredType::ClassName("Foo".into()), InferredType::HashRef], &Perl).unwrap();
+    assert!(matches!(&both, InferredType::Union(arms) if arms.len() == 2), "got {both:?}");
     // Order shouldn't matter
-    assert_eq!(
-        join_all(&[InferredType::HashRef, InferredType::ClassName("Foo".into()),], &Perl),
-        Some(InferredType::ClassName("Foo".into())),
-    );
+    assert_eq!(join_all(&[InferredType::HashRef, InferredType::ClassName("Foo".into())], &Perl), Some(both));
 }
 
 #[test]
@@ -582,14 +579,15 @@ fn test_resolve_return_type_object_does_not_subsume_arrayref() {
 }
 
 #[test]
-fn test_resolve_return_type_two_classes_union_and_absorb_the_hash() {
+fn test_resolve_return_type_two_classes_union_beside_the_hash() {
+    let classes = join(&InferredType::ClassName("Bar".into()), &InferredType::ClassName("Foo".into()), &Perl);
     assert_eq!(
         join_all(&[
             InferredType::ClassName("Foo".into()),
             InferredType::HashRef,
             InferredType::ClassName("Bar".into()),
         ], &Perl),
-        Some(join(&InferredType::ClassName("Bar".into()), &InferredType::ClassName("Foo".into()), &Perl)),
+        Some(join(&classes, &InferredType::HashRef, &Perl)),
     );
 }
 

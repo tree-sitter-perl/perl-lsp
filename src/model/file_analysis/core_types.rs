@@ -200,6 +200,10 @@ pub enum LexicalHint {
     /// A vivification an on `NoVivify` category avoids dies instead
     /// (`no autovivification 'strict'`).
     VivifyStrict,
+    /// A string used as a reference names a package variable (`no strict
+    /// 'refs'`). Off everywhere else, even where no `use strict` is in
+    /// force: code that wants symbolic references says so.
+    SymbolicRefs,
 }
 
 /// An autovivification category: how an element access reaches through

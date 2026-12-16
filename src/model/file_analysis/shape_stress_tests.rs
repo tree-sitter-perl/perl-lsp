@@ -363,7 +363,9 @@ fn loops_that_grow_what_they_hold() {
         // tree rolls one level later, with `r` below `r` hoped.
         ("self_ref_write", "{ name: Hopefully<String|…>, r: Hopefully<μT1. { name: Hopefully<String|…>, r: Hopefully<T1>, … }|…>, … }"),
         // `$n = $n->{prev}` copies each level out, so the levels read opened.
-        ("walk_down", "Hopefully<μT1. { i: Hopefully<Numeric|…>, leaf: Hopefully<Numeric|…>, prev: Hopefully<T1>, … }|…>"),
+        // The loop leaves past its condition's use of `$n` as a hash, so what
+        // comes back is one: the opened rest a hash ref, the absence gone.
+        ("walk_down", "HashRef|{ i: Hopefully<Numeric|…>, leaf: Hopefully<Numeric|…>, prev: Hopefully<μT1. { i: Hopefully<Numeric|…>, leaf: Hopefully<Numeric|…>, prev: Hopefully<T1>, … }|…>, … }"),
         // `\@stack` is moved into the returned hash: no escape opens it.
         (
             "combos",
@@ -759,7 +761,9 @@ sub match {{
         let fa = build(&walk(tail));
         for scoped in [false, true] {
             let _scope = scoped.then(crate::model::witnesses::FoldMemoScope::enter);
-            // Both reads of the node in `match`'s loop are of one value.
+            // Both reads of the node in `match`'s loop are of one value, the
+            // second past the first's use as a hash: what the first read
+            // saw, met with what that use takes.
             let reads: Vec<Option<InferredType>> = fa
                 .witnesses
                 .all()
@@ -774,7 +778,13 @@ sub match {{
                 })
                 .collect();
             assert_eq!(reads.len(), 2, "tail {tail:?}");
-            assert_eq!(reads[0], reads[1], "tail {tail:?}, one memo {scoped}");
+            let hash_use = crate::model::witnesses::UseNeeds {
+                rep: crate::model::witnesses::RefRep::Hash,
+                strings: false,
+                undef: crate::model::witnesses::UndefAtUse::Vivifies,
+                objects: true,
+            };
+            assert_eq!(reads[0].as_ref().map(|t| t.admitted(hash_use, &Unordered)), reads[1], "tail {tail:?}, one memo {scoped}");
             let typos: Vec<String> = fa.projected_key_typos(None).into_iter().map(|t| t.key).collect();
             assert!(typos.is_empty(), "tail {tail:?}, one memo {scoped}: reads {typos:?} as misspelt");
             let got = ask(&fa, "match", 2_000).expect("the entering node is known");

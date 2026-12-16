@@ -879,8 +879,6 @@ impl WitnessReducer for FrameworkAwareTypeFold {
         // dominates a bare `ClassName` of the same class (the walk's own
         // typing of the assignment) instead of losing its marks to it.
         let mut branded: Option<InferredType> = None;
-        let mut rep_obs: Option<Rep> = None;
-        let mut rep_obs_at: Option<Point> = None;
         let mut bless_rep: Option<Rep> = None;
         let mut num = false;
         let mut str_ = false;
@@ -964,20 +962,7 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                     }
                 }
                 WitnessPayload::Observation(obs) => {
-                    // Rep evidence that disagrees goes to the use latest in
-                    // source: the window keeps only the latest use of each
-                    // kind (`WitnessPayload::repeated_use`), so the answer
-                    // can't hang on an earlier one.
-                    let mut rep = |r: Rep| {
-                        if rep_obs_at.is_none_or(|at| w.span.start >= at) {
-                            rep_obs = Some(r);
-                            rep_obs_at = Some(w.span.start);
-                        }
-                    };
                     match obs {
-                        TypeObservation::HashRefAccess => rep(Rep::Hash),
-                        TypeObservation::ArrayRefAccess => rep(Rep::Array),
-                        TypeObservation::CodeRefInvocation => rep(Rep::Code),
                         TypeObservation::BlessTarget(r) => bless_rep = Some(*r),
                         TypeObservation::NumericUse => num = true,
                         TypeObservation::StringUse => str_ = true,
@@ -990,15 +975,14 @@ impl WitnessReducer for FrameworkAwareTypeFold {
         }
         // An `Unknown` on the plain axis (a reset the RHS never typed, a
         // join approximation), or an open one whose `…` it could name, yields
-        // to rep and scalar-context evidence that
-        // lands at or after it: `$r = f(); $r->{k}` reads the hash, and a
-        // loop's test reads the value its head join lands right where the
-        // test starts. A write lands past its RHS, so no use in the RHS ties
-        // it.
-        // What the uses say the value is: the latest rep, else what a
+        // to scalar-context evidence that lands at or after it: `$n = f(); $n
+        // + 1` reads a number, and a loop's test reads the value its head
+        // join lands right where the test starts. A write lands past its RHS,
+        // so no use in the RHS ties it. A use as a reference is no evidence
+        // here: it is a guard (`ProjectionStep::Admits`).
+        // What the uses say the value is: a bless target's rep, else what a
         // scalar context makes of it.
-        let used_as = rep_obs
-            .or(bless_rep)
+        let used_as = bless_rep
             .map(|r| match r {
                 Rep::Hash => InferredType::HashRef,
                 Rep::Array => InferredType::ArrayRef,
@@ -1810,8 +1794,8 @@ pub(crate) fn arms_genuinely_agree(
     order: &dyn crate::model::file_analysis::TypeOrder,
 ) -> Option<InferredType> {
     use crate::model::file_analysis::{Subsumption, TypeOrder};
-    /// `order`, less the merges that are not agreement: an object absorbing
-    /// a hash, and widening many classes to a common one.
+    /// `order`, less the merge that is not agreement: widening many
+    /// classes to a common one.
     struct Agreement<'a>(&'a dyn TypeOrder);
     impl TypeOrder for Agreement<'_> {
         fn isa(&self, child: &str, ancestor: &str) -> bool {
@@ -1821,7 +1805,7 @@ pub(crate) fn arms_genuinely_agree(
             None
         }
         fn holds(&self, rule: Subsumption) -> bool {
-            rule != Subsumption::ObjectAbsorbsHash && self.0.holds(rule)
+            self.0.holds(rule)
         }
     }
     match crate::model::file_analysis::join_all(types, &Agreement(order))? {

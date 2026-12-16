@@ -50,13 +50,13 @@ fn random_bag(seed: u64) -> WitnessBag {
             }
             2 => point(WitnessPayload::InferredType(class(g.next(4)))),
             3 => (WitnessPayload::InferredType(class(g.next(4))), start, region_end),
-            4 => point(WitnessPayload::Observation(TypeObservation::HashRefAccess)),
+            4 => point(WitnessPayload::Observation(TypeObservation::StringUse)),
             5 => (WitnessPayload::Observation(TypeObservation::NumericUse), start, region_end),
             6 => point(WitnessPayload::ReturnExpr(ReturnExpr::Concrete(class(9)))),
-            // Uses repeat, and two reps can disagree.
-            9 => point(WitnessPayload::Observation(TypeObservation::ArrayRefAccess)),
+            // Uses repeat, and two can disagree.
+            9 => point(WitnessPayload::Observation(TypeObservation::RegexpUse)),
             10 => {
-                let obs = if g.next(2) == 0 { TypeObservation::HashRefAccess } else { TypeObservation::NumericUse };
+                let obs = if g.next(2) == 0 { TypeObservation::StringUse } else { TypeObservation::NumericUse };
                 (WitnessPayload::Observation(obs), start, at(row + g.next(6), 2))
             }
             7 => {

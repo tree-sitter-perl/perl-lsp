@@ -139,6 +139,11 @@ pub(super) enum NarrowOp {
     /// constrains, answered when asked — a receiver's `Expr`, or the
     /// constraint a library declares.
     Constrained { constraint: crate::model::witnesses::WitnessAttachment },
+    /// A use of the subject as a reference (`$x->{k}`, `@$x`, `$x->()`)
+    /// was passed: past it the subject holds what its value at the use
+    /// `read` admits (`ProjectionStep::Admits`), since every other arm
+    /// died there.
+    Admits { read: Span, needs: crate::model::witnesses::UseNeeds },
 }
 
 impl NarrowOp {
@@ -149,7 +154,7 @@ impl NarrowOp {
     /// wins). See `docs/adr/flow-narrowing.md` negative-polarity rows.
     fn negated(&self) -> Option<NarrowOp> {
         match self {
-            NarrowOp::To(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Truthy { .. } => None,
+            NarrowOp::To(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Truthy { .. } | NarrowOp::Admits { .. } => None,
             NarrowOp::Defined { .. } => Some(NarrowOp::To(InferredType::Undef)),
         }
     }
@@ -158,6 +163,12 @@ impl NarrowOp {
     /// carries a witness.
     fn strips_undef(&self) -> bool {
         matches!(self, NarrowOp::Defined { .. } | NarrowOp::Truthy { .. })
+    }
+
+    /// The region holds a projection of the guard's read, so the read
+    /// carries a witness.
+    fn reads_its_subject(&self) -> bool {
+        matches!(self, NarrowOp::Defined { .. } | NarrowOp::Truthy { .. } | NarrowOp::Admits { .. })
     }
 
     /// The region's value as a witness payload, for an op that states one
@@ -173,6 +184,10 @@ impl NarrowOp {
             NarrowOp::Constrained { constraint } => Some(WitnessPayload::Projected {
                 base: constraint,
                 step: ProjectionStep::ConstrainedInner,
+            }),
+            NarrowOp::Admits { read, needs } => Some(WitnessPayload::Projected {
+                base: WitnessAttachment::Expr(read),
+                step: ProjectionStep::Admits(needs),
             }),
             NarrowOp::TagEq(_) => None,
         }
@@ -221,6 +236,10 @@ pub(super) struct TagNarrowing {
 pub(super) enum RegionFact {
     Guard(NarrowOp),
     Observe(crate::model::witnesses::TypeObservation),
+    /// A use as a reference: past it, the subject holds only what the use
+    /// takes. A meet on the subject's stated value, not a guard read of the
+    /// operand, so writes between the use and the read still land.
+    Use(crate::model::witnesses::UseNeeds),
 }
 
 /// A recognized narrowing whose region cutoff is computed AFTER the walk
@@ -263,13 +282,34 @@ pub(super) struct PendingNarrow {
 /// narrowable). Anything else is a class name (a blessed ref).
 fn ref_string_to_type(s: &str) -> Option<InferredType> {
     Some(match s {
-        "HASH" => InferredType::HashRef,
-        "ARRAY" => InferredType::ArrayRef,
-        "CODE" => InferredType::CodeRef { return_edge: None },
+        // A container token is a meet with what the operand held
+        // (`ref_tag_proof`), never a type standing alone.
+        "HASH" | "ARRAY" | "CODE" => return None,
         "Regexp" => InferredType::Regexp,
         "SCALAR" | "REF" | "GLOB" | "LVALUE" | "FORMAT" | "IO" | "VSTRING" => return None,
         other => InferredType::ClassName(other.to_string()),
     })
+}
+
+/// What a tag from `via` equal to `s` proves of the operand `read`: a
+/// container token keeps the arms of its value that are such a container
+/// (`ref` an unblessed one, `reftype` any), any other token or class is the
+/// type it names.
+fn ref_tag_proof(via: crate::model::file_analysis::RefTagFn, s: &str, read: Span) -> Option<NarrowOp> {
+    use crate::model::file_analysis::RefTagFn;
+    use crate::model::witnesses::{RefRep, UndefAtUse, UseNeeds};
+    let rep = match s {
+        "HASH" => RefRep::Hash,
+        "ARRAY" => RefRep::Array,
+        "CODE" => RefRep::Code,
+        _ => return tag_string_to_type(via, s).map(NarrowOp::To),
+    };
+    let objects = match via {
+        RefTagFn::Ref => false,
+        RefTagFn::RefType => true,
+        RefTagFn::Blessed => return None,
+    };
+    Some(NarrowOp::Admits { read, needs: UseNeeds { rep, strings: false, undef: UndefAtUse::Fails, objects } })
 }
 
 /// What a tag from `via` equal to `s` proves: `ref` names a reftype token
@@ -361,7 +401,11 @@ fn facts_for_region<'a>(builder: &Builder<'a>, cond: Node<'a>, holds: bool) -> V
 fn conjoin<'a>(mut facts: Vec<(NarrowSubject, NarrowOp, Node<'a>)>) -> Vec<(NarrowSubject, NarrowOp, Node<'a>)> {
     let typed: Vec<Place> = facts
         .iter()
-        .filter(|(_, op, _)| matches!(op, NarrowOp::To(t) if !t.may_be_undef()))
+        .filter(|(_, op, _)| match op {
+            NarrowOp::To(t) => !t.may_be_undef(),
+            NarrowOp::Admits { needs, .. } => needs.undef != crate::model::witnesses::UndefAtUse::Stays,
+            _ => false,
+        })
         .map(|(s, _, _)| s.subject().clone())
         .collect();
     facts.retain(|(s, op, _)| !(op.strips_undef() && typed.contains(s.subject())));
@@ -529,13 +573,13 @@ fn recognize_ref_eq_guard<'a>(builder: &Builder<'a>, eq: Node<'a>, source: &[u8]
     let right = eq.field(Field::Right)?;
     let call = |n: Node<'a>| builder.ref_tag_call(crate::cst::peel_groups(n));
     if let Some(((via, operand), lit)) = call(left).map(|c| (c, right)).or_else(|| call(right).map(|c| (c, left))) {
-        let ty = match crate::cst::plain_string_literal_text(lit, source) {
-            Some(s) => tag_string_to_type(via, &s)?,
-            None => InferredType::ClassName(builder.current_package_literal(lit)?),
+        let op = match crate::cst::plain_string_literal_text(lit, source) {
+            Some(s) => ref_tag_proof(via, &s, node_to_span(operand))?,
+            None => NarrowOp::To(InferredType::ClassName(builder.current_package_literal(lit)?)),
         };
         return Some(GuardFact {
             subject: builder.narrow_subject_of(operand)?,
-            op: NarrowOp::To(ty),
+            op,
             asserts_when_true: true,
             read: operand,
         });
@@ -730,6 +774,12 @@ impl<'a> Builder<'a> {
                 // A truth test is no definedness test: `if ($n)` on a
                 // number that is always defined still decides something.
                 NarrowOp::Truthy { .. } => continue,
+                // A container token's guard: the reftype it tests.
+                NarrowOp::Admits { needs, .. } => GuardPredicate::IsType(match needs.rep {
+                    crate::model::witnesses::RefRep::Hash => InferredType::HashRef,
+                    crate::model::witnesses::RefRep::Array => InferredType::ArrayRef,
+                    crate::model::witnesses::RefRep::Code => InferredType::CodeRef { return_edge: None },
+                }),
             };
             self.guard_sites.push(GuardSite {
                 subject: fact.subject.subject().clone(),
@@ -894,17 +944,61 @@ impl<'a> Builder<'a> {
     /// the deref node, whichever visitor then walks it.
     pub(super) fn observe_deref(&mut self, node: Node<'a>) {
         use crate::model::conventions::Sigil;
-        use crate::model::witnesses::TypeObservation;
+        use crate::model::witnesses::RefRep;
         let Some(sigil) = crate::cst::deref_sigil(self.syntax, node) else { return };
         let Some(operand) = crate::cst::deref_operand_expr(node) else { return };
-        let obs = match sigil {
-            Sigil::Array => TypeObservation::ArrayRefAccess,
-            Sigil::Hash => TypeObservation::HashRefAccess,
-            Sigil::Code => TypeObservation::CodeRefInvocation,
-            // No reference type in the lattice to observe.
+        let rep = match sigil {
+            Sigil::Array => RefRep::Array,
+            Sigil::Hash => RefRep::Hash,
+            Sigil::Code => RefRep::Code,
+            // No reference type in the lattice to take it as.
             Sigil::Scalar | Sigil::Glob => return,
         };
-        self.observe(operand, node, obs);
+        self.use_as_reference(operand, node, rep);
+    }
+
+    /// `operand` is used as a `rep` reference by `context`: a guard whose
+    /// region starts where control goes on past the use
+    /// (`control::runs_on_past`), since a value the use dies on goes no
+    /// further. It holds, like an observation, to the end of the arm or
+    /// block around the use and until the subject's next rebind. Outside
+    /// `no strict 'refs'` a string dies there too; an undef the use makes
+    /// a container, unless `no autovivification` leaves it be, and a call
+    /// dies on it.
+    pub(super) fn use_as_reference(&mut self, operand: Node<'a>, context: Node<'a>, rep: crate::model::witnesses::RefRep) {
+        use crate::model::file_analysis::{hint_in, LexicalHint, VivifyAccess};
+        use crate::model::witnesses::{RefRep, UndefAtUse, UseNeeds};
+        let operand = crate::cst::peel_groups(operand);
+        if !is_subject_node_kind(operand.kind_of()) {
+            return;
+        }
+        let Some(subject) = self.narrow_subject_of(operand) else { return };
+        let extent = super::control::arm_around(self.syntax, self.source, context, super::control::ArmBound::Block)
+            .or_else(|| crate::cst::enclosing_block(self.syntax, context));
+        let Some(extent) = extent else { return };
+        let at = context.start_position();
+        let scope = self.current_scope();
+        let undef = match rep {
+            RefRep::Code => UndefAtUse::Fails,
+            RefRep::Hash | RefRep::Array => {
+                let kept = [VivifyAccess::Fetch, VivifyAccess::Store, VivifyAccess::Exists, VivifyAccess::Delete]
+                    .into_iter()
+                    .any(|a| hint_in(&self.scopes, scope, at, LexicalHint::NoVivify(a)));
+                if kept { UndefAtUse::Stays } else { UndefAtUse::Vivifies }
+            }
+        };
+        let needs = UseNeeds {
+            rep,
+            strings: hint_in(&self.scopes, scope, at, LexicalHint::SymbolicRefs),
+            undef,
+            objects: true,
+        };
+        let Some(start) = super::control::runs_on_past(self.syntax, self.source, context) else { return };
+        let region = Span { start, end: extent.end_position() };
+        if region.start >= region.end {
+            return;
+        }
+        self.emit_region_fact(&subject, RegionFact::Use(needs), region);
     }
 
     /// Record what `operand`'s use at `context` reveals about it. A use
@@ -939,7 +1033,7 @@ impl<'a> Builder<'a> {
     /// as for a positive narrowing. A `defined` region's value is the
     /// subject's `read` in the guard, so that read carries its witness.
     fn emit_narrowing_fact(&mut self, subject: &NarrowSubject, op: NarrowOp, read: Node<'a>, region: Span) {
-        if op.strips_undef() {
+        if op.reads_its_subject() {
             self.emit_expr_witness(read);
         }
         self.emit_region_fact(subject, RegionFact::Guard(op), region);
@@ -968,7 +1062,7 @@ impl<'a> Builder<'a> {
         let mut emits: Vec<Witness> = Vec::new();
         for g in &self.tag_narrowings {
             let sub = self.enclosing_sub_scope_at(g.region.start);
-            for (site, subject, via) in &sites {
+            for (site, subject, via, read) in &sites {
                 if site.end > g.region.start || self.enclosing_sub_scope_at(site.start) != sub {
                     continue;
                 }
@@ -977,7 +1071,7 @@ impl<'a> Builder<'a> {
                 if self.rebinds.earliest_in(&rebound, since_tag).is_some() {
                     continue;
                 }
-                let Some(ty) = tag_string_to_type(*via, &g.lit) else { continue };
+                let Some(proves) = ref_tag_proof(*via, &g.lit, *read).and_then(NarrowOp::payload) else { continue };
                 let cut = self.rebinds.earliest_in(&rebound, g.region);
                 let Some(region) = crate::model::file_analysis::cut_region(g.region, [cut]) else { continue };
                 emits.push(Witness {
@@ -986,7 +1080,7 @@ impl<'a> Builder<'a> {
                     payload: WitnessPayload::TagGuard(Box::new(crate::model::witnesses::TagGuard {
                         tag: WitnessAttachment::Place(Box::new(g.var.clone())),
                         site: *site,
-                        ty,
+                        proves,
                     })),
                     span: region,
                 });
@@ -1038,6 +1132,10 @@ impl<'a> Builder<'a> {
         };
         self.rebinds = self.rebind_index();
         let mut facts = Vec::new();
+        // A use's meet is idempotent: one inside a region a like use of the
+        // same subject already holds adds nothing, and a run of uses would
+        // otherwise chain each read through every use before it.
+        let mut uses: Vec<(Place, crate::model::witnesses::UseNeeds, Span)> = Vec::new();
         for pn in pending {
             if let (NarrowSubject::TagOf(var), RegionFact::Guard(NarrowOp::TagEq(lit))) = (&pn.subject, &pn.fact) {
                 // The guard reads the tag once, at the region's start; what
@@ -1071,6 +1169,15 @@ impl<'a> Builder<'a> {
                 continue; // truncated to nothing
             };
             let subject = pn.subject.subject().clone();
+            if let RegionFact::Use(needs) = &pn.fact {
+                let held = |(p, n, r): &(Place, crate::model::witnesses::UseNeeds, Span)| {
+                    *p == subject && n == needs && r.start <= region.start && region.end <= r.end
+                };
+                if uses.iter().any(held) {
+                    continue;
+                }
+                uses.push((subject.clone(), *needs, region));
+            }
             match pn.fact {
                 RegionFact::Guard(op) => {
                     if let Some(payload) = op.payload() {
@@ -1081,6 +1188,14 @@ impl<'a> Builder<'a> {
                             span: region,
                         });
                     }
+                }
+                RegionFact::Use(needs) => {
+                    facts.push(Witness {
+                        attachment: crate::model::witnesses::WitnessAttachment::PlaceUses(Box::new(subject.clone())),
+                        source: WitnessSource::Builder("use".into()),
+                        payload: WitnessPayload::Used(needs),
+                        span: region,
+                    });
                 }
                 RegionFact::Observe(obs) => {
                     facts.push(Witness {

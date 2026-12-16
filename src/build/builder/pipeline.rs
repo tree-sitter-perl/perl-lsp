@@ -725,9 +725,8 @@ fn build_once(
     bphase!("apply_type_overrides", b.apply_type_overrides());
 
     // Post-walk bag-population pass: ref-derived facts that don't
-    // need walk-time visibility — `HashRefAccess` observations from
-    // `$v->{k}` refs and invocant-mutation facts from hash-key
-    // writes. Variable witnesses for TCs and walk-time idiom witnesses
+    // need walk-time visibility — invocant-mutation facts from
+    // hash-key writes. Variable witnesses for TCs and walk-time idiom witnesses
     // (branch arms, arity gating) are already in `b.bag` — pushed
     // live during the walk.
     bphase!("populate_witness_bag", b.populate_witness_bag());
@@ -1043,8 +1042,7 @@ impl<'a> Builder<'a> {
     }
 
     /// Post-walk pass: ref-derived facts that don't need walk-time
-    /// visibility — `HashRefAccess` observations from `$v->{k}` refs
-    /// and invocant-mutation facts on hash-key writes. Variable
+    /// visibility — invocant-mutation facts on hash-key writes. Variable
     /// witnesses for TCs and walk-time idiom witnesses (branch arms,
     /// arity gating) are already in the bag — pushed live during the
     /// walk via `push_type_constraint` and `bag.push` from the emit

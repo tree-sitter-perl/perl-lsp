@@ -1863,6 +1863,19 @@ impl InferredType {
         }
     }
 
+    /// Whether a method called on this may dispatch to a class nothing
+    /// here names: the receiver may be untyped, or a bare `HashRef` /
+    /// `ArrayRef` / `CodeRef`, which says what the referent is and never
+    /// that it is unblessed (a use as a hash takes a blessed hash). A
+    /// literal's shape (`{..}`, `[..]`) is known unblessed.
+    pub fn dispatches_open(&self) -> bool {
+        self.is_open()
+            || self.receiver_is_open()
+            || self.receiver_arms().iter().any(|a| {
+                matches!(a.without_hope(), InferredType::HashRef | InferredType::ArrayRef | InferredType::CodeRef { return_edge: None })
+            })
+    }
+
     /// The value once it is defined: an `Optional<T>`'s `T` (however
     /// nested), nothing for `Undef`, else the value itself. A receiver is
     /// read through this — the author may not have written the `defined`
@@ -2456,9 +2469,6 @@ pub const UNION_WIDTH_CAP: usize = 4;
 /// Closed so a new rule makes every language decide whether it holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Subsumption {
-    /// An object absorbs a hash shape: the object IS the hash (Perl's
-    /// blessed hashref, read by `$obj->{k}`).
-    ObjectAbsorbsHash,
     /// `Bool` folds into `Numeric`: truth is a number (Perl's `1`/`''`,
     /// Python's `bool <: int`, C++ integral promotion).
     BoolIntoNumeric,
@@ -3115,8 +3125,6 @@ fn merge_sequence_arms(
 /// has one:
 /// - equal → that type
 /// - a class and one of its ancestors → the ancestor
-/// - an object over a hash shape → the object, where the language declares
-///   [`Subsumption::ObjectAbsorbsHash`]
 /// - two keyed hashes → every key either holds, sorted by key so the join
 ///   is commutative and its bytes don't depend on arm order; each key's
 ///   values [`join`]ed. Other hash shapes → `HashRef`
@@ -3154,14 +3162,9 @@ fn join_precise(
         (Some(x), Some(y)) if order.isa(x, y) => return Some(b.clone()),
         (Some(x), Some(y)) if order.isa(y, x) => return Some(a.clone()),
         (Some(_), Some(_)) => return None,
-        // A class takes in a hash nothing is known of; a shaped hash keeps
-        // its keys beside it, since a read of the join must still see them.
-        (Some(_), None) if b.is_any_hash() && order.holds(Subsumption::ObjectAbsorbsHash) => {
-            return Some(a.clone())
-        }
-        (None, Some(_)) if a.is_any_hash() && order.holds(Subsumption::ObjectAbsorbsHash) => {
-            return Some(b.clone())
-        }
+        // An object and a hash overlap without either holding the other: an
+        // object may be no hash (`bless [], C`, a core `class`), and a bare
+        // `HashRef` may be blessed into any class. Two arms.
         (Some(_), None) | (None, Some(_)) => return None,
         (None, None) => {}
     }

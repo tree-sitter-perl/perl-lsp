@@ -347,6 +347,56 @@ pub(super) fn find_arm_around<'t>(
     None
 }
 
+/// Where control goes on once `node` has run: the end of the innermost
+/// head on the climb that its construct runs ahead of every arm it holds (a
+/// condition, a loop's list), or else of the statement around `node`. A
+/// point inside that unit may run before `node` (a modifier's condition, an
+/// assignment's right side, a loop's step), so only past it does every path
+/// that goes on carry what `node` did. `None` inside nothing that runs in
+/// order (a callable's boundary reached first).
+// TODO(ctl-node-facts): mint the ctl roles once as a node fact (one query
+// pass, with evaluation order inside expressions: `&&`/`||` left first, an
+// assignment's right side before its target) and read them here and in
+// `find_arm_around` instead of matching the query at every ancestor. Owner:
+// the perf-recovery thread.
+pub(super) fn runs_on_past<'t>(syn: &crate::cst::SyntaxForest<'t>, source: &[u8], node: Node<'t>) -> Option<tree_sitter::Point> {
+    use tree_sitter::StreamingIterator;
+    let (query, caps) = ctl_query();
+    let mut cursor = tree_sitter::QueryCursor::new();
+    cursor.set_max_start_depth(Some(0));
+    let mut path = std::collections::HashSet::from([node.id()]);
+    for p in syn.ancestors(node) {
+        let kind: Kind = p.kind_of();
+        if crate::cst::is_callable_boundary(kind) || kind == Kind::SourceFile || kind == Kind::Block {
+            return None;
+        }
+        let mut head: Option<Node<'t>> = None;
+        let mut first_arm: Option<tree_sitter::Point> = None;
+        let mut it = cursor.matches(query, p, source);
+        while let Some(m) = it.next() {
+            for c in m.captures {
+                let cap = caps[c.index as usize];
+                let n = crate::cst::ungrouped(c.node);
+                if matches!(cap, CtlCap::Cond | CtlCap::LoopList) && path.contains(&n.id()) {
+                    head = Some(n);
+                } else if cap.is_arm() {
+                    first_arm = Some(first_arm.map_or(n.start_position(), |a| a.min(n.start_position())));
+                }
+            }
+        }
+        if let Some(head) = head {
+            if first_arm.is_none_or(|a| a >= head.end_position()) {
+                return Some(head.end_position());
+            }
+        }
+        if syn.parent(p).is_none_or(|q| matches!(q.kind_of(), Kind::Block | Kind::SourceFile)) {
+            return Some(p.end_position());
+        }
+        path.insert(p.id());
+    }
+    None
+}
+
 /// An arm a node lies in, with the construct holding it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ArmAround {
