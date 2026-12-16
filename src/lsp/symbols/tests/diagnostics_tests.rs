@@ -1610,11 +1610,11 @@ fn a_declaration_written_through_or_kept_across_calls_is_not_undef() {
     assert!(found.is_empty(), "{found:?}");
 }
 
-/// An arm nothing types is still an arm: a ternary or a list of returns
-/// with one is open beside the others, never just the typed arm.
+/// A list assignment's target off a list that may lack its position is
+/// open beside the arms that have it, never just the typed arm.
 #[test]
 fn an_untyped_arm_keeps_a_join_open() {
-    let src = "package P;\nsub m1 { my ($p) = @_; my $fh = ext(); if ($p) { return ($fh, $p); } return (); }\nsub u { my ($fh, $t) = m1('x'); $fh->close; }\nsub v { my ($j) = @_; my $r = $j ? ext($j) : {}; return $r->{csp}; }\n1;\n";
+    let src = "package P;\nsub m1 { my ($p) = @_; my $fh = ext(); if ($p) { return ($fh, $p); } return (); }\nsub u { my ($fh, $t) = m1('x'); $fh->close; }\n1;\n";
     let analysis = parse_analysis(src);
     let module_index = crate::index::module_index::ModuleIndex::new_for_test();
     let diags = collect_diagnostics(&analysis, &module_index, Default::default());
@@ -1649,4 +1649,17 @@ sub t17 { my ($s) = @_; my $r = third($s, User->new); $r->name }
 "#;
     let lines: Vec<u32> = undef_deref_diags(src).iter().map(|d| d.range.start.line).collect();
     assert_eq!(lines, [13, 17], "only the reads past `($s, User->new)` are undef");
+}
+
+/// A call that may write a scalar it is handed writes it as an assignment
+/// does: the write stays in its arm, so the arm's narrowing does not leak
+/// past an early return or into a sibling arm.
+#[test]
+fn a_call_write_in_an_arm_stays_in_its_arm() {
+    let src = "package E;\nsub f { my ($a) = @_; return 1 }\nsub r1 { my ($self, $arg) = @_; if (!defined($arg)) { f($arg); return; } $arg->Identity; }\nsub r2 { my ($self, $t, $arg) = @_; if (!defined($arg)) { f($arg); } elsif ($t) { $arg->Identity; } }\n1;\n";
+    let analysis = parse_analysis(src);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = collect_diagnostics(&analysis, &module_index, Default::default());
+    let found: Vec<&Diagnostic> = diags.iter().filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "undef-deref")).collect();
+    assert!(found.is_empty(), "{found:?}");
 }

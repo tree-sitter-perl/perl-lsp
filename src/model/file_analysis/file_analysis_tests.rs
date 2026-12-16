@@ -2772,6 +2772,15 @@ fn a_shift_in_one_arm_is_not_seen_from_the_other() {
     assert!(names("$y").is_empty(), "{:?}", names("$y"));
 }
 
+/// A call handed a variable declared in its own arguments writes that
+/// variable, though its name is bound only past the statement.
+#[test]
+fn a_call_writes_the_variable_declared_in_its_arguments() {
+    let fa = build_fa_from_source("sub f {\n    my $file = shift;\n    open(my $fh, '<', $file) or die;\n    return $fh;\n}\n1;\n");
+    let t = fa.inferred_type_via_bag_ctx("$fh", crate::model::witnesses::ReadPoint::position(Point { row: 3, column: 11 }), None);
+    assert_ne!(t, Some(InferredType::Undef));
+}
+
 #[test]
 fn ref_of_an_unblessed_value_stays_a_string() {
     let fa = build_fa_from_source("my $h = {};\nmy $t = ref $h;\nmy $u = ref($h) || 'HASH';\n1;\n");

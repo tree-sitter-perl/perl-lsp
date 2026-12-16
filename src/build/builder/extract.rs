@@ -348,7 +348,7 @@ impl<'a> Builder<'a> {
     // it, as an untyped part write. Owner: the alias stack's call-summary
     // layer, which also wins back the callees that write nothing.
     pub(super) fn record_call_out_write(&mut self, var_text: &str, node: Node<'a>, binding: impl FnOnce(&Self) -> crate::model::file_analysis::Binding) {
-        use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
         if !var_text.starts_with('$') {
             return;
         }
@@ -362,7 +362,7 @@ impl<'a> Builder<'a> {
         if super::narrowing::recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some() {
             return;
         }
-        let place = crate::model::file_analysis::Place::variable(binding(self));
+        let binding = binding(self);
         let span = node_to_span(call);
         // A builtin writes what its row says; a sub, what its body states
         // (`record_argument_aliases`), the top where nothing does.
@@ -373,17 +373,19 @@ impl<'a> Builder<'a> {
         };
         // Untouched, it holds what it held once the call read it: an escape
         // the read made stands.
-        self.lay_weak_write(&place, span, node.end_position(), span.end, &written);
-        self.call_writes.push((call, var_text.to_string(), place, written));
+        self.lay_weak_write(binding.clone(), span, node.end_position(), span.end, &written);
+        self.call_writes.push((call, var_text.to_string(), binding));
     }
 
-    /// A write that may not happen: from `lands` on, `place` holds what it
-    /// held at `read` joined with `written`, which no branch around it
-    /// needs to join (the old value is in it). The join is its own (`of`),
+    /// A write that may not happen: from `lands` on, `binding` holds what
+    /// it held at `read` joined with `written`. The join is its own (`of`),
     /// so a `written` that answers nothing leaves it the value read alone.
-    pub(super) fn lay_weak_write(
+    /// The write stands as an assignment's does, to the end of the scope it
+    /// runs in when the variable lives further out, so the arm around it
+    /// bounds it and the branch joins carry it on.
+    fn lay_weak_write(
         &mut self,
-        place: &crate::model::file_analysis::Place,
+        binding: crate::model::file_analysis::Binding,
         of: Span,
         read: Point,
         lands: Point,
@@ -391,16 +393,22 @@ impl<'a> Builder<'a> {
     ) {
         use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let at = |p: Point| Span { start: p, end: p };
+        let runs_in = self.scope_at_point(lands);
+        let stands = match self.home_of(&binding, runs_in) == runs_in {
+            true => at(lands),
+            false => Span { start: lands, end: self.scopes[runs_in.0 as usize].span.end },
+        };
+        let place = crate::model::file_analysis::Place::variable(binding);
         let whole = WitnessAttachment::Place(Box::new(place.clone()));
-        let join = WitnessAttachment::Join { place: Box::new(place.clone()), of, role: JoinRole::Writes };
+        let join = WitnessAttachment::Join { place: Box::new(place), of, role: JoinRole::Writes };
         let w = |attachment: &WitnessAttachment, payload, s: Span| Witness { attachment: attachment.clone(), source: WitnessSource::Builder("call_out_write".into()), payload, span: s };
         self.push_witness(w(&join, WitnessPayload::Edge(whole.clone()), at(read)));
         self.push_witness(w(&join, written.clone(), at(lands)));
         // It replaces what came before as any write does, with that and the
         // write joined: an untyped arm alone would leave the old value
         // standing.
-        self.push_witness(w(&whole, WitnessPayload::Reset, at(lands)));
-        self.push_witness(w(&whole, WitnessPayload::Edge(join), at(lands)));
+        self.push_witness(w(&whole, WitnessPayload::Reset, stands));
+        self.push_witness(w(&whole, WitnessPayload::Edge(join), stands));
     }
 
     /// A callable that may assign the scalars its caller handed it states

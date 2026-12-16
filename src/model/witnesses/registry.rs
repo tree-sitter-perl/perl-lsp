@@ -4053,10 +4053,9 @@ impl ReducerRegistry {
         // the value may be absent, so beside it it is no answer to what the
         // value is. One stated here (a guard's) stands where the read sees
         // it, and a declared bound still caps what is left.
-        // A short-circuit (`$x || 10`) reads an untyped left through its
-        // fallback floor (`BranchArmFold`), so it stays as its fold says.
-        let fact = |tag: &str| materialized.iter().any(|w| matches!(&w.payload, WitnessPayload::Fact { family, .. } if family == tag));
-        let untyped_arm = fact(super::tags::FACT_UNTYPED_ARM) && !fact(super::tags::FACT_SHORT_CIRCUIT);
+        let untyped_arm = materialized
+            .iter()
+            .any(|w| matches!(&w.payload, WitnessPayload::Fact { family, .. } if family == super::tags::FACT_UNTYPED_ARM));
         let v = match v {
             ReducedValue::Type(InferredType::Undef)
                 if untyped_arm
