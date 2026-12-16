@@ -3126,7 +3126,7 @@ fn a_fluent_chain_past_the_resolve_cap_does_not_abort() {
 #[test]
 fn binding_owner_restamp_drops_stale_symbol_link() {
     let mut r = Ref {
-        kind: RefKind::HashKeyAccess { var_text: "$cfg".to_string(), dies_on_undef: false },
+        kind: RefKind::HashKeyAccess { var_text: "$cfg".to_string(), dies_on_undef: false, literal: false },
         span: Span { start: Point { row: 0, column: 0 }, end: Point { row: 0, column: 4 } },
         scope: ScopeId(0),
         target_name: "host".to_string(),

@@ -515,7 +515,7 @@ impl<'a> Builder<'a> {
             .unwrap_or_default();
         let access = self.determine_access(node);
         for (key, span) in keys {
-            self.add_ref(RefKind::HashKeyAccess { var_text: var_text.clone(), dies_on_undef: false }, span, key, access);
+            self.add_ref(RefKind::HashKeyAccess { var_text: var_text.clone(), dies_on_undef: false, literal: false }, span, key, access);
         }
     }
 
@@ -586,6 +586,7 @@ impl<'a> Builder<'a> {
                             RefKind::HashKeyAccess {
                                 var_text: var_text.clone().unwrap_or_default(),
                                 dies_on_undef,
+                                literal: false,
                             },
                             node_to_span(key_node),
                             key_text,

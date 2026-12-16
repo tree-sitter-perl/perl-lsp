@@ -1680,16 +1680,44 @@ fn a_death_in_a_callable_written_in_a_try_is_its_own() {
 }
 
 #[test]
+fn d6_a_string_or_number_use_says_nothing_about_refs() {
+    // A reference stringifies and numifies without dying (an object may
+    // overload both), so neither use makes the value a non-reference.
+    let src = r#"
+package Main;
+sub s {
+    my ($c, $x) = @_;
+    return if $c eq $x;
+    return $x->{k};
+}
+sub n {
+    my ($x) = @_;
+    my $addr = $x + 0;
+    return $x->[0];
+}
+1;
+"#;
+    assert!(deref_shape_diags(src).is_empty(), "{:?}", deref_shape_diags(src));
+}
+
+#[test]
 fn d6_a_use_its_own_statement_rebinds_holds_nothing_past_it() {
     // The use reads `$item` as an array, and the statement then rebinds it
     // to a hash: past the statement `$item` is what the rebind wrote. Under
-    // a modifier (`k`) the path that skips the write reads the value
-    // entering the statement, so the guard's narrowing stays on its arm.
+    // a modifier (`m`, `k`) the path that skips the write reads the value
+    // entering the statement, so the guard's narrowing stays on its arm,
+    // and the literal's key `label` is the new hash's, no deref of the
+    // array.
     let src = r#"
 package Main;
 sub g {
     my ($item) = @_;
     $item = { label => $item->[0] };
+    return $item->{label};
+}
+sub m {
+    my ($item) = @_;
+    $item = { label => $item->[0] } if ref($item) eq 'ARRAY';
     return $item->{label};
 }
 sub h {

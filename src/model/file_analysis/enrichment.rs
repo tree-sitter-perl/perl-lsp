@@ -964,7 +964,8 @@ impl FileAnalysis {
                 // A scalar `var_text` is the arrow form `$x->{k}`; the direct
                 // `$h{k}` form's base is the named hash, which can't be an
                 // undef *receiver* (and won't type as Undef/Optional anyway).
-                RefKind::HashKeyAccess { var_text, dies_on_undef } if var_text.starts_with('$') => {
+                // A literal's key reaches nothing through the variable.
+                RefKind::HashKeyAccess { var_text, dies_on_undef, literal: false } if var_text.starts_with('$') => {
                     (var_text.clone(), DerefForm::HashKey, None, *dies_on_undef)
                 }
                 _ => continue,

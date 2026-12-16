@@ -1397,14 +1397,19 @@ impl FlowEdge {
 /// rebind, a disturbance, a reset — or to its end. `None` when a cut lands
 /// at or before the start, so nothing holds. Every cutoff site in Perl and
 /// the packs goes through here; only where its cuts come from differs.
+///
+/// A region's end is inclusive, but a cut is not: a read at the cut's own
+/// point already sees what cut it (a write lands at its point), so the fact
+/// ends just short of it — also when the cut falls on the region's last
+/// point, as a write ending a modified statement does.
 pub fn cut_region(region: Span, cuts: impl IntoIterator<Item = Option<Point>>) -> Option<Span> {
     let key = |p: &Point| (p.row, p.column);
-    let end = cuts
-        .into_iter()
-        .flatten()
-        .filter(|p| key(p) < key(&region.end))
-        .min_by_key(key)
-        .unwrap_or(region.end);
+    let end = match cuts.into_iter().flatten().filter(|p| key(p) <= key(&region.end)).min_by_key(key) {
+        Some(cut) if cut.column > 0 => Point { row: cut.row, column: cut.column - 1 },
+        Some(cut) if cut.row > 0 => Point { row: cut.row - 1, column: usize::MAX },
+        Some(_) => return None,
+        None => region.end,
+    };
     (key(&region.start) < key(&end)).then_some(Span { start: region.start, end })
 }
 
@@ -3248,6 +3253,11 @@ pub enum RefKind {
         /// under the `autovivification` hints in force here.
         #[serde(default)]
         dies_on_undef: bool,
+        /// A key a literal assigned to the variable spells (`$h = { k => 1 }`):
+        /// it becomes the new value's key where the write lands, and nothing
+        /// is reached through the variable, so it is no dereference.
+        #[serde(default)]
+        literal: bool,
     },
     /// The container variable in `$hash{key}`, `@arr[0]`, etc.
     ContainerAccess,

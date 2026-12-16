@@ -686,7 +686,8 @@ pub trait WitnessReducer: Send + Sync {
 /// 3. `BlessTarget(Rep)` pins the rep axis.
 /// 4. Rep observations with no class evidence project to flat
 ///    `HashRef` / `ArrayRef` / `CodeRef`.
-/// 5. `NumericUse` / `StringUse` / `RegexpUse` project to their types.
+/// 5. `NumericUse` / `StringUse` / `RegexpUse` project to their types,
+///    left open: a reference takes each of those uses too.
 pub struct FrameworkAwareTypeFold;
 
 /// The class-identity axis of `FrameworkAwareTypeFold`: the standing
@@ -990,13 +991,18 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                 Rep::Scalar => InferredType::String,
             })
             .or_else(|| {
+                // Any reference stringifies, numifies and matches without
+                // complaint (an object may overload each), so a scalar use
+                // never says the value is no reference: what it makes of
+                // the value stays open.
                 (re.then_some(InferredType::Regexp))
                     .or_else(|| num.then_some(InferredType::Numeric))
                     .or_else(|| str_.then_some(InferredType::String))
+                    .map(|t| InferredType::Open(Box::new(t)))
             });
         // Only the `…` yields: the arms an open value names stay standing
-        // beside what the use makes of the rest (`String|…` matched as a
-        // string is `String`). An object stays open: a use says what it is
+        // beside what the use makes of the rest (a bless target's rep; a
+        // scalar use's answer is open itself). An object stays open: a use says what it is
         // made of, never which class blessed it (`C|…` read as a hash, where
         // C's unseen parent made it, is still `C|…`).
         if last_observation_at.is_some() && last_observation_at >= plain_type_at {

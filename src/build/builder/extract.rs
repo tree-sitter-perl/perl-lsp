@@ -1172,7 +1172,7 @@ impl<'a> Builder<'a> {
             };
             self.note_key_value(span, node_to_span(value));
             self.refs.push(Ref {
-                kind: RefKind::HashKeyAccess { var_text: hash_name.to_string(), dies_on_undef: false },
+                kind: RefKind::HashKeyAccess { var_text: hash_name.to_string(), dies_on_undef: false, literal: true },
                 span,
                 scope: self.scope_of(key_node),
                 target_name: key,
@@ -1352,6 +1352,7 @@ impl<'a> Builder<'a> {
             kind: RefKind::HashKeyAccess {
                 var_text: String::new(),
                 dies_on_undef: false,
+                literal: false,
             },
             span,
             scope: self.scope_of(child),

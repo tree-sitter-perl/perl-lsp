@@ -1218,8 +1218,10 @@ impl<'a> Builder<'a> {
         self.emit_tag_narrowing_witnesses();
     }
 
-    /// Every FlowEdge target as a write of the whole variable it binds:
-    /// what cuts a fact about that variable short.
+    /// Every FlowEdge target as a write of the whole variable it binds,
+    /// and every call that may write a variable it was handed (its
+    /// out-write lands at the call's end): what cuts a fact about that
+    /// variable short.
     /// Each write disturbs its variable where control goes on past it
     /// (`control::runs_on_past`), not where it is written: a write in a
     /// modified statement (`$x = … if C`) runs after the modifier's head,
@@ -1231,6 +1233,11 @@ impl<'a> Builder<'a> {
             let past = super::control::runs_on_past(self.syntax, self.control_roles(), site);
             let at = past.map_or(fe.target_at, |p| p.max(fe.target_at));
             idx.add(at, Access::Write, Place::variable(binding));
+        }
+        for (call, _, binding) in &self.call_writes {
+            let past = super::control::runs_on_past(self.syntax, self.control_roles(), *call);
+            let at = past.map_or(call.end_position(), |p| p.max(call.end_position()));
+            idx.add(at, Access::Write, Place::variable(binding.clone()));
         }
         idx.seal();
         idx

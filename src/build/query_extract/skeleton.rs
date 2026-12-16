@@ -1815,7 +1815,7 @@ impl SkeletonAnalysis {
             refs.push(call);
             for (name, span) in &r.arg_keys {
                 refs.push(crate::model::file_analysis::Ref {
-                    kind: crate::model::file_analysis::RefKind::HashKeyAccess { var_text: String::new(), dies_on_undef: false },
+                    kind: crate::model::file_analysis::RefKind::HashKeyAccess { var_text: String::new(), dies_on_undef: false, literal: false },
                     span: *span,
                     scope: r.scope,
                     target_name: name.clone(),
@@ -1887,7 +1887,7 @@ impl SkeletonAnalysis {
             let scope = refs[base + row].scope;
             for (name, span) in keys {
                 refs.push(crate::model::file_analysis::Ref {
-                    kind: crate::model::file_analysis::RefKind::HashKeyAccess { var_text: String::new(), dies_on_undef: false },
+                    kind: crate::model::file_analysis::RefKind::HashKeyAccess { var_text: String::new(), dies_on_undef: false, literal: false },
                     span: *span,
                     scope,
                     target_name: name.clone(),
