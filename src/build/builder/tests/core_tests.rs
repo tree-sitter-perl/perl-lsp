@@ -390,6 +390,14 @@ fn test_for_loop_scope() {
         .filter(|s| matches!(&s.kind, ScopeKind::ForLoop { .. }))
         .collect();
     assert_eq!(for_scopes.len(), 1);
+    // The variable is the block's: the list reads the names around the loop.
+    assert_eq!(for_scopes[0].span.start.column, "for my $i (1..10) ".len());
+}
+
+#[test]
+fn a_write_in_a_for_list_stands_past_the_loop() {
+    let fa = build_fa("sub t { my $a = 1; for my $c ($a = 'x') { print $c } return $a }");
+    assert_eq!(fa.sub_return_type_at_arity("t", None), Some(InferredType::String));
 }
 
 // ---- Symbol tests ----
