@@ -2179,17 +2179,9 @@ impl QueryState {
         }
         let result = self.read_settled(result, q);
         let ReducedValue::Type(t) = &result else { return Err(result) };
-        // The solver reads only its own types: every lazy right side the
-        // system holds is typed before it is read.
-        let held_lazy = |k: &u32| eng::aux_of(*k).is_some_and(|a| a.holds_lazy()) || eng::deferred_body(*k).is_some_and(|b| b.holds_lazy());
-        let result = match t.holds_lazy() || eng::system(name, t).iter().any(held_lazy) {
-            true => {
-                let t = reg.force_all(bag, q.context, self, t.clone());
-                eng::rewrite_system(name, &t, &mut |x| reg.force_all(bag, q.context, self, x));
-                ReducedValue::Type(t)
-            }
-            false => result,
-        };
+        // A lazy right side the system holds stays a term (`graph::Val::
+        // lazy_opened`): only a read that opens its slot types it, never the
+        // solve, so typing one never walks back into the system's cycle.
         let ReducedValue::Type(t) = &result else { return Err(result) };
         let holding = eng::aux_holding(name);
         // A frame that recurs outside any loop closes as its body's μ
@@ -3930,6 +3922,14 @@ impl ReducerRegistry {
                     }
                 }
                 None => result,
+            };
+            // A solved system carries lazy right sides as terms, so its
+            // answer, or a hold it settled, may be one at its top: typed here,
+            // once every frame it named is closed, as any slot read is.
+            let result = match result {
+                ReducedValue::Type(t) if q.forcing() => ReducedValue::Type(self.force_all(bag, q.context, state, t)),
+                ReducedValue::Type(t) => ReducedValue::Type(self.force_top(bag, q.context, state, t)),
+                v => v,
             };
             state.settle_invocant_read(q, &result);
             crate::util::query_budget::charge_bytes(answer_bytes(&result));

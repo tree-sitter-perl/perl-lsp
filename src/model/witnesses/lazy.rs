@@ -67,16 +67,66 @@ impl Ord for LazyRhs {
     }
 }
 
-// A term never leaves the registry, so it is never stored: serializing one
-// is a bug the encoder reports, never a value it writes.
+// A term never leaves the registry, so it is never stored. Inside a query
+// the solver spells it (`ty::Ty::of_inferred` reads the serde form) as an
+// opaque atom: the term's number in this thread's table, which lives while
+// a query does (`engine::Scope`), so a solved system hands the same term
+// back. Anywhere else serializing one is a bug the encoder reports.
+thread_local! {
+    static SPELLED: std::cell::RefCell<Spelled> = Default::default();
+}
+
+#[derive(Default)]
+struct Spelled {
+    depth: u32,
+    terms: Vec<LazyRhs>,
+    ids: std::collections::HashMap<LazyRhs, u32>,
+}
+
+/// A query opens: its terms may be spelled for the solver.
+pub(crate) fn spelling_opens() {
+    SPELLED.with(|s| s.borrow_mut().depth += 1);
+}
+
+/// A query closes; the outermost one forgets every term it spelled.
+pub(crate) fn spelling_closes() {
+    SPELLED.with(|s| {
+        let mut s = s.borrow_mut();
+        s.depth = s.depth.saturating_sub(1);
+        if s.depth == 0 {
+            s.terms.clear();
+            s.ids.clear();
+        }
+    });
+}
+
 impl serde::Serialize for LazyRhs {
-    fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
-        Err(serde::ser::Error::custom("a lazy right side never leaves the registry"))
+    fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        let id = SPELLED.with(|s| {
+            let mut s = s.borrow_mut();
+            if s.depth == 0 {
+                return None;
+            }
+            if let Some(id) = s.ids.get(self) {
+                return Some(*id);
+            }
+            let id = s.terms.len() as u32;
+            s.terms.push(self.clone());
+            s.ids.insert(self.clone(), id);
+            Some(id)
+        });
+        match id {
+            Some(id) => ser.serialize_u32(id),
+            None => Err(serde::ser::Error::custom("a lazy right side never leaves the registry")),
+        }
     }
 }
 
 impl<'de> serde::Deserialize<'de> for LazyRhs {
-    fn deserialize<D: serde::Deserializer<'de>>(_: D) -> Result<Self, D::Error> {
-        Err(serde::de::Error::custom("a lazy right side is never stored"))
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let id = <u32 as serde::Deserialize>::deserialize(de)?;
+        SPELLED
+            .with(|s| s.borrow().terms.get(id as usize).cloned())
+            .ok_or_else(|| serde::de::Error::custom("a lazy right side is never stored"))
     }
 }

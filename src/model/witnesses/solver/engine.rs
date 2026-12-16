@@ -48,13 +48,6 @@ pub struct Aux {
     pub op: AuxOp,
 }
 
-impl Aux {
-    /// Whether the base or the written value holds a lazy right side.
-    pub fn holds_lazy(&self) -> bool {
-        self.base.holds_lazy() || matches!(&self.op, AuxOp::Extend { value: Some(v), .. } if v.holds_lazy())
-    }
-}
-
 impl AuxOp {
     /// A write of nothing typed at a key nothing names: applying it twice is
     /// applying it once.
@@ -184,12 +177,14 @@ impl Scope {
         let first = AUX_NEXT.with(|n| n.get());
         FRAMES.with(|f| f.borrow_mut().push((Default::default(), first, Vec::new())));
         ONE_VALUE.with(|s| s.borrow_mut().push(Default::default()));
+        crate::model::witnesses::lazy::spelling_opens();
         Scope(())
     }
 }
 
 impl Drop for Scope {
     fn drop(&mut self) {
+        crate::model::witnesses::lazy::spelling_closes();
         ONE_VALUE.with(|s| drop(s.borrow_mut().pop()));
         let Some((_, first, deferred)) = FRAMES.with(|f| f.borrow_mut().pop()) else { return };
         DEFERRED.with(|d| {
@@ -347,26 +342,6 @@ pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
     });
     AUX.with(|a| a.borrow_mut().insert(name, Aux { base, op }));
     InferredType::pending(name, None)
-}
-
-/// Rewrites every value the system of frame `name` (body `body`) holds by
-/// name with `f`: each aux unknown's base and written value, and each
-/// frame set aside in it. What the solver reads must be spelled in its
-/// own types, so a value standing for one not yet typed (`LazyRhs`) is
-/// typed here, before any of the system is read.
-pub fn rewrite_system(name: u32, body: &InferredType, f: &mut dyn FnMut(InferredType) -> InferredType) {
-    for k in system(name, body) {
-        if let Some(mut a) = aux_of(k) {
-            a.base = f(a.base);
-            if let AuxOp::Extend { value: Some(v), .. } = &mut a.op {
-                *v = f(std::mem::replace(v, InferredType::Unknown));
-            }
-            AUX.with(|x| x.borrow_mut().insert(k, a));
-        } else if let Some(b) = deferred_body(k) {
-            let b = f(b);
-            DEFERRED.with(|d| d.borrow_mut().insert(k, b));
-        }
-    }
 }
 
 pub fn is_aux(name: u32) -> bool {
