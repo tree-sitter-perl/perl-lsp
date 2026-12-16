@@ -449,7 +449,7 @@ fn numeric_then_string_prefers_numeric_noop_when_class_set() {
     let q = ReducerQuery::new(&att, None);
     assert_eq!(
         reg.query(&bag, &q),
-        ReducedValue::Type(InferredType::Numeric)
+        ReducedValue::Type(InferredType::Open(Box::new(InferredType::Numeric)))
     );
 }
 

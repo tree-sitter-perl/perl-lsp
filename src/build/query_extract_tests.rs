@@ -556,8 +556,8 @@ fn operator_evidence_types_through_usage() {
         .into_file_analysis();
     let end = tree_sitter::Point { row: 4, column: 0 };
     use crate::model::file_analysis::InferredType;
-    assert_eq!(fa.inferred_type_via_bag("$x", end), Some(InferredType::Numeric));
-    assert_eq!(fa.inferred_type_via_bag("$s", end), Some(InferredType::String));
+    assert_eq!(fa.inferred_type_via_bag("$x", end), Some(InferredType::Open(Box::new(InferredType::Numeric))));
+    assert_eq!(fa.inferred_type_via_bag("$s", end), Some(InferredType::Open(Box::new(InferredType::String))));
 }
 
 /// A use inside a conditionally-run arm observes its operand within the
@@ -572,7 +572,7 @@ fn operator_evidence_holds_within_its_arm() {
         .into_file_analysis();
     use crate::model::file_analysis::InferredType;
     let at = |row, column| fa.inferred_type_via_bag("$x", tree_sitter::Point { row, column });
-    assert_eq!(at(2, 19), Some(InferredType::Numeric), "inside the arm");
+    assert_eq!(at(2, 19), Some(InferredType::Open(Box::new(InferredType::Numeric))), "inside the arm");
     assert_eq!(at(4, 0), None, "past the arm");
 }
 
