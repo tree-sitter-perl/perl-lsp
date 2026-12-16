@@ -81,6 +81,10 @@ impl<'a> Builder<'a> {
                 self.record_logical_exit_guard(node);
                 self.queue_children(node);
             }
+            Kind::EvalExpression => {
+                self.record_string_eval_writes(node);
+                self.queue_children(node);
+            }
             Kind::ConditionalExpression => {
                 self.narrow_ternary(node);
                 self.queue_children(node);

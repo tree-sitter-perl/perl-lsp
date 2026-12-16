@@ -380,6 +380,83 @@ impl<'a> Builder<'a> {
         self.call_writes.push((call, var_text.to_string(), binding));
     }
 
+    /// A string eval (`eval '$x = f()'`, `eval $code`, a bare `eval`) runs
+    /// code in the lexical scope it is written in, so it may write any
+    /// lexical visible there: a scalar comes back holding what it held or
+    /// anything, as a call that was handed it does, and a container escapes.
+    /// Text the eval names in full (no interpolation, no eval of its own,
+    /// which could spell a name in pieces) can reach only the names it
+    /// spells; anything else reaches every lexical in view.
+    pub(super) fn record_string_eval_writes(&mut self, eval: Node<'a>) {
+        use crate::model::witnesses::WitnessPayload;
+        let operand = eval.elements().next();
+        if operand.is_some_and(|o| o.is(Kind::Block)) {
+            return;
+        }
+        let spelled = operand.and_then(|o| self.spelled_names(o));
+        let at = eval.start_position();
+        let mut names: Vec<String> = self
+            .var_decls
+            .keys()
+            .filter(|name| spelled.as_ref().is_none_or(|s| name.get(1..).is_some_and(|base| s.contains(base))))
+            .cloned()
+            .collect();
+        // One order for the witnesses whatever the map's.
+        names.sort_unstable();
+        let span = node_to_span(eval);
+        let written = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        for name in names {
+            let binding = self.binding_key_here(&name, at);
+            if !matches!(binding, crate::model::file_analysis::Binding::Lexical(_)) {
+                continue;
+            }
+            if name.starts_with('$') {
+                self.lay_weak_write(binding.clone(), span, at, span.end, &written);
+                self.call_writes.push((eval, name, binding));
+            } else if self.first_escape_of(binding, eval) {
+                self.record_escape_write(name, eval);
+            }
+        }
+    }
+
+    /// The variable names (without sigils) a string spells, when its text
+    /// is all there is: no interpolation, and no `eval` inside it.
+    fn spelled_names(&self, s: Node<'a>) -> Option<std::collections::HashSet<&'a str>> {
+        if !matches!(s.kind_of(), Kind::StringLiteral | Kind::InterpolatedStringLiteral) {
+            return None;
+        }
+        let content = s.field(Field::Content);
+        if content.is_some_and(|c| c.elements().any(|k| !k.is(Kind::EscapeSequence))) {
+            return None;
+        }
+        let text = content.map_or("", |c| c.utf8_text(self.source).unwrap_or(""));
+        if text.contains("eval") {
+            return None;
+        }
+        let bytes = text.as_bytes();
+        let mut names = std::collections::HashSet::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            if matches!(bytes[i], b'$' | b'@' | b'%') {
+                let mut j = i + 1;
+                while j < bytes.len() && matches!(bytes[j], b'{' | b'#' | b' ' | b'\t') {
+                    j += 1;
+                }
+                let start = j;
+                while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                    j += 1;
+                }
+                if j > start {
+                    names.insert(&text[start..j]);
+                }
+                i = j.max(i + 1);
+            } else {
+                i += 1;
+            }
+        }
+        Some(names)
+    }
+
     /// A write that may not happen: from `lands` on, `binding` holds what
     /// it held at `read` joined with `written`. The join is its own (`of`),
     /// so a `written` that answers nothing leaves it the value read alone.
