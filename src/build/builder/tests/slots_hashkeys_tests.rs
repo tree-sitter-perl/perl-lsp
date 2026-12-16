@@ -1054,7 +1054,8 @@ require v5.36;
 /// defined sub over the class-name reading), so value-position
 /// barewords get the full function treatment: a FunctionCall ref per
 /// site — hover/goto-def/references/rename ride it. The declaration
-/// name slot and unresolvable barewords stay untouched.
+/// name slot gets none, and a bareword nothing declares is recorded
+/// but calls nothing.
 #[test]
 fn bareword_promotes_to_function_ref() {
     let src = "\
@@ -1077,9 +1078,11 @@ my $f = UNRESOLVED_BAREWORD_FH;
         3,
         "three value-position barewords promote; the decl name does not",
     );
+    assert!(call_refs.iter().all(|r| fa.bareword_is_call(r, None)), "each calls get_config");
+    let unresolved: Vec<_> = fa.refs().iter().filter(|r| r.target_name == "UNRESOLVED_BAREWORD_FH").collect();
     assert!(
-        !fa.refs().iter().any(|r| r.target_name == "UNRESOLVED_BAREWORD_FH"),
-        "unresolvable barewords stay untouched",
+        !unresolved.is_empty() && unresolved.iter().all(|r| r.bareword && !fa.bareword_is_call(r, None)),
+        "an unresolvable bareword is recorded and calls nothing: {unresolved:?}",
     );
 }
 

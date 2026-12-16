@@ -2363,6 +2363,13 @@ pub struct Ref {
     /// read through `read_point`. Boxed: few refs carry one.
     #[serde(default)]
     pub evaluated_before: Option<Box<Span>>,
+    /// A `FunctionCall` written as a bare word in value position
+    /// (`throw_io;`, `STDERR`), with no call syntax: it calls what its name
+    /// resolves to, and when nothing resolves it is no call at all (a
+    /// filehandle, a class name, a string). The build records the word;
+    /// `FileAnalysis::bareword_is_call` answers, with the index.
+    #[serde(default)]
+    pub bareword: bool,
 }
 
 pub use crate::model::conventions::{name_match_key, split_qualified};

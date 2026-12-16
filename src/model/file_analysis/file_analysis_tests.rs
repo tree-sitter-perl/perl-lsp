@@ -2948,6 +2948,7 @@ fn binding_owner_restamp_drops_stale_symbol_link() {
         folded_from: None,
         arg_count: None,
         evaluated_before: None,
+        bareword: false,
     };
     // Linking without a resolved owner is a no-op — nothing to attach to.
     r.link_owned_symbol(SymbolId(7));

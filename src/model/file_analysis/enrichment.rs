@@ -347,6 +347,7 @@ impl FileAnalysis {
                     folded_from: None,
                     arg_count: None,
                     evaluated_before: None,
+                    bareword: false,
                 });
             }
         }

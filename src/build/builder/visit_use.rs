@@ -624,13 +624,11 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Emit a `FunctionCall` ref for a standalone value-position bareword that
-    /// names a `use constant`: the unqualified form when declared in the
-    /// enclosing package, the fully-qualified form (`Pkg::NAME`) unconditionally
-    /// (it names a constant sub in another package, mirroring an FQ function
-    /// call). Resolution is by-name post-walk (same as any FunctionCall ref),
-    /// so it points at the constant's Sub symbol — goto-def and references on
-    /// the usage, cross-file for the FQ spelling.
+    /// Record a value-position bareword (`throw_io;`, `MAX_RETRIES`,
+    /// `Pkg::NAME`, `STDERR`) as the `FunctionCall` it is when its name
+    /// resolves to a callable, marked `Ref::bareword`: it resolves like
+    /// `throw_io()` does, post-walk and with the index, and what resolves
+    /// nowhere is no call (`FileAnalysis::bareword_is_call`).
     pub(super) fn visit_const_usage(&mut self, node: Node<'a>) {
         let name = match node.utf8_text(self.source) {
             Ok(t) => t,
@@ -685,84 +683,31 @@ impl<'a> Builder<'a> {
         if let (Some(qualifier), _) = crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS) {
             self.add_qualifier_ref(node, name);
             let ref_span = fq_tail_span(node, name);
-            self.add_bound_ref(
-                RefKind::FunctionCall,
+            self.add_bareword_ref(
                 ref_span,
                 name.to_string(),
-                AccessKind::Read,
                 Some(crate::model::file_analysis::RefBinding::Function {
                     package: qualifier.to_string(),
                 }),
             );
             return;
         }
-        let pkg = match self.current_package.as_ref() {
-            Some(p) => p.clone(),
-            None => return,
-        };
-        let is_declared = self
-            .declared_constants
-            .get(&pkg)
-            .is_some_and(|set| set.contains(name));
-        if is_declared {
-            self.add_bound_ref(
-                RefKind::FunctionCall,
-                node_to_span(node),
-                name.to_string(),
-                AccessKind::Read,
-                Some(crate::model::file_analysis::RefBinding::Function { package: pkg }),
-            );
-            return;
-        }
-        // A bareword naming an in-scope sub IS a call — Perl prefers
-        // the defined sub over the class-name reading (`get_config->`
-        // calls get_config()), so `my $x = get_config;` and the deref
-        // base in `get_config->{host}` deserve the full function
-        // treatment: hover, goto-def, references, rename, semantic
-        // tokens. `resolve_call_package` is the one seam for "whose
-        // sub is this" (enclosing package, then imports) — no pin, no
-        // ref, so unresolvable barewords (filehandles, prototypes'
-        // leftovers) stay untouched.
-        if let Some(owner) = self.resolve_call_package(name, node.start_position()) {
-            self.add_bound_ref(
-                RefKind::FunctionCall,
-                node_to_span(node),
-                name.to_string(),
-                AccessKind::Read,
-                Some(crate::model::file_analysis::RefBinding::Function { package: owner }),
-            );
+        let Some(pkg) = self.current_package.clone() else { return };
+        // Pinned as `name()` is: a constant or sub this package declares,
+        // else what an import row binds the name to. The word is recorded
+        // whether or not anything is declared yet — a sub a plugin pattern
+        // declares, one another file declares, one a bare `use` exports —
+        // and whether it is a call is resolution's answer, with the index.
+        let owner = if self.declared_constants.get(&pkg).is_some_and(|set| set.contains(name)) {
+            Some(pkg)
         } else {
-            let span = node_to_span(node);
-            self.deferred_barewords.push(DeferredBareword {
-                name: name.to_string(),
-                package: pkg,
-                span,
-                scope: self.current_scope(),
-                evaluated_before: self.evaluated_before_span(span),
-            });
-        }
-    }
-
-    /// The deferred barewords that name a sub of their package now that the
-    /// plugins' pattern emissions are in: each earns the `FunctionCall` ref
-    /// the walk would have given it, in the scope it was written in.
-    pub(super) fn resolve_deferred_barewords(&mut self) {
-        for d in std::mem::take(&mut self.deferred_barewords) {
-            if self.callables_declared(Some(d.package.as_str()), &d.name).is_empty() {
-                continue;
-            }
-            self.refs.push(Ref {
-                kind: RefKind::FunctionCall,
-                span: d.span,
-                scope: d.scope,
-                target_name: d.name,
-                access: AccessKind::Read,
-                binding: Some(crate::model::file_analysis::RefBinding::Function { package: d.package }),
-                folded_from: None,
-                arg_count: None,
-                evaluated_before: d.evaluated_before,
-            });
-        }
+            self.resolve_call_package(name, node.start_position())
+        };
+        self.add_bareword_ref(
+            node_to_span(node),
+            name.to_string(),
+            owner.map(|package| crate::model::file_analysis::RefBinding::Function { package }),
+        );
     }
 
     /// Register a single `use constant` name as a parameterless Sub symbol.

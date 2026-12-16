@@ -708,8 +708,7 @@ sub retry {
     );
 }
 
-/// Regression: a bareword that is NOT a declared constant gets no spurious
-/// constant-usage ref.
+/// Regression: a bareword that is NOT a declared constant is no call.
 #[test]
 fn non_constant_bareword_gets_no_const_ref() {
     let src = r#"
@@ -722,10 +721,11 @@ sub run {
 "#;
     let fa = build_fa(src);
     assert!(
-        !fa.refs()
+        fa.refs()
             .iter()
-            .any(|r| r.target_name == "SOME_OTHER"),
-        "a non-constant bareword must not get a constant-usage ref"
+            .filter(|r| r.target_name == "SOME_OTHER")
+            .all(|r| !fa.bareword_is_call(r, None)),
+        "a non-constant bareword must not read as a constant usage"
     );
 }
 

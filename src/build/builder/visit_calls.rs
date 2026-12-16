@@ -988,6 +988,7 @@ impl<'a> Builder<'a> {
                 folded_from: None,
                 arg_count: None,
                 evaluated_before: self.evaluated_before_span(span),
+                bareword: false,
             });
         }
     }

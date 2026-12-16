@@ -482,9 +482,8 @@ impl FrameworkPlugin for ThrowerPlugin {
 }
 
 /// A bare `throw_io;` names the sub a pattern emission declared, although
-/// the walk reached it before the emission: it earns the same
-/// `FunctionCall` ref as `throw_io()`. Only in the package the sub was
-/// declared in.
+/// the walk reached it before the emission: it resolves as `throw_io()`
+/// does, to that sub. Only in the package the sub was declared in.
 #[test]
 fn bare_call_of_a_pattern_declared_sub_is_a_function_call() {
     let mut reg = PluginRegistry::new();
@@ -500,14 +499,12 @@ fn bare_call_of_a_pattern_declared_sub_is_a_function_call() {
     let calls: Vec<(usize, Option<String>)> = fa
         .refs()
         .iter()
-        .filter(|r| r.kind == crate::model::file_analysis::RefKind::FunctionCall && r.target_name == "throw_io")
-        .map(|r| {
-            let package = match &r.binding {
-                Some(crate::model::file_analysis::RefBinding::Function { package }) => Some(package.clone()),
-                _ => None,
-            };
-            (r.span.start.row, package)
+        .filter(|r| {
+            r.kind == crate::model::file_analysis::RefKind::FunctionCall
+                && r.target_name == "throw_io"
+                && fa.bareword_is_call(r, None)
         })
+        .map(|r| (r.span.start.row, r.resolved_package().map(str::to_string)))
         .collect();
     assert!(
         calls.contains(&(2, Some("App".into()))),
@@ -520,4 +517,10 @@ fn bare_call_of_a_pattern_declared_sub_is_a_function_call() {
         "a bare word in a package without the sub is no call; got {:?}",
         calls
     );
+
+    // goto-def from the bare word lands on the declaration, as from the call.
+    let decl = fa.find_definition(tree_sitter::Point::new(3, 2), None).expect("throw_io() resolves");
+    assert_eq!(fa.find_definition(tree_sitter::Point::new(2, 2), None), Some(decl));
+    assert_eq!(fa.find_definition(tree_sitter::Point::new(5, 2), None), None, "Other's bare word names nothing");
+    assert!(fa.rename_kind_at(tree_sitter::Point::new(5, 2), None).is_none(), "Other's bare word has no identity");
 }

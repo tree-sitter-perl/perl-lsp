@@ -288,6 +288,7 @@ impl<'a> Builder<'a> {
                 folded_from: None,
                 arg_count: None,
                 evaluated_before,
+                bareword: false,
             });
         }
     }

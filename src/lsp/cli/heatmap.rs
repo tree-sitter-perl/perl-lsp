@@ -118,6 +118,7 @@ fn heatmap_symbol_row(
                     | RefKind::MethodCall { .. }
                     | RefKind::DispatchCall { .. }
             ) && within(&sym.span, &r.span)
+                && analysis.bareword_is_call(r, Some(routing_idx))
             {
                 callees.insert(r.unqualified_target_name(analysis.names()));
             }

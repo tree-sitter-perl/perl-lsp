@@ -707,6 +707,7 @@ impl<'a> Builder<'a> {
                 folded_from: None,
                 arg_count: None,
                 evaluated_before: self.evaluated_before(key_elem.node()),
+                bareword: false,
             });
         }
     }
@@ -876,6 +877,7 @@ impl<'a> Builder<'a> {
             folded_from: None,
             arg_count: None,
             evaluated_before: self.evaluated_before(node),
+            bareword: false,
         });
     }
 

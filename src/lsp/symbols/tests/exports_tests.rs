@@ -717,6 +717,26 @@ fn bare_use_binds_export_default_no_fp_and_gd_resolves() {
     assert!(gd_resolves(src, "always_here", &idx), "goto-def resolves @EXPORT name");
 }
 
+/// A bare word is a call only where its name resolves: one a bare `use`
+/// exports colors as a function and binds; one nothing declares (a
+/// filehandle, a stray word) is neither an unresolved call nor a function.
+#[test]
+fn bare_word_is_never_an_unresolved_call() {
+    let idx = modx_index();
+    let src = "use ModX;\nmy $x = always_here;\nopen(FH, '<', 'f');\nmy $y = STRAY;\n";
+    for name in ["always_here", "FH", "STRAY"] {
+        assert!(!flags_fn(src, name, &idx), "{name} is not an unresolved call");
+    }
+    let analysis = parse_analysis(src);
+    let tokens = analysis.semantic_tokens(Some(&idx));
+    let colored = |name: &str| {
+        let r = analysis.refs().iter().find(|r| r.target_name == name).expect(name);
+        tokens.iter().any(|t| t.span == r.span)
+    };
+    assert!(colored("always_here"), "an exported sub's bare word is a function");
+    assert!(!colored("STRAY") && !colored("FH"), "a word that calls nothing gets no token");
+}
+
 /// JSON::PP's exact export header: `use Exporter ()` + BEGIN-block @ISA +
 /// top-level `our @EXPORT = qw(...)`. A dual-life core module resolved from
 /// @INC rides the DEPENDENCY cache, so the bare-use default surface must

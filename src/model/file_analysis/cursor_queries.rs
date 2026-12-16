@@ -1013,15 +1013,13 @@ impl FileAnalysis {
     }
 
     /// Resolve the package a walk-time-unresolved bare call
-    /// (no `Function` binding) actually targets, by asking which `use`d
-    /// module binds the name. A bare `use Bank;` auto-imports `Bank`'s
-    /// `@EXPORT` — a fact only the index knows, so the single-file walk left
-    /// the call unpinned. The lazy re-resolution seam method dispatch
-    /// (an unstamped `Method` binding) and deferred hash-key owners already
-    /// use: where the index is in hand at query time, recover what the
-    /// single-file builder couldn't. Returns the module the call resolves to,
-    /// or `None` when no imported module binds the name (genuinely local /
-    /// builtin / unresolved).
+    /// (no `Function` binding) actually targets: the `use`d module that
+    /// binds the name (a bare `use Bank;` auto-imports `Bank`'s `@EXPORT`),
+    /// else the namespace the call is written in, when another file declares
+    /// the name there. Both are facts only the index knows, so the
+    /// single-file walk left the call unpinned. The lazy re-resolution seam
+    /// method dispatch (an unstamped `Method` binding) and deferred hash-key
+    /// owners already use. `None` when neither holds (builtin / unresolved).
     pub fn deferred_call_package(
         &self,
         call_ref: &Ref,
@@ -1036,7 +1034,15 @@ impl FileAnalysis {
             return None;
         }
         let name = call_ref.unqualified_target_name(self.names());
-        self.imported_callable(name, call_ref.span.start, module_index?).map(|(module, _)| module)
+        if let Some((module, _)) =
+            module_index.and_then(|idx| self.imported_callable(name, call_ref.span.start, idx))
+        {
+            return Some(module);
+        }
+        // The namespace a free name binds in, never an enclosing class:
+        // a bare call in a method body names no method.
+        let package = self.import_scope_at(call_ref.span.start).package();
+        (!package.is_empty() && self.declares_callable(package, name, module_index)).then(|| package.to_string())
     }
 
     /// The cross-file-facing view of the field group at `point`: the
@@ -1182,6 +1188,10 @@ impl FileAnalysis {
                     })
                 }
                 RefKind::FunctionCall | RefKind::ImportedName => {
+                    // A bare word that calls nothing names no callable.
+                    if !self.bareword_is_call(r, module_index) {
+                        return None;
+                    }
                     // A CORE-bound ref is a builtin call keyword (`shift`,
                     // `keys`, ...). It has an identity — the in-file
                     // occurrence union serves highlights/references — but no

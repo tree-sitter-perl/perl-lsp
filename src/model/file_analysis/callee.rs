@@ -480,6 +480,37 @@ impl FileAnalysis {
             })
         })
     }
+
+    /// Whether `r` calls something. A ref written as a call does; a bare
+    /// word (`Ref::bareword`) does when its name resolves to a callable:
+    /// one the package its name resolves into declares, here or in another
+    /// file, one imported into the package it is written in, or a keyword
+    /// a `use` installed there. A bare word naming none is no call — a
+    /// filehandle, a class name, a string — and no reader treats it as one.
+    pub fn bareword_is_call(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> bool {
+        if !r.bareword {
+            return true;
+        }
+        let name = r.unqualified_target_name(self.names());
+        if let Some(package) = r.resolved_package() {
+            if self.declares_callable(package, name, index) {
+                return true;
+            }
+            if split_qualified(&r.target_name, self.names()).0.is_some() {
+                return false;
+            }
+        }
+        let scope = self.import_scope_at(r.span.start);
+        self.imports.binding(scope, name).is_some()
+            || self.imports.keyword(scope, name)
+            || self.deferred_call_package(r, index).is_some()
+    }
+
+    /// Whether `package` declares a callable `name`, here or in a file the
+    /// index holds.
+    pub(super) fn declares_callable(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> bool {
+        self.packaged_callee(package, name, index).at.is_some()
+    }
 }
 
 impl FileAnalysis {

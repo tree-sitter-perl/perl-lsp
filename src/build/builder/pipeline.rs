@@ -453,7 +453,6 @@ fn build_once(
         glob_aliases: Vec::new(),
         var_decls: std::collections::HashMap::new(),
         declared_constants: std::collections::HashMap::new(),
-        deferred_barewords: Vec::new(),
         export_member_sites: Vec::new(),
         export: Vec::new(),
         export_ok: Vec::new(),
@@ -626,8 +625,6 @@ fn build_once(
     // flush below so pattern emissions ride the same machinery as
     // walk-interleaved hook emissions.
     bphase!("pattern_dispatch", b.dispatch_pattern_plugins());
-    // A bare `throw_io;` naming a sub a pattern emission just declared.
-    b.resolve_deferred_barewords();
     b.link_topic_route_bases();
     // After every walk- and pattern-time parent, so the framework base
     // is the MRO's last stop, behind the package's roles.

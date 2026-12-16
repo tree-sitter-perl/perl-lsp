@@ -1086,6 +1086,9 @@ pub(super) fn collect_from_analysis(
                 let Some(scope) = callable_scope_for_refs.as_ref() else {
                     continue;
                 };
+                if !analysis.bareword_is_call(r, module_index) {
+                    continue;
+                }
                 // Under Hierarchy a bare call into ANY family class matches (the
                 // whole override family); Dispatch keeps the strict single
                 // scope. A bare imported call the single-file walk couldn't pin

@@ -492,6 +492,9 @@ impl FileAnalysis {
                     tokens.push(PerlSemanticToken { span: r.span, token_type, modifiers: mods });
                 }
                 RefKind::FunctionCall | RefKind::ImportedName => {
+                    if !self.bareword_is_call(r, module_index) {
+                        continue;
+                    }
                     // Constant usages color like the decl; framework DSL keywords → macro.
                     let is_const = r.resolved_package().map_or(false, |pkg| {
                         constant_names.contains(&(pkg, r.unqualified_target_name(self.names())))

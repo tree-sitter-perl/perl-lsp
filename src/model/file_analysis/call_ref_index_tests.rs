@@ -140,6 +140,7 @@ fn equal_span_first_write_wins() {
         folded_from: None,
         arg_count: None,
         evaluated_before: None,
+        bareword: false,
     };
     let fa = FileAnalysis::new(crate::model::file_analysis::FileAnalysisParts {
         scopes: vec![Scope {
