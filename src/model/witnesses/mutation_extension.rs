@@ -136,17 +136,18 @@ pub(super) fn read_from_store(t: InferredType, order: &dyn crate::model::file_an
 }
 
 /// Whether a place holding `t` lays its part writes over it: some value it
-/// may be is a shape, or, when a write there adds to it (`adds`: one that
-/// is not an escape, which only opens what it finds), a pass still being
-/// solved, or nothing at all, which the write vivifies. A value that may be
-/// anything (`x|…`) already holds what a write vivifies from nothing, so its
-/// absence lays nothing. Upward-closed in the join on meanings, where `x|…`
-/// is the top: a value that grew reads at least what it read with the
-/// writes laid.
+/// may be is a shape; a pass still being solved, which may become one (an
+/// escape too: it opens what the pass settles to, so it goes into the pass);
+/// or, when a write there adds to it (`adds`: one that is not an escape,
+/// which only opens what it finds), nothing at all, which the write
+/// vivifies. A value that may be anything (`x|…`) already holds what a write
+/// vivifies from nothing, so its absence lays nothing. Upward-closed in the
+/// join on meanings, where `x|…` is the top: a value that grew reads at
+/// least what it read with the writes laid.
 pub(crate) fn lays_writes(t: &InferredType, adds: impl Fn() -> bool) -> bool {
     let arms = t.receiver_arms();
-    arms.iter().any(|a| written_as_shape(a).is_some())
-        || ((arms.iter().any(InferredType::is_pending) || t.may_be_absent() || t.receiver_is_open()) && adds())
+    arms.iter().any(|a| written_as_shape(a).is_some() || a.is_pending())
+        || ((t.may_be_absent() || t.receiver_is_open()) && adds())
 }
 
 /// The shape a write on `t` grows: a shape itself, or `ArrayRef`, the list

@@ -291,10 +291,9 @@ struct Builder<'a> {
     /// addresses, with the plugin stating it.
     callback_contracts: std::collections::HashMap<String, Vec<(String, plugin::CallbackContract)>>,
     method_or_helper_subs: Vec<MethodOrHelperSub>,
-    /// Each straight-line or conditional `shift` of `@_` the walk saw, in
-    /// source order: `(sub scope, point after it, conditional)`, replayed
-    /// by `seed_arg_window`.
-    arg_head_consumes: Vec<(ScopeId, Point, bool)>,
+    /// Each `shift` of `@_` the walk saw, in source order: `(sub scope,
+    /// point after it, the arms it lies in)`, replayed by `seed_arg_window`.
+    arg_head_consumes: Vec<(ScopeId, Point, Vec<control::ArmAround>)>,
     /// The argument windows the walk saw a head for (a declared invocant):
     /// `(sub scope, where the window opens, its values)`, laid with the
     /// rest by `seed_arg_windows`.
@@ -618,11 +617,9 @@ struct Builder<'a> {
     /// for a rebind.
     part_writes: Vec<(Node<'a>, String)>,
 
-    /// Each call that may write a scalar it is handed: the call, the
-    /// variable, the place and the weak arm laid at the call.
-    /// `assemble_joins` lays the arm again where each pass of a loop
-    /// around the call starts.
-    call_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Place, crate::model::witnesses::WitnessPayload)>,
+    /// Each call that may write a scalar it is handed, with the variable
+    /// and what it binds to: `assemble_joins` joins it as it joins a rebind.
+    call_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Binding)>,
 
     /// Per-role `requires` lists. Flushed into
     /// `FileAnalysis.role_requires`.

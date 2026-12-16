@@ -1633,6 +1633,12 @@ impl ProjectionStep {
                 InferredType::Sequence(seq) => !seq.element_at(*i, order).is_known(),
                 other => bare(other),
             },
+            // A list assignment's `n`-th target off a list whose `n`-th value
+            // nothing types (`my ($fh) = cond ? ($x, 1) : ()`).
+            ProjectionStep::Slot(n) => match t.without_hope().spread(order) {
+                Some(seq) => !seq.element_at(*n as i32, order).is_known(),
+                None => matches!(t.without_hope(), InferredType::Unknown),
+            },
             _ => false,
         }
     }

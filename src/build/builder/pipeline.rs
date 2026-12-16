@@ -945,12 +945,18 @@ impl<'a> Builder<'a> {
     pub(crate) fn binding_of(&self, name: &str, at: Point, scope: ScopeId) -> (crate::model::file_analysis::Binding, ScopeId) {
         use crate::model::file_analysis::Binding;
         let binding = self.binding_key_in(name, at, scope);
-        let home = match &binding {
+        let home = self.home_of(&binding, scope);
+        (binding, home)
+    }
+
+    /// The scope `binding`, named from `scope`, lives in.
+    pub(crate) fn home_of(&self, binding: &crate::model::file_analysis::Binding, scope: ScopeId) -> ScopeId {
+        use crate::model::file_analysis::Binding;
+        match binding {
             Binding::Lexical(sym) | Binding::Receiver(sym) => self.symbols[sym.0 as usize].scope,
             Binding::Arguments(callable) => *callable,
             Binding::Package(..) => crate::model::file_analysis::outermost_scope(&self.scopes, scope),
-        };
-        (binding, home)
+        }
     }
 
     pub(super) fn push_type_constraint_from(
