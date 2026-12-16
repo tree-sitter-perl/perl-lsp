@@ -1286,6 +1286,25 @@ fn fold_memo_probe(
     Ok(cached)
 }
 
+/// Whether `q` is answered already, in this query's memo or the fold memo,
+/// so asking it is one hit and walks nothing. A look only: nothing is
+/// charged or replayed, and an entry the asker could not take reads as held
+/// all the same (the ask then walks, which is the order this only guides).
+fn answer_held(bag: &WitnessBag, q: &ReducerQuery, state: &QueryState) -> bool {
+    let key = visited_key(bag, q);
+    if state.on_path(&key) {
+        return false;
+    }
+    if state.memo.contains_key(&(key.clone(), q.keyed().args_key())) {
+        return true;
+    }
+    let Some(stamp) = fold_memo_stamp(bag, q) else { return false };
+    let mut bagless = key;
+    bagless.0 = 0;
+    let fk = fold_memo_key(bagless, q);
+    with_current_memo(&stamp, |memo| memo.get(&MemoKey::Fold(fk)).is_some_and(|e| matches!(e.0, MemoAnswer::Reduced(_)))).unwrap_or(false)
+}
+
 thread_local! {
     /// The places whose call chains `read_call_chain_earliest_first` is
     /// reading on this thread.
@@ -6178,6 +6197,12 @@ impl ReducerRegistry {
             return;
         }
         let whole = WitnessAttachment::Place(Box::new(place.clone()));
+        let ask = |p: Point| asked_from(Some(q), &whole, ctx).at(Some(ReadPoint::position(p)));
+        // Only the part of the chain no earlier read answered is read again:
+        // the nearest held point answers for everything before it.
+        if answer_held(bag, &ask(at), state) {
+            return;
+        }
         let mut chain: Vec<Point> = Vec::new();
         loop {
             let Some(live) = bag.live_at(&whole, at) else { break };
@@ -6193,6 +6218,9 @@ impl ReducerRegistry {
             });
             match before {
                 Some(b) if b < at => {
+                    if answer_held(bag, &ask(b), state) {
+                        break;
+                    }
                     chain.push(b);
                     at = b;
                 }
