@@ -88,21 +88,30 @@ pub(crate) fn emit_mutation_extension_witnesses(
 pub(super) struct SpanIndex {
     starts: Vec<Point>,
     region_ends: Vec<Point>,
+    regions: Vec<(Point, Point)>,
 }
 
 impl SpanIndex {
     pub(super) fn of<'a>(others: impl Iterator<Item = &'a Witness>) -> Self {
         let mut starts = Vec::new();
         let mut region_ends = Vec::new();
+        let mut regions = Vec::new();
         for w in others {
             starts.push(w.span.start);
             if w.span.start != w.span.end {
                 region_ends.push(w.span.end);
+                regions.push((w.span.start, w.span.end));
             }
         }
         starts.sort();
         region_ends.sort();
-        SpanIndex { starts, region_ends }
+        SpanIndex { starts, region_ends, regions }
+    }
+
+    /// The last end, at or before `upto`, of a region holding at `at`: past
+    /// it the value standing at `at` (a narrowing, a held write) is gone.
+    pub(super) fn last_closed(&self, at: Point, upto: Point) -> Option<Point> {
+        self.regions.iter().filter(|&&(s, e)| s <= at && at < e && e <= upto).map(|&(_, e)| e).max()
     }
 
     /// Did the value standing at the place move between two of its writes

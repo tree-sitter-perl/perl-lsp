@@ -18,7 +18,7 @@ fn branch(span: Span, cond: Span, arms: &[(Span, bool)]) -> Construct {
 }
 
 fn after(plan: &JoinPlan<'_>, c: &Construct) -> Vec<JoinArm> {
-    let joins = plan.branch_joins(c, None, sp((0, 0), (99, 0)), c.span, &[]);
+    let joins = plan.branch_joins(c, None, sp((0, 0), (99, 0)), c.span, Writes::NONE);
     joins.into_iter().find(|j| j.role == JoinRole::After).expect("a join past it").arms
 }
 
@@ -80,7 +80,7 @@ fn looped(span: Span, cond: Option<Span>, body: Span, label: Option<u32>) -> Con
 }
 
 fn joined(plan: &JoinPlan<'_>, c: &Construct, role: JoinRole) -> Vec<Point> {
-    let joins = plan.loop_joins(c, None, &[]);
+    let joins = plan.loop_joins(c, None, Writes::NONE);
     joins.into_iter().find(|j| j.role == role).map_or_else(Vec::new, |j| j.arms.into_iter().map(|a| a.at).collect())
 }
 
@@ -151,7 +151,7 @@ fn a_write_past_the_branch_that_ends_a_body_ends_the_pass() {
     };
     let head = |v: &ControlView, tokens: Span| {
         let plan = JoinPlan::new(v);
-        let joins = plan.loop_joins(&v.constructs[0], None, &[Written { at: end, tokens }]);
+        let joins = plan.loop_joins(&v.constructs[0], None, Writes::of(&[Written { at: end, tokens }]));
         let arms = joins.into_iter().find(|j| j.role == JoinRole::Head).expect("a head").arms;
         arms.into_iter().map(|a| a.at).collect::<Vec<_>>()
     };
