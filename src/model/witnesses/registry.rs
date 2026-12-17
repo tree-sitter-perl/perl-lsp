@@ -2557,6 +2557,7 @@ impl QueryState {
         }
         self.settled.extend(auxes.iter().cloned());
         close_live(&auxes, closing.order);
+        self.close_deferred_closed(closing);
         let names: Vec<u32> = auxes.iter().map(|(k, _)| *k).collect();
         let mut holders: Vec<u32> = names.iter().flat_map(|k| self.holders.remove(k).unwrap_or_default()).collect();
         holders.sort_unstable();
@@ -2584,6 +2585,30 @@ impl QueryState {
         let now = crate::model::file_analysis::close_passes(&auxes, &values, &naming, closing.order);
         let outer: Vec<u32> = auxes.iter().filter_map(|(_, b)| b.as_ref()).flat_map(InferredType::passes_named).collect();
         self.settle_holders(&held, now, closing, &outer);
+    }
+
+    /// Solve each frame set aside whose equation, once the names just
+    /// closed were read into it, names nothing but itself: its value is its
+    /// body, or the body's μ where it names itself.
+    fn close_deferred_closed(&mut self, closing: &Closing) {
+        use super::solver::engine as eng;
+        let closed = eng::deferred_closed();
+        if closed.is_empty() {
+            return;
+        }
+        let names: Vec<u32> = closed.iter().map(|(k, _)| *k).collect();
+        eng::forget_aux(&names);
+        let values: Vec<(u32, Option<InferredType>)> = closed
+            .into_iter()
+            .map(|(k, body)| {
+                let v = match body.passes_named().is_empty() {
+                    true => Some(body),
+                    false => crate::model::file_analysis::close_pass(k, Some(&body), &[], &Default::default(), closing.order).value,
+                };
+                (k, v)
+            })
+            .collect();
+        self.close_aux_over(values, closing);
     }
 
     fn close_pass_over(
