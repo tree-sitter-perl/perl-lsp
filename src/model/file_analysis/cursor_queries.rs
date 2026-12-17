@@ -99,7 +99,7 @@ impl FileAnalysis {
     pub fn find_definition(&self, point: Point, module_index: Option<&dyn CrossFileLookup>) -> Option<Span> {
         // 1. Check if cursor is on a ref
         if let Some(r) = self.ref_at(point) {
-            match &r.kind {
+            match self.resolved_kind(r, module_index) {
                 RefKind::Variable => {
                     // A `Mention` is no definition: the global is declared
                     // elsewhere, if anywhere (the adapter's cross-file arm).
@@ -214,7 +214,7 @@ impl FileAnalysis {
                     // hash-key def at the same span).
                     return None;
                 }
-                RefKind::DispatchCall { .. } => {}
+                RefKind::DispatchCall { .. } | RefKind::Bareword => {}
             }
         }
 
@@ -353,7 +353,7 @@ impl FileAnalysis {
             let sym_package = sym.package.clone();
             for r in self.refs() {
                 if r.resolved_symbol().is_some() { continue; }
-                match (&r.kind, &sym.kind) {
+                match (self.resolved_kind(r, module_index), &sym.kind) {
                         (RefKind::FunctionCall | RefKind::ImportedName, SymKind::Sub) => {
                             // Match the bare callable name so qualified call
                             // sites (`Foo::baz()`, target_name "Foo::baz")
@@ -1025,7 +1025,7 @@ impl FileAnalysis {
         call_ref: &Ref,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<String> {
-        if !matches!(call_ref.kind, RefKind::FunctionCall) || call_ref.binding.is_some() {
+        if !matches!(call_ref.kind, RefKind::FunctionCall | RefKind::Bareword) || call_ref.binding.is_some() {
             return None;
         }
         // Qualified calls (`Foo::bar`) pin at build time; only truly-bare
@@ -1175,7 +1175,7 @@ impl FileAnalysis {
 
     pub fn rename_kind_at(&self, point: Point, module_index: Option<&dyn CrossFileLookup>) -> Option<RenameKind> {
         if let Some(r) = self.ref_at(point) {
-            match &r.kind {
+            match self.resolved_kind(r, module_index) {
                 // The language owns a spelled receiver's name (`$this`).
                 RefKind::Variable if r.receiver_method().is_some() => return None,
                 RefKind::Variable | RefKind::ContainerAccess => return Some(RenameKind::Variable),
@@ -1188,10 +1188,6 @@ impl FileAnalysis {
                     })
                 }
                 RefKind::FunctionCall | RefKind::ImportedName => {
-                    // A bare word that calls nothing names no callable.
-                    if !self.bareword_is_call(r, module_index) {
-                        return None;
-                    }
                     // A CORE-bound ref is a builtin call keyword (`shift`,
                     // `keys`, ...). It has an identity — the in-file
                     // occurrence union serves highlights/references — but no
@@ -1271,7 +1267,7 @@ impl FileAnalysis {
                 }
                 // Unresolved DispatchCall — owner couldn't be determined
                 // at build time, so rename can't safely scope.
-                RefKind::DispatchCall { .. } => return None,
+                RefKind::DispatchCall { .. } | RefKind::Bareword => return None,
             }
         }
         if let Some(sym) = self.symbol_at(point) {
@@ -1396,7 +1392,7 @@ impl FileAnalysis {
         }
         for r in self.refs() {
             if r.target_name != old_name { continue; }
-            match &r.kind {
+            match self.resolved_kind(r, module_index) {
                 RefKind::FunctionCall | RefKind::ImportedName => {
                     if r.resolved_package() == scope.as_deref() {
                         edits.push((r.span, new_name.to_string()));

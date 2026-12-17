@@ -478,7 +478,7 @@ impl FileAnalysis {
             if matches!(r.access, AccessKind::Declaration) {
                 continue;
             }
-            match &r.kind {
+            match self.resolved_kind(r, module_index) {
                 RefKind::Variable | RefKind::ContainerAccess => {
                     let sigil = r.target_name.chars().next().unwrap_or('$');
                     let is_self = r
@@ -492,9 +492,6 @@ impl FileAnalysis {
                     tokens.push(PerlSemanticToken { span: r.span, token_type, modifiers: mods });
                 }
                 RefKind::FunctionCall | RefKind::ImportedName => {
-                    if !self.bareword_is_call(r, module_index) {
-                        continue;
-                    }
                     // Constant usages color like the decl; framework DSL keywords → macro.
                     let is_const = r.resolved_package().map_or(false, |pkg| {
                         constant_names.contains(&(pkg, r.unqualified_target_name(self.names())))
@@ -538,6 +535,8 @@ impl FileAnalysis {
                     // same visual weight as other named members of a class.
                     tokens.push(PerlSemanticToken { span: r.span, token_type: TOK_PROPERTY, modifiers: 0 });
                 }
+                // A bare word that calls nothing: a filehandle, a class, a string.
+                RefKind::Bareword => {}
             }
         }
 

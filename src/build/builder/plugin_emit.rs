@@ -486,7 +486,6 @@ impl<'a> Builder<'a> {
                     folded_from: None,
                     arg_count: None,
                     evaluated_before: self.evaluated_before_span(span),
-                    bareword: false,
                 });
             }
             plugin::EmitAction::Handler {
@@ -566,7 +565,6 @@ impl<'a> Builder<'a> {
                     folded_from: None,
                     arg_count: None,
                     evaluated_before: self.evaluated_before_span(span),
-                    bareword: false,
                 });
                 if let Some(c) = invocant_class {
                     self.method_call_invocant.insert(ref_idx, c);
@@ -598,7 +596,6 @@ impl<'a> Builder<'a> {
                         folded_from: None,
                         arg_count: None,
                         evaluated_before: self.evaluated_before_span(span),
-                        bareword: false,
                     });
                 }
             }

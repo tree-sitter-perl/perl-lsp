@@ -612,7 +612,7 @@ sub _attempt { return 1 }
         .iter()
         .filter(|r| {
             r.target_name == "MAX_RETRIES"
-                && matches!(&r.kind, RefKind::FunctionCall)
+                && fa.is_function_call(r, None)
                     && r.resolved_package() == Some("QA::C")
         })
         .collect();
@@ -649,7 +649,7 @@ sub run {
             .iter()
             .filter(|r| {
                 r.target_name == name
-                    && matches!(&r.kind, RefKind::FunctionCall { .. })
+                    && fa.is_function_call(r, None)
             })
             .count();
         assert_eq!(n, 1, "{name} usage should ref the block-form const def");
@@ -680,7 +680,7 @@ sub retry {
         .ref_at(usage_pt)
         .expect("a ref should sit on the constant usage");
     assert_eq!(r.target_name, "MAX_RETRIES");
-    assert!(matches!(r.kind, RefKind::FunctionCall { .. }));
+    assert!(fa.is_function_call(r, None));
 
     let store = OpenDocs::new();
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
@@ -724,7 +724,7 @@ sub run {
         fa.refs()
             .iter()
             .filter(|r| r.target_name == "SOME_OTHER")
-            .all(|r| !fa.bareword_is_call(r, None)),
+            .all(|r| !fa.is_function_call(r, None)),
         "a non-constant bareword must not read as a constant usage"
     );
 }

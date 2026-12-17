@@ -629,10 +629,9 @@ impl<'a> Builder<'a> {
     }
 
     /// Record a value-position bareword (`throw_io;`, `MAX_RETRIES`,
-    /// `Pkg::NAME`, `STDERR`) as the `FunctionCall` it is when its name
-    /// resolves to a callable, marked `Ref::bareword`: it resolves like
-    /// `throw_io()` does, post-walk and with the index, and what resolves
-    /// nowhere is no call (`FileAnalysis::bareword_is_call`).
+    /// `Pkg::NAME`, `STDERR`) as a `RefKind::Bareword`, pinned as
+    /// `throw_io()` would be. Whether it calls is resolution's answer, with
+    /// the index (`FileAnalysis::resolved_kind`).
     pub(super) fn visit_const_usage(&mut self, node: Node<'a>) {
         let name = match node.utf8_text(self.source) {
             Ok(t) => t,

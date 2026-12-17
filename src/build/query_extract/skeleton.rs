@@ -1473,7 +1473,6 @@ impl SkeletonAnalysis {
                 folded_from: None,
                 arg_count: None,
                 evaluated_before: None,
-                bareword: false,
             });
         }
         for super::VarRead { name, scope: read_scope, span: value_span, token: read_span, expr, written, arg_keys } in &self.var_reads {
@@ -1515,7 +1514,6 @@ impl SkeletonAnalysis {
                     folded_from: None,
                     arg_count: None,
                     evaluated_before: None,
-                    bareword: false,
                     })
                 }
                 None => unresolved_reads.push((name.clone(), *read_scope, *read_span, arg_keys)),
@@ -1568,7 +1566,6 @@ impl SkeletonAnalysis {
                     folded_from: None,
                     arg_count: None,
                     evaluated_before: None,
-                    bareword: false,
                 });
             }
         }
@@ -1803,7 +1800,6 @@ impl SkeletonAnalysis {
                     folded_from: None,
                     arg_count: r.arg_count,
                     evaluated_before: None,
-                    bareword: false,
                 }, r))
             })
             .collect();
@@ -1825,7 +1821,6 @@ impl SkeletonAnalysis {
                     folded_from: None,
                     arg_count: None,
                     evaluated_before: None,
-                    bareword: false,
                 });
             }
         }
@@ -1878,7 +1873,6 @@ impl SkeletonAnalysis {
                 folded_from: None,
                 arg_count: None,
                 evaluated_before: None,
-                bareword: false,
             });
         }
         let base = refs.len();
@@ -1899,7 +1893,6 @@ impl SkeletonAnalysis {
                     folded_from: None,
                     arg_count: None,
                     evaluated_before: None,
-                    bareword: false,
                 });
             }
         }
@@ -1977,7 +1970,6 @@ impl SkeletonAnalysis {
                         folded_from: None,
                         arg_count: None,
                         evaluated_before: None,
-                        bareword: false,
                     });
                 }
             }

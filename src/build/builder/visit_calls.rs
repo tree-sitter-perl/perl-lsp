@@ -988,7 +988,6 @@ impl<'a> Builder<'a> {
                 folded_from: None,
                 arg_count: None,
                 evaluated_before: self.evaluated_before_span(span),
-                bareword: false,
             });
         }
     }
@@ -1018,7 +1017,7 @@ impl<'a> Builder<'a> {
         }
         let mut pins: Vec<(usize, String)> = Vec::new();
         for (i, r) in self.refs.iter().enumerate() {
-            if !matches!(r.kind, RefKind::FunctionCall) || r.binding.is_some() {
+            if !matches!(r.kind, RefKind::FunctionCall | RefKind::Bareword) || r.binding.is_some() {
                 continue;
             }
             if crate::model::file_analysis::split_qualified(&r.target_name, &crate::model::conventions::PERL_SPELLINGS).0.is_some() {

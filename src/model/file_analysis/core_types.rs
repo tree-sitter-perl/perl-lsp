@@ -2363,13 +2363,6 @@ pub struct Ref {
     /// read through `read_point`. Boxed: few refs carry one.
     #[serde(default)]
     pub evaluated_before: Option<Box<Span>>,
-    /// A `FunctionCall` written as a bare word in value position
-    /// (`throw_io;`, `STDERR`), with no call syntax: it calls what its name
-    /// resolves to, and when nothing resolves it is no call at all (a
-    /// filehandle, a class name, a string). The build records the word;
-    /// `FileAnalysis::bareword_is_call` answers, with the index.
-    #[serde(default)]
-    pub bareword: bool,
 }
 
 pub use crate::model::conventions::{name_match_key, split_qualified};
@@ -2561,7 +2554,7 @@ impl Ref {
     /// the constant table. `None` for a ref that names no free name.
     pub fn free_name_table(&self) -> Option<super::NameTable> {
         match self.kind {
-            RefKind::FunctionCall | RefKind::ImportedName => Some(super::NameTable::Function),
+            RefKind::FunctionCall | RefKind::ImportedName | RefKind::Bareword => Some(super::NameTable::Function),
             RefKind::Constant => Some(super::NameTable::Constant),
             _ => None,
         }
@@ -2708,9 +2701,10 @@ impl Ref {
             RefKind::FieldAccess { .. } => 7,
             RefKind::ImportedName => 8,
             RefKind::Constant => 9,
+            RefKind::Bareword => 10,
         };
         let (qual_kind, qual): (u8, Option<String>) = match &self.kind {
-            RefKind::FunctionCall | RefKind::ImportedName | RefKind::Constant => {
+            RefKind::FunctionCall | RefKind::ImportedName | RefKind::Constant | RefKind::Bareword => {
                 (1, self.resolved_package().map(str::to_string))
             }
             RefKind::MethodCall { .. } | RefKind::FieldAccess { .. } => (
@@ -3302,6 +3296,16 @@ pub enum RefKind {
     /// variable declaration answers it. Kept at the END for bincode
     /// variant-index stability.
     Constant,
+    /// A bare word in value position (`throw_io;`, `MAX_RETRIES`,
+    /// `Pkg::NAME`, `STDERR`), with no call syntax, pinned through
+    /// `Ref::binding` as `throw_io()` would be. Whether it calls anything
+    /// is resolution's answer: a word that calls nothing is a filehandle,
+    /// a class name or a string. A reader that wants calls asks
+    /// `FileAnalysis::resolved_kind`, which reads a calling word as the
+    /// `FunctionCall` it is; one that matches `FunctionCall` on the raw
+    /// kind never sees a word. Kept at the END for bincode variant-index
+    /// stability.
+    Bareword,
 }
 
 /// The receiver half of a member access, whatever the member's kind — the

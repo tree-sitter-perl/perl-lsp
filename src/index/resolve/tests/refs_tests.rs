@@ -2476,12 +2476,12 @@ fn bareword_resolves_through_the_index() {
     idx.insert_workspace_for_test(consumer.clone(), parse(use_src));
 
     let fa = parse(use_src);
-    let word = |name: &str| fa.refs().iter().find(|r| r.target_name == name && r.bareword).expect(name).clone();
+    let word = |name: &str| fa.refs().iter().find(|r| r.target_name == name && r.kind == RefKind::Bareword).expect(name).clone();
     for name in ["make_account", "helper"] {
-        assert!(fa.bareword_is_call(&word(name), Some(&idx)), "{name} is a call with the index");
-        assert!(!fa.bareword_is_call(&word(name), None), "{name}'s declaration is in another file");
+        assert!(fa.is_function_call(&word(name), Some(&idx)), "{name} is a call with the index");
+        assert!(!fa.is_function_call(&word(name), None), "{name}'s declaration is in another file");
     }
-    assert!(!fa.bareword_is_call(&word("STRAY"), Some(&idx)), "a word nothing declares calls nothing");
+    assert!(!fa.is_function_call(&word("STRAY"), Some(&idx)), "a word nothing declares calls nothing");
 
     let in_consumer = |package: &str, name: &str| -> Vec<usize> {
         let target = TargetRef {

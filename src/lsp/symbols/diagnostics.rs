@@ -362,9 +362,7 @@ fn collect_diagnostics_once(
 
     let _g_fn = crate::util::ghost_stats::ScopedNs::start("diag.2_unresolved_fn_loop");
     for r in analysis.refs() {
-        // A bare word is a call only where its name resolves, so it is
-        // never an unresolved one.
-        if !matches!(r.kind, RefKind::FunctionCall { .. }) || r.bareword {
+        if !matches!(r.kind, RefKind::FunctionCall { .. }) {
             continue;
         }
         let name = &r.target_name;

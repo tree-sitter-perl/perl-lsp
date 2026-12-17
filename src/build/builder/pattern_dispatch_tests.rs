@@ -499,11 +499,7 @@ fn bare_call_of_a_pattern_declared_sub_is_a_function_call() {
     let calls: Vec<(usize, Option<String>)> = fa
         .refs()
         .iter()
-        .filter(|r| {
-            r.kind == crate::model::file_analysis::RefKind::FunctionCall
-                && r.target_name == "throw_io"
-                && fa.bareword_is_call(r, None)
-        })
+        .filter(|r| r.target_name == "throw_io" && fa.is_function_call(r, None))
         .map(|r| (r.span.start.row, r.resolved_package().map(str::to_string)))
         .collect();
     assert!(

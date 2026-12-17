@@ -402,19 +402,16 @@ impl<'a> Builder<'a> {
         self.push_ref(kind, span, target_name, access, binding, evaluated_before);
     }
 
-    /// A bare word in value position (`throw_io;`): a `FunctionCall` as if
-    /// it were written `throw_io()`, pinned the same way, whose being a call
-    /// at all is resolution's answer (`Ref::bareword`).
+    /// A bare word in value position (`throw_io;`), pinned as `throw_io()`
+    /// would be; whether it calls is resolution's answer
+    /// (`FileAnalysis::resolved_kind`).
     pub(super) fn add_bareword_ref(
         &mut self,
         span: Span,
         target_name: String,
         binding: Option<crate::model::file_analysis::RefBinding>,
     ) {
-        self.add_bound_ref(RefKind::FunctionCall, span, target_name, AccessKind::Read, binding);
-        if let Some(r) = self.refs.last_mut() {
-            r.bareword = true;
-        }
+        self.add_bound_ref(RefKind::Bareword, span, target_name, AccessKind::Read, binding);
     }
 
     fn push_ref(
@@ -436,7 +433,6 @@ impl<'a> Builder<'a> {
             folded_from: None,
             arg_count: None,
             evaluated_before,
-            bareword: false,
         });
     }
 
