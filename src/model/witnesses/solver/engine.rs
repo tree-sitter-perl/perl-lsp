@@ -67,6 +67,9 @@ pub enum AuxOp {
     /// may be answers (`SendCall::cases`), and the top where the receiver
     /// may be a value nothing types.
     Send(Box<SendCall>),
+    /// A reference taken to the base (`\@a`, `\%h` when `hash`): the same
+    /// container held by reference.
+    Reference { hash: bool },
 }
 
 /// A call whose receiver the solver holds by name. Its cases are filled
@@ -296,7 +299,7 @@ fn aux_names(a: &Aux) -> Vec<u32> {
             n.extend(call.args.iter().flat_map(InferredType::passes_named));
             n.extend(call.cases.iter().filter_map(|(_, t)| t.as_ref()).flat_map(InferredType::passes_named));
         }
-        AuxOp::Extend { value: None, .. } | AuxOp::Project(_) => {}
+        AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
     n
 }
@@ -339,6 +342,7 @@ pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
         AuxOp::Extend { .. } => "solver.aux.extend",
         AuxOp::Project(_) => "solver.aux.project",
         AuxOp::Send(_) => "solver.aux.send",
+        AuxOp::Reference { .. } => "solver.aux.reference",
     });
     AUX.with(|a| a.borrow_mut().insert(name, Aux { base, op }));
     InferredType::pending(name, None)
@@ -409,7 +413,7 @@ pub fn system_sends(name: u32, body: &InferredType) -> (Vec<(u32, SendCall)>, Re
                     call.args.iter().for_each(|t| receivers_in(t, &mut receivers));
                     sends.push((*k, *call));
                 }
-                AuxOp::Extend { value: None, .. } | AuxOp::Project(_) => {}
+                AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
             }
         }
         if let Some(b) = DEFERRED.with(|d| d.borrow().get(k).cloned()) {
@@ -602,6 +606,10 @@ pub fn document(eqs: &[Equation<'_>]) -> Result<Value, Unspelled> {
                     AuxOp::Project(step) => json!({ "project": {
                         "base": base,
                         "step": serde_json::to_value(step).map_err(|err| Unspelled::Refused(err.to_string()))?,
+                    }}),
+                    AuxOp::Reference { hash } => json!({ "project": {
+                        "base": base,
+                        "step": { "Reference": { "hash": hash } },
                     }}),
                     AuxOp::Send(call) => {
                         let mut arms = Vec::new();

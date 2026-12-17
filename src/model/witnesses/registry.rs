@@ -6868,11 +6868,25 @@ impl ReducerRegistry {
                             let strings = part(left).is_some_and(|t| t.is_string()) && part(right).is_some_and(|t| t.is_string());
                             (!strings).then_some(InferredType::Numeric)
                         }
-                        super::Composite::Reference { of, hash } => Some(
-                            part(of)
-                                .and_then(|t| t.referenced(*hash))
-                                .unwrap_or(if *hash { InferredType::HashRef } else { InferredType::ArrayRef }),
-                        ),
+                        super::Composite::Reference { of, hash } => {
+                            let rep = if *hash { InferredType::HashRef } else { InferredType::ArrayRef };
+                            // A container the solver still holds by name is
+                            // referenced by a term it applies once solved;
+                            // read now, the frame had no equation for it.
+                            fn reference(t: &InferredType, hash: bool, rep: &InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+                                use super::solver::engine as eng;
+                                match t.without_hope() {
+                                    InferredType::Pending { pass, .. } if eng::solves(*pass) && t.without_hope().is_unsolved_name() => {
+                                        eng::mint_aux(t.clone(), eng::AuxOp::Reference { hash })
+                                    }
+                                    InferredType::Union(_) => t
+                                        .join_over_arms(order, |a| Some(reference(a, hash, rep, order)))
+                                        .unwrap_or_else(|| rep.clone()),
+                                    _ => t.referenced(hash).unwrap_or_else(|| rep.clone()),
+                                }
+                            }
+                            Some(part(of).map_or_else(|| rep.clone(), |t| reference(&t, *hash, &rep, class_order(q))))
+                        }
                         super::Composite::Each { key, value, form } => {
                             use crate::model::file_analysis::{Held, KeyRest, Seq, SharedKeys};
                             let value = Held::new(part(value).unwrap_or(InferredType::Unknown));
