@@ -90,6 +90,17 @@ impl<'a> Builder<'a> {
             view.returns = self.syntax.file_nodes_of_kind(&[Kind::ReturnExpression, Kind::GotoExpression]).into_iter().map(|n| node_to_span(n.ts())).collect();
         }
         let plan = JoinPlan::new(&view);
+        // A loop that binds the topic for its passes (`for (@xs)`, `map`,
+        // `sort`) localizes it: past the loop it holds what it held before.
+        let mut localized: HashSet<(usize, Binding)> = HashSet::new();
+        for (node, start, names) in &self.topic_rebinds {
+            for name in names.iter() {
+                localized.insert((node.id(), self.binding_key_in(name, *start, self.scope_at_point(*start))));
+            }
+        }
+        let localizes = |c: &Construct, binding: &Binding| {
+            self.syntax.covering(c.span.start, c.span.end).is_some_and(|n| localized.contains(&(n.ts().id(), binding.clone())))
+        };
         // A body the parser could not read states nothing, the top.
         let effect_arms: Vec<Witness> = bodies
             .into_iter()
@@ -203,7 +214,7 @@ impl<'a> Builder<'a> {
                 }
                 let joins = match c.kind {
                     ControlKind::Branch => plan.branch_joins(c, None, self.scopes[sid.0 as usize].span, span, writes),
-                    ControlKind::Loop { .. } => plan.loop_joins(c, None, writes),
+                    ControlKind::Loop { .. } => plan.loop_joins(c, None, writes, localizes(c, &binding)),
                     ControlKind::Try { .. } => plan.try_joins(c, None, writes),
                     ControlKind::Block { .. } => plan.block_joins(c, None, writes),
                 };

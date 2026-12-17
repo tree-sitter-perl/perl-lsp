@@ -1867,3 +1867,30 @@ fn narrow_an_open_maybe_keeps_its_unknown_part() {
     assert_eq!(fa.inferred_type_via_bag("$p", Point::new(10, 6)), open(InferredType::ClassName("Foo".into())), "`defined` guard");
     assert_eq!(fa.inferred_type_via_bag("$q", Point::new(12, 6)), open(InferredType::ClassName("Foo".into())), "`// die`");
 }
+
+#[test]
+fn an_untyped_return_arm_keeps_a_recursive_sub_open() {
+    // `$configs->[0]` types nothing; with the recursion's own name and an
+    // `undef` arm beside it, dropping it closed `get` to `Undef`.
+    let src = "package T;\nsub mk { my $x = shift; return $x if ref($x) eq 'ARRAY'; return undef; }\nsub get {\n    my ($self, $org) = @_;\n    my $configs = mk($self->{q});\n    if (@$configs) {\n        return $configs->[0];\n    } elsif ($org) {\n        return $self->get($org - 1);\n    }\n    return undef;\n}\nsub use_it {\n    my ($self) = @_;\n    my $c = $self->get(1);\n    $c;\n}";
+    let t = build_fa(src).inferred_type_via_bag("$c", Point::new(15, 4));
+    assert!(t.as_ref().is_none_or(|t| !t.is_undef()), "the untyped arm may be any value, not only `undef`: {t:?}");
+}
+
+#[test]
+fn a_loop_whose_test_ends_it_leaves_its_value() {
+    // The test of `… while COND` ends where the loop's exit lands: reading
+    // past it read the exit itself, a value with no entry (nothing).
+    let src = "package P;\nsub f {\n    my $body = [];\n    shift @$body while $body->[0];\n    $body;\n}";
+    let t = build_fa(src).inferred_type_via_bag("$body", Point::new(4, 4));
+    assert!(t.is_some_and(|t| !t.is_never()), "past the loop `$body` holds its list");
+}
+
+#[test]
+fn a_topic_loop_gives_the_topic_back() {
+    // `for` binds `$_` for its passes only: past the inner loop the outer
+    // pass's element is back.
+    let src = "package P;\nsub f {\n    my ($list) = @_;\n    for (@$list) {\n        for (0 .. 3) { print $_ }\n        my $v = $_;\n    }\n}";
+    let t = build_fa(src).inferred_type_via_bag("$_", Point::new(5, 17));
+    assert_ne!(t, Some(InferredType::Numeric), "the inner loop's element is gone past it");
+}

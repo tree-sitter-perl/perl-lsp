@@ -4270,9 +4270,10 @@ impl ReducerRegistry {
         // never reaches a return type, a conclusion or the Surface.
         // TODO(never-at-place-reads): a place read at a point no value
         // reaches should answer `Never` so the use there says "this branch
-        // never runs"; kept `None` until the wrong-undef and dying-use
-        // reads it surfaces are fixed (Evergreen ObalkyKnih/OpenAthens,
-        // Znuny Mail::Internet/Type::Params). Owner: solver port thread.
+        // never runs"; kept `None` while a guessed invocant (`@_`'s head in
+        // a class package's named sub, Znuny Type::Params `multisig`, an
+        // exported function) reads as proof: `ref($_[0]) eq "HASH"` on it
+        // reads nothing. Owner: perf recovery thread.
         if matches!(&v, ReducedValue::Type(InferredType::Never)) && !q.attachment.is_evaluation() {
             return ReducedValue::None;
         }

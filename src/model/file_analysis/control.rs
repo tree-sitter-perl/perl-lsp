@@ -706,7 +706,11 @@ impl<'v> JoinPlan<'v> {
     /// A test written before the body lands the head there, so a write in
     /// the test stands for the body; a step between the two (a C-style
     /// `for`) lands it at the body too, where that write is then hidden.
-    pub fn loop_joins(&self, c: &'v Construct, bound_from: Option<Point>, writes: &[Written]) -> Vec<BranchJoin> {
+    ///
+    /// A loop that `localizes` the place (binds it for its passes, as a
+    /// `foreach` binds `$_`) leaves it, by every way out, holding what it
+    /// held entering the loop.
+    pub fn loop_joins(&self, c: &'v Construct, bound_from: Option<Point>, writes: &[Written], localizes: bool) -> Vec<BranchJoin> {
         use crate::model::witnesses::JoinRole;
         let Some(parts) = self.loop_parts(c) else { return Vec::new() };
         let LoopParts { ix, body, step, heads, .. } = parts;
@@ -728,7 +732,8 @@ impl<'v> JoinPlan<'v> {
             }
         }
         out.push((JoinRole::Head, heads, head));
-        out.push((JoinRole::Exit, vec![past(c.span)], self.exit_points(c, writes)));
+        let exits = if localizes { vec![read(before(first))] } else { self.exit_points(c, writes) };
+        out.push((JoinRole::Exit, vec![past(c.span)], exits));
 
         let bound = |p: Point| bound_from.is_none_or(|b| b <= p);
         out.into_iter()
@@ -820,7 +825,10 @@ impl<'v> JoinPlan<'v> {
             (None, Some(cond)) => {
                 let at = past(cond).max(heads[0]);
                 let stepped = step.is_some_and(|s| c.arms[s].span.start <= at);
-                let at = if stepped { cond.end } else { at };
+                // A test that ends the loop (`shift @$q while $q->[0]`) ends
+                // where the loop's own exit join stands: read short of it,
+                // or the exit reads itself.
+                let at = if stepped || cond.end >= c.span.end { cond.end } else { at };
                 out.push(JoinArm { untaken: Some(Untaken { of: c.span, tested: cond.end }), ..read(at) });
             }
             (None, None) => out.push(read(heads[0])),
@@ -1812,7 +1820,7 @@ impl super::FileAnalysis {
         for (c, _) in holding {
             let found = match c.kind {
                 ControlKind::Branch => plan.branch_joins(c, site.bound_from, self.scopes[site.scope.0 as usize].span, site.written, site.writes),
-                ControlKind::Loop { .. } => plan.loop_joins(c, site.bound_from, site.writes),
+                ControlKind::Loop { .. } => plan.loop_joins(c, site.bound_from, site.writes, false),
                 ControlKind::Try { .. } => plan.try_joins(c, site.bound_from, site.writes),
                 ControlKind::Block { .. } => plan.block_joins(c, site.bound_from, site.writes),
             };
