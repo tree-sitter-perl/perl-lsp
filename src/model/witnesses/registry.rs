@@ -7792,6 +7792,10 @@ impl ReducerRegistry {
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
             })
         });
+        let found = match callee {
+            Callee::Method { name, lookup: Lookup::Receiver, .. } => self.with_overrides(bag, q, state, found, name, &recv, arity, demand, &arg_types),
+            _ => found,
+        };
         let found = found.or_else(|| recv.as_ref()?.as_parametric()?.method_returns(&flavor_method?));
         let constructs = matches!(callee, Callee::Method { constructs: true, .. });
         // An invocant leaves its method as the object this call passed.
@@ -7809,6 +7813,62 @@ impl ReducerRegistry {
                 false => class,
             })
         })
+    }
+
+    /// A method's own invocant (`FirstParam`) may be an object of any class
+    /// below the one it names, so a call on it may run any override of the
+    /// method the file or the index knows: what the base answers (`found`)
+    /// joins with each. A class with more descendants than the family holds
+    /// may run any of them, which answers anything beside.
+    #[allow(clippy::too_many_arguments)]
+    fn with_overrides(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        found: Option<InferredType>,
+        name: &str,
+        recv: &Option<InferredType>,
+        arity: Option<u32>,
+        demand: super::reducers::Handed,
+        arg_types: &[InferredType],
+    ) -> Option<InferredType> {
+        let Some(InferredType::FirstParam { package }) = recv.as_ref().and_then(InferredType::defined_part) else { return found };
+        let Some(ctx) = q.context else { return found };
+        let order = class_order(q);
+        let Some(family) = class_family(ctx, package) else {
+            return Some(match found {
+                Some(t) => crate::model::file_analysis::join(&t, &InferredType::Unknown, order),
+                None => InferredType::Unknown,
+            });
+        };
+        let overrides: Vec<&String> = family[1..]
+            .iter()
+            .filter(|d| {
+                defines_member_here(bag, d, crate::model::file_analysis::NamespaceId::CALLABLES, name)
+                    || ctx.index.lookup().is_some_and(|idx| idx.module_declaring_method_in_package(name, d).is_some())
+            })
+            .collect();
+        if overrides.is_empty() {
+            return found;
+        }
+        crate::util::ghost_stats::count("dispatch.overrides");
+        let mut out = found.unwrap_or(InferredType::Unknown);
+        for d in overrides {
+            let att = WitnessAttachment::returns_of(d.clone(), name.to_string());
+            let sub_q = q
+                .derive(&att)
+                .with_arity(arity)
+                .handed(demand)
+                .with_receiver(Some(InferredType::FirstParam { package: d.clone() }))
+                .with_args(CallArgs::passed(arg_types.to_vec(), arity));
+            let t = state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
+                ReducedValue::Type(t) => t.clone(),
+                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => InferredType::Unknown,
+            });
+            out = crate::model::file_analysis::join(&out, &t, order);
+        }
+        Some(out)
     }
 
     /// A free name this file does not declare — `name`, then `fallback`
@@ -8283,7 +8343,6 @@ impl ReducerRegistry {
     /// an arm may be and every descendant of it, each by its own
     /// resolution of `name`. An arm that names no class is an open set.
     fn receiver_ends(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, name: &str, t: &InferredType, want: EndsAsk) -> Option<Ends> {
-        const FAMILY_CAP: usize = 64;
         let ctx = q.context?;
         // The classes a receiver held by name may be are its system's to
         // say: the call may end any way.
@@ -8293,24 +8352,7 @@ impl ReducerRegistry {
         let mut out: Option<Ends> = None;
         for arm in t.so_far().receiver_arms() {
             let class = arm.class_name()?;
-            let mut family: Vec<String> = vec![class.to_string()];
-            let mut i = 0;
-            while i < family.len() {
-                if family.len() > FAMILY_CAP {
-                    return None;
-                }
-                let current = family[i].clone();
-                let mut children = ctx.package_parents.local_children(&current);
-                if let Some(idx) = ctx.index.lookup() {
-                    children.extend(idx.direct_children_of(&current).into_iter().map(|(pkg, _)| pkg));
-                }
-                for c in children {
-                    if !family.contains(&c) {
-                        family.push(c);
-                    }
-                }
-                i += 1;
-            }
+            let family = class_family(ctx, class)?;
             for d in &family {
                 let e = self.resolved_member_ends(bag, q, state, d, name, want)?;
                 out = Some(out.map_or(e, |o| o | e));
@@ -8502,6 +8544,32 @@ impl ReducerRegistry {
 /// Does this bag define callable `name` on `owner` itself? Any fact on the
 /// member's `Returns` attachment says so, except an edge to the same member
 /// one class up, which is how an inherited one is reached.
+/// `class` and every class the file or the index knows below it, `class`
+/// first; `None` past `FAMILY_CAP` classes. A method called on an object
+/// of `class` may run any of theirs.
+fn class_family(ctx: &BagContext, class: &str) -> Option<Vec<String>> {
+    const FAMILY_CAP: usize = 64;
+    let mut family: Vec<String> = vec![class.to_string()];
+    let mut i = 0;
+    while i < family.len() {
+        if family.len() > FAMILY_CAP {
+            return None;
+        }
+        let current = family[i].clone();
+        let mut children = ctx.package_parents.local_children(&current);
+        if let Some(idx) = ctx.index.lookup() {
+            children.extend(idx.direct_children_of(&current).into_iter().map(|(pkg, _)| pkg));
+        }
+        for c in children {
+            if !family.contains(&c) {
+                family.push(c);
+            }
+        }
+        i += 1;
+    }
+    Some(family)
+}
+
 fn defines_member_here(bag: &WitnessBag, owner: &str, space: crate::model::file_analysis::NamespaceId, name: &str) -> bool {
     let returns = WitnessAttachment::Member { owner: owner.to_string(), space, name: name.to_string(), aspect: MemberAspect::Returns };
     bag.iter_attachment(&returns).any(|w| {

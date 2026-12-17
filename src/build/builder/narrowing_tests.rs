@@ -1941,3 +1941,10 @@ fn an_escape_in_one_arm_opens_no_shape_in_another() {
     assert!(!s.contains("Never") && s.contains("Array"), "the arm's guard on the untyped param: {t:?}");
 }
 
+#[test]
+fn a_call_on_the_invocant_takes_every_override() {
+    // `$self` may be a `B0::File`, whose `open` answers an object.
+    let src = "package B0;\nsub new { bless {}, shift }\nsub open { undef; }\nsub as_lines {\n    my $self = shift;\n    my $io = $self->open('r');\n    return $io;\n}\npackage B0::File;\nour @ISA = ('B0');\nsub open { return IO::File->new; }\n1;";
+    let t = build_fa(src).inferred_type_via_bag("$io", Point::new(6, 14));
+    assert!(format!("{t:?}").contains("IO::File"), "the override's answer: {t:?}");
+}
