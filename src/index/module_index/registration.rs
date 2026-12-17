@@ -647,7 +647,9 @@ impl ModuleIndex {
         fa: &FileAnalysis,
         write: SurfaceWrite,
     ) -> SurfaceDirty {
-        self.record_and_dirty_value(path, crate::model::surface::Surface::project(fa), write)
+        let canon = crate::util::canonical_path::CanonicalPath::resolve(path);
+        let depth = self.core.surface_depth_of(&canon);
+        self.record_and_dirty_value(canon.as_path(), crate::model::surface::Surface::project_at(fa, depth), write)
     }
 
     /// `record_and_dirty` for an ALREADY-projected surface — the open-doc
@@ -680,7 +682,9 @@ impl ModuleIndex {
         path: &std::path::Path,
         fa: &FileAnalysis,
     ) -> crate::model::surface::SurfaceVerdict {
-        self.record_surface_value(path, crate::model::surface::Surface::project(fa))
+        let canon = crate::util::canonical_path::CanonicalPath::resolve(path);
+        let depth = self.core.surface_depth_of(&canon);
+        self.record_surface_value(canon.as_path(), crate::model::surface::Surface::project_at(fa, depth))
     }
 
     /// Record an ALREADY-projected surface (the warm-stub path decodes the

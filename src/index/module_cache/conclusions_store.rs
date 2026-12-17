@@ -255,7 +255,7 @@ pub fn paths_needing_repair(
             return Vec::new();
         }
     };
-    let rows = stmt.query_map(params![super::extract_version(), at.0, super::surface_version()], |r| {
+    let rows = stmt.query_map(params![super::extract_version(), at.0, super::surface_version(), crate::model::witnesses::eager_deps()], |r| {
         r.get::<_, String>(0)
     });
     match rows {
@@ -264,6 +264,22 @@ pub fn paths_needing_repair(
             log::warn!("conclusion repair: frontier query failed: {e}");
             Vec::new()
         }
+    }
+}
+
+/// The depth a stored row is solved at: its tier's, a workspace row winning
+/// as it does in `load_one_diag`.
+fn row_depth(conn: &Connection, path: &str) -> crate::model::surface::SurfaceDepth {
+    let only_dependency = conn
+        .query_row(
+            sql::MODULE_ONLY_DEPENDENCY.registered(),
+            params![path, super::extract_version()],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap_or(false);
+    match only_dependency {
+        true => super::surface_depth_of_source(super::DEPENDENCY_SOURCE),
+        false => crate::model::surface::SurfaceDepth::Solved,
     }
 }
 
@@ -294,7 +310,7 @@ pub fn repair_conclusions_slice(
     // the surface half runs regardless — the same split as the frontier
     // query, or the control ablates a lane it does not claim.
     let bake_on = !crate::model::witnesses::bake_disabled();
-    let baked: Vec<(&String, Vec<u8>, u64, Vec<u8>)> = paths
+    let baked: Vec<(&String, Vec<u8>, u64, Vec<u8>, bool)> = paths
         .iter()
         .filter_map(|path| {
             // WITH the bag: the bake reads witnesses, and a bagless decode
@@ -302,11 +318,15 @@ pub fn repair_conclusions_slice(
             // successful repair — the same silent-empty shape this whole
             // repair exists to undo.
             let fa = super::load_one_diag(conn, path, true).ok()?;
+            // A dependency keeps its equations: nothing is solved for it
+            // here, as nothing was where it landed.
+            let depth = row_depth(conn, path);
+            let equations = depth == crate::model::surface::SurfaceDepth::Equations;
             // The bake and the projection ask the analysis, index withheld,
             // the same questions; one memo answers each once, as the persist
             // paths do (`docs/adr/answer-memo.md`).
             let _answer_memo = crate::model::witnesses::FoldMemoScope::enter();
-            let blob = if bake_on {
+            let blob = if bake_on && !equations {
                 super::bake_conclusions_blob(&fa, &fa.witnesses)
             } else {
                 Vec::new()
@@ -314,7 +334,7 @@ pub fn repair_conclusions_slice(
             // Stamped from the analysis the repair actually decoded, not from
             // the index: a repair races the writers, and a fingerprint read
             // elsewhere could describe a newer state than these bytes.
-            let projected = crate::model::surface::Surface::project(&fa);
+            let projected = crate::model::surface::Surface::project_at(&fa, depth);
             let fingerprint = crate::model::surface::surface_fingerprint(&projected);
             // The repair is the ONLY lane that decodes with the bag after a
             // projection-version change, so it is where a surface written by
@@ -330,7 +350,7 @@ pub fn repair_conclusions_slice(
                 crate::util::ghost_stats::count("repair.nothing_to_bake");
                 return None;
             }
-            Some((path, blob, fingerprint, surface))
+            Some((path, blob, fingerprint, surface, equations))
         })
         .collect();
     if baked.is_empty() {
@@ -341,7 +361,7 @@ pub fn repair_conclusions_slice(
         log::warn!("conclusion repair: txn open failed; the slice defers to the next pass");
         return 0;
     }
-    for (path, blob, fingerprint, surface) in &baked {
+    for (path, blob, fingerprint, surface, equations) in &baked {
         if !surface.is_empty() {
             let r = conn.execute(
                 sql::SURFACE_SAVE.registered(),
@@ -350,6 +370,12 @@ pub fn repair_conclusions_slice(
             if let Err(e) = r {
                 log::warn!("conclusion repair: surface store failed for '{path}': {e}");
             }
+        }
+        if *equations {
+            // A map an eager run baked describes answers this row no
+            // longer states; nothing reads it, and keeping it would be
+            // repaired again every run.
+            forget_conclusions(conn, path);
         }
         if blob.is_empty() {
             // Surface-only repair (bake gated, or the map would not encode):

@@ -174,6 +174,35 @@ pub struct Surface {
     /// resolve through it, so an edit is cross-file-visible with no other
     /// projected change.
     pub dbic_source_name: Option<String>,
+    /// The content fingerprint of the file's equations (its witness bag),
+    /// on a surface projected at `SurfaceDepth::Equations`: such a surface
+    /// solves no member, so this is what moves its fingerprint when an edit
+    /// could move an answer. `None` on a solved surface.
+    pub equations: Option<u64>,
+}
+
+/// How much of a file a projection solves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceDepth {
+    /// Every member's return, exits and ends solved: what a consumer's
+    /// verdict compares, so an edit that moves no answer moves nothing.
+    Solved,
+    /// Structure only (names, kinds, arity, keys, imports); a member's
+    /// return, exits and ends are left to the reader that asks, and the
+    /// surface carries its equations' fingerprint instead.
+    Equations,
+}
+
+impl SurfaceDepth {
+    /// A dependency's depth: its equations, unless `PERL_LSP_EAGER_DEPS`
+    /// asks for today's eager solve.
+    pub fn of_dependency() -> SurfaceDepth {
+        if crate::model::witnesses::eager_deps() {
+            SurfaceDepth::Solved
+        } else {
+            SurfaceDepth::Equations
+        }
+    }
 }
 
 impl Surface {
@@ -201,6 +230,12 @@ impl Surface {
     /// classification gate that makes a new `FileAnalysis` field a compile
     /// error until its cross-file visibility is decided.
     pub fn project(fa: &FileAnalysis) -> Surface {
+        Self::project_at(fa, SurfaceDepth::Solved)
+    }
+
+    /// `project` at `depth`.
+    pub fn project_at(fa: &FileAnalysis, depth: SurfaceDepth) -> Surface {
+        let solved = depth == SurfaceDepth::Solved;
         let feed: crate::model::file_analysis::SurfaceFeed = fa.surface_feed();
         let mut by_pkg: std::collections::BTreeMap<String, PackageSurface> =
             std::collections::BTreeMap::new();
@@ -303,7 +338,10 @@ impl Surface {
                         name: sym.name.clone(),
                     });
                     let input_keys = keys_of(HashKeyOwner::input_of(sym, &fa.namespace_ranges));
-                    let (ret, exits) = feed.analysis.symbol_return_stated_with_exits(sym.id);
+                    let (ret, exits) = match solved {
+                        true => feed.analysis.symbol_return_stated_with_exits(sym.id),
+                        false => (None, Vec::new()),
+                    };
                     // The member being projected is not an exit of its own.
                     let own = sym.package.as_ref().map(|p| crate::model::witnesses::ConclusionKey::returns_of(p.clone(), sym.name.clone()));
                     let exits = exits.into_iter().filter(|e| own.is_none() || e.rung() != own.as_ref()).collect();
@@ -317,7 +355,7 @@ impl Surface {
                         exits,
                         hash_keys,
                         input_keys,
-                        ends: Some(feed.analysis.local_ends(sym.id)),
+                        ends: solved.then(|| feed.analysis.local_ends(sym.id)),
                     };
                     match sym.package.clone() {
                         // Package-less callables (C free functions, subs in
@@ -486,6 +524,7 @@ impl Surface {
             gated,
             app_surface_consumers: sorted(feed.app_surface_consumers),
             dbic_source_name: feed.dbic_source_name.clone(),
+            equations: (!solved).then(|| fa.witnesses.content_fingerprint()),
         }
     }
 }

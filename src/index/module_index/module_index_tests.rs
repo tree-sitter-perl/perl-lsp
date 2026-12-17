@@ -3231,8 +3231,10 @@ fn a_map_move_keeps_the_rows_and_answers_from_the_new_map() {
 }
 
 /// A landed dependency is recorded like every other tier's file, with the
-/// surface its row was persisted with, so the row's conclusions are vouched
-/// for: cold, from the row in the next session, and with no store at all.
+/// surface its row was persisted with: cold, from the row in the next
+/// session, and with no store at all. It keeps its equations, so no
+/// conclusions are baked for it (under `PERL_LSP_EAGER_DEPS` they are, and
+/// the record vouches for them).
 /// Opening and closing it hands the record back to the disk state, and a
 /// retired landing takes its record with it.
 #[test]
@@ -3272,13 +3274,18 @@ fn a_landed_dependency_records_the_surface_its_row_describes() {
     let fp = recorded(&cold).expect("a landed dependency is recorded");
     let persisted = module_cache::load_surface(&conn, &path.to_string_lossy()).expect("the row's surface");
     assert_eq!(fp, surface_fingerprint(&persisted), "the record is the row's projection");
-    let (_, stamp) = module_cache::load_conclusions_stamped(
+    let baked = module_cache::load_conclusions_stamped(
         &conn,
         &path.to_string_lossy(),
         module_cache::current_generation(&conn),
-    )
-    .expect("the landing baked conclusions");
-    assert_eq!(stamp.source_fingerprint, fp, "the record vouches for the row's conclusions");
+    );
+    match crate::model::witnesses::eager_deps() {
+        true => {
+            let (_, stamp) = baked.expect("an eager landing bakes conclusions");
+            assert_eq!(stamp.source_fingerprint, fp, "the record vouches for the row's conclusions");
+        }
+        false => assert!(baked.is_none(), "a dependency keeps its equations: nothing is baked"),
+    }
 
     assert_eq!(recorded(&land(Some(&conn))), Some(fp), "a landing from the row records what the row holds");
     assert_eq!(recorded(&land(None)), Some(fp), "a landing with no store projects the same surface");
