@@ -210,3 +210,27 @@ fn a_blessed_guard_narrows_past_the_conjunction() {
     assert_eq!(with.guard_sites.len(), written.guard_sites.len());
     assert!(!with.guard_sites.is_empty());
 }
+
+#[test]
+fn a_block_first_prototype_reads_the_block_as_a_sub() {
+    // Declared here, and declared by a plugin for the module the file uses.
+    assert_eq!(
+        rewritten("sub try_me(&;@) { 1 }\ntry_me { $x = 1 } 'name';\n"),
+        "sub try_me(&;@) { 1 }\ntry_me sub { $x = 1 }, 'name';\n",
+    );
+    assert_eq!(rewritten("use Test2::V0;\nok lives { $x = 1 };\n"), "use Test2::V0;\nok lives sub { $x = 1 };\n");
+    assert_eq!(rewritten("use Test2::V0;\ntry_ok { $c = 2 } 'made';\n"), "use Test2::V0;\ntry_ok sub { $c = 2 }, 'made';\n");
+    // Not in force without the module.
+    assert_eq!(rewritten("ok lives { $x = 1 };\n"), "ok lives { $x = 1 };\n");
+}
+
+#[test]
+fn a_write_in_a_block_first_argument_reaches_past_the_call() {
+    // The block's `sub` is written in at zero width, so the sub and its body
+    // share a span: the body is found from the sub's node, not its span.
+    let src = "sub t(&;$) { $_[0]->() }\nmy $c;\nt { $c = Foo->new } 'made';\n$c->bar;\n";
+    let tree = create_parser().parse(src, None).unwrap();
+    let fa = build(&tree, src.as_bytes());
+    let past = fa.inferred_type_via_bag("$c", Point::new(3, 0)).as_ref().map(crate::model::file_analysis::format_type_shape);
+    assert_eq!(past.as_deref(), Some("Maybe<Foo>"));
+}

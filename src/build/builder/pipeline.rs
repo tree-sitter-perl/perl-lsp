@@ -505,6 +505,13 @@ fn build_once(
         leaving_arms: std::collections::HashMap::new(),
         control_roles: std::cell::OnceCell::new(),
         flow_edge_sites: Vec::new(),
+        whole_escapes: std::collections::HashSet::new(),
+        lexical_copies: Vec::new(),
+        place_copies: Vec::new(),
+        other_copy_outs: std::collections::HashSet::new(),
+        alias_groups: std::collections::HashMap::new(),
+        alias_writes: Vec::new(),
+        alias_part_writes: Vec::new(),
         stored_aliases: std::collections::HashMap::new(),
         stored_writes: Vec::new(),
         role_requires: std::collections::HashMap::new(),
@@ -680,6 +687,7 @@ fn build_once(
     // SHAPES) and mint FlowEdges with the builder's own scope. Provenance-only
     // for now (no lowering) — the shapes' types still come from the walk; this
     // proves the query path before it subsumes the manual minting.
+    bphase!("alias_groups", b.close_alias_groups());
     bphase!("flow_query", b.mint_flow_edges_via_query());
 
     // Narrowing cutoffs: now that the FlowEdges exist, truncate each recognized
@@ -1115,7 +1123,7 @@ impl<'a> Builder<'a> {
                 let Some(root) = self.stored_aliases.get(sym) else { continue };
                 let hops = root.hops.iter().cloned().chain(std::iter::once(w.key.clone())).chain(w.path.iter().cloned()).collect();
                 let value = w.rhs_span.map(|s| crate::model::witnesses::WrittenValue { expr: WitnessAttachment::Expr(s), slot: w.rhs_slot });
-                filed.push((root.clone(), KeyExtension { hops, value, replaces: w.replaces }, w.span));
+                filed.push((root.clone(), KeyExtension { hops, value, replaces: w.replaces, weak: false }, w.span));
             }
         }
         for (root, ext, span) in filed {
@@ -1143,6 +1151,24 @@ impl<'a> Builder<'a> {
             &self.scopes,
             &self.key_writes,
             &bindings,
+            false,
+        );
+        // A closed alias group's writes, laid on its other members weakly.
+        let aliased: Vec<_> = std::mem::take(&mut self.alias_writes);
+        let (laid, laid_bindings): (Vec<_>, Vec<_>) = aliased
+            .into_iter()
+            .map(|(w, b)| {
+                let home = self.home_of(&b, w.scope);
+                (w, (b, home))
+            })
+            .unzip();
+        crate::model::witnesses::emit_mutation_extension_witnesses(
+            &mut self.bag,
+            crate::model::conventions::PERL_CONVENTIONS.member_spaces.values,
+            &self.scopes,
+            &laid,
+            &laid_bindings,
+            true,
         );
 
         self.emit_stored_writes(&bindings);

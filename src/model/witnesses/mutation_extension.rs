@@ -31,6 +31,7 @@ pub(crate) fn emit_mutation_extension_witnesses(
     scopes: &[crate::model::file_analysis::Scope],
     key_writes: &[KeyWrite],
     bindings: &[(crate::model::file_analysis::Binding, ScopeId)],
+    weak: bool,
 ) {
     debug_assert_eq!(bindings.len(), key_writes.len());
     for (w, (binding, home)) in key_writes.iter().zip(bindings) {
@@ -48,7 +49,7 @@ pub(crate) fn emit_mutation_extension_witnesses(
         // Owner: the array-types stack.
         let span = Span { start: w.span.start, end: w.span.start };
         if let (WriteKey::Hash(slot), false) = (&w.key, w.path.is_empty()) {
-            let ext = KeyExtension { hops: w.path.clone(), value: value.clone(), replaces: w.replaces };
+            let ext = KeyExtension { hops: w.path.clone(), value: value.clone(), replaces: w.replaces, weak };
             bag.push(Witness {
                 attachment: WitnessAttachment::SlotWrites { space: values, name: slot.clone() },
                 source: source.clone(),
@@ -71,7 +72,7 @@ pub(crate) fn emit_mutation_extension_witnesses(
         bag.push(Witness {
             attachment: WitnessAttachment::PlaceWrites(Box::new(place)),
             source,
-            payload: WitnessPayload::Extend(KeyExtension { hops, value, replaces: w.replaces }),
+            payload: WitnessPayload::Extend(KeyExtension { hops, value, replaces: w.replaces, weak }),
             span: held,
         });
     }

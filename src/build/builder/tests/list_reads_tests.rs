@@ -473,8 +473,9 @@ fn an_open_list_gives_any_number_of_values() {
 #[test]
 fn openness_travels_with_the_value_read_out() {
     let fa = build_fa(STORED);
-    // `$db` copies `db` out of `$h`, so what `db` holds is opened there too.
-    assert_eq!(at(&fa, "$h", 13), "HashRef|{ a: Hopefully<Numeric|…>, db: Hopefully<{ x: Hopefully<Numeric|…>, … }|…>, … }");
+    // `$db` and `$h->{db}` hold one hash and nothing else takes it: what
+    // `db` holds stays as written, open only as the slot's value is.
+    assert_eq!(at(&fa, "$h", 13), "HashRef|{ a: Hopefully<Numeric|…>, db: Hopefully<{ x: Numeric }|…>, … }");
     // A part of an open value is opened where it is read.
     assert_eq!(at(&fa, "$db", 13), "Hopefully<{ x: Hopefully<Numeric|…>, … }|…>");
     assert_eq!(at(&fa, "%G", 13), "{ a: Hopefully<Numeric|…>, … }");

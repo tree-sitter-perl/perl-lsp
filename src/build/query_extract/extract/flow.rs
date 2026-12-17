@@ -892,7 +892,7 @@ pub(super) fn finish(st: &mut ExtractState) {
                     "mutation_extension",
                     WitnessPayload::SlotWrite {
                         receiver: WitnessAttachment::Expr(receiver),
-                        value: crate::model::witnesses::SlotValue::Extends(crate::model::witnesses::KeyExtension { hops, value, replaces }),
+                        value: crate::model::witnesses::SlotValue::Extends(crate::model::witnesses::KeyExtension { hops, value, replaces, weak: false }),
                     },
                     Span { start: lands, end: lands },
                 ));

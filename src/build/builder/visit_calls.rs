@@ -130,8 +130,19 @@ impl<'a> Builder<'a> {
                 && !derefs_in_place
             {
                 let binding = self.binding_key_here(text, node.start_position());
-                if !self.moves_out(&binding, node) && self.first_escape_of(binding, node) {
-                    self.record_escape_write(text.to_string(), node);
+                if !self.moves_out(&binding, node) {
+                    let copy = self.lexical_copy_target(node);
+                    let at = self.key_writes.len();
+                    let recorded = self.first_escape_of(binding.clone(), node);
+                    if recorded {
+                        self.record_escape_write(text.to_string(), node);
+                    }
+                    match copy {
+                        Some(to) => self.lexical_copies.push(super::aliases::LexicalCopy { to, from: binding, escape: recorded.then_some(at) }),
+                        None => {
+                            self.whole_escapes.insert(binding);
+                        }
+                    }
                 }
             }
             // Write with the variable itself as assignment target =

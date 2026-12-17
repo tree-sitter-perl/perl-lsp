@@ -280,8 +280,21 @@ impl<'a> Builder<'a> {
             },
         };
         if let ElementPlace::Variable { var_text, key, mut path, typed: true } = self.element_place(elem) {
+            let mut hops = vec![key.clone()];
+            hops.extend(path.iter().cloned());
+            let plain = tail == [WriteKey::Unknown] && hops.iter().all(|h| matches!(h, WriteKey::Hash(_) | WriteKey::Index(_)));
+            let copy = plain.then(|| self.lexical_copy_target(elem)).flatten();
+            let binding = self.binding_key_here(&var_text, elem.start_position());
             path.extend(tail);
-            self.record_copy_out(var_text, key, path, elem);
+            let at = self.key_writes.len();
+            self.record_copy_out(var_text.clone(), key, path, elem);
+            let escape = (self.key_writes.len() > at).then_some(at);
+            match copy {
+                Some(to) => self.place_copies.push(super::aliases::PlaceCopy { to, root: binding, var_text, hops, escape }),
+                None => {
+                    self.other_copy_outs.insert((binding, hops));
+                }
+            }
         }
     }
 
@@ -414,6 +427,7 @@ impl<'a> Builder<'a> {
                 continue;
             }
             if name.starts_with('$') {
+                self.whole_escapes.insert(binding.clone());
                 self.lay_weak_write(binding.clone(), eval, at, span.end, &written);
                 self.call_writes.push((eval, name, binding));
             } else if self.first_escape_of(binding, eval) {
@@ -905,7 +919,7 @@ impl<'a> Builder<'a> {
             expr: crate::model::witnesses::WitnessAttachment::Expr(node_to_span(v)),
             slot: rhs_slot,
         });
-        let ext = crate::model::witnesses::KeyExtension { hops: std::mem::take(&mut root.hops), value, replaces };
+        let ext = crate::model::witnesses::KeyExtension { hops: std::mem::take(&mut root.hops), value, replaces, weak: false };
         self.stored_writes.push(super::StoredWrite { root, ext, span });
     }
 

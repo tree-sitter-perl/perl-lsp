@@ -586,6 +586,14 @@ pub fn prototype_is_unary(proto: &str) -> bool {
     matches!(slots.strip_prefix(';').unwrap_or(&slots), "$" | "_")
 }
 
+/// Whether a prototype takes a block first (`&`, `&;$`, `&@`): a parenless
+/// call's first argument written `{ … }` is then an anonymous sub, and what
+/// follows it is the rest of the arguments with no comma between
+/// (`try_ok { … } 'name'`). `proto` is the text between the parentheses.
+pub fn prototype_takes_block(proto: &str) -> bool {
+    proto.trim_start().starts_with('&')
+}
+
 /// `use strict 'vars'` exempts these from declaration on top of the special
 /// variables: `$a`/`$b` are `sort`'s comparator globals.
 pub fn is_strict_vars_exempt(name: &str) -> bool {

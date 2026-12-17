@@ -1349,6 +1349,18 @@ impl<'a> Builder<'a> {
                         if crate::cst::is_assignment_target(self.syntax, node) { Access::Write } else { Access::Opaque }
                     }
                 };
+                // A write through one member of a closed alias group may
+                // land on what any other holds: it disturbs theirs too.
+                if access == Access::Write {
+                    if let Binding::Lexical(sid) = &read.place.root {
+                        if let Some(group) = self.alias_groups.get(sid) {
+                            for &m in group.iter().filter(|&&m| m != *sid) {
+                                let place = crate::model::file_analysis::Place { root: Binding::Lexical(m), path: read.place.path.clone() };
+                                idx.add(node.start_position(), access, place);
+                            }
+                        }
+                    }
+                }
                 idx.add(node.start_position(), access, read.place);
             });
         }

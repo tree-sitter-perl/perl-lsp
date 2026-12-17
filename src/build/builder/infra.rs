@@ -255,10 +255,10 @@ impl<'a> Builder<'a> {
 
     /// Push the body scope of callable `owner`, recording the pairing both
     /// ways (`Scope::owner`, `owner_scope`).
-    pub(super) fn push_callable_scope(&mut self, kind: ScopeKind, node: Node<'a>, owner: SymbolId) -> ScopeId {
-        let id = self.push_scope(kind, node, None);
+    pub(super) fn push_callable_scope(&mut self, kind: ScopeKind, decl: Node<'a>, owner: SymbolId) -> ScopeId {
+        let id = self.push_scope(kind, decl, None);
         self.scopes[id.0 as usize].owner = Some(owner);
-        self.owner_scope.insert(owner, id);
+        self.owner_scope.insert(owner, (id, decl));
         id
     }
 
