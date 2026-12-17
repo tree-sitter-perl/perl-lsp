@@ -817,10 +817,13 @@ impl<'v> JoinPlan<'v> {
             // The test failing is no arm of the loop: what it proves there
             // is the loop's untaken path, as for an `if` with no `else`.
             // A loop that iterates a list tests past it, not past its variable.
+            // A test that ends the loop (`shift @p while @p`) is read at its
+            // end: just past it is where the exit lands, so the read would be
+            // the exit's own.
             (None, Some(cond)) => {
                 let at = past(cond).max(heads[0]);
                 let stepped = step.is_some_and(|s| c.arms[s].span.start <= at);
-                let at = if stepped { cond.end } else { at };
+                let at = if stepped || at >= past(c.span) { cond.end } else { at };
                 out.push(JoinArm { untaken: Some(Untaken { of: c.span, tested: cond.end }), ..read(at) });
             }
             (None, None) => out.push(read(heads[0])),

@@ -4456,3 +4456,33 @@ fn an_untyped_arm_counts_whichever_question_came_first() {
     assert_eq!(alone, Some(InferredType::Open(Box::new(InferredType::String))));
     assert_eq!(ask(true), alone);
 }
+
+/// A statement-modifier loop's exit reads the place where its test ends,
+/// not where the exit lands: read there, the exit was its own value, and
+/// answered nothing when an enclosing join was asked first.
+#[test]
+fn a_modifier_loop_exit_reads_its_test_not_itself() {
+    let src = "sub f {\n    my @p = split /\\//, $_[0];\n    if ($X) {\n        shift @p while @p && $p[0] =~ /^\\.\\.?$/;\n    }\n    return join(\"/\", @p);\n}\n";
+    use crate::model::witnesses::{JoinRole, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
+    let ask = |first: bool| {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        let reg = ReducerRegistry::with_defaults();
+        let ctx = fa.bag_context(None);
+        let atts: Vec<_> = fa.witnesses.attachments().collect();
+        let role = |r: JoinRole| atts.iter().find(|a| matches!(a, WitnessAttachment::Join { role, .. } if *role == r)).cloned();
+        if first {
+            let after = role(JoinRole::After).expect("the if's after join");
+            let _ = reg.query(&fa.witnesses, &ReducerQuery::new(&after, Some(&ctx)));
+        }
+        let exit = role(JoinRole::Exit).expect("the loop's exit join");
+        let answer = match reg.query(&fa.witnesses, &ReducerQuery::new(&exit, Some(&ctx))) {
+            ReducedValue::Type(t) => Some(t),
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        };
+        answer
+    };
+    let alone = ask(false);
+    assert!(alone.is_some(), "the exit holds what the loop leaves");
+    assert_eq!(ask(true), alone);
+}

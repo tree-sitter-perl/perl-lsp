@@ -348,7 +348,8 @@ fn loops_that_grow_what_they_hold() {
         // of the system (the list's slots in place), giving back
         // `μT1. Sequence<Numeric, T1…>`. Owner: the term-algebra thread.
         ("push_copy", "Sequence<Numeric>|…"),
-        ("push_self", "ArrayRef"),
+        // `push @a, \@a while ...`: the list holds references to itself.
+        ("push_self", "Sequence<μT1. Sequence<T1, unknown…>|…, μT2. Sequence<T1, T2…>|……>"),
         // A slot written with a reference to its own list holds the list.
         ("self_ref_array", "Sequence<μT1. Sequence<T1, Numeric|…, unknown…>|…, Numeric|…, unknown…>"),
         // Each loop leaves what it adds: the innermost every key, the
