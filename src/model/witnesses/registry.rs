@@ -5359,16 +5359,17 @@ impl ReducerRegistry {
         q: &ReducerQuery,
         state: &mut QueryState,
     ) -> Vec<Witness> {
-        // A declared contract (a plugin's override) that answers is the
-        // answer: the callable's body is not read, so it is never solved. A
-        // demand arm the override leaves out is no claim, and the body
-        // answers (`docs/adr/plugin-system.md` §Type overrides).
+        // A declared contract (a plugin's override) is the answer to every
+        // question it speaks to: the callable's body is not read, so it is
+        // never solved, even where the contract names nothing without a
+        // receiver. A demand the override leaves out is no claim, and there
+        // the body answers (`docs/adr/plugin-system.md` §Type overrides).
         if q.attachment.states_a_contract() {
             let declared: Vec<&Witness> = bag.iter_attachment(q.attachment).filter(|w| w.source.is_override()).collect();
             if !declared.is_empty() {
                 let sole = declared.len() == 1;
                 let answer = self.materialize_raw(bag, q, state, declared, sole);
-                if self.reduce_materialized(&answer, q) != ReducedValue::None {
+                if !answer.is_empty() {
                     return answer;
                 }
             }

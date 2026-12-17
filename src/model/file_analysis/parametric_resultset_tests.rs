@@ -1614,3 +1614,32 @@ my ($a) = $bag->all;
     assert_eq!(type_after(src, &fa, "my ($a)", "$a"), Some(InferredType::String));
 }
 
+
+/// The resultset's own file answers its declared verbs from the contract:
+/// asked of the symbol (as its Surface asks, with no call's demand or
+/// receiver), a verb never solves its body, however long it is.
+#[test]
+fn declared_resultset_verbs_never_solve_their_bodies() {
+    let body: String =
+        (0..30usize).map(|i| format!("    my $v{i} = $self->m{i}($v{});\n", i.saturating_sub(1))).collect();
+    let mut src = String::from("package DBIx::Class::ResultSet;\nuse base 'DBIx::Class';\n");
+    for verb in ["search", "search_rs", "all", "populate", "find", "first", "single", "next", "create", "count", "page", "slice"] {
+        src.push_str(&format!("sub {verb} {{\n    my $self = shift;\n{body}    return $v29;\n}}\n"));
+    }
+    src.push_str("sub undeclared {\n    my $self = shift;\n");
+    src.push_str(&body);
+    src.push_str("    return $v29;\n}\n1;\n");
+    let tree = crate::build::builder::create_parser().parse(&src, None).unwrap();
+    let fa = crate::build::builder::build_with_plugins(&tree, src.as_bytes(), crate::build::plugin::default_plugin_registry());
+    let subs = fa.symbols().iter().filter(|s| matches!(s.kind, crate::model::file_analysis::SymKind::Sub | crate::model::file_analysis::SymKind::Method));
+    for s in subs {
+        let before = crate::model::witnesses::query_rec_bodies();
+        let _ = fa.symbol_return_type_stated(s.id, None);
+        let work = crate::model::witnesses::query_rec_bodies() - before;
+        if s.name == "undeclared" {
+            assert!(work > 30, "an undeclared verb's body is what the cut saves; got {work}");
+        } else {
+            assert_eq!(work, 1, "{} solved its body", s.name);
+        }
+    }
+}
