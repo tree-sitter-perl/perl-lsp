@@ -45,11 +45,15 @@ pub(super) fn import_candidates(
             if !mask.contains(RoleMask::OPEN) {
                 continue;
             }
-            // Detail from whichever candidate defines the remote sub.
-            let def = idx.candidate_defining_sub(&import.module_name, is.remote());
-            let whole = def.as_ref().map(|c| idx.bag_present(c));
-            let detail =
-                completion_detail_for_import(is.remote(), whole.as_deref(), &import.module_name);
+            // Detail from whichever candidate defines the remote sub; a
+            // keyword (`has` under `use Moose`) has none behind it.
+            let detail = if is.keyword {
+                format!("keyword from {}", import.module_name)
+            } else {
+                let def = idx.candidate_defining_sub(&import.module_name, is.remote());
+                let whole = def.as_ref().map(|c| idx.bag_present(c));
+                completion_detail_for_import(is.remote(), whole.as_deref(), &import.module_name)
+            };
             out.push(CompletionCandidate {
                 label: local.clone(),
                 is_static: false,

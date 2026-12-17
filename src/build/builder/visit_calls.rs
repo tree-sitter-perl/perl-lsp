@@ -408,7 +408,7 @@ impl<'a> Builder<'a> {
                 // on the package actually importing `option` (per the
                 // framework-mode manifest) so an unrelated `option(...)` sub
                 // elsewhere isn't read as an attribute declaration.
-                if name == "option" && self.imports.keyword(self.import_scope_at(node.start_position()), "option") {
+                if name == "option" && self.imports.keyword(self.import_scope_at(node.start_position()), "option").is_some() {
                     if let Some(mode) = self.current_package.as_ref()
                         .and_then(|pkg| self.framework_modes.get(pkg).copied())
                     {
@@ -429,7 +429,7 @@ impl<'a> Builder<'a> {
                 // role sugar actually being in scope (a plain class
                 // never imports `requires`) so a user-defined sub of
                 // the same name doesn't synthesize bogus methods.
-                if name == "requires" && self.imports.keyword(self.import_scope_at(node.start_position()), "requires") {
+                if name == "requires" && self.imports.keyword(self.import_scope_at(node.start_position()), "requires").is_some() {
                     if let Some(pkg) = self.current_package.clone() {
                         if self.framework_modes.contains_key(&pkg) {
                             self.visit_requires_call(node, &pkg);

@@ -347,11 +347,6 @@ impl<'a> Builder<'a> {
         crate::model::file_analysis::namespace_range_at(&self.namespace_ranges, point).map(|r| r.namespace.as_str())
     }
 
-    /// The package a `use` here imports into — the walk's current package.
-    pub(super) fn import_package(&self) -> &str {
-        self.current_package.as_deref().unwrap_or(crate::model::conventions::PERL_ROOT_PACKAGE)
-    }
-
     /// The import scope in force at `point` — the namespace lane's package,
     /// as `FileAnalysis::import_scope_at` reads it. Asked by position, never
     /// by the walk's `current_package`: a deferred or fold-phase read sees

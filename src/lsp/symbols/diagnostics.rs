@@ -393,11 +393,6 @@ fn collect_diagnostics_once(
             continue;
         }
 
-        // Skip functions implicitly imported by OOP frameworks (has, extends, etc.)
-        if analysis.imports.keyword(analysis.import_scope_at(r.span.start), name) {
-            continue;
-        }
-
         // Single resolvability verdict — the same query goto-def reads, so a
         // name goto-def can jump to is never flagged as unresolved here (NAV
         // § (c)). `Brought` = the name is in scope (named in qw, pulled in by a
