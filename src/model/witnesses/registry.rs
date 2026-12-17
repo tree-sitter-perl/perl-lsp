@@ -3574,6 +3574,15 @@ fn answer_bytes(v: &ReducedValue) -> u64 {
 /// What a question nothing answers gets: nothing, except a question of how
 /// something ends, whose "no evidence" is a value of its own, the top
 /// (`docs/adr/cfg-tier.md` §Effects: bottom and top are never conflated).
+/// Does a read of `att` keep `Never`? An evaluation does, and so does a
+/// place, or a flow join of one, read at a point: no value reaches there.
+/// An unpointed read of a place or member asks for every value it holds,
+/// and none is no answer.
+fn keeps_never(att: &WitnessAttachment, pointed: bool) -> bool {
+    let place = att.is_temporal() || matches!(att, WitnessAttachment::Join { .. });
+    att.is_evaluation() || (place && pointed)
+}
+
 fn no_answer(q: &ReducerQuery) -> ReducedValue {
     if q.attachment.asks_effects() {
         ReducedValue::Effects(super::types::Ends::all())
@@ -4300,10 +4309,8 @@ impl ReducerRegistry {
         // member written only by expressions that leave holds none. So it
         // never reaches a return type, a conclusion or the Surface.
         // A place read at a point no value reaches answers `Never` (the use
-        // there says "this branch never runs"); an unpointed read of a place
-        // or member asks for every value it holds, and none is no answer.
-        let pointed = q.attachment.is_temporal() && q.point().is_some();
-        if matches!(&v, ReducedValue::Type(InferredType::Never)) && !q.attachment.is_evaluation() && !pointed {
+        // there says "this branch never runs"): `keeps_never`.
+        if matches!(&v, ReducedValue::Type(InferredType::Never)) && !keeps_never(q.attachment, q.point().is_some()) {
             return ReducedValue::None;
         }
         let ladder = ClassLadder::of(q.attachment);
