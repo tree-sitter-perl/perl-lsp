@@ -402,3 +402,17 @@ fn a_place_with_its_writes_laid_is_monotone_in_its_value() {
         assert!(report.is_empty(), "{report}");
     }
 }
+
+/// A key a hash does not list, read off a rest nothing types, is a key
+/// nothing types (`Some(None)`): a part read there is the top, never no
+/// answer (`my $r = $h; $r->{k} = 1; $h->{k}` read nothing).
+#[test]
+fn an_unlisted_key_of_an_untyped_rest_is_untyped() {
+    use InferredType as T;
+    let h = T::HashWithKeys {
+        keys: SharedKeys::in_order(vec![]),
+        rest: Some(KeyRest { key: Held::new(T::Unknown), value: Held::new(T::Unknown) }),
+        form: ListForm::Ref,
+    };
+    assert_eq!(h.key_value("k"), Some(None));
+}

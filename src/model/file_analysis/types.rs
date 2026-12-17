@@ -2061,8 +2061,9 @@ impl InferredType {
                 Some((_, t)) => Some(t.as_ref().map(|s| s.open().into_owned())),
                 None => match rest {
                     None => Some(Some(InferredType::Undef)),
-                    Some(r) => (!matches!(*r.value.open(), InferredType::Unknown))
-                        .then(|| Some(InferredType::hoped(r.value.open().into_owned()))),
+                    // A rest nothing types holds the key untyped.
+                    Some(r) => Some((!matches!(*r.value.open(), InferredType::Unknown))
+                        .then(|| InferredType::hoped(r.value.open().into_owned()))),
                 },
             },
             InferredType::Hopefully(inner) => inner.key_value(key).map(|v| v.map(InferredType::hoped)),
