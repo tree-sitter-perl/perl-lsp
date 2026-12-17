@@ -3675,8 +3675,17 @@ impl InferredType {
                 0 => join_all(&arms, &Unordered).unwrap_or(InferredType::Unknown),
                 _ => gathered_arms(arms),
             }),
-            T::Optional(t) => t.rewrite_in(rw).map(|t| T::Optional(Box::new(t))),
-            T::Open(t) => t.rewrite_in(rw).map(|t| T::Open(Box::new(t))),
+            // A wrapper over what the rewrite made a wrapped value is one
+            // wrapper, spelled as the join spells it (`Open(Open(T))` is
+            // `Open(T)`), as a union's alike arms are one arm.
+            T::Optional(t) => t.rewrite_in(rw).map(|t| match rw.in_defs {
+                0 => join(&t, &T::Undef, &Unordered),
+                _ => T::Optional(Box::new(t)),
+            }),
+            T::Open(t) => t.rewrite_in(rw).map(|t| match rw.in_defs {
+                0 => join(&t, &T::Unknown, &Unordered),
+                _ => T::Open(Box::new(t)),
+            }),
             T::Hopefully(t) => t.rewrite_in(rw).map(InferredType::hoped),
             T::TypeConstraintOf(Some(t)) => t
                 .rewrite_in(rw)
