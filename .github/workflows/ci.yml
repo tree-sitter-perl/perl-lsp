@@ -67,8 +67,19 @@ jobs:
       - name: Build
         run: cargo build --features cpp,php,python
 
+      # The Mojo chain tests read the real Mojolicious off @INC, and fail on CI
+      # when it is missing (they skip only off CI). Mojolicious is pure Perl
+      # with no non-core deps, so the tarball's lib/ on PERL5LIB is the whole
+      # install; no Perl setup, which would change the `perl` other tests run.
+      # Version and checksum as gold-corpus/cpanfile.snapshot pins.
+      - name: Fetch Mojolicious
+        run: |
+          curl -sfL -o "$RUNNER_TEMP/mojo.tar.gz" https://www.cpan.org/authors/id/S/SR/SRI/Mojolicious-9.46.tar.gz
+          echo "fe473d2cae6d2defe950180282073656825ad05db44f0bc8c484215e2d716aac  $RUNNER_TEMP/mojo.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/mojo.tar.gz" -C "$RUNNER_TEMP"
+
       - name: Test
-        run: cargo test --features cpp,php,python
+        run: PERL5LIB="$RUNNER_TEMP/Mojolicious-9.46/lib" cargo test --features cpp,php,python
 
   e2e-tests:
     name: E2E tests (headless nvim)
