@@ -4340,3 +4340,25 @@ fn an_escape_in_a_loop_reaches_past_it() {
         assert!(t.as_ref().is_some_and(|t| t.closed_keys_lacking("ok").is_none()), "{body}: {t:?}");
     }
 }
+
+/// `defined` on a value still being solved is the solver's to strip: kept
+/// whole, the strip was lost once the loop head read `Optional`, and the
+/// answer depended on which read solved the loop first.
+#[test]
+fn a_guard_on_a_loop_value_strips_alike_whichever_read_comes_first() {
+    let src = "my $r;\nfor (my $i = 0; $i < 9; $i += 1) {\n    if ($r || ($r = ($i eq 'x'))) { f() }\n    my $z = $r;\n}\n";
+    let at = |row, column| crate::model::witnesses::ReadPoint::position(Point { row, column });
+    let after_if_first = {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        fa.inferred_type_via_bag_ctx("$r", at(3, 13), None)
+    };
+    let head_first = {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        let _ = fa.inferred_type_via_bag_ctx("$r", at(2, 4), None);
+        fa.inferred_type_via_bag_ctx("$r", at(3, 13), None)
+    };
+    assert_eq!(after_if_first, Some(InferredType::Bool));
+    assert_eq!(head_first, after_if_first);
+}

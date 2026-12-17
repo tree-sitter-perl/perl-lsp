@@ -6652,6 +6652,21 @@ impl ReducerRegistry {
                             // No value of the base is defined, so no value
                             // reaches past the guard: the arm never runs.
                             ProjectionStep::Defined if base_ty.is_undef() => Some(crate::model::file_analysis::InferredType::Never),
+                            // A value still held by name is stripped by the
+                            // solver once it is known (an aux term): kept
+                            // whole here, the strip is lost when the name
+                            // reads `Optional`, and which frame was solved
+                            // first decides the answer.
+                            ProjectionStep::Defined if base_ty.receiver_arms().iter().any(|a| a.without_hope().is_unsolved_name()) => {
+                                let arms = base_ty.join_over_arms(class_order(q), |t| match t.is_undef() {
+                                    true => None,
+                                    false => project(t, state),
+                                });
+                                match base_ty.is_open() {
+                                    true => arms.map(|t| crate::model::file_analysis::join(&t, &crate::model::file_analysis::InferredType::Unknown, class_order(q))),
+                                    false => arms,
+                                }
+                            }
                             ProjectionStep::Defined if !base_ty.may_be_absent()
                                 && !matches!(&base_ty, crate::model::file_analysis::InferredType::Open(known) if known.may_be_absent())
                                 && !matches!(q.attachment, WitnessAttachment::Join { .. }) => None,
