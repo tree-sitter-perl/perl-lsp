@@ -453,6 +453,12 @@ impl FileAnalysis {
             if let Some(hit) = ResolutionSession::receiver_answer(idx, self.instance.id(), i) {
                 return hit;
             }
+            crate::model::witnesses::SweepReceivers::file_pass(idx, self.instance.id(), || {
+                self.resolve_every_receiver(module_index)
+            });
+            if let Some(hit) = ResolutionSession::receiver_answer(idx, self.instance.id(), i) {
+                return hit;
+            }
         }
         let cuts = crate::model::witnesses::query_rec_truncations();
         let mut answer = self.resolve_receiver(r, module_index);
