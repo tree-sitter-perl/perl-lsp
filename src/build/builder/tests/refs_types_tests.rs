@@ -835,13 +835,10 @@ fn a_reference_to_a_list_still_being_solved_is_the_list_by_reference() {
     );
 }
 
-/// An inner loop's head asked before its outer loop's reads its entry round
-/// the outer loop back to itself (`{} | x`): an entry by the `{}`, so the
-/// head solves as when the outer loop was asked first.
-#[test]
-fn an_inner_loop_head_asked_first_reads_its_entry_round_the_outer_loop() {
+/// The inner of two nested loop heads of `var`, asked alone and asked after
+/// the outer one, in one query pass each.
+fn inner_head_alone_and_after_outer(src: &str, var: &str) -> (Option<InferredType>, Option<InferredType>) {
     use crate::model::witnesses::{JoinRole, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
-    let src = "sub f {\n    my @seqs = @_;\n    my %tails;\n    while (1) {\n        my $cand;\n        foreach (@seqs) {\n            $cand = $_->[0];\n            next if $tails{$cand};\n            $tails{$_->[0]}-- if @$_;\n        }\n        last if !$cand;\n    }\n}\n";
     let ask = |outer_first: bool| {
         let fa = build_fa(src);
         let _pass = fa.query_pass(None);
@@ -850,7 +847,7 @@ fn an_inner_loop_head_asked_first_reads_its_entry_round_the_outer_loop() {
         let mut heads: Vec<WitnessAttachment> = fa
             .witnesses
             .attachments()
-            .filter(|a| matches!(a, WitnessAttachment::Join { role: JoinRole::Head, place, .. } if place.path.is_empty() && matches!(place.root, crate::model::file_analysis::Binding::Lexical(id) if fa.symbol(id).name.ends_with("tails"))))
+            .filter(|a| matches!(a, WitnessAttachment::Join { role: JoinRole::Head, place, .. } if place.path.is_empty() && matches!(place.root, crate::model::file_analysis::Binding::Lexical(id) if fa.symbol(id).name.ends_with(var))))
             .cloned()
             .collect();
         heads.sort_by_key(|a| match a {
@@ -867,9 +864,29 @@ fn an_inner_loop_head_asked_first_reads_its_entry_round_the_outer_loop() {
         };
         answer
     };
-    let first = ask(false);
-    assert!(matches!(&first, Some(InferredType::HashWithKeys { .. })), "{first:?}");
-    assert_eq!(first, ask(true));
+    (ask(false), ask(true))
+}
+
+/// An inner loop's head asked before its outer loop's reads its entry round
+/// the outer loop back to itself (`{} | x`): an entry by the `{}`, so the
+/// head solves as when the outer loop was asked first.
+#[test]
+fn an_inner_loop_head_asked_first_reads_its_entry_round_the_outer_loop() {
+    let src = "sub f {\n    my @seqs = @_;\n    my %tails;\n    while (1) {\n        my $cand;\n        foreach (@seqs) {\n            $cand = $_->[0];\n            next if $tails{$cand};\n            $tails{$_->[0]}-- if @$_;\n        }\n        last if !$cand;\n    }\n}\n";
+    let (alone, after) = inner_head_alone_and_after_outer(src, "tails");
+    assert!(matches!(&alone, Some(InferredType::HashWithKeys { .. })), "{alone:?}");
+    assert_eq!(alone, after);
+}
+
+/// An inner loop's entry that holds only the enclosing loop's head (Path::Tiny's
+/// `iterator`) is an entry if that head's own entry gives a value: the solve
+/// says, and the head reads the list, not the top.
+#[test]
+fn an_inner_loop_entry_through_the_outer_head_is_solved() {
+    let src = "package Path::Tiny;\nuse constant PATH => 0;\nsub iterator {\n    my $self = shift;\n    my $args = _get_args( shift, qw/recurse follow_symlinks/ );\n    my @dirs = $self;\n    my $current;\n    return sub {\n        my $next;\n        while (@dirs) {\n            if ( ref $dirs[0] eq 'Path::Tiny' ) {\n                if ( !-r $dirs[0] ) {\n                    shift @dirs and next;\n                }\n                $current = $dirs[0];\n                my $dh;\n                opendir( $dh, $current->[PATH] )\n                  or $self->_throw( 'opendir', $current->[PATH] );\n                $dirs[0] = $dh;\n                if ( -l $current->[PATH] && !$args->{follow_symlinks} ) {\n                    shift @dirs and next;\n                }\n            }\n            while ( defined( $next = readdir $dirs[0] ) ) {\n                next if $next eq '.' || $next eq '..';\n                my $path = $current->child($next);\n                push @dirs, $path\n                  if $args->{recurse} && -d $path && !( !$args->{follow_symlinks} && -l $path );\n                return $path;\n            }\n            shift @dirs;\n        }\n        return;\n    };\n}\n";
+    let (alone, after) = inner_head_alone_and_after_outer(src, "dirs");
+    assert!(matches!(&alone, Some(InferredType::Sequence(_))), "{alone:?}");
+    assert_eq!(alone, after);
 }
 
 /// A loop's head join lands where its test starts, and the test's first

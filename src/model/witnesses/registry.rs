@@ -7073,16 +7073,21 @@ impl ReducerRegistry {
         // as nothing (`x = F(x)` has a value past nothing iff `F(⊥)` does,
         // Lean `entry_needed`). An arm that holds the name beside a value
         // (`{} | x`: the entry read round an enclosing loop back to this
-        // head) is an entry by that value. A head with none (every arm is
-        // only its own name, as when the entry read was cut) is
-        // `x = x ⊔ pass x`, whose least value is nothing: never the head's
-        // value. It reads the top round the loop, as a head the solver
-        // cannot take does.
+        // head) is an entry by that value; one that holds another frame (an
+        // enclosing loop's head, whose own entry its system carries) may
+        // be, and the solve says (`solve_loop_head`). A head with neither
+        // (every arm is only its own name, as when the entry read was cut)
+        // is `x = x ⊔ pass x`, whose least value is nothing: never the
+        // head's value. It reads the top round the loop, as a head the
+        // solver cannot take does.
+        let other_frame = |t: &InferredType| {
+            t.passes_named().iter().any(|p| Some(*p) != name && !super::solver::engine::is_aux(*p))
+        };
         let has_entry = out.iter().any(|w| match &w.payload {
             WitnessPayload::InferredType(t) if t.is_known() && !reaches(t) => true,
             WitnessPayload::InferredType(t) => name
                 .and_then(|name| t.without_pass(name))
-                .is_some_and(|rest| rest.is_known() && !reaches(&rest)),
+                .is_some_and(|rest| rest.is_known() && (!reaches(&rest) || other_frame(&rest))),
             _ => false,
         });
         if seed.is_some() && !has_entry {
@@ -7170,6 +7175,16 @@ impl ReducerRegistry {
                     ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                 },
             ),
+        };
+        // A head whose least value is nothing had no entry after all: its
+        // entry came round another frame that holds only this head.
+        let at = match at {
+            Some(t) if !t.is_never() => Some(t),
+            _ if solved => {
+                crate::util::ghost_stats::count("solver.head.fallback.no_entry");
+                Some(InferredType::Unknown)
+            }
+            at => at,
         };
         crate::util::ghost_stats::count(if solved { "solver.head.solved" } else { "solver.head.fallback" });
         state.restore_answers_through(join, aside, solved);
