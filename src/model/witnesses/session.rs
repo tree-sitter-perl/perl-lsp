@@ -262,16 +262,19 @@ impl ResolutionSession {
     }
 
     /// The remembered receiver of ref `ref_idx` in analysis copy
-    /// `instance`, resolved under `idx`.
+    /// `instance`, resolved under `idx`: the session's memo, else the open
+    /// sweep's.
     pub fn receiver_answer(
         idx: &dyn CrossFileLookup,
         instance: u64,
         ref_idx: usize,
     ) -> Option<(ReceiverClasses, ReceiverSource)> {
-        with_session(idx, |st| st.receivers.as_ref()?.get(&(instance, ref_idx)).cloned()).flatten()
+        with_session(idx, |st| st.receivers.as_ref()?.get(&(instance, ref_idx)).cloned())
+            .flatten()
+            .or_else(|| SweepReceivers::answer(idx, instance, ref_idx))
     }
 
-    /// Remember a receiver answer, when the memo is on.
+    /// Remember a receiver answer, in each memo that is on.
     pub fn remember_receiver(
         idx: &dyn CrossFileLookup,
         instance: u64,
@@ -283,6 +286,7 @@ impl ResolutionSession {
                 receivers.insert((instance, ref_idx), answer.clone());
             }
         });
+        SweepReceivers::remember(idx, instance, ref_idx, answer);
     }
 
     /// Did this walk run out of consult budget? Test-only: the budget pins
@@ -610,4 +614,105 @@ pub(super) fn spend_consult(idx: &dyn CrossFileLookup) -> bool {
         true
     })
     .unwrap_or(true)
+}
+
+type SweepReceiverKey = (usize, u64, u64, usize);
+
+#[derive(Default)]
+struct SweepReceiverMemo {
+    answers: dashmap::DashMap<SweepReceiverKey, (ReceiverClasses, ReceiverSource)>,
+    /// One whole-file pass per analysis copy and index state.
+    files: dashmap::DashMap<(usize, u64, u64), std::sync::Arc<std::sync::OnceLock<()>>>,
+}
+
+static SWEEP_RECEIVERS: std::sync::RwLock<Option<SweepReceiverMemo>> = std::sync::RwLock::new(None);
+
+thread_local! {
+    static FILE_PASS_RUNNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The receiver memo of a whole-index sweep (`--heatmap`), open while the
+/// guard lives. A sweep asks for the references of every declaration, and
+/// each walk reads the receivers of the member accesses whose name
+/// matches, one at a time and each in a session of its own. Asked alone, a
+/// late link of a chain (`$x = $x->m($y)` twenty times) re-solves every
+/// link before it, so a file's receivers cost the square of its chain.
+/// The first receiver a sweep reads in a file resolves every member access
+/// of that file in source order inside one pass (`file_pass`), as a publish
+/// does, and every later read is a lookup. Keyed by the index (identity and
+/// epoch: a mutation leaves old answers unread), the analysis copy and the
+/// ref. It holds one answer per member access of each file the sweep
+/// reads a receiver in, for the sweep's life, beside the corpus the sweep
+/// already holds whole.
+pub struct SweepReceivers(());
+
+impl SweepReceivers {
+    /// Open the memo. `PERL_LSP_NO_SWEEP_RECEIVERS=1` leaves it shut (A/B).
+    pub fn open() -> Self {
+        if std::env::var("PERL_LSP_NO_SWEEP_RECEIVERS").as_deref() != Ok("1") {
+            if let Ok(mut slot) = SWEEP_RECEIVERS.write() {
+                *slot = Some(SweepReceiverMemo::default());
+            }
+        }
+        SweepReceivers(())
+    }
+
+    fn key(idx: &dyn CrossFileLookup, instance: u64, ref_idx: usize) -> SweepReceiverKey {
+        (idx.identity(), idx.resolution_epoch(), instance, ref_idx)
+    }
+
+    fn answer(idx: &dyn CrossFileLookup, instance: u64, ref_idx: usize) -> Option<(ReceiverClasses, ReceiverSource)> {
+        let slot = SWEEP_RECEIVERS.read().ok()?;
+        let hit = slot.as_ref()?.answers.get(&Self::key(idx, instance, ref_idx)).map(|e| e.value().clone());
+        if hit.is_some() {
+            crate::util::ghost_stats::count("sweep.receiver_hit");
+        }
+        hit
+    }
+
+    fn remember(idx: &dyn CrossFileLookup, instance: u64, ref_idx: usize, answer: &(ReceiverClasses, ReceiverSource)) {
+        if let Ok(slot) = SWEEP_RECEIVERS.read() {
+            if let Some(memo) = slot.as_ref() {
+                memo.answers.insert(Self::key(idx, instance, ref_idx), answer.clone());
+            }
+        }
+    }
+
+    /// Run `pass` once for analysis copy `instance` under `idx` while a
+    /// sweep is open, the first asker running it and any other waiting for
+    /// it; a no-op inside the pass itself and when no sweep is open. The
+    /// pass resolves the copy's receivers through the memo, so afterwards
+    /// every one of them is a lookup.
+    pub fn file_pass(idx: &dyn CrossFileLookup, instance: u64, pass: impl FnOnce()) {
+        if FILE_PASS_RUNNING.with(|r| r.get()) {
+            return;
+        }
+        let once = {
+            let Ok(slot) = SWEEP_RECEIVERS.read() else { return };
+            let Some(memo) = slot.as_ref() else { return };
+            let key = (idx.identity(), idx.resolution_epoch(), instance);
+            let once = std::sync::Arc::clone(memo.files.entry(key).or_default().value());
+            once
+        };
+        once.get_or_init(|| {
+            crate::util::ghost_stats::count("sweep.receiver_file_pass");
+            FILE_PASS_RUNNING.with(|r| r.set(true));
+            struct Reset;
+            impl Drop for Reset {
+                fn drop(&mut self) {
+                    FILE_PASS_RUNNING.with(|r| r.set(false));
+                }
+            }
+            let _reset = Reset;
+            pass();
+        });
+    }
+}
+
+impl Drop for SweepReceivers {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = SWEEP_RECEIVERS.write() {
+            *slot = None;
+        }
+    }
 }
