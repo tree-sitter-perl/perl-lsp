@@ -2035,8 +2035,8 @@ fn python_chain(links: usize) -> String {
 }
 
 /// Every call on a flow chain past the registry's depth cap has a receiver,
-/// even asked last first: an answer cut short is asked again with the chain
-/// before it answered (`TODO(chain-depth-cap)`).
+/// even asked last first: a query the cap stopped asks the frame it stopped
+/// at from the top, then itself again (`ReducerRegistry::deepen`).
 #[test]
 fn every_call_on_a_long_chain_gets_a_receiver() {
     let fa = py_in(&python_chain(300), None);

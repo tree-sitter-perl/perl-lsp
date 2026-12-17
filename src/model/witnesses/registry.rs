@@ -740,6 +740,10 @@ struct FoldMemo {
     /// reading (`ReadKeyed`): what a miss is served from, or under
     /// `PERL_LSP_READ_AUDIT` scored against.
     by_reads: ReadKeyed,
+    /// Frames (hashed) a deepening walked through before it found a cycle
+    /// longer than the depth cap (`ReducerRegistry::deepen`): a later query
+    /// the cap stops beneath one answers as it stands instead of asking.
+    futile: std::collections::HashSet<u64>,
 }
 
 /// What a cold walk of a shared answer costs (`query_budget::CostNode`), and
@@ -938,6 +942,7 @@ impl FoldMemo {
         self.bytes = 0;
         self.by_reads.answers.clear();
         self.older = None;
+        self.futile.clear();
     }
 
     /// Full: what was stored since the last aging becomes the older half,
@@ -3656,6 +3661,52 @@ thread_local! {
     static QUERY_REC_TRUNCATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// The frame the depth cap stopped first in the running top-level query, kept
+/// so the query can ask it from the top and then itself again
+/// (`ReducerRegistry::deepen`).
+struct CapFrontier {
+    bag: usize,
+    context: usize,
+    key: PathMemoKey,
+    question: super::reducers::HeldQuestion,
+    /// Its own frame, and the frames open above it when the cap stopped
+    /// it, hashed.
+    at: u64,
+    path: Vec<u64>,
+}
+
+thread_local! {
+    static CAP_FRONTIER: std::cell::RefCell<Option<CapFrontier>> = const { std::cell::RefCell::new(None) };
+}
+
+fn context_addr(q: &ReducerQuery) -> usize {
+    q.context.map_or(0, |c| c as *const BagContext as *const () as usize)
+}
+
+#[inline(never)]
+fn note_cap_frontier(bag: &WitnessBag, q: &ReducerQuery, key: &PathMemoKey, visited: &VisitedSet) {
+    CAP_FRONTIER.with(|f| {
+        let mut f = f.borrow_mut();
+        if f.is_none() {
+            *f = Some(CapFrontier {
+                bag: bag as *const _ as usize,
+                context: context_addr(q),
+                key: key.clone(),
+                question: super::reducers::HeldQuestion::of(q),
+                at: path_hash(&cycle_key(&key.0)),
+                path: visited.keys().map(path_hash).collect(),
+            });
+        }
+    });
+}
+
+fn path_hash(key: &VisitedKey) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut h);
+    h.finish()
+}
+
 /// How many times `QUERY_REC_DEPTH_CAP` has fired on this thread. Read as a
 /// difference across a region: a rise means an answer computed inside it
 /// depended on how deep the region was entered.
@@ -3869,6 +3920,102 @@ impl ReducerRegistry {
     }
 
     fn query_effect(&self, bag: &WitnessBag, q: &ReducerQuery, reads: Reads) -> (ReducedValue, ChaseTrace) {
+        // Only a query asked outside every chase starts from depth zero, so
+        // only there can a frontier asked from the top reach further.
+        if QUERY_REC_DEPTH.with(|c| c.get()) != 0 {
+            return self.query_effect_once(bag, q, reads);
+        }
+        let outer = CAP_FRONTIER.with(|f| f.borrow_mut().take());
+        let first = self.query_effect_once(bag, q, reads);
+        let out = match CAP_FRONTIER.with(|f| f.borrow_mut().take()) {
+            Some(frontier) if frontier.bag == bag as *const _ as usize && frontier.context == context_addr(q) => {
+                self.deepen(bag, q, reads, frontier, first)
+            }
+            _ => first,
+        };
+        CAP_FRONTIER.with(|f| *f.borrow_mut() = outer);
+        out
+    }
+
+    /// A chain longer than the depth cap answered from its far end: the
+    /// frame the cap stopped is asked from the top, where it has the whole
+    /// cap to itself and its answer is remembered, then the question below
+    /// it again, which now meets that answer where the cap stood. A frontier
+    /// that is itself too deep is held while its own frontier is asked, so a
+    /// chain of N links settles in about N / cap asks, whatever order its
+    /// links are asked in, and none of them deepens on its own.
+    ///
+    /// Asking from the top cannot settle a cycle longer than the cap: its
+    /// answer depends on the asker being on the path. A frame stopped where
+    /// another held ask already walked has gone round one, and `q` answers
+    /// as it stands; every frame walked is kept as futile, so a later query
+    /// stopped at one does not go round again. Only a frontier in
+    /// `q`'s own bag and context is asked (the question the chase would ask
+    /// there), and asks stop at two (a frontier and its re-ask) per cap of
+    /// the bag's witnesses.
+    fn deepen(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        reads: Reads,
+        frontier: CapFrontier,
+        first: (ReducedValue, ChaseTrace),
+    ) -> (ReducedValue, ChaseTrace) {
+        let index = q.context.and_then(|ctx| ctx.index.answering());
+        let _pass = (!FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| memo.admits(bag, index))) && !build_memos_disabled())
+            .then(|| FoldMemoScope::for_pass(bag, index));
+        let futile = |at: u64| FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| memo.futile.contains(&at)));
+        if futile(frontier.at) {
+            return first;
+        }
+        // Each held question with the walk its last ask made; `None` is `q`.
+        let mut held: Vec<(Option<CapFrontier>, Vec<u64>)> = Vec::new();
+        let mut next = Some(frontier);
+        let mut out = first;
+        let mut budget = 2 * (1 + bag.len() / QUERY_REC_DEPTH_CAP as usize);
+        loop {
+            if let Some(found) = next.take() {
+                let foreign = found.bag != bag as *const _ as usize || found.context != context_addr(q);
+                let asker = held.len().checked_sub(1);
+                let round = held.iter().enumerate().filter(|(i, _)| Some(*i) != asker).any(|(_, (_, walk))| walk.contains(&found.at));
+                if foreign || round || futile(found.at) {
+                    crate::util::ghost_stats::count("query_rec.deepen.futile");
+                    FOLD_MEMO.with(|m| {
+                        if let Some(memo) = m.borrow_mut().as_mut() {
+                            memo.futile.extend(held.iter().flat_map(|(_, walk)| walk.iter().copied()));
+                            memo.futile.extend(found.path.iter().copied());
+                        }
+                    });
+                    return out;
+                }
+                match held.last_mut() {
+                    Some((_, walk)) => *walk = found.path.clone(),
+                    None => held.push((None, found.path.clone())),
+                }
+                held.push((Some(found), Vec::new()));
+            }
+            let Some((top, _)) = held.last() else { return out };
+            if budget == 0 {
+                return out;
+            }
+            budget -= 1;
+            crate::util::ghost_stats::count("query_rec.deepen");
+            match top {
+                Some(top) => {
+                    self.query_effect_once(bag, &top.question.ask(q.context), Reads::Whole);
+                }
+                None => out = self.query_effect_once(bag, q, reads),
+            }
+            next = CAP_FRONTIER.with(|f| f.borrow_mut().take());
+            if next.is_none() {
+                if held.pop().is_some_and(|(top, _)| top.is_none()) {
+                    return out;
+                }
+            }
+        }
+    }
+
+    fn query_effect_once(&self, bag: &WitnessBag, q: &ReducerQuery, reads: Reads) -> (ReducedValue, ChaseTrace) {
         // A query with no scope open answers through one of its own, so a
         // slot read resolves the bucket's owners by the same index a scoped
         // query does: an index-free answer does not depend on where it is asked.
@@ -4017,7 +4164,43 @@ impl ReducerRegistry {
             c.set(d + 1);
             d
         });
+        // The query's budget ran out: every frame still open answers what
+        // it has, and no frame opens. Marked as the depth cap marks, so no
+        // frame above is remembered past the query; the query's own answer
+        // is opened where it is made (`QueryState::cut_short`).
+        if crate::util::query_budget::spent().is_some() {
+            state.poison();
+            state.settle_pending_reads(q);
+            state.low_cut = Taint::TRUNCATED;
+            QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
+            return std::sync::Arc::new(no_answer(q));
+        }
+        let key = visited_key(bag, q);
+        let memo_key = (key.clone(), q.keyed().args_key());
+        // Memo hit: this key was fully resolved earlier in THIS query. A
+        // question the cycle guard meets on the path is that frame's
+        // recurrence whatever a memo holds for it (`QueryState::on_path`).
+        if let Some((cached, effect, taint, node)) = state.memo.get(&memo_key).filter(|_| !state.on_path(&key)) {
+            let (cached, effect, taint) = (std::sync::Arc::clone(cached), std::sync::Arc::clone(effect), *taint);
+            crate::util::query_budget::reuse(node.as_ref());
+            state.replay_hit(Some(q), &effect, taint);
+            if state.short_keys.contains(&memo_key) {
+                state.short = true;
+            }
+            QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
+            return cached;
+        }
+        let fold_key = match fold_memo_probe(bag, q, &key, state) {
+            Ok(cached) => {
+                QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
+                return cached;
+            }
+            Err(fold_key) => fold_key,
+        };
+        // Past the memos: a question answered already costs no depth, so a
+        // chain asked again after its frontier settled walks past the cap.
         if depth >= QUERY_REC_DEPTH_CAP {
+            note_cap_frontier(bag, q, &memo_key, &state.visited);
             // Counted on EVERY hit: the one-shot warning below says the cap
             // fired, but only a count distinguishes one pathological file
             // from a systematic truncation across the corpus.
@@ -4053,39 +4236,6 @@ impl ReducerRegistry {
             QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
             return std::sync::Arc::new(no_answer(q));
         }
-        // The query's budget ran out: every frame still open answers what
-        // it has, and no frame opens. Marked as the depth cap marks, so no
-        // frame above is remembered past the query; the query's own answer
-        // is opened where it is made (`QueryState::cut_short`).
-        if crate::util::query_budget::spent().is_some() {
-            state.poison();
-            state.settle_pending_reads(q);
-            state.low_cut = Taint::TRUNCATED;
-            QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
-            return std::sync::Arc::new(no_answer(q));
-        }
-        let key = visited_key(bag, q);
-        let memo_key = (key.clone(), q.keyed().args_key());
-        // Memo hit: this key was fully resolved earlier in THIS query. A
-        // question the cycle guard meets on the path is that frame's
-        // recurrence whatever a memo holds for it (`QueryState::on_path`).
-        if let Some((cached, effect, taint, node)) = state.memo.get(&memo_key).filter(|_| !state.on_path(&key)) {
-            let (cached, effect, taint) = (std::sync::Arc::clone(cached), std::sync::Arc::clone(effect), *taint);
-            crate::util::query_budget::reuse(node.as_ref());
-            state.replay_hit(Some(q), &effect, taint);
-            if state.short_keys.contains(&memo_key) {
-                state.short = true;
-            }
-            QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
-            return cached;
-        }
-        let fold_key = match fold_memo_probe(bag, q, &key, state) {
-            Ok(cached) => {
-                QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
-                return cached;
-            }
-            Err(fold_key) => fold_key,
-        };
         let cost_frame = crate::util::query_budget::open_frame();
         let cuts_before = crate::util::query_budget::cuts();
         let depth_cuts_before = QUERY_REC_TRUNCATIONS.with(|c| c.get());

@@ -113,19 +113,23 @@ fn a_cycle_with_a_base_case_comes_back() {
 
 /// Merge condition (3): a chase cut by the depth cap, and a call whose
 /// callee is an open set, both answer the top: they come back, whatever
-/// the cut-off end of the chain does.
+/// the cut-off end of the chain does. A chain longer than the cap is not
+/// cut: its frontier is asked from the top (`ReducerRegistry::deepen`), so
+/// `s0` unwinds as `s600` does. A cycle longer than the cap cannot be
+/// asked that way, and stays cut.
 #[test]
 fn a_depth_cap_and_an_open_set_answer_the_top() {
     let mut src = String::new();
     for i in 0..600 {
-        src.push_str(&format!("sub s{i} {{ s{}() }}\n", i + 1));
+        src.push_str(&format!("sub s{i} {{ s{}() }}\nsub r{i} {{ r{}() }}\n", i + 1, i + 1));
     }
-    src.push_str("sub s600 { die 'x' }\nsub f {\nmy ($k, $o) = @_;\nmy $x = 1;\nif ($k) { $x = 'a'; s0() }\n$o->m();\nreturn $x;\n}\n");
+    src.push_str("sub s600 { die 'x' }\nsub r600 { r0() }\nsub f {\nmy ($k, $o) = @_;\nmy $x = 1;\nif ($k) { $x = 'a'; s0() }\n$o->m();\nreturn $x;\n}\n");
     let fa = build_fa(&src);
     assert_eq!(ends_of(&fa, "s600"), Ends::UNWINDS);
-    assert!(ends_of(&fa, "s0").contains(Ends::COMPLETES), "a cap hit is no evidence, never no way of ending");
+    assert_eq!(ends_of(&fa, "s0"), Ends::UNWINDS, "a chain past the cap reaches its end");
+    assert!(ends_of(&fa, "r0").contains(Ends::COMPLETES), "a cap hit is no evidence, never no way of ending");
     let call = fa.refs().iter().find(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "m").expect("$o->m");
-    let span = fa.witnesses.all().iter().find(|w| w.span.start == Point::new(604, 0) && matches!(w.attachment, WitnessAttachment::Expr(_)));
+    let span = fa.witnesses.all().iter().find(|w| w.span.start == Point::new(1205, 0) && matches!(w.attachment, WitnessAttachment::Expr(_)));
     let at = span.map(|w| w.attachment.clone()).unwrap_or(WitnessAttachment::Expr(call.span));
     let ctx_ends = crate::model::witnesses::query_expr_ends(&fa.witnesses, &at, None);
     assert_eq!(ctx_ends, Ends::all(), "a receiver's dispatch is an open set");
