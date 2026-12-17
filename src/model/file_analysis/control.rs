@@ -706,7 +706,11 @@ impl<'v> JoinPlan<'v> {
     /// A test written before the body lands the head there, so a write in
     /// the test stands for the body; a step between the two (a C-style
     /// `for`) lands it at the body too, where that write is then hidden.
-    pub fn loop_joins(&self, c: &'v Construct, bound_from: Option<Point>, writes: &[Written]) -> Vec<BranchJoin> {
+    ///
+    /// A loop that `localizes` the place (binds it for its passes, as a
+    /// `foreach` binds `$_`) leaves it, by every way out, holding what it
+    /// held entering the loop.
+    pub fn loop_joins(&self, c: &'v Construct, bound_from: Option<Point>, writes: &[Written], localizes: bool) -> Vec<BranchJoin> {
         use crate::model::witnesses::JoinRole;
         let Some(parts) = self.loop_parts(c) else { return Vec::new() };
         let LoopParts { ix, body, step, heads, .. } = parts;
@@ -728,7 +732,8 @@ impl<'v> JoinPlan<'v> {
             }
         }
         out.push((JoinRole::Head, heads, head));
-        out.push((JoinRole::Exit, vec![past(c.span)], self.exit_points(c, writes)));
+        let exits = if localizes { vec![read(before(first))] } else { self.exit_points(c, writes) };
+        out.push((JoinRole::Exit, vec![past(c.span)], exits));
 
         let bound = |p: Point| bound_from.is_none_or(|b| b <= p);
         out.into_iter()
@@ -823,6 +828,9 @@ impl<'v> JoinPlan<'v> {
             (None, Some(cond)) => {
                 let at = past(cond).max(heads[0]);
                 let stepped = step.is_some_and(|s| c.arms[s].span.start <= at);
+                // A test that ends the loop (`shift @$q while $q->[0]`) ends
+                // where the loop's own exit join stands: read short of it,
+                // or the exit reads itself.
                 let at = if stepped || at >= past(c.span) { cond.end } else { at };
                 out.push(JoinArm { untaken: Some(Untaken { of: c.span, tested: cond.end }), ..read(at) });
             }
@@ -912,7 +920,8 @@ impl<'v> JoinPlan<'v> {
             .filter(|(k, _)| contains(k.span, start) && k.span != start)
             .take_while(|(_, a)| contains(within, a.span))
             // Past a loop the place holds what its exit joins, which no
-            // test inside it decides.
+            // test inside it decides; a bare block runs once, and comes
+            // out where its paths do.
             .take_while(|(k, _)| k.kind == ControlKind::Branch)
             .filter(|(k, _)| !self.is_lifted(k) && contains(within, k.span))
             .map(|(k, _)| k);
@@ -1169,12 +1178,13 @@ impl<'v> JoinPlan<'v> {
 
     /// The outermost branch or loop inside arm `a` of `c` that ends where
     /// `a` does: its paths are the arm's, since nothing in the arm runs
-    /// after it. A write landing there that none of its arms holds
+    /// after it. A write landing there that it does not hold
     /// (`$x = f() || return`) does run after it, on every path out of it,
-    /// so the arm ends at the write.
+    /// so the arm ends at the write; one in its test (`return unless
+    /// defined $r`, which hands `$r` on) runs before its arms.
     fn closing(&self, c: &Construct, a: &Arm, writes: &[Written]) -> Option<&'v Construct> {
         let written_after = |k: &Construct| {
-            writes.iter().any(|w| w.at == a.tail && !k.arms.iter().any(|ka| contains(ka.span, w.tokens)))
+            writes.iter().any(|w| w.at == a.tail && !contains(k.span, w.tokens))
         };
         self.ends
             .get(&a.tail)?
@@ -1202,7 +1212,11 @@ impl Reach {
     pub fn of(scopes: &[super::Scope], sid: super::ScopeId, home: super::ScopeId) -> Reach {
         let chain = super::scope_chain_of(scopes, sid);
         let pos = |id: super::ScopeId| chain.iter().position(|&s| s == id);
-        let callable = chain.iter().copied().find(|&s| scopes[s.0 as usize].kind.is_callable()).unwrap_or(*chain.last().unwrap_or(&sid));
+        let callable = chain
+            .iter()
+            .copied()
+            .find(|&s| scopes[s.0 as usize].kind.is_callable() && !scopes[s.0 as usize].in_place)
+            .unwrap_or(*chain.last().unwrap_or(&sid));
         let home_inside = pos(home).is_some_and(|h| pos(callable).is_some_and(|c| h <= c));
         let stop = if home_inside { home } else { callable };
         let within = scopes[stop.0 as usize].span;
@@ -1815,7 +1829,7 @@ impl super::FileAnalysis {
         for (c, _) in holding {
             let found = match c.kind {
                 ControlKind::Branch => plan.branch_joins(c, site.bound_from, self.scopes[site.scope.0 as usize].span, site.written, site.writes),
-                ControlKind::Loop { .. } => plan.loop_joins(c, site.bound_from, site.writes),
+                ControlKind::Loop { .. } => plan.loop_joins(c, site.bound_from, site.writes, false),
                 ControlKind::Try { .. } => plan.try_joins(c, site.bound_from, site.writes),
                 ControlKind::Block { .. } => plan.block_joins(c, site.bound_from, site.writes),
             };

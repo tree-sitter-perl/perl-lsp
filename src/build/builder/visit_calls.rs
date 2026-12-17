@@ -106,7 +106,7 @@ impl<'a> Builder<'a> {
             // and the mutation-extension pass widens the shape from that
             // point on — temporal, so reads BEFORE the first escape keep
             // their closed shape. One site per variable suffices
-            // (`first_escape_of`: one outside an arm that always leaves).
+            // (`first_escape_of`: one per scope it opens).
             // A deref reads or edits the referent where it stands: the
             // reference escapes only when the deref is itself taken a
             // reference of (`\@$r`).
@@ -686,6 +686,7 @@ impl<'a> Builder<'a> {
         let mut values = Vec::new();
         for child in &children[1..] {
             values.extend(self.extract_string_names(*child));
+            self.record_export_member_sites(*child);
         }
         if !values.is_empty() {
             if is_export {
@@ -992,9 +993,16 @@ impl<'a> Builder<'a> {
                 .next()
                 .map_or(false, |c| c == '_' || c.is_ascii_alphabetic())
             {
-                self.export_member_sites.push((text, span, pkg.clone()));
+                self.note_export_member(text, span, pkg.clone());
             }
         }
+    }
+
+    /// One export-list member of `pkg`: its token site for the ref pass and
+    /// the package's export of the sub.
+    pub(super) fn note_export_member(&mut self, name: String, span: Span, pkg: Option<String>) {
+        self.exported_subs.insert((pkg.clone(), name.clone()));
+        self.export_member_sites.push((name, span, pkg));
     }
 
     /// Emit a `FunctionCall` ref for each recorded export-member site whose

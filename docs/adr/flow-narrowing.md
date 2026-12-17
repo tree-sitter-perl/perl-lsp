@@ -35,7 +35,11 @@ never a search per fact — every use observes, so a per-fact scan is a
 scan per use (Znuny `PDF.t`: a whole-block CST scan per place use took
 one file's build to 100 s). A variable's cutoff is its first rebind, a
 write of its whole place in the same index (`rebind_index`, from the
-FlowEdges, shared with the pack narrowing and the pack observations); a
+FlowEdges, shared with the pack narrowing and the pack observations). A
+rebind cuts where control goes on past its write, as the control
+document's evaluation order says (`control::runs_on_past`), not where it
+is written: `$c = connect() unless $c->ping` writes after the head reads,
+so a region over the head is not cut ahead of it. A
 place's is its first disturbance (`PlaceDisturbanceIndex`, one pass over the
 file's trees, `s///e` code included). Conservative by construction — it under-narrows, never lies. The bias is
 load-bearing for the diagnostics built on top: they miss some real bugs
@@ -274,17 +278,18 @@ already says the write may not have run.
 ## Polarity and the negative lattice
 
 `GuardFact { subject, op, asserts_when_true, read }`; `op` is
-`NarrowOp::To(T)` (`isa`/`ref-eq`), `Defined { read }` (`defined`/`blessed`) or
-`Truthy { read }` (the subject as its own condition: `if ($x)`, `die unless
-$x`). The region a
+`NarrowOp::To(T)` (`isa`/`ref-eq`), `Defined { read }` (`defined`) or
+`ImpliesDefined { read }` (a test only a defined subject passes, though a
+defined one may fail it: the subject as its own condition, `if ($x)`, `die
+unless $x`, and `blessed($x)`). The region a
 guard dominates either asserts the guard TRUE or FALSE;
 `op_for_region(holds)` returns the fact's op when polarity matches, else
 `op.negated()`. `To(_).negated()` is `None` ("not Foo" has no positive
 lookup target → emit nothing, stay wide); `Defined.negated()` is
-`To(Undef)`; `Truthy.negated()` is `None`. `undef` is false whatever an
+`To(Undef)`; `ImpliesDefined.negated()` is `None`. `undef` is false whatever an
 overload says, so a true subject is defined (the same strip as `defined`),
-but a false one may be `0` or `''`, so a failed truth test proves nothing,
-and D3/D4 never judge one. So the `defined`-family negatives (`else` of `if (defined
+but a false one may be `0` or `''` (an unblessed ref, for `blessed`), so a
+failed test proves nothing, and D3/D4 never judge one. So the `defined`-family negatives (`else` of `if (defined
 $x)`, `return if defined $x`, `unless (defined $x)`) narrow to the bottom
 `Undef`, lighting up the early-exit rows **for free** through the
 existing polarity plumbing. `narrow_block_guard` walks the whole
@@ -461,7 +466,7 @@ a subject only when every arm of `$ref`'s value names the same one.
 
 ## `defined`/`blessed` strip as an edge to the guard's read
 
-A `defined`/`blessed` guard's region holds `Projected { base: Expr(read),
+A `defined`/`blessed`/truth guard's region holds `Projected { base: Expr(read),
 step: Defined }` on the subject's place, minted at walk time like any other
 region fact and cut at the same rebinds and disturbances. `read` is the
 subject as the guard reads it; the walker types that read
@@ -534,10 +539,6 @@ What the shape cannot say:
 - **Nested heads.** A read in a head nested in another's head (`$o =
   Bar->new if do { 1 if $o->alive }`) runs before both statements; a
   `ReadPoint` skips one, the innermost (`TODO(nested-modifier-skips)`).
-- **A narrowing cut at the statement's write.** A guard region is cut at
-  the first write to its subject in the source, so `return if defined $c;
-  $c = connect() unless $c->ping` ends the exit's `Undef` region at the
-  write, ahead of the head that reads it (`TODO(narrowing-cutoff-read-order)`).
 - **Later writes.** A skip can only remove facts that precede the read.
   The statement's reads of a write its condition makes (`push @out, $l
   while defined($l = <$fh>)`), a C-style `for`'s step reading its body's
@@ -572,9 +573,11 @@ N guarded writes are N such reads, and a read that folded every write of the
 variable would make the chain quadratic. A read that lays a place's part
 writes over its value drops the facts the latest write retired and those
 made past the read before lowering the rest (`LiveFloor::retires`): a write
-before it was already folded into the value the write stands for. Inside a
-loop or a later-running body being solved it lowers them all, since a
-dropped write's own base read is a question the recurrence hears. A join in
+before it was already folded into the value the write stands for. So does a
+read inside a loop being solved: every path to the read, the back edge
+included, crosses the latest write after the ones it retires (Lean
+`cone_exact`), and a loop head's equation is the program's, never the sum of
+the questions reads happen to ask. A join in
 the window that answers nothing hands its point back to the write before it,
 which the window dropped, so that read is read whole
 (`QueryState::silenced`). A frame is charged the window it reads, not the

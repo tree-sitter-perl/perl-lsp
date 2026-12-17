@@ -315,12 +315,9 @@ fn subs_that_hold_their_own_answer() {
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
     }
-    // A sub reading INTO its own answer reads nothing of it the first time
-    // round, and a callable is not asked again: the answer is sound and
-    // finite, one level short of the fixed point where it read itself.
-    let reads = ask(&fa, "reads_itself", 200).expect("typed");
-    assert_eq!(keys_of(&reads), ["below", "copy", "depth", "n"]);
-    assert!(wire(&reads) < 400);
+    // A sub reading INTO its own answer calls itself before it returns,
+    // every time: no call comes back, so it has no value, as `only_itself`.
+    assert_eq!(shape(&fa, "reads_itself"), "-");
 }
 
 /// Loops that grow a structure each time round
@@ -353,10 +350,13 @@ fn loops_that_grow_what_they_hold() {
         // A slot written with a reference to its own list holds the list.
         ("self_ref_array", "Sequence<μT1. Sequence<T1, Numeric|…, unknown…>|…, Numeric|…, unknown…>"),
         // Each loop leaves what it adds: the innermost every key, the
-        // middle one its row, the outer its plane.
+        // middle one its row, the outer its plane. Each loop's `$n` stored
+        // into the hash it builds is an escape of its own, opening what `$n`
+        // held there, so the levels below the outer plane read open.
+        // TODO(escape-own-read): nothing but `$n` holds them.
         (
             "nested_three",
-            "{ depth: Hopefully<Numeric>, plane: Hopefully<{ depth: Hopefully<Numeric>, plane: Hopefully<μT1. { depth: Hopefully<Numeric>, plane: Hopefully<T1>, row: Hopefully<μT2. { depth: Hopefully<Numeric>, i: Hopefully<Numeric>, j: Hopefully<Numeric>, k: Hopefully<Numeric>, plane: Hopefully<T1>, row: Hopefully<T2>, under: Hopefully<μT3. { depth: Hopefully<Numeric|…>, i: Hopefully<Numeric|…>, j: Hopefully<Numeric|…>, k: Hopefully<Numeric|…>, plane: Hopefully<μT4. { depth: Hopefully<Numeric>, plane: Hopefully<T1>, row: Hopefully<T2> }|…>, row: Hopefully<μT5. { depth: Hopefully<Numeric>, i: Hopefully<Numeric>, j: Hopefully<Numeric>, k: Hopefully<Numeric>, plane: Hopefully<T1>, row: Hopefully<T2>, under: Hopefully<T3> }|…>, under: Hopefully<μT6. { depth: Hopefully<Numeric|…>, i: Hopefully<Numeric|…>, j: Hopefully<Numeric|…>, k: Hopefully<Numeric|…>, plane: Hopefully<T4>, row: Hopefully<T5>, under: Hopefully<T6>, … }|…>, … }> }> }>, row: Hopefully<μT7. { depth: Hopefully<Numeric>, i: Hopefully<Numeric>, j: Hopefully<Numeric>, k: Hopefully<Numeric>, plane: Hopefully<μT8. { depth: Hopefully<Numeric>, plane: Hopefully<T8>, row: Hopefully<T7> }>, row: Hopefully<T7>, under: Hopefully<μT9. { depth: Hopefully<Numeric|…>, i: Hopefully<Numeric|…>, j: Hopefully<Numeric|…>, k: Hopefully<Numeric|…>, plane: Hopefully<{ depth: Hopefully<Numeric>, plane: Hopefully<T8>, row: Hopefully<T7> }|…>, row: Hopefully<{ depth: Hopefully<Numeric>, i: Hopefully<Numeric>, j: Hopefully<Numeric>, k: Hopefully<Numeric>, plane: Hopefully<T8>, row: Hopefully<T7>, under: Hopefully<T9> }|…>, under: Hopefully<{ depth: Hopefully<Numeric|…>, i: Hopefully<Numeric|…>, j: Hopefully<Numeric|…>, k: unknown, plane: unknown, row: unknown, under: unknown, … }|…>, … }> }> }> }",
+            "{ depth: Hopefully<Numeric>, plane: Hopefully<{ depth: Hopefully<Numeric|…>, plane: Hopefully<μT1. { depth: Hopefully<Numeric|…>, plane: Hopefully<T1>, row: Hopefully<μT2. { depth: Hopefully<Numeric|…>, i: Hopefully<Numeric|…>, j: Hopefully<Numeric|…>, k: Hopefully<Numeric|…>, plane: Hopefully<T1>, row: Hopefully<T2>, under: Hopefully<T2>, … }|…>, … }|…>, row: Hopefully<T2>, … }> }",
         ),
         ("loop_in_recursion", "μT1. { base: Hopefully<Numeric>, step: Hopefully<μT2. { base: Hopefully<Numeric|…>, step: Hopefully<μT3. { base: Hopefully<Numeric|…>, step: Hopefully<T3>, sub: Hopefully<μT4. { base: Hopefully<Numeric>, step: Hopefully<T2>, sub: Hopefully<T1> }|…>, … }|…>, sub: Hopefully<T4>, … }>, sub: Hopefully<T1> }"),
         // A write of a value into itself holds the value itself.
@@ -400,7 +400,7 @@ fn loops_that_hold_a_read_of_what_they_hold() {
 #[test]
 fn subs_that_hold_each_other_round_a_loop() {
     let fa = build(include_str!("../../../stress/shapes/lib/Mutual.pm"));
-    let subs = [("prim", 400), ("expr", 400), ("item", 1_500), ("climb", 5_000), ("tree", 1_200)];
+    let subs = [("prim", 400), ("item", 1_500), ("climb", 5_000), ("tree", 1_200)];
     let fresh: Vec<InferredType> = subs
         .iter()
         .map(|&(sub, work)| {
@@ -411,8 +411,8 @@ fn subs_that_hold_each_other_round_a_loop() {
         .collect();
     for (sub, expected) in [
         // `prim` and `expr` each call the other before they return: no call
-        // comes back, so `rhs` (a `prim`) holds nothing.
-        ("expr", "{ lhs: μT1. { lhs: Hopefully<T1>, rhs: Hopefully<unknown>, … }|…, rhs }|…"),
+        // comes back, so neither has a value.
+        ("expr", "-"),
         // TODO(solver-cycle-none): inside `tree`'s ask, `$self->item` meets
         // the ring with no name the solver holds and answers nothing, so the
         // argument counts as a list of unknown length and `$lhs` may be the
@@ -420,7 +420,7 @@ fn subs_that_hold_each_other_round_a_loop() {
         // frame should read the frame's name. Owner: the term-algebra thread.
         (
             "tree",
-            "{ lhs: Hopefully<{ lhs: Hopefully<μT1. { lhs: Hopefully<T1>, params: Hopefully<μT2. HashRef|{ lhs: Hopefully<μT3. Numeric|{ lhs: Hopefully<T3>, rhs: Hopefully<μT4. Numeric|{ lhs: Hopefully<T3>, params: Hopefully<T2>, rhs: Hopefully<T4>, … }|…>, … }|…>, list: Hopefully<Sequence<Hopefully<T3>>>, rhs: Hopefully<T4>, type: Hopefully<String> }|…>, rhs: Hopefully<T1>, … }|…>, params: Hopefully<T2>, rhs: Hopefully<T1>, … }>, params: Hopefully<HashRef|{ lhs: Hopefully<T3>, list: Hopefully<Sequence<Hopefully<μT5. Numeric|{ lhs: Hopefully<T5>, rhs: unknown, … }|…>>>, rhs: unknown, type: unknown }>, rhs: unknown }",
+            "{ lhs: Hopefully<{ lhs: Hopefully<μT1. { lhs: Hopefully<T1>, params: Hopefully<μT2. Numeric|{ lhs: Hopefully<μT3. Numeric|{ lhs: Hopefully<T3>, rhs: Hopefully<μT4. Numeric|{ lhs: Hopefully<T3>, params: Hopefully<T2>, rhs: Hopefully<T4>, … }|…>, … }|…>, list: Hopefully<Sequence<Hopefully<T3>>>, rhs: Hopefully<T4>, type: Hopefully<String> }|…>, rhs: Hopefully<T1>, … }|…>, params: Hopefully<T2>, rhs: Hopefully<T1>, … }>, params: Hopefully<T2>, rhs: Hopefully<μT5. { lhs: Hopefully<T5>, params: Hopefully<Numeric|{ lhs: unknown, list: unknown, rhs: unknown, type: unknown }|…>, rhs: unknown, … }|…> }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");

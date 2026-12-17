@@ -365,12 +365,15 @@ impl CostNode {
     fn whole(&self) -> Cost {
         *self.whole.get_or_init(|| {
             let mut seen: HashSet<usize, Fixed> = HashSet::default();
+            seen.insert(self as *const CostNode as usize);
             let mut stack: Vec<&CostNode> = vec![self];
             let mut cost = Cost::default();
             while let Some(n) = stack.pop() {
-                if seen.insert(n as *const CostNode as usize) {
-                    cost = add(cost, n.own);
-                    stack.extend(n.deps.iter().map(|d| &**d));
+                cost = add(cost, n.own);
+                for d in n.deps.iter() {
+                    if seen.insert(&**d as *const CostNode as usize) {
+                        stack.push(d);
+                    }
                 }
             }
             cost

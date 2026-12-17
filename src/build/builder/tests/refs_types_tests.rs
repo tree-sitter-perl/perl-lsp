@@ -463,6 +463,22 @@ fn an_escape_reaches_what_the_value_holds() {
     assert_eq!(format_type_shape(&k), "Hopefully<Numeric|…>");
 }
 
+/// An escape in one branch holds through that branch and leaves with it at
+/// the join: a sibling branch never reads it, so the shape that branch's
+/// guard narrowed to (`[]` past `ref eq 'ARRAY'`) is no stand-in for the
+/// value there or past the join.
+#[test]
+fn an_escape_in_a_branch_stays_out_of_its_sibling() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa("sub t { my ($c) = @_; my $v = $c ? [] : {}; if (ref $v eq 'ARRAY') { for (@$v) { $_ = 1 } } elsif (ref $v eq 'HASH') { my $k = $v; return $k } return $v }\n");
+    let k = fa.inferred_type_via_bag("$k", Point::new(0, 138)).expect("the hash arm reads");
+    assert!(format_type_shape(&k).starts_with('{'), "{}", format_type_shape(&k));
+    let t = fa.sub_return_type_at_arity("t", None).expect("typed");
+    let t = format_type_shape(&t);
+    // An array the loop writes reads `Sequence<…>` or, opened, `ArrayRef`.
+    assert!((t.contains("Sequence") || t.contains("ArrayRef")) && t.contains('{'), "both arms come back: {t}");
+}
+
 /// A value read out of a container is the same value under a second name, so
 /// a write through that name reaches the container: the copy-out records an
 /// escape on what it copies, at the start of the read.
@@ -648,11 +664,11 @@ fn conditional_deref_types_its_arm_only() {
         "sub f {\nmy ($a, $b, $c, $d, $e) = @_;\nmy @x = (@$a, $a) if $e;\nmy $y = $e ? $$b[0] : 0;\n$e && %$c;\nmy $n = @$d + 1;\nreturn;\n}\n",
     );
     let at = |v: &str, row: usize, col: usize| fa.inferred_type_via_bag(v, Point::new(row, col));
-    // A modified statement runs after its condition, and nothing yet orders
-    // the reads inside it, so the use stands from the statement's end, where
-    // its arm ends too. TODO(ctl-node-facts): evaluation order inside a
-    // statement (`(@$a, $a)` reads left before right) would narrow here.
-    assert_eq!(at("$a", 2, 14), Some(InferredType::Unknown), "inside the modified statement");
+    // A modified statement runs after its condition (`@ctl.order.late`), so
+    // past the construct the use stands from the statement's end, where its
+    // arm ends too; inside the statement a later read still runs after the
+    // use (`(@$a, $a)` reads left before right).
+    assert_eq!(at("$a", 2, 14), Some(InferredType::ArrayRef), "later in the modified statement");
     for v in ["$a", "$b", "$c"] {
         assert_eq!(at(v, 6, 0), Some(InferredType::Unknown), "{v} past its arm");
     }

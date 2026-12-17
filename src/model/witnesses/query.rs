@@ -137,14 +137,15 @@ pub fn query_place_type(
     ctx: &BagContext,
     place: &crate::model::file_analysis::Place,
     point: ReadPoint,
+    reads: Reads,
 ) -> Option<InferredType> {
     if place.path.is_empty() {
-        return query_variable_place(bag, ctx, place, point);
+        return query_variable_place(bag, ctx, place, point, reads);
     }
     let att = WitnessAttachment::Place(Box::new(place.clone()));
     let q = ReducerQuery::new(&att, Some(ctx))
         .at(Some(point));
-    match ReducerRegistry::with_defaults().query(bag, &q) {
+    match ReducerRegistry::with_defaults().query_reading(bag, &q, reads) {
         ReducedValue::Type(t) => Some(t),
         ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
     }
@@ -156,13 +157,14 @@ pub fn query_variable_place(
     ctx: &BagContext,
     place: &crate::model::file_analysis::Place,
     point: ReadPoint,
+    reads: Reads,
 ) -> Option<InferredType> {
     let reg = ReducerRegistry::with_defaults();
     let mut state = QueryState::new();
     let t = reg.query_variable_place(bag, ctx, place, Some(point), None, &mut state);
     state
         .answer_type(t, &crate::model::file_analysis::Unordered, "Variable")
-        .map(|t| reg.force_all(bag, Some(ctx), &mut state, t))
+        .map(|t| reg.force_leaving(bag, Some(ctx), &mut state, t, reads))
         .map(|t| super::registry::settle_invocant(state.leaving(t), &None, Some(ctx)))
 }
 

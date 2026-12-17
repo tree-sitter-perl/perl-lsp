@@ -60,6 +60,13 @@ impl<'a> Builder<'a> {
             .flat_map(|n| std::iter::once(n).chain(self.syntax.ancestors(n)))
             .filter(|n| seen.insert(n.id()))
             .collect();
+        // A body that runs now: its scope is no callable's stop: what it writes is read on past
+        // the call (`Scope::in_place`).
+        let subs: HashSet<usize> = self.runs_now.iter().map(|rn| rn.sub.id()).collect();
+        let in_place: Vec<ScopeId> = self.owner_scope.values().filter(|(_, decl)| subs.contains(&decl.id())).map(|(scope, _)| *scope).collect();
+        for scope in in_place {
+            self.scopes[scope.0 as usize].in_place = true;
+        }
         let source = self.source;
         // A statement calling a sub comes back only if the sub does: one of
         // this file by its own body, every sub's body minting how it ends;
@@ -76,7 +83,14 @@ impl<'a> Builder<'a> {
             .filter_map(|s| Some((s.id, self.callable_body(s.id)?)))
             .collect();
         crate::util::ghost_stats::count_by("effect.bodies", bodies.len() as u64);
-        for &(_, body) in &bodies {
+        // A `sub {…}` its call runs before returning is no later-running
+        // body: its statements run in place, as its contract says.
+        let runs_now = self.runs_now.clone();
+        for rn in &runs_now {
+            gates.extend(walk.runs_now(rn.call, rn.sub, rn.runs, rn.catches, source, &gate));
+        }
+        let now: HashSet<usize> = runs_now.iter().filter_map(|rn| rn.sub.field(Field::Body)).map(|b| b.id()).collect();
+        for &(_, body) in bodies.iter().filter(|(_, b)| !now.contains(&b.id())) {
             // A named sub exists before its text runs; an anonymous one
             // where its expression does.
             let hoisted = self.syntax.parent(body).is_some_and(|d| d.field(Field::Name).is_some());
@@ -91,6 +105,17 @@ impl<'a> Builder<'a> {
             view.returns = self.syntax.file_nodes_of_kind(&[Kind::ReturnExpression, Kind::GotoExpression]).into_iter().map(|n| node_to_span(n.ts())).collect();
         }
         let plan = JoinPlan::new(&view);
+        // A loop that binds the topic for its passes (`for (@xs)`, `map`,
+        // `sort`) localizes it: past the loop it holds what it held before.
+        let mut localized: HashSet<(usize, Binding)> = HashSet::new();
+        for (node, start, names) in &self.topic_rebinds {
+            for name in names.iter() {
+                localized.insert((node.id(), self.binding_key_in(name, *start, self.scope_at_point(*start))));
+            }
+        }
+        let localizes = |c: &Construct, binding: &Binding| {
+            self.syntax.covering(c.span.start, c.span.end).is_some_and(|n| localized.contains(&(n.ts().id(), binding.clone())))
+        };
         // A body the parser could not read states nothing, the top.
         let effect_arms: Vec<Witness> = bodies
             .into_iter()
@@ -108,7 +133,7 @@ impl<'a> Builder<'a> {
             // body the variable may be what the write left.
             .chain(parts.iter().filter_map(|&(node, ref var)| {
                 let at = crate::cst::assignment_write_point(node);
-                let scope = self.scope_at_point(node.start_position());
+                let scope = self.scope_of(node);
                 match self.binding_of(var, at, scope).0 {
                     Binding::Lexical(sym) => Some(BoundWrite { sym, at, scope, reassigns: false, value: None, part: true }),
                     _ => None,
@@ -127,7 +152,7 @@ impl<'a> Builder<'a> {
             .into_iter()
             .chain(call_writes.iter().filter_map(|(call, _, binding)| {
                 let at = node_to_span(*call).end;
-                let scope = self.scope_at_point(call.start_position());
+                let scope = self.scope_of(*call);
                 match binding {
                     Binding::Lexical(sym) => Some(BoundWrite { sym: *sym, at, scope, reassigns: false, value: None, part: true }),
                     _ => None,
@@ -159,7 +184,7 @@ impl<'a> Builder<'a> {
             .map(|(node, var, written)| {
                 let span = node_to_span(node);
                 let at = crate::cst::assignment_write_point(node);
-                let sid = self.scope_at_point(span.start);
+                let sid = self.scope_of(node);
                 let (binding, home) = match written {
                     Some(b) => {
                         let home = self.home_of(&b, sid);
@@ -173,8 +198,14 @@ impl<'a> Builder<'a> {
         // Where each variable is written: the points a try's body may
         // unwind from.
         let mut writes_of: HashMap<Binding, Vec<Written>> = HashMap::new();
-        for (_, _, span, at, _, binding, _) in &assignments {
+        // What each variable is given: an escape opens what it holds and
+        // leaves what it is, so no test of it sees one.
+        let mut defined_by: HashMap<Binding, Vec<Written>> = HashMap::new();
+        for (node, _, span, at, _, binding, _) in &assignments {
             writes_of.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span });
+            if !self.escape_writes.contains(&node.id()) {
+                defined_by.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span });
+            }
         }
         for (node, var, span, at, sid, binding, home) in assignments {
             let reach = self.reach(sid, home);
@@ -204,7 +235,7 @@ impl<'a> Builder<'a> {
                 }
                 let joins = match c.kind {
                     ControlKind::Branch => plan.branch_joins(c, None, self.scopes[sid.0 as usize].span, span, writes),
-                    ControlKind::Loop { .. } => plan.loop_joins(c, None, writes),
+                    ControlKind::Loop { .. } => plan.loop_joins(c, None, writes, localizes(c, &binding)),
                     ControlKind::Try { .. } => plan.try_joins(c, None, writes),
                     ControlKind::Block { .. } => plan.block_joins(c, None, writes),
                 };
@@ -225,7 +256,7 @@ impl<'a> Builder<'a> {
             // variable past the callable as a `MayBe` (`body_joins`).
         }
 
-        witnesses.extend(self.partitioned_heads(&plan, &heads, &writes_of, &proofs));
+        witnesses.extend(self.partitioned_heads(&plan, &heads, &defined_by, &proofs));
 
         // A test changes nothing a place holds, so its joins never replace
         // a value: each holds as a region past its construct, and where it

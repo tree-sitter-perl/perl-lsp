@@ -459,9 +459,6 @@ sub f {
 fn d1_a_postfix_condition_reads_none_of_its_statements_writes() {
     // `$c->ping` runs before the statement writes `$c`: its receiver is the
     // undef `my $c` starts with, never the `Foo` written.
-    // TODO(narrowing-cutoff-read-order): with `return if defined $c` ahead,
-    // the exit's `Undef` region is cut at the statement's write, which
-    // precedes the read in the source, so the die still goes unreported.
     let src = r#"
 package P;
 sub f {
@@ -1727,7 +1724,8 @@ sub f {
 fn d6_a_use_its_own_statement_rebinds_holds_nothing_past_it() {
     // The use reads `$item` as an array, and the statement then rebinds it
     // to a hash: past the statement `$item` is what the rebind wrote. Under
-    // a modifier, the path that skips the statement never saw its guard,
+    // a modifier (`m`, `k`) the path that skips the write reads the value
+    // entering the statement, so the guard's narrowing stays on its arm,
     // and the literal's key `label` is the new hash's, no deref of the
     // array.
     let src = r#"
@@ -1745,6 +1743,11 @@ sub m {
 sub h {
     my ($n) = @_;
     $n = $n->[0];
+    return $n->{k};
+}
+sub k {
+    my ($n) = @_;
+    $n = $n->[0] if ref($n) eq 'ARRAY';
     return $n->{k};
 }
 1;

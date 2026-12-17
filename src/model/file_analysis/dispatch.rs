@@ -1551,7 +1551,11 @@ pub struct DerefSite {
     /// Receiver spelling (`$x`).
     pub receiver: String,
     pub subject: Place,
-    /// Receiver type at the use point, with narrowing applied.
+    /// Where the deref reads its receiver.
+    pub point: crate::model::witnesses::ReadPoint,
+    /// Receiver type at the use point, with narrowing applied: its top
+    /// (`Reads::Top`), all a verdict reads. A message that shows the arms
+    /// reads them whole (`FileAnalysis::deref_site_whole`).
     pub receiver_ty: InferredType,
     pub form: DerefForm,
     /// An undef receiver dies here (D1/D2 fire) rather than vivifying.

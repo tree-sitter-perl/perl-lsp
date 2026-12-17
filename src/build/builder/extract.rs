@@ -155,28 +155,43 @@ impl<'a> Builder<'a> {
     /// the reference is out of our sight, any key may have been
     /// written, which is exactly what a dynamic-key write claims.
     /// Whether an escape of `binding` at `node` must be recorded, noting it.
-    /// One recorded escape stands for every later one, unless it sits in an
-    /// arm that always leaves: the join past that arm takes it away.
+    /// A recorded escape stands for every later one in its scope and the
+    /// scopes nested in it: past its scope it holds only where a join
+    /// carries it out, so an escape in another branch is a write of its own.
     pub(super) fn first_escape_of(&mut self, binding: crate::model::file_analysis::Binding, node: Node<'a>) -> bool {
         self.first_escape_at((binding, Vec::new()), node)
     }
 
     /// [`Self::first_escape_of`] for a place below a variable.
     fn first_escape_at(&mut self, place: super::EscapedPlace, node: Node<'a>) -> bool {
-        if self.escape_recorded.contains(&place) {
-            return false;
+        let scope = self.escape_scope(node);
+        let span = |s: crate::model::file_analysis::ScopeId| self.scopes[s.0 as usize].span;
+        let here = span(scope);
+        let recorded = self.escape_recorded.entry(place).or_default();
+        let covered = recorded.iter().any(|&r| span(r).start <= here.start && here.end <= span(r).end);
+        if !covered {
+            recorded.push(scope);
         }
-        // Any arm around the escape that leaves drops it at its join, not
-        // only the innermost one: `if ($a) { if ($b) { f(\%h) } return }`.
-        // Keyed by the innermost leaving arm, so a second escape inside an
-        // outer leaving arm, past an inner one, still counts.
-        let leaving = &mut self.leaving_arms;
-        let arm = super::control::find_arm_around(self.syntax, self.source, node, super::control::ArmBound::Sub, |arm| {
-            *leaving.entry(arm.id()).or_insert_with(|| always_leaves(arm))
-        });
-        match arm {
-            Some(arm) => self.escape_in_leaving_arm.insert((place, arm.id())),
-            None => self.escape_recorded.insert(place),
+        !covered
+    }
+
+    /// The scope an escape at `node` is made in: the innermost one holding
+    /// it, not the walk's, which for a loop's list is already the body's.
+    pub(super) fn escape_scope(&self, node: Node<'a>) -> crate::model::file_analysis::ScopeId {
+        self.scope_at_point(node.start_position())
+    }
+
+    /// An escape in a block nested in the variable's own, in the same
+    /// callable, holds to the block's end: the joins past every construct
+    /// holding it carry it out. Anywhere else it stands from its site on
+    /// (`emit_mutation_extension_witnesses`).
+    fn escape_joins(&mut self, node: Node<'a>, var_text: String) {
+        let scope = self.escape_scope(node);
+        let (_, home) = self.binding_of(&var_text, node.start_position(), scope);
+        let owner = |s| crate::model::file_analysis::owning_callable(&self.scopes, Some(s));
+        if scope != home && owner(scope) == owner(home) {
+            self.escape_writes.insert(node.id());
+            self.part_writes.push((node, var_text));
         }
     }
 
@@ -210,15 +225,16 @@ impl<'a> Builder<'a> {
         }
         let at = node.start_position();
         self.key_writes.push(crate::model::file_analysis::KeyWrite {
-            var_text,
+            var_text: var_text.clone(),
             key,
             path,
-            scope: self.current_scope(),
+            scope: self.escape_scope(node),
             span: Span { start: at, end: at },
             rhs_span: None,
             rhs_slot: None,
             replaces: false,
         });
+        self.escape_joins(node, var_text);
     }
 
     /// Whether reading `container` (a whole array or hash, or a deref of
@@ -390,7 +406,7 @@ impl<'a> Builder<'a> {
         // Untouched, it holds what it held as the call read it: an escape
         // the read made (at its start) stands. Read at the start, so a call
         // the argument ends (`chomp $x`) never reads its own write.
-        self.lay_weak_write(binding.clone(), span, node.start_position(), span.end, &written);
+        self.lay_weak_write(binding.clone(), call, node.start_position(), span.end, &written);
         self.call_writes.push((call, var_text.to_string(), binding));
     }
 
@@ -426,7 +442,7 @@ impl<'a> Builder<'a> {
             }
             if name.starts_with('$') {
                 self.whole_escapes.insert(binding.clone());
-                self.lay_weak_write(binding.clone(), span, at, span.end, &written);
+                self.lay_weak_write(binding.clone(), eval, at, span.end, &written);
                 self.call_writes.push((eval, name, binding));
             } else if self.first_escape_of(binding, eval) {
                 self.record_escape_write(name, eval);
@@ -473,22 +489,24 @@ impl<'a> Builder<'a> {
     }
 
     /// A write that may not happen: from `lands` on, `binding` holds what
-    /// it held at `read` joined with `written`. The join is its own (`of`),
-    /// so a `written` that answers nothing leaves it the value read alone.
+    /// it held at `read` joined with `written`. The join is the call's own
+    /// (`of`), so a `written` that answers nothing leaves it the value read
+    /// alone.
     /// The write stands as an assignment's does, to the end of the scope it
     /// runs in when the variable lives further out, so the arm around it
     /// bounds it and the branch joins carry it on.
     fn lay_weak_write(
         &mut self,
         binding: crate::model::file_analysis::Binding,
-        of: Span,
+        of: Node<'a>,
         read: Point,
         lands: Point,
         written: &crate::model::witnesses::WitnessPayload,
     ) {
         use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let at = |p: Point| Span { start: p, end: p };
-        let runs_in = self.scope_at_point(lands);
+        let runs_in = self.scope_of(of);
+        let of = node_to_span(of);
         let stands = match self.home_of(&binding, runs_in) == runs_in {
             true => at(lands),
             false => Span { start: lands, end: self.scopes[runs_in.0 as usize].span.end },
@@ -593,19 +611,16 @@ impl<'a> Builder<'a> {
     pub(super) fn record_escape_write(&mut self, var_text: String, node: Node<'a>) {
         let span = node_to_span(node);
         self.key_writes.push(crate::model::file_analysis::KeyWrite {
-            var_text,
+            var_text: var_text.clone(),
             key: crate::model::file_analysis::WriteKey::Unknown,
             path: Vec::new(),
-            scope: self
-                .scope_stack
-                .last()
-                .copied()
-                .unwrap_or(crate::model::file_analysis::ScopeId(0)),
+            scope: self.escape_scope(node),
             span,
             rhs_span: None,
             rhs_slot: None,
             replaces: false,
         });
+        self.escape_joins(node, var_text);
     }
 
     /// An element on the path of an element written in place, below it:
@@ -624,9 +639,7 @@ impl<'a> Builder<'a> {
 
     /// How a write targets `elem`, if one does.
     pub(super) fn element_write_kind(&self, elem: Node<'a>) -> Option<ElementWrite> {
-        if let Some(p) = self.syntax.parent(elem).filter(|p| {
-            p.is(Kind::AssignmentExpression) && p.field(Field::Left) == Some(elem)
-        }) {
+        if let Some(p) = crate::cst::assignment_targeting(self.syntax, elem) {
             // An operator `assign_op` doesn't know still writes; reading
             // first is the safe side.
             return Some(match crate::cst::assign_op(p) {
@@ -1036,11 +1049,9 @@ impl<'a> Builder<'a> {
             return lhs.utf8_text(self.source).ok().map(|s| s.to_string());
         }
         // `local $x = …` assigns the variable it localizes.
-        if lhs.is(Kind::LocalizationExpression) {
-            let mut named = crate::cst::NodeExt::named(&lhs);
-            if let (Some(var), None) = (named.next(), named.next()) {
-                return self.get_var_text_from_lhs(var);
-            }
+        let target = crate::cst::localized_target(lhs);
+        if target != lhs {
+            return self.get_var_text_from_lhs(target);
         }
         None
     }
@@ -1265,7 +1276,7 @@ impl<'a> Builder<'a> {
             self.refs.push(Ref {
                 kind: RefKind::HashKeyAccess { var_text: hash_name.to_string(), dies_on_undef: false, literal: true },
                 span,
-                scope: self.scope_at_point(span.start),
+                scope: self.scope_of(key_node),
                 target_name: key,
                 access: AccessKind::Write,
                 binding: None,
@@ -1427,12 +1438,9 @@ impl<'a> Builder<'a> {
         }
         let Some(binding) = bind(self, &key) else { return };
         let access = self.determine_access(child);
-        // `scope_at_point` instead of `current_scope` so this
-        // works both inside the walk (function-call args path)
-        // and post-walk (method-call args path; scope_stack is
-        // empty by then). Equivalent at walk-time because a
-        // node's innermost containing scope IS what
-        // current_scope would return.
+        // The node's own scope, not `current_scope`: this runs both
+        // inside the walk (function-call args) and after it (method-call
+        // args), when the scope stack is empty.
         //
         // A quoted key (`{ "name", 2 }`) must rename its CONTENT, not the
         // whole literal — rewriting the quotes turns it into a bareword
@@ -1449,7 +1457,7 @@ impl<'a> Builder<'a> {
                 literal: false,
             },
             span,
-            scope: self.scope_at_point(span.start),
+            scope: self.scope_of(child),
             target_name: key,
             access,
             binding: Some(binding),
@@ -1682,23 +1690,6 @@ impl<'a> Builder<'a> {
             .ok()
             .map(str::to_string)
     }
-}
-
-/// An arm whose last statement leaves (`return`, `goto`, `next`/`last`/
-/// `redo`), so control never reaches its end. A throw or exit through a
-/// call is the effect lane's, decided at query time, so an arm ending in
-/// one is taken to run to its end here, and its escape still stands for
-/// later ones.
-fn always_leaves(arm: Node<'_>) -> bool {
-    let last = match arm.kind_of() {
-        Kind::Block => crate::cst::last_element(arm),
-        _ => Some(arm),
-    };
-    let last = last.map(|s| match s.kind_of() {
-        Kind::ExpressionStatement => crate::cst::nth_element(s, 0).unwrap_or(s),
-        _ => s,
-    });
-    last.is_some_and(|e| matches!(e.kind_of(), Kind::ReturnExpression | Kind::GotoExpression | Kind::LoopexExpression))
 }
 
 /// What an element expression names (`Builder::element_place`).

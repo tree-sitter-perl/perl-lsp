@@ -938,9 +938,9 @@ struct FieldGroup {
 #[derive(PartialEq, Eq, Hash, Clone, Copy)]
 enum ResolveNode {
     /// `expr_type_at_span(span)` on a given FileAnalysis instance.
-    Expr(usize, Span),
+    Expr(usize, Span, crate::model::witnesses::Reads),
     /// `method_call_return_type_via_bag(ref_idx)` on a given instance.
-    MethodCall(usize, usize),
+    MethodCall(usize, usize, crate::model::witnesses::Reads),
 }
 
 thread_local! {
