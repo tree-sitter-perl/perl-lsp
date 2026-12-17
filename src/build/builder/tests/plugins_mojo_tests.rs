@@ -638,9 +638,8 @@ $app->helper('admin.users.purge' => sub { my ($c, $force) = @_; });
 
 /// `use Mojolicious::Lite` autoimports a fixed verb set — our
 /// unresolved-function diagnostic must skip them. The plugin's
-/// `on_use` hook emits FrameworkImport actions for each; the
-/// builder stashes them in framework_imports so the diagnostic
-/// filter drops matching FunctionCall refs.
+/// `on_use` hook lands them as a row of keywords for
+/// Mojolicious::Lite, so a call of one binds like any import.
 #[test]
 fn plugin_mojo_lite_autoimports_verbs() {
     let src = r#"

@@ -332,13 +332,13 @@ impl<'a> Builder<'a> {
         // list). Shared with SyntheticUse, so kit chains grant mode through
         // either hop. Mojo::Base stays a structural arm — its OO-ness is
         // decided by `-base`/parent args, not a name match.
+        // The keywords the `use` installs, by the module that installs them:
+        // a row of their own after the statement's.
+        let mut installed: Option<(String, String, Vec<String>)> = None;
         if let Some(pkg) = self.current_package.as_ref().cloned() {
             if let Some(grant) = self.framework_mode_modules.get(&module_name).cloned() {
                 self.framework_modes.insert(pkg.clone(), grant.mode);
-                for keyword in grant.imports {
-                    let names_at = self.keyword_names_at(&module_name, &keyword);
-                    self.imports.push_keyword(&pkg, keyword, Some(&module_name), names_at);
-                }
+                installed = Some((module_name.clone(), pkg.clone(), grant.imports));
                 for alias in grant.inputs {
                     let from = HashKeyOwner::named_input(Some(pkg.clone()), alias.from).with_slot(alias.slot);
                     let to = HashKeyOwner::named_input(Some(pkg.clone()), alias.to);
@@ -367,13 +367,13 @@ impl<'a> Builder<'a> {
                     parents.push("Mojo::Base".to_string());
                 }
                 if !parents.is_empty() {
-                    self.apply_mojo_base_mode(pkg, parents, node);
+                    installed = Some(self.apply_mojo_base_mode(pkg, parents, node));
                 }
             } else if raw_args.iter().any(|a| a == "-base") {
                 // `use Mojo::EventEmitter -base` / any `use X -base`: X becomes a
                 // parent AND the package inherits Mojo::Base's `has`/`attr`/`tap`/
                 // `new` (the `-base` flag is Mojo::Base's "inherit from me" sugar).
-                self.apply_mojo_base_mode(pkg, vec![module_name.clone()], node);
+                installed = Some(self.apply_mojo_base_mode(pkg, vec![module_name.clone()], node));
             }
         }
 
@@ -501,6 +501,10 @@ impl<'a> Builder<'a> {
                 .with_qw_close(qw_close_paren)
                 .binding_nothing(empty_import),
         );
+        // `use Moose;` binds as if it were written `use Moose qw(has extends …)`.
+        if let Some((module, package, keywords)) = installed.filter(|(_, _, k)| !k.is_empty()) {
+            self.push_keyword_row(module, keywords, span, package);
+        }
 
         // Plugin dispatch for use-statements. Mojolicious::Lite
         // autoimports a verb set (`get`, `post`, `helper`, ...) —

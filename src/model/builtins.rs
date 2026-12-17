@@ -403,6 +403,17 @@ pub fn removes_its_element_argument(name: &str) -> bool {
     name == "delete"
 }
 
+/// The functions of Perl's `builtin` namespace (`perldoc builtin`, perl
+/// 5.36 on), in the order `builtin.pm` documents them. The interpreter
+/// defines them, so `builtin.pm` declares none of them as a sub and the
+/// module index has nothing to offer after `builtin::`. Checked against the
+/// vendored `builtin.pod` (`builtins_pod_tests.rs`).
+pub const BUILTIN_NAMESPACE_FUNCTIONS: &[&str] = &[
+    "true", "false", "is_bool", "inf", "nan", "weaken", "unweaken", "is_weak", "blessed", "refaddr", "reftype",
+    "created_as_string", "created_as_number", "stringify", "ceil", "floor", "indexed", "trim", "is_tainted",
+    "export_lexically", "load_module",
+];
+
 /// The BUILTIN resolution tier's completion source: callable builtins only
 /// (keywords would be noise in an identifier slot; filehandles are
 /// suppression-side membership, not completion candidates).

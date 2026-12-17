@@ -502,7 +502,7 @@ impl FileAnalysis {
                     let scope = self.import_scope_at(r.span.start);
                     let token_type = if is_const {
                         TOK_ENUM_MEMBER
-                    } else if self.imports.keyword(scope, &r.target_name) {
+                    } else if self.imports.keyword(scope, &r.target_name).is_some() {
                         TOK_MACRO
                     } else {
                         TOK_FUNCTION

@@ -6,8 +6,8 @@ use super::*;
 impl<'a> Builder<'a> {
     /// Run every applicable plugin's `on_use` hook. Used for
     /// `use` statements that autoimport a fixed verb set (Mojolicious::Lite,
-    /// Dancer2, etc.) — plugins emit `FrameworkImport` actions per
-    /// imported verb so our unresolved-function diagnostic skips them.
+    /// Dancer2, etc.) — plugins emit an `Import` row of keywords for the
+    /// `use`d module, so the verbs bind like any imported name.
     ///
     /// `on_use` bypasses the normal trigger filter: every plugin sees
     /// every use. The plugin checks the module name itself. This is
@@ -24,23 +24,27 @@ impl<'a> Builder<'a> {
             })
             .collect();
         for (plugin_id, action) in actions {
-            match action {
-                // A keyword an `on_use` grants belongs to the module the
-                // `use` names: a call of it binds there.
-                plugin::EmitAction::FrameworkImport { keyword } => {
-                    let package = self.import_package().to_string();
-                    let names_at = self.keyword_names_at(&ctx.module_name, &keyword);
-                    self.imports.push_keyword(&package, keyword, Some(&ctx.module_name), names_at);
-                }
-                action => self.apply_emit_action(plugin_id, action),
-            }
+            self.apply_emit_action(plugin_id, action);
         }
+    }
+
+    /// The row a `use` of `module` lands as for the `keywords` it installs
+    /// into `package`.
+    pub(super) fn push_keyword_row(&mut self, module: String, keywords: Vec<String>, span: Span, package: String) {
+        let symbols = keywords
+            .into_iter()
+            .map(|k| {
+                let names_at = self.keyword_names_at(&module, &k);
+                ImportedSymbol::keyword(k, names_at)
+            })
+            .collect();
+        self.imports.push(Import::new(module, symbols, span, package));
     }
 
     /// Where a keyword `module` installs takes its names among a call's
     /// values, when a plugin's `input_keys()` states it
     /// (`#{ names_after: 1 }` on `Sub{Moo, has}`).
-    pub(super) fn keyword_names_at(&self, module: &str, keyword: &str) -> Option<u32> {
+    fn keyword_names_at(&self, module: &str, keyword: &str) -> Option<u32> {
         use crate::build::plugin::OverrideTarget;
         self.plugins.input_keys().find_map(|entry| match (&entry.slot.target, entry.slot.place) {
             (OverrideTarget::Sub { package: Some(p), name }, crate::model::file_analysis::SlotPlace::NamesAfter(n))
@@ -649,17 +653,17 @@ impl<'a> Builder<'a> {
             plugin::EmitAction::PackageParent { package, parent } => {
                 self.package_parents.push(package, parent);
             }
-            plugin::EmitAction::FrameworkImport { keyword } => {
-                let package = self.import_package().to_string();
-                self.imports.push_keyword(&package, keyword, None, None);
-            }
-            plugin::EmitAction::Import { module_name, imported_symbols, span } => {
+            plugin::EmitAction::Import { module_name, mut imported_symbols, span } => {
                 // Plugin-synthetic `use` — indistinguishable from a
                 // hand-written `use Module qw(name1 name2)` downstream.
                 // The whole imported-function machinery (hover, gd,
                 // sig-help, unresolved-function diagnostic, completion
                 // detail) just works. `qw_close_paren` stays None —
                 // there's no qw list to insert into for auto-import.
+                // Where a keyword's names begin is `input_keys()`'s to say.
+                for s in imported_symbols.iter_mut().filter(|s| s.keyword) {
+                    s.names_at = self.keyword_names_at(&module_name, &s.local_name);
+                }
                 let package = self.import_scope_at(span.start).package().to_string();
                 self.imports.push(Import::new(module_name, imported_symbols, span, package));
             }

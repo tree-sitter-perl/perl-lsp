@@ -243,11 +243,9 @@ impl FileAnalysis {
             return Some(self.packaged_callee(&module, &remote, index));
         }
         // A keyword a `use` installed runs the module's: `has` is Moo's.
-        if let Some(k) = self.imports.keyword_import(self.import_scope_at(call.span.start), name) {
-            if let Some(module) = &k.module {
-                let at = Some(CalleeAt::Installed { names_at: k.names_at });
-                return Some(Callee { input: HashKeyOwner::named_input(Some(module.clone()), name), at, receiver: None });
-            }
+        if let Some((module, keyword)) = self.imports.keyword(self.import_scope_at(call.span.start), name) {
+            let at = Some(CalleeAt::Installed { names_at: keyword.names_at });
+            return Some(Callee { input: HashKeyOwner::named_input(Some(module.to_string()), name), at, receiver: None });
         }
         if let Some(package) = call.resolved_package() {
             return Some(self.packaged_callee(package, name, index));
@@ -468,9 +466,13 @@ impl FileAnalysis {
     /// name it is declared under there: the package's own `use`s, later
     /// wins, each binding what `imported_names` says it binds (a bare
     /// `use M` its exports, a `-as` rename its local name to the remote
-    /// one). A split exporter's surface lives across its candidates.
+    /// one). A split exporter's surface lives across its candidates. A
+    /// keyword the `use` installed is declared nowhere, so it answers none.
     pub(crate) fn imported_callable(&self, name: &str, at: Point, index: &dyn CrossFileLookup) -> Option<(String, String)> {
         self.imports.in_scope(self.import_scope_at(at)).rev().find_map(|import| {
+            if import.explicit(name).is_some_and(|s| s.keyword) {
+                return None;
+            }
             index.visible_def_candidates(&import.module_name).iter().find_map(|cached| {
                 let surface = cached.analysis.export_surface_with_index(&import.module_name, index);
                 imported_names(import, &surface)

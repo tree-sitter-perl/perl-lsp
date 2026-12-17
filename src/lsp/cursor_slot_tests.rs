@@ -260,6 +260,30 @@ fn a_python_import_path_is_a_module_path() {
     assert_eq!(module_prefix("python", "from .m| import x\n"), None, "a relative import is the package's");
 }
 
+/// `${|` opens a braced variable name (`${name}`), so it is the bare-sigil
+/// trigger, with or without the closing brace and inside a string; a hash
+/// subscript (`$h{|`) is not.
+#[test]
+fn detect_slot_perl_braced_sigil_is_the_sigil_trigger() {
+    for (src, col, sigil) in [
+        ("my $x;\n${", 2, '$'),
+        ("my $x;\n${};", 2, '$'),
+        ("my $x;\n@{};", 2, '@'),
+        ("my $x;\nprint \"${}\";", 9, '$'),
+    ] {
+        let (tree, analysis) = build(src);
+        let detected = detect_slot(&analysis, &tree, src, Point::new(1, col), "perl", None, None, None);
+        match detected.slot {
+            Slot::Variable { sigil: s, prefix, .. } => assert_eq!((s, prefix.as_str()), (sigil, ""), "{src:?}"),
+            other => panic!("expected a Variable slot for {src:?}, got {:?}", other),
+        }
+    }
+    let src = "my %h;\n$h{";
+    let (tree, analysis) = build(src);
+    let detected = detect_slot(&analysis, &tree, src, Point::new(1, 3), "perl", None, None, None);
+    assert!(!matches!(detected.slot, Slot::Variable { .. }), "a hash subscript: {:?}", detected.slot);
+}
+
 /// The cursor tier names the core POD section that documents Perl's own
 /// syntax under the cursor, from `queries/perl/syntax-docs.scm`: a keyword
 /// by the construct it opens (a compound statement or a modifier), a
