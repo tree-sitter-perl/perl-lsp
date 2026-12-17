@@ -3513,3 +3513,39 @@ fn module_names_carry_the_role_of_their_file() {
         [("Shop::Dep".to_string(), Some(FileRole::Dependency)), ("Shop::Mine".to_string(), Some(FileRole::Workspace))]
     );
 }
+
+/// A gather that misses a name the resolver has not answered yet is
+/// partial and says which names it waits on, asking for each; once the
+/// name lands it is found, and a name answered as missing is never pending.
+#[test]
+fn a_gather_names_what_it_read_before_it_landed() {
+    use crate::util::canonical_path::CanonicalPath;
+    let base = std::env::temp_dir().join(format!("pl-pending-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("lib")).unwrap();
+    std::fs::create_dir_all(base.join("proj")).unwrap();
+    let base = CanonicalPath::resolve(base).into_path_buf();
+    std::fs::write(base.join("lib").join("Parent.pm"), "package Parent;\nsub p { 1 }\n1;\n").unwrap();
+
+    let idx = ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[base.join("lib")]);
+    idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
+    idx.wait_idle();
+
+    let (found, pending) = idx.collect_pending(|| idx.get_cached("Parent").is_some());
+    assert!(!found);
+    assert_eq!(pending, vec!["Parent".to_string()], "the miss waits on the resolver");
+    idx.wait_idle();
+    let (found, pending) = idx.collect_pending(|| idx.get_cached("Parent").is_some());
+    assert!(found, "the gather asked for it, so it landed");
+    assert!(pending.is_empty());
+
+    let (_, pending) = idx.collect_pending(|| idx.get_cached("Not::Installed"));
+    assert_eq!(pending, vec!["Not::Installed".to_string()]);
+    idx.wait_idle();
+    let (missing, pending) = idx.collect_pending(|| idx.get_cached("Not::Installed"));
+    assert!(missing.is_none());
+    assert!(pending.is_empty(), "a name answered as missing leaves nothing partial");
+
+    let _ = std::fs::remove_dir_all(&base);
+}

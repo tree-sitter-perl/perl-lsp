@@ -1233,6 +1233,18 @@ fn missing_declaration_ignores_deref_element_access() {
     assert!(found.is_empty(), "{found:?}");
 }
 
+/// `catch ($e)` declares `$e` in its block, and `for my ($k, $v)` declares
+/// each name it takes a pass; neither is declared past its block.
+#[test]
+fn missing_declaration_knows_catch_and_multi_name_for() {
+    let source = "use strict; use feature 'try';\ntry { die 1 } catch ($error) { warn $error }\nmy %h = (a => 1);\nfor my ($k, $v) (%h) { print \"$k $v\" }\nprint $error, $k;\n";
+    let analysis = parse_analysis(source);
+    let module_index = pragma_index();
+    let found = missing_declarations(&collect_diagnostics(&analysis, &module_index, Default::default()));
+    let lines: Vec<u32> = found.iter().map(|(l, _)| *l).collect();
+    assert_eq!(lines, vec![4, 4], "only the uses past the blocks: {found:?}");
+}
+
 /// A global used inside a sub before a file-level `my` of the same name is
 /// still the global: the lexical isn't in scope yet.
 #[test]

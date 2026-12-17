@@ -55,7 +55,9 @@ transfer verbatim):
 Every timed step emits {name, action, ms, result_size}. result_size is
 the JSON-encoded response length — the honesty signal: a fast answer
 that returned little is visible as suspicious (cold indexes can serve
-PARTIAL results that look complete).
+PARTIAL results that look complete). A completion step also carries
+`incomplete`: the server's own word that the list was gathered before
+everything it reads had landed.
 """
 import argparse, json, os, subprocess, sys, threading, time, queue, pathlib
 
@@ -327,8 +329,13 @@ def main():
             if act == "references":
                 params["context"] = {"includeDeclaration": True}
             msg, ms = lsp.request(method, params, timeout=float(os.environ.get("BENCH_REQ_TIMEOUT_SECONDS","120")))
-            metrics["steps"].append({"name": name, "action": act, "ms": ms,
-                                     "result_size": len(json.dumps((msg or {}).get("result")))})
+            res = (msg or {}).get("result")
+            row = {"name": name, "action": act, "ms": ms, "result_size": len(json.dumps(res))}
+            if act == "completion":
+                # A list gathered before the classes it reads have landed
+                # says so; its size is not comparable with a complete one.
+                row["incomplete"] = bool(isinstance(res, dict) and res.get("isIncomplete"))
+            metrics["steps"].append(row)
         elif act == "documentSymbol":
             msg, ms = lsp.request("textDocument/documentSymbol",
                                   {"textDocument": {"uri": uri_of(step["file"])}}, timeout=120)

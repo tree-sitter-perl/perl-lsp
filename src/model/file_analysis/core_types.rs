@@ -249,7 +249,7 @@ pub enum ScopeKind {
     /// Bare `{ ... }`, if/while/for bodies, etc.
     Block,
     /// `for my $x (...) { }` — loop variable scoped to block.
-    ForLoop { var: String },
+    ForLoop { vars: Vec<String> },
 }
 
 impl ScopeKind {
