@@ -6004,7 +6004,9 @@ impl ReducerRegistry {
         at: Point,
     ) -> Result<(Option<InferredType>, bool, Option<InferredType>, bool), LoopPass> {
         let grown = Self::grown_witnesses(q.attachment, raw, grown);
-        let base_q = q.derive(q.attachment).with_arity(None).with_demand(None).with_args(CallArgs::default());
+        // The same place in the same body: read under the body's arguments, or
+        // a parameter under it reads unbound and the frame answers twice.
+        let base_q = q.derive(q.attachment).with_arity(None).with_demand(None);
         let base_q = match q.attachment.is_temporal() {
             true => base_q.at(Some(ReadPoint { at, skips: q.point().and_then(|p| p.skips) })),
             false => base_q,
@@ -6353,7 +6355,7 @@ impl ReducerRegistry {
                 // An arm on which the key is surely undef never reaches the
                 // region its guard decides.
                 WitnessPayload::KeyedArm { key, arm } => {
-                    let key_q = q.derive(key).at(Some(ReadPoint::position(w.span.start))).with_arity(None).with_demand(None).with_args(CallArgs::default());
+                    let key_q = q.derive(key).at(Some(ReadPoint::position(w.span.start))).with_arity(None).with_demand(None);
                     let undef = state.in_opaque_frame(|state| match &*self.query_rec(bag, &key_q, state) {
                         ReducedValue::Type(t) => matches!(t, InferredType::Undef | InferredType::Never),
                         ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
@@ -6362,7 +6364,7 @@ impl ReducerRegistry {
                     (!undef).then(|| (**arm).clone())
                 }
                 WitnessPayload::TagGuard(g) => {
-                    let tag_q = q.derive(&g.tag).at(Some(ReadPoint::position(w.span.start))).with_arity(None).with_demand(None).with_args(CallArgs::default());
+                    let tag_q = q.derive(&g.tag).at(Some(ReadPoint::position(w.span.start))).with_arity(None).with_demand(None);
                     let read = state.in_opaque_frame(|state| match &*self.query_rec(bag, &tag_q, state) {
                         ReducedValue::Type(t) => matches!(t, InferredType::RefTagOf { site, .. } if *site == g.site),
                         ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
