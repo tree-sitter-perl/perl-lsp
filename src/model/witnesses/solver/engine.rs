@@ -439,6 +439,17 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
     });
 }
 
+/// The frames set aside whose equation names no unknown but their own:
+/// every name they held has closed (a closed name that reads as the top
+/// takes the names beside it with it), so no system will take them. Each
+/// is its own system, solved where it is found.
+pub fn deferred_closed() -> Vec<(u32, InferredType)> {
+    let mut out: Vec<(u32, InferredType)> =
+        DEFERRED.with(|d| d.borrow().iter().filter(|(k, b)| b.passes_named().iter().all(|p| p == *k)).map(|(k, b)| (*k, b.clone())).collect());
+    out.sort_by_key(|(k, _)| *k);
+    out
+}
+
 /// The equation a frame set aside for a later system was given.
 pub fn deferred_body(name: u32) -> Option<InferredType> {
     DEFERRED.with(|d| d.borrow().get(&name).cloned())
