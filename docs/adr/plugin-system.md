@@ -132,6 +132,11 @@ Application semantics:
   `Plugin`, 10 for everything else. The `PluginOverrideReducer` runs first in
   the registry and dominates per-arm folds. There is **no** `if
   is_plugin_override { skip }` branch in the writeback — priority handles it.
+- **A cut, not a winner.** An attachment that states a callable's contract
+  (`Symbol`, a member's `Returns` or `Effects`) and carries an override reads
+  the override alone when it answers: the body is never materialized, so a
+  declared method costs no solving however its body is written. A demand arm
+  the override leaves out answers nothing, and only then is the body read.
 - **Provenance recorded.** `FileAnalysis.type_provenance` keyed by `SymbolId`
   carries `PluginOverride { plugin_id, reason }`. Surfaces via
   `--dump-package`. The free-form `reason` is how a future reader answers

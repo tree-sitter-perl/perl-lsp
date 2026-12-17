@@ -603,3 +603,23 @@ fn a_forward_call_holds_one_expression_witness() {
     assert!(doubled.is_empty(), "{doubled:?}");
     assert!(per_expr.len() >= 2, "both calls carry their witness");
 }
+
+/// A declared return is a cut: asking it never solves the body, however
+/// long the body's chain is.
+#[test]
+fn a_plugin_override_answers_without_solving_the_body() {
+    let body: String =
+        (0..40usize).map(|i| format!("    my $v{i} = $self->m{i}($v{});\n", i.saturating_sub(1))).collect();
+    let source =
+        format!("package Foo;\nsub new {{ bless {{}}, shift }}\nsub bar {{\n    my $self = shift;\n{body}    return $v39;\n}}\n");
+    let ask = |fa: &FileAnalysis| {
+        let before = crate::model::witnesses::query_rec_bodies();
+        let t = fa.sub_return_type_at_arity("bar", None);
+        (t, crate::model::witnesses::query_rec_bodies() - before)
+    };
+    let (declared, declared_work) = ask(&build_with(&source, registry_with_bar_override()));
+    let (_, solved_work) = ask(&build_with(&source, Arc::new(PluginRegistry::new())));
+    assert_eq!(declared, Some(InferredType::ClassName("Baz".into())));
+    assert!(declared_work <= 2, "the override reduced {declared_work} attachments; the body costs {solved_work}");
+    assert!(solved_work > 40, "the body chain is the work the cut saves; got {solved_work}");
+}
