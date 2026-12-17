@@ -1921,3 +1921,12 @@ fn a_localized_element_holds_what_its_assignment_wrote() {
     let t = build_fa(src).inferred_type_via_bag("$x", Point::new(5, 11));
     assert!(format!("{t:?}").contains("Numeric"), "the written list: {t:?}");
 }
+
+#[test]
+fn a_loop_list_reads_the_name_the_loop_variable_shadows() {
+    // `for my $n (@$n)`: the list is read before the loop's `$n` exists,
+    // so it reads the outer `$n`, and each element is one of its values.
+    let src = "package P;\nsub f {\n    my $n = [1, 2];\n    for my $n (@$n) {\n        my $y = $n;\n    }\n}";
+    let t = build_fa(src).inferred_type_via_bag("$y", Point::new(4, 20));
+    assert!(format!("{t:?}").contains("Numeric"), "an element of the outer list: {t:?}");
+}

@@ -1750,76 +1750,101 @@ impl<'a> Builder<'a> {
                 let var_name = var_text.to_string();
 
                 let body = node.field(Field::Block).or_else(|| node.field(Field::Body)).unwrap_or(node);
-                self.push_scope(ScopeKind::ForLoop { var: var_name.clone() }, body, None);
-
-                let sigil = var_name.chars().next().unwrap_or('$');
-                self.add_symbol(
-                    var_name.clone(),
-                    SymKind::Variable,
-                    node_to_span(var_node),
-                    node_to_span(var_node),
-                    SymbolDetail::Variable { sigil, decl_kind: DeclKind::ForVar, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
-                );
-                self.add_ref(
-                    RefKind::Variable,
-                    node_to_span(var_node),
-                    var_name.clone(),
-                    AccessKind::Declaration,
-                );
-
-                // Accumulate loop variable values for constant folding
-                // for my $x (qw(a b c)) → $x => ["a", "b", "c"]
-                if let Some(list_node) = node.field(Field::List) {
-                    let mut values = self.extract_string_names(list_node);
-                    // CG-3a: `for my $tag (_all_html_tags()) { *$tag = sub {...} }`
-                    // (CGI.pm). When the loop source is a call to a same-file sub
-                    // whose body is a literal qw/list return, fold that sub's
-                    // literal return into the loop var so the glob-install names
-                    // resolve. Non-literal local subs (or a cross-file callee)
-                    // yield nothing → loop var stays dynamic and glob synthesis
-                    // skips (no fabrication).
-                    if values.is_empty() {
-                        values = self.fold_local_sub_literal_return(list_node);
-                    }
-                    // Form 2 (loop-push re-export): a body that does
-                    // `push @EXPORT, @{"${var}::EXPORT"}` re-exports each module
-                    // the loop iterates over. Mint an edge per statically
-                    // resolvable list element. Dynamic lists fold to `values`
-                    // empty → no edge (honest). Done before the move of
-                    // `values` into the constant table.
-                    if !values.is_empty() {
-                        if let Some(body) = node
-                            .field(Field::Block)
-                            .or_else(|| node.field(Field::Body))
-                        {
-                            if self.body_has_symbolic_export_push(body, &var_name) {
-                                for module in &values {
-                                    self.record_reexport_edge(module);
-                                }
-                            }
-                        }
-                    }
-                    // Each pass binds the name where its scope starts: the
-                    // list is read outside it.
-                    self.write_iteration(&var_name, body.start_position(), values);
-                    self.bind_element(&var_name, list_node, body.start_position());
-                }
-
-                self.queue_children_then(node, |b| { b.pop_scope(); });
+                // The list is read before the loop variable exists:
+                // `for my $node ($node->kids)` reads the outer `$node`.
+                let list = node.field(Field::List);
+                self.queue_list_then_loop(node, list, move |b| b.open_for_var(node, var_node, var_name, body));
                 return;
             }
         }
 
         // No loop variable: the body iterates with `$_`.
         if let (Some(list_node), Some(body)) = (node.field(Field::List), node.field(Field::Block).or_else(|| node.field(Field::Body))) {
-            let topic = crate::model::conventions::TOPIC_VARIABLE;
-            self.topic_rebinds.push((node, body.start_position(), &[crate::model::conventions::TOPIC_VARIABLE]));
-            self.push_scope(ScopeKind::ForLoop { var: topic.to_string() }, body, None);
-            self.bind_element(topic, list_node, body.start_position());
-            self.queue_children_then(node, |b| { b.pop_scope(); });
+            self.queue_list_then_loop(node, Some(list_node), move |b| {
+                let topic = crate::model::conventions::TOPIC_VARIABLE;
+                b.topic_rebinds.push((node, body.start_position(), &[crate::model::conventions::TOPIC_VARIABLE]));
+                b.push_scope(ScopeKind::ForLoop { var: topic.to_string() }, body, None);
+                b.bind_element(topic, list_node, body.start_position());
+            });
             return;
         }
         self.queue_children(node);
+    }
+
+    /// Walk a `for`'s list in the enclosing scope, run `open` (which pushes
+    /// the loop's scope), walk the other children, then pop the scope.
+    fn queue_list_then_loop(&mut self, node: Node<'a>, list: Option<Node<'a>>, open: impl FnOnce(&mut Builder<'a>) + 'a) {
+        let mut steps: Vec<Box<dyn FnOnce(&mut Builder<'a>) + 'a>> = Vec::new();
+        if let Some(list) = list {
+            steps.push(Box::new(move |b| b.queue_node(list)));
+        }
+        steps.push(Box::new(open));
+        for i in 0..node.child_count() {
+            if let Some(child) = node.child(i) {
+                if Some(child) != list {
+                    steps.push(Box::new(move |b| b.queue_node(child)));
+                }
+            }
+        }
+        steps.push(Box::new(|b| { b.pop_scope(); }));
+        self.queue_sequence(steps);
+    }
+
+    fn open_for_var(&mut self, node: Node<'a>, var_node: Node<'a>, var_name: String, body: Node<'a>) {
+        self.push_scope(ScopeKind::ForLoop { var: var_name.clone() }, body, None);
+
+        let sigil = var_name.chars().next().unwrap_or('$');
+        self.add_symbol(
+            var_name.clone(),
+            SymKind::Variable,
+            node_to_span(var_node),
+            node_to_span(var_node),
+            SymbolDetail::Variable { sigil, decl_kind: DeclKind::ForVar, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
+        );
+        self.add_ref(
+            RefKind::Variable,
+            node_to_span(var_node),
+            var_name.clone(),
+            AccessKind::Declaration,
+        );
+
+        // Accumulate loop variable values for constant folding
+        // for my $x (qw(a b c)) → $x => ["a", "b", "c"]
+        if let Some(list_node) = node.field(Field::List) {
+            let mut values = self.extract_string_names(list_node);
+            // CG-3a: `for my $tag (_all_html_tags()) { *$tag = sub {...} }`
+            // (CGI.pm). When the loop source is a call to a same-file sub
+            // whose body is a literal qw/list return, fold that sub's
+            // literal return into the loop var so the glob-install names
+            // resolve. Non-literal local subs (or a cross-file callee)
+            // yield nothing → loop var stays dynamic and glob synthesis
+            // skips (no fabrication).
+            if values.is_empty() {
+                values = self.fold_local_sub_literal_return(list_node);
+            }
+            // Form 2 (loop-push re-export): a body that does
+            // `push @EXPORT, @{"${var}::EXPORT"}` re-exports each module
+            // the loop iterates over. Mint an edge per statically
+            // resolvable list element. Dynamic lists fold to `values`
+            // empty → no edge (honest). Done before the move of
+            // `values` into the constant table.
+            if !values.is_empty() {
+                if let Some(body) = node
+                    .field(Field::Block)
+                    .or_else(|| node.field(Field::Body))
+                {
+                    if self.body_has_symbolic_export_push(body, &var_name) {
+                        for module in &values {
+                            self.record_reexport_edge(module);
+                        }
+                    }
+                }
+            }
+            // Each pass binds the name where its scope starts: the
+            // list is read outside it.
+            self.write_iteration(&var_name, body.start_position(), values);
+            self.bind_element(&var_name, list_node, body.start_position());
+        }
     }
 
     /// A `map` / `grep` block's `$_`, a `sort` block's `$a` and `$b`: each
@@ -1857,8 +1882,12 @@ impl<'a> Builder<'a> {
             Some(crate::model::conventions::Sigil::Array) => crate::cst::deref_operand_expr(iterable).unwrap_or(iterable),
             _ => iterable,
         };
-        self.emit_expr_witness(iterable);
+        // The list is read outside the scope it binds the name in
+        // (`for my $n (@$n)`, `map { … } @$_` read the outer name).
         let scope = self.current_scope();
+        let bound = self.scope_stack.pop();
+        self.emit_expr_witness(iterable);
+        self.scope_stack.extend(bound);
         // Each pass binds the name afresh: an element nothing types is
         // still this binding, never the one around it (`$_` of an outer
         // `map` inside an inner `grep` over untyped rows).
