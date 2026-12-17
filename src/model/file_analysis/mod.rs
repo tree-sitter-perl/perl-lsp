@@ -971,7 +971,7 @@ thread_local! {
 /// projects, whose chains are short, keeping and sifting the memo made the
 /// stamp pass 7-8% slower (ensembl, Znuny). Below this length every chase is
 /// short anyway, so only a file with a long chain pays the bookkeeping.
-const PASS_MIN_CHAIN: usize = 32;
+pub(crate) const PASS_MIN_CHAIN: usize = 32;
 
 /// Keeps path-independent resolve answers across top-level resolutions for
 /// as long as it lives. Only sound while every FileAnalysis the resolutions

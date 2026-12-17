@@ -1794,10 +1794,19 @@ impl SkeletonAnalysis {
                     kind,
                     span,
                     scope: r.scope,
-                    // A construction is re-keyed to its class by the receiver
-                    // stamp (`stamp_method_call_targets`), once its receiver's
-                    // value has settled.
-                    target_name: r.name.clone(),
+                    // A construction is keyed by the class it builds where its
+                    // receiver token names one (the use-map, the enclosing or
+                    // parent class): syntax, known here. A receiver that is a
+                    // value (`new $cls`) keeps its token, and a constructor's
+                    // references read its class when they are asked.
+                    target_name: match r.constructs {
+                        true => r
+                            .invocant
+                            .as_ref()
+                            .and_then(|(_, _, recv)| receiver_class[recv.index()].clone())
+                            .unwrap_or_else(|| crate::model::conventions::CONSTRUCTED_BY_VALUE.to_string()),
+                        false => r.name.clone(),
+                    },
                     access,
                     binding,
                     folded_from: None,
@@ -2229,14 +2238,8 @@ impl SkeletonAnalysis {
         // registry answers types from the whole bag. The member writes settle
         // first, so a slot's owner is read off settled receivers (a slot is
         // the write itself, never a member the settling resolves to).
-        let writes_members = !member_writes.is_empty();
         settle_member_writes(&mut fa, member_writes, &class_scopes);
         declare_slots(&mut fa, slot_writes, &class_scopes);
-        // A settled write types the receivers that read the member, and the
-        // seal's stamp froze them before it landed.
-        if writes_members {
-            fa.stamp_method_call_targets(None);
-        }
         fa
     }
 }

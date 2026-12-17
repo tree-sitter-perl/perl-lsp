@@ -140,7 +140,7 @@ fn perl_chain(links: usize) -> String {
 
 /// Deterministic cost pin: every link of `$x = $x->add` reads `$x` at its
 /// own point, and the variable holds every write of the chain. Reading
-/// only the window keeps the witnesses a build reads linear in the chain;
+/// only the window keeps the witnesses read for every receiver linear in the chain;
 /// reading them all is quadratic.
 #[test]
 fn a_chain_build_reads_each_write_a_bounded_number_of_times() {
@@ -156,7 +156,7 @@ fn a_chain_build_reads_each_write_a_bounded_number_of_times() {
         parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
         let tree = parser.parse(&src, None).unwrap();
         let before = materialize_reads();
-        crate::build::builder::build(&tree, src.as_bytes());
+        crate::build::builder::build(&tree, src.as_bytes()).resolve_every_receiver(None);
         materialize_reads() - before
     };
     let (short, long) = (cost(60), cost(120));
@@ -210,7 +210,7 @@ fn perl_uses(uses: usize) -> String {
 
 /// Deterministic cost pin: every `$self->{k}` reads `$self` at its own
 /// point and leaves one more use of it behind. Keeping only the latest use
-/// of each kind keeps the witnesses a build reads linear in the uses.
+/// of each kind keeps the witnesses read for every receiver linear in the uses.
 #[test]
 fn a_build_reads_each_use_a_bounded_number_of_times() {
     if live_window_equiv_enabled() || fold_memo_equiv_enabled() {
@@ -222,7 +222,7 @@ fn a_build_reads_each_use_a_bounded_number_of_times() {
         parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
         let tree = parser.parse(&src, None).unwrap();
         let before = materialize_reads();
-        crate::build::builder::build(&tree, src.as_bytes());
+        crate::build::builder::build(&tree, src.as_bytes()).resolve_every_receiver(None);
         materialize_reads() - before
     };
     let (short, long) = (cost(100), cost(200));

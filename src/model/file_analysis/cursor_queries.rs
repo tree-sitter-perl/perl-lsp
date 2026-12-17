@@ -152,9 +152,9 @@ impl FileAnalysis {
                     // arbitrary same-named sub when the class can't infer is
                     // never right (the `->new` / `'Users#create'` flood, the
                     // libwww untyped-receiver case).
-                    match r.method_target() {
+                    match self.member_target(r, module_index) {
                         Some(MethodTarget::Local { sym_id, .. }) => {
-                            return Some(self.symbol(*sym_id).selection_span);
+                            return Some(self.symbol(sym_id).selection_span);
                         }
                         Some(MethodTarget::CrossFile { .. }) | None => {
                             return None;
@@ -404,8 +404,8 @@ impl FileAnalysis {
         // froze onto the one `BASEOP::op_type` member, so they splat together.
         for r in self.refs() {
             let Some(site) = r.member_site() else { continue };
-            if let Some(MethodTarget::Local { sym_id, .. }) = r.method_target() {
-                if *sym_id == target_id {
+            if let Some(MethodTarget::Local { sym_id, .. }) = self.member_target(r, module_index) {
+                if sym_id == target_id {
                     results.push((site.name_span, r.access));
                 }
             }

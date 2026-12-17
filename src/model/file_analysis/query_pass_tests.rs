@@ -77,7 +77,8 @@ fn a_restamp_reduces_each_link_once() {
 /// `x = x.add()` with the write landing at its target: each read of `x`
 /// reaches its own statement's write, so every chase cuts a cycle at the
 /// read it started from. That cut is part of the read's own answer, and
-/// sharing the answer keeps the stamp linear in the chain rather than cubic.
+/// sharing the answer keeps reading every receiver linear in the chain rather
+/// than cubic.
 #[cfg(feature = "cpp")]
 #[test]
 fn a_cpp_reassignment_chain_types_every_call_at_linear_cost() {
@@ -85,14 +86,16 @@ fn a_cpp_reassignment_chain_types_every_call_at_linear_cost() {
     if crate::model::witnesses::fold_memo_equiv_enabled() {
         return;
     }
-    // Built and stamped, with the attachments that cost.
+    // Built and every receiver read, with the attachments that cost.
     let build = |src: &str| {
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&tree_sitter_cpp::LANGUAGE.into()).unwrap();
         let tree = parser.parse(src, None).unwrap();
         let before = crate::model::witnesses::query_rec_bodies();
         let skel = crate::build::query_extract::extract(&tree, src.as_bytes(), &crate::build::packs::cpp_pack());
-        (skel.unwrap().into_file_analysis(), crate::model::witnesses::query_rec_bodies() - before)
+        let fa = skel.unwrap().into_file_analysis();
+        fa.resolve_every_receiver(None);
+        (fa, crate::model::witnesses::query_rec_bodies() - before)
     };
     let receivers = |fa: &FileAnalysis| -> Vec<Vec<String>> {
         fa.refs()
@@ -123,8 +126,8 @@ fn a_cpp_reassignment_chain_types_every_call_at_linear_cost() {
 /// `x = x.add()` writes x at the assignment's end, after its right side has
 /// read the x before it, so each call's receiver is the previous link's
 /// value, one hop back. A chain far past the registry's depth cap still
-/// types every call, and the build reduces each link a bounded number of
-/// times.
+/// types every call, and reading every receiver reduces each link a bounded
+/// number of times.
 #[cfg(feature = "cpp")]
 #[test]
 fn a_cpp_chain_past_the_depth_cap_types_every_call_at_linear_cost() {
@@ -139,7 +142,7 @@ fn a_cpp_chain_past_the_depth_cap_types_every_call_at_linear_cost() {
         }
         src + "}\n"
     };
-    // Built, with the attachments the build reduced.
+    // Built and every receiver read, with the attachments that cost.
     let build = |links| {
         let src = chain(links);
         let mut parser = tree_sitter::Parser::new();
@@ -147,7 +150,9 @@ fn a_cpp_chain_past_the_depth_cap_types_every_call_at_linear_cost() {
         let tree = parser.parse(&src, None).unwrap();
         let before = crate::model::witnesses::query_rec_bodies();
         let skel = crate::build::query_extract::extract(&tree, src.as_bytes(), &crate::build::packs::cpp_pack());
-        (skel.unwrap().into_file_analysis(), crate::model::witnesses::query_rec_bodies() - before)
+        let fa = skel.unwrap().into_file_analysis();
+        fa.resolve_every_receiver(None);
+        (fa, crate::model::witnesses::query_rec_bodies() - before)
     };
     let links = 600;
     let (fa, _) = build(links);
