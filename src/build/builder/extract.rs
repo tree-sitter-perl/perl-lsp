@@ -374,9 +374,10 @@ impl<'a> Builder<'a> {
             true => written,
             false => WitnessPayload::ArgWritten { call: WitnessAttachment::Expr(span), arm: Box::new(written) },
         };
-        // Untouched, it holds what it held once the call read it: an escape
-        // the read made stands.
-        self.lay_weak_write(binding.clone(), span, node.end_position(), span.end, &written);
+        // Untouched, it holds what it held as the call read it: an escape
+        // the read made (at its start) stands. Read at the start, so a call
+        // the argument ends (`chomp $x`) never reads its own write.
+        self.lay_weak_write(binding.clone(), span, node.start_position(), span.end, &written);
         self.call_writes.push((call, var_text.to_string(), binding));
     }
 
