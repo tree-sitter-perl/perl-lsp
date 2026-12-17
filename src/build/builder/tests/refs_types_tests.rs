@@ -822,6 +822,43 @@ fn a_loop_head_with_no_entry_reads_the_top() {
     }
 }
 
+/// An inner loop's head asked before its outer loop's reads its entry round
+/// the outer loop back to itself (`{} | x`): an entry by the `{}`, so the
+/// head solves as when the outer loop was asked first.
+#[test]
+fn an_inner_loop_head_asked_first_reads_its_entry_round_the_outer_loop() {
+    use crate::model::witnesses::{JoinRole, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
+    let src = "sub f {\n    my @seqs = @_;\n    my %tails;\n    while (1) {\n        my $cand;\n        foreach (@seqs) {\n            $cand = $_->[0];\n            next if $tails{$cand};\n            $tails{$_->[0]}-- if @$_;\n        }\n        last if !$cand;\n    }\n}\n";
+    let ask = |outer_first: bool| {
+        let fa = build_fa(src);
+        let _pass = fa.query_pass(None);
+        let reg = ReducerRegistry::with_defaults();
+        let ctx = fa.bag_context(None);
+        let mut heads: Vec<WitnessAttachment> = fa
+            .witnesses
+            .attachments()
+            .filter(|a| matches!(a, WitnessAttachment::Join { role: JoinRole::Head, place, .. } if place.path.is_empty() && matches!(place.root, crate::model::file_analysis::Binding::Lexical(id) if fa.symbol(id).name.ends_with("tails"))))
+            .cloned()
+            .collect();
+        heads.sort_by_key(|a| match a {
+            WitnessAttachment::Join { of, .. } => of.start,
+            _ => unreachable!(),
+        });
+        let [outer, inner] = &heads[..] else { panic!("two heads: {heads:?}") };
+        if outer_first {
+            let _ = reg.query(&fa.witnesses, &ReducerQuery::new(outer, Some(&ctx)));
+        }
+        let answer = match reg.query(&fa.witnesses, &ReducerQuery::new(inner, Some(&ctx))) {
+            ReducedValue::Type(t) => Some(t),
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        };
+        answer
+    };
+    let first = ask(false);
+    assert!(matches!(&first, Some(InferredType::HashWithKeys { .. })), "{first:?}");
+    assert_eq!(first, ask(true));
+}
+
 /// A loop's head join lands where its test starts, and the test's first
 /// read is a use of the joined value, not of what came before it.
 #[test]

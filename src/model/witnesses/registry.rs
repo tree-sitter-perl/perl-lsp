@@ -7042,25 +7042,34 @@ impl ReducerRegistry {
         // An arm already answered that holds the head's name (a remembered
         // answer read round the loop) is an arm of the head's equation like
         // the recurring ones: it sits in the seed, and reads what they read.
-        let holds_head: Vec<usize> = match join {
-            Some(join) => {
-                let name = state.frame_name(join);
-                let reaches = |t: &InferredType| {
-                    let named = t.passes_named();
-                    named.contains(&name)
-                        || super::solver::engine::aux_reached(t).iter().any(|a| super::solver::engine::aux_of(*a).is_some_and(|aux| aux.base.passes_named().contains(&name)))
-                };
-                out.iter().enumerate().filter(|(_, w)| matches!(&w.payload, WitnessPayload::InferredType(t) if reaches(t))).map(|(i, _)| i).collect()
-            }
-            None => Vec::new(),
+        let name = join.map(|join| state.frame_name(join));
+        let reaches = |t: &InferredType| {
+            name.is_some_and(|name| {
+                t.passes_named().contains(&name)
+                    || super::solver::engine::aux_reached(t).iter().any(|a| super::solver::engine::aux_of(*a).is_some_and(|aux| aux.base.passes_named().contains(&name)))
+            })
         };
-        // The entry: an answered arm that does not come back round the loop.
-        // A head with none (every answered arm holds its own name, as when
-        // the entry read was cut) is `x = x ⊔ pass x`, whose least value is
-        // nothing: never the head's value (Lean `entry_needed`). It reads the
-        // top round the loop, as a head the solver cannot take does.
-        let has_entry = out.iter().enumerate().any(|(i, w)| {
-            !holds_head.contains(&i) && matches!(&w.payload, WitnessPayload::InferredType(t) if t.is_known())
+        let holds_head: Vec<usize> = out
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| matches!(&w.payload, WitnessPayload::InferredType(t) if reaches(t)))
+            .map(|(i, _)| i)
+            .collect();
+        // The entry: what the head holds before any pass, its own name read
+        // as nothing (`x = F(x)` has a value past nothing iff `F(⊥)` does,
+        // Lean `entry_needed`). An arm that holds the name beside a value
+        // (`{} | x`: the entry read round an enclosing loop back to this
+        // head) is an entry by that value. A head with none (every arm is
+        // only its own name, as when the entry read was cut) is
+        // `x = x ⊔ pass x`, whose least value is nothing: never the head's
+        // value. It reads the top round the loop, as a head the solver
+        // cannot take does.
+        let has_entry = out.iter().any(|w| match &w.payload {
+            WitnessPayload::InferredType(t) if t.is_known() && !reaches(t) => true,
+            WitnessPayload::InferredType(t) => name
+                .and_then(|name| t.without_pass(name))
+                .is_some_and(|rest| rest.is_known() && !reaches(&rest)),
+            _ => false,
         });
         if seed.is_some() && !has_entry {
             crate::util::ghost_stats::count("solver.head.fallback.no_entry");
