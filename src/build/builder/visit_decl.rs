@@ -739,7 +739,7 @@ impl<'a> Builder<'a> {
         } else {
             ScopeKind::Sub { name: name.clone() }
         };
-        self.push_callable_scope(scope_kind, node_to_span(node), sub_id);
+        self.push_callable_scope(scope_kind, node, sub_id);
 
         // Record signature params as Variable symbols in the sub scope
         self.record_signature_params(node, &params, Some(HashKeyOwner::named_input(package.clone(), &name)));
@@ -827,9 +827,8 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        let span = node_to_span(node);
         let sub_id = self.ensure_anon_sub_symbol(node, &params);
-        self.push_callable_scope(ScopeKind::Sub { name: "(anon)".into() }, span, sub_id);
+        self.push_callable_scope(ScopeKind::Sub { name: "(anon)".into() }, node, sub_id);
         let input = HashKeyOwner::AnonInput { callable: sub_id, slot: crate::model::file_analysis::InputSlot::Named };
         self.record_signature_params(node, &params, Some(input));
         self.detect_first_param_type(&params, node, self.current_package.clone());

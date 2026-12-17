@@ -15,14 +15,15 @@ use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 use crate::build::plugin::PluginRegistry;
 use crate::cst::perl::{Field, Kind};
 use crate::cst::NodeExt;
-use crate::model::conventions::prototype_is_unary;
+use crate::model::conventions::{prototype_is_unary, prototype_takes_block};
 
 /// What the pre-walk pass collects for the plan: the prototypes the file
 /// declares, the modules it uses, and its parenless calls.
 #[derive(Default)]
 pub(super) struct PrototypeSurvey<'t> {
-    /// Each declared sub: whether its prototype is unary, by the attribute
-    /// (`:prototype($)`) and by the parentheses after the name (`sub f($)`)
+    /// Each declared sub: what its prototype makes of a parenless call, by
+    /// the attribute (`:prototype($)`) and by the parentheses after the
+    /// name (`sub f($)`)
     /// where the grammar read them as a prototype. Whether `signatures` is
     /// on there is the grammar's call: the feature mostly arrives through a
     /// module that re-imports it, which no `use` line in the file names.
@@ -33,8 +34,29 @@ pub(super) struct PrototypeSurvey<'t> {
 
 #[derive(Default, Clone, Copy)]
 struct Declared {
-    attribute: Option<bool>,
-    parens: Option<bool>,
+    attribute: Option<Shape>,
+    parens: Option<Shape>,
+}
+
+/// What a prototype makes of a parenless call of its sub.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// A named unary operator: one argument.
+    Unary,
+    /// A block first, read as an anonymous sub.
+    Block,
+    /// Nothing the reparse reads differently.
+    Other,
+}
+
+impl Shape {
+    fn of(proto: &str) -> Shape {
+        match () {
+            _ if prototype_is_unary(proto) => Shape::Unary,
+            _ if prototype_takes_block(proto) => Shape::Block,
+            _ => Shape::Other,
+        }
+    }
 }
 
 /// Byte offsets in the file, ascending, and the text put at each.
@@ -49,11 +71,11 @@ impl<'t> PrototypeSurvey<'t> {
                 let d = self.declared.entry(name).or_default();
                 if let Some(text) = n.elements().find(|c| c.is(Kind::Prototype)).and_then(|p| p.text(src)) {
                     let slots = text.trim().trim_start_matches('(').trim_end_matches(')');
-                    d.parens = Some(prototype_is_unary(slots));
+                    d.parens = Some(Shape::of(slots));
                 }
                 for attr in n.field(Field::Attributes).into_iter().flat_map(|l| l.elements()) {
                     if attr.field_text(Field::Name, src) == Some("prototype") {
-                        d.attribute = Some(attr.field_text(Field::Value, src).is_some_and(prototype_is_unary));
+                        d.attribute = Some(attr.field_text(Field::Value, src).map_or(Shape::Other, Shape::of));
                     }
                 }
             }
@@ -66,8 +88,10 @@ impl<'t> PrototypeSurvey<'t> {
         }
     }
 
-    /// The parentheses the prototypes in force imply; empty when no call
-    /// reads differently with them.
+    /// The text the prototypes in force imply: parentheses around a unary
+    /// call's argument, and `sub` before a block-first call's block (with a
+    /// comma past it when arguments follow); empty when no call reads
+    /// differently with them.
     pub(super) fn plan(&self, src: &[u8], plugins: &PluginRegistry) -> Insertions {
         if self.calls.is_empty() {
             return Vec::new();
@@ -81,22 +105,29 @@ impl<'t> PrototypeSurvey<'t> {
         // facts, so the engine has to rebuild a consumer when the fact lands
         // or moves and stamp a stored analysis by the facts it was built with.
         // A module's generated subs, unless the file declares the name.
-        let mut unary: HashSet<&str> = plugins
-            .prototypes()
-            .filter(|m| self.modules.contains(m.module.as_str()) && prototype_is_unary(&m.prototype))
-            .flat_map(|m| m.names.iter().map(String::as_str))
-            .filter(|name| !self.declared.contains_key(name))
-            .collect();
-        for (name, d) in &self.declared {
-            if d.attribute.or(d.parens) == Some(true) {
-                unary.insert(name);
-            }
-        }
-        if unary.is_empty() {
+        let shaped = |shape: Shape| -> HashSet<&str> {
+            let mut names: HashSet<&str> = plugins
+                .prototypes()
+                .filter(|m| self.modules.contains(m.module.as_str()) && Shape::of(&m.prototype) == shape)
+                .flat_map(|m| m.names.iter().map(String::as_str))
+                .filter(|name| !self.declared.contains_key(name))
+                .collect();
+            names.extend(self.declared.iter().filter(|(_, d)| d.attribute.or(d.parens) == Some(shape)).map(|(n, _)| *n));
+            names
+        };
+        let (unary, block) = (shaped(Shape::Unary), shaped(Shape::Block));
+        if unary.is_empty() && block.is_empty() {
             return Vec::new();
         }
         let mut out: Insertions = Vec::new();
         for call in &self.calls {
+            if let Some((body, more)) = block_argument(*call, src, &block) {
+                out.push((body.start_byte(), "sub "));
+                if more {
+                    out.push((body.end_byte(), ","));
+                }
+                continue;
+            }
             let Some(operand) = operand(*call, src, &unary) else { continue };
             let Some(callee) = call.field(Field::Function) else { continue };
             let end = effective_end(operand, src, &unary);
@@ -108,9 +139,25 @@ impl<'t> PrototypeSurvey<'t> {
             out.push((end, ")"));
         }
         // At one offset a close comes before an open.
-        out.sort_by_key(|(at, text)| (*at, *text == "("));
+        out.sort_by_key(|(at, text)| (*at, matches!(*text, "(" | "sub ")));
         out
     }
+}
+
+/// The block a block-first callee's parenless call starts its arguments
+/// with, and whether arguments follow it. The grammar, not knowing the
+/// prototype, reads it as an anonymous hash (`lives { … }`) or, with
+/// arguments after it, as an indirect object (`try_ok { … } 'name'`).
+fn block_argument<'t>(call: Node<'t>, src: &[u8], block: &HashSet<&str>) -> Option<(Node<'t>, bool)> {
+    if !block.contains(call.field_text(Field::Function, src)?) {
+        return None;
+    }
+    if let Some(object) = call.elements().find(|c| c.is(Kind::IndirectObject)) {
+        let body = object.elements().find(|c| c.is(Kind::Block))?;
+        return Some((body, call.field(Field::Arguments).is_some()));
+    }
+    let args = call.field(Field::Arguments)?;
+    args.is(Kind::AnonymousHashExpression).then_some((args, false))
 }
 
 /// The one argument a unary callee takes: the first element, cut down its

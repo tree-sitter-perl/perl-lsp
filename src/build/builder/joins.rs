@@ -73,7 +73,7 @@ impl<'a> Builder<'a> {
             .symbols
             .iter()
             .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
-            .filter_map(|s| Some((s.id, self.callable_body(s.id, main)?)))
+            .filter_map(|s| Some((s.id, self.callable_body(s.id)?)))
             .collect();
         crate::util::ghost_stats::count_by("effect.bodies", bodies.len() as u64);
         for &(_, body) in &bodies {
@@ -384,9 +384,8 @@ impl<'a> Builder<'a> {
     }
 
     /// The body block of the sub `sid` declares, where `root`'s tree holds it.
-    fn callable_body(&self, sid: SymbolId, root: Node<'a>) -> Option<Node<'a>> {
-        let scope = &self.scopes[self.owner_scope.get(&sid)?.0 as usize];
-        let decl = root.descendant_for_point_range(scope.span.start, scope.span.end)?;
+    fn callable_body(&self, sid: SymbolId) -> Option<Node<'a>> {
+        let (_, decl) = self.owner_scope.get(&sid)?;
         decl.field(Field::Body).filter(|b| b.is(Kind::Block))
     }
 

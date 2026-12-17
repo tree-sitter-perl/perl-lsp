@@ -284,8 +284,11 @@ struct Builder<'a> {
     scopes: Vec<Scope>,
     symbols: Vec<Symbol>,
     /// Callable symbol → the scope that is its body (`Scope::owner`'s
-    /// inverse), recorded where the Sub/Method scope is pushed.
-    owner_scope: std::collections::HashMap<SymbolId, ScopeId>,
+    /// inverse) and the node declaring it, recorded where the Sub/Method
+    /// scope is pushed. The node, not the scope's span: a declaration and
+    /// its body can share a span (`try_ok { … }`, whose `sub` the prototype
+    /// reparse adds at zero width).
+    owner_scope: std::collections::HashMap<SymbolId, (ScopeId, Node<'a>)>,
     refs: Vec<Ref>,
     deferred_var_holds: Vec<DeferredVarHolds>,
     /// Plugin `callback_contracts()`, by the name of the callable each
