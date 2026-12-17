@@ -5,7 +5,7 @@
 //! query time.
 
 use super::*;
-use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, ControlKind, JoinPlan, Place, Proofs, Reach, Written};
+use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, ControlKind, JoinPlan, Place, Proofs, Reach, Writes, Written};
 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
 use std::collections::{HashMap, HashSet};
 
@@ -196,7 +196,7 @@ impl<'a> Builder<'a> {
         for (node, var, span, at, sid, binding, home) in assignments {
             let reach = self.reach(sid, home);
             let place = Place::variable(binding.clone());
-            let writes = &writes_of[&binding];
+            let writes = Writes { at: &writes_of[&binding], kindless: self.escape_writes.contains(&node.id()).then_some(span) };
 
             // Innermost first, inside the reach.
             // An arm ending where the write lands (`$x = $c ? 1 : 2`'s `2`)
@@ -205,12 +205,19 @@ impl<'a> Builder<'a> {
                 Binding::Lexical(sym) => Some(self.symbols[sym.0 as usize].span.start),
                 _ => None,
             };
+            // An escape holds to the end of its scope (`mutation_extension`):
+            // a branch inside that scope needs no join to carry it, and one
+            // would carry out the kind a test gave the place in an arm, which
+            // an escape never changes. A loop inside still joins: the escape
+            // reaches the reads before it on the next pass round the back edge.
+            let held = self.escape_writes.contains(&node.id()).then(|| self.scopes[self.scope_at_point(node.start_position()).0 as usize].span);
             let holding: Vec<&Construct> = plan
                 .arms_holding(at)
                 .filter(|(_, a)| contains(a.span, span))
                 .take_while(|(_, a)| contains(reach.within, a.span))
                 .filter(|(c, _)| contains(reach.within, c.span))
                 .filter(|(c, _)| born.is_none_or(|b| !plan.binds_each_pass(c, b)))
+                .filter(|(c, _)| held.is_none_or(|h| matches!(c.kind, ControlKind::Loop { .. }) || !contains(h, c.span)))
                 .map(|(c, _)| c)
                 .collect();
             for c in &holding {
