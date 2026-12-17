@@ -536,6 +536,7 @@ fn build_once(
         tag_narrowings: Vec::new(),
         ref_tag_sites: Vec::new(),
         pending_narrowings: Vec::new(),
+        partition_guards: Vec::new(),
         place_disturbances: None,
         untaken_proofs: Vec::new(),
         guard_seeds: Vec::new(),

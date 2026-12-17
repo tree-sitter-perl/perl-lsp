@@ -2361,3 +2361,24 @@ fn a_write_in_a_do_block_or_callback_reaches_past_it() {
         assert!(t.contains("String") && t.contains("Numeric"), "a jump in {s} leaves the loop around: {t}");
     }
 }
+
+#[test]
+fn a_guard_on_a_carried_key_reads_the_passes_that_set_it() {
+    let fa = build_fa(concat!(
+        "sub p { my ($k, $v); for (@_) { if (defined $k) { return $v } $k = 1; $v = { a => 1 } } return { b => 2 } }\n",
+        "sub w { my ($k, $v); while (shift) { if (defined $k) { return $v } $k = 1; $v = { a => 1 } } return { b => 2 } }\n",
+        "sub q { my ($k, $v); for (@_) { $k = $_; if (defined $k) { return $v } $v = { a => 1 } } return { b => 2 } }\n",
+        "sub r { my ($k, $v); for (@_) { if (defined $k) { return $v } $k = 1 } $v = { a => 1 }; return { b => 2 } }\n",
+    ));
+    let ret = |s: &str| fa.sub_return_type_at_arity(s, None).map(|t| format_type_shape(&t)).unwrap_or_default();
+    for s in ["p", "w"] {
+        let t = ret(s);
+        assert!(t.contains("a: ") && !t.contains("Maybe") && !t.contains("Undef"), "{s}: only a pass that set $k reaches the guard: {t}");
+    }
+    // `$k` written in the pass before the guard: its entry is not the key.
+    let q = ret("q");
+    assert!(q.contains("Maybe") || q.contains("Undef"), "q: {q}");
+    // `$v` the loop does not carry: nothing to partition, its entry stands.
+    let r = ret("r");
+    assert!(r.contains("Maybe") || r.contains("Undef"), "r: {r}");
+}

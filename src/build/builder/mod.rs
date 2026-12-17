@@ -757,6 +757,10 @@ struct Builder<'a> {
     /// minted FlowEdges (`apply_narrowing_cutoffs`) — the edge-driven rebind
     /// truncation that replaced the `cst::rebinds_scalar` grammar scan.
     pending_narrowings: Vec<narrowing::PendingNarrow>,
+    /// Regions where a guard proves a variable defined (`defined $g`, a
+    /// truth test), with the variable's place: the loop heads read there
+    /// are partitioned on it (`assemble_joins`).
+    partition_guards: Vec<(crate::model::file_analysis::Place, crate::model::file_analysis::Span)>,
     /// Every rebind, as a write of the whole variable it binds; built with
     /// the narrowing cutoffs, once the FlowEdges are minted.
     rebinds: crate::model::file_analysis::PlaceDisturbanceIndex,
