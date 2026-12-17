@@ -268,11 +268,18 @@ impl ModuleIndex {
     /// before those land is partial. Each such name is asked for, so a
     /// later gather finds it. A name the resolver answered as missing is
     /// not pending: an uninstalled module never leaves an answer partial.
+    /// Nor is one the dependency map places nowhere (a sub's name, a
+    /// sentinel class, `CORE`): the resolver could only answer it missing.
     pub fn collect_pending<R>(&self, gather: impl FnOnce() -> R) -> (R, Vec<String>) {
         let outer = PENDING.with(|p| p.borrow_mut().replace(std::collections::BTreeSet::new()));
         let answer = gather();
         let mine = PENDING.with(|p| std::mem::replace(&mut *p.borrow_mut(), outer)).unwrap_or_default();
-        let names: Vec<String> = mine.into_iter().collect();
+        // Before a map is published nothing can be judged unplaceable.
+        let (map, map_gen) = self.core.current_map();
+        let names: Vec<String> = mine
+            .into_iter()
+            .filter(|n| map_gen == 0 || !map.locate(&crate::build::dependency_map::Ask::Name(n.clone())).is_empty())
+            .collect();
         self.core.ask(names.iter().cloned().map(crate::build::dependency_map::Ask::Name));
         // A gather nested in another leaves its names to the outer one too.
         PENDING.with(|p| {
@@ -281,6 +288,39 @@ impl ModuleIndex {
             }
         });
         (answer, names)
+    }
+
+    /// Run `work` until what it reads has landed, for a reader with no later
+    /// refresh (a one-shot run): each round asks the names `work` missed
+    /// that the resolver has not answered (`collect_pending`), waits for
+    /// them, and runs again; the round that misses nothing unanswered is
+    /// the answer. This is how a dependency's returned classes are reached
+    /// on demand: a read that walks into a class nobody holds names it.
+    ///
+    /// A name stops being pending once answered, so every round after the
+    /// first names only classes the one before it reached. The cap is a
+    /// backstop for a resolver that stops answering, and says so.
+    ///
+    /// Never from a Rayon worker: the resolver parses ahead in the global
+    /// pool, so workers blocked here can starve the landing they wait for.
+    /// A parallel sweep collects per item and waits between its rounds.
+    pub fn settled<R>(&self, mut work: impl FnMut() -> R) -> R {
+        assert!(rayon::current_thread_index().is_none(), "settled() waits; a Rayon worker must not");
+        let mut round = 0;
+        loop {
+            let (answer, pending) = self.collect_pending(&mut work);
+            if pending.is_empty() {
+                return answer;
+            }
+            round += 1;
+            crate::util::ghost_stats::count("demand.settle_round");
+            crate::util::ghost_stats::count_by("demand.settle_names", pending.len() as u64);
+            if round == SETTLE_MAX_ROUNDS {
+                log::warn!("settling a read: {} name(s) still unanswered after {round} rounds", pending.len());
+                return answer;
+            }
+            self.wait_idle();
+        }
     }
 
     fn note_pending(&self, name: &str) {
@@ -710,6 +750,10 @@ impl ModuleIndex {
     }
 
 }
+
+/// `ModuleIndex::settled`'s backstop, shared by the sweeps that settle in
+/// rounds of their own.
+pub(crate) const SETTLE_MAX_ROUNDS: usize = 64;
 
 thread_local! {
     /// The names the open `collect_pending` gather on this thread missed.

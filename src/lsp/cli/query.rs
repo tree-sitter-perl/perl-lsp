@@ -127,7 +127,7 @@ fn print_run_one(
     req: &BatchReq,
     fmt: CoordFmt,
 ) {
-    match run_one(ws, idx, req, fmt) {
+    match idx.settled(|| run_one(ws, idx, req, fmt)) {
         Ok(s) => println!("{}", s),
         Err(e) => {
             eprintln!("{}", e);
@@ -1191,23 +1191,45 @@ fn for_each_enriched_diagnostic(
         let admission_ref = &admission;
         scope.spawn(move || {
             use rayon::prelude::*;
-            entries.par_iter().for_each_with(tx, |tx, (path, fa)| {
-                let src_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(1);
-                let _permit = admission_ref
-                    .as_ref()
-                    .map(|a| a.acquire(src_bytes.max(1)));
-                for (file, d) in sweep_one_file(idx, options, path, fa, hub) {
-                    crate::util::ghost_stats::count("diag.sent");
-                    crate::util::ghost_stats::add_n(
-                        "diag.bytes_sent",
-                        (file.len() + d.message.len() + 160) as u64,
-                    );
-                    let now =
-                        pending_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                    peak_ref.fetch_max(now, std::sync::atomic::Ordering::Relaxed);
-                    let _ = tx.send((file, d));
+            // Settled in rounds (`ModuleIndex::settled`): a file whose
+            // diagnostics read a class nobody holds yet asks for it and
+            // waits for the next round; the rest stream now. The wait is
+            // here, between rounds, never on a worker: the resolver parses
+            // ahead in the same pool.
+            let mut todo = entries;
+            for round in 1.. {
+                let unsettled = std::sync::Mutex::new(Vec::new());
+                todo.par_iter().for_each_with(tx.clone(), |tx, (path, fa)| {
+                    let src_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(1);
+                    let _permit = admission_ref
+                        .as_ref()
+                        .map(|a| a.acquire(src_bytes.max(1)));
+                    let (diags, pending) = idx.collect_pending(|| sweep_one_file(idx, options, path, fa, hub));
+                    if !pending.is_empty() && round < module_index::SETTLE_MAX_ROUNDS {
+                        unsettled.lock().unwrap().push((path.clone(), fa.clone()));
+                        return;
+                    }
+                    for (file, d) in diags {
+                        crate::util::ghost_stats::count("diag.sent");
+                        crate::util::ghost_stats::add_n(
+                            "diag.bytes_sent",
+                            (file.len() + d.message.len() + 160) as u64,
+                        );
+                        let now =
+                            pending_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                        peak_ref.fetch_max(now, std::sync::atomic::Ordering::Relaxed);
+                        let _ = tx.send((file, d));
+                    }
+                });
+                todo = unsettled.into_inner().unwrap();
+                if todo.is_empty() {
+                    break;
                 }
-            });
+                crate::util::ghost_stats::count("demand.sweep_round");
+                crate::util::ghost_stats::count_by("demand.sweep_rechecked", todo.len() as u64);
+                idx.wait_idle();
+            }
+            drop(tx);
         });
         for (file, d) in rx {
             pending.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
@@ -1282,7 +1304,7 @@ pub(crate) fn cli_batch(root: &str) {
             // output dialect is fixed to what gold fixtures encode: the location
             // modes render 1-based/char (this fmt), while rename/workspace-symbol
             // stay engine-coordinated within `run_one` itself.
-            let run = || run_one(&ws, &idx, &req, CoordFmt::EditorOneBasedChar);
+            let run = || idx.settled(|| run_one(&ws, &idx, &req, CoordFmt::EditorOneBasedChar));
             match req.text.clone() {
                 Some(text) => crate::util::text::with_held_buffer(std::path::Path::new(&req.file), text, run),
                 None => run(),
