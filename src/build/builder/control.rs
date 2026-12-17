@@ -314,18 +314,6 @@ pub(super) enum ArmBound {
 /// not the file's. Scope-crossing conditionality (a write inside a closure
 /// relative to an outer variable's scope) is the caller's check.
 pub(super) fn arm_around<'t>(syn: &crate::cst::SyntaxForest<'t>, source: &[u8], node: Node<'t>, bound: ArmBound) -> Option<Node<'t>> {
-    find_arm_around(syn, source, node, bound, |_| true)
-}
-
-/// The innermost arm around `node`, up to `bound`, that `pick` takes: the
-/// climb of [`arm_around`] past every arm `pick` refuses.
-pub(super) fn find_arm_around<'t>(
-    syn: &crate::cst::SyntaxForest<'t>,
-    source: &[u8],
-    node: Node<'t>,
-    bound: ArmBound,
-    mut pick: impl FnMut(Node<'t>) -> bool,
-) -> Option<Node<'t>> {
     use tree_sitter::StreamingIterator;
     let (query, caps) = ctl_query();
     let mut cursor = tree_sitter::QueryCursor::new();
@@ -336,7 +324,7 @@ pub(super) fn find_arm_around<'t>(
     let mut it = cursor.matches(query, node, source);
     while let Some(m) = it.next() {
         let own = m.captures.iter().find(|c| caps[c.index as usize].is_arm() && c.node.id() == node.id());
-        if let Some(c) = own.filter(|c| pick(c.node)) {
+        if let Some(c) = own {
             return Some(c.node);
         }
     }
@@ -350,9 +338,7 @@ pub(super) fn find_arm_around<'t>(
             // The climb skips a redundant paren, so the arm is its value.
             let mut arms = m.captures.iter().filter(|c| caps[c.index as usize].is_arm()).map(|c| crate::cst::ungrouped(c.node));
             if let Some(arm) = arms.find(|a| path.contains(&a.id()) || a.id() == p.id()) {
-                if pick(arm) {
-                    return Some(arm);
-                }
+                return Some(arm);
             }
         }
         path.insert(p.id());
@@ -370,7 +356,7 @@ pub(super) fn find_arm_around<'t>(
 // TODO(ctl-node-facts): mint the ctl roles once as a node fact (one query
 // pass, with evaluation order inside expressions: `&&`/`||` left first, an
 // assignment's right side before its target) and read them here and in
-// `find_arm_around` instead of matching the query at every ancestor. Owner:
+// `arm_around` instead of matching the query at every ancestor. Owner:
 // the perf-recovery thread.
 pub(super) fn runs_on_past<'t>(syn: &crate::cst::SyntaxForest<'t>, source: &[u8], node: Node<'t>) -> Option<tree_sitter::Point> {
     use tree_sitter::StreamingIterator;

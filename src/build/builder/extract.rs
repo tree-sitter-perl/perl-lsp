@@ -155,28 +155,43 @@ impl<'a> Builder<'a> {
     /// the reference is out of our sight, any key may have been
     /// written, which is exactly what a dynamic-key write claims.
     /// Whether an escape of `binding` at `node` must be recorded, noting it.
-    /// One recorded escape stands for every later one, unless it sits in an
-    /// arm that always leaves: the join past that arm takes it away.
+    /// A recorded escape stands for every later one in its scope and the
+    /// scopes nested in it: past its scope it holds only where a join
+    /// carries it out, so an escape in another branch is a write of its own.
     pub(super) fn first_escape_of(&mut self, binding: crate::model::file_analysis::Binding, node: Node<'a>) -> bool {
         self.first_escape_at((binding, Vec::new()), node)
     }
 
     /// [`Self::first_escape_of`] for a place below a variable.
     fn first_escape_at(&mut self, place: super::EscapedPlace, node: Node<'a>) -> bool {
-        if self.escape_recorded.contains(&place) {
-            return false;
+        let scope = self.escape_scope(node);
+        let span = |s: crate::model::file_analysis::ScopeId| self.scopes[s.0 as usize].span;
+        let here = span(scope);
+        let recorded = self.escape_recorded.entry(place).or_default();
+        let covered = recorded.iter().any(|&r| span(r).start <= here.start && here.end <= span(r).end);
+        if !covered {
+            recorded.push(scope);
         }
-        // Any arm around the escape that leaves drops it at its join, not
-        // only the innermost one: `if ($a) { if ($b) { f(\%h) } return }`.
-        // Keyed by the innermost leaving arm, so a second escape inside an
-        // outer leaving arm, past an inner one, still counts.
-        let leaving = &mut self.leaving_arms;
-        let arm = super::control::find_arm_around(self.syntax, self.source, node, super::control::ArmBound::Sub, |arm| {
-            *leaving.entry(arm.id()).or_insert_with(|| always_leaves(arm))
-        });
-        match arm {
-            Some(arm) => self.escape_in_leaving_arm.insert((place, arm.id())),
-            None => self.escape_recorded.insert(place),
+        !covered
+    }
+
+    /// The scope an escape at `node` is made in: the innermost one holding
+    /// it, not the walk's, which for a loop's list is already the body's.
+    pub(super) fn escape_scope(&self, node: Node<'a>) -> crate::model::file_analysis::ScopeId {
+        self.scope_at_point(node.start_position())
+    }
+
+    /// An escape in a block nested in the variable's own, in the same
+    /// callable, holds to the block's end: the joins past every construct
+    /// holding it carry it out. Anywhere else it stands from its site on
+    /// (`emit_mutation_extension_witnesses`).
+    fn escape_joins(&mut self, node: Node<'a>, var_text: String) {
+        let scope = self.escape_scope(node);
+        let (_, home) = self.binding_of(&var_text, node.start_position(), scope);
+        let owner = |s| crate::model::file_analysis::owning_callable(&self.scopes, Some(s));
+        if scope != home && owner(scope) == owner(home) {
+            self.escape_writes.insert(node.id());
+            self.part_writes.push((node, var_text));
         }
     }
 
@@ -210,15 +225,16 @@ impl<'a> Builder<'a> {
         }
         let at = node.start_position();
         self.key_writes.push(crate::model::file_analysis::KeyWrite {
-            var_text,
+            var_text: var_text.clone(),
             key,
             path,
-            scope: self.current_scope(),
+            scope: self.escape_scope(node),
             span: Span { start: at, end: at },
             rhs_span: None,
             rhs_slot: None,
             replaces: false,
         });
+        self.escape_joins(node, var_text);
     }
 
     /// Whether reading `container` (a whole array or hash, or a deref of
@@ -593,19 +609,16 @@ impl<'a> Builder<'a> {
     pub(super) fn record_escape_write(&mut self, var_text: String, node: Node<'a>) {
         let span = node_to_span(node);
         self.key_writes.push(crate::model::file_analysis::KeyWrite {
-            var_text,
+            var_text: var_text.clone(),
             key: crate::model::file_analysis::WriteKey::Unknown,
             path: Vec::new(),
-            scope: self
-                .scope_stack
-                .last()
-                .copied()
-                .unwrap_or(crate::model::file_analysis::ScopeId(0)),
+            scope: self.escape_scope(node),
             span,
             rhs_span: None,
             rhs_slot: None,
             replaces: false,
         });
+        self.escape_joins(node, var_text);
     }
 
     /// An element on the path of an element written in place, below it:
@@ -1682,23 +1695,6 @@ impl<'a> Builder<'a> {
             .ok()
             .map(str::to_string)
     }
-}
-
-/// An arm whose last statement leaves (`return`, `goto`, `next`/`last`/
-/// `redo`), so control never reaches its end. A throw or exit through a
-/// call is the effect lane's, decided at query time, so an arm ending in
-/// one is taken to run to its end here, and its escape still stands for
-/// later ones.
-fn always_leaves(arm: Node<'_>) -> bool {
-    let last = match arm.kind_of() {
-        Kind::Block => crate::cst::last_element(arm),
-        _ => Some(arm),
-    };
-    let last = last.map(|s| match s.kind_of() {
-        Kind::ExpressionStatement => crate::cst::nth_element(s, 0).unwrap_or(s),
-        _ => s,
-    });
-    last.is_some_and(|e| matches!(e.kind_of(), Kind::ReturnExpression | Kind::GotoExpression | Kind::LoopexExpression))
 }
 
 /// What an element expression names (`Builder::element_place`).

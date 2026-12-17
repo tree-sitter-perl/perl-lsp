@@ -463,6 +463,21 @@ fn an_escape_reaches_what_the_value_holds() {
     assert_eq!(format_type_shape(&k), "Hopefully<Numeric|…>");
 }
 
+/// An escape in one branch holds through that branch and leaves with it at
+/// the join: a sibling branch never reads it, so the shape that branch's
+/// guard narrowed to (`[]` past `ref eq 'ARRAY'`) is no stand-in for the
+/// value there or past the join.
+#[test]
+fn an_escape_in_a_branch_stays_out_of_its_sibling() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa("sub t { my ($c) = @_; my $v = $c ? [] : {}; if (ref $v eq 'ARRAY') { for (@$v) { $_ = 1 } } elsif (ref $v eq 'HASH') { my $k = $v; return $k } return $v }\n");
+    let k = fa.inferred_type_via_bag("$k", Point::new(0, 138)).expect("the hash arm reads");
+    assert!(format_type_shape(&k).starts_with('{'), "{}", format_type_shape(&k));
+    let t = fa.sub_return_type_at_arity("t", None).expect("typed");
+    let t = format_type_shape(&t);
+    assert!(t.contains("Sequence") && t.contains('{'), "both arms come back: {t}");
+}
+
 /// A value read out of a container is the same value under a second name, so
 /// a write through that name reaches the container: the copy-out records an
 /// escape on what it copies, at the start of the read.

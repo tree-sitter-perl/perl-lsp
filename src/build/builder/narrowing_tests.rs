@@ -145,6 +145,8 @@ fn narrow_looks_through_a_bare_block() {
         ("unless ($x->isa('Widget')) { warn 'x'; { return; } }", "a bare block that returns"),
         ("if ($x->isa('Widget')) { warn 'w'; } else { { { die 'n'; } } }", "nested bare blocks in an else"),
         ("unless ($x->isa('Widget')) { { return; last; } }", "a `last` only reached past the leave"),
+        // Every path out of the blocks went past the guard.
+        ("{ warn 'x'; { return unless $x->isa('Widget'); } }", "a guard in a bare block narrows past it"),
     ];
     for (chain, why) in narrows {
         let src = src_of(chain);
@@ -154,7 +156,6 @@ fn narrow_looks_through_a_bare_block() {
     let nothing = [
         ("unless ($x->isa('Widget')) { { warn 'x'; } }", "a bare block that falls through"),
         ("unless ($x->isa('Widget')) { { last if $y; return; } }", "a bare block a `last` leaves"),
-        ("{ warn 'x'; { return unless $x->isa('Widget'); } }", "a guard's narrowing ends with its bare block"),
     ];
     for (chain, why) in nothing {
         let src = src_of(chain);

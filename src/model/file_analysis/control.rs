@@ -912,7 +912,8 @@ impl<'v> JoinPlan<'v> {
             .filter(|(k, _)| contains(k.span, start) && k.span != start)
             .take_while(|(_, a)| contains(within, a.span))
             // Past a loop the place holds what its exit joins, which no
-            // test inside it decides.
+            // test inside it decides; a bare block runs once, and comes
+            // out where its paths do.
             .take_while(|(k, _)| k.kind == ControlKind::Branch)
             .filter(|(k, _)| !self.is_lifted(k) && contains(within, k.span))
             .map(|(k, _)| k);
@@ -1169,12 +1170,13 @@ impl<'v> JoinPlan<'v> {
 
     /// The outermost branch or loop inside arm `a` of `c` that ends where
     /// `a` does: its paths are the arm's, since nothing in the arm runs
-    /// after it. A write landing there that none of its arms holds
+    /// after it. A write landing there that it does not hold
     /// (`$x = f() || return`) does run after it, on every path out of it,
-    /// so the arm ends at the write.
+    /// so the arm ends at the write; one in its test (`return unless
+    /// defined $r`, which hands `$r` on) runs before its arms.
     fn closing(&self, c: &Construct, a: &Arm, writes: &[Written]) -> Option<&'v Construct> {
         let written_after = |k: &Construct| {
-            writes.iter().any(|w| w.at == a.tail && !k.arms.iter().any(|ka| contains(ka.span, w.tokens)))
+            writes.iter().any(|w| w.at == a.tail && !contains(k.span, w.tokens))
         };
         self.ends
             .get(&a.tail)?
