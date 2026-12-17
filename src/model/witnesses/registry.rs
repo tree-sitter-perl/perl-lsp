@@ -6415,14 +6415,12 @@ impl ReducerRegistry {
                         (joined || counted).then(|| std::mem::replace(&mut state.low_cut, Taint::CLEAN));
                     let resolved = self.chase_edge(bag, q, w, target, read, sole_witness, state);
                     // An arm of a counted fold (a return arm, a member write)
-                    // that a cycle guard cut came back through the fold itself
-                    // (`return __SUB__->($n - 1)`): it adds nothing the other
-                    // arms do not, so it is no untyped arm.
-                    let mut recurrent = false;
+                    // that comes back with no type is an untyped arm, whatever
+                    // its chase cut: a cycle through the fold itself answers
+                    // the frame's name (`return __SUB__->($n - 1)`), never
+                    // nothing, and the solve closes it.
                     if let (false, Some(outer_low)) = (joined, outer_low) {
-                        let cut = state.low_cut;
-                        state.low_cut = outer_low.min(cut);
-                        recurrent = cut != Taint::CLEAN && cut != Taint::TRUNCATED;
+                        state.low_cut = outer_low.min(state.low_cut);
                     }
                     if let (true, Some(outer_low)) = (joined, outer_low) {
                         let cut = state.low_cut;
@@ -6482,7 +6480,7 @@ impl ReducerRegistry {
                         // nothing: the value coming in stands, as for a
                         // region that answers nothing.
                         None if target.folds_every_arm() => silent_joins.push(w.span.start),
-                        None if q.attachment.counts_untyped_arms() && !recurrent => out.push(Witness {
+                        None if q.attachment.counts_untyped_arms() => out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
                             payload: WitnessPayload::Fact {

@@ -4426,3 +4426,33 @@ fn a_call_written_back_to_the_loop_topic_leaves_nothing_unsolved() {
     let fa = build_fa_from_source(src);
     let _ = fa.equivalence_dump();
 }
+
+/// An arm nothing types counts as untyped whether its chase met an outer
+/// loop or the answer came from an earlier question: a ternary with a call
+/// nothing resolves reads `String|…` asked alone or after the call.
+#[test]
+fn an_untyped_arm_counts_whichever_question_came_first() {
+    let src = "sub hidden {\n    my($self,@value) = @_;\n    for (@value) {\n\t$_ = defined($_) ? $self->esc($_,1) : '';\n    }\n}\n";
+    use crate::model::witnesses::{ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
+    let ask = |first: bool| {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        let reg = ReducerRegistry::with_defaults();
+        let ctx = fa.bag_context(None);
+        let atts: Vec<_> = fa.witnesses.attachments().collect();
+        if first {
+            for att in atts.iter().filter(|a| matches!(a, WitnessAttachment::Expression(_))) {
+                let _ = reg.query(&fa.witnesses, &ReducerQuery::new(att, Some(&ctx)));
+            }
+        }
+        let arm = atts.iter().find(|a| matches!(a, WitnessAttachment::BranchArm(_))).expect("the ternary's arms");
+        let answer = match reg.query(&fa.witnesses, &ReducerQuery::new(arm, Some(&ctx))) {
+            ReducedValue::Type(t) => Some(t),
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        };
+        answer
+    };
+    let alone = ask(false);
+    assert_eq!(alone, Some(InferredType::Open(Box::new(InferredType::String))));
+    assert_eq!(ask(true), alone);
+}
