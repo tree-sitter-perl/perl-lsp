@@ -146,6 +146,19 @@ pub enum Arm {
     Class(Name),
     Hash { form: u8, keys: Vec<(Name, Slot)>, rest: Option<(Slot, Slot)> },
     Seq { form: u8, slots: Vec<Slot>, rest: u32, suffix: u32 },
+    /// A reference to the container whose value `cell` holds (`\@a`,
+    /// `\%h`): a location, not a copy of what is there (Lean's store
+    /// models: a ref is the site atom, its contents the site's own cell).
+    /// Always inhabited; a read opens it to the cell's arms held by
+    /// reference, and the printer spells it so, a μ where it meets itself.
+    // TODO(reference-gate) (owner: term-algebra thread): Lean gates the
+    // location on the container's value where the `\` runs, so a reference
+    // to a container no run reaches is nothing; here it is a location.
+    // The gate must read the container as it stands before writes that
+    // land at the same site: a write lands before its value is read (so
+    // `push @a, \@a` and `$n->{tail} = $n` hold themselves), and gating on
+    // that value makes the cycle the least value, nothing.
+    Loc { hash: bool, cell: Slot },
 }
 
 impl Arm {
@@ -168,6 +181,7 @@ impl Arm {
             Arm::Seq { form, slots, rest, suffix } => {
                 format!("3{form}/{}/{rest}/{suffix}", slots.len())
             }
+            Arm::Loc { hash, cell } => format!("4{}/{}", *hash as u8, cell.n),
         }
     }
 
@@ -182,6 +196,7 @@ impl Arm {
                 Arm::Class(_) => 1,
                 Arm::Hash { .. } => 2,
                 Arm::Seq { .. } => 3,
+                Arm::Loc { .. } => 4,
             }
         }
         match tag(self).cmp(&tag(other)) {
@@ -190,6 +205,7 @@ impl Arm {
         }
         match (self, other) {
             (Arm::Atom(x), Arm::Atom(y)) | (Arm::Class(x), Arm::Class(y)) => x.as_bytes().cmp(y.as_bytes()),
+            (Arm::Loc { hash: ha, cell: ca }, Arm::Loc { hash: hb, cell: cb }) => (ha, ca.n).cmp(&(hb, cb.n)),
             (Arm::Hash { form: fa, keys: ka, rest: ra }, Arm::Hash { form: fb, keys: kb, rest: rb }) => {
                 let (mut a, mut b) = ([0u8; 20], [0u8; 20]);
                 hash_key_bytes(dec(u64::from(*fa), &mut a), ka, ra.is_some()).cmp(hash_key_bytes(dec(u64::from(*fb), &mut b), kb, rb.is_some()))
@@ -214,6 +230,7 @@ impl Arm {
             Arm::Class(c) => Shape::Class(c),
             Arm::Hash { form, keys, rest } => Shape::Hash(*form, keys.iter().map(|(k, _)| &**k).collect(), rest.is_some()),
             Arm::Seq { form, slots, rest, suffix } => Shape::Seq(*form, *rest, *suffix, slots.len()),
+            Arm::Loc { hash, cell } => Shape::Loc(*hash, cell.n),
         }
     }
 
@@ -229,6 +246,7 @@ impl Arm {
                 v
             }
             Arm::Seq { slots, .. } => slots.clone(),
+            Arm::Loc { cell, .. } => vec![*cell],
         }
     }
 
@@ -255,6 +273,7 @@ impl Arm {
                 rest: rest.map(|(k, v)| (f(k), f(v))),
             },
             Arm::Seq { form, slots, rest, suffix } => Arm::Seq { form: *form, slots: slots.iter().map(|s| f(*s)).collect(), rest: *rest, suffix: *suffix },
+            Arm::Loc { hash, cell } => Arm::Loc { hash: *hash, cell: f(*cell) },
         }
     }
 
@@ -274,6 +293,7 @@ pub enum Shape<'a> {
     Class(&'a str),
     Hash(u8, Vec<&'a str>, bool),
     Seq(u8, u32, u32, usize),
+    Loc(bool, N),
 }
 
 /// `==` is syntactic: arms are kept sorted by `Arm::key` and a slot names
@@ -2000,6 +2020,7 @@ impl Core {
                     Some(k) => self.cur_key(vals, b, k),
                     None => self.cur(vals, b),
                 };
+                let v = self.opened(vals, v);
                 // idempotent projections answer their base
                 let fixed = match &st {
                     Step::P(PStep::Defined) => v.abs == Abs::Proven,
@@ -2027,6 +2048,7 @@ impl Core {
                     return Val::default();
                 }
                 let bv = self.cur(vals, b);
+                let bv = self.opened(vals, bv);
                 self.lay(vals, bv, &path, v, &Site { e: c, pi: vec![] })
             }
             Op::Below(site) => {
@@ -2039,6 +2061,7 @@ impl Core {
             }
             Op::When(s, g, t) => {
                 let sv = self.cur(vals, s);
+                let sv = self.opened(vals, sv);
                 if self.guard_may_hold(&sv, &g) {
                     self.cur(vals, t)
                 } else {
@@ -2074,6 +2097,7 @@ impl Core {
             match a {
                 Arm::Atom(x) => small += if x == "Bool" || x == "HashRef" || x == "ArrayRef" { 1 } else { 2 },
                 Arm::Class(_) => small += 2,
+                Arm::Loc { .. } => small += 2,
                 Arm::Hash { keys, rest, .. } => {
                     small += 1;
                     for (_, s) in keys {
@@ -2117,7 +2141,8 @@ impl Core {
     /// in the base: a slot the join moved is read where it went. A position
     /// no arm holds reads bottom.
     fn at(&mut self, vals: &[Val], b: N, pi: &[Pos]) -> Val {
-        let mut v = self.cur(vals, b);
+        let v = self.cur(vals, b);
+        let mut v = self.opened(vals, v);
         for p in pi {
             // anything holds anything below it, and a write on it is anything
             if v.top {
@@ -2202,9 +2227,34 @@ impl Core {
                 let x = self.cur(vals, n);
                 self.join_into(&mut acc, &x);
             }
-            v = acc;
+            v = self.opened(vals, acc);
         }
         v
+    }
+
+    /// `v` with each location opened to its cell's arms held by reference
+    /// (`referenced`): what a read, a write or a guard meets there. A join
+    /// keeps the location, so a value that holds one stays inhabited while
+    /// the cell it names is still being solved.
+    fn opened(&mut self, vals: &[Val], v: Val) -> Val {
+        if !v.arms.iter().any(|a| matches!(a, Arm::Loc { .. })) {
+            return v;
+        }
+        let mut out = Val { arms: vec![], ..v.clone() };
+        for a in &v.arms {
+            match a {
+                Arm::Loc { hash, cell } => {
+                    let cv = self.cur(vals, cell.n);
+                    let r = self.referenced(&cv, *hash);
+                    self.join_into(&mut out, &r);
+                }
+                a => {
+                    let one = Val { arms: vec![a.clone()], ..Val::default() };
+                    self.join_into(&mut out, &one);
+                }
+            }
+        }
+        self.norm(out)
     }
 
     /// The position of a slot of arm `a` that a write lands below.
@@ -2411,6 +2461,8 @@ impl Core {
             (Atom(x), Atom(y)) if x == y => Some(a.clone()),
             (Class(x), Class(y)) if x == y => Some(a.clone()),
             (Class(_), Class(_)) => None,
+            // one location is itself; two are two containers
+            (Loc { .. }, _) | (_, Loc { .. }) => (a == b).then(|| a.clone()),
             // an object and a hash overlap, neither holding the other: two arms
             (Class(_), _) | (_, Class(_)) => None,
             (Hash { form: fa, .. }, Hash { form: fb, .. }) if fa != fb => None,
@@ -2754,7 +2806,10 @@ impl Core {
             return (self.norm(a), vec![]);
         }
         if let PStep::Reference(hash) = ps {
-            let r = self.referenced(v, *hash);
+            if v.top {
+                return (v.clone(), vec![]);
+            }
+            let r = Val { arms: vec![Arm::Loc { hash: *hash, cell: Slot { n: base } }], ..Val::default() };
             return (self.norm(r), vec![]);
         }
         if v.open {
@@ -2840,12 +2895,8 @@ impl Core {
     /// A reference taken to `v`: each container of the kind taken, by
     /// reference; anything else (a value nothing types included) is a bare
     /// reference of that kind. Never undef: the reference always exists.
-    // TODO(guarded-reference) (owner: term-algebra thread, alias layer 2):
-    // `\@a` makes a location, not a value: r = when(@a at the `\`) Loc(s),
-    // with the contents its own unknown cell(s) that reads through Loc(s)
-    // read (Lean's store models). Inlined as here, a cycle through a
-    // reference (`push @a, \@a`) is r = Ref(open(Append([], r))), least
-    // value nothing, and the system falls back to the top.
+    /// What a location to a container holding `v` opens to: `v`'s arms held
+    /// by reference, their slots the container's own cells.
     fn referenced(&mut self, v: &Val, hash: bool) -> Val {
         if v.top {
             return v.clone();
@@ -2897,6 +2948,7 @@ impl Core {
                 Arm::Seq { form: 0, .. } => n.rep == NeedRep::Array,
                 // a container by value is no scalar a use could hold
                 Arm::Hash { .. } | Arm::Seq { .. } => true,
+                Arm::Loc { hash, .. } => n.rep == if *hash { NeedRep::Hash } else { NeedRep::Array },
                 Arm::Class(_) => n.objects,
                 Arm::Atom(x) => match &**x {
                     "HashRef" => n.rep == NeedRep::Hash,
@@ -2934,7 +2986,7 @@ impl Core {
             // `Refs` read (a one-value list of A or B is the values of [A]
             // and of [B], exactly), so the cell is a site and a list that
             // holds its own values closes as a cycle through it
-            Arm::Seq { form: 0, .. } | Arm::Hash { form: 0, .. } => {
+            Arm::Seq { form: 0, .. } | Arm::Hash { form: 0, .. } | Arm::Loc { .. } => {
                 let n = self.read(base, &[Step::Refs]);
                 Arm::Seq { form: 1, slots: vec![Slot { n }], rest: 0, suffix: 0 }
             }
@@ -4083,6 +4135,35 @@ impl Store {
             }
             pruned.insert(*n, Val { open: v.open, abs: v.abs, arms, never: false, top: v.top });
         }
+        // 3b. a location is its cell's arms held by reference: inhabited
+        // whatever the cell holds (pruning kept it), and a cell met again
+        // under itself through one closes as a μ like any other cycle.
+        let located: Vec<N> = pruned.iter().filter(|(_, v)| v.arms.iter().any(|a| matches!(a, Arm::Loc { .. }))).map(|(n, _)| *n).collect();
+        for n in located {
+            let arms = std::mem::take(&mut pruned.get_mut(&n).expect("located").arms);
+            let mut out = Vec::with_capacity(arms.len());
+            for a in arms {
+                let Arm::Loc { hash, cell } = a else {
+                    out.push(a);
+                    continue;
+                };
+                let referent = &pruned[&cell.n];
+                let bare = || Arm::Atom(if hash { "HashRef" } else { "ArrayRef" }.into());
+                if referent.open {
+                    out.push(bare());
+                }
+                for r in &referent.arms {
+                    out.push(match r {
+                        Arm::Hash { keys, rest, .. } if hash => Arm::Hash { form: 0, keys: keys.clone(), rest: *rest },
+                        Arm::Seq { slots, rest, suffix, .. } if !hash => Arm::Seq { form: 0, slots: slots.clone(), rest: *rest, suffix: *suffix },
+                        _ => bare(),
+                    });
+                }
+            }
+            out.sort_by(|a, b| a.key_cmp(b));
+            out.dedup();
+            pruned.get_mut(&n).expect("located").arms = out;
+        }
         // 4. minimise (Moore refinement over the finite graph).
         let mut nodes: Vec<N> = pruned.keys().copied().collect();
         nodes.sort_unstable();
@@ -4341,6 +4422,8 @@ impl<'a> Writer<'a> {
             Arm::Seq { form, slots, rest, suffix } => {
                 Ty::Seq { form: *form, slots: slots.iter().map(|s| self.slot(*s, ctx)).collect(), layout: (*rest > 0).then_some((*rest, *suffix)) }
             }
+            // `minimised_now` opens every location to its cell's arms
+            Arm::Loc { hash, .. } => Ty::Unit(if *hash { "HashRef" } else { "ArrayRef" }.into()),
         }
     }
 }
