@@ -2382,3 +2382,12 @@ fn a_guard_on_a_carried_key_reads_the_passes_that_set_it() {
     let r = ret("r");
     assert!(r.contains("Maybe") || r.contains("Undef"), "r: {r}");
 }
+
+#[test]
+fn a_nested_anonymous_sub_returns_for_itself() {
+    // Every anonymous sub is named `(anon)`: the inner one's `return;` and
+    // its last statement are its own arms, not the outer sub's.
+    let fa = build_fa("my $cb = sub { my $g = sub { return; }; my $h = sub { 'x' }; return 1 };\nmy $r = $cb->();\nmy $z;");
+    let ty = fa.inferred_type_via_bag("$r", Point::new(2, 0));
+    assert_eq!(ty, Some(InferredType::Numeric));
+}
