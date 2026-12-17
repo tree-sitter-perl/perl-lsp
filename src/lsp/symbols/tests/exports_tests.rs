@@ -1252,7 +1252,7 @@ sub draw { my $self = shift; my $area = $self->{_area}; return $area->{_typo} }
 ",
     );
     let area = analysis.inferred_type_via_bag_ctx("$area", crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 2, column: 60 }), Some(&idx));
-    assert_eq!(area.as_ref().map(crate::model::file_analysis::format_type_shape).as_deref(), Some("{ _layout: Hopefully<Numeric|…>, … }"));
+    assert_eq!(area.as_ref().map(crate::model::file_analysis::format_type_shape).as_deref(), Some("{ _layout: Hopefully<Numeric|…>, … }|…"));
     // A slot is open to writes no file in hand makes, so a key Base
     // never wrote is not a typo.
     let diags = collect_diagnostics(&analysis, &idx, DiagnosticOptions::default());

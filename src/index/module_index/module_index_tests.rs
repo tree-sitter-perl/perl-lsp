@@ -1132,7 +1132,7 @@ fn cross_file_slot_type_primary_resolves_hop1() {
         Some(&idx),
     );
     assert_eq!(
-        t.as_ref().and_then(|t| t.class_name().map(|s| s.to_string())).as_deref(),
+        t.as_ref().and_then(|t| match t.receiver_arms() { [one] => one.class_name().map(|s| s.to_string()), _ => None }).as_deref(),
         Some("Conn"),
         "read narrows via Store's own slot write (cross-file Field primary): {t:?}"
     );

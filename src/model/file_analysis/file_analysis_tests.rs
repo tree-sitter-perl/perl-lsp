@@ -2633,8 +2633,8 @@ fn cross_file_slot_write_types_the_read() {
     );
     assert_eq!(
         t,
-        Some(InferredType::ClassName("My::Conn".into())),
-        "read at {read_span:?} should narrow via the parent file's slot write",
+        Some(InferredType::Open(Box::new(InferredType::ClassName("My::Conn".into())))),
+        "read at {read_span:?} should narrow via the parent file's slot write, open to writes no file in hand makes",
     );
     // and the variable that received it — `$x` rides Edge(Expr(read))
     let t2 = fa.inferred_type_via_bag_ctx(
@@ -2642,7 +2642,7 @@ fn cross_file_slot_write_types_the_read() {
         crate::model::witnesses::ReadPoint::position(Point { row: 6, column: 0 }),
         Some(&idx),
     );
-    assert_eq!(t2, Some(InferredType::ClassName("My::Conn".into())));
+    assert_eq!(t2, Some(InferredType::Open(Box::new(InferredType::ClassName("My::Conn".into())))));
 }
 
 
@@ -2678,7 +2678,8 @@ fn constructor_slot_write_through_an_inherited_new_types_the_read() {
     );
 
     let t = fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point { row: 11, column: 0 }), Some(&idx));
-    assert_eq!(t, Some(InferredType::ClassName("My::Conn".into())));
+    // A slot is open to writes no file in hand makes.
+    assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName("My::Conn".into())))));
 }
 
 /// Deterministic cost pin: every class's read of a key the build filed
@@ -2703,7 +2704,7 @@ fn reads_of_a_filed_key_resolve_its_writes_once() {
         let before = materialize_reads();
         for i in 0..classes {
             let at = crate::model::witnesses::ReadPoint::position(Point { row: 5 * i + 4, column: 0 });
-            assert_eq!(fa.inferred_type_via_bag_ctx("$x", at, None), Some(InferredType::ClassName("My::Conn".into())), "class P{i}");
+            assert_eq!(fa.inferred_type_via_bag_ctx("$x", at, None), Some(InferredType::Open(Box::new(InferredType::ClassName("My::Conn".into())))), "class P{i}");
         }
         materialize_reads() - before
     };
@@ -2755,7 +2756,7 @@ fn ref_of_the_invocant_names_its_class() {
         Some("Doc"),
     );
     assert_eq!(fa.inferred_type_via_bag_ctx("$self", crate::model::witnesses::ReadPoint::position(Point { row: 10, column: 0 }), None), Some(InferredType::ClassName("Doc".into())));
-    assert_eq!(fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point { row: 16, column: 0 }), None), Some(InferredType::Numeric));
+    assert_eq!(fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point { row: 16, column: 0 }), None), Some(InferredType::Open(Box::new(InferredType::Numeric))));
 }
 
 /// A `shift` in one arm of a construct that runs one arm is not seen from

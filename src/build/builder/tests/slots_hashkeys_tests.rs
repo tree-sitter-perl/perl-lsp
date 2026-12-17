@@ -235,7 +235,8 @@ fn a_blessed_literal_read_from_another_package_types_the_key() {
     let src = "package K;\nsub mk { return bless { name => 'x' }, 'K' }\npackage main;\nmy $k = K::mk();\nmy $n = $k->{name};\n";
     let fa = build_fa(src);
     let t = fa.inferred_type_via_bag("$n", Point::new(4, 20)).expect("$n typed off K's slot");
-    assert_eq!(t, InferredType::String, "got {t:?}");
+    // Open: a slot takes writes no file in hand makes.
+    assert_eq!(t, InferredType::Open(Box::new(InferredType::String)), "got {t:?}");
 }
 
 #[test]
