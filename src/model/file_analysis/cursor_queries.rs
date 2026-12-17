@@ -99,7 +99,7 @@ impl FileAnalysis {
     pub fn find_definition(&self, point: Point, module_index: Option<&dyn CrossFileLookup>) -> Option<Span> {
         // 1. Check if cursor is on a ref
         if let Some(r) = self.ref_at(point) {
-            match &r.kind {
+            match self.resolved_kind(r, module_index) {
                 RefKind::Variable => {
                     // A `Mention` is no definition: the global is declared
                     // elsewhere, if anywhere (the adapter's cross-file arm).
@@ -214,7 +214,7 @@ impl FileAnalysis {
                     // hash-key def at the same span).
                     return None;
                 }
-                RefKind::DispatchCall { .. } => {}
+                RefKind::DispatchCall { .. } | RefKind::Bareword => {}
             }
         }
 
@@ -353,7 +353,7 @@ impl FileAnalysis {
             let sym_package = sym.package.clone();
             for r in self.refs() {
                 if r.resolved_symbol().is_some() { continue; }
-                match (&r.kind, &sym.kind) {
+                match (self.resolved_kind(r, module_index), &sym.kind) {
                         (RefKind::FunctionCall | RefKind::ImportedName, SymKind::Sub) => {
                             // Match the bare callable name so qualified call
                             // sites (`Foo::baz()`, target_name "Foo::baz")
@@ -1013,21 +1013,19 @@ impl FileAnalysis {
     }
 
     /// Resolve the package a walk-time-unresolved bare call
-    /// (no `Function` binding) actually targets, by asking which `use`d
-    /// module binds the name. A bare `use Bank;` auto-imports `Bank`'s
-    /// `@EXPORT` — a fact only the index knows, so the single-file walk left
-    /// the call unpinned. The lazy re-resolution seam method dispatch
-    /// (an unstamped `Method` binding) and deferred hash-key owners already
-    /// use: where the index is in hand at query time, recover what the
-    /// single-file builder couldn't. Returns the module the call resolves to,
-    /// or `None` when no imported module binds the name (genuinely local /
-    /// builtin / unresolved).
+    /// (no `Function` binding) actually targets: the `use`d module that
+    /// binds the name (a bare `use Bank;` auto-imports `Bank`'s `@EXPORT`),
+    /// else the namespace the call is written in, when another file declares
+    /// the name there. Both are facts only the index knows, so the
+    /// single-file walk left the call unpinned. The lazy re-resolution seam
+    /// method dispatch (an unstamped `Method` binding) and deferred hash-key
+    /// owners already use. `None` when neither holds (builtin / unresolved).
     pub fn deferred_call_package(
         &self,
         call_ref: &Ref,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<String> {
-        if !matches!(call_ref.kind, RefKind::FunctionCall) || call_ref.binding.is_some() {
+        if !matches!(call_ref.kind, RefKind::FunctionCall | RefKind::Bareword) || call_ref.binding.is_some() {
             return None;
         }
         // Qualified calls (`Foo::bar`) pin at build time; only truly-bare
@@ -1036,7 +1034,15 @@ impl FileAnalysis {
             return None;
         }
         let name = call_ref.unqualified_target_name(self.names());
-        self.imported_callable(name, call_ref.span.start, module_index?).map(|(module, _)| module)
+        if let Some((module, _)) =
+            module_index.and_then(|idx| self.imported_callable(name, call_ref.span.start, idx))
+        {
+            return Some(module);
+        }
+        // The namespace a free name binds in, never an enclosing class:
+        // a bare call in a method body names no method.
+        let package = self.import_scope_at(call_ref.span.start).package();
+        (!package.is_empty() && self.declares_callable(package, name, module_index)).then(|| package.to_string())
     }
 
     /// The cross-file-facing view of the field group at `point`: the
@@ -1169,7 +1175,7 @@ impl FileAnalysis {
 
     pub fn rename_kind_at(&self, point: Point, module_index: Option<&dyn CrossFileLookup>) -> Option<RenameKind> {
         if let Some(r) = self.ref_at(point) {
-            match &r.kind {
+            match self.resolved_kind(r, module_index) {
                 // The language owns a spelled receiver's name (`$this`).
                 RefKind::Variable if r.receiver_method().is_some() => return None,
                 RefKind::Variable | RefKind::ContainerAccess => return Some(RenameKind::Variable),
@@ -1261,7 +1267,7 @@ impl FileAnalysis {
                 }
                 // Unresolved DispatchCall — owner couldn't be determined
                 // at build time, so rename can't safely scope.
-                RefKind::DispatchCall { .. } => return None,
+                RefKind::DispatchCall { .. } | RefKind::Bareword => return None,
             }
         }
         if let Some(sym) = self.symbol_at(point) {
@@ -1386,7 +1392,7 @@ impl FileAnalysis {
         }
         for r in self.refs() {
             if r.target_name != old_name { continue; }
-            match &r.kind {
+            match self.resolved_kind(r, module_index) {
                 RefKind::FunctionCall | RefKind::ImportedName => {
                     if r.resolved_package() == scope.as_deref() {
                         edits.push((r.span, new_name.to_string()));

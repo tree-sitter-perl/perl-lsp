@@ -402,6 +402,18 @@ impl<'a> Builder<'a> {
         self.push_ref(kind, span, target_name, access, binding, evaluated_before);
     }
 
+    /// A bare word in value position (`throw_io;`), pinned as `throw_io()`
+    /// would be; whether it calls is resolution's answer
+    /// (`FileAnalysis::resolved_kind`).
+    pub(super) fn add_bareword_ref(
+        &mut self,
+        span: Span,
+        target_name: String,
+        binding: Option<crate::model::file_analysis::RefBinding>,
+    ) {
+        self.add_bound_ref(RefKind::Bareword, span, target_name, AccessKind::Read, binding);
+    }
+
     fn push_ref(
         &mut self,
         kind: RefKind,

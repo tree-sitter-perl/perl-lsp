@@ -1086,7 +1086,7 @@ sub go {
         assert!(
             fa.refs().iter().any(|r| {
                 r.target_name == n
-                    && matches!(&r.kind, RefKind::FunctionCall)
+                    && fa.is_function_call(r, None)
                     && r.resolved_package() == Some("Foo")
             }),
             "usage of plain/fat-comma constant `{n}` must get a FunctionCall ref; refs: {:?}",
@@ -1225,7 +1225,7 @@ sub go {
         assert!(
             fa.refs().iter().any(|r| {
                 r.target_name == n
-                    && matches!(&r.kind, RefKind::FunctionCall)
+                    && fa.is_function_call(r, None)
                     && r.resolved_package() == Some("Foo")
             }),
             "usage of `{n}` must get a FunctionCall ref to its def; refs for {n}: {:?}",
