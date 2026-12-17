@@ -4405,3 +4405,14 @@ fn a_string_eval_write_join_asked_alone_names_no_pass() {
         }
     }
 }
+
+/// Two unknowns that name each other (a call on a recursion's own value,
+/// and an operation on that call's answer) are solved in one system:
+/// every question over the file ends with no unknown left unsolved (the
+/// engine's scope asserts it in test builds).
+#[test]
+fn unknowns_that_name_each_other_are_solved_together() {
+    let src = "package S;\nuse Mojo::Base -base;\nhas app => sub { shift->build_app('H') };\nsub build_app {\n  my ($self, $app) = (shift, shift);\n  return $self->app($app->new(@_))->app unless my $e = load_class $app;\n  die 'x';\n}\n1;\n";
+    let fa = build_fa_from_source(src);
+    let _ = fa.equivalence_dump();
+}

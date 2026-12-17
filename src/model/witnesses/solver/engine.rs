@@ -197,6 +197,11 @@ impl Drop for Scope {
                 d.remove(n);
             }
             if d.len() != before {
+                // A question closes every name it opened (`system` takes each
+                // set-aside equation whose names all lie in a solved system).
+                if cfg!(any(test, debug_assertions)) && !std::thread::panicking() {
+                    panic!("a question ended with a frame still set aside");
+                }
                 crate::util::ghost_stats::count("solver.deferred.unclosed");
                 crate::util::ghost_stats::count_for_file("solver.deferred.unclosed", 1);
             }
@@ -207,6 +212,9 @@ impl Drop for Scope {
             let before = a.len();
             a.retain(|k, _| !(*k >= first && *k < last));
             if a.len() != before {
+                if cfg!(any(test, debug_assertions)) && !std::thread::panicking() {
+                    panic!("a question ended with an aux unknown unsolved");
+                }
                 crate::util::ghost_stats::count("solver.aux.unclosed");
                 crate::util::ghost_stats::count_for_file("solver.aux.unclosed", 1);
             }
@@ -504,17 +512,25 @@ pub fn deferred_body(name: u32) -> Option<InferredType> {
 /// The unknowns of the system of frame `name`.
 pub fn system(name: u32, body: &InferredType) -> Vec<u32> {
     let live = live_unknowns();
-    // The unknowns of this system: reached from the body, and every live
-    // one whose names are all of the system (a remembered answer may hold
-    // one the body no longer reaches).
+    // The unknowns of this system: reached from the body, and the largest
+    // set of live ones whose names all lie in the system (a remembered
+    // answer may hold one the body no longer reaches). Largest, so two
+    // that name each other (a call's case holding an operation on the
+    // call) come in together; of those, the ones that hold the system.
     let mut inside: Vec<u32> = aux_reached(body);
+    let mut cand: Vec<&(u32, Vec<u32>)> = live.iter().filter(|(k, ns)| !ns.is_empty() && !inside.contains(k)).collect();
+    loop {
+        let before = cand.len();
+        let keys: Vec<u32> = cand.iter().map(|(k, _)| *k).collect();
+        cand.retain(|(_, ns)| ns.iter().all(|n| *n == name || inside.contains(n) || keys.contains(n)));
+        if cand.len() == before {
+            break;
+        }
+    }
     loop {
         let before = inside.len();
-        for (k, ns) in &live {
-            if inside.contains(k) {
-                continue;
-            }
-            if !ns.is_empty() && ns.iter().all(|n| *n == name || inside.contains(n)) {
+        for (k, ns) in &cand {
+            if !inside.contains(k) && ns.iter().any(|n| *n == name || inside.contains(n)) {
                 inside.push(*k);
             }
         }
@@ -887,6 +903,8 @@ mod tests {
             assert_eq!(one_values_hold(&[(8, None), (7, outer.clone())]), holds, "{outer:?}");
             // checked once: the assumption is gone
             assert!(one_values_hold(&[(7, outer)]));
+            // the outer system solves the frame set aside for it
+            forget_aux(&[8]);
         }
     }
 }
