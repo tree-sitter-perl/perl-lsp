@@ -145,7 +145,14 @@ impl Seq {
         let mut suffix: Vec<Held> = Vec::new();
         let mut spliced = false;
         for t in entries {
-            let Some(s) = t.spread_unless_held(order) else {
+            // A value the solver still holds by name may be a list of any
+            // length: a caller that can hold the list as a term builds it
+            // with `InferredType::listed`, every other reads it so.
+            let t = match t.holds_solver_name() {
+                true => InferredType::list_of(InferredType::Unknown, ListForm::Values),
+                false => t,
+            };
+            let Some(s) = t.spread(order) else {
                 (if rest.is_empty() { &mut prefix } else { &mut suffix }).push(Held::new(t));
                 continue;
             };
@@ -256,32 +263,34 @@ impl InferredType {
         }
     }
 
-    /// `spread`, where a value the solver holds by name is taken for one
-    /// value (`None`), as any value that is no list is; its system checks,
-    /// once solved, that it is none (`engine::assume_one_value`). Every
-    /// place that splices a value it is given reads it through here.
-    pub(crate) fn spread_unless_held(&self, order: &dyn TypeOrder) -> Option<Seq> {
-        if let Some(held) = self.held_by_solver() {
-            held.into_iter().for_each(crate::model::witnesses::solver::engine::assume_one_value);
-            return None;
+    /// Whether this is, or has as an arm, a value the solver holds bare
+    /// by name: how many values it gives is known only once it is solved.
+    pub(crate) fn holds_solver_name(&self) -> bool {
+        let held = |a: &InferredType| matches!(a, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && crate::model::witnesses::solver::engine::solves(*pass));
+        match self {
+            InferredType::Union(arms) => arms.iter().any(held),
+            t => held(t),
         }
-        self.spread(order)
     }
 
-    /// The names the solver holds bare that this value is or has as an arm,
-    /// where it has any.
-    pub(crate) fn held_by_solver(&self) -> Option<Vec<u32>> {
-        let held = |a: &InferredType| match a {
-            InferredType::Pending { pass, so_far: None, part } if part.is_empty() && crate::model::witnesses::solver::engine::solves(*pass) => Some(*pass),
-            _ => None,
+    /// The list `entries` give, read as values (`Seq::measured`). From the
+    /// first entry the solver holds by name on, each entry is a push onto
+    /// the list so far, a term its system solves (an `Extend` aux), so the
+    /// entry splices or is one value as its solved value says.
+    pub fn listed(entries: Vec<InferredType>, form: ListForm, order: &dyn TypeOrder) -> InferredType {
+        let Some(first) = entries.iter().position(InferredType::holds_solver_name) else {
+            return InferredType::Sequence(Seq::measured(entries, form, order));
         };
-        let names: Vec<u32> = match self {
-            // Beside a list its arms splice; that is no one value.
-            InferredType::Union(arms) if arms.iter().all(|a| held(a).is_some() || crate::model::witnesses::solver::engine::gives_one_value(a)) => arms.iter().filter_map(held).collect(),
-            InferredType::Union(_) => Vec::new(),
-            t => held(t).into_iter().collect(),
-        };
-        (!names.is_empty()).then_some(names)
+        let mut entries = entries;
+        let pushed = entries.split_off(first);
+        let mut list = InferredType::Sequence(Seq::measured(entries, form, order));
+        for e in pushed {
+            list = crate::model::witnesses::solver::engine::mint_aux(
+                list,
+                crate::model::witnesses::solver::engine::AuxOp::Extend { hops: vec![super::WriteKey::Append], value: Some(e), replaces: false },
+            );
+        }
+        list
     }
 
     /// What an entry of a list written out gives, `self` being what its

@@ -2235,12 +2235,6 @@ impl QueryState {
         let why = match gap {
             Some(why) => why,
             None => match eng::solve_frame(name, t, &|k| self.unknown_names.get(&k).cloned()) {
-                // A list that took one of the system's unknowns for one value
-                // was wrong where it solved to a list: the system says nothing.
-                Ok((frame, auxes)) if !eng::one_values_hold(&[std::slice::from_ref(&(name, frame.clone())), &auxes[..]].concat()) => {
-                    let _ = (frame, auxes);
-                    "spread_list".into()
-                }
                 Ok((frame, auxes)) => {
                     count("solved");
                     let closing = Closing::of(q);
@@ -2281,7 +2275,14 @@ impl QueryState {
                             _ => canonical(&sol, q),
                         }
                     });
-                    return Ok(frame.map_or_else(|| no_answer(q), ReducedValue::Type));
+                    // A system whose least value is nothing: the frame
+                    // never gives one (`sub tree { [1, tree()] }`). Only an
+                    // evaluation keeps that `Never` past the query.
+                    let least_value = || match q.attachment.asks_effects() {
+                        true => no_answer(q),
+                        false => ReducedValue::Type(least()),
+                    };
+                    return Ok(frame.map_or_else(least_value, ReducedValue::Type));
                 }
                 // The body holds a frame still open above: its equation is
                 // one of that frame's system, solved with it.
@@ -2321,7 +2322,6 @@ impl QueryState {
             .collect();
         eng::forget_aux(&group);
         self.close_aux_over(values, closing);
-        eng::forget_one_values(&[&group[..], &[name]].concat());
         read_top(t.clone())
     }
 
@@ -6798,14 +6798,16 @@ impl ReducerRegistry {
                         types.push(t.unwrap_or(InferredType::Unknown).as_entry(el.gives));
                     }
                     if !types.is_empty() {
+                        // Each entry is evaluated: one that never completes
+                        // leaves the list unbuilt.
+                        let list = match types.iter().any(InferredType::is_never) {
+                            true => InferredType::Never,
+                            false => crate::model::file_analysis::InferredType::listed(types, crate::model::file_analysis::ListForm::Values, class_order(q)),
+                        };
                         out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
-                            payload: WitnessPayload::InferredType(
-                                crate::model::file_analysis::InferredType::Sequence(
-                                    crate::model::file_analysis::Seq::measured(types, crate::model::file_analysis::ListForm::Values, class_order(q)),
-                                ),
-                            ),
+                            payload: WitnessPayload::InferredType(list),
                             span: w.span,
                         });
                     }
@@ -6816,12 +6818,16 @@ impl ReducerRegistry {
                     // What a container is does not depend on what it
                     // holds: asked for that alone, its elements go unread.
                     let holds = !q.identity();
+                    // An operand that never completes leaves the value unbuilt.
+                    let unbuilt = std::cell::Cell::new(false);
                     let mut part = |att: &WitnessAttachment| {
                         let sub_q = q.derive(att).with_arity(None).with_demand(None);
-                        state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
+                        let t = state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
                             ReducedValue::Type(t) => Some(t.clone()),
                             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
-                        })
+                        });
+                        unbuilt.set(unbuilt.get() || t.as_ref().is_some_and(InferredType::is_never));
+                        t
                     };
                     let value = match &**c {
                         super::Composite::Hash { parts, form } => {
@@ -6881,19 +6887,19 @@ impl ReducerRegistry {
                         // neighbours keep their types.
                         // An array or a call among the elements gives its
                         // values (`[1, @rest]`).
-                        super::Composite::Array(elems) => Some(InferredType::Sequence(crate::model::file_analysis::Seq::measured(
+                        super::Composite::Array(elems) => Some(InferredType::listed(
                             elems
                                 .iter()
                                 .map(|e| holds.then(|| part(&e.value)).flatten().unwrap_or(InferredType::Unknown).as_entry(e.gives))
                                 .collect(),
                             crate::model::file_analysis::ListForm::Ref,
                             class_order(q),
-                        ))),
-                        super::Composite::Concat(parts) => Some(InferredType::Sequence(crate::model::file_analysis::Seq::measured(
+                        )),
+                        super::Composite::Concat(parts) => Some(InferredType::listed(
                             parts.iter().map(|e| part(e).unwrap_or(InferredType::Unknown).concatenated(class_order(q))).collect(),
                             crate::model::file_analysis::ListForm::Ref,
                             class_order(q),
-                        ))),
+                        )),
                         super::Composite::Bitwise { left, right } => {
                             let strings = part(left).is_some_and(|t| t.is_string()) && part(right).is_some_and(|t| t.is_string());
                             (!strings).then_some(InferredType::Numeric)
@@ -6933,6 +6939,18 @@ impl ReducerRegistry {
                             let pass = match pass { Some(p) => part(p), None => None };
                             part(source).and_then(|t| t.list_op(*op, pass.as_ref(), class_order(q)))
                         }
+                    };
+                    // Every operand of a literal, a join of strings, a
+                    // bitwise operator or a reference is evaluated to build
+                    // it; a callback's value or a list op's pass is not.
+                    let strict = matches!(
+                        &**c,
+                        super::Composite::Hash { .. } | super::Composite::Array(_) | super::Composite::Concat(_)
+                            | super::Composite::Bitwise { .. } | super::Composite::Reference { .. }
+                    );
+                    let value = match strict && unbuilt.get() {
+                        true => Some(InferredType::Never),
+                        false => value,
                     };
                     if let Some(t) = value {
                         out.push(Witness {
