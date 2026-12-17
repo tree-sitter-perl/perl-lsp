@@ -1768,6 +1768,17 @@ struct UnsettledCandidate {
     paid: Paid,
 }
 
+/// Read each closed name of `passes` as its value in every equation still
+/// set aside (`engine::close_live`).
+fn close_live(passes: &[(u32, Option<InferredType>)], order: &dyn crate::model::file_analysis::TypeOrder) {
+    super::solver::engine::close_live(passes, &|terms| {
+        let naming = crate::model::file_analysis::Naming { answer: None, holders: vec![None; terms.len()] };
+        // A term that reads as nothing once the names close is the least value.
+        let bottom = || InferredType::Never;
+        crate::model::file_analysis::close_passes(passes, terms, &naming, order).into_iter().map(|t| t.unwrap_or_else(bottom)).collect()
+    });
+}
+
 /// What closing a pass reads beside the values: the order its joins are
 /// made under, and the index whose tiers take a candidate's settled answer.
 struct Closing<'a> {
@@ -2407,6 +2418,7 @@ impl QueryState {
             }
         }
         self.settled.extend(auxes.iter().cloned());
+        close_live(&auxes, closing.order);
         let names: Vec<u32> = auxes.iter().map(|(k, _)| *k).collect();
         let mut holders: Vec<u32> = names.iter().flat_map(|k| self.holders.remove(k).unwrap_or_default()).collect();
         holders.sort_unstable();
@@ -2458,6 +2470,7 @@ impl QueryState {
             }
         }
         if held.is_empty() && !body.as_ref().is_some_and(|t| t.passes_named().contains(&name)) {
+            close_live(&[(name, body.clone())], closing.order);
             return body;
         }
         let values: Vec<&InferredType> = held
@@ -2472,6 +2485,7 @@ impl QueryState {
             holders: held.iter().map(|&(id, _)| self.holder_names[id as usize].clone()).collect(),
         };
         let closed = crate::model::file_analysis::close_pass(name, body.as_ref(), &values, &naming, closing.order);
+        close_live(&[(name, closed.value.clone())], closing.order);
         // The value may itself hold a pass open above this one, and then so
         // does each holder now.
         let outer = closed.value.as_ref().map(InferredType::passes_named).unwrap_or_default();

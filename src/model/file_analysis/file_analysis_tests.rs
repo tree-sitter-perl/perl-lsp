@@ -4381,3 +4381,27 @@ fn a_rewrite_into_a_wrapper_spells_one_wrapper() {
         .expect("the name was rewritten");
     assert_eq!(out, InferredType::Optional(Box::new(InferredType::String)));
 }
+
+/// A question asked first answers with every name it opened closed: a
+/// string eval's write join over a file lexical that a `||= do {}` grows
+/// leaves no pass behind, asked alone or after the rest.
+#[test]
+fn a_string_eval_write_join_asked_alone_names_no_pass() {
+    let src = "package T;\nmy $b;\nsub perlcode { $b ||= do { my $t = 1; $t } }\nsub build {\n\tif ( $_[0] ) { return eval \"$_[0]\"; }\n\tif ( $_[1] ) { return eval \"$_[1]\"; }\n\treturn eval \"\\$b\";\n}\n1;\n";
+    let fa = build_fa_from_source(src);
+    let joins: Vec<_> = fa
+        .witnesses
+        .attachments()
+        .filter(|a| matches!(a, crate::model::witnesses::WitnessAttachment::Join { of, .. } if of.start.row == 6))
+        .collect();
+    assert!(!joins.is_empty(), "the eval lays a write join");
+    let reg = crate::model::witnesses::ReducerRegistry::with_defaults();
+    let ctx = fa.bag_context(None);
+    for att in joins {
+        let _pass = fa.query_pass(None);
+        let q = crate::model::witnesses::ReducerQuery::new(&att, Some(&ctx));
+        if let crate::model::witnesses::ReducedValue::Type(t) = reg.query(&fa.witnesses, &q) {
+            assert!(!t.names_a_pass(), "{att:?} answered {t:?}");
+        }
+    }
+}

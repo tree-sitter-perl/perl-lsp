@@ -457,6 +457,45 @@ pub fn set_send_cases(name: u32, cases: Vec<(String, Option<InferredType>)>) {
     });
 }
 
+/// Read each closed name of `passes` as its value in every equation still
+/// set aside (a deferred frame's body, an aux's terms): a name closes once,
+/// and an equation that outlives it would name a pass no system solves.
+/// `close` reads the closed names in a batch of terms.
+pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&InferredType]) -> Vec<InferredType>) {
+    let names = |t: &InferredType| t.passes_named().iter().any(|p| passes.iter().any(|(q, _)| q == p));
+    let read = |terms: &mut [&mut InferredType]| {
+        let at: Vec<usize> = (0..terms.len()).filter(|&i| names(terms[i])).collect();
+        if at.is_empty() {
+            return;
+        }
+        let now = close(&at.iter().map(|&i| &*terms[i]).collect::<Vec<_>>());
+        for (i, t) in at.into_iter().zip(now) {
+            *terms[i] = t;
+        }
+    };
+    DEFERRED.with(|d| {
+        for body in d.borrow_mut().values_mut() {
+            read(&mut [body]);
+        }
+    });
+    AUX.with(|a| {
+        for aux in a.borrow_mut().values_mut() {
+            let Aux { base, op } = aux;
+            let mut terms: Vec<&mut InferredType> = vec![base];
+            match op {
+                AuxOp::Extend { value: Some(v), .. } => terms.push(v),
+                AuxOp::Send(call) => {
+                    let SendCall { args, cases, .. } = &mut **call;
+                    terms.extend(args.iter_mut());
+                    terms.extend(cases.iter_mut().filter_map(|(_, t)| t.as_mut()));
+                }
+                AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
+            }
+            read(&mut terms);
+        }
+    });
+}
+
 /// The equation a frame set aside for a later system was given.
 pub fn deferred_body(name: u32) -> Option<InferredType> {
     DEFERRED.with(|d| d.borrow().get(&name).cloned())
