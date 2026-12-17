@@ -7,7 +7,7 @@ use super::*;
 fn inlay_label_parts_carry_their_declarations() {
     let mut lib = parse_analysis(
         "package Foo;\nuse Exporter 'import';\nour @EXPORT_OK = qw(tree hire);\n\
-         sub tree { return [ 1, tree() ] }\n\
+         sub tree { return @_ ? [ 1, tree() ] : [] }\n\
          sub hire { return Shop::Item->new }\n\
          package Shop::Item;\nsub new { bless {}, shift }\n1;\n",
     );
@@ -33,6 +33,6 @@ fn inlay_label_parts_carry_their_declarations() {
     assert_eq!(linked(2, "Shop::Item"), Location { uri: foo, range: Range::new(Position::new(5, 8), Position::new(5, 18)) });
     // The text is unchanged, and a label naming nothing stays a string.
     let InlayHintLabel::LabelParts(parts) = label(1) else { unreachable!() };
-    assert_eq!(parts.iter().map(|p| p.value.as_str()).collect::<String>(), ": Sequence<Numeric, tree()>");
+    assert_eq!(parts.iter().map(|p| p.value.as_str()).collect::<String>(), ": Sequence<>|Sequence<Numeric, tree()>");
     assert!(hints.iter().all(|h| h.position.line != 3 || matches!(h.label, InlayHintLabel::String(_))));
 }

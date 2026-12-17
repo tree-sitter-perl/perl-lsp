@@ -2105,7 +2105,7 @@ fn a_recursion_with_no_one_name_keeps_its_binder() {
 #[test]
 fn a_hint_label_names_its_declarations() {
     use crate::model::file_analysis::{DeclSite, LabelPart, LabelTarget, TypeLabel};
-    let src = "sub tree { return [ 1, tree() ] }\n\
+    let src = "sub tree { return @_ ? [ 1, tree() ] : [] }\n\
                sub mk { my $n = { head => 1 }; $n->{tail} = $n; return [$n->{tail}, $n->{tail}] }\n\
                package Shop::Item;\nsub new { bless {}, shift }\npackage main;\n\
                sub item { return Shop::Item->new }\n";
@@ -2125,8 +2125,8 @@ fn a_hint_label_names_its_declarations() {
     fa.set_origin(Some(file));
     let labels = hints(&fa);
     let texts: Vec<String> = labels.iter().map(TypeLabel::to_string).collect();
-    assert_eq!(texts, ["→ Sequence<Numeric, tree()>", "→ Sequence<Hopefully<μT1. { head, tail, … }|…>, Hopefully<T1>>", "→ Self", "→ Shop::Item"]);
-    assert_eq!(labels[0].parts(), [text("→ Sequence<Numeric, "), named("tree()", site(0, 4, 4)), text(">")]);
+    assert_eq!(texts, ["→ Sequence<>|Sequence<Numeric, tree()>", "→ Sequence<Hopefully<μT1. { head, tail, … }|…>, Hopefully<T1>>", "→ Self", "→ Shop::Item"]);
+    assert_eq!(labels[0].parts(), [text("→ Sequence<>|Sequence<Numeric, "), named("tree()", site(0, 4, 4)), text(">")]);
     // The store escapes `$n`, so the cycle runs through the escaped copy
     // (`$n` opened), which no name holds: the back-reference is `T1`.
     assert_eq!(labels[1].parts(), [text("→ Sequence<Hopefully<μT1. { head, tail, … }|…>, Hopefully<T1>>")]);
@@ -2138,7 +2138,7 @@ fn a_hint_label_names_its_declarations() {
     let fa = build_fa(src);
     let labels = hints(&fa);
     assert_eq!(labels.iter().map(TypeLabel::to_string).collect::<Vec<_>>(), texts);
-    assert_eq!(labels[0].parts(), [text("→ Sequence<Numeric, tree()>")]);
+    assert_eq!(labels[0].parts(), [text("→ Sequence<>|Sequence<Numeric, tree()>")]);
     assert!(labels[3].names_any());
 }
 
@@ -2169,7 +2169,7 @@ fn a_hint_back_reference_names_the_file_it_closed_in() {
     use crate::model::file_analysis::{LabelPart, LabelTarget};
     let mut lib = build_fa(
         "package Foo;\nuse Exporter 'import';\nour @EXPORT_OK = qw(tree);\n\
-         sub tree { return [ 1, tree() ] }\n1;\n",
+         sub tree { return @_ ? [ 1, tree() ] : [] }\n1;\n",
     );
     lib.set_origin(Some(std::path::Path::new("/w/lib/Foo.pm")));
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
@@ -2178,7 +2178,7 @@ fn a_hint_back_reference_names_the_file_it_closed_in() {
     app.set_origin(Some(std::path::Path::new("/w/app.pl")));
     let hints = app.type_hints(Point::new(0, 0)..=Point::new(99, 0), Some(&idx));
     let [hint] = &hints[..] else { panic!("one hint: {hints:?}") };
-    assert_eq!(hint.label.to_string(), ": Sequence<Numeric, tree()>");
+    assert_eq!(hint.label.to_string(), ": Sequence<>|Sequence<Numeric, tree()>");
     let site = hint.label.parts().iter().find_map(|p| match p {
         LabelPart::Named { text, target: LabelTarget::Site(site) } if text == "tree()" => Some(site),
         _ => None,
@@ -2315,5 +2315,4 @@ fn a_write_reads_its_own_variable_as_it_was_but_hands_on_the_place() {
     assert_eq!(shape("count"), "Numeric");
     assert_eq!(shape("kids"), "μT1. { kids: Hopefully<Sequence<T1>|…>, … }");
 }
-
 

@@ -776,6 +776,38 @@ impl Default for Store {
 
 
 impl Store {
+    /// Whether the value of `n` may be a list of values (a form-1 list or
+    /// hash, or anything at all): what a push of it may splice. A cell not
+    /// yet final may be anything.
+    pub fn may_give_values(&self, n: N) -> bool {
+        let n = self.resolve(n);
+        if !self.core.frozen[n as usize] {
+            return true;
+        }
+        let v = match (n as usize).checked_sub(self.vals.len()) {
+            None => &self.vals[n as usize],
+            Some(i) => &self.core.fresh[i],
+        };
+        v.top || v.arms.iter().any(|a| matches!(a, Arm::Seq { form: 1, .. } | Arm::Hash { form: 1, .. }))
+    }
+
+    /// The slots of `n` where its final value is one list of known length
+    /// and nothing else (a list written out): its form and slot cells.
+    pub fn written_list(&self, n: N) -> Option<(u8, Vec<N>)> {
+        let n = self.resolve(n);
+        if !self.core.frozen[n as usize] {
+            return None;
+        }
+        let v = match (n as usize).checked_sub(self.vals.len()) {
+            None => &self.vals[n as usize],
+            Some(i) => &self.core.fresh[i],
+        };
+        match (v.open, v.top, v.never, v.abs, v.arms.as_slice()) {
+            (false, false, false, Abs::Proven, [Arm::Seq { form, slots, rest: 0, suffix: 0 }]) => Some((*form, slots.iter().map(|s| s.n).collect())),
+            _ => None,
+        }
+    }
+
     pub fn new() -> Store {
         Store::with_config(SolveConfig::default())
     }
@@ -2808,6 +2840,12 @@ impl Core {
     /// A reference taken to `v`: each container of the kind taken, by
     /// reference; anything else (a value nothing types included) is a bare
     /// reference of that kind. Never undef: the reference always exists.
+    // TODO(guarded-reference) (owner: term-algebra thread, alias layer 2):
+    // `\@a` makes a location, not a value: r = when(@a at the `\`) Loc(s),
+    // with the contents its own unknown cell(s) that reads through Loc(s)
+    // read (Lean's store models). Inlined as here, a cycle through a
+    // reference (`push @a, \@a`) is r = Ref(open(Append([], r))), least
+    // value nothing, and the system falls back to the top.
     fn referenced(&mut self, v: &Val, hash: bool) -> Val {
         if v.top {
             return v.clone();

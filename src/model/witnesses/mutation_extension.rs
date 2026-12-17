@@ -252,6 +252,17 @@ fn extend_on_stack(
 ) -> bool {
     use crate::model::file_analysis::join;
     let Some((first, rest)) = hops.split_first() else { return false };
+    // Values the solver holds by name added to a list splice or are one
+    // value as they solve: the add is a term the solver applies.
+    if matches!(hops.last(), Some(WriteKey::Append | WriteKey::Prepend | WriteKey::Extend | WriteKey::Insert))
+        && vtype.is_some_and(InferredType::holds_solver_name)
+    {
+        *shape = super::solver::engine::mint_aux(
+            shape.clone(),
+            super::solver::engine::AuxOp::Extend { hops: hops.to_vec(), value: vtype.cloned(), replaces },
+        );
+        return true;
+    }
     // What a write that may land on `old` leaves there.
     let any = |old: &InferredType| match vtype {
         Some(v) => join(old, v, order),
@@ -508,7 +519,7 @@ fn extend_on_stack(
                 WriteKey::Insert => {
                     let added = vtype.map(|v| {
                         let list = values(Some(v));
-                        list.spread_unless_held(order).map_or(list, |s| s.any_element(order).unwrap_or(InferredType::Unknown))
+                        list.spread(order).map_or(list, |s| s.any_element(order).unwrap_or(InferredType::Unknown))
                     });
                     let all: Vec<InferredType> = seq.slots().iter().map(|h| h.open().into_owned()).chain(added).collect();
                     let one = crate::model::file_analysis::join_all(&all, order).unwrap_or(InferredType::Unknown);
@@ -543,7 +554,7 @@ fn extend_on_stack(
                         values.form = ListForm::Values;
                         Seq::measured(vec![InferredType::Sequence(values), v], seq.form, order)
                     } else {
-                        let v = v.spread_unless_held(order).map_or(v, |s| s.any_element(order).unwrap_or(InferredType::Unknown));
+                        let v = v.spread(order).map_or(v, |s| s.any_element(order).unwrap_or(InferredType::Unknown));
                         let joined: Vec<InferredType> = seq.rest().iter().chain(seq.suffix()).map(|h| h.open().into_owned()).chain([v]).collect();
                         let one = crate::model::file_analysis::join_all(&joined, order).unwrap_or(InferredType::Unknown);
                         Seq::new(seq.prefix().to_vec(), vec![Held::new(one)], Vec::new(), seq.form)
@@ -789,7 +800,11 @@ pub(crate) fn append_on_head(
         (true, Some(list)) => list,
         _ => v,
     };
-    let elem = match v.spread_unless_held(order) {
+    // A value the solver holds by name is the plain write's term.
+    if v.holds_solver_name() {
+        return false;
+    }
+    let elem = match v.spread(order) {
         // Adding nothing leaves the head as it entered.
         Some(s) if s.is_exact() && s.slots().is_empty() => return false,
         Some(s) => s.any_element(order).unwrap_or(InferredType::Unknown),
@@ -945,11 +960,11 @@ pub(super) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
         }),
         WriteKey::AnyIndex => Some(list_holding(vivify(rest, vtype, open))),
         // A push or unshift onto nothing is a list of what it added.
-        WriteKey::Append | WriteKey::Prepend => Some(InferredType::Sequence(Seq::measured(
+        WriteKey::Append | WriteKey::Prepend => Some(InferredType::listed(
             vec![vtype.cloned().unwrap_or(InferredType::Unknown)],
             ListForm::Ref,
             &crate::model::file_analysis::Unordered,
-        ))),
+        )),
         // A computed subscript names no kind of container, and an edit of
         // a list or map that is not there makes nothing.
         WriteKey::Index(_)

@@ -98,69 +98,6 @@ thread_local! {
     /// their answer is their own name until that system is solved.
     static DEFERRED: std::cell::RefCell<HashMap<u32, InferredType>> = Default::default();
     static AUX_NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(AUX_BASE) };
-    /// Unknowns a list took for one value while their system was open, per
-    /// query (innermost last).
-    static ONE_VALUE: std::cell::RefCell<Vec<std::collections::HashSet<u32>>> = Default::default();
-}
-
-/// A list written out met `name` held as an entry and took it for one
-/// value, as it takes any value that is no list: its system checks that
-/// once solved (`one_values_hold`).
-pub fn assume_one_value(name: u32) {
-    ONE_VALUE.with(|s| {
-        if let Some(top) = s.borrow_mut().last_mut() {
-            top.insert(name);
-        }
-    });
-}
-
-/// Whether a value as an entry of a list is one value: no list (or hash)
-/// of values, which the list would splice.
-pub fn gives_one_value(v: &InferredType) -> bool {
-    fn one(v: &InferredType, depth: u32) -> bool {
-        use crate::model::file_analysis::ListForm;
-        match v {
-            InferredType::Sequence(s) => s.form != ListForm::Values,
-            InferredType::HashWithKeys { form, .. } => *form != ListForm::Values,
-            InferredType::Union(arms) => arms.iter().all(|a| one(a, depth)),
-            InferredType::Optional(t) | InferredType::Hopefully(t) | InferredType::Open(t) => one(t, depth),
-            // A recursion is what its root is; a root that is only itself
-            // round a union says nothing, so it is taken for a list.
-            v => match v.unrolled() {
-                Some(root) => depth < 8 && one(&root, depth + 1),
-                None => true,
-            },
-        }
-    }
-    one(v, 0)
-}
-
-/// The unknowns of a system that gave up: what a list took them for is
-/// checked by no solve.
-pub fn forget_one_values(names: &[u32]) {
-    ONE_VALUE.with(|s| {
-        if let Some(top) = s.borrow_mut().last_mut() {
-            for n in names {
-                top.remove(n);
-            }
-        }
-    });
-}
-
-/// Whether each of `solved` a list took for one value is one; forgets the
-/// assumption either way.
-pub fn one_values_hold(solved: &[(u32, Option<InferredType>)]) -> bool {
-    ONE_VALUE.with(|s| {
-        let mut s = s.borrow_mut();
-        let Some(s) = s.last_mut() else { return true };
-        let mut ok = true;
-        for (k, v) in solved {
-            if s.remove(k) {
-                ok &= v.as_ref().is_none_or(gives_one_value);
-            }
-        }
-        ok
-    })
 }
 
 thread_local! {
@@ -179,7 +116,6 @@ impl Scope {
     pub fn enter() -> Scope {
         let first = AUX_NEXT.with(|n| n.get());
         FRAMES.with(|f| f.borrow_mut().push((Default::default(), first, Vec::new())));
-        ONE_VALUE.with(|s| s.borrow_mut().push(Default::default()));
         crate::model::witnesses::lazy::spelling_opens();
         Scope(())
     }
@@ -188,7 +124,6 @@ impl Scope {
 impl Drop for Scope {
     fn drop(&mut self) {
         crate::model::witnesses::lazy::spelling_closes();
-        ONE_VALUE.with(|s| drop(s.borrow_mut().pop()));
         let Some((_, first, deferred)) = FRAMES.with(|f| f.borrow_mut().pop()) else { return };
         DEFERRED.with(|d| {
             let mut d = d.borrow_mut();
@@ -884,27 +819,5 @@ mod tests {
         let b = ty(json!({ "Union": ["String", hold(1)] }));
         let out = solve_frames(&[Equation { name: 1, term: EqTerm::Body(&a) }, Equation { name: 2, term: EqTerm::Body(&b) }]).expect("spelled");
         assert_eq!(out[0].1, out[1].1, "{out:?}");
-    }
-
-    /// A list that takes a held name for one value while the frame it was
-    /// chasing is set aside for an outer system keeps that assumption until
-    /// the OUTER system solves: setting the frame aside, or another group
-    /// giving up, checks nothing and forgets nothing of it (Lean, 0ab9697).
-    #[test]
-    fn a_one_value_assumption_in_a_deferred_frame_waits_for_the_outer_solve() {
-        let list = ty(json!({ "Sequence": { "form": 1, "layout": null, "slots": { "Def": ["String", "String"] } } }));
-        let one = ty(json!("String"));
-        for (outer, holds) in [(Some(list), false), (Some(one), true)] {
-            let _scope = Scope::enter();
-            // chasing inner frame 8, a list met outer frame 7 held as an entry
-            assume_one_value(7);
-            defer_frame(8, ty(hold(7)));
-            forget_one_values(&[9]);
-            assert_eq!(one_values_hold(&[(8, None), (7, outer.clone())]), holds, "{outer:?}");
-            // checked once: the assumption is gone
-            assert!(one_values_hold(&[(7, outer)]));
-            // the outer system solves the frame set aside for it
-            forget_aux(&[8]);
-        }
     }
 }
