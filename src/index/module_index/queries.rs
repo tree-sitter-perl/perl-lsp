@@ -252,9 +252,49 @@ impl ModuleIndex {
     }
 
     /// Return the cached CachedModule for a module name. Never does I/O.
+    /// A miss on a name the resolver has not answered yet is noted for the
+    /// gather collecting them (`collect_pending`).
     pub fn get_cached(&self, module_name: &str) -> Option<Arc<CachedModule>> {
-        let held = self.core.cache.get(module_name).and_then(|entry| entry.clone())?;
-        self.core.placed_now(&held.path, module_name).then_some(held)
+        let held = self.core.cache.get(module_name).and_then(|entry| entry.clone());
+        let found = held.filter(|h| self.core.placed_now(&h.path, module_name));
+        if found.is_none() {
+            self.note_pending(module_name);
+        }
+        found
+    }
+
+    /// Run `gather`, returning with its answer every name it looked up and
+    /// missed while the resolver had not answered it yet — an answer built
+    /// before those land is partial. Each such name is asked for, so a
+    /// later gather finds it. A name the resolver answered as missing is
+    /// not pending: an uninstalled module never leaves an answer partial.
+    pub fn collect_pending<R>(&self, gather: impl FnOnce() -> R) -> (R, Vec<String>) {
+        let outer = PENDING.with(|p| p.borrow_mut().replace(std::collections::BTreeSet::new()));
+        let answer = gather();
+        let mine = PENDING.with(|p| std::mem::replace(&mut *p.borrow_mut(), outer)).unwrap_or_default();
+        let names: Vec<String> = mine.into_iter().collect();
+        self.core.ask(names.iter().cloned().map(crate::build::dependency_map::Ask::Name));
+        // A gather nested in another leaves its names to the outer one too.
+        PENDING.with(|p| {
+            if let Some(outer) = p.borrow_mut().as_mut() {
+                outer.extend(names.iter().cloned());
+            }
+        });
+        (answer, names)
+    }
+
+    fn note_pending(&self, name: &str) {
+        PENDING.with(|p| {
+            let mut p = p.borrow_mut();
+            let Some(pending) = p.as_mut() else { return };
+            // With no resolver serving the queue, nothing will ever answer.
+            if !self.core.queue.served.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
+            if !self.core.asked_now(&crate::build::dependency_map::Ask::Name(name.to_string())) {
+                pending.insert(name.to_string());
+            }
+        });
     }
 
     /// Like `get_cached`, but scoped to a querying file's VISIBILITY set
@@ -669,6 +709,11 @@ impl ModuleIndex {
         self.core.builtins.insert(name.to_string(), doc.to_string());
     }
 
+}
+
+thread_local! {
+    /// The names the open `collect_pending` gather on this thread missed.
+    static PENDING: std::cell::RefCell<Option<std::collections::BTreeSet<String>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The resolver thread is the served language's dependency tier: a
