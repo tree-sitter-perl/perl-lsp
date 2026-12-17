@@ -154,6 +154,10 @@ pub enum Arm {
     // TODO(reference-gate) (owner: term-algebra thread): Lean gates the
     // location on the container's value where the `\` runs, so a reference
     // to a container no run reaches is nothing; here it is a location.
+    // The gate must read the container as it stands before writes that
+    // land at the same site: a write lands before its value is read (so
+    // `push @a, \@a` and `$n->{tail} = $n` hold themselves), and gating on
+    // that value makes the cycle the least value, nothing.
     Loc { hash: bool, cell: Slot },
 }
 
