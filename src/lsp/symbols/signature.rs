@@ -722,22 +722,19 @@ fn native_signature_help(
                     if p.is_invocant {
                         return base;
                     }
-                    // Cross-file: use pre-resolved param types
-                    if let Some(ref types) = sig_info.param_types {
-                        if let Some(Some(ref type_tag)) = types.get(i) {
-                            return format!("{}: {}", base, analysis.render_type(type_tag));
-                        }
-                        return base;
-                    }
-                    // Local: the type the parameter is declared to take;
-                    // with no declaration, what the body makes of it at its
-                    // end, through the witness bag so framework + branch +
-                    // arity rules refine the answer.
-                    if let Some(ty) = analysis
-                        .param_declared_type(p, Some(module_index))
-                        .or_else(|| analysis.inferred_type_via_bag_ctx(&p.name, crate::model::witnesses::ReadPoint::position(sig_info.body_end), Some(module_index)))
-                        .filter(InferredType::is_known)
-                    {
+                    // Cross-file: the pre-resolved param types. Local: the
+                    // type the parameter is declared to take; with no
+                    // declaration, what the body makes of it at its end,
+                    // through the witness bag so framework + branch + arity
+                    // rules refine the answer. A type that says nothing is
+                    // not shown, from either.
+                    let ty = match &sig_info.param_types {
+                        Some(types) => types.get(i).cloned().flatten(),
+                        None => analysis
+                            .param_declared_type(p, Some(module_index))
+                            .or_else(|| analysis.inferred_type_via_bag_ctx(&p.name, crate::model::witnesses::ReadPoint::position(sig_info.body_end), Some(module_index))),
+                    };
+                    if let Some(ty) = ty.filter(InferredType::is_known) {
                         format!("{}: {}", base, analysis.render_type(&ty))
                     } else {
                         base
