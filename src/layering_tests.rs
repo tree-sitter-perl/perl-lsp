@@ -547,7 +547,7 @@ fn the_build_reads_no_type() {
 #[test]
 fn never_is_made_only_by_the_registry() {
     const SITES: &[(&str, usize, &str)] = &[
-        ("model/witnesses/registry.rs", 4, "an expression that states it leaves; a call whose callee cannot come back; a read of a name a write unbound; an equation set aside reading a closed name that answered nothing (the solver's ⊥)"),
+        ("model/witnesses/registry.rs", 4, "an expression that states it leaves; a call whose callee cannot come back; a read of a name a write unbound; the solver's least value an equation set aside reads for a name that answered nothing"),
         ("model/file_analysis/queries.rs", 1, "the call arms of `expr_type_at_span`, which read a call's return beside the registry"),
     ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");

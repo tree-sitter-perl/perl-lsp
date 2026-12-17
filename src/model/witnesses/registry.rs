@@ -1774,9 +1774,14 @@ fn close_live(passes: &[(u32, Option<InferredType>)], order: &dyn crate::model::
     super::solver::engine::close_live(passes, &|terms| {
         let naming = crate::model::file_analysis::Naming { answer: None, holders: vec![None; terms.len()] };
         // A term that reads as nothing once the names close is the least value.
-        let bottom = || InferredType::Never;
-        crate::model::file_analysis::close_passes(passes, terms, &naming, order).into_iter().map(|t| t.unwrap_or_else(bottom)).collect()
+        crate::model::file_analysis::close_passes(passes, terms, &naming, order).into_iter().map(|t| t.unwrap_or_else(least)).collect()
     });
+}
+
+/// The solver's least value: what an equation set aside reads where a name
+/// it holds answered nothing.
+fn least() -> InferredType {
+    InferredType::Never
 }
 
 /// What closing a pass reads beside the values: the order its joins are
@@ -2189,6 +2194,18 @@ impl QueryState {
             return Ok(result);
         }
         let result = self.read_settled(result, q);
+        // A frame that answers nothing is the least value in the equations
+        // set aside for its system: they are solved with it here, or they
+        // would outlive the question still naming it.
+        if !matches!(result, ReducedValue::Type(_)) {
+            if eng::aux_holding(name).is_empty() {
+                return Err(result);
+            }
+            return match self.solve_frame_system(reg, bag, name, ReducedValue::Type(least()), q, rounds, None) {
+                Ok(ReducedValue::Type(t)) if eng::is_deferred(name) => Ok(ReducedValue::Type(t)),
+                _ => Err(result),
+            };
+        }
         let ReducedValue::Type(t) = &result else { return Err(result) };
         // A lazy right side the system holds stays a term (`graph::Val::
         // lazy_opened`): only a read that opens its slot types it, never the

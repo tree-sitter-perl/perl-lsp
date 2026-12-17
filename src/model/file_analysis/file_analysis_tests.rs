@@ -4416,3 +4416,13 @@ fn unknowns_that_name_each_other_are_solved_together() {
     let fa = build_fa_from_source(src);
     let _ = fa.equivalence_dump();
 }
+
+/// A call on the loop's topic written back to the topic: every question
+/// over the loop closes the call's unknowns (the engine's scope asserts
+/// it in test builds).
+#[test]
+fn a_call_written_back_to_the_loop_topic_leaves_nothing_unsolved() {
+    let src = "sub hidden {\n    my($self,@value) = @_;\n    for (@value) { $_ = $self->esc($_) }\n}\n";
+    let fa = build_fa_from_source(src);
+    let _ = fa.equivalence_dump();
+}
