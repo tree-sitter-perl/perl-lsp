@@ -18,7 +18,9 @@ sub build_widget {
 }
 
 sub make_chain {
-    return [1, make_chain()];
+    my ($n) = @_;
+    return [] unless $n;
+    return [1, make_chain($n - 1)];
 }
 
 sub hire {
