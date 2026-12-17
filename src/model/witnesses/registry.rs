@@ -4271,6 +4271,7 @@ impl ReducerRegistry {
         }
         let materialized = self.materialize(bag, q, state);
         let v = self.reduce_materialized(&materialized, q);
+        let v = self.opened_by_escapes(bag, q, &materialized, v);
 
         // An arm that came back untyped (a return arm, a member's write) is
         // an arm of the value like any other: what the typed arms fold to
@@ -5496,6 +5497,56 @@ impl ReducerRegistry {
         self.lower_and_reach(bag, q, state, &raw)
     }
 
+    /// A place's value read at a point, opened by every escape that may
+    /// reach the read: whoever holds the reference may have written it
+    /// since. The escape grows no segment (`lower_extensions_on_stack`), so
+    /// a shape standing at its site never stands past it as the read's base;
+    /// the read opens what it finds (Lean, 2026-12-17: sound and order-free
+    /// when every escape on a path to the read opens it).
+    ///
+    /// The read stands on the latest whole value it reaches: a write (a
+    /// reset names a container no earlier escape held) or a flow join, which
+    /// read its arms at their ends and so holds the escapes on them. Only
+    /// the escapes past it are this read's: one in an arm that always leaves
+    /// reaches no join past the arm, and one later in a loop reaches the
+    /// head's read of the back edge. A read at no point reads the place
+    /// whole, and every escape stands.
+    fn opened_by_escapes(&self, bag: &WitnessBag, q: &ReducerQuery, materialized: &[Witness], v: ReducedValue) -> ReducedValue {
+        let ReducedValue::Type(t) = v else { return v };
+        let WitnessAttachment::Place(place) = q.attachment else { return ReducedValue::Type(t) };
+        if q.identity() {
+            return ReducedValue::Type(t);
+        }
+        let writes_at = WitnessAttachment::PlaceWrites(place.clone());
+        if bag.witness_count(&writes_at) == 0 {
+            return ReducedValue::Type(t);
+        }
+        let reaching: Vec<&Witness> = match q.point() {
+            None => bag.iter_attachment(&writes_at).collect(),
+            Some(p) => {
+                let stands = materialized
+                    .iter()
+                    .filter(|w| matches!(&w.payload, WitnessPayload::Reset | WitnessPayload::Unbind | WitnessPayload::Edge(WitnessAttachment::Join { .. })))
+                    .map(|w| w.span.start)
+                    .filter(|at| p.reaches(*at))
+                    .max();
+                match stands {
+                    Some(from) => bag.starting_in(&writes_at, from, p.at).into_iter().filter(|w| w.span.start > from && p.reaches(w.span.start)).collect(),
+                    None => bag.iter_attachment(&writes_at).filter(|w| p.reaches(w.span.start)).collect(),
+                }
+            }
+        };
+        let order = class_order(q);
+        let mut t = t;
+        for w in reaching.into_iter().filter(|w| is_escape(w)) {
+            let WitnessPayload::Extend(x) = &w.payload else { continue };
+            // What the place held, or anything the holder wrote there
+            // (Lean: `n(v ⊔ open_e(v))`).
+            t = super::weakly_extended(&t, &x.hops, None, x.replaces, order);
+        }
+        ReducedValue::Type(t)
+    }
+
     /// The place's part writes in `raw` laid over its value, read at the
     /// query point.
     fn lower_and_reach(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, raw: &[&Witness]) -> Vec<Witness> {
@@ -5741,6 +5792,10 @@ impl ReducerRegistry {
             .copied()
             .enumerate()
             .filter(|(_, w)| matches!(w.payload, WitnessPayload::Extend(_)))
+            // An escape grows no segment of a place: what stands at its site
+            // is no base the read past it holds (`opened_by_escapes` opens the
+            // value the read finds instead).
+            .filter(|(_, w)| !temporal || !is_escape(w))
             // A write in a nested scope holds only inside it.
             .filter(|(_, w)| point.is_none_or(|p| p.reaches(w.span.start) && (w.span.start == w.span.end || p.at <= w.span.end)))
             .collect();
@@ -8870,4 +8925,9 @@ fn meet_uses(bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue) -> ReducedValu
         t = Some(base.admitted_by(needs, order, &mut held(needs)));
     }
     t.map_or(ReducedValue::None, ReducedValue::Type)
+}
+
+/// A place's write that only opens what it finds (`mutation_extension::escapes`).
+fn is_escape(w: &Witness) -> bool {
+    matches!(&w.payload, WitnessPayload::Extend(x) if super::mutation_extension::escapes(&x.hops, x.value.as_ref()))
 }

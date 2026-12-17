@@ -1247,7 +1247,7 @@ fn a_rebind_to_a_bare_ref_retires_an_object() {
     for (rhs, want) in [
         // `my $o = $x` is an escape, which opens the shape.
         ("{}", super::escaped_empty_hash_shape()),
-        ("[]", super::escaped_empty_list_shape()),
+        ("[]", InferredType::ArrayRef),
         ("$h", super::escaped_empty_hash_shape()),
     ] {
         let src = format!(
@@ -1301,9 +1301,9 @@ fn a_declaration_is_in_force_after_its_statement() {
     // `my $x = $x` reads the `$x` the new one shadows; the new one is in
     // force from the next statement on, and holds the value it was given.
     let fa = build_fa("package P;\nsub m {\n  my $r = [];\n  {\n    my $r = $r;\n    my $o = $r;\n  }\n}\n1;\n");
-    // `my $r = $r` hands the outer list on, which opens it.
-    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(4, 13)), Some(super::escaped_empty_list_shape()));
-    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(5, 13)), Some(super::escaped_empty_list_shape()));
+    // `my $r = $r` hands the outer list on, which opens it: any list. any list.
+    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(4, 13)), Some(InferredType::ArrayRef));
+    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(5, 13)), Some(InferredType::ArrayRef));
     // The same in one scope: a redeclaration's RHS reads the first binding.
     let fa = build_fa("package P;\nsub m {\n  my $x = {};\n  my $x = $x->{k};\n  my $o = $x;\n}\n1;\n");
     assert!(matches!(fa.inferred_type_via_bag("$x", Point::new(3, 11)), Some(InferredType::HashWithKeys { .. })));
@@ -1705,7 +1705,7 @@ fn check_function_of_an_unknown_library_proves_nothing() {
     );
     assert_eq!(
         fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point::new(5, 16)), Some(&idx)),
-        Some(super::escaped_empty_list_shape()),
+        Some(InferredType::ArrayRef),
     );
 }
 
@@ -1930,3 +1930,14 @@ fn a_loop_list_reads_the_name_the_loop_variable_shadows() {
     let t = build_fa(src).inferred_type_via_bag("$y", Point::new(4, 20));
     assert!(format!("{t:?}").contains("Numeric"), "an element of the outer list: {t:?}");
 }
+
+#[test]
+fn an_escape_in_one_arm_opens_no_shape_in_another() {
+    // The escape of `$o->{$k}` (handed to `f`) stands past the loop, but the
+    // hash the first arm narrowed `$o` to is no base the `elsif` reads.
+    let src = "package P;\nsub f {\n    my $o = shift;\n    if (ref $o eq 'HASH') {\n        for my $k (1) { $o->{$k} = f($o->{$k}); }\n    } elsif (ref $o eq 'ARRAY') {\n        my $z = $o;\n    }\n    return $o;\n}";
+    let t = build_fa(src).inferred_type_via_bag("$z", Point::new(6, 19));
+    let s = format!("{t:?}");
+    assert!(!s.contains("Never") && s.contains("Array"), "the arm's guard on the untyped param: {t:?}");
+}
+
