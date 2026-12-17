@@ -613,9 +613,7 @@ impl<'a> Builder<'a> {
 
     /// How a write targets `elem`, if one does.
     pub(super) fn element_write_kind(&self, elem: Node<'a>) -> Option<ElementWrite> {
-        if let Some(p) = self.syntax.parent(elem).filter(|p| {
-            p.is(Kind::AssignmentExpression) && p.field(Field::Left) == Some(elem)
-        }) {
+        if let Some(p) = crate::cst::assignment_targeting(self.syntax, elem) {
             // An operator `assign_op` doesn't know still writes; reading
             // first is the safe side.
             return Some(match crate::cst::assign_op(p) {
@@ -1025,11 +1023,9 @@ impl<'a> Builder<'a> {
             return lhs.utf8_text(self.source).ok().map(|s| s.to_string());
         }
         // `local $x = …` assigns the variable it localizes.
-        if lhs.is(Kind::LocalizationExpression) {
-            let mut named = crate::cst::NodeExt::named(&lhs);
-            if let (Some(var), None) = (named.next(), named.next()) {
-                return self.get_var_text_from_lhs(var);
-            }
+        let target = crate::cst::localized_target(lhs);
+        if target != lhs {
+            return self.get_var_text_from_lhs(target);
         }
         None
     }

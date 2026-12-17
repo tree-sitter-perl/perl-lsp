@@ -1912,3 +1912,12 @@ fn an_exported_sub_takes_no_invocant() {
     let t = build_fa(&method).inferred_type_via_bag("$o", Point::new(5, 11));
     assert!(the_class(&t), "not exported: {t:?}");
 }
+
+#[test]
+fn a_localized_element_holds_what_its_assignment_wrote() {
+    // `local $h{k} = v` writes `$h{k}` as `$h{k} = v` does; the localizing
+    // only saves the old value for the dynamic scope's end.
+    let src = "package P;\nmy %g;\nsub f {\n    local $g{guards} = [1, 2];\n    my $x = $g{guards};\n    return $x;\n}";
+    let t = build_fa(src).inferred_type_via_bag("$x", Point::new(5, 11));
+    assert!(format!("{t:?}").contains("Numeric"), "the written list: {t:?}");
+}
