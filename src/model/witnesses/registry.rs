@@ -6698,7 +6698,7 @@ impl ReducerRegistry {
                             }
                             ProjectionStep::Defined if !base_ty.may_be_absent()
                                 && !matches!(&base_ty, crate::model::file_analysis::InferredType::Open(known) if known.may_be_absent())
-                                && !matches!(q.attachment, WitnessAttachment::Join { .. }) => None,
+                                && !matches!(q.attachment, WitnessAttachment::Join { .. } | WitnessAttachment::BranchArm(_)) => None,
                             // A value read whole is the value: one that holds
                             // itself keeps its binder.
                             ProjectionStep::Defined if !base_ty.may_be_absent() && !base_ty.is_open() => Some(base_raw),
@@ -6728,7 +6728,7 @@ impl ReducerRegistry {
                                     unseen |= part.is_none() && step.lands_untyped(t, class_order(q));
                                     // A part of a value code out of sight
                                     // may write is open to it as well.
-                                    match t.open_to_unseen_writes() {
+                                    match step.reads_a_part() && t.open_to_unseen_writes() {
                                         true => part.map(|p| super::read_from_store(p, class_order(q))),
                                         false => part,
                                     }

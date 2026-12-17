@@ -4486,3 +4486,26 @@ fn a_modifier_loop_exit_reads_its_test_not_itself() {
     assert!(alone.is_some(), "the exit holds what the loop leaves");
     assert_eq!(ask(true), alone);
 }
+
+/// `$h{k} ||= {}` is the left once it passed the test, or the fallback:
+/// a left still being solved in a loop is stripped by the solver's term, so
+/// the value reads alike whether or not the left was read first.
+#[test]
+fn a_fallback_on_a_loop_value_strips_alike_whichever_read_comes_first() {
+    let src = "my %p;\nfor my $c (f()) {\n    if ($c) {\n        $p{cb} ||= {};\n        $p{cb} = { %{$p{cb}}, a => 1 };\n    }\n}\n";
+    let lhs = Span { start: Point { row: 3, column: 8 }, end: Point { row: 3, column: 14 } };
+    let whole = Span { start: Point { row: 3, column: 8 }, end: Point { row: 3, column: 21 } };
+    let alone = {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        fa.expr_type_at_span(whole, None)
+    };
+    let left_first = {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        let _ = fa.expr_type_at_span(lhs, None);
+        fa.expr_type_at_span(whole, None)
+    };
+    assert!(alone.as_ref().is_some_and(|t| !matches!(t, InferredType::Hopefully(_))), "{alone:?}");
+    assert_eq!(alone, left_first);
+}

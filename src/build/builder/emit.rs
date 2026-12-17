@@ -1277,7 +1277,16 @@ impl<'a> Builder<'a> {
             return;
         }
         self.emit_expr_witness(lhs);
-        let payload = self.slot_value(lhs);
+        // The left arm's value is the left once it passed the test: the
+        // `Defined` projection every guard reads, so a left still being
+        // solved is stripped by the solver's term, not kept whole.
+        let payload = match self.slot_value(lhs) {
+            WitnessPayload::Edge(base) => WitnessPayload::Projected {
+                base,
+                step: crate::model::witnesses::ProjectionStep::Defined,
+            },
+            scalar => scalar,
+        };
         self.push_witness(Witness {
             attachment: arm_att.clone(),
             source: WitnessSource::Builder("branch_arm".into()),

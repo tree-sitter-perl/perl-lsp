@@ -1690,6 +1690,13 @@ impl ProjectionStep {
         )
     }
 
+    /// Whether the step reads a part of the value rather than the value
+    /// itself, as a guard's proof does (`Defined`, `Admits`, a constraint's
+    /// inner type). Only a part may have been written out of sight.
+    pub(super) fn reads_a_part(&self) -> bool {
+        !matches!(self, ProjectionStep::Defined | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner)
+    }
+
     /// Whether the step reads a part `t` holds and nothing types: a key
     /// the shape names, a position the list has. Unlike a part `t` lacks,
     /// it is a value the read may give.
