@@ -7050,9 +7050,17 @@ impl ReducerRegistry {
             })
             .collect();
         let join = state.open_joins.last().copied();
+        // An answered arm nothing types is an entry too: the top, which
+        // the head's equation holds as any other arm (`my (@l) = ()` read
+        // untyped, then pushed to round the loop, is `[T…] | …`).
+        let untyped_entry = out.iter().any(|w| matches!(&w.payload, WitnessPayload::InferredType(t) if !t.is_known()));
         let seed = (!others.is_empty())
             .then(|| crate::model::file_analysis::join_all(&others, &crate::model::file_analysis::Unordered))
-            .flatten();
+            .flatten()
+            .map(|seed| match untyped_entry {
+                true => crate::model::file_analysis::join(&seed, &InferredType::Unknown, &crate::model::file_analysis::Unordered),
+                false => seed,
+            });
         // An arm already answered that holds the head's name (a remembered
         // answer read round the loop) is an arm of the head's equation like
         // the recurring ones: it sits in the seed, and reads what they read.
@@ -7083,7 +7091,7 @@ impl ReducerRegistry {
         let other_frame = |t: &InferredType| {
             t.passes_named().iter().any(|p| Some(*p) != name && !super::solver::engine::is_aux(*p))
         };
-        let has_entry = out.iter().any(|w| match &w.payload {
+        let has_entry = untyped_entry || out.iter().any(|w| match &w.payload {
             WitnessPayload::InferredType(t) if t.is_known() && !reaches(t) => true,
             WitnessPayload::InferredType(t) => name
                 .and_then(|name| t.without_pass(name))
@@ -7182,7 +7190,7 @@ impl ReducerRegistry {
             Some(t) if !t.is_never() => Some(t),
             _ if solved => {
                 crate::util::ghost_stats::count("solver.head.fallback.no_entry");
-                Some(InferredType::Unknown)
+                    Some(InferredType::Unknown)
             }
             at => at,
         };

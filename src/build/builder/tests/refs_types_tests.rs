@@ -889,6 +889,29 @@ fn an_inner_loop_entry_through_the_outer_head_is_solved() {
     assert_eq!(alone, after);
 }
 
+/// A loop head whose entry reads untyped (`my ($c, @l) = ()`) has an entry,
+/// the top: pushed round the loop it is a list beside the `…`, never read
+/// as a head with no entry.
+#[test]
+fn a_loop_head_with_an_untyped_entry_solves() {
+    use crate::model::witnesses::{JoinRole, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
+    let fa = build_fa("sub f {\n  my ($t, @refs) = @_;\n  my ($c, @fin) = ();\n  foreach my $r (@refs) {\n    if (ref($r) eq 'F') {\n      push @fin, ${$r};\n    }\n  }\n  return @fin;\n}\n");
+    let _pass = fa.query_pass(None);
+    let reg = ReducerRegistry::with_defaults();
+    let ctx = fa.bag_context(None);
+    let head = fa
+        .witnesses
+        .attachments()
+        .find(|a| matches!(a, WitnessAttachment::Join { role: JoinRole::Head, place, .. } if place.path.is_empty() && matches!(place.root, crate::model::file_analysis::Binding::Lexical(id) if fa.symbol(id).name.ends_with("fin"))))
+        .cloned()
+        .expect("a head");
+    let t = match reg.query(&fa.witnesses, &ReducerQuery::new(&head, Some(&ctx))) {
+        ReducedValue::Type(t) => Some(t),
+        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+    };
+    assert!(matches!(&t, Some(InferredType::Open(_))), "a list beside the top: {t:?}");
+}
+
 /// A loop's head join lands where its test starts, and the test's first
 /// read is a use of the joined value, not of what came before it.
 #[test]
