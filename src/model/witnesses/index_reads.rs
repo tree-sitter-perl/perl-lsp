@@ -116,12 +116,6 @@ impl CrossFileLookup for IndexReads<'_> {
     fn resolution_epoch(&self) -> u64 {
         self.inner().map_or(0, |i| i.resolution_epoch())
     }
-    fn restamp_owed(&self, path: &std::path::Path, stamped_at: Option<u64>) -> bool {
-        self.inner().is_none_or(|i| i.restamp_owed(path, stamped_at))
-    }
-    fn flush_epoch(&self) -> u64 {
-        self.inner().map_or(0, |i| i.flush_epoch())
-    }
     fn serves_enriched(&self) -> bool {
         self.inner().is_some_and(|i| i.serves_enriched())
     }

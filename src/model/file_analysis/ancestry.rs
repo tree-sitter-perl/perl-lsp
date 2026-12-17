@@ -6,8 +6,7 @@ use super::*;
 
 /// `PERL_LSP_MEMBER_PREFILTER_EQUIV`: run every candidate scan the member
 /// pre-filter would skip and score the agreement. Costs strictly more than
-/// not filtering, by design — a measurement mode, not a safety net; the same
-/// discipline as `PERL_LSP_RESTAMP_EQUIV`.
+/// not filtering, by design — a measurement mode, not a safety net.
 fn member_prefilter_equiv() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *V.get_or_init(|| std::env::var("PERL_LSP_MEMBER_PREFILTER_EQUIV").is_ok())
