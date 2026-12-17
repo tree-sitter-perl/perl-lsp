@@ -28,8 +28,6 @@ impl CrossFileLookup for RowsSay {
     crate::model::file_analysis::lookup_defaults!(
         identity,
         resolution_epoch,
-        restamp_owed,
-        flush_epoch,
         class_is_bridged_to,
         surface_fingerprint_of,
         closedness_certificate,

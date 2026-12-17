@@ -6,10 +6,9 @@
 use super::*;
 use crate::index::module_index::ModuleIndex;
 
-/// Under `PERL_LSP_FOLD_MEMO_EQUIV` the build runs with its memos off: the
-/// net compares a build against its memo-off twin, and past the depth cap
-/// that twin is the truncated stamp under test, so the two cannot agree on
-/// this input. The re-stamp is what the tests assert, with the memos on.
+/// Under `PERL_LSP_FOLD_MEMO_EQUIV` the passes run with their memos off, and
+/// past the depth cap that twin truncates, so the two cannot agree on this
+/// input. The tests assert the receivers with the memos on.
 fn perl_chain(links: usize) -> FileAnalysis {
     let mut src = String::from(
         "package A; sub new { bless {}, shift } sub add { my $s = shift; return $s }\n\
@@ -39,14 +38,13 @@ fn add_receivers(fa: &FileAnalysis, idx: &ModuleIndex) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// The enrichment re-stamp runs under an index, which the build's fold memo
-/// never admits, so before the pass memo each call re-walked the chain from
-/// scratch and every call past the registry's depth cap lost its receiver.
+/// Reading every receiver under an index, which the build's fold memo never
+/// admits: without the pass memo each call re-walked the chain from scratch
+/// and every call past the registry's depth cap lost its receiver.
 #[test]
 fn every_call_on_a_long_chain_keeps_its_receiver_under_an_index() {
-    let mut fa = perl_chain(300);
+    let fa = perl_chain(300);
     let idx = ModuleIndex::new_for_test();
-    fa.stamp_method_call_targets(Some(&idx));
     let receivers = add_receivers(&fa, &idx);
     assert_eq!(receivers.len(), 300);
     let lost: Vec<usize> =
@@ -54,20 +52,20 @@ fn every_call_on_a_long_chain_keeps_its_receiver_under_an_index() {
     assert!(lost.is_empty(), "{} of 300 calls lost their receiver; first {:?}", lost.len(), lost.first());
 }
 
-/// Deterministic cost pin: the attachments the re-stamp reduces. A chain
-/// twice as long costs about twice as much; re-walking the prefix per call
-/// would be four times.
+/// Deterministic cost pin: the attachments reading every receiver under an
+/// index reduces. A chain twice as long costs about twice as much;
+/// re-walking the prefix per call would be four times.
 #[test]
-fn a_restamp_reduces_each_link_once() {
+fn reading_every_receiver_under_an_index_reduces_each_link_once() {
     // The equivalence net re-runs every pass with no memo; a cost pin counts both.
     if crate::model::witnesses::fold_memo_equiv_enabled() {
         return;
     }
     let idx = ModuleIndex::new_for_test();
     let cost = |links| {
-        let mut fa = perl_chain(links);
+        let fa = perl_chain(links);
         let before = crate::model::witnesses::query_rec_bodies();
-        fa.stamp_method_call_targets(Some(&idx));
+        fa.resolve_every_receiver(Some(&idx));
         crate::model::witnesses::query_rec_bodies() - before
     };
     let (short, long) = (cost(60), cost(120));
