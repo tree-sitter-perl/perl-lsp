@@ -463,6 +463,22 @@ fn an_escape_reaches_what_the_value_holds() {
     assert_eq!(format_type_shape(&k), "Hopefully<Numeric|…>");
 }
 
+/// An escape in one branch holds through that branch and leaves with it at
+/// the join: a sibling branch never reads it, so the shape that branch's
+/// guard narrowed to (`[]` past `ref eq 'ARRAY'`) is no stand-in for the
+/// value there or past the join.
+#[test]
+fn an_escape_in_a_branch_stays_out_of_its_sibling() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa("sub t { my ($c) = @_; my $v = $c ? [] : {}; if (ref $v eq 'ARRAY') { for (@$v) { $_ = 1 } } elsif (ref $v eq 'HASH') { my $k = $v; return $k } return $v }\n");
+    let k = fa.inferred_type_via_bag("$k", Point::new(0, 138)).expect("the hash arm reads");
+    assert!(format_type_shape(&k).starts_with('{'), "{}", format_type_shape(&k));
+    let t = fa.sub_return_type_at_arity("t", None).expect("typed");
+    let t = format_type_shape(&t);
+    // An array the loop writes reads `Sequence<…>` or, opened, `ArrayRef`.
+    assert!((t.contains("Sequence") || t.contains("ArrayRef")) && t.contains('{'), "both arms come back: {t}");
+}
+
 /// A value read out of a container is the same value under a second name, so
 /// a write through that name reaches the container: the copy-out records an
 /// escape on what it copies, at the start of the read.
@@ -2417,6 +2433,22 @@ fn a_use_ends_at_a_call_that_may_write_its_subject() {
     let ret = |n: &str| fa.sub_return_type_at_arity(n, None).map(|t| format_type_shape(&t));
     assert_eq!(ret("kept").as_deref(), Some("HashRef"));
     assert_eq!(ret("handed").as_deref(), Some("HashRef|…"));
+}
+
+/// Hover on the operand of a use shows what the use demands of it: the
+/// program dies there on anything else. A write the use's statement makes
+/// (`$x->[0] = 1`) is not part of the answer, and the "may die" verdict
+/// still reads the value that flows in.
+#[test]
+fn hover_on_a_use_operand_shows_what_the_use_demands() {
+    let src = "sub f {\n    my ($r, $c) = @_;\n    for my $e (@{$r}) { $c->($e) }\n    my $x = [];\n    $x->[0] = 'a';\n}\n";
+    let fa = build_fa(src);
+    let hover = |row, column| fa.hover_info(Point::new(row, column), src, None).unwrap_or_default();
+    assert!(hover(2, 17).contains("ArrayRef"), "{}", hover(2, 17));
+    assert!(hover(2, 24).contains("CodeRef"), "{}", hover(2, 24));
+    assert!(hover(4, 4).contains("Sequence&lt;>"), "{}", hover(4, 4));
+    // The declaration reads what flows in: nothing is known of `$r` there.
+    assert!(!hover(1, 8).contains("ArrayRef"), "{}", hover(1, 8));
 }
 
 /// A bare block runs where it stands: a write in it is what follows sees,

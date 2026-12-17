@@ -350,10 +350,13 @@ fn loops_that_grow_what_they_hold() {
         // A slot written with a reference to its own list holds the list.
         ("self_ref_array", "Sequence<μT1. Sequence<T1, Numeric|…, unknown…>|…, Numeric|…, unknown…>"),
         // Each loop leaves what it adds: the innermost every key, the
-        // middle one its row, the outer its plane.
+        // middle one its row, the outer its plane. Each loop's `$n` stored
+        // into the hash it builds is an escape of its own, opening what `$n`
+        // held there, so the levels below the outer plane read open.
+        // TODO(escape-own-read): nothing but `$n` holds them.
         (
             "nested_three",
-            "{ depth: Hopefully<Numeric>, plane: Hopefully<{ depth: Hopefully<Numeric>, plane: Hopefully<μT1. { depth: Hopefully<Numeric>, plane: Hopefully<T1>, row: Hopefully<μT2. { depth: Hopefully<Numeric>, i: Hopefully<Numeric>, j: Hopefully<Numeric>, k: Hopefully<Numeric>, plane: Hopefully<T1>, row: Hopefully<T2>, under: Hopefully<μT3. { depth: Hopefully<Numeric|…>, i: Hopefully<Numeric|…>, j: Hopefully<Numeric|…>, k: Hopefully<Numeric|…>, plane: Hopefully<μT4. { depth: Hopefully<Numeric>, plane: Hopefully<T1>, row: Hopefully<T2> }|…>, row: Hopefully<μT5. { depth: Hopefully<Numeric>, i: Hopefully<Numeric>, j: Hopefully<Numeric>, k: Hopefully<Numeric>, plane: Hopefully<T1>, row: Hopefully<T2>, under: Hopefully<T3> }|…>, under: Hopefully<μT6. { depth: Hopefully<Numeric|…>, i: Hopefully<Numeric|…>, j: Hopefully<Numeric|…>, k: Hopefully<Numeric|…>, plane: Hopefully<T4>, row: Hopefully<T5>, under: Hopefully<T6>, … }|…>, … }> }> }>, row: Hopefully<μT7. { depth: Hopefully<Numeric>, i: Hopefully<Numeric>, j: Hopefully<Numeric>, k: Hopefully<Numeric>, plane: Hopefully<μT8. { depth: Hopefully<Numeric>, plane: Hopefully<T8>, row: Hopefully<T7> }>, row: Hopefully<T7>, under: Hopefully<μT9. { depth: Hopefully<Numeric|…>, i: Hopefully<Numeric|…>, j: Hopefully<Numeric|…>, k: Hopefully<Numeric|…>, plane: Hopefully<{ depth: Hopefully<Numeric>, plane: Hopefully<T8>, row: Hopefully<T7> }|…>, row: Hopefully<{ depth: Hopefully<Numeric>, i: Hopefully<Numeric>, j: Hopefully<Numeric>, k: Hopefully<Numeric>, plane: Hopefully<T8>, row: Hopefully<T7>, under: Hopefully<T9> }|…>, under: Hopefully<{ depth: Hopefully<Numeric|…>, i: Hopefully<Numeric|…>, j: Hopefully<Numeric|…>, k: unknown, plane: unknown, row: unknown, under: unknown, … }|…>, … }> }> }> }",
+            "{ depth: Hopefully<Numeric>, plane: Hopefully<{ depth: Hopefully<Numeric|…>, plane: Hopefully<μT1. { depth: Hopefully<Numeric|…>, plane: Hopefully<T1>, row: Hopefully<μT2. { depth: Hopefully<Numeric|…>, i: Hopefully<Numeric|…>, j: Hopefully<Numeric|…>, k: Hopefully<Numeric|…>, plane: Hopefully<T1>, row: Hopefully<T2>, under: Hopefully<T2>, … }|…>, … }|…>, row: Hopefully<T2>, … }> }",
         ),
         ("loop_in_recursion", "μT1. { base: Hopefully<Numeric>, step: Hopefully<μT2. { base: Hopefully<Numeric|…>, step: Hopefully<μT3. { base: Hopefully<Numeric|…>, step: Hopefully<T3>, sub: Hopefully<μT4. { base: Hopefully<Numeric>, step: Hopefully<T2>, sub: Hopefully<T1> }|…>, … }|…>, sub: Hopefully<T4>, … }>, sub: Hopefully<T1> }"),
         // A write of a value into itself holds the value itself.
@@ -448,15 +451,18 @@ fn a_shape_grown_from_a_pass_is_still_the_pass() {
     let stands = either.standing(&Unordered).expect("stands");
     assert!(!stands.names_a_pass(), "{stands:?}");
     // A list that may be a pass spreads as far as the pass is solved, never
-    // as one value held by the pass's name.
-    use crate::model::file_analysis::{ListForm, Seq};
+    // as one value held by the pass's name; a pass not solved at all gives
+    // any number of values, alone or as an arm.
+    use crate::model::file_analysis::{Held, ListForm, Seq};
     let values = |slots: &[InferredType]| InferredType::Sequence(Seq::tuple(slots.to_vec().into(), ListForm::Values));
     let one = values(&[InferredType::Numeric]);
     let InferredType::Sequence(seq) = &one else { unreachable!() };
-    let unsolved = InferredType::Union(UnionArms(vec![one.clone(), InferredType::pending(7, None)]));
-    assert_eq!(unsolved.spread(&Unordered).as_ref(), Some(seq));
     assert_eq!(InferredType::pending(7, Some(one.clone())).spread(&Unordered).as_ref(), Some(seq));
-    assert_eq!(InferredType::pending(7, None).spread(&Unordered), None);
+    let any = Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], Vec::new(), ListForm::Values);
+    assert_eq!(InferredType::pending(7, None).spread(&Unordered), Some(any.clone()));
+    let unsolved = InferredType::Union(UnionArms(vec![one.clone(), InferredType::pending(7, None)]));
+    let spread = unsolved.spread(&Unordered).expect("an arm that may be a list spreads");
+    assert!(!spread.is_exact(), "{spread:?}");
 }
 
 /// A part several reads deep (`$n = $n->{a}{b}` round a loop) is the

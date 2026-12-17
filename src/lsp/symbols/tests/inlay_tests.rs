@@ -16,7 +16,7 @@ fn inlay_label_parts_carry_their_declarations() {
     idx.register_workspace_module(std::path::PathBuf::from("/w/lib/Foo.pm"), std::sync::Arc::new(lib));
     // `use Shop::Item` names the class on a line of its own: a use is no
     // definition, so the link still goes to the package.
-    let mut app = parse_analysis("use Foo qw(tree hire);\nmy $y = tree();\nmy $w = hire();\nmy $n = 1 + 2;\nuse Shop::Item;\n");
+    let mut app = parse_analysis("use Foo qw(tree hire);\nmy $y = tree();\nmy $w = hire();\nmy $n = 1 + 2;\nuse Shop::Item;\nmy $z = tree(1);\n");
     app.set_origin(Some(std::path::Path::new("/w/app.pl")));
     let key = crate::index::open_docs::FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve("/w/app.pl"));
     let range = Range { start: Position::new(0, 0), end: Position::new(9, 0) };
@@ -35,4 +35,7 @@ fn inlay_label_parts_carry_their_declarations() {
     let InlayHintLabel::LabelParts(parts) = label(1) else { unreachable!() };
     assert_eq!(parts.iter().map(|p| p.value.as_str()).collect::<String>(), ": Sequence<>|Sequence<Numeric, tree()>");
     assert!(hints.iter().all(|h| h.position.line != 3 || matches!(h.label, InlayHintLabel::String(_))));
+    // Called with arguments the body's own call doesn't pass, the recursion
+    // closes at that inner call, and is still `tree`'s return.
+    assert_eq!(linked(5, "tree()"), Location { uri: Url::from_file_path("/w/lib/Foo.pm").unwrap(), range: Range::new(Position::new(3, 4), Position::new(3, 8)) });
 }

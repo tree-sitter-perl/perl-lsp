@@ -220,6 +220,8 @@ fn a_block_first_prototype_reads_the_block_as_a_sub() {
     );
     assert_eq!(rewritten("use Test2::V0;\nok lives { $x = 1 };\n"), "use Test2::V0;\nok lives sub { $x = 1 };\n");
     assert_eq!(rewritten("use Test2::V0;\ntry_ok { $c = 2 } 'made';\n"), "use Test2::V0;\ntry_ok sub { $c = 2 }, 'made';\n");
+    // Braces the grammar reads as statements, not a hash.
+    assert_eq!(rewritten("use Test2::V0;\nwarns { return; $x = 1 };\n"), "use Test2::V0;\nwarns sub { return; $x = 1 };\n");
     // Not in force without the module.
     assert_eq!(rewritten("ok lives { $x = 1 };\n"), "ok lives { $x = 1 };\n");
 }
@@ -233,4 +235,48 @@ fn a_write_in_a_block_first_argument_reaches_past_the_call() {
     let fa = build(&tree, src.as_bytes());
     let past = fa.inferred_type_via_bag("$c", Point::new(3, 0)).as_ref().map(crate::model::file_analysis::format_type_shape);
     assert_eq!(past.as_deref(), Some("Maybe<Foo>"));
+}
+
+/// Stands `use Clove::Test` for `use Test2::V0`, as a house kit does.
+struct CloveKit;
+
+impl crate::build::plugin::FrameworkPlugin for CloveKit {
+    fn id(&self) -> &str {
+        "clove-kit-test"
+    }
+    fn triggers(&self) -> &[crate::build::plugin::Trigger] {
+        &[]
+    }
+    fn on_use(&self, ctx: &crate::build::plugin::UseContext) -> Vec<crate::build::plugin::EmitAction> {
+        if ctx.module_name != "Clove::Test" {
+            return Vec::new();
+        }
+        vec![crate::build::plugin::EmitAction::SyntheticUse { module: "Test2::V0".into(), args: vec![], imports: vec![], span: ctx.span }]
+    }
+    fn on_signature_help(&self, _: &crate::build::plugin::SigHelpQueryContext) -> Option<crate::build::plugin::PluginSigHelpAnswer> {
+        None
+    }
+    fn on_completion(&self, _: &crate::build::plugin::CompletionQueryContext) -> Option<crate::build::plugin::PluginCompletionAnswer> {
+        None
+    }
+}
+
+#[test]
+fn a_kits_use_brings_its_modules_prototypes() {
+    // The kit's `use Test2::V0` arrives during the walk, after the reparse
+    // phase read the tree: the file is read again with it in force.
+    let engine = std::sync::Arc::new(crate::build::plugin::rhai_host::make_engine());
+    let mut reg = crate::build::plugin::PluginRegistry::new();
+    reg.register(crate::build::plugin::rhai_host::load_bundled_plugin("test2", engine).expect("test2 loads"));
+    reg.register(Box::new(CloveKit));
+    let reg = std::sync::Arc::new(reg);
+    let read = |src: &str| {
+        let tree = create_parser().parse(src, None).unwrap();
+        let fa = crate::build::builder::build_with_plugins(&tree, src.as_bytes(), reg.clone());
+        fa.inferred_type_via_bag("$c", Point::new(3, 0)).as_ref().map(crate::model::file_analysis::format_type_shape)
+    };
+    let kit = read("use Clove::Test;\nmy $c;\ntry_ok { $c = Foo->new } 'made';\n$c->bar;\n");
+    let literal = read("use Test2::V0;\nmy $c;\ntry_ok { $c = Foo->new } 'made';\n$c->bar;\n");
+    assert_eq!(kit, literal);
+    assert_ne!(kit.as_deref(), Some("Undef"));
 }

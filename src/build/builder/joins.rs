@@ -184,8 +184,14 @@ impl<'a> Builder<'a> {
         // Where each variable is written: the points a try's body may
         // unwind from.
         let mut writes_of: HashMap<Binding, Vec<Written>> = HashMap::new();
-        for (_, _, span, at, _, binding, _) in &assignments {
+        // What each variable is given: an escape opens what it holds and
+        // leaves what it is, so no test of it sees one.
+        let mut defined_by: HashMap<Binding, Vec<Written>> = HashMap::new();
+        for (node, _, span, at, _, binding, _) in &assignments {
             writes_of.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span });
+            if !self.escape_writes.contains(&node.id()) {
+                defined_by.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span });
+            }
         }
         for (node, var, span, at, sid, binding, home) in assignments {
             let reach = self.reach(sid, home);
@@ -236,7 +242,7 @@ impl<'a> Builder<'a> {
             // variable past the callable as a `MayBe` (`body_joins`).
         }
 
-        witnesses.extend(self.partitioned_heads(&plan, &heads, &writes_of, &proofs));
+        witnesses.extend(self.partitioned_heads(&plan, &heads, &defined_by, &proofs));
 
         // A test changes nothing a place holds, so its joins never replace
         // a value: each holds as a region past its construct, and where it

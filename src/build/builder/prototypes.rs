@@ -63,6 +63,12 @@ impl Shape {
 pub(super) type Insertions = Vec<(usize, &'static str)>;
 
 impl<'t> PrototypeSurvey<'t> {
+    /// Modules in force beside the file's own `use` lines: ones a plugin's
+    /// `use` brought during the walk.
+    pub(super) fn add_modules(&mut self, modules: &'t [String]) {
+        self.modules.extend(modules.iter().map(String::as_str));
+    }
+
     pub(super) fn visit(&mut self, n: Node<'t>, src: &'t [u8]) {
         match n.kind_of() {
             Kind::AmbiguousFunctionCallExpression => self.calls.push(n),
@@ -153,7 +159,12 @@ fn block_argument<'t>(call: Node<'t>, src: &[u8], block: &HashSet<&str>) -> Opti
         return None;
     }
     if let Some(object) = call.elements().find(|c| c.is(Kind::IndirectObject)) {
-        let body = object.elements().find(|c| c.is(Kind::Block))?;
+        // The braces are the object's own when what they hold reads as
+        // statements (`lives { return; … }`), else a block inside it.
+        let body = match object.elements().find(|c| c.is(Kind::Block)) {
+            Some(block) => block,
+            None => Some(object).filter(|o| src.get(o.start_byte()) == Some(&b'{'))?,
+        };
         return Some((body, call.field(Field::Arguments).is_some()));
     }
     let args = call.field(Field::Arguments)?;

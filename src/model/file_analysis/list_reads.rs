@@ -207,8 +207,11 @@ impl InferredType {
             // A spread reads the list, and a read into a pass still being
             // solved reads it as far as it is solved: a pass among the
             // values this may be gives the values it has so far, and one
-            // not solved at all gives none yet. Taken for one value, the
-            // list's values would be held in a slot by the pass's name.
+            // not solved at all any number of values, as its other reads
+            // read it top (`so_far`). Taken for one value, the list's
+            // values would be held in a slot by the pass's name; taken for
+            // none, the read would depend on whether an earlier query had
+            // solved the pass.
             InferredType::Pending { so_far: Some(_), .. } => self.so_far().spread(order),
             // a list that may be absent or undef: `@{undef}` gives no values
             // (or dies, under strict), never an undef value
@@ -231,20 +234,19 @@ impl InferredType {
             }
             InferredType::Pending { pass, so_far: None, .. } => {
                 super::recursion::asked_unsolved_at(*pass, "spread");
-                None
+                Some(Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], Vec::new(), ListForm::Values))
             }
             InferredType::Union(arms) => {
-                let unsolved = |a: &&InferredType| match a {
-                    InferredType::Pending { pass, so_far: None, .. } => {
-                        super::recursion::asked_unsolved_at(*pass, "spread_arm");
-                        true
-                    }
-                    _ => false,
-                };
                 // the arms that are lists splice; the rest are one value
                 // together, as they would be alone
-                let (lists, ones): (Vec<&InferredType>, Vec<&InferredType>) = arms.iter().filter(|a| !unsolved(a)).partition(|a| a.spread(order).is_some());
-                let mut spreads: Vec<Seq> = lists.iter().filter_map(|a| a.spread(order)).collect();
+                let mut spreads: Vec<Seq> = Vec::new();
+                let mut ones: Vec<&InferredType> = Vec::new();
+                for a in arms.iter() {
+                    match a.spread(order) {
+                        Some(s) => spreads.push(s),
+                        None => ones.push(a),
+                    }
+                }
                 if spreads.is_empty() {
                     return None;
                 }
@@ -269,6 +271,7 @@ impl InferredType {
         let held = |a: &InferredType| matches!(a, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && crate::model::witnesses::solver::engine::solves(*pass));
         match self {
             InferredType::Union(arms) => arms.iter().any(held),
+            InferredType::Optional(inner) | InferredType::Open(inner) | InferredType::Hopefully(inner) => inner.holds_solver_name(),
             t => held(t),
         }
     }

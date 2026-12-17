@@ -1200,11 +1200,11 @@ impl<'a> Builder<'a> {
                         });
                     }
                 }
-                RegionFact::Use { needs, .. } => {
+                RegionFact::Use { needs, from } => {
                     facts.push(Witness {
                         attachment: crate::model::witnesses::WitnessAttachment::PlaceUses(Box::new(subject.clone())),
                         source: WitnessSource::Builder("use".into()),
-                        payload: WitnessPayload::Used(needs),
+                        payload: WitnessPayload::Used { needs, operand: Span { start: from, end: pn.region.start } },
                         span: region,
                     });
                 }

@@ -588,20 +588,12 @@ struct Builder<'a> {
     attr_projections: Vec<crate::model::file_analysis::AttrProjection>,
 
     /// Places whose escape is already recorded as an open-switching
-    /// `KeyWrite` (walk-local dedup — one escape write per place is
-    /// enough: it widens the shape from that point on, and the
-    /// mutation-extension pass charges one bag query per record). Keyed by
-    /// binding and the hops below it (none for the variable's own value):
-    /// two subs' `my $p` are two variables.
-    escape_recorded: std::collections::HashSet<EscapedPlace>,
-    /// Escapes recorded inside an arm that always leaves (`{ …; return
-    /// \%h }`), by variable and arm. The join past the arm drops what the
-    /// arm did, the escape with it, so such an escape is no stand-in for a
-    /// later one and stays out of `escape_recorded`.
-    escape_in_leaving_arm: std::collections::HashSet<(EscapedPlace, usize)>,
-    /// Whether an arm always leaves, by arm node id: many escapes in one
-    /// long arm read its last statement once.
-    leaving_arms: std::collections::HashMap<usize, bool>,
+    /// `KeyWrite`, with the scopes it is recorded in (walk-local dedup: one
+    /// escape write opens the place from that point on through its scope,
+    /// and the mutation-extension pass charges one bag query per record).
+    /// Keyed by binding and the hops below it (none for the variable's own
+    /// value): two subs' `my $p` are two variables.
+    escape_recorded: std::collections::HashMap<EscapedPlace, Vec<crate::model::file_analysis::ScopeId>>,
     /// The control document's roles per construct node, read on first use
     /// (`control::ControlRoles`).
     control_roles: std::cell::OnceCell<control::ControlRoles<'a>>,
@@ -655,6 +647,9 @@ struct Builder<'a> {
     /// `assemble_joins` plans a join past every construct holding one, as
     /// for a rebind.
     part_writes: Vec<(Node<'a>, String)>,
+    /// The part writes that are escapes: they open what the variable holds
+    /// and never what it is, so no test of the variable sees them.
+    escape_writes: std::collections::HashSet<usize>,
 
     /// Each call that may write a scalar it is handed, with the variable
     /// and what it binds to: `assemble_joins` joins it as it joins a rebind.

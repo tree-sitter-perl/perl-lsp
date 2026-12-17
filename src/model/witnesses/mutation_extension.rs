@@ -60,12 +60,17 @@ pub(crate) fn emit_mutation_extension_witnesses(
                 span,
             });
         }
-        // An escape stands from its site on: whoever holds the reference
-        // may write at any later point. A join past a construct holding it
-        // takes it in from its arm's end; with no join it stands on every
-        // path past it, which only opens more.
+        // A write in a block nested in the variable's own holds to the
+        // block's end, an escape too (whoever holds the reference may write
+        // at any later point of it): the joins past the constructs holding
+        // it carry it out, so a branch beside it never reads it. An escape
+        // in another callable's body stands from its site on: the body runs
+        // whenever it is called, and opens no more than the escape does.
         let hops: Vec<WriteKey> = std::iter::once(w.key.clone()).chain(w.path.iter().cloned()).collect();
-        let held = match *home != w.scope && !escapes(&hops, value.as_ref()) {
+        let in_body = || {
+            crate::model::file_analysis::owning_callable(scopes, Some(w.scope)) != crate::model::file_analysis::owning_callable(scopes, Some(*home))
+        };
+        let held = match *home != w.scope && !(escapes(&hops, value.as_ref()) && in_body()) {
             true => Span { start: span.start, end: scopes[w.scope.0 as usize].span.end.max(span.start) },
             false => span,
         };
