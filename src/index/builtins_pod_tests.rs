@@ -151,3 +151,23 @@ fn perlvar_variables_are_the_builtin_tables() {
     ours.sort_unstable();
     assert_eq!(ours, listed, "FORCED_INTO_MAIN is perlvar's list");
 }
+
+/// `model::builtins::BUILTIN_NAMESPACE_FUNCTIONS` against the vendored
+/// `builtin.pod` (perl5's `lib/builtin.pm`): one `=head2` per function under
+/// its `=head1 FUNCTIONS`, in the order it documents them.
+#[test]
+fn builtin_pod_functions_are_the_builtin_namespace() {
+    const BUILTIN: &str = include_str!("../../vendored/builtin.pod");
+    let functions = &BUILTIN[BUILTIN.find("\n=head1 FUNCTIONS\n").expect("builtin.pod has FUNCTIONS")..];
+    let functions = &functions[..functions[1..].find("\n=head1 ").map_or(functions.len(), |end| end + 1)];
+    let documented: Vec<&str> = functions
+        .lines()
+        .filter_map(|line| line.strip_prefix("=head2 "))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        crate::model::builtins::BUILTIN_NAMESPACE_FUNCTIONS,
+        documented.as_slice(),
+        "BUILTIN_NAMESPACE_FUNCTIONS is builtin.pod's function list",
+    );
+}
