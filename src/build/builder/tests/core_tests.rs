@@ -1299,11 +1299,12 @@ fn a_fluent_chain_deeper_than_the_stack_builds() {
     assert_eq!(steps, 120);
 }
 
-/// The stamp pass shares resolve answers across refs. Each stamped class
-/// must equal what a lone resolution of that ref answers from an empty
-/// memo, including through return-type cycles and chains past the depth cap.
+/// Reading every receiver in one pass shares answers across refs. Each
+/// must equal what a lone resolution of that ref answers, asked last first
+/// from an empty memo, including through return-type cycles and chains past
+/// the depth cap.
 #[test]
-fn stamp_pass_sharing_matches_lone_resolutions() {
+fn pass_sharing_matches_lone_resolutions() {
     let mut srcs = vec![String::from(
         "package A; sub new { bless {}, shift } sub foo { my $s = shift; return $s->bar->foo } sub bar { my $s = shift; return $s->foo->bar }\npackage main; my $x = A->new->foo->bar->foo; my $y = A->new->bar->foo->bar->foo;\n",
     )];
@@ -1320,13 +1321,23 @@ fn stamp_pass_sharing_matches_lone_resolutions() {
             .stack_size(64 << 20)
             .spawn(move || {
                 let fa = build_fa(&src);
-                let mut checked = 0;
-                for r in fa.refs().iter().filter(|r| r.member_site().is_some()) {
-                    let lone = fa.receiver_classes(r, None, ReceiverPolicy::Navigate).single().map(str::to_string);
-                    let stamped = r.method_target().map(|t| t.invocant_class().to_string());
-                    assert_eq!(stamped, lone, "ref at {:?}", r.span);
-                    checked += 1;
-                }
+                let sites: Vec<&Ref> = fa.refs().iter().filter(|r| r.member_site().is_some()).collect();
+                let lone: Vec<Option<String>> = sites
+                    .iter()
+                    .rev()
+                    .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).single().map(str::to_string))
+                    .collect();
+                let shared: Vec<Option<String>> = {
+                    let _pass = fa.query_pass(None);
+                    let mut forward: Vec<Option<String>> = sites
+                        .iter()
+                        .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).single().map(str::to_string))
+                        .collect();
+                    forward.reverse();
+                    forward
+                };
+                assert_eq!(shared, lone);
+                let checked = sites.len();
                 assert!(checked > 0);
             })
             .unwrap()

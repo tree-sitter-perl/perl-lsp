@@ -2146,7 +2146,8 @@ fn a_construction_calls_its_classs_constructor() {
             (13, 26, "Lib\\Clock"),
             (14, 17, "App\\Box"),
             (15, 17, "App\\Base"),
-            (17, 17, "Lib\\Clock"),
+            // `new $cls`: the class is a value, read when asked.
+            (17, 17, crate::model::conventions::CONSTRUCTED_BY_VALUE),
             (19, 17, "App\\class@anonymous:20:18"),
         ]
     );
@@ -2292,29 +2293,36 @@ fn a_construction_reaches_an_inherited_constructor_across_files() {
     );
     let mut keys = target.retrieval_keys(model.names());
     keys.sort();
-    let mut want: Vec<String> = ["__construct", "Lib\\Model", "App\\User", "App\\Post", "App\\Admin"]
-        .iter()
+    let mut want: Vec<String> = [
+        "__construct",
+        "Lib\\Model",
+        "App\\User",
+        "App\\Post",
+        "App\\Admin",
+        crate::model::conventions::CONSTRUCTED_BY_VALUE,
+    ]
+    .iter()
         .map(|n| crate::model::file_analysis::name_match_key(n, model.names()))
         .collect();
     want.sort();
     want.dedup();
     assert_eq!(keys, want);
-    // The stamp freezes the class each construction dispatches on, keyed by
-    // that class's identity.
+    // Each construction is keyed by the class its token names, and
+    // dispatches on that class when asked.
     let fa = ws.idx.workspace_file_for_test(&std::path::PathBuf::from("/fake/php/App/Makes.php")).unwrap();
-    let stamped: Vec<(&str, Option<&str>)> = fa
+    let stamped: Vec<(&str, Option<String>)> = fa
         .refs()
         .iter()
         .filter(|r| r.constructs())
-        .map(|r| (r.target_name.as_str(), r.method_target().map(|e| e.invocant_class())))
+        .map(|r| (r.target_name.as_str(), fa.member_target(r, Some(&ws.idx)).map(|e| e.invocant_class().to_string())))
         .collect();
     assert_eq!(
         stamped,
         [
-            ("App\\User", Some("App\\User")),
-            ("App\\Post", Some("App\\Post")),
-            ("App\\Admin", Some("App\\Admin")),
-            ("Lib\\Model", Some("Lib\\Model")),
+            ("App\\User", Some("App\\User".to_string())),
+            ("App\\Post", Some("App\\Post".to_string())),
+            ("App\\Admin", Some("App\\Admin".to_string())),
+            ("Lib\\Model", Some("Lib\\Model".to_string())),
         ]
     );
 }

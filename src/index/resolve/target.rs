@@ -156,6 +156,9 @@ impl TargetRef {
         };
         add(&self.name);
         self.constructed_classes.iter().for_each(|c| add(c));
+        if !self.constructed_classes.is_empty() {
+            add(crate::model::conventions::CONSTRUCTED_BY_VALUE);
+        }
         keys
     }
 
