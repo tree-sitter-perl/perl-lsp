@@ -30,13 +30,18 @@ fn an_assignment_is_worth_the_value_it_stores() {
         "my $s; return $s //= Bar->new;",
         "my $s = 1; return $s &&= Bar->new;",
         "my $h = shift; return $h->{k} = Bar->new;",
-        // The memoized accessor reads the member it writes: a cycle, not an
-        // untyped member.
-        "my $self = shift; return $self->{k} ||= Bar->new;",
-        "my $self = shift; my $o = $self->{k} //= Bar->new; return $o;",
         "my $s; $s = Bar->new",
     ] {
         assert_eq!(class(returns(body)).as_deref(), Some("Bar"), "{body}");
+    }
+    // The memoized accessor reads the member it writes: a cycle, not an
+    // untyped member. The slot is open to writes no file in hand makes, so
+    // what it held before may be any true value.
+    for body in [
+        "my $self = shift; return $self->{k} ||= Bar->new;",
+        "my $self = shift; my $o = $self->{k} //= Bar->new; return $o;",
+    ] {
+        assert_eq!(returns(body), Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))), "{body}");
     }
     // `cache` answers `{}`, and a key a closed hash lacks reads absent,
     // which `||` and `//` drop, leaving the floor.

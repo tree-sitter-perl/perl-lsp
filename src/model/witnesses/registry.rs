@@ -6607,12 +6607,24 @@ impl ReducerRegistry {
                                         let att = WitnessAttachment::holds_of(owner, super::reducers::member_spaces(q).values, k.clone());
                                         let sub_q = q.derive(&att)
                                             .with_arity(None).with_demand(None);
-                                        state.in_opaque_frame(|state| {
+                                        // A slot is open until the whole
+                                        // program vouches for every writer, so
+                                        // the read is what the writes seen hold
+                                        // AND `…`. Opening only when nothing
+                                        // answered made the read depend on
+                                        // whether a self-fed slot was still
+                                        // pending (closed) or settled to
+                                        // nothing (open): not monotone.
+                                        let held = state.in_opaque_frame(|state| {
                                             match &*self.query_rec(bag, &sub_q, state) {
                                                 ReducedValue::Type(t) => Some(t.clone()),
                                                 ReducedValue::FactMap(_) | ReducedValue::Effects(_)
                                                 | ReducedValue::None => None,
                                             }
+                                        });
+                                        Some(match held {
+                                            Some(t) => crate::model::file_analysis::join(&t, &InferredType::Unknown, class_order(q)),
+                                            None => InferredType::Unknown,
                                         })
                                     })
                                 }

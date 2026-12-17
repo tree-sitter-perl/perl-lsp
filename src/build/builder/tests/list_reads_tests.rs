@@ -308,9 +308,9 @@ sub first { my $self = shift; my $l = $self->{list}; my $k = $self->{list}[1]; m
   return }
 ";
     let fa = build_fa(src);
-    assert_eq!(at(&fa, "$z", 3), "Sequence<(H|…)…>");
+    assert_eq!(at(&fa, "$z", 3), "Sequence<(H|…)…>|…");
     let got: Vec<String> = ["$l", "$k", "$s", "$u"].iter().map(|v| at(&fa, v, 5)).collect();
-    assert_eq!(got, ["Sequence<(H|…)…>", "Hopefully<H|…>", "ArrayRef", "unknown"]);
+    assert_eq!(got, ["Sequence<(H|…)…>|…", "Hopefully<H|…>", "ArrayRef|…", "unknown"]);
 }
 
 /// An element read off a value that may be one of several lists reads
@@ -439,9 +439,10 @@ return }
 #[test]
 fn a_list_read_out_of_a_slot_is_open_past_what_was_written() {
     let fa = build_fa(STORED);
-    assert_eq!(at(&fa, "$p", 13), "Sequence<Numeric|…, String|…, unknown…>");
-    assert_eq!(at(&fa, "$first", 13), "Numeric|…");
-    assert_eq!(at(&fa, "$past", 13), "unknown");
+    // The slot is open, and a use as a list meets its `…` with any list.
+    assert_eq!(at(&fa, "$p", 13), "Sequence<(Numeric|String|…)…>");
+    assert_eq!(at(&fa, "$first", 13), "Hopefully<Numeric|…>");
+    assert_eq!(at(&fa, "$past", 13), "Hopefully<Numeric|String|…>");
     assert_eq!(at(&fa, "$none_first", 13), "unknown");
     // The same list written in the sub that reads it is all there is.
     assert_eq!(at(&fa, "$l3", 13), "Undef");
@@ -450,7 +451,7 @@ fn a_list_read_out_of_a_slot_is_open_past_what_was_written() {
 #[test]
 fn an_index_from_the_end_of_an_open_list_is_not_the_last_written_slot() {
     let fa = build_fa(STORED);
-    assert_eq!(at(&fa, "$last", 13), "Hopefully<String|…>");
+    assert_eq!(at(&fa, "$last", 13), "Hopefully<Numeric|String|…>");
     assert_eq!(at(&fa, "$before", 13), "Hopefully<Numeric|String|…>");
     assert_eq!(at(&fa, "$none_last", 13), "unknown");
 }
@@ -458,9 +459,9 @@ fn an_index_from_the_end_of_an_open_list_is_not_the_last_written_slot() {
 #[test]
 fn targets_past_an_open_list_are_untyped() {
     let fa = build_fa(STORED);
-    assert_eq!((at(&fa, "$a", 13), at(&fa, "$b", 13), at(&fa, "$c", 13)), ("Numeric|…".into(), "String|…".into(), "unknown".into()));
+    assert_eq!((at(&fa, "$a", 13), at(&fa, "$b", 13), at(&fa, "$c", 13)), ("Hopefully<Numeric|…>".into(), "Hopefully<String|…>".into(), "unknown".into()));
     assert_eq!(at(&fa, "$d", 13), "unknown");
-    assert_eq!(at(&fa, "@rest", 13), "Sequence<unknown…>");
+    assert_eq!(at(&fa, "@rest", 13), "Hopefully<Sequence<unknown…>|…>");
 }
 
 #[test]
@@ -473,12 +474,12 @@ fn an_open_list_gives_any_number_of_values() {
 fn openness_travels_with_the_value_read_out() {
     let fa = build_fa(STORED);
     // `$db` copies `db` out of `$h`, so what `db` holds is opened there too.
-    assert_eq!(at(&fa, "$h", 13), "{ a: Hopefully<Numeric|…>, db: Hopefully<{ x: Hopefully<Numeric|…>, … }|…>, … }");
+    assert_eq!(at(&fa, "$h", 13), "HashRef|{ a: Hopefully<Numeric|…>, db: Hopefully<{ x: Hopefully<Numeric|…>, … }|…>, … }");
     // A part of an open value is opened where it is read.
     assert_eq!(at(&fa, "$db", 13), "Hopefully<{ x: Hopefully<Numeric|…>, … }|…>");
     assert_eq!(at(&fa, "%G", 13), "{ a: Hopefully<Numeric|…>, … }");
     // A getter returns what the slot holds, open as the slot is.
-    assert_eq!(at(&fa, "$got", 13), "Sequence<Numeric|…, String|…, unknown…>");
+    assert_eq!(at(&fa, "$got", 13), "Sequence<(Numeric|String|…)…>");
     assert_eq!(at(&fa, "$got_past", 13), "unknown");
 }
 
@@ -511,7 +512,7 @@ fn a_write_through_an_accessors_result_lands_on_its_slot() {
 fn a_write_through_a_slot_alias_lands_on_the_slot() {
     let fa = build_fa(THROUGH);
     assert_eq!(at(&fa, "$t", 12), "Hopefully<Item|…>");
-    assert_eq!(at(&fa, "$n", 12), "Item|…");
+    assert_eq!(at(&fa, "$n", 12), "Hopefully<Item|…>");
     assert_eq!(at(&fa, "$x", 12), "Hopefully<Item|…>");
 }
 
