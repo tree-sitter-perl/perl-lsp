@@ -1577,6 +1577,40 @@ fn one_row_verbs_count_and_paging_are_declared() {
     assert_eq!(type_after(&src, &fa, "my $l", "$l"), users_rs());
 }
 
+/// The rest of the common verbs: row makers answer a row, the resultset
+/// rewrites a same-row resultset, columns and pagers their own classes.
+#[test]
+fn the_common_resultset_verbs_are_declared() {
+    let body = "my $sub = $rs->as_subselect_rs;\nmy $lit = $rs->search_literal('1 = 1');\nmy $rew = $rs->reset;\n\
+                my $nr = $rs->new_result({});\nmy $fon = $rs->find_or_new({});\nmy $foc = $rs->find_or_create({});\n\
+                my $uoc = $rs->update_or_create({});\nmy $uon = $rs->update_or_new({});\n\
+                my $col = $rs->get_column('name');\nmy $cnt = $rs->count_rs;\nmy $pg = $rs->pager;\nmy $all = $rs->delete_all;\n1;\n";
+    let (src, fa) = demand_fixture(body);
+    for (needle, var) in [("my $sub", "$sub"), ("my $lit", "$lit"), ("my $rew", "$rew")] {
+        assert_eq!(type_after(&src, &fa, needle, var), users_rs(), "{var}");
+    }
+    for (needle, var) in [("my $nr", "$nr"), ("my $fon", "$fon"), ("my $foc", "$foc"), ("my $uoc", "$uoc"), ("my $uon", "$uon")] {
+        assert_eq!(type_after(&src, &fa, needle, var), users_row(), "{var}");
+    }
+    let column = Some(InferredType::ClassName("DBIx::Class::ResultSetColumn".into()));
+    assert_eq!(type_after(&src, &fa, "my $col", "$col"), column);
+    assert_eq!(type_after(&src, &fa, "my $cnt", "$cnt"), column);
+    assert_eq!(type_after(&src, &fa, "my $pg", "$pg"), Some(InferredType::ClassName("DBIx::Class::ResultSet::Pager".into())));
+    assert_eq!(type_after(&src, &fa, "my $all", "$all"), Some(InferredType::Numeric));
+}
+
+/// A row's writes answer the row, through the result class's MRO
+/// (`DBIx::Class::Core` loads `DBIx::Class::Row`).
+#[test]
+fn a_rows_writes_answer_the_row() {
+    let body = "my $r = $rs->find(1);\nmy $ins = $r->insert;\nmy $upd = $r->update({ name => 'y' });\n\
+                my $del = $r->delete;\nmy $cp = $r->copy;\nmy $set = $r->set_columns({});\n1;\n";
+    let (src, fa) = demand_fixture(body);
+    for (needle, var) in [("my $ins", "$ins"), ("my $upd", "$upd"), ("my $del", "$del"), ("my $cp", "$cp"), ("my $set", "$set")] {
+        assert_eq!(type_after(&src, &fa, needle, var), users_row(), "{var}");
+    }
+}
+
 /// A class installed nowhere states nothing: without `DBIx::Class::ResultSet`
 /// indexed, the verbs' arms have no home.
 #[test]
