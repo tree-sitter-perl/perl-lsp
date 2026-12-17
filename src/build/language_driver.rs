@@ -993,6 +993,7 @@ fn inject_member_blocks(
             implicit_receiver: false,
             runs_on: None,
             closed: false,
+            in_place: false,
             captures: Vec::new(),
             direct: false,
             hints: Vec::new(),

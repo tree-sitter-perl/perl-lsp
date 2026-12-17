@@ -209,7 +209,13 @@ pub(super) struct ViewWalk<'s> {
     seen: std::collections::HashSet<usize>,
     gates: Vec<Span>,
     bodies: Vec<CallableBody>,
+    /// The bodies [`Self::runs_now`] added.
+    now: Vec<Span>,
 }
+
+/// The label [`ViewWalk::runs_now`] gives a body that runs now, which no
+/// Perl label can spell.
+const RUNS_NOW: &str = "\0runs-now";
 
 impl<'s> ViewWalk<'s> {
     /// Adds the constructs at `nodes`, and every statement a construct
@@ -276,10 +282,67 @@ impl<'s> ViewWalk<'s> {
         self.bodies.push(CallableBody { span, readable, hoisted, made_before });
     }
 
+    /// Adds `sub {…}`, which `call` runs before it returns, as the
+    /// constructs that say how: a branch (`Maybe`) or a loop (`Many`) at the
+    /// call, a quiet try where a death in it ends there (`catches`), and its
+    /// body a block a `return` leaves for what follows it ([`Self::finish`]).
+    /// Returns the gates in the body, as [`Self::walk`] does.
+    pub(super) fn runs_now<'t>(
+        &mut self,
+        call: Node<'t>,
+        sub: Node<'t>,
+        runs: crate::build::plugin::Runs,
+        catches: bool,
+        source: &'s [u8],
+        gate: &dyn Fn(Node<'t>) -> Option<Node<'t>>,
+    ) -> Vec<Node<'t>> {
+        use crate::build::plugin::Runs;
+        use crate::cst::{Field, NodeExt};
+        let Some(body) = sub.field(Field::Body).filter(|b| b.is(Kind::Block)) else { return Vec::new() };
+        // A join is named by its construct's span, so no two of these may
+        // share one: the call holds the outermost, the body the block. A
+        // block-first argument's `sub` is as wide as its block, so a try
+        // inside a branch or loop is the only one that sits on it.
+        let mut around = call;
+        match runs {
+            Runs::Maybe => self.out.push(captured([(CtlCap::Branch, call), (CtlCap::Then, sub)], source)),
+            Runs::Many => self.out.push(captured([(CtlCap::LoopThrough, call), (CtlCap::LoopBody, sub)], source)),
+            Runs::Once | Runs::Later => {}
+        }
+        if !matches!(runs, Runs::Once | Runs::Later) {
+            around = sub;
+        }
+        if catches {
+            self.out.push(captured([(CtlCap::TryQuiet, around), (CtlCap::TryBody, body)], source));
+            self.out.extend(raises_in(body, source));
+        }
+        let mut block = captured([(CtlCap::Block, body), (CtlCap::LoopBody, body)], source);
+        let (_, id, span, _, tail) = block[0];
+        block.push((CtlCap::Label, id, span, RUNS_NOW, tail));
+        self.out.push(block);
+        self.now.push(super::node_to_span(body));
+        self.walk(statements_of(body), source, gate)
+    }
+
     pub(super) fn finish(self) -> ControlView {
         let mut view = control_view(self.out);
         view.gates = self.gates;
         view.bodies = self.bodies;
+        // A `return` in a body that runs now ends that run: control goes on
+        // past its block, as a `last` aimed at it does. One in a callable
+        // inside it is that callable's own.
+        if let Some(label) = view.labels.iter().position(|l| l == RUNS_NOW) {
+            let within = |outer: Span, inner: Span| outer.start <= inner.start && inner.end <= outer.end;
+            for l in view.leaves.iter_mut().filter(|l| l.kind == LeaveKind::Return) {
+                let innermost_now = self.now.iter().filter(|&&b| within(b, l.span)).max_by_key(|b| b.start);
+                let Some(&now) = innermost_now else { continue };
+                if view.bodies.iter().any(|b| within(now, b.span) && within(b.span, l.span)) {
+                    continue;
+                }
+                l.kind = LeaveKind::Break;
+                l.target = LeaveTarget::Label(label as u32);
+            }
+        }
         view
     }
 }
@@ -305,6 +368,12 @@ pub(super) fn statements_of(block: Node<'_>) -> Vec<Node<'_>> {
 pub(crate) struct ControlRoles<'t> {
     source: &'t [u8],
     parts: std::cell::RefCell<HashMap<crate::cst::NodeId, std::rc::Rc<[Part<'t>]>>>,
+    /// Parts a plugin states (`ControlRoles::runs_now`), beside the
+    /// document's.
+    stated: std::cell::RefCell<HashMap<crate::cst::NodeId, Vec<Part<'t>>>>,
+    /// The callables that run where they are written, which a climb
+    /// passes through.
+    in_place: std::cell::RefCell<std::collections::HashSet<crate::cst::NodeId>>,
 }
 
 /// A construct's condition or arm.
@@ -326,12 +395,55 @@ fn is_construct(c: CtlCap) -> bool {
 
 impl<'t> ControlRoles<'t> {
     pub(crate) fn new(source: &'t [u8]) -> Self {
-        ControlRoles { source, parts: Default::default() }
+        ControlRoles { source, parts: Default::default(), stated: Default::default(), in_place: Default::default() }
+    }
+
+    /// States that `call` runs `sub {…}` before it returns, as its callback
+    /// contract says: a branch (`Maybe`) or a loop (`Many`) at the call, a
+    /// quiet try where a death in it ends there (`catches`), and
+    /// its body a block that runs whenever the sub does. A climb then passes
+    /// through the sub as through any construct.
+    pub(crate) fn runs_now(&self, syn: &crate::cst::SyntaxForest<'t>, call: Node<'t>, sub: Node<'t>, runs: crate::build::plugin::Runs, catches: bool) {
+        use crate::build::plugin::Runs;
+        use crate::cst::{Field, NodeExt};
+        let Some(body) = sub.field(Field::Body).filter(|b| b.is(Kind::Block)) else { return };
+        let (Some(call_id), Some(sub_id), Some(body_id)) = (syn.lift(call), syn.lift(sub), syn.lift(body)) else { return };
+        let (call_id, sub_id, body_id) = (call_id.id(), sub_id.id(), body_id.id());
+        let mut stated = self.stated.borrow_mut();
+        let part = |node: Node<'t>, id, cap, construct| Part { node, id, cap, construct: Some(construct) };
+        match runs {
+            Runs::Maybe => stated.entry(call_id).or_default().push(part(sub, sub_id, CtlCap::Then, CtlCap::Branch)),
+            Runs::Many => stated.entry(call_id).or_default().push(part(sub, sub_id, CtlCap::LoopBody, CtlCap::LoopThrough)),
+            Runs::Once | Runs::Later => {}
+        }
+        // Where `ViewWalk::runs_now` puts the try.
+        let around = if matches!(runs, Runs::Once | Runs::Later) { call_id } else { sub_id };
+        if catches {
+            stated.entry(around).or_default().push(part(body, body_id, CtlCap::TryBody, CtlCap::TryQuiet));
+        }
+        stated.entry(body_id).or_default().push(part(body, body_id, CtlCap::LoopBody, CtlCap::Block));
+        self.in_place.borrow_mut().insert(sub_id);
+    }
+
+    /// Whether a climb from inside stops at `p`: a callable's body runs
+    /// when it is called, unless it runs where it is written.
+    fn bounds(&self, p: crate::cst::SyntaxNode<'_, 't>) -> bool {
+        crate::cst::is_callable_boundary(p.kind_of()) && !self.in_place.borrow().contains(&p.id())
     }
 
     /// What the document states about `at` as a construct, in the order
     /// its patterns state it.
     fn parts(&self, syn: &crate::cst::SyntaxForest<'t>, at: crate::cst::SyntaxNode<'_, 't>) -> std::rc::Rc<[Part<'t>]> {
+        if let Some(stated) = self.stated.borrow().get(&at.id()) {
+            let mut all: Vec<Part<'t>> = self.document_parts(syn, at).to_vec();
+            all.extend(stated.iter().copied());
+            return all.into();
+        }
+        self.document_parts(syn, at)
+    }
+
+    /// What the control document states about `at`, matched once.
+    fn document_parts(&self, syn: &crate::cst::SyntaxForest<'t>, at: crate::cst::SyntaxNode<'_, 't>) -> std::rc::Rc<[Part<'t>]> {
         use tree_sitter::StreamingIterator;
         if let Some(found) = self.parts.borrow().get(&at.id()) {
             return found.clone();
@@ -397,7 +509,7 @@ pub(super) fn find_arm_around<'t>(
     }
     for p in start.ancestors() {
         let kind: Kind = p.kind_of();
-        if crate::cst::is_callable_boundary(kind) || kind == Kind::SourceFile || (bound == ArmBound::Block && kind == Kind::Block) {
+        if roles.bounds(p) || kind == Kind::SourceFile || (bound == ArmBound::Block && kind == Kind::Block) {
             return None;
         }
         for part in roles.parts(syn, p).iter() {
@@ -439,7 +551,7 @@ pub(super) fn runs_after<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &Control
     let mut climb = start.ancestors().peekable();
     while let Some(p) = climb.next() {
         let kind: Kind = p.kind_of();
-        if crate::cst::is_callable_boundary(kind) || kind == Kind::SourceFile || kind == Kind::Block {
+        if roles.bounds(p) || kind == Kind::SourceFile || kind == Kind::Block {
             return None;
         }
         if let Some(late) = roles.parts(syn, p).iter().find(|part| part.cap == CtlCap::OrderLate && path.contains(&part.id)) {
@@ -474,7 +586,7 @@ pub(super) fn arms_around<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &Contro
     let mut out: Vec<ArmAround> = Vec::new();
     for p in start.ancestors() {
         let kind: Kind = p.kind_of();
-        if crate::cst::is_callable_boundary(kind) || kind == Kind::SourceFile {
+        if roles.bounds(p) || kind == Kind::SourceFile {
             break;
         }
         for part in roles.parts(syn, p).iter() {

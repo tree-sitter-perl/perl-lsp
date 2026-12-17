@@ -153,7 +153,12 @@ fn block_argument<'t>(call: Node<'t>, src: &[u8], block: &HashSet<&str>) -> Opti
         return None;
     }
     if let Some(object) = call.elements().find(|c| c.is(Kind::IndirectObject)) {
-        let body = object.elements().find(|c| c.is(Kind::Block))?;
+        // The braces are the object's own when what they hold reads as
+        // statements (`lives { return; … }`), else a block inside it.
+        let body = match object.elements().find(|c| c.is(Kind::Block)) {
+            Some(block) => block,
+            None => Some(object).filter(|o| src.get(o.start_byte()) == Some(&b'{'))?,
+        };
         return Some((body, call.field(Field::Arguments).is_some()));
     }
     let args = call.field(Field::Arguments)?;

@@ -294,6 +294,9 @@ struct Builder<'a> {
     /// Plugin `callback_contracts()`, by the name of the callable each
     /// addresses, with the plugin stating it.
     callback_contracts: std::collections::HashMap<String, Vec<(String, plugin::CallbackContract)>>,
+    /// Each `sub {…}` a call runs before it returns, as its contract says
+    /// (`callback_contracts::RunsNow`).
+    runs_now: Vec<callback_contracts::RunsNow<'a>>,
     method_or_helper_subs: Vec<MethodOrHelperSub>,
     /// Each `shift` of `@_` the walk saw, in source order: `(sub scope,
     /// point after it, the arms it lies in)`, replayed by `seed_arg_window`.

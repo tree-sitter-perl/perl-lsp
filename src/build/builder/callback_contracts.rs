@@ -41,6 +41,7 @@ impl<'a> Builder<'a> {
         let elements = crate::cst::list_elements_or_self(args);
         let places = super::extract::arg_places(&elements);
         let mut sites: Vec<(Node<'a>, String, PassedIn)> = Vec::new();
+        let mut now: Vec<RunsNow<'a>> = Vec::new();
         for (plugin_id, contract) in contracts {
             let receiver = match (&contract.slot.target, &callee) {
                 (OverrideTarget::Method { class, .. }, ContractCallee::Member(receiver)) => {
@@ -63,6 +64,17 @@ impl<'a> Builder<'a> {
                 if !slot.admits(place) && !slot.reads_counted_calls(place) {
                     continue;
                 }
+                // Only a body written here runs here: a callable held by a
+                // name may be any callable, and a named sub's body (`\&f`)
+                // runs at every other call of it too.
+                let written = crate::cst::ungrouped(*el);
+                if contract.runs != crate::build::plugin::Runs::Later
+                    && crate::cst::is_written_callable(written)
+                    && written.field(Field::Body).is_some()
+                    && !now.iter().any(|n| n.sub.id() == written.id())
+                {
+                    now.push(RunsNow { call, sub: written, runs: contract.runs, catches: contract.catches });
+                }
                 sites.push((
                     *el,
                     plugin_id.clone(),
@@ -81,6 +93,10 @@ impl<'a> Builder<'a> {
                 self.emit_expr_witness(receiver);
             }
         }
+        for rn in &now {
+            self.control_roles().runs_now(self.syntax, rn.call, rn.sub, rn.runs, rn.catches);
+        }
+        self.runs_now.extend(now);
         let passed = !sites.is_empty();
         for (el, plugin_id, site) in sites {
             self.emit_expr_witness(el);
@@ -125,8 +141,18 @@ impl<'a> Builder<'a> {
         if let Some(sid) = self.find_callee_symbol(&called) {
             return Some((leaf.to_string(), ContractCallee::Free(self.symbols[sid.0 as usize].package.clone())));
         }
-        let (package, remote) = imported?;
-        Some((remote, ContractCallee::Free(Some(package))))
+        if let Some((package, remote)) = imported {
+            return Some((remote, ContractCallee::Free(Some(package))));
+        }
+        // A bare `use` binds what its module exports, which the build does
+        // not read; a contract naming that module states it exports `leaf`.
+        let scope = self.import_scope_at(call.start_position());
+        let used: Vec<String> = self.imports.in_scope(scope).filter(|i| i.needs_surface()).map(|i| i.module_name.clone()).collect();
+        let package = self.callback_contracts.get(leaf)?.iter().find_map(|(_, c)| match &c.slot.target {
+            OverrideTarget::Sub { package: Some(p), .. } if used.contains(p) => Some(p.clone()),
+            _ => None,
+        })?;
+        Some((leaf.to_string(), ContractCallee::Free(Some(package))))
     }
 
     /// Say of each parameter a callable binds which position it is.
@@ -152,6 +178,17 @@ impl<'a> Builder<'a> {
             }
         }
     }
+}
+
+/// A `sub {…}` written in a contract's slot that the callee runs before
+/// the call returns: its body runs in place, as a block, a branch or a loop
+/// at the call (`ViewWalk::runs_now`), not as a later-running body.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RunsNow<'a> {
+    pub call: Node<'a>,
+    pub sub: Node<'a>,
+    pub runs: crate::build::plugin::Runs,
+    pub catches: bool,
 }
 
 /// What the build knows of the callee a contract may address.
