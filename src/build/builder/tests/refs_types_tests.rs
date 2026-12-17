@@ -475,7 +475,8 @@ fn an_escape_in_a_branch_stays_out_of_its_sibling() {
     assert!(format_type_shape(&k).starts_with('{'), "{}", format_type_shape(&k));
     let t = fa.sub_return_type_at_arity("t", None).expect("typed");
     let t = format_type_shape(&t);
-    assert!(t.contains("Sequence") && t.contains('{'), "both arms come back: {t}");
+    // An array the loop writes reads `Sequence<…>` or, opened, `ArrayRef`.
+    assert!((t.contains("Sequence") || t.contains("ArrayRef")) && t.contains('{'), "both arms come back: {t}");
 }
 
 /// A value read out of a container is the same value under a second name, so
