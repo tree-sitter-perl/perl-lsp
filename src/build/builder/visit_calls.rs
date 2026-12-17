@@ -106,7 +106,7 @@ impl<'a> Builder<'a> {
             // and the mutation-extension pass widens the shape from that
             // point on — temporal, so reads BEFORE the first escape keep
             // their closed shape. One site per variable suffices
-            // (`first_escape_of`: one outside an arm that always leaves).
+            // (`first_escape_of`: one per scope it opens).
             // A deref reads or edits the referent where it stands: the
             // reference escapes only when the deref is itself taken a
             // reference of (`\@$r`).

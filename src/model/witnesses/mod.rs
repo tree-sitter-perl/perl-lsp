@@ -185,7 +185,7 @@ struct UseKind {
 
 impl UseKind {
     fn note(uses: &mut BagMap<WitnessAttachment, Vec<UseKind>>, w: &Witness) {
-        let WitnessPayload::Used(needs) = &w.payload else { return };
+        let WitnessPayload::Used { needs, .. } = &w.payload else { return };
         if w.span.start == w.span.end {
             return;
         }

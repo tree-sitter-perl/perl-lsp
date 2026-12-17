@@ -574,7 +574,7 @@ impl WitnessPayload {
             | WitnessPayload::Composite(_)
             | WitnessPayload::Observation(_) => true,
             WitnessPayload::ReturnExpr(_)
-            | WitnessPayload::Used(_)
+            | WitnessPayload::Used { .. }
             | WitnessPayload::Projected { .. }
             | WitnessPayload::Invoke { .. }
             | WitnessPayload::Tuple(_)
@@ -615,7 +615,7 @@ impl WitnessPayload {
             | WitnessPayload::ScalarOf { of: t, .. }
             | WitnessPayload::MayBe(t) => f(t),
             WitnessPayload::Bound { ty: BoundType::Type(t), .. } => t.for_each_attachment_mut(f),
-            WitnessPayload::Used(_) => {}
+            WitnessPayload::Used { .. } => {}
             WitnessPayload::Tuple(ts) => ts.iter_mut().for_each(|t| f(&mut t.value)),
             WitnessPayload::SlotWrite { receiver, value } => {
                 f(receiver);
@@ -701,7 +701,7 @@ impl WitnessPayload {
     /// new payload carries can't be skipped by a span rewrite.
     pub fn for_each_span_mut(&mut self, f: &mut dyn FnMut(&mut crate::model::file_analysis::Span)) {
         match self {
-            WitnessPayload::Used(_) => {}
+            WitnessPayload::Used { operand, .. } => f(operand),
             WitnessPayload::EvaluatedBefore(s) => f(s),
             WitnessPayload::TagGuard(g) => {
                 f(&mut g.site);
@@ -1066,9 +1066,11 @@ pub enum WitnessPayload {
     /// Over its span the attachment's value went through a use as a
     /// reference: whatever its facts fold to there, only the arms the use
     /// admits stand (`InferredType::admitted`). A meet after the fold, so
-    /// writes past the use still land. Kept at the END for bincode
-    /// variant-index stability.
-    Used(UseNeeds),
+    /// writes past the use still land. `operand` is where the use reads its
+    /// subject; a reader that asks what the use demands of it (hover) reads
+    /// there as past the use. Kept at the END for bincode variant-index
+    /// stability.
+    Used { needs: UseNeeds, operand: crate::model::file_analysis::Span },
     /// `arm`, standing only where `key` read at the witness's point may be
     /// defined: an arm on which it is surely undef cannot reach the region
     /// a `defined key` guard decides. Kept at the END for bincode

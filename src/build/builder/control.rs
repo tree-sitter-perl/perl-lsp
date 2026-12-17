@@ -486,24 +486,12 @@ pub(super) enum ArmBound {
 /// conditionality (a write inside a closure relative to an outer
 /// variable's scope) is the caller's check.
 pub(super) fn arm_around<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &ControlRoles<'t>, node: Node<'t>, bound: ArmBound) -> Option<Node<'t>> {
-    find_arm_around(syn, roles, node, bound, |_| true)
-}
-
-/// The innermost arm around `node`, up to `bound`, that `pick` takes: the
-/// climb of [`arm_around`] past every arm `pick` refuses.
-pub(super) fn find_arm_around<'t>(
-    syn: &crate::cst::SyntaxForest<'t>,
-    roles: &ControlRoles<'t>,
-    node: Node<'t>,
-    bound: ArmBound,
-    mut pick: impl FnMut(Node<'t>) -> bool,
-) -> Option<Node<'t>> {
     let start = syn.lift(node)?;
     // The climb so far: an arm lies on it when it is one of these nodes.
     let mut path = vec![start.id()];
     // A construct that is its own arm (a bare block) holds itself.
     for part in roles.parts(syn, start).iter() {
-        if part.cap.is_arm() && part.id == start.id() && pick(part.node) {
+        if part.cap.is_arm() && part.id == start.id() {
             return Some(part.node);
         }
     }
@@ -513,7 +501,7 @@ pub(super) fn find_arm_around<'t>(
             return None;
         }
         for part in roles.parts(syn, p).iter() {
-            if part.cap.is_arm() && (path.contains(&part.id) || part.id == p.id()) && pick(part.node) {
+            if part.cap.is_arm() && (path.contains(&part.id) || part.id == p.id()) {
                 return Some(part.node);
             }
         }

@@ -18,7 +18,7 @@ sub build_widget {
 }
 
 sub make_chain {
-    return [1, make_chain()];
+    return @_ ? [1, make_chain()] : [];
 }
 
 sub hire {

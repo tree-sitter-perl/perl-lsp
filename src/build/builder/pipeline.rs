@@ -357,11 +357,54 @@ fn reparse_for_prototypes(
     })
 }
 
-fn build_once(
+/// One build, read again once when the walk finds prototypes the file's
+/// own `use` lines did not bring: a kit plugin's `use` (`use Clove::Test`
+/// standing for `use Test2::V0`) arrives during the walk, after the reparse
+/// phase read the tree, so the calls it makes block-first or unary read as
+/// written until the file is reparsed with that module in force. Once is
+/// enough: the second walk makes the same `use`s.
+fn build_once(tree: &Tree, source: &[u8], plugins: Arc<PluginRegistry>, entry: Entry) -> FileAnalysis {
+    let fa = build_pass(tree, source, plugins.clone(), entry, &[]);
+    let walked: Vec<String> = fa
+        .symbols()
+        .iter()
+        .filter(|s| s.kind == SymKind::Module && matches!(s.namespace, Namespace::Framework { .. }))
+        .map(|s| s.name.clone())
+        .filter(|m| plugins.prototypes().any(|p| &p.module == m))
+        .collect();
+    if walked.is_empty() {
+        return fa;
+    }
+    // The tree as parsed, before the reparse phase's text.
+    let fresh;
+    let first = match entry.as_read {
+        false => tree,
+        true => match super::with_fragment_parser(|p| p.parse(source, None)) {
+            Some(t) => {
+                fresh = t;
+                &fresh
+            }
+            None => return fa,
+        },
+    };
+    let mut plain = super::prototypes::PrototypeSurvey::default();
+    survey(first.root_node(), |n| plain.visit(n, source));
+    let mut kit = super::prototypes::PrototypeSurvey::default();
+    survey(first.root_node(), |n| kit.visit(n, source));
+    kit.add_modules(&walked);
+    if kit.plan(source, &plugins) == plain.plan(source, &plugins) {
+        return fa;
+    }
+    crate::util::ghost_stats::count_by("prototype_reparse_after_walk", 1);
+    build_pass(first, source, plugins, Entry { as_read: false, ..entry }, &walked)
+}
+
+fn build_pass(
     tree: &Tree,
     source: &[u8],
     plugins: Arc<PluginRegistry>,
     entry: Entry,
+    walked: &[String],
 ) -> FileAnalysis {
     let Entry { as_read, extra_re_fold } = entry;
     // Cheap structural bound, measured iteratively so it is safe on exactly
@@ -376,6 +419,7 @@ fn build_once(
         }
         prototypes.visit(n, source);
     });
+    prototypes.add_modules(walked);
     if depth > MAX_CST_DEPTH {
         return too_deep_analysis(tree, depth);
     }
@@ -502,9 +546,7 @@ fn build_once(
         gated_emissions: Vec::new(),
         method_call_invocant: std::collections::HashMap::new(),
         attr_projections: Vec::new(),
-        escape_recorded: std::collections::HashSet::new(),
-        escape_in_leaving_arm: std::collections::HashSet::new(),
-        leaving_arms: std::collections::HashMap::new(),
+        escape_recorded: std::collections::HashMap::new(),
         control_roles: std::cell::OnceCell::new(),
         flow_edge_sites: Vec::new(),
         whole_escapes: std::collections::HashSet::new(),
@@ -533,6 +575,7 @@ fn build_once(
         reassigning_refs: Vec::new(),
         key_writes: Vec::new(),
         part_writes: Vec::new(),
+        escape_writes: Default::default(),
         call_writes: Vec::new(),
         topic_rebinds: Vec::new(),
         method_call_args: std::collections::HashMap::new(),

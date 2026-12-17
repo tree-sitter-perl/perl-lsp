@@ -15,7 +15,7 @@ my $items = make_items();
 
 # Label pieces that name a declaration link to it: a back-reference to the
 # recursion make_chain returns, and a class.
-my $chain = make_chain();
+my $chain = make_chain(3);
 my $hired = hire();
 
 1;
