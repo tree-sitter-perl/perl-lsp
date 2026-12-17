@@ -70,6 +70,7 @@
 (for_statement block: (_) @ctl.loop.body) @ctl.loop
 ; A `foreach` tests for a next item as it binds it, past its list, which runs once.
 (for_statement variable: (_) @ctl.cond) @ctl.loop
+(for_statement variables: (_) @ctl.cond) @ctl.loop
 (for_statement list: (_) @ctl.loop.list) @ctl.loop
 (postfix_loop_expression (do_expression) @ctl.loop.body condition: (_) @ctl.cond) @ctl.loop.once
 (postfix_loop_expression . (_) @ctl.loop.body condition: (_) @ctl.cond) @ctl.loop
