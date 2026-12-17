@@ -52,6 +52,7 @@ pub use crate::build::plugin::default_plugin_registry;
 mod narrowing;
 pub(crate) mod control;
 mod joins;
+mod aliases;
 
 /// Query-declared plugin capture (`docs/adr/plugin-system.md`):
 /// runs plugin-declared tree-sitter patterns post-walk and dispatches
@@ -591,6 +592,27 @@ struct Builder<'a> {
     /// Whether an arm always leaves, by arm node id: many escapes in one
     /// long arm read its last statement once.
     leaving_arms: std::collections::HashMap<usize, bool>,
+
+    /// Variables whose value is handed to something other than a lexical
+    /// copy (`f($h)`, `$o->{k} = $h`, `\$h`, a string eval naming it):
+    /// their alias group (`aliases.rs`) stays open.
+    whole_escapes: std::collections::HashSet<crate::model::file_analysis::Binding>,
+    /// Each plain copy of a lexical into a lexical (`my $r = $h`), with the
+    /// escape it recorded, if it was the first.
+    lexical_copies: Vec<aliases::LexicalCopy<'a>>,
+    /// Each plain copy of a value under a lexical into a lexical
+    /// (`my $o = $args{options}`), with the escape it recorded.
+    place_copies: Vec<aliases::PlaceCopy<'a>>,
+    /// Places under a lexical whose value is copied out to anything but a
+    /// lexical (`f($args{options})`), by the place copied.
+    other_copy_outs: std::collections::HashSet<EscapedPlace>,
+    /// Each closed alias group's members by member (`aliases.rs`).
+    alias_groups: std::collections::HashMap<SymbolId, std::rc::Rc<Vec<SymbolId>>>,
+    /// The part writes of a closed alias group laid on its other members,
+    /// weakly, with the member each lands on.
+    alias_writes: Vec<(crate::model::file_analysis::KeyWrite, crate::model::file_analysis::Binding)>,
+    /// The same writes as the joins see them (`part_writes` with the member).
+    alias_part_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Binding)>,
 
     /// Scalars declared holding a value read out of an object's storage
     /// (`my $h = $self->{s}`, `my $l = $self->items`): a write through one

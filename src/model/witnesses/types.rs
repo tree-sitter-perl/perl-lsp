@@ -1438,6 +1438,11 @@ pub struct KeyExtension {
     /// unknown one leaves the key untyped rather than as it was.
     #[serde(default)]
     pub replaces: bool,
+    /// The write may land on what this place holds, or on a container
+    /// another name holds instead (a closed alias group's member,
+    /// `build/builder/aliases.rs`): the place keeps what it had, joined.
+    #[serde(default)]
+    pub weak: bool,
 }
 
 /// The value a write stores: the right-hand side, or one element of it for

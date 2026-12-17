@@ -2212,6 +2212,7 @@ impl SkeletonAnalysis {
             &fa.scopes,
             &key_writes,
             &bindings,
+            false,
         );
         let parts: Vec<crate::model::file_analysis::PartWrite> = key_writes
             .iter()

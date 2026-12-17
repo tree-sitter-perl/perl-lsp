@@ -47,6 +47,7 @@ impl<'a> Builder<'a> {
             })
             .chain(parts.iter().map(|(n, var)| (*n, var.clone(), None)))
             .chain(call_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()))))
+            .chain(self.alias_part_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()))))
             .collect();
         let seeds = std::mem::take(&mut self.guard_seeds);
         let main = self.syntax.main().root().ts();

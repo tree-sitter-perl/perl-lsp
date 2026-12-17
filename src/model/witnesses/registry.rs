@@ -5720,8 +5720,19 @@ impl ReducerRegistry {
                 // closed form at once, not one length per round.
                 // Only while the segment holds the head's value as it was
                 // read: past another edit it holds another list.
-                (std::mem::take(&mut on_head) && super::safe_cuts::safe_cut(super::safe_cuts::SafeCut::Append) && super::append_on_head(base, &x.hops, value.as_ref(), class_order(q)))
-                    || super::extend_in_place(base, &x.hops, value.as_ref(), x.replaces, class_order(q))
+                match x.weak {
+                    true => {
+                        let mut next = base.clone();
+                        super::extend_in_place(&mut next, &x.hops, value.as_ref(), false, class_order(q)) && {
+                            *base = crate::model::file_analysis::join(base, &next, class_order(q));
+                            true
+                        }
+                    }
+                    false => {
+                        (std::mem::take(&mut on_head) && super::safe_cuts::safe_cut(super::safe_cuts::SafeCut::Append) && super::append_on_head(base, &x.hops, value.as_ref(), class_order(q)))
+                            || super::extend_in_place(base, &x.hops, value.as_ref(), x.replaces, class_order(q))
+                    }
+                }
             } else {
                 let mut next = base.clone();
                 // A slot's writes are arms of one value: an arm no type names says
