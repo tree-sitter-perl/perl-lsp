@@ -273,3 +273,7 @@ fn a_lazy_term_is_carried_and_reads_anything() {
     assert!(show(&tys[0]).contains(r#"{"Lazy":0}"#), "carried: {}", show(&tys[0]));
     assert_eq!(show(&tys[1]), r#"{"Hopefully":"Unknown"}"#, "a read off it reads anything: {}", show(&tys[1]));
 }
+#[test]
+fn escape_through_a_computed_key_opens_the_rest() {
+    check("escape-any-key-rest", 0)
+}

@@ -2183,7 +2183,12 @@ impl Core {
                     let mut out = vec![];
                     for a in &self.read_arms(&v) {
                         match a {
-                            Arm::Hash { keys, .. } => out.extend(keys.iter().filter(|(k, _)| !self.keys.contains(&**k)).map(|(_, s)| s.n)),
+                            // a key no program text names, listed or held
+                            // by the rest
+                            Arm::Hash { keys, rest, .. } => {
+                                out.extend(keys.iter().filter(|(k, _)| !self.keys.contains(&**k)).map(|(_, s)| s.n));
+                                out.extend(rest.iter().map(|(_, r)| r.n));
+                            }
                             // every slot that may hold an index at or past the
                             // clamp: an open list's repeated part and suffix hold
                             // indexes without bound, so a layout the join
