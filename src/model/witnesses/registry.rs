@@ -1804,6 +1804,30 @@ fn recursion_name(q: &ReducerQuery) -> Option<crate::model::file_analysis::DefNa
     }
 }
 
+/// What a frame opened for `q` is the value of: `recursion_name`, and for
+/// a call's own value its callee's return. A recursion entered with other
+/// arguments than its body passes (`f(3)` reaching `f()`) closes at the
+/// inner call's frame, and that μ is the callee's return all the same.
+fn frame_name(bag: &WitnessBag, q: &ReducerQuery) -> Option<crate::model::file_analysis::DefName> {
+    use crate::model::file_analysis::{DefName, RecName};
+    recursion_name(q).or_else(|| {
+        let WitnessAttachment::Expr(_) = q.attachment else { return None };
+        bag.iter_attachment(q.attachment).find_map(|w| match &w.payload {
+            WitnessPayload::Invoke { callee: Callee::Function { local: Some(sid), .. }, .. } => {
+                let callee = WitnessAttachment::Symbol(*sid);
+                match q.context {
+                    Some(ctx) => callee.recursion_name(ctx.symbols, ctx.file),
+                    None => callee.recursion_name(&[], None),
+                }
+            }
+            WitnessPayload::Invoke { callee: Callee::Function { name, local: None, .. } | Callee::Method { name, .. }, .. } => {
+                Some(DefName::new(RecName::Returns(name.clone()), None))
+            }
+            _ => None,
+        })
+    })
+}
+
 /// What a fan-out that answers a return is the return of. A fan-out spans
 /// files, so it names no one declaration.
 fn fan_out_name(key: &FanOutKey) -> Option<crate::model::file_analysis::DefName> {
@@ -2394,7 +2418,7 @@ impl QueryState {
             ReducedValue::None => None,
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) => return result,
         };
-        self.close_pass_over(name, body, &Closing::of(q), recursion_name(q)).map_or_else(|| no_answer(q), ReducedValue::Type)
+        self.close_pass_over(name, body, &Closing::of(q), self.unknown_names.get(&name).cloned().or_else(|| recursion_name(q))).map_or_else(|| no_answer(q), ReducedValue::Type)
     }
 
     /// `result` with each unknown it names that a system has settled read
@@ -3966,7 +3990,7 @@ impl ReducerRegistry {
             let name = state.frame_names.remove(&pos);
             let result = match name {
                 Some(name) => {
-                    let result = state.solve_frame_system(self, bag, name, result, q, false, recursion_name(q)).unwrap_or_else(|v| v);
+                    let result = state.solve_frame_system(self, bag, name, result, q, false, frame_name(bag, q)).unwrap_or_else(|v| v);
                     super::solver::engine::frame_closes(name);
                     state.end_rounds(name);
                     // A frame set aside for an outer system answers its own
@@ -4074,7 +4098,7 @@ impl ReducerRegistry {
         if taint == Taint::PATH && q.attachment.asks_effects() {
             state.assumed.push((cut, memo_key.clone()));
         }
-        state.note_holder(&result, || Holder::Answer(memo_key.clone()), || recursion_name(q));
+        state.note_holder(&result, || Holder::Answer(memo_key.clone()), || frame_name(bag, q));
         let stored = state.remembered_taint(taint, cut, CutEntry::Memo(memo_key.clone()));
         state.memo.insert(memo_key, (std::sync::Arc::clone(&result), effect, stored, node));
         QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
@@ -4099,7 +4123,7 @@ impl ReducerRegistry {
     /// `solver.frame.fallback.*`): nothing is guessed in rounds.
     fn pass_rounds(&self, bag: &WitnessBag, q: &ReducerQuery, pos: u32, first: ReducedValue, state: &mut QueryState) -> ReducedValue {
         let Some(name) = state.frame_names.get(&pos).copied() else { return first };
-        match state.solve_frame_system(self, bag, name, first, q, true, recursion_name(q)) {
+        match state.solve_frame_system(self, bag, name, first, q, true, frame_name(bag, q)) {
             Ok(solved) => solved,
             Err(body) => bailed(name, body),
         }
@@ -7271,7 +7295,7 @@ impl ReducerRegistry {
             state.restore_answers_through(join, aside, false);
             return None;
         };
-        let (solved, at) = match state.solve_frame_system(self, bag, name, ReducedValue::Type(body), q, true, recursion_name(q)) {
+        let (solved, at) = match state.solve_frame_system(self, bag, name, ReducedValue::Type(body), q, true, frame_name(bag, q)) {
             Ok(ReducedValue::Type(sol)) => (true, Some(sol)),
             Ok(_) => (true, None),
             Err(body) => (
@@ -8723,7 +8747,7 @@ fn arg_writes_stated(bag: &WitnessBag, att: &WitnessAttachment) -> Option<bool> 
 fn meet_uses(bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
     let WitnessAttachment::Place(place) = q.attachment else { return v };
     let mut uses = bag.iter_attachment(&WitnessAttachment::PlaceUses(place.clone())).filter_map(|w| match &w.payload {
-        WitnessPayload::Used(needs) => Some((*needs, w.span)),
+        WitnessPayload::Used { needs, .. } => Some((*needs, w.span)),
         _ => None,
     }).peekable();
     if uses.peek().is_none() {

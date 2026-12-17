@@ -2419,6 +2419,22 @@ fn a_use_ends_at_a_call_that_may_write_its_subject() {
     assert_eq!(ret("handed").as_deref(), Some("HashRef|…"));
 }
 
+/// Hover on the operand of a use shows what the use demands of it: the
+/// program dies there on anything else. A write the use's statement makes
+/// (`$x->[0] = 1`) is not part of the answer, and the "may die" verdict
+/// still reads the value that flows in.
+#[test]
+fn hover_on_a_use_operand_shows_what_the_use_demands() {
+    let src = "sub f {\n    my ($r, $c) = @_;\n    for my $e (@{$r}) { $c->($e) }\n    my $x = [];\n    $x->[0] = 'a';\n}\n";
+    let fa = build_fa(src);
+    let hover = |row, column| fa.hover_info(Point::new(row, column), src, None).unwrap_or_default();
+    assert!(hover(2, 17).contains("ArrayRef"), "{}", hover(2, 17));
+    assert!(hover(2, 24).contains("CodeRef"), "{}", hover(2, 24));
+    assert!(hover(4, 4).contains("Sequence&lt;>"), "{}", hover(4, 4));
+    // The declaration reads what flows in: nothing is known of `$r` there.
+    assert!(!hover(1, 8).contains("ArrayRef"), "{}", hover(1, 8));
+}
+
 /// A bare block runs where it stands: a write in it is what follows sees,
 /// and a block whose body leaves ends the sub as its statements do.
 #[test]
