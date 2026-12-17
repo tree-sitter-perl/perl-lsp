@@ -451,15 +451,18 @@ fn a_shape_grown_from_a_pass_is_still_the_pass() {
     let stands = either.standing(&Unordered).expect("stands");
     assert!(!stands.names_a_pass(), "{stands:?}");
     // A list that may be a pass spreads as far as the pass is solved, never
-    // as one value held by the pass's name.
-    use crate::model::file_analysis::{ListForm, Seq};
+    // as one value held by the pass's name; a pass not solved at all gives
+    // any number of values, alone or as an arm.
+    use crate::model::file_analysis::{Held, ListForm, Seq};
     let values = |slots: &[InferredType]| InferredType::Sequence(Seq::tuple(slots.to_vec().into(), ListForm::Values));
     let one = values(&[InferredType::Numeric]);
     let InferredType::Sequence(seq) = &one else { unreachable!() };
-    let unsolved = InferredType::Union(UnionArms(vec![one.clone(), InferredType::pending(7, None)]));
-    assert_eq!(unsolved.spread(&Unordered).as_ref(), Some(seq));
     assert_eq!(InferredType::pending(7, Some(one.clone())).spread(&Unordered).as_ref(), Some(seq));
-    assert_eq!(InferredType::pending(7, None).spread(&Unordered), None);
+    let any = Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], Vec::new(), ListForm::Values);
+    assert_eq!(InferredType::pending(7, None).spread(&Unordered), Some(any.clone()));
+    let unsolved = InferredType::Union(UnionArms(vec![one.clone(), InferredType::pending(7, None)]));
+    let spread = unsolved.spread(&Unordered).expect("an arm that may be a list spreads");
+    assert!(!spread.is_exact(), "{spread:?}");
 }
 
 /// A part several reads deep (`$n = $n->{a}{b}` round a loop) is the

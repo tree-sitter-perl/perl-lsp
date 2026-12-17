@@ -8656,12 +8656,7 @@ enum SendGap {
 
 /// Whether `t` is, or has an arm that is, a name the solver holds bare.
 fn holds_solver_name(t: &InferredType) -> bool {
-    let held = |a: &InferredType| matches!(a, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && super::solver::engine::solves(*pass));
-    match t {
-        InferredType::Union(arms) => arms.iter().any(held),
-        InferredType::Optional(inner) | InferredType::Open(inner) | InferredType::Hopefully(inner) => holds_solver_name(inner),
-        t => held(t),
-    }
+    t.holds_solver_name()
 }
 
 /// What a read into `t` reads, as `InferredType::into_so_far`, except a
