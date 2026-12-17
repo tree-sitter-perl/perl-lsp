@@ -20,6 +20,16 @@ use crate::index::module_index::CachedModule;
 /// read back by the landing that locates the file (`load_dependency_row`).
 pub const DEPENDENCY_SOURCE: &str = "dependency";
 
+/// How much a row of `source` solves where it is written: a dependency's
+/// row keeps its equations (`SurfaceDepth::of_dependency`), every other
+/// tier's is solved.
+pub fn surface_depth_of_source(source: &str) -> crate::model::surface::SurfaceDepth {
+    match source {
+        DEPENDENCY_SOURCE => crate::model::surface::SurfaceDepth::of_dependency(),
+        _ => crate::model::surface::SurfaceDepth::Solved,
+    }
+}
+
 mod blob;
 pub use blob::*;
 mod conn;

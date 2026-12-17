@@ -216,24 +216,32 @@ pub(crate) fn unzstd(blob: &[u8]) -> Option<Vec<u8>> {
 /// and re-serve the degraded blob every session (H8). Refusing it here means
 /// no writer has to remember the check.
 pub fn encode_analysis(fa: &FileAnalysis) -> Option<EncodedAnalysis> {
-    encode_analysis_projected(fa).map(|(enc, _)| enc)
+    encode_analysis_projected(fa, crate::model::surface::SurfaceDepth::Solved).map(|(enc, _)| enc)
 }
 
 /// `encode_analysis`, handing back the surface it projected for the row's
 /// stamp and its persisted surface, for a caller that records the same
 /// projection in the freshness index rather than projecting a second time.
-pub fn encode_analysis_projected(fa: &FileAnalysis) -> Option<(EncodedAnalysis, crate::model::surface::Surface)> {
+/// At `SurfaceDepth::Equations` nothing is solved: no conclusions are baked
+/// and the surface states structure only.
+pub fn encode_analysis_projected(
+    fa: &FileAnalysis,
+    depth: crate::model::surface::SurfaceDepth,
+) -> Option<(EncodedAnalysis, crate::model::surface::Surface)> {
     if fa.degraded {
         return None;
     }
-    let enc = encode_whole(fa);
+    let enc = encode_whole(fa, depth);
     if enc.is_none() {
         log::warn!("Failed to encode an analysis; its prior row, if any, stays");
     }
     enc
 }
 
-fn encode_whole(fa: &FileAnalysis) -> Option<(EncodedAnalysis, crate::model::surface::Surface)> {
+fn encode_whole(
+    fa: &FileAnalysis,
+    depth: crate::model::surface::SurfaceDepth,
+) -> Option<(EncodedAnalysis, crate::model::surface::Surface)> {
     // Split off the bag by value: `bincode` has no field-skipping hook, so
     // the alternative is serializing a clone of the whole analysis. The bag
     // goes back before this returns, so `fa` is observably unchanged.
@@ -257,20 +265,22 @@ fn encode_whole(fa: &FileAnalysis) -> Option<(EncodedAnalysis, crate::model::sur
     // Escape hatch and A/B control, same shape as `PERL_LSP_PD_NO_COMBINE`:
     // a new cost on the persist path should be switchable off without a
     // rebuild, so its price can be measured rather than argued about.
-    let conclusions = if crate::model::witnesses::bake_disabled() {
+    let conclusions = if crate::model::witnesses::bake_disabled()
+        || depth == crate::model::surface::SurfaceDepth::Equations
+    {
         Vec::new()
     } else {
-    bake_conclusions_blob(fa, &bag)
+        bake_conclusions_blob(fa, &bag)
     };
     // ONE projection, used for both the stamp and the persisted surface: the
     // row's stamp, its map, and the surface a warm lane will record all
     // describe one state by construction rather than by three callers
     // agreeing.
-    let projected = crate::model::surface::Surface::project(fa);
+    let projected = crate::model::surface::Surface::project_at(fa, depth);
     // The persist path shares one answer memo between the bake and the
     // projections (`index_perl`); under the equivalence net both are asked
     // again with a memo open and with none, and must not tell them apart.
-    if crate::model::witnesses::fold_memo_equiv_enabled() {
+    if crate::model::witnesses::fold_memo_equiv_enabled() && depth == crate::model::surface::SurfaceDepth::Solved {
         check_shared_memo_equiv(fa, &bag, &projected);
     }
     let source_fingerprint = crate::model::surface::surface_fingerprint(&projected);
@@ -974,7 +984,8 @@ pub fn save_to_db_projected(
         return Ok((true, None));
     }
     // No encoding (degraded, or the codec failed): the prior row stays.
-    let Some((blob, projected)) = encode_analysis_projected(&cached.analysis) else {
+    let depth = super::surface_depth_of_source(source);
+    let Some((blob, projected)) = encode_analysis_projected(&cached.analysis, depth) else {
         return Ok((false, None));
     };
     let seeds = cached.analysis.row_seeds();

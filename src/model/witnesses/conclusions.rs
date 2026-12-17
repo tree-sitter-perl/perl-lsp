@@ -630,6 +630,14 @@ pub fn not_local_disabled() -> bool {
     *OFF.get_or_init(|| std::env::var("PERL_LSP_NO_NOT_LOCAL").is_ok())
 }
 
+/// `PERL_LSP_EAGER_DEPS`: a dependency is solved where it lands (its
+/// members' returns projected, its conclusions baked), as before demand
+/// solving. The kill switch and the A/B control.
+pub fn eager_deps() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PERL_LSP_EAGER_DEPS").is_some())
+}
+
 /// Is baking switched off?
 ///
 /// ONE speller, because there are TWO producers of a conclusions row — the
