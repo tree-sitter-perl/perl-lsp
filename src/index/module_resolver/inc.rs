@@ -74,7 +74,10 @@ pub(crate) fn land_module(
         Some(providers) => persist_providers(rows, providers),
         None => (false, Default::default()),
     };
-    let returned = whole.as_ref().map(|w| returned_classes(w, &mut surfaces)).unwrap_or_default();
+    let returned = match (&whole, crate::model::witnesses::eager_deps()) {
+        (Some(w), true) => returned_classes(w, &mut surfaces),
+        _ => Vec::new(),
+    };
     let stored = core.land_providers(module_name, whole.clone(), persisted, surfaces, strip, map_gen, PlacedAs::Identity, parse.door());
     core.place_members(map, module_name, &located, map_gen);
     Landing { whole, stored, returned }
@@ -123,7 +126,10 @@ pub(crate) fn land_file(
         return Landing::default();
     };
     let (persisted, mut surfaces) = persist_providers(rows, &whole);
-    let returned = returned_classes(&whole, &mut surfaces);
+    let returned = match crate::model::witnesses::eager_deps() {
+        true => returned_classes(&whole, &mut surfaces),
+        false => Vec::new(),
+    };
     let stored = core.land_providers(first, Some(whole.clone()), persisted, surfaces, strip, map_gen, *first_as, parse.door());
     for (name, placed_as) in rest {
         core.place_name(path, name, *placed_as, 0, map_gen);
@@ -133,8 +139,10 @@ pub(crate) fn land_file(
 
 /// What one landing hands its caller: the whole copies (what a descent
 /// reads — the strip drops the bag; `None` for a restamp, whose descent was
-/// asked when it first landed), the stored ones, and the classes the landed
-/// files' callables return (`Surface::returned_classes`).
+/// asked when it first landed), the stored ones, and, under
+/// `PERL_LSP_EAGER_DEPS` only, the classes the landed files' callables
+/// return (`Surface::returned_classes`). Otherwise a returned class is asked
+/// by the read that reaches it (`ModuleIndex::settled`).
 #[derive(Default)]
 pub(crate) struct Landing {
     pub(crate) whole: Option<Providers>,

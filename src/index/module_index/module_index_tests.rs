@@ -3547,12 +3547,60 @@ fn a_gather_names_what_it_read_before_it_landed() {
     assert!(found, "the gather asked for it, so it landed");
     assert!(pending.is_empty());
 
-    let (_, pending) = idx.collect_pending(|| idx.get_cached("Not::Installed"));
-    assert_eq!(pending, vec!["Not::Installed".to_string()]);
-    idx.wait_idle();
     let (missing, pending) = idx.collect_pending(|| idx.get_cached("Not::Installed"));
     assert!(missing.is_none());
-    assert!(pending.is_empty(), "a name answered as missing leaves nothing partial");
+    assert!(pending.is_empty(), "a name the map places nowhere is missing, not partial");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A class a dependency's sub returns lands when a read reaches it, not when
+/// the dependency lands: `settled` re-runs the read once the resolver answers
+/// the names it missed.
+#[test]
+fn a_returned_class_lands_when_a_read_reaches_it() {
+    use crate::util::canonical_path::CanonicalPath;
+    let base = std::env::temp_dir().join(format!("pl-demand-descent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("lib")).unwrap();
+    std::fs::create_dir_all(base.join("proj")).unwrap();
+    let base = CanonicalPath::resolve(base).into_path_buf();
+    std::fs::write(base.join("lib").join("Maker.pm"), "package Maker;\nsub make { return Made->new }\n1;\n").unwrap();
+    std::fs::write(
+        base.join("lib").join("Made.pm"),
+        "package Made;\nsub new { bless {}, shift }\nsub name { my ($self) = @_; return Made->new }\n1;\n",
+    )
+    .unwrap();
+
+    let idx = ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[base.join("lib")]);
+    idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
+    idx.wait_idle();
+
+    let src = "use Maker;\nmy $n = Maker->make->name;\n1;\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    idx.request_demand_of(&fa);
+    idx.wait_idle();
+    assert!(idx.get_cached("Maker").is_some());
+    let eager = crate::model::witnesses::eager_deps();
+    assert_eq!(
+        idx.get_cached("Made").is_some(),
+        eager,
+        "landing Maker descends into the class its sub returns only under PERL_LSP_EAGER_DEPS"
+    );
+
+    let read = || fa.inferred_type_via_bag_ctx("$n", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
+    if !eager {
+        let (first, pending) = idx.collect_pending(read);
+        assert_eq!(first, None, "before Made lands the read has no answer");
+        assert_eq!(pending, vec!["Made".to_string()], "and it names what it missed");
+    }
+    let answer = idx.settled(read);
+    assert_eq!(answer, Some(InferredType::ClassName("Made".into())), "the read asked for Made and re-ran once it landed");
+    assert!(idx.get_cached("Made").is_some());
 
     let _ = std::fs::remove_dir_all(&base);
 }

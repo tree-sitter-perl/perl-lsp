@@ -220,6 +220,7 @@ pub(crate) use file_records::{FileRecords, PlacedAs};
 mod gated_views;
 mod lookup;
 mod queries;
+pub(crate) use queries::SETTLE_MAX_ROUNDS;
 mod registration;
 use registration::EnrichedEntry;
 pub use registration::{SweepAnswerGuard, SweepMemoGuard, SweepProbeGuard, SweepProviderGuard};
