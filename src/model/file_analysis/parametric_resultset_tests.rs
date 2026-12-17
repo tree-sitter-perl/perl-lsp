@@ -1562,6 +1562,21 @@ fn search_rs_is_the_resultset() {
     assert_eq!(type_after(&src, &fa, "my $r =", "$r"), users_rs());
 }
 
+/// The one-row verbs answer a row, `count` a number, and `page` / `slice`
+/// a resultset like the receiver: declared, never solved from the body.
+#[test]
+fn one_row_verbs_count_and_paging_are_declared() {
+    let body = "my $f = $rs->find(1);\nmy $o = $rs->first;\nmy $one = $rs->single;\nmy $x = $rs->next;\n\
+                my $c = $rs->create({ name => 'x' });\nmy $n = $rs->count;\nmy $p = $rs->page(2);\nmy $l = $rs->slice(0, 9);\n1;\n";
+    let (src, fa) = demand_fixture(body);
+    for (needle, var) in [("my $f", "$f"), ("my $o", "$o"), ("my $one", "$one"), ("my $x", "$x"), ("my $c", "$c")] {
+        assert_eq!(type_after(&src, &fa, needle, var), users_row(), "{var}");
+    }
+    assert_eq!(type_after(&src, &fa, "my $n", "$n"), Some(InferredType::Numeric));
+    assert_eq!(type_after(&src, &fa, "my $p", "$p"), users_rs());
+    assert_eq!(type_after(&src, &fa, "my $l", "$l"), users_rs());
+}
+
 /// A class installed nowhere states nothing: without `DBIx::Class::ResultSet`
 /// indexed, the verbs' arms have no home.
 #[test]

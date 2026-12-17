@@ -429,6 +429,16 @@ impl WitnessAttachment {
         )
     }
 
+    /// Does this attachment state a callable's contract (what it returns,
+    /// how it ends), which a declaration can answer in place of its body?
+    pub fn states_a_contract(&self) -> bool {
+        self.asks_effects()
+            || matches!(
+                self,
+                WitnessAttachment::Symbol(_) | WitnessAttachment::Member { aspect: MemberAspect::Returns, .. }
+            )
+    }
+
     /// Does this attachment answer what a callable returns? A cross-file
     /// fan-out asking it, reached again on its own path, answers its name
     /// (`fan_out_node`): the callable calling itself across files.

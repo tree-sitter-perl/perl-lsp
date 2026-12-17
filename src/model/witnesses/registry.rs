@@ -5359,6 +5359,20 @@ impl ReducerRegistry {
         q: &ReducerQuery,
         state: &mut QueryState,
     ) -> Vec<Witness> {
+        // A declared contract (a plugin's override) that answers is the
+        // answer: the callable's body is not read, so it is never solved. A
+        // demand arm the override leaves out is no claim, and the body
+        // answers (`docs/adr/plugin-system.md` §Type overrides).
+        if q.attachment.states_a_contract() {
+            let declared: Vec<&Witness> = bag.iter_attachment(q.attachment).filter(|w| w.source.is_override()).collect();
+            if !declared.is_empty() {
+                let sole = declared.len() == 1;
+                let answer = self.materialize_raw(bag, q, state, declared, sole);
+                if self.reduce_materialized(&answer, q) != ReducedValue::None {
+                    return answer;
+                }
+            }
+        }
         // A variable written N times would otherwise cost N on every read of
         // it, and a chain of `$x = $x->m` reads it once per write.
         let point = (q.attachment.is_temporal() && !live_window_disabled()).then(|| q.point()).flatten();

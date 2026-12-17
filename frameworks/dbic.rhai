@@ -91,10 +91,14 @@ fn meta_methods() {
 // its MRO (a custom resultset inherits them; one that redefines `search`
 // answers for itself). In list demand `search` / `all` / `populate` yield the
 // rows; in scalar demand `search` is a same-row resultset, `all` the row count
-// and `populate` an arrayref of the rows it created.
+// and `populate` an arrayref of the rows it created. The one-row verbs answer
+// a row of the receiver's class and `page` / `slice` a resultset like it.
+// Declared, these answers are what a reader gets without the resultset's own
+// body being solved.
 fn overrides() {
     let rs = "DBIx::Class::ResultSet";
-    let rows = #{ Operator: #{ ListOf: #{ Operator: #{ RowOf: "Receiver" } } } };
+    let row = #{ Operator: #{ RowOf: "Receiver" } };
+    let rows = #{ Operator: #{ ListOf: row } };
     [
         #{ target: #{ Method: #{ class: rs, name: "search" } },
            return_type: #{ ByDemand: #{ list: rows, scalar: "Receiver" } },
@@ -108,6 +112,30 @@ fn overrides() {
         #{ target: #{ Method: #{ class: rs, name: "populate" } },
            return_type: #{ ByDemand: #{ list: rows, scalar: #{ Concrete: "ArrayRef" } } },
            reason: "populate yields the created rows in list context, an arrayref of them in scalar" },
+        #{ target: #{ Method: #{ class: rs, name: "find" } },
+           return_type: row,
+           reason: "find is one row of the resultset" },
+        #{ target: #{ Method: #{ class: rs, name: "first" } },
+           return_type: row,
+           reason: "first is the resultset's first row" },
+        #{ target: #{ Method: #{ class: rs, name: "single" } },
+           return_type: row,
+           reason: "single is the one row the condition matches" },
+        #{ target: #{ Method: #{ class: rs, name: "next" } },
+           return_type: row,
+           reason: "next is the resultset's next row" },
+        #{ target: #{ Method: #{ class: rs, name: "create" } },
+           return_type: row,
+           reason: "create is the row it inserted" },
+        #{ target: #{ Method: #{ class: rs, name: "count" } },
+           return_type: #{ Concrete: "Numeric" },
+           reason: "count is a number" },
+        #{ target: #{ Method: #{ class: rs, name: "page" } },
+           return_type: "Receiver",
+           reason: "page is a same-row resultset" },
+        #{ target: #{ Method: #{ class: rs, name: "slice" } },
+           return_type: "Receiver",
+           reason: "slice is a same-row resultset" },
     ]
 }
 
