@@ -349,9 +349,7 @@ fn loops_that_grow_what_they_hold() {
         // term-algebra thread.
         ("push_copy", "Sequence<Numeric, Sequence<Numeric|…, μT1. Sequence<Numeric|…, T1…>|……>…>"),
         // `push @a, \@a while ...`: the list holds references to itself.
-        // TODO(guarded-reference): the self-reference reads the top until a
-        // cycle through a reference solves to its μ.
-        ("push_self", "Sequence<unknown, μT1. Sequence<unknown, T1…>|……>"),
+        ("push_self", "Sequence<μT1. Sequence<T1, unknown…>|…, μT2. Sequence<T1, T2…>|……>"),
         // A slot written with a reference to its own list holds the list.
         ("self_ref_array", "Sequence<μT1. Sequence<T1, Numeric|…, unknown…>|…, Numeric|…, unknown…>"),
         // Each loop leaves what it adds: the innermost every key, the
