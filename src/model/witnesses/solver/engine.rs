@@ -67,6 +67,9 @@ pub enum AuxOp {
     /// may be answers (`SendCall::cases`), and the top where the receiver
     /// may be a value nothing types.
     Send(Box<SendCall>),
+    /// A reference taken to the base (`\@a`, `\%h` when `hash`): the same
+    /// container held by reference.
+    Reference { hash: bool },
 }
 
 /// A call whose receiver the solver holds by name. Its cases are filled
@@ -194,6 +197,11 @@ impl Drop for Scope {
                 d.remove(n);
             }
             if d.len() != before {
+                // A question closes every name it opened (`system` takes each
+                // set-aside equation whose names all lie in a solved system).
+                if cfg!(any(test, debug_assertions)) && !std::thread::panicking() {
+                    panic!("a question ended with a frame still set aside");
+                }
                 crate::util::ghost_stats::count("solver.deferred.unclosed");
                 crate::util::ghost_stats::count_for_file("solver.deferred.unclosed", 1);
             }
@@ -204,6 +212,9 @@ impl Drop for Scope {
             let before = a.len();
             a.retain(|k, _| !(*k >= first && *k < last));
             if a.len() != before {
+                if cfg!(any(test, debug_assertions)) && !std::thread::panicking() {
+                    panic!("a question ended with an aux unknown unsolved");
+                }
                 crate::util::ghost_stats::count("solver.aux.unclosed");
                 crate::util::ghost_stats::count_for_file("solver.aux.unclosed", 1);
             }
@@ -296,7 +307,7 @@ fn aux_names(a: &Aux) -> Vec<u32> {
             n.extend(call.args.iter().flat_map(InferredType::passes_named));
             n.extend(call.cases.iter().filter_map(|(_, t)| t.as_ref()).flat_map(InferredType::passes_named));
         }
-        AuxOp::Extend { value: None, .. } | AuxOp::Project(_) => {}
+        AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
     n
 }
@@ -339,6 +350,7 @@ pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
         AuxOp::Extend { .. } => "solver.aux.extend",
         AuxOp::Project(_) => "solver.aux.project",
         AuxOp::Send(_) => "solver.aux.send",
+        AuxOp::Reference { .. } => "solver.aux.reference",
     });
     AUX.with(|a| a.borrow_mut().insert(name, Aux { base, op }));
     InferredType::pending(name, None)
@@ -409,7 +421,7 @@ pub fn system_sends(name: u32, body: &InferredType) -> (Vec<(u32, SendCall)>, Re
                     call.args.iter().for_each(|t| receivers_in(t, &mut receivers));
                     sends.push((*k, *call));
                 }
-                AuxOp::Extend { value: None, .. } | AuxOp::Project(_) => {}
+                AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
             }
         }
         if let Some(b) = DEFERRED.with(|d| d.borrow().get(k).cloned()) {
@@ -453,6 +465,45 @@ pub fn set_send_cases(name: u32, cases: Vec<(String, Option<InferredType>)>) {
     });
 }
 
+/// Read each closed name of `passes` as its value in every equation still
+/// set aside (a deferred frame's body, an aux's terms): a name closes once,
+/// and an equation that outlives it would name a pass no system solves.
+/// `close` reads the closed names in a batch of terms.
+pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&InferredType]) -> Vec<InferredType>) {
+    let names = |t: &InferredType| t.passes_named().iter().any(|p| passes.iter().any(|(q, _)| q == p));
+    let read = |terms: &mut [&mut InferredType]| {
+        let at: Vec<usize> = (0..terms.len()).filter(|&i| names(terms[i])).collect();
+        if at.is_empty() {
+            return;
+        }
+        let now = close(&at.iter().map(|&i| &*terms[i]).collect::<Vec<_>>());
+        for (i, t) in at.into_iter().zip(now) {
+            *terms[i] = t;
+        }
+    };
+    DEFERRED.with(|d| {
+        for body in d.borrow_mut().values_mut() {
+            read(&mut [body]);
+        }
+    });
+    AUX.with(|a| {
+        for aux in a.borrow_mut().values_mut() {
+            let Aux { base, op } = aux;
+            let mut terms: Vec<&mut InferredType> = vec![base];
+            match op {
+                AuxOp::Extend { value: Some(v), .. } => terms.push(v),
+                AuxOp::Send(call) => {
+                    let SendCall { args, cases, .. } = &mut **call;
+                    terms.extend(args.iter_mut());
+                    terms.extend(cases.iter_mut().filter_map(|(_, t)| t.as_mut()));
+                }
+                AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
+            }
+            read(&mut terms);
+        }
+    });
+}
+
 /// The equation a frame set aside for a later system was given.
 pub fn deferred_body(name: u32) -> Option<InferredType> {
     DEFERRED.with(|d| d.borrow().get(&name).cloned())
@@ -461,17 +512,25 @@ pub fn deferred_body(name: u32) -> Option<InferredType> {
 /// The unknowns of the system of frame `name`.
 pub fn system(name: u32, body: &InferredType) -> Vec<u32> {
     let live = live_unknowns();
-    // The unknowns of this system: reached from the body, and every live
-    // one whose names are all of the system (a remembered answer may hold
-    // one the body no longer reaches).
+    // The unknowns of this system: reached from the body, and the largest
+    // set of live ones whose names all lie in the system (a remembered
+    // answer may hold one the body no longer reaches). Largest, so two
+    // that name each other (a call's case holding an operation on the
+    // call) come in together; of those, the ones that hold the system.
     let mut inside: Vec<u32> = aux_reached(body);
+    let mut cand: Vec<&(u32, Vec<u32>)> = live.iter().filter(|(k, ns)| !ns.is_empty() && !inside.contains(k)).collect();
+    loop {
+        let before = cand.len();
+        let keys: Vec<u32> = cand.iter().map(|(k, _)| *k).collect();
+        cand.retain(|(_, ns)| ns.iter().all(|n| *n == name || inside.contains(n) || keys.contains(n)));
+        if cand.len() == before {
+            break;
+        }
+    }
     loop {
         let before = inside.len();
-        for (k, ns) in &live {
-            if inside.contains(k) {
-                continue;
-            }
-            if !ns.is_empty() && ns.iter().all(|n| *n == name || inside.contains(n)) {
+        for (k, ns) in &cand {
+            if !inside.contains(k) && ns.iter().any(|n| *n == name || inside.contains(n)) {
                 inside.push(*k);
             }
         }
@@ -602,6 +661,10 @@ pub fn document(eqs: &[Equation<'_>]) -> Result<Value, Unspelled> {
                     AuxOp::Project(step) => json!({ "project": {
                         "base": base,
                         "step": serde_json::to_value(step).map_err(|err| Unspelled::Refused(err.to_string()))?,
+                    }}),
+                    AuxOp::Reference { hash } => json!({ "project": {
+                        "base": base,
+                        "step": { "Reference": { "hash": hash } },
                     }}),
                     AuxOp::Send(call) => {
                         let mut arms = Vec::new();
@@ -840,6 +903,8 @@ mod tests {
             assert_eq!(one_values_hold(&[(8, None), (7, outer.clone())]), holds, "{outer:?}");
             // checked once: the assumption is gone
             assert!(one_values_hold(&[(7, outer)]));
+            // the outer system solves the frame set aside for it
+            forget_aux(&[8]);
         }
     }
 }

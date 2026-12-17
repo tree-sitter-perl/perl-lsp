@@ -697,6 +697,9 @@ fn proj_step(v: &Value) -> PStep {
         let flag = |k: &str| a[k].as_bool().unwrap_or(false);
         return PStep::Admits(Needs { rep, strings: flag("strings"), undef, objects: flag("objects") });
     }
+    if let Some(r) = v.get("Reference") {
+        return PStep::Reference(r.get("hash").and_then(|h| h.as_bool()).unwrap_or(false));
+    }
     if let Some(d) = v.get("Deref") {
         return PStep::Deref(d.get("hash").and_then(|h| h.as_bool()).unwrap_or(false));
     }

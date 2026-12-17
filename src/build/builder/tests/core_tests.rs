@@ -1187,7 +1187,7 @@ fn shift_consumes_the_argument_window() {
     assert_eq!(class("$late", 7), None, "a conditional shift opens the window");
     assert_eq!(class("$s", 10).as_deref(), Some("Foo"));
     assert_eq!(class("$x", 10), None, "an anon sub has its own @_");
-    assert!(fa.sub_return_type_at_arity("greet", None).is_none(), "greet returns arg 1, not Foo");
+    assert_eq!(fa.sub_return_type_at_arity("greet", None), Some(InferredType::Unknown), "greet returns arg 1, not Foo");
 }
 
 /// A sub body shares its Sub scope whether the sub is named or anonymous:

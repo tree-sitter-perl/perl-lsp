@@ -25,7 +25,7 @@ fn narrow_block_if_isa() {
     // After the block: widened back (untyped param → None).
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(6, 4)),
-        None,
+        Some(InferredType::Unknown),
         "narrowing does not leak past the block",
     );
 }
@@ -97,7 +97,7 @@ fn narrow_block_form_without_exit_narrows_nothing_after() {
         ("package P;\nsub f {\n    my ($x, $y) = @_;\n    unless ($x->isa('Widget')) { return if $y; }\n    $x->layout;\n}", "a conditional exit"),
     ] {
         let row = src.lines().position(|l| l.contains("$x->layout")).unwrap();
-        assert_eq!(fa_type_at(src, "$x", Point::new(row, 4)), None, "{why}");
+        assert_eq!(fa_type_at(src, "$x", Point::new(row, 4)), Some(InferredType::Unknown), "{why}");
     }
 }
 
@@ -130,7 +130,7 @@ fn narrow_after_a_chain_follows_the_one_arm_that_falls_through() {
     for (chain, why) in nothing {
         let src = format!("package P;\nsub f {{\n    my ($x, $y) = @_;\n    {chain}\n    $x->layout;\n}}");
         let row = src.lines().position(|l| l.contains("$x->layout")).unwrap();
-        assert_eq!(fa_type_at(&src, "$x", Point::new(row, 4)), None, "{why}");
+        assert_eq!(fa_type_at(&src, "$x", Point::new(row, 4)), Some(InferredType::Unknown), "{why}");
     }
 }
 
@@ -159,7 +159,7 @@ fn narrow_looks_through_a_bare_block() {
     for (chain, why) in nothing {
         let src = src_of(chain);
         let row = src.lines().position(|l| l.contains("$x->layout")).unwrap();
-        assert_eq!(fa_type_at(&src, "$x", Point::new(row, 4)), None, "{why}");
+        assert_eq!(fa_type_at(&src, "$x", Point::new(row, 4)), Some(InferredType::Unknown), "{why}");
     }
     // The rest of a bare block is narrowed by a guard inside it.
     let src = "package P;\nsub f {\n    my ($x) = @_;\n    {\n        return unless $x->isa('Widget');\n        $x->layout;\n    }\n}";
@@ -195,7 +195,7 @@ fn narrow_after_a_loop_whose_body_always_leaves() {
     for (chain, why) in nothing {
         let src = src_of(chain);
         let row = src.lines().position(|l| l.contains("$x->layout")).unwrap();
-        assert_eq!(fa_type_at(&src, "$x", Point::new(row, 4)), None, "{why}");
+        assert_eq!(fa_type_at(&src, "$x", Point::new(row, 4)), Some(InferredType::Unknown), "{why}");
     }
 }
 
@@ -252,7 +252,7 @@ fn narrow_negative_else_not_applied() {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(6, 8)),
-        None,
+        Some(InferredType::Unknown),
         "else-branch is not narrowed (negative polarity, deferred)",
     );
 }
@@ -265,7 +265,7 @@ fn narrow_negated_guard_skips_then_block() {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(4, 8)),
-        None,
+        Some(InferredType::Unknown),
         "negated guard does not positively narrow its block",
     );
 }
@@ -693,7 +693,7 @@ fn negative_isa_else_stays_wide() {
     assert_eq!(invocant_class_of(&fa, "a").as_deref(), Some("Foo"));
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(6, 16)),
-        None,
+        Some(InferredType::Unknown),
         "isa else has no positive target — stays wide, not Undef",
     );
 }
@@ -735,7 +735,7 @@ fn narrow_elsif_else_isa_stays_wide() {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(8, 16)),
-        None,
+        Some(InferredType::Unknown),
         "isa has no positive complement — elsif else stays wide",
     );
 }
@@ -1361,12 +1361,12 @@ fn a_guard_narrows_every_arm_it_decides() {
     let at_y = |row, column| fa.inferred_type_via_bag("$y", Point::new(row, column));
     let foo = Some(InferredType::ClassName("Foo".into()));
     assert_eq!(at(3, 29), foo, "the branch a ternary takes when the guard holds");
-    assert_eq!(at(3, 38), None, "isa has no complement: the other branch stays wide");
+    assert_eq!(at(3, 38), Some(InferredType::Unknown), "isa has no complement: the other branch stays wide");
     assert_eq!(at_y(4, 31), Some(InferredType::Undef), "the branch taken when `defined` fails");
     assert_eq!(at(5, 30), foo, "the right of `&&`");
     assert_eq!(at_y(6, 26), Some(InferredType::Undef), "the right of `||` runs where the guard fails");
     assert_eq!(at(7, 24), foo, "the right of `and`");
-    assert_eq!(at(8, 4), None, "nothing after");
+    assert_eq!(at(8, 4), Some(InferredType::Unknown), "nothing after");
 }
 
 #[test]
@@ -1385,9 +1385,9 @@ fn a_loop_guard_narrows_its_body() {
         "an until body runs where the guard fails",
     );
     assert_eq!(at(5, 4), foo, "a statement a while modifier repeats");
-    assert_eq!(at(6, 9), None, "a do block runs before its first test");
+    assert_eq!(at(6, 9), Some(InferredType::Unknown), "a do block runs before its first test");
     assert_eq!(at(7, 46), foo, "a C-style for body");
-    assert_eq!(at(8, 4), None, "nothing after: `last` leaves with the guard unchanged");
+    assert_eq!(at(8, 4), Some(InferredType::Unknown), "nothing after: `last` leaves with the guard unchanged");
 }
 
 #[test]
@@ -1398,12 +1398,12 @@ fn a_failed_conjunction_proves_nothing_about_either_side() {
         "package P;\nsub f {\n    my ($x, $y) = @_;\n    if (defined($x) && $y) { 1 } else { my $e = $x; }\n    my $t = (defined($x) && $y) ? 1 : $x;\n    (defined($x) && $y) || print $x;\n    unless (defined($x) and $y) { my $u = $x; }\n    if (!(defined($x) && $y)) { my $n = $x; }\n    return if (defined($x) && $y eq 'f');\n    my $after = $x;\n}",
     );
     let at = |row, column| fa.inferred_type_via_bag("$x", Point::new(row, column));
-    assert_eq!(at(3, 50), None, "the else of a conjunction");
-    assert_eq!(at(4, 38), None, "the false arm of a ternary on a conjunction");
-    assert_eq!(at(5, 33), None, "the right of `||` after a conjunction");
-    assert_eq!(at(6, 43), None, "the body of `unless` on an `and`");
-    assert_eq!(at(7, 41), None, "a negated conjunction");
-    assert_eq!(at(9, 16), None, "after `return if (defined($x) && ...)`");
+    assert_eq!(at(3, 50), Some(InferredType::Unknown), "the else of a conjunction");
+    assert_eq!(at(4, 38), Some(InferredType::Unknown), "the false arm of a ternary on a conjunction");
+    assert_eq!(at(5, 33), Some(InferredType::Unknown), "the right of `||` after a conjunction");
+    assert_eq!(at(6, 43), Some(InferredType::Unknown), "the body of `unless` on an `and`");
+    assert_eq!(at(7, 41), Some(InferredType::Unknown), "a negated conjunction");
+    assert_eq!(at(9, 16), Some(InferredType::Unknown), "after `return if (defined($x) && ...)`");
 }
 
 #[test]
@@ -1414,10 +1414,10 @@ fn a_failed_disjunction_proves_both_sides_false() {
         "package P;\nsub f {\n    my ($x, $y) = @_;\n    if (defined($x) || defined($y)) { my $o = $x; } else { my $e = $x; my $f = $y; }\n    return if !defined($x) or !defined $y;\n    my $after = $x;\n}",
     );
     let at = |var, row, column| fa.inferred_type_via_bag(var, Point::new(row, column));
-    assert_eq!(at("$x", 3, 47), None, "a disjunction that holds proves no side");
+    assert_eq!(at("$x", 3, 47), Some(InferredType::Unknown), "a disjunction that holds proves no side");
     assert_eq!(at("$x", 3, 67), Some(InferredType::Undef), "the else of `||`: $x undef");
     assert_eq!(at("$y", 3, 78), Some(InferredType::Undef), "the else of `||`: $y undef");
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), None, "untyped param: strip leaves it wide");
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), Some(InferredType::Unknown), "untyped param: strip leaves it wide");
 }
 
 #[test]
@@ -1640,7 +1640,7 @@ fn type_check_function_narrows_its_arm() {
         "package P;\nuse Types::Standard qw(is_ArrayRef);\nsub f {\n    my ($x) = @_;\n    if (is_ArrayRef($x)) {\n        my $v = $x;\n    }\n    my $w = $x;\n}",
     );
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), Some(InferredType::ArrayRef));
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(7, 13)), None, "the arm's narrowing stays in the arm");
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(7, 13)), Some(InferredType::Unknown), "the arm's narrowing stays in the arm");
 }
 
 #[test]
@@ -1679,7 +1679,7 @@ fn check_function_reads_the_constraint_its_library_declares() {
     assert_eq!(at("$x", 5, 16), Some(InferredType::String), "add_type's parent is what `Name` constrains");
     assert_eq!(at("$y", 9, 13), Some(InferredType::String), "a parent named by the library's own constant chains through it");
     assert_eq!(at("$z", 9, 13), Some(InferredType::ClassName("My::Widget".into())), "Type::Utils `declare … as`");
-    assert_eq!(at("$x", 7, 4), None, "the arm's narrowing stays in the arm");
+    assert_eq!(at("$x", 7, 4), Some(InferredType::Unknown), "the arm's narrowing stays in the arm");
 }
 
 #[test]
@@ -1726,7 +1726,7 @@ fn assert_function_narrows_the_rest_of_the_block() {
     );
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(6, 13)), Some(InferredType::Numeric));
     assert_eq!(fa.inferred_type_via_bag("$y", Point::new(6, 13)), Some(InferredType::ArrayRef));
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 4)), None, "nothing before the assert");
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 4)), Some(InferredType::Unknown), "nothing before the assert");
 }
 
 #[test]
@@ -1736,7 +1736,7 @@ fn assert_under_a_modifier_narrows_nothing_after_it() {
     let fa = build_fa(
         "package P;\nuse Types::Standard qw(assert_Int);\nsub f {\n    my ($x, $c) = @_;\n    assert_Int($x) if $c;\n    my $v = $x;\n}",
     );
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 13)), None);
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 13)), Some(InferredType::Unknown));
 }
 
 #[test]
@@ -1746,7 +1746,7 @@ fn check_function_needs_the_import() {
     let fa = build_fa(
         "package P;\nsub is_ArrayRef { 1 }\nsub f {\n    my ($x) = @_;\n    if (is_ArrayRef($x)) {\n        my $v = $x;\n    }\n    if (Types::Standard::is_HashRef($x)) {\n        my $w = $x;\n    }\n}",
     );
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), None);
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), Some(InferredType::Unknown));
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(8, 16)), Some(InferredType::HashRef));
 }
 
@@ -1794,7 +1794,7 @@ fn check_on_something_that_is_no_constraint_proves_nothing() {
     let fa = build_fa(
         "package P;\nsub f {\n    my ($x) = @_;\n    my $v = Validator->new;\n    if ($v->check($x)) {\n        my $w = $x;\n    }\n}",
     );
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), None);
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), Some(InferredType::Unknown));
 }
 
 #[test]
@@ -1803,7 +1803,7 @@ fn check_on_a_value_that_may_be_no_constraint_proves_nothing() {
     let fa = build_fa(
         "package P;\nuse Types::Standard qw(Int);\nsub f {\n    my ($c, $x) = @_;\n    my $t = $c ? Int : Validator->new;\n    if ($t->check($x)) {\n        my $w = $x;\n    }\n}",
     );
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(6, 16)), None);
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(6, 16)), Some(InferredType::Unknown));
 }
 
 #[test]

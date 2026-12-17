@@ -245,13 +245,15 @@ fn a_parameter_with_no_call_site_answers_as_before() {
     let mut fa = build_fa(&format!("{PARAMS}1;\n"));
     let subs = ["ident", "copy_of", "second", "by_shift", "by_slot", "by_sig", "named", "shifted", "slot", "outer"];
     let vars = ["$o", "$obj", "$b", "$first", "$p", "$q", "$x"];
+    // `unknown` and no answer say the same: nothing types the value.
+    let said = |t: Option<InferredType>| t.filter(|t| !matches!(t, InferredType::Unknown));
     let probe = |fa: &FileAnalysis| {
-        let returns: Vec<_> = subs.iter().map(|s| fa.sub_return_type_at_arity(s, None)).collect();
+        let returns: Vec<_> = subs.iter().map(|s| said(fa.sub_return_type_at_arity(s, None))).collect();
         let reads: Vec<_> = vars
             .iter()
             .map(|v| {
                 let at = fa.symbols().iter().find(|s| s.name == *v).unwrap().selection_span.end;
-                fa.inferred_type_via_bag(v, at)
+                said(fa.inferred_type_via_bag(v, at))
             })
             .collect();
         (returns, reads)

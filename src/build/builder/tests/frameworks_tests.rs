@@ -1630,7 +1630,7 @@ fn test_strict_mojo_base_shift_not_invocant() {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$tx", Point::new(4, 9)),
-        None,
+        Some(InferredType::Unknown),
         "shift in a -strict (non-OO) module must not type as the package"
     );
 }

@@ -4340,3 +4340,172 @@ fn an_escape_in_a_loop_reaches_past_it() {
         assert!(t.as_ref().is_some_and(|t| t.closed_keys_lacking("ok").is_none()), "{body}: {t:?}");
     }
 }
+
+/// `defined` on a value still being solved is the solver's to strip: kept
+/// whole, the strip was lost once the loop head read `Optional`, and the
+/// answer depended on which read solved the loop first.
+#[test]
+fn a_guard_on_a_loop_value_strips_alike_whichever_read_comes_first() {
+    let src = "my $r;\nfor (my $i = 0; $i < 9; $i += 1) {\n    if ($r || ($r = ($i eq 'x'))) { f() }\n    my $z = $r;\n}\n";
+    let at = |row, column| crate::model::witnesses::ReadPoint::position(Point { row, column });
+    let after_if_first = {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        fa.inferred_type_via_bag_ctx("$r", at(3, 13), None)
+    };
+    let head_first = {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        let _ = fa.inferred_type_via_bag_ctx("$r", at(2, 4), None);
+        fa.inferred_type_via_bag_ctx("$r", at(3, 13), None)
+    };
+    assert_eq!(after_if_first, Some(InferredType::Bool));
+    assert_eq!(head_first, after_if_first);
+}
+
+/// A wrapper over what a rewrite made a wrapped value is one wrapper:
+/// a held name inside `Open` solved to an open value is `Open(T)`, never
+/// `Open(Open(T))`, so an answer's spelling never says which read solved
+/// the name first.
+#[test]
+fn a_rewrite_into_a_wrapper_spells_one_wrapper() {
+    let held = InferredType::Open(Box::new(InferredType::pending(7, None)));
+    let solved = InferredType::Open(Box::new(InferredType::String));
+    let out = held
+        .rewrite(&mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| solved.clone()))
+        .expect("the name was rewritten");
+    assert_eq!(out, solved);
+    let maybe = InferredType::Optional(Box::new(InferredType::pending(7, None)));
+    let out = maybe
+        .rewrite(&mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| InferredType::Optional(Box::new(InferredType::String))))
+        .expect("the name was rewritten");
+    assert_eq!(out, InferredType::Optional(Box::new(InferredType::String)));
+}
+
+/// A question asked first answers with every name it opened closed: a
+/// string eval's write join over a file lexical that a `||= do {}` grows
+/// leaves no pass behind, asked alone or after the rest.
+#[test]
+fn a_string_eval_write_join_asked_alone_names_no_pass() {
+    let src = "package T;\nmy $b;\nsub perlcode { $b ||= do { my $t = 1; $t } }\nsub build {\n\tif ( $_[0] ) { return eval \"$_[0]\"; }\n\tif ( $_[1] ) { return eval \"$_[1]\"; }\n\treturn eval \"\\$b\";\n}\n1;\n";
+    let fa = build_fa_from_source(src);
+    let joins: Vec<_> = fa
+        .witnesses
+        .attachments()
+        .filter(|a| matches!(a, crate::model::witnesses::WitnessAttachment::Join { of, .. } if of.start.row == 6))
+        .collect();
+    assert!(!joins.is_empty(), "the eval lays a write join");
+    let reg = crate::model::witnesses::ReducerRegistry::with_defaults();
+    let ctx = fa.bag_context(None);
+    for att in joins {
+        let _pass = fa.query_pass(None);
+        let q = crate::model::witnesses::ReducerQuery::new(&att, Some(&ctx));
+        if let crate::model::witnesses::ReducedValue::Type(t) = reg.query(&fa.witnesses, &q) {
+            assert!(!t.names_a_pass(), "{att:?} answered {t:?}");
+        }
+    }
+}
+
+/// Two unknowns that name each other (a call on a recursion's own value,
+/// and an operation on that call's answer) are solved in one system:
+/// every question over the file ends with no unknown left unsolved (the
+/// engine's scope asserts it in test builds).
+#[test]
+fn unknowns_that_name_each_other_are_solved_together() {
+    let src = "package S;\nuse Mojo::Base -base;\nhas app => sub { shift->build_app('H') };\nsub build_app {\n  my ($self, $app) = (shift, shift);\n  return $self->app($app->new(@_))->app unless my $e = load_class $app;\n  die 'x';\n}\n1;\n";
+    let fa = build_fa_from_source(src);
+    let _ = fa.equivalence_dump();
+}
+
+/// A call on the loop's topic written back to the topic: every question
+/// over the loop closes the call's unknowns (the engine's scope asserts
+/// it in test builds).
+#[test]
+fn a_call_written_back_to_the_loop_topic_leaves_nothing_unsolved() {
+    let src = "sub hidden {\n    my($self,@value) = @_;\n    for (@value) { $_ = $self->esc($_) }\n}\n";
+    let fa = build_fa_from_source(src);
+    let _ = fa.equivalence_dump();
+}
+
+/// An arm nothing types counts as untyped whether its chase met an outer
+/// loop or the answer came from an earlier question: a ternary with a call
+/// nothing resolves reads `String|…` asked alone or after the call.
+#[test]
+fn an_untyped_arm_counts_whichever_question_came_first() {
+    let src = "sub hidden {\n    my($self,@value) = @_;\n    for (@value) {\n\t$_ = defined($_) ? $self->esc($_,1) : '';\n    }\n}\n";
+    use crate::model::witnesses::{ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
+    let ask = |first: bool| {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        let reg = ReducerRegistry::with_defaults();
+        let ctx = fa.bag_context(None);
+        let atts: Vec<_> = fa.witnesses.attachments().collect();
+        if first {
+            for att in atts.iter().filter(|a| matches!(a, WitnessAttachment::Expression(_))) {
+                let _ = reg.query(&fa.witnesses, &ReducerQuery::new(att, Some(&ctx)));
+            }
+        }
+        let arm = atts.iter().find(|a| matches!(a, WitnessAttachment::BranchArm(_))).expect("the ternary's arms");
+        let answer = match reg.query(&fa.witnesses, &ReducerQuery::new(arm, Some(&ctx))) {
+            ReducedValue::Type(t) => Some(t),
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        };
+        answer
+    };
+    let alone = ask(false);
+    assert_eq!(alone, Some(InferredType::Open(Box::new(InferredType::String))));
+    assert_eq!(ask(true), alone);
+}
+
+/// A statement-modifier loop's exit reads the place where its test ends,
+/// not where the exit lands: read there, the exit was its own value, and
+/// answered nothing when an enclosing join was asked first.
+#[test]
+fn a_modifier_loop_exit_reads_its_test_not_itself() {
+    let src = "sub f {\n    my @p = split /\\//, $_[0];\n    if ($X) {\n        shift @p while @p && $p[0] =~ /^\\.\\.?$/;\n    }\n    return join(\"/\", @p);\n}\n";
+    use crate::model::witnesses::{JoinRole, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
+    let ask = |first: bool| {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        let reg = ReducerRegistry::with_defaults();
+        let ctx = fa.bag_context(None);
+        let atts: Vec<_> = fa.witnesses.attachments().collect();
+        let role = |r: JoinRole| atts.iter().find(|a| matches!(a, WitnessAttachment::Join { role, .. } if *role == r)).cloned();
+        if first {
+            let after = role(JoinRole::After).expect("the if's after join");
+            let _ = reg.query(&fa.witnesses, &ReducerQuery::new(&after, Some(&ctx)));
+        }
+        let exit = role(JoinRole::Exit).expect("the loop's exit join");
+        let answer = match reg.query(&fa.witnesses, &ReducerQuery::new(&exit, Some(&ctx))) {
+            ReducedValue::Type(t) => Some(t),
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        };
+        answer
+    };
+    let alone = ask(false);
+    assert!(alone.is_some(), "the exit holds what the loop leaves");
+    assert_eq!(ask(true), alone);
+}
+
+/// `$h{k} ||= {}` is the left once it passed the test, or the fallback:
+/// a left still being solved in a loop is stripped by the solver's term, so
+/// the value reads alike whether or not the left was read first.
+#[test]
+fn a_fallback_on_a_loop_value_strips_alike_whichever_read_comes_first() {
+    let src = "my %p;\nfor my $c (f()) {\n    if ($c) {\n        $p{cb} ||= {};\n        $p{cb} = { %{$p{cb}}, a => 1 };\n    }\n}\n";
+    let lhs = Span { start: Point { row: 3, column: 8 }, end: Point { row: 3, column: 14 } };
+    let whole = Span { start: Point { row: 3, column: 8 }, end: Point { row: 3, column: 21 } };
+    let alone = {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        fa.expr_type_at_span(whole, None)
+    };
+    let left_first = {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        let _ = fa.expr_type_at_span(lhs, None);
+        fa.expr_type_at_span(whole, None)
+    };
+    assert!(alone.as_ref().is_some_and(|t| !matches!(t, InferredType::Hopefully(_))), "{alone:?}");
+    assert_eq!(alone, left_first);
+}

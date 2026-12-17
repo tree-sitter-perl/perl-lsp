@@ -1889,6 +1889,22 @@ struct UnsettledCandidate {
     paid: Paid,
 }
 
+/// Read each closed name of `passes` as its value in every equation still
+/// set aside (`engine::close_live`).
+fn close_live(passes: &[(u32, Option<InferredType>)], order: &dyn crate::model::file_analysis::TypeOrder) {
+    super::solver::engine::close_live(passes, &|terms| {
+        let naming = crate::model::file_analysis::Naming { answer: None, holders: vec![None; terms.len()] };
+        // A term that reads as nothing once the names close is the least value.
+        crate::model::file_analysis::close_passes(passes, terms, &naming, order).into_iter().map(|t| t.unwrap_or_else(least)).collect()
+    });
+}
+
+/// The solver's least value: what an equation set aside reads where a name
+/// it holds answered nothing.
+fn least() -> InferredType {
+    InferredType::Never
+}
+
 /// What closing a pass reads beside the values: the order its joins are
 /// made under, and the index whose tiers take a candidate's settled answer.
 struct Closing<'a> {
@@ -2299,6 +2315,18 @@ impl QueryState {
             return Ok(result);
         }
         let result = self.read_settled(result, q);
+        // A frame that answers nothing is the least value in the equations
+        // set aside for its system: they are solved with it here, or they
+        // would outlive the question still naming it.
+        if !matches!(result, ReducedValue::Type(_)) {
+            if eng::aux_holding(name).is_empty() {
+                return Err(result);
+            }
+            return match self.solve_frame_system(reg, bag, name, ReducedValue::Type(least()), q, rounds, None) {
+                Ok(ReducedValue::Type(t)) if eng::is_deferred(name) => Ok(ReducedValue::Type(t)),
+                _ => Err(result),
+            };
+        }
         let ReducedValue::Type(t) = &result else { return Err(result) };
         // A lazy right side the system holds stays a term (`graph::Val::
         // lazy_opened`): only a read that opens its slot types it, never the
@@ -2528,6 +2556,7 @@ impl QueryState {
             }
         }
         self.settled.extend(auxes.iter().cloned());
+        close_live(&auxes, closing.order);
         let names: Vec<u32> = auxes.iter().map(|(k, _)| *k).collect();
         let mut holders: Vec<u32> = names.iter().flat_map(|k| self.holders.remove(k).unwrap_or_default()).collect();
         holders.sort_unstable();
@@ -2579,6 +2608,7 @@ impl QueryState {
             }
         }
         if held.is_empty() && !body.as_ref().is_some_and(|t| t.passes_named().contains(&name)) {
+            close_live(&[(name, body.clone())], closing.order);
             return body;
         }
         let values: Vec<&InferredType> = held
@@ -2593,6 +2623,7 @@ impl QueryState {
             holders: held.iter().map(|&(id, _)| self.holder_names[id as usize].clone()).collect(),
         };
         let closed = crate::model::file_analysis::close_pass(name, body.as_ref(), &values, &naming, closing.order);
+        close_live(&[(name, closed.value.clone())], closing.order);
         // The value may itself hold a pass open above this one, and then so
         // does each holder now.
         let outer = closed.value.as_ref().map(InferredType::passes_named).unwrap_or_default();
@@ -6556,14 +6587,12 @@ impl ReducerRegistry {
                         (joined || counted).then(|| std::mem::replace(&mut state.low_cut, Taint::CLEAN));
                     let resolved = self.chase_edge(bag, q, w, target, read, sole_witness, state);
                     // An arm of a counted fold (a return arm, a member write)
-                    // that a cycle guard cut came back through the fold itself
-                    // (`return __SUB__->($n - 1)`): it adds nothing the other
-                    // arms do not, so it is no untyped arm.
-                    let mut recurrent = false;
+                    // that comes back with no type is an untyped arm, whatever
+                    // its chase cut: a cycle through the fold itself answers
+                    // the frame's name (`return __SUB__->($n - 1)`), never
+                    // nothing, and the solve closes it.
                     if let (false, Some(outer_low)) = (joined, outer_low) {
-                        let cut = state.low_cut;
-                        state.low_cut = outer_low.min(cut);
-                        recurrent = cut != Taint::CLEAN && cut != Taint::TRUNCATED;
+                        state.low_cut = outer_low.min(state.low_cut);
                     }
                     if let (true, Some(outer_low)) = (joined, outer_low) {
                         let cut = state.low_cut;
@@ -6623,7 +6652,7 @@ impl ReducerRegistry {
                         // nothing: the value coming in stands, as for a
                         // region that answers nothing.
                         None if target.folds_every_arm() => silent_joins.push(w.span.start),
-                        None if q.attachment.counts_untyped_arms() && !recurrent => out.push(Witness {
+                        None if q.attachment.counts_untyped_arms() => out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
                             payload: WitnessPayload::Fact {
@@ -6824,9 +6853,24 @@ impl ReducerRegistry {
                             // No value of the base is defined, so no value
                             // reaches past the guard: the arm never runs.
                             ProjectionStep::Defined if base_ty.is_undef() => Some(crate::model::file_analysis::InferredType::Never),
+                            // A value still held by name is stripped by the
+                            // solver once it is known (an aux term): kept
+                            // whole here, the strip is lost when the name
+                            // reads `Optional`, and which frame was solved
+                            // first decides the answer.
+                            ProjectionStep::Defined if base_ty.receiver_arms().iter().any(|a| a.without_hope().is_unsolved_name()) => {
+                                let arms = base_ty.join_over_arms(class_order(q), |t| match t.is_undef() {
+                                    true => None,
+                                    false => project(t, state),
+                                });
+                                match base_ty.is_open() {
+                                    true => arms.map(|t| crate::model::file_analysis::join(&t, &crate::model::file_analysis::InferredType::Unknown, class_order(q))),
+                                    false => arms,
+                                }
+                            }
                             ProjectionStep::Defined if !base_ty.may_be_absent()
                                 && !matches!(&base_ty, crate::model::file_analysis::InferredType::Open(known) if known.may_be_absent())
-                                && !matches!(q.attachment, WitnessAttachment::Join { .. }) => None,
+                                && !matches!(q.attachment, WitnessAttachment::Join { .. } | WitnessAttachment::BranchArm(_)) => None,
                             // A value read whole is the value: one that holds
                             // itself keeps its binder.
                             ProjectionStep::Defined if !base_ty.may_be_absent() && !base_ty.is_open() => Some(base_raw),
@@ -6856,7 +6900,7 @@ impl ReducerRegistry {
                                     unseen |= part.is_none() && step.lands_untyped(t, class_order(q));
                                     // A part of a value code out of sight
                                     // may write is open to it as well.
-                                    match t.open_to_unseen_writes() {
+                                    match step.reads_a_part() && t.open_to_unseen_writes() {
                                         true => part.map(|p| super::read_from_store(p, class_order(q))),
                                         false => part,
                                     }
@@ -6866,8 +6910,9 @@ impl ReducerRegistry {
                                 let top = crate::model::file_analysis::InferredType::hoped(crate::model::file_analysis::InferredType::Unknown);
                                 match (joined, unseen) {
                                     (Some(t), true) => Some(crate::model::file_analysis::join(&t, &top, class_order(q))),
-                                    // Every arm unseen: no answer is that top.
-                                    (None, true) => None,
+                                    // Every arm unseen: the read may give
+                                    // anything, as the solver reads it.
+                                    (None, true) => Some(crate::model::file_analysis::InferredType::Unknown),
                                     (t, false) => t,
                                 }
                             }
@@ -7025,11 +7070,25 @@ impl ReducerRegistry {
                             let strings = part(left).is_some_and(|t| t.is_string()) && part(right).is_some_and(|t| t.is_string());
                             (!strings).then_some(InferredType::Numeric)
                         }
-                        super::Composite::Reference { of, hash } => Some(
-                            part(of)
-                                .and_then(|t| t.referenced(*hash))
-                                .unwrap_or(if *hash { InferredType::HashRef } else { InferredType::ArrayRef }),
-                        ),
+                        super::Composite::Reference { of, hash } => {
+                            let rep = if *hash { InferredType::HashRef } else { InferredType::ArrayRef };
+                            // A container the solver still holds by name is
+                            // referenced by a term it applies once solved;
+                            // read now, the frame had no equation for it.
+                            fn reference(t: &InferredType, hash: bool, rep: &InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+                                use super::solver::engine as eng;
+                                match t.without_hope() {
+                                    InferredType::Pending { pass, .. } if eng::solves(*pass) && t.without_hope().is_unsolved_name() => {
+                                        eng::mint_aux(t.clone(), eng::AuxOp::Reference { hash })
+                                    }
+                                    InferredType::Union(_) => t
+                                        .join_over_arms(order, |a| Some(reference(a, hash, rep, order)))
+                                        .unwrap_or_else(|| rep.clone()),
+                                    _ => t.referenced(hash).unwrap_or_else(|| rep.clone()),
+                                }
+                            }
+                            Some(part(of).map_or_else(|| rep.clone(), |t| reference(&t, *hash, &rep, class_order(q))))
+                        }
                         super::Composite::Each { key, value, form } => {
                             use crate::model::file_analysis::{Held, KeyRest, Seq, SharedKeys};
                             let value = Held::new(part(value).unwrap_or(InferredType::Unknown));
@@ -7193,31 +7252,53 @@ impl ReducerRegistry {
             })
             .collect();
         let join = state.open_joins.last().copied();
+        // An answered arm nothing types is an entry too: the top, which
+        // the head's equation holds as any other arm (`my (@l) = ()` read
+        // untyped, then pushed to round the loop, is `[T…] | …`).
+        let untyped_entry = out.iter().any(|w| matches!(&w.payload, WitnessPayload::InferredType(t) if !t.is_known()));
         let seed = (!others.is_empty())
             .then(|| crate::model::file_analysis::join_all(&others, &crate::model::file_analysis::Unordered))
-            .flatten();
+            .flatten()
+            .map(|seed| match untyped_entry {
+                true => crate::model::file_analysis::join(&seed, &InferredType::Unknown, &crate::model::file_analysis::Unordered),
+                false => seed,
+            });
         // An arm already answered that holds the head's name (a remembered
         // answer read round the loop) is an arm of the head's equation like
         // the recurring ones: it sits in the seed, and reads what they read.
-        let holds_head: Vec<usize> = match join {
-            Some(join) => {
-                let name = state.frame_name(join);
-                let reaches = |t: &InferredType| {
-                    let named = t.passes_named();
-                    named.contains(&name)
-                        || super::solver::engine::aux_reached(t).iter().any(|a| super::solver::engine::aux_of(*a).is_some_and(|aux| aux.base.passes_named().contains(&name)))
-                };
-                out.iter().enumerate().filter(|(_, w)| matches!(&w.payload, WitnessPayload::InferredType(t) if reaches(t))).map(|(i, _)| i).collect()
-            }
-            None => Vec::new(),
+        let name = join.map(|join| state.frame_name(join));
+        let reaches = |t: &InferredType| {
+            name.is_some_and(|name| {
+                t.passes_named().contains(&name)
+                    || super::solver::engine::aux_reached(t).iter().any(|a| super::solver::engine::aux_of(*a).is_some_and(|aux| aux.base.passes_named().contains(&name)))
+            })
         };
-        // The entry: an answered arm that does not come back round the loop.
-        // A head with none (every answered arm holds its own name, as when
-        // the entry read was cut) is `x = x ⊔ pass x`, whose least value is
-        // nothing: never the head's value (Lean `entry_needed`). It reads the
-        // top round the loop, as a head the solver cannot take does.
-        let has_entry = out.iter().enumerate().any(|(i, w)| {
-            !holds_head.contains(&i) && matches!(&w.payload, WitnessPayload::InferredType(t) if t.is_known())
+        let holds_head: Vec<usize> = out
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| matches!(&w.payload, WitnessPayload::InferredType(t) if reaches(t)))
+            .map(|(i, _)| i)
+            .collect();
+        // The entry: what the head holds before any pass, its own name read
+        // as nothing (`x = F(x)` has a value past nothing iff `F(⊥)` does,
+        // Lean `entry_needed`). An arm that holds the name beside a value
+        // (`{} | x`: the entry read round an enclosing loop back to this
+        // head) is an entry by that value; one that holds another frame (an
+        // enclosing loop's head, whose own entry its system carries) may
+        // be, and the solve says (`solve_loop_head`). A head with neither
+        // (every arm is only its own name, as when the entry read was cut)
+        // is `x = x ⊔ pass x`, whose least value is nothing: never the
+        // head's value. It reads the top round the loop, as a head the
+        // solver cannot take does.
+        let other_frame = |t: &InferredType| {
+            t.passes_named().iter().any(|p| Some(*p) != name && !super::solver::engine::is_aux(*p))
+        };
+        let has_entry = untyped_entry || out.iter().any(|w| match &w.payload {
+            WitnessPayload::InferredType(t) if t.is_known() && !reaches(t) => true,
+            WitnessPayload::InferredType(t) => name
+                .and_then(|name| t.without_pass(name))
+                .is_some_and(|rest| rest.is_known() && (!reaches(&rest) || other_frame(&rest))),
+            _ => false,
         });
         if seed.is_some() && !has_entry {
             crate::util::ghost_stats::count("solver.head.fallback.no_entry");
@@ -7304,6 +7385,16 @@ impl ReducerRegistry {
                     ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                 },
             ),
+        };
+        // A head whose least value is nothing had no entry after all: its
+        // entry came round another frame that holds only this head.
+        let at = match at {
+            Some(t) if !t.is_never() => Some(t),
+            _ if solved => {
+                crate::util::ghost_stats::count("solver.head.fallback.no_entry");
+                    Some(InferredType::Unknown)
+            }
+            at => at,
         };
         crate::util::ghost_stats::count(if solved { "solver.head.solved" } else { "solver.head.fallback" });
         state.restore_answers_through(join, aside, solved);

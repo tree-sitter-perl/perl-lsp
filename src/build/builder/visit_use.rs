@@ -1760,30 +1760,14 @@ impl<'a> Builder<'a> {
     }
 
     /// Locate the SymbolId for a Sub/Method named `name` whose body's
-    /// inner scope is (an ancestor of) `body_scope`. Scans
-    /// `self.symbols` for a matching Sub symbol.
+    /// inner scope is (an ancestor of) `body_scope`.
     pub(super) fn find_sub_symbol_for(&self, name: &str, body_scope: ScopeId) -> Option<SymbolId> {
-        // Walk up the scope chain; the Sub scope's own span contains
-        // the return. We need the symbol whose selection_span matches
-        // the sub name.
         let mut cursor = Some(body_scope);
         while let Some(sid) = cursor {
             let s = &self.scopes[sid.0 as usize];
             if let ScopeKind::Sub { name: n } | ScopeKind::Method { name: n } = &s.kind {
                 if n == name {
-                    // Find the symbol whose enclosing-scope parent
-                    // declared it (sym.scope == s.parent) OR the
-                    // symbol's scope equals this one.
-                    for sym in &self.symbols {
-                        if sym.name == name
-                            && matches!(sym.kind, SymKind::Sub | SymKind::Method)
-                            && sym.span.start <= s.span.start
-                            && s.span.end <= sym.span.end
-                        {
-                            return Some(sym.id);
-                        }
-                    }
-                    return None;
+                    return self.symbol_of_sub_scope(s, n);
                 }
             }
             cursor = s.parent;
@@ -1791,25 +1775,33 @@ impl<'a> Builder<'a> {
         None
     }
 
-    /// Find the Sub/Method symbol whose body scope IS or CONTAINS
-    /// `inner_scope`. Same semantics as `find_sub_symbol_for(name, ...)`
-    /// without needing the name in hand. Used by
-    /// `emit_arity_return_witnesses` to key per-scope
-    /// `ReturnExpr::UnionOnArgs` witnesses by sub.
+    /// The Sub/Method symbol of the innermost sub scope at or around
+    /// `inner_scope`.
     pub(super) fn find_sub_symbol_for_scope(&self, inner_scope: ScopeId) -> Option<SymbolId> {
         let mut cursor = Some(inner_scope);
         while let Some(sid) = cursor {
             let s = &self.scopes[sid.0 as usize];
             if let ScopeKind::Sub { name } | ScopeKind::Method { name } = &s.kind {
-                let ix = self.input_index();
-                return ix.callables_named(name).iter().copied().find(|id| {
-                    let sym = &self.symbols[id.0 as usize];
-                    sym.span.start <= s.span.start && s.span.end <= sym.span.end
-                });
+                return self.symbol_of_sub_scope(s, name);
             }
             cursor = s.parent;
         }
         None
+    }
+
+    /// The symbol a sub scope is the body of: of the callables named
+    /// `name` whose span holds the scope, the innermost. Every anonymous
+    /// sub is named `(anon)`, so one nested in another is held by both.
+    fn symbol_of_sub_scope(&self, s: &crate::model::file_analysis::Scope, name: &str) -> Option<SymbolId> {
+        self.input_index()
+            .callables_named(name)
+            .iter()
+            .copied()
+            .filter(|id| {
+                let sym = &self.symbols[id.0 as usize];
+                sym.span.start <= s.span.start && s.span.end <= sym.span.end
+            })
+            .max_by_key(|id| self.symbols[id.0 as usize].span.start)
     }
 }
 

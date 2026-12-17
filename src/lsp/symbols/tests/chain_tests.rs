@@ -1691,7 +1691,7 @@ sub register {\n\
     let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 5, column: 9 });
     let raw = parse_analysis(src);
     assert_eq!(raw.inferred_type_via_bag_ctx("$h", at, Some(&idx)), routes);
-    assert_eq!(raw.inferred_type_via_bag_ctx("$app", at, None), None);
+    assert_eq!(raw.inferred_type_via_bag_ctx("$app", at, None), Some(InferredType::Unknown));
     let mut enriched = parse_analysis(src);
     enriched.enrich_imported_types_with_keys(Some(&idx));
     assert_eq!(enriched.inferred_type_via_bag_ctx("$h", at, Some(&idx)), routes);

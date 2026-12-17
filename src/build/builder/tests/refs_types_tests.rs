@@ -654,7 +654,7 @@ fn conditional_deref_types_its_arm_only() {
     // use (`(@$a, $a)` reads left before right).
     assert_eq!(at("$a", 2, 14), Some(InferredType::ArrayRef), "later in the modified statement");
     for v in ["$a", "$b", "$c"] {
-        assert_eq!(at(v, 6, 0), None, "{v} past its arm");
+        assert_eq!(at(v, 6, 0), Some(InferredType::Unknown), "{v} past its arm");
     }
     assert_eq!(at("$d", 6, 0), Some(InferredType::ArrayRef));
 }
@@ -669,8 +669,8 @@ fn every_use_observes_on_one_rule() {
     );
     let at = |v: &str, row: usize, col: usize| fa.inferred_type_via_bag(v, Point::new(row, col));
     assert_eq!(at("$n", 2, 18), Some(InferredType::Open(Box::new(InferredType::Numeric))), "inside the arm");
-    assert_eq!(at("$n", 6, 0), None, "past the arm");
-    assert_eq!(at("$s", 6, 0), None, "past the short-circuit");
+    assert_eq!(at("$n", 6, 0), Some(InferredType::Unknown), "past the arm");
+    assert_eq!(at("$s", 6, 0), Some(InferredType::Unknown), "past the short-circuit");
     use crate::model::file_analysis::{Binding, PathStep, Place, Slot, Slots};
     let self_sym = fa.symbols().iter().find(|s| s.name == "$self").expect("$self");
     let items = Place {
@@ -822,6 +822,96 @@ fn a_loop_head_with_no_entry_reads_the_top() {
     }
 }
 
+/// A reference taken to a list still being solved (`return \@g` in a sub
+/// whose list a recursive call splices) is a term the solver applies: the
+/// sub returns the list by reference, not a bare `ArrayRef`.
+#[test]
+fn a_reference_to_a_list_still_being_solved_is_the_list_by_reference() {
+    let fa = build_fa("package T;\nsub a {\n  my @g = @_;\n  for my $i (reverse 0 .. $#g) {\n    if (ref $g[$i]) {\n      splice @g, $i, 1, b($g[$i]);\n    }\n  }\n  return \\@g;\n}\nsub b {\n  my ($x) = @_;\n  return @{ a(@$x) };\n}\n1;\n");
+    let ty = fa.sub_return_type_at_arity("a", None);
+    assert!(
+        matches!(&ty, Some(InferredType::Sequence(seq)) if seq.form == crate::model::file_analysis::ListForm::Ref),
+        "{ty:?}"
+    );
+}
+
+/// The inner of two nested loop heads of `var`, asked alone and asked after
+/// the outer one, in one query pass each.
+fn inner_head_alone_and_after_outer(src: &str, var: &str) -> (Option<InferredType>, Option<InferredType>) {
+    use crate::model::witnesses::{JoinRole, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
+    let ask = |outer_first: bool| {
+        let fa = build_fa(src);
+        let _pass = fa.query_pass(None);
+        let reg = ReducerRegistry::with_defaults();
+        let ctx = fa.bag_context(None);
+        let mut heads: Vec<WitnessAttachment> = fa
+            .witnesses
+            .attachments()
+            .filter(|a| matches!(a, WitnessAttachment::Join { role: JoinRole::Head, place, .. } if place.path.is_empty() && matches!(place.root, crate::model::file_analysis::Binding::Lexical(id) if fa.symbol(id).name.ends_with(var))))
+            .cloned()
+            .collect();
+        heads.sort_by_key(|a| match a {
+            WitnessAttachment::Join { of, .. } => of.start,
+            _ => unreachable!(),
+        });
+        let [outer, inner] = &heads[..] else { panic!("two heads: {heads:?}") };
+        if outer_first {
+            let _ = reg.query(&fa.witnesses, &ReducerQuery::new(outer, Some(&ctx)));
+        }
+        let answer = match reg.query(&fa.witnesses, &ReducerQuery::new(inner, Some(&ctx))) {
+            ReducedValue::Type(t) => Some(t),
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        };
+        answer
+    };
+    (ask(false), ask(true))
+}
+
+/// An inner loop's head asked before its outer loop's reads its entry round
+/// the outer loop back to itself (`{} | x`): an entry by the `{}`, so the
+/// head solves as when the outer loop was asked first.
+#[test]
+fn an_inner_loop_head_asked_first_reads_its_entry_round_the_outer_loop() {
+    let src = "sub f {\n    my @seqs = @_;\n    my %tails;\n    while (1) {\n        my $cand;\n        foreach (@seqs) {\n            $cand = $_->[0];\n            next if $tails{$cand};\n            $tails{$_->[0]}-- if @$_;\n        }\n        last if !$cand;\n    }\n}\n";
+    let (alone, after) = inner_head_alone_and_after_outer(src, "tails");
+    assert!(matches!(&alone, Some(InferredType::HashWithKeys { .. })), "{alone:?}");
+    assert_eq!(alone, after);
+}
+
+/// An inner loop's entry that holds only the enclosing loop's head (Path::Tiny's
+/// `iterator`) is an entry if that head's own entry gives a value: the solve
+/// says, and the head reads the list, not the top.
+#[test]
+fn an_inner_loop_entry_through_the_outer_head_is_solved() {
+    let src = "package Path::Tiny;\nuse constant PATH => 0;\nsub iterator {\n    my $self = shift;\n    my $args = _get_args( shift, qw/recurse follow_symlinks/ );\n    my @dirs = $self;\n    my $current;\n    return sub {\n        my $next;\n        while (@dirs) {\n            if ( ref $dirs[0] eq 'Path::Tiny' ) {\n                if ( !-r $dirs[0] ) {\n                    shift @dirs and next;\n                }\n                $current = $dirs[0];\n                my $dh;\n                opendir( $dh, $current->[PATH] )\n                  or $self->_throw( 'opendir', $current->[PATH] );\n                $dirs[0] = $dh;\n                if ( -l $current->[PATH] && !$args->{follow_symlinks} ) {\n                    shift @dirs and next;\n                }\n            }\n            while ( defined( $next = readdir $dirs[0] ) ) {\n                next if $next eq '.' || $next eq '..';\n                my $path = $current->child($next);\n                push @dirs, $path\n                  if $args->{recurse} && -d $path && !( !$args->{follow_symlinks} && -l $path );\n                return $path;\n            }\n            shift @dirs;\n        }\n        return;\n    };\n}\n";
+    let (alone, after) = inner_head_alone_and_after_outer(src, "dirs");
+    assert!(matches!(&alone, Some(InferredType::Sequence(_))), "{alone:?}");
+    assert_eq!(alone, after);
+}
+
+/// A loop head whose entry reads untyped (`my ($c, @l) = ()`) has an entry,
+/// the top: pushed round the loop it is a list beside the `…`, never read
+/// as a head with no entry.
+#[test]
+fn a_loop_head_with_an_untyped_entry_solves() {
+    use crate::model::witnesses::{JoinRole, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
+    let fa = build_fa("sub f {\n  my ($t, @refs) = @_;\n  my ($c, @fin) = ();\n  foreach my $r (@refs) {\n    if (ref($r) eq 'F') {\n      push @fin, ${$r};\n    }\n  }\n  return @fin;\n}\n");
+    let _pass = fa.query_pass(None);
+    let reg = ReducerRegistry::with_defaults();
+    let ctx = fa.bag_context(None);
+    let head = fa
+        .witnesses
+        .attachments()
+        .find(|a| matches!(a, WitnessAttachment::Join { role: JoinRole::Head, place, .. } if place.path.is_empty() && matches!(place.root, crate::model::file_analysis::Binding::Lexical(id) if fa.symbol(id).name.ends_with("fin"))))
+        .cloned()
+        .expect("a head");
+    let t = match reg.query(&fa.witnesses, &ReducerQuery::new(&head, Some(&ctx))) {
+        ReducedValue::Type(t) => Some(t),
+        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+    };
+    assert!(matches!(&t, Some(InferredType::Open(_))), "a list beside the top: {t:?}");
+}
+
 /// A loop's head join lands where its test starts, and the test's first
 /// read is a use of the joined value, not of what came before it.
 #[test]
@@ -836,7 +926,7 @@ fn a_loop_test_uses_the_value_its_head_joins() {
 #[test]
 fn a_loop_test_declaration_is_bound_each_pass() {
     let fa = build_fa("sub f {\nmy ($s) = @_;\nwhile (my ($a, $t) = $s->row()) {\nwhile ($t =~ /x(.*)/) {\nprint 1;\n$t = g();\n}\n}\n}\n");
-    assert_eq!(fa.inferred_type_via_bag("$t", Point::new(3, 0)), None, "nothing types the row's slot");
+    assert_eq!(fa.inferred_type_via_bag("$t", Point::new(3, 0)), Some(InferredType::Unknown), "nothing types the row's slot");
     assert_eq!(fa.inferred_type_via_bag("$t", Point::new(4, 0)), Some(InferredType::Open(Box::new(InferredType::String))));
 }
 
@@ -875,8 +965,8 @@ fn code_derefs_type_the_operand_and_scalar_or_glob_derefs_do_not() {
     for v in ["$c1", "$c2"] {
         assert!(matches!(at(v), Some(InferredType::CodeRef { .. })), "{v}: {:?}", at(v));
     }
-    assert_eq!(at("$s"), None);
-    assert_eq!(at("$g"), None);
+    assert_eq!(at("$s"), Some(InferredType::Unknown));
+    assert_eq!(at("$g"), Some(InferredType::Unknown));
 }
 
 #[test]
@@ -2064,8 +2154,8 @@ fn test_subclass_sub_called_as_a_function_takes_no_invocant() {
     let fa = build_fa(
         "package Base;\nsub new { bless {}, shift }\npackage R;\nuse base qw(Base);\nsub hook {\n    my ($self, $args) = @_;\n    _check($args);\n    return $self->_helper;\n}\nsub _check {\n    my ($flag) = @_;\n    return $flag;\n}\nsub _helper { my ($s) = @_; return $s; }\nsub _later { my ($t) = @_; return $t; }\n_later(1);\n1;\n",
     );
-    assert_eq!(fa.inferred_type_via_bag("$flag", Point::new(10, 4)), None);
-    assert_eq!(fa.inferred_type_via_bag("$t", Point::new(14, 30)), None);
+    assert_eq!(fa.inferred_type_via_bag("$flag", Point::new(10, 4)), Some(InferredType::Unknown));
+    assert_eq!(fa.inferred_type_via_bag("$t", Point::new(14, 30)), Some(InferredType::Unknown));
     let s = fa.inferred_type_via_bag("$s", Point::new(13, 30));
     assert_eq!(s.as_ref().and_then(|t| t.class_name()), Some("R"), "{:?}", s);
 }
@@ -2102,10 +2192,10 @@ fn test_only_the_first_shift_of_a_class_sub_is_its_invocant() {
         let fa = build_fa(&src);
         let a = fa.inferred_type_via_bag("$first", Point::new(5, 4));
         assert_eq!(a.as_ref().and_then(|t| t.class_name()), Some("Foo"), "{pkg_head}: {:?}", a);
-        assert_eq!(fa.inferred_type_via_bag("$second", Point::new(5, 4)), None, "{pkg_head}");
+        assert_eq!(fa.inferred_type_via_bag("$second", Point::new(5, 4)), Some(InferredType::Unknown), "{pkg_head}");
         let s = fa.inferred_type_via_bag("$S", Point::new(10, 4));
         assert_eq!(s.as_ref().and_then(|t| t.class_name()), Some("Foo"), "{pkg_head}: {:?}", s);
-        assert_eq!(fa.inferred_type_via_bag("$x", Point::new(10, 4)), None, "{pkg_head}");
+        assert_eq!(fa.inferred_type_via_bag("$x", Point::new(10, 4)), Some(InferredType::Unknown), "{pkg_head}");
     }
 }
 
@@ -2130,9 +2220,9 @@ fn postfix_guard_narrows_the_statement_it_guards() {
         "package P;\nsub f {\n    my ($h, $e) = @_;\n    print $h if ref($h) eq 'HASH';\n    print $h unless ref($h) eq 'HASH';\n    return $e if ref($e) eq 'ARRAY';\n    print $e;\n}\n",
     );
     assert_eq!(fa.inferred_type_via_bag("$h", Point::new(3, 10)), Some(InferredType::HashRef));
-    assert_eq!(fa.inferred_type_via_bag("$h", Point::new(4, 10)), None, "`unless` asserts the negation, which `ref-eq` lacks");
+    assert_eq!(fa.inferred_type_via_bag("$h", Point::new(4, 10)), Some(InferredType::Unknown), "`unless` asserts the negation, which `ref-eq` lacks");
     assert_eq!(fa.inferred_type_via_bag("$e", Point::new(5, 11)), Some(InferredType::ArrayRef), "the exit itself");
-    assert_eq!(fa.inferred_type_via_bag("$e", Point::new(6, 10)), None, "`ref-eq` has no negation");
+    assert_eq!(fa.inferred_type_via_bag("$e", Point::new(6, 10)), Some(InferredType::Unknown), "`ref-eq` has no negation");
 }
 
 /// A path that skips a modified statement never ran it, so the facts its
@@ -2183,7 +2273,7 @@ fn a_kept_ref_tag_guards_the_variable_it_names() {
     assert_eq!(at("$p", 4, 33), Some(InferredType::ArrayRef));
     assert_eq!(at("$q", 6, 10).as_ref().and_then(|t| t.class_name()), Some("Foo"));
     assert_eq!(at("$c", 7, 10).as_ref().and_then(|t| t.class_name()), Some("Bar"));
-    assert_eq!(at("$d", 9, 10), None, "`reftype` never names a class");
+    assert_eq!(at("$d", 9, 10), Some(InferredType::Unknown), "`reftype` never names a class");
     assert_eq!(at("$rp", 4, 0), Some(InferredType::RefTagOf {
         subject: Some("$p".into()),
         site: Span { start: Point::new(3, 13), end: Point::new(3, 19) },
@@ -2200,7 +2290,7 @@ fn a_ref_tag_function_is_the_one_its_library_exports() {
     let fa = build_fa(
         "package P;\nsub blessed { 1 }\nsub f {\n    my ($p) = @_;\n    print $p if blessed($p) eq 'Foo';\n    return;\n}\n",
     );
-    assert_eq!(fa.inferred_type_via_bag("$p", Point::new(4, 10)), None);
+    assert_eq!(fa.inferred_type_via_bag("$p", Point::new(4, 10)), Some(InferredType::Unknown));
 }
 
 /// A tag says what its subject held when the tag was computed: a rebind
@@ -2212,7 +2302,7 @@ fn a_ref_tag_guards_nothing_once_its_subject_moves_or_its_sub_ends() {
         "sub t { my $y = shift; return ref $y }\nsub f {\n    my ($x, $y) = @_;\n    my $r = ref $x;\n    $x = 1;\n    print $x if $r eq 'HASH';\n    my $s = t($x);\n    print $y if $s eq 'HASH';\n    return;\n}\n",
     );
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 10)), Some(InferredType::Numeric), "rebound since the tag");
-    assert_eq!(fa.inferred_type_via_bag("$y", Point::new(7, 10)), None, "another sub's tag");
+    assert_eq!(fa.inferred_type_via_bag("$y", Point::new(7, 10)), Some(InferredType::Unknown), "another sub's tag");
     assert!(fa.sub_return_type_at_arity("t", None).is_some_and(|t| t.is_string()));
 }
 
@@ -2381,4 +2471,13 @@ fn a_guard_on_a_carried_key_reads_the_passes_that_set_it() {
     // `$v` the loop does not carry: nothing to partition, its entry stands.
     let r = ret("r");
     assert!(r.contains("Maybe") || r.contains("Undef"), "r: {r}");
+}
+
+#[test]
+fn a_nested_anonymous_sub_returns_for_itself() {
+    // Every anonymous sub is named `(anon)`: the inner one's `return;` and
+    // its last statement are its own arms, not the outer sub's.
+    let fa = build_fa("my $cb = sub { my $g = sub { return; }; my $h = sub { 'x' }; return 1 };\nmy $r = $cb->();\nmy $z;");
+    let ty = fa.inferred_type_via_bag("$r", Point::new(2, 0));
+    assert_eq!(ty, Some(InferredType::Numeric));
 }

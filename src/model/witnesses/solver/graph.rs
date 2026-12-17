@@ -351,7 +351,7 @@ impl Step {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
             Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
             Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::Slot(_)) => true,
-            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Admits(_) | PStep::Other(_)) => false,
+            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Admits(_) | PStep::Reference(_) | PStep::Other(_)) => false,
         }
     }
 
@@ -378,6 +378,9 @@ pub enum PStep {
     /// `ProjectionStep::Admits`: the arms a use as a reference leaves
     /// standing (`InferredType::admitted`).
     Admits(Needs),
+    /// A reference taken to the base (`\@a`, `\%h` when `true`): the
+    /// engine's `InferredType::referenced`.
+    Reference(bool),
     Other(String),
 }
 
@@ -2718,6 +2721,10 @@ impl Core {
             let a = self.admitted(v, *needs);
             return (self.norm(a), vec![]);
         }
+        if let PStep::Reference(hash) = ps {
+            let r = self.referenced(v, *hash);
+            return (self.norm(r), vec![]);
+        }
         if v.open {
             out.unknown();
         }
@@ -2798,6 +2805,28 @@ impl Core {
     /// arms a use as a reference leaves standing, an undef or absent value
     /// as the use makes it, what nothing names as the reference the use
     /// takes; `Never` when the use dies on every arm.
+    /// A reference taken to `v`: each container of the kind taken, by
+    /// reference; anything else (a value nothing types included) is a bare
+    /// reference of that kind. Never undef: the reference always exists.
+    fn referenced(&mut self, v: &Val, hash: bool) -> Val {
+        if v.top {
+            return v.clone();
+        }
+        let bare = || Arm::Atom(if hash { "HashRef" } else { "ArrayRef" }.into());
+        let mut out = Val { open: false, abs: Abs::Proven, arms: vec![], never: false, top: false };
+        if v.open {
+            out.arms.push(bare());
+        }
+        for a in &v.arms {
+            out.arms.push(match a {
+                Arm::Hash { keys, rest, .. } if hash => Arm::Hash { form: 0, keys: keys.clone(), rest: *rest },
+                Arm::Seq { slots, rest, suffix, .. } if !hash => Arm::Seq { form: 0, slots: slots.clone(), rest: *rest, suffix: *suffix },
+                _ => bare(),
+            });
+        }
+        out
+    }
+
     fn admitted(&mut self, v: &Val, n: Needs) -> Val {
         if v.top {
             return v.clone();

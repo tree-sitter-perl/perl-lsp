@@ -310,7 +310,7 @@ sub first { my $self = shift; my $l = $self->{list}; my $k = $self->{list}[1]; m
     let fa = build_fa(src);
     assert_eq!(at(&fa, "$z", 3), "Sequence<(H|…)…>");
     let got: Vec<String> = ["$l", "$k", "$s", "$u"].iter().map(|v| at(&fa, v, 5)).collect();
-    assert_eq!(got, ["Sequence<(H|…)…>", "Hopefully<H|…>", "ArrayRef", "-"]);
+    assert_eq!(got, ["Sequence<(H|…)…>", "Hopefully<H|…>", "ArrayRef", "unknown"]);
 }
 
 /// An element read off a value that may be one of several lists reads
@@ -410,7 +410,7 @@ my $log = sub {
 fn a_part_another_callback_writes_reads_open() {
     let fa = build_fa(CALLBACKS);
     // Not `Undef`: the empty list it was made with may have grown.
-    assert_eq!(at(&fa, "$f", 5), "-");
+    assert_eq!(at(&fa, "$f", 5), "unknown");
     // A part written past the making, outside any callback, is an arm.
     assert_eq!(at(&fa, "$g", 11), "Maybe<Foo>");
     // Opening a part keeps the class.
@@ -441,8 +441,8 @@ fn a_list_read_out_of_a_slot_is_open_past_what_was_written() {
     let fa = build_fa(STORED);
     assert_eq!(at(&fa, "$p", 13), "Sequence<Numeric|…, String|…, unknown…>");
     assert_eq!(at(&fa, "$first", 13), "Numeric|…");
-    assert_eq!(at(&fa, "$past", 13), "-");
-    assert_eq!(at(&fa, "$none_first", 13), "-");
+    assert_eq!(at(&fa, "$past", 13), "unknown");
+    assert_eq!(at(&fa, "$none_first", 13), "unknown");
     // The same list written in the sub that reads it is all there is.
     assert_eq!(at(&fa, "$l3", 13), "Undef");
 }
@@ -452,14 +452,14 @@ fn an_index_from_the_end_of_an_open_list_is_not_the_last_written_slot() {
     let fa = build_fa(STORED);
     assert_eq!(at(&fa, "$last", 13), "Hopefully<String|…>");
     assert_eq!(at(&fa, "$before", 13), "Hopefully<Numeric|String|…>");
-    assert_eq!(at(&fa, "$none_last", 13), "-");
+    assert_eq!(at(&fa, "$none_last", 13), "unknown");
 }
 
 #[test]
 fn targets_past_an_open_list_are_untyped() {
     let fa = build_fa(STORED);
-    assert_eq!((at(&fa, "$a", 13), at(&fa, "$b", 13), at(&fa, "$c", 13)), ("Numeric|…".into(), "String|…".into(), "-".into()));
-    assert_eq!(at(&fa, "$d", 13), "-");
+    assert_eq!((at(&fa, "$a", 13), at(&fa, "$b", 13), at(&fa, "$c", 13)), ("Numeric|…".into(), "String|…".into(), "unknown".into()));
+    assert_eq!(at(&fa, "$d", 13), "unknown");
     assert_eq!(at(&fa, "@rest", 13), "Sequence<unknown…>");
 }
 
@@ -479,7 +479,7 @@ fn openness_travels_with_the_value_read_out() {
     assert_eq!(at(&fa, "%G", 13), "{ a: Hopefully<Numeric|…>, … }");
     // A getter returns what the slot holds, open as the slot is.
     assert_eq!(at(&fa, "$got", 13), "Sequence<Numeric|…, String|…, unknown…>");
-    assert_eq!(at(&fa, "$got_past", 13), "-");
+    assert_eq!(at(&fa, "$got_past", 13), "unknown");
 }
 
 /// Writes through values read out of an object's storage: an accessor's
@@ -518,7 +518,7 @@ fn a_write_through_a_slot_alias_lands_on_the_slot() {
 #[test]
 fn a_reassigned_alias_writes_nothing_back() {
     let fa = build_fa(THROUGH);
-    assert_eq!(at(&fa, "$kept", 12), "-");
+    assert_eq!(at(&fa, "$kept", 12), "unknown");
 }
 
 #[test]
@@ -657,7 +657,7 @@ fn an_untyped_entry_that_can_give_a_list_opens_the_positions_after_it() {
     }
     assert_eq!(at(&fa, "@m", row), "Sequence<unknown…, User>");
     assert_eq!(at(&fa, "$r", row), "Sequence<unknown…>");
-    assert_eq!(at(&fa, "$r3", row), "-");
+    assert_eq!(at(&fa, "$r3", row), "unknown");
 }
 
 #[test]
