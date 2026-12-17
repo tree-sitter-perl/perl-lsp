@@ -894,7 +894,7 @@ mod param_types_manifest {
         );
         assert_eq!(
             fa.inferred_type_via_bag("$app", Point::new(2, 10)),
-            None,
+            Some(InferredType::Unknown),
             "a class that doesn't do the role must not get the contract param type",
         );
     }
@@ -1269,7 +1269,7 @@ mod param_types_manifest {
         );
         assert_eq!(
             fa.inferred_type_via_bag("$c", Point::new(3, 12)),
-            None,
+            Some(InferredType::Unknown),
             "wildcard rule must not type $c in a package that doesn't isa Catalyst::Controller",
         );
     }
@@ -1335,7 +1335,7 @@ mod param_types_manifest {
         // The plain helper's 2nd param ($page) must NOT be typed — no attribute.
         assert_eq!(
             fa.inferred_type_via_bag("$page", Point::new(8, 12)),
-            None,
+            Some(InferredType::Unknown),
             "a non-action helper's 2nd param must NOT be typed Catalyst (P1.3 \
              over-application); only attribute-carrying actions receive $c",
         );
@@ -1370,7 +1370,7 @@ mod param_types_manifest {
         );
         assert_eq!(
             fa.inferred_type_via_bag("$x", Point::new(4, 12)),
-            None,
+            Some(InferredType::Unknown),
             "non-action, non-private-action helper must NOT have $x typed as Catalyst",
         );
     }
@@ -1416,7 +1416,7 @@ mod param_types_manifest {
         let fa = crate::build::builder::build_with_plugins(&tree, src.as_bytes(), Arc::new(reg));
         assert_eq!(
             fa.inferred_type_via_bag("$c", Point::new(4, 12)),
-            None,
+            Some(InferredType::Unknown),
             "`begin` is Catalyst vocabulary; a rule that declares no \
              implicit_action_names must not exempt it from the attribute gate",
         );

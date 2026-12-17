@@ -295,7 +295,7 @@ fn a_call_returning_undef_is_an_undef_arm() {
     assert_eq!(probe("my ($c) = @_; return err() unless $c; return err();"), Some(InferredType::Undef));
     // Webmin Convert/TNEF.pm `_build_data`: the untyped `$fd` arm may return
     // a value, so the undef call arm doesn't answer for the sub.
-    assert_eq!(probe("my ($s, $fd) = @_; return err() unless $fd; return $fd;"), None);
+    assert_eq!(probe("my ($s, $fd) = @_; return err() unless $fd; return $fd;"), Some(InferredType::Unknown));
 }
 
 /// A write through a computed key (`$self->{types}{$n} = …`) says the slot

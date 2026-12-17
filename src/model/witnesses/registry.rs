@@ -6738,8 +6738,9 @@ impl ReducerRegistry {
                                 let top = crate::model::file_analysis::InferredType::hoped(crate::model::file_analysis::InferredType::Unknown);
                                 match (joined, unseen) {
                                     (Some(t), true) => Some(crate::model::file_analysis::join(&t, &top, class_order(q))),
-                                    // Every arm unseen: no answer is that top.
-                                    (None, true) => None,
+                                    // Every arm unseen: the read may give
+                                    // anything, as the solver reads it.
+                                    (None, true) => Some(crate::model::file_analysis::InferredType::Unknown),
                                     (t, false) => t,
                                 }
                             }

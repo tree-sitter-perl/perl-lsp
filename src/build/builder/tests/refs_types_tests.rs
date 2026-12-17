@@ -652,9 +652,9 @@ fn conditional_deref_types_its_arm_only() {
     // the reads inside it, so the use stands from the statement's end, where
     // its arm ends too. TODO(ctl-node-facts): evaluation order inside a
     // statement (`(@$a, $a)` reads left before right) would narrow here.
-    assert_eq!(at("$a", 2, 14), None, "inside the modified statement");
+    assert_eq!(at("$a", 2, 14), Some(InferredType::Unknown), "inside the modified statement");
     for v in ["$a", "$b", "$c"] {
-        assert_eq!(at(v, 6, 0), None, "{v} past its arm");
+        assert_eq!(at(v, 6, 0), Some(InferredType::Unknown), "{v} past its arm");
     }
     assert_eq!(at("$d", 6, 0), Some(InferredType::ArrayRef));
 }
@@ -669,8 +669,8 @@ fn every_use_observes_on_one_rule() {
     );
     let at = |v: &str, row: usize, col: usize| fa.inferred_type_via_bag(v, Point::new(row, col));
     assert_eq!(at("$n", 2, 18), Some(InferredType::Open(Box::new(InferredType::Numeric))), "inside the arm");
-    assert_eq!(at("$n", 6, 0), None, "past the arm");
-    assert_eq!(at("$s", 6, 0), None, "past the short-circuit");
+    assert_eq!(at("$n", 6, 0), Some(InferredType::Unknown), "past the arm");
+    assert_eq!(at("$s", 6, 0), Some(InferredType::Unknown), "past the short-circuit");
     use crate::model::file_analysis::{Binding, PathStep, Place, Slot, Slots};
     let self_sym = fa.symbols().iter().find(|s| s.name == "$self").expect("$self");
     let items = Place {
@@ -926,7 +926,7 @@ fn a_loop_test_uses_the_value_its_head_joins() {
 #[test]
 fn a_loop_test_declaration_is_bound_each_pass() {
     let fa = build_fa("sub f {\nmy ($s) = @_;\nwhile (my ($a, $t) = $s->row()) {\nwhile ($t =~ /x(.*)/) {\nprint 1;\n$t = g();\n}\n}\n}\n");
-    assert_eq!(fa.inferred_type_via_bag("$t", Point::new(3, 0)), None, "nothing types the row's slot");
+    assert_eq!(fa.inferred_type_via_bag("$t", Point::new(3, 0)), Some(InferredType::Unknown), "nothing types the row's slot");
     assert_eq!(fa.inferred_type_via_bag("$t", Point::new(4, 0)), Some(InferredType::Open(Box::new(InferredType::String))));
 }
 
@@ -965,8 +965,8 @@ fn code_derefs_type_the_operand_and_scalar_or_glob_derefs_do_not() {
     for v in ["$c1", "$c2"] {
         assert!(matches!(at(v), Some(InferredType::CodeRef { .. })), "{v}: {:?}", at(v));
     }
-    assert_eq!(at("$s"), None);
-    assert_eq!(at("$g"), None);
+    assert_eq!(at("$s"), Some(InferredType::Unknown));
+    assert_eq!(at("$g"), Some(InferredType::Unknown));
 }
 
 #[test]
@@ -2154,8 +2154,8 @@ fn test_subclass_sub_called_as_a_function_takes_no_invocant() {
     let fa = build_fa(
         "package Base;\nsub new { bless {}, shift }\npackage R;\nuse base qw(Base);\nsub hook {\n    my ($self, $args) = @_;\n    _check($args);\n    return $self->_helper;\n}\nsub _check {\n    my ($flag) = @_;\n    return $flag;\n}\nsub _helper { my ($s) = @_; return $s; }\nsub _later { my ($t) = @_; return $t; }\n_later(1);\n1;\n",
     );
-    assert_eq!(fa.inferred_type_via_bag("$flag", Point::new(10, 4)), None);
-    assert_eq!(fa.inferred_type_via_bag("$t", Point::new(14, 30)), None);
+    assert_eq!(fa.inferred_type_via_bag("$flag", Point::new(10, 4)), Some(InferredType::Unknown));
+    assert_eq!(fa.inferred_type_via_bag("$t", Point::new(14, 30)), Some(InferredType::Unknown));
     let s = fa.inferred_type_via_bag("$s", Point::new(13, 30));
     assert_eq!(s.as_ref().and_then(|t| t.class_name()), Some("R"), "{:?}", s);
 }
@@ -2192,10 +2192,10 @@ fn test_only_the_first_shift_of_a_class_sub_is_its_invocant() {
         let fa = build_fa(&src);
         let a = fa.inferred_type_via_bag("$first", Point::new(5, 4));
         assert_eq!(a.as_ref().and_then(|t| t.class_name()), Some("Foo"), "{pkg_head}: {:?}", a);
-        assert_eq!(fa.inferred_type_via_bag("$second", Point::new(5, 4)), None, "{pkg_head}");
+        assert_eq!(fa.inferred_type_via_bag("$second", Point::new(5, 4)), Some(InferredType::Unknown), "{pkg_head}");
         let s = fa.inferred_type_via_bag("$S", Point::new(10, 4));
         assert_eq!(s.as_ref().and_then(|t| t.class_name()), Some("Foo"), "{pkg_head}: {:?}", s);
-        assert_eq!(fa.inferred_type_via_bag("$x", Point::new(10, 4)), None, "{pkg_head}");
+        assert_eq!(fa.inferred_type_via_bag("$x", Point::new(10, 4)), Some(InferredType::Unknown), "{pkg_head}");
     }
 }
 
@@ -2220,9 +2220,9 @@ fn postfix_guard_narrows_the_statement_it_guards() {
         "package P;\nsub f {\n    my ($h, $e) = @_;\n    print $h if ref($h) eq 'HASH';\n    print $h unless ref($h) eq 'HASH';\n    return $e if ref($e) eq 'ARRAY';\n    print $e;\n}\n",
     );
     assert_eq!(fa.inferred_type_via_bag("$h", Point::new(3, 10)), Some(InferredType::HashRef));
-    assert_eq!(fa.inferred_type_via_bag("$h", Point::new(4, 10)), None, "`unless` asserts the negation, which `ref-eq` lacks");
+    assert_eq!(fa.inferred_type_via_bag("$h", Point::new(4, 10)), Some(InferredType::Unknown), "`unless` asserts the negation, which `ref-eq` lacks");
     assert_eq!(fa.inferred_type_via_bag("$e", Point::new(5, 11)), Some(InferredType::ArrayRef), "the exit itself");
-    assert_eq!(fa.inferred_type_via_bag("$e", Point::new(6, 10)), None, "`ref-eq` has no negation");
+    assert_eq!(fa.inferred_type_via_bag("$e", Point::new(6, 10)), Some(InferredType::Unknown), "`ref-eq` has no negation");
 }
 
 /// A path that skips a modified statement never ran it, so the facts its
@@ -2273,7 +2273,7 @@ fn a_kept_ref_tag_guards_the_variable_it_names() {
     assert_eq!(at("$p", 4, 33), Some(InferredType::ArrayRef));
     assert_eq!(at("$q", 6, 10).as_ref().and_then(|t| t.class_name()), Some("Foo"));
     assert_eq!(at("$c", 7, 10).as_ref().and_then(|t| t.class_name()), Some("Bar"));
-    assert_eq!(at("$d", 9, 10), None, "`reftype` never names a class");
+    assert_eq!(at("$d", 9, 10), Some(InferredType::Unknown), "`reftype` never names a class");
     assert_eq!(at("$rp", 4, 0), Some(InferredType::RefTagOf {
         subject: Some("$p".into()),
         site: Span { start: Point::new(3, 13), end: Point::new(3, 19) },
@@ -2290,7 +2290,7 @@ fn a_ref_tag_function_is_the_one_its_library_exports() {
     let fa = build_fa(
         "package P;\nsub blessed { 1 }\nsub f {\n    my ($p) = @_;\n    print $p if blessed($p) eq 'Foo';\n    return;\n}\n",
     );
-    assert_eq!(fa.inferred_type_via_bag("$p", Point::new(4, 10)), None);
+    assert_eq!(fa.inferred_type_via_bag("$p", Point::new(4, 10)), Some(InferredType::Unknown));
 }
 
 /// A tag says what its subject held when the tag was computed: a rebind
@@ -2302,7 +2302,7 @@ fn a_ref_tag_guards_nothing_once_its_subject_moves_or_its_sub_ends() {
         "sub t { my $y = shift; return ref $y }\nsub f {\n    my ($x, $y) = @_;\n    my $r = ref $x;\n    $x = 1;\n    print $x if $r eq 'HASH';\n    my $s = t($x);\n    print $y if $s eq 'HASH';\n    return;\n}\n",
     );
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 10)), Some(InferredType::Numeric), "rebound since the tag");
-    assert_eq!(fa.inferred_type_via_bag("$y", Point::new(7, 10)), None, "another sub's tag");
+    assert_eq!(fa.inferred_type_via_bag("$y", Point::new(7, 10)), Some(InferredType::Unknown), "another sub's tag");
     assert!(fa.sub_return_type_at_arity("t", None).is_some_and(|t| t.is_string()));
 }
 

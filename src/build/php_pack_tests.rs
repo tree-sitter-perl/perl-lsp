@@ -1862,7 +1862,7 @@ fn a_variables_value_flows_from_its_last_write() {
     assert_eq!(recv("$b->tick"), clock, "a declared return");
     assert_eq!(recv("$d->tick"), clock, "through another variable");
     assert_eq!(recv("$b->stop"), Some(T::ClassName("Lib\\Timer".into())), "the later write replaces the earlier");
-    assert_eq!(fa.inferred_type_via_bag("i", at(VARS, "    }\n}", 0)), None, "a subscripted call is not its value");
+    assert_eq!(fa.inferred_type_via_bag("i", at(VARS, "    }\n}", 0)), Some(InferredType::Unknown), "a subscripted call is not its value");
     // the closure reads the captured variable's value where it is written
     assert_eq!(fa.inferred_type_via_bag("e", at(VARS, "return $e", 7)), Some(T::ClassName("Lib\\Timer".into())));
 }
