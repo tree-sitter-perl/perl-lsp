@@ -420,6 +420,9 @@ struct Builder<'a> {
     /// so the local-sub filter can't run live). Tag-name keys never enter this
     /// list, so they get no ref (rule #7 narrow scope).
     export_member_sites: Vec<(String, Span, Option<String>)>,
+    /// (package, sub name) for every export-list member: a sub its package
+    /// exports is a plain function (`is_plain_helper`).
+    exported_subs: std::collections::HashSet<(Option<String>, String)>,
     /// Exported function names from @EXPORT assignments.
     export: Vec<String>,
     /// Exported function names from @EXPORT_OK assignments.

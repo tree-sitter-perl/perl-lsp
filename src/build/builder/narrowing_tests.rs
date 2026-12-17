@@ -1894,3 +1894,21 @@ fn a_topic_loop_gives_the_topic_back() {
     let t = build_fa(src).inferred_type_via_bag("$_", Point::new(5, 17));
     assert_ne!(t, Some(InferredType::Numeric), "the inner loop's element is gone past it");
 }
+
+#[test]
+fn an_exported_sub_takes_no_invocant() {
+    // A sub its package exports is called unqualified: its first argument
+    // is whatever the caller hands it, not the class.
+    let exported = "package P;\nour @ISA = ('Exporter');\nour @EXPORT_OK = qw(f);\nsub f {\n    my $o = shift;\n    return $o;\n}";
+    let the_class = |t: &Option<InferredType>| {
+        matches!(t, Some(InferredType::FirstParam { .. })) || *t == Some(InferredType::ClassName("P".into()))
+    };
+    let t = build_fa(exported).inferred_type_via_bag("$o", Point::new(5, 11));
+    assert!(!the_class(&t), "exported: {t:?}");
+    let pushed = exported.replace("our @EXPORT_OK = qw(f);", "push @EXPORT_OK, 'f';");
+    let t = build_fa(&pushed).inferred_type_via_bag("$o", Point::new(5, 11));
+    assert!(!the_class(&t), "pushed: {t:?}");
+    let method = exported.replace("our @EXPORT_OK = qw(f);", "");
+    let t = build_fa(&method).inferred_type_via_bag("$o", Point::new(5, 11));
+    assert!(the_class(&t), "not exported: {t:?}");
+}

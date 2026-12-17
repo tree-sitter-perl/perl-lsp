@@ -974,7 +974,7 @@ impl<'a> Builder<'a> {
         let names: Vec<String> = members.iter().map(|(n, _)| n.clone()).collect();
         self.record_runtime_exports(names);
         for (name, span) in members {
-            self.export_member_sites.push((name, span, pkg.clone()));
+            self.note_export_member(name, span, pkg.clone());
         }
     }
 

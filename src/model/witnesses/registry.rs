@@ -4268,13 +4268,11 @@ impl ReducerRegistry {
         // arm leaves yields no value (its effect says why), and a place or a
         // member written only by expressions that leave holds none. So it
         // never reaches a return type, a conclusion or the Surface.
-        // TODO(never-at-place-reads): a place read at a point no value
-        // reaches should answer `Never` so the use there says "this branch
-        // never runs"; kept `None` while a guessed invocant (`@_`'s head in
-        // a class package's named sub, Znuny Type::Params `multisig`, an
-        // exported function) reads as proof: `ref($_[0]) eq "HASH"` on it
-        // reads nothing. Owner: perf recovery thread.
-        if matches!(&v, ReducedValue::Type(InferredType::Never)) && !q.attachment.is_evaluation() {
+        // A place read at a point no value reaches answers `Never` (the use
+        // there says "this branch never runs"); an unpointed read of a place
+        // or member asks for every value it holds, and none is no answer.
+        let pointed = q.attachment.is_temporal() && q.point().is_some();
+        if matches!(&v, ReducedValue::Type(InferredType::Never)) && !q.attachment.is_evaluation() && !pointed {
             return ReducedValue::None;
         }
         let ladder = ClassLadder::of(q.attachment);

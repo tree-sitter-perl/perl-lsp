@@ -453,6 +453,7 @@ fn build_once(
         var_decls: std::collections::HashMap::new(),
         declared_constants: std::collections::HashMap::new(),
         export_member_sites: Vec::new(),
+        exported_subs: Default::default(),
         export: Vec::new(),
         export_ok: Vec::new(),
         export_tags: std::collections::HashMap::new(),

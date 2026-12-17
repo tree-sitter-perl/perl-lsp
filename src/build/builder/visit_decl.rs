@@ -1483,11 +1483,14 @@ impl<'a> Builder<'a> {
         self.arg_window_seeds.push((scope, span, vec![head]));
     }
 
-    /// Whether the file calls `pkg`'s sub `name` as a plain function and
-    /// never as a method, which is what decides that its first argument is
-    /// not an invocant when only the package convention says it is.
+    /// Whether `pkg`'s sub `name` is a plain function, which is what decides
+    /// that its first argument is not an invocant when only the package
+    /// convention says it is: `pkg` exports it (an exported sub is called
+    /// unqualified, with no invocant), or the file calls it as a plain
+    /// function and never as a method.
     pub(super) fn is_plain_helper(&self, pkg: &str, name: &str, method_names: &std::collections::HashSet<&str>) -> bool {
-        self.plain_called_subs.contains(&(pkg.to_string(), name.to_string())) && !method_names.contains(name)
+        let exported = self.exported_subs.contains(&(Some(pkg.to_string()), name.to_string()));
+        exported || (self.plain_called_subs.contains(&(pkg.to_string(), name.to_string())) && !method_names.contains(name))
     }
 
     /// The names this file calls as methods.
