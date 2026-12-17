@@ -136,6 +136,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 implicit_receiver: scope_cap == ScopeCap::SubImplicitReceiver,
                 runs_on: None,
                 closed: scope_cap == ScopeCap::SubClosed,
+                in_place: false,
                 captures: Vec::new(),
                 direct: scope_cap == ScopeCap::Direct,
                 hints: Vec::new(),
