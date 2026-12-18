@@ -5382,7 +5382,7 @@ impl ReducerRegistry {
                         let mut probe = QueryState::new();
                         if std::env::var_os("TMP_TRACE").is_some() { TMP_TRACE.with(|t| t.set(1)); }
                         let raw = (*self.query_rec(&full.witnesses, &free_q, &mut probe)).clone();
-                        let free_q = free_q.with_context(Some(&cached_ctx));
+
                         TMP_TRACE.with(|t| t.set(0));
                         let (kind, eqs) = match &raw {
                             ReducedValue::Type(t) => {
@@ -5410,101 +5410,14 @@ impl ReducerRegistry {
                         // The reader is its own query: the residual run's memo holds
                         // answers naming its own asks.
                         let mut probe = QueryState::new();
-                        let recv_c = q.keyed().receiver.clone();
-                        let args_c: Vec<InferredType> = q.keyed().args.iter().cloned().collect();
                         let inst = match &raw {
                             ReducedValue::Type(t) => {
-                                let t2 = super::solver::engine::instantiate(t, &|k| match k {
-                                    0 => recv_c.clone(),
-                                    n => args_c.get(n as usize - 1).cloned(),
-                                });
-                                // A read out of a value the binders closed is
-                                // the registry's read (a slot read asks the
-                                // class's members), until none is left.
-                                let mut t2 = t2;
-                                loop {
-                                    let mut closed: Vec<(u32, InferredType)> = Vec::new();
-                                    for k in super::solver::engine::aux_reached(&t2) {
-                                        let Some(a) = super::solver::engine::aux_of(k) else { continue };
-                                        if !a.base.passes_named().is_empty() { continue }
-                                        let v = match &a.op {
-                                            super::solver::engine::AuxOp::Project(step) => self.read_step(&full.witnesses, q, &mut probe, a.base.clone(), step).unwrap_or(InferredType::Unknown),
-                                            super::solver::engine::AuxOp::Extend { hops, value, replaces } if value.as_ref().is_none_or(|v| v.passes_named().is_empty()) => {
-                                                let mut shape = a.base.clone();
-                                                if super::mutation_extension::takes_writes(&shape) { super::mutation_extension::extend_in_place(&mut shape, hops, value.as_ref(), *replaces, class_order(&free_q)); }
-                                                shape
-                                            }
-                                            // A call on a value the binders closed is the
-                                            // registry's dispatch, as a send's case is.
-                                            super::solver::engine::AuxOp::Send(call)
-                                                if call.bag == (&full.witnesses as *const WitnessBag as usize)
-                                                    && call.args.iter().all(|a| a.passes_named().is_empty()) =>
-                                            {
-                                                // Its cases are the registry's dispatch per
-                                                // class, joined by the solver's send rule.
-                                                const ONE: u32 = (1 << 29) - 2;
-                                                let me = InferredType::Pending { pass: k, so_far: None, part: Default::default() };
-                                                match probe.fill_sends(self, &full.witnesses, ONE, &me, q) {
-                                                    Ok(()) => match super::solver::engine::solve_frame(ONE, &me, &|_| None) {
-                                                        Ok((_, auxes)) => auxes.into_iter().find(|(n, _)| *n == k).and_then(|(_, v)| v).unwrap_or(InferredType::Never),
-                                                        Err(_) => continue,
-                                                    },
-                                                    Err(_) => continue,
-                                                }
-                                            }
-                                            super::solver::engine::AuxOp::Ask(ask) if ask.args.iter().all(|a| a.passes_named().is_empty()) => {
-                                                let recv = ask.on_receiver.then(|| a.base.clone());
-                                                let v = match &ask.question {
-                                                    super::solver::engine::Question::Call(callee) => self.dispatch_invoke(&full.witnesses, q, &mut probe, Point::new(0, 0), callee, recv, ask.args.clone(), ask.exact, ask.demand),
-                                                    super::solver::engine::Question::Read(att) => {
-                                                        let rq = q.derive(att).at(None).with_receiver(recv).with_args(super::reducers::CallArgs::passed_args(ask.args.clone(), None));
-                                                        match &*self.query_rec(&full.witnesses, &rq, &mut probe) { ReducedValue::Type(t) => Some(t.clone()), _ => None }
-                                                    }
-                                                };
-                                                v.unwrap_or(InferredType::Unknown)
-                                            }
-                                            _ => continue,
-                                        };
-                                        if std::env::var("TMP_INSTDUMP").is_ok_and(|n| format!("{:?}", q.attachment).contains(&format!("name: \"{n}\""))) { eprintln!("CLOSE x{} {:?} @ {:?} => {:?}", k - super::solver::engine::AUX_BASE, a.op, a.base, v); }
-                                        closed.push((k, v));
-                                    }
-                                    if closed.is_empty() { break }
-                                    let names: Vec<u32> = closed.iter().map(|(k, _)| *k).collect();
-                                    t2 = super::solver::engine::bind_names(&t2, &|n| closed.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone()));
-                                    super::solver::engine::forget_aux(&names);
-                                }
-                                if super::solver::engine::aux_reached(&t2).is_empty() {
-                                    Some(Ok(t2))
-                                } else {
-                                    const INST: u32 = (1 << 29) - 1;
-                                    if std::env::var("TMP_INSTDUMP").is_ok_and(|n| format!("{:?}", q.attachment).contains(&format!("name: \"{n}\""))) {
-                                        eprintln!("DUMP t2={t2:?}");
-                                        for k in super::solver::engine::aux_reached(&t2) {
-                                            match super::solver::engine::aux_of(k) {
-                                                Some(a) => eprintln!("DUMP  x{} = {:?} @ {:?}", k - super::solver::engine::AUX_BASE, match &a.op { super::solver::engine::AuxOp::Send(c) => format!("send({:?}, args={:?})", c.callee, c.args), o => format!("{o:?}") }, a.base),
-                                                None => eprintln!("DUMP  frame {} = {:?}", k, super::solver::engine::deferred_body(k)),
-                                            }
-                                        }
-                                    }
-                                    match probe.fill_sends(self, &full.witnesses, INST, &t2, &free_q) {
-                                        Err(e) => { eprintln!("INSTERR fill {}", match e { SendGap::Open => "open".to_string(), SendGap::Why(w) => w.to_string() }); Some(Err("fill")) },
-                                        Ok(()) => match super::solver::engine::solve_frame(INST, &t2, &|_| None) {
-                                            Ok((_, auxes)) => {
-                                                let by: std::collections::HashMap<u32, Option<InferredType>> = auxes.into_iter().collect();
-                                                let mut sub = |n: &InferredType| match n {
-                                                    InferredType::Pending { pass, so_far: None, part } if part.is_empty() => by.get(pass).map(|v| v.clone().unwrap_or(InferredType::Never)),
-                                                    _ => None,
-                                                };
-                                                Some(Ok(t2.rewrite(&mut |_| None, &mut sub).unwrap_or(t2)))
-                                            }
-                                            Err(e) => { eprintln!("INSTERR {e:?} t2={:?}", format!("{t2:?}").chars().take(300).collect::<String>()); for k in super::solver::engine::aux_reached(&t2) { if let Some(a) = super::solver::engine::aux_of(k) { let d = format!("{a:?}"); if d.contains("536870912") { eprintln!("  HOLDS_R x{} {}", k, d.chars().take(400).collect::<String>()); } } else if let Some(b) = super::solver::engine::deferred_body(k) { let d = format!("{b:?}"); if d.contains("536870912") { eprintln!("  DEF_R {} {}", k, d.chars().take(400).collect::<String>()); } } } Some(Err("solve")) },
-                                        },
-                                    }
-                                }
+                                let reader = ladder.keep_arity(q.derive(q.attachment)).with_context(Some(&cached_ctx));
+                                Some(self.answer_residual(&full.witnesses, &reader, &mut probe, t))
                             }
                             _ => None,
                         };
-                        let inst = inst.map(|r| r.map(|t| settle_invocant(self.force_all(&full.witnesses, free_q.context, &mut probe, t), &recv_c, q.context)));
+                        if let Some(Err(why)) = &inst { eprintln!("INSTERR {why}"); }
                         let tag = match &inst {
                             _ if matches!(&v, ReducedValue::Type(c) if !c.passes_named().is_empty()) => "conc_pending".to_string(),
                             None => "none".to_string(),
@@ -9098,6 +9011,93 @@ impl ReducerRegistry {
     /// What `step` reads out of `base_raw`, the value its base answered:
     /// the registry's one rule for a projection, shared by the chase and by
     /// a stored system read once its binders are supplied.
+    /// A residual answer (`IndexReads::residual`) read by the caller `q`:
+    /// its receiver and arguments bound in, each read and write out of a
+    /// value they close done as the registry does it, each exit asked of
+    /// `q`'s index, then its calls filled and its system solved. `Err` names
+    /// what kept it from closing.
+    pub(super) fn answer_residual(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, t: &InferredType) -> Result<InferredType, &'static str> {
+        use super::solver::engine as eng;
+        let receiver = q.keyed().receiver.clone();
+        let args = q.args().passed_values();
+        let mut t = eng::instantiate(t, &|k| match k {
+            0 => receiver.clone(),
+            n => args.get(n as usize - 1).cloned(),
+        });
+        // A step whose operands the binders closed is the registry's, until
+        // none is left: a read out of a class's slot asks its members, a call
+        // on a closed receiver dispatches.
+        loop {
+            let mut closed: Vec<(u32, InferredType)> = Vec::new();
+            for k in eng::aux_reached(&t) {
+                let Some(a) = eng::aux_of(k) else { continue };
+                if !a.base.passes_named().is_empty() {
+                    continue;
+                }
+                let v = match &a.op {
+                    eng::AuxOp::Project(step) => self.read_step(bag, q, state, a.base.clone(), step).unwrap_or(InferredType::Unknown),
+                    eng::AuxOp::Extend { hops, value, replaces } if value.as_ref().is_none_or(|v| v.passes_named().is_empty()) => {
+                        let mut shape = a.base.clone();
+                        if super::mutation_extension::takes_writes(&shape) {
+                            super::mutation_extension::extend_in_place(&mut shape, hops, value.as_ref(), *replaces, class_order(q));
+                        }
+                        shape
+                    }
+                    // Its cases are the registry's dispatch per class, joined
+                    // by the solver's send rule.
+                    eng::AuxOp::Send(call) if call.bag == bag as *const WitnessBag as usize && call.args.iter().all(|a| a.passes_named().is_empty()) => {
+                        const ONE: u32 = (1 << 29) - 2;
+                        let me = InferredType::Pending { pass: k, so_far: None, part: Default::default() };
+                        if state.fill_sends(self, bag, ONE, &me, q).is_err() {
+                            continue;
+                        }
+                        match eng::solve_frame(ONE, &me, &|_| None) {
+                            Ok((_, auxes)) => auxes.into_iter().find(|(n, _)| *n == k).and_then(|(_, v)| v).unwrap_or(InferredType::Never),
+                            Err(_) => continue,
+                        }
+                    }
+                    eng::AuxOp::Ask(ask) if ask.args.iter().all(|a| a.passes_named().is_empty()) => {
+                        let recv = ask.on_receiver.then(|| a.base.clone());
+                        let answer = match &ask.question {
+                            eng::Question::Call(callee) => self.dispatch_invoke(bag, q, state, Point::new(0, 0), callee, recv, ask.args.clone(), ask.exact, ask.demand),
+                            eng::Question::Read(att) => {
+                                let rq = q.derive(att).at(None).with_receiver(recv).with_args(CallArgs::passed_args(ask.args.clone(), None));
+                                match &*self.query_rec(bag, &rq, state) {
+                                    ReducedValue::Type(t) => Some(t.clone()),
+                                    _ => None,
+                                }
+                            }
+                        };
+                        answer.unwrap_or(InferredType::Unknown)
+                    }
+                    _ => continue,
+                };
+                closed.push((k, v));
+            }
+            if closed.is_empty() {
+                break;
+            }
+            let names: Vec<u32> = closed.iter().map(|(k, _)| *k).collect();
+            t = eng::bind_names(&t, &|n| closed.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone()));
+            eng::forget_aux(&names);
+        }
+        if !eng::aux_reached(&t).is_empty() {
+            const INST: u32 = (1 << 29) - 1;
+            state.fill_sends(self, bag, INST, &t, q).map_err(|e| match e {
+                SendGap::Open => "fill_open",
+                SendGap::Why(w) => w,
+            })?;
+            let (_, auxes) = eng::solve_frame(INST, &t, &|_| None).map_err(|_| "solve")?;
+            let by: std::collections::HashMap<u32, Option<InferredType>> = auxes.into_iter().collect();
+            let mut sub = |n: &InferredType| match n {
+                InferredType::Pending { pass, so_far: None, part } if part.is_empty() => by.get(pass).map(|v| v.clone().unwrap_or(InferredType::Never)),
+                _ => None,
+            };
+            t = t.rewrite(&mut |_| None, &mut sub).unwrap_or(t);
+        }
+        Ok(settle_invocant(self.force_all(bag, q.context, state, t), &receiver, q.context))
+    }
+
     pub(super) fn read_step(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, base_raw: InferredType, step: &ProjectionStep) -> Option<InferredType> {
                 let base_ty = so_far_keeping_held(base_raw.clone(), class_order(q));
                 let project = |t: &InferredType, state: &mut QueryState| -> Option<InferredType> {
