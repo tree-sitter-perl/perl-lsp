@@ -995,6 +995,19 @@ impl<'a> Builder<'a> {
         })))
     }
 
+    /// The statement a read of `node` runs before though the source places
+    /// it inside: what the read, and anything it does, skips.
+    pub(super) fn skipped_statement(&self, node: Node<'a>) -> Option<Span> {
+        self.runs_before(node).or_else(|| self.write_run_before(node))
+    }
+
+    /// The write a read of `node` runs before, though the write's own
+    /// expression holds the read: an edit of what it reads (`shift @q`), or
+    /// a write through the variable it reads (`push @a, [@a]`).
+    pub(super) fn write_run_before(&self, node: Node<'a>) -> Option<Span> {
+        self.edited_after_read(node).or_else(|| self.written_after_read(node))
+    }
+
     /// The call that edits the array `node` hands it (`shift @q`): the
     /// call reads its operand before its own edit lands, so the read skips
     /// the call.
@@ -1004,18 +1017,25 @@ impl<'a> Builder<'a> {
     }
 
     /// The write a read of `node` runs before, though the write lands
-    /// first in the source: a part write through the variable `node` reads
-    /// (`$h->{l} = [ @{$h->{l}}, 1 ]`, `push @$r, @$r`) evaluates its value
-    /// before it stores it, so a read of the variable's contents there sees
-    /// the variable as it was. A whole read of the reference is not one: the
-    /// value it hands on is the place written, which holds the write by the
-    /// time anything reads through it (`$n->{tail} = $n` is a recursion).
+    /// first in the source: a part write or an edit through the variable
+    /// `node` reads (`$h->{l} = [ @{$h->{l}}, 1 ]`, `push @$r, @$r`,
+    /// `push @a, [@a]`) evaluates its value before it stores it, so a read of
+    /// the variable's contents there sees the variable as it was. A whole
+    /// read of the reference is not one: the value it hands on is the place
+    /// written, which holds the write by the time anything reads through it
+    /// (`$n->{tail} = $n` is a recursion).
     fn written_after_read(&self, node: Node<'a>) -> Option<Span> {
-        if !node.is(Kind::Scalar) || self.reads_the_reference(node) {
+        let hands_on_reference = match node.kind_of() {
+            Kind::Scalar => self.reads_the_reference(node),
+            // `\@a` hands on the array itself, not what it holds.
+            Kind::Array | Kind::Hash => self.syntax.parent(node).is_some_and(|up| up.is(Kind::RefgenExpression)),
+            _ => false,
+        };
+        if hands_on_reference {
             return None;
         }
-        let text = node.utf8_text(self.source).ok()?;
-        let same_root = |n: Node<'a>| self.read_root(n).and_then(|r| r.utf8_text(self.source).ok()) == Some(text);
+        let name = self.root_name(node)?;
+        let same_root = |n: Node<'a>| self.read_root(n).and_then(|r| self.root_name(r)).as_deref() == Some(name.as_str());
         let mut below = node;
         while let Some(up) = self.syntax.parent(below) {
             if up.is(Kind::AssignmentExpression) && up.field(Field::Right) == Some(below) {
@@ -1041,9 +1061,19 @@ impl<'a> Builder<'a> {
                 Kind::HashElementExpression | Kind::ArrayElementExpression | Kind::SliceExpression => crate::cst::element_base(n)?,
                 _ => match crate::cst::deref_operand_expr(n) {
                     Some(operand) => operand,
-                    None => return n.is(Kind::Scalar).then_some(n),
+                    None => return self.root_name(n).map(|_| n),
                 },
             }
+        }
+    }
+
+    /// The variable `node` names when it is one read as itself: `$x`, or a
+    /// named container (`@a`, `%h`, the `@a` of `$a[0]`).
+    fn root_name(&self, node: Node<'a>) -> Option<String> {
+        match node.kind_of() {
+            Kind::Scalar | Kind::Array | Kind::Hash if crate::cst::deref_operand(node).is_none() => node.utf8_text(self.source).ok().map(str::to_string),
+            Kind::ContainerVariable => crate::cst::canonical_container_name(self.syntax, node, self.source),
+            _ => None,
         }
     }
 
@@ -1212,7 +1242,7 @@ impl<'a> Builder<'a> {
             // A read the source places after a statement it runs before
             // must not see that statement's writes (`$x = f($x) if defined $x`).
             if let Some(stmt) = reads_binding
-                .then(|| self.runs_before(node).or_else(|| self.edited_after_read(node)).or_else(|| self.written_after_read(node)))
+                .then(|| self.skipped_statement(node))
                 .flatten()
             {
                 self.push_witness(Witness {
