@@ -322,13 +322,27 @@ fn writes_laid_are_monotone(writes: &[WriteKey], reading: Reading) -> String {
         // reads the one as the other). On meanings `x|…` admits anything, as
         // the top does; on hints it shows `x`, and `x ⊔ unknown = x|…` puts
         // the untyped value below every open one.
+        // A union is read as its arms joined, at every level: under classes
+        // `A|C` with `C` an `A` is `A`, however the value came to spell it.
         let norm = |t: &InferredType| {
             let mut pre = |t: &InferredType| match t {
                 InferredType::ArrayRef => Some(InferredType::Sequence(Seq::new(vec![], vec![Held::new(InferredType::Unknown)], vec![], ListForm::Ref))),
                 InferredType::Open(_) if reading == Reading::Meanings => Some(InferredType::Unknown),
                 _ => None,
             };
-            t.rewrite(&mut pre, &mut |_| None).unwrap_or_else(|| t.clone())
+            // On meanings `HashRef` is a reference to any hash, so it stands
+            // above every keyed shape of that form (the solver's join drops
+            // them under it; the registry's keeps them for the keys a hint
+            // shows).
+            let mut post = |t: &InferredType| match t {
+                InferredType::Union(arms) => {
+                    let any_hash = reading == Reading::Meanings && arms.iter().any(|a| *a == InferredType::HashRef);
+                    let kept = arms.iter().filter(|a| !(any_hash && matches!(a, InferredType::HashWithKeys { form: ListForm::Ref, .. })));
+                    kept.cloned().reduce(|a, b| join(&a, &b, order)).filter(|j| j != t)
+                }
+                _ => None,
+            };
+            t.rewrite(&mut pre, &mut post).unwrap_or_else(|| t.clone())
         };
         let le = |x: &InferredType, y: &InferredType| {
             let y_meant = norm(y);
