@@ -305,6 +305,12 @@ impl From<SeqWire> for Seq {
     }
 }
 
+/// Where a list ends early: its first slot that may be missing and holds
+/// nothing (`Seq::new`).
+fn absent_at(slots: &[Held]) -> Option<usize> {
+    slots.iter().position(|h| h.is_hoped() && h.term().is_never())
+}
+
 impl Seq {
     /// Whether this is a reference to a list of any length of values
     /// nothing names: what `ArrayRef` spells. A slot only hoped for is not
@@ -316,11 +322,34 @@ impl Seq {
 
     /// An exact tuple of `slots`.
     pub fn tuple(slots: SharedSeq, form: ListForm) -> Seq {
-        Seq { slots, rest: 0, suffix: 0, form }
+        match absent_at(&slots) {
+            Some(i) => Seq { slots: SharedSeq::new(slots[..i].to_vec()), rest: 0, suffix: 0, form },
+            None => Seq { slots, rest: 0, suffix: 0, form },
+        }
     }
 
     /// A prefix, a rest group (empty for none) and a suffix.
+    ///
+    /// A slot that may be missing and holds nothing is missing, and a list
+    /// is contiguous, so the list ends there: in the prefix, it and every
+    /// slot after it go; in the rest group, no lap is whole, so the list is
+    /// the prefix and at most the group's slots before it (each maybe
+    /// missing); in the suffix, it and the suffix after it go.
     pub fn new(prefix: Vec<Held>, rest: Vec<Held>, suffix: Vec<Held>, form: ListForm) -> Seq {
+        if let Some(i) = absent_at(&prefix) {
+            let mut prefix = prefix;
+            prefix.truncate(i);
+            return Seq::new(prefix, Vec::new(), Vec::new(), form);
+        }
+        if let Some(j) = absent_at(&rest) {
+            let lap = rest.into_iter().take(j).map(|h| h.hoped(true));
+            return Seq::new(prefix.into_iter().chain(lap).collect(), Vec::new(), Vec::new(), form);
+        }
+        if let Some(k) = absent_at(&suffix) {
+            let mut suffix = suffix;
+            suffix.truncate(k);
+            return Seq::new(prefix, rest, suffix, form);
+        }
         // With no rest the length is exact and every slot is the prefix:
         // one layout per list, so a read or edit from the front finds them.
         if rest.is_empty() {
@@ -353,6 +382,9 @@ impl Seq {
     /// layout it knows (an escape's opening, kept once per allocation).
     pub fn laid_out(slots: SharedSeq, rest: u32, suffix: u32, form: ListForm) -> Seq {
         debug_assert!((rest + suffix) as usize <= slots.len() && (rest > 0 || suffix == 0));
+        if absent_at(&slots).is_some() {
+            return Seq::split(&slots, rest, suffix, form);
+        }
         if suffix > 0 {
             let p = slots.len() - (rest + suffix) as usize;
             return Seq::folded(slots[..p].to_vec(), slots[p..].iter().cloned(), form);
@@ -363,7 +395,20 @@ impl Seq {
     /// This sequence's layout over other slots, in the same order.
     pub fn with_slots(&self, slots: SharedSeq) -> Seq {
         debug_assert_eq!(slots.len(), self.slots.len());
+        if absent_at(&slots).is_some() {
+            return Seq::split(&slots, self.rest, self.suffix, self.form);
+        }
         Seq { slots, rest: self.rest, suffix: self.suffix, form: self.form }
+    }
+
+    /// `slots` read as a prefix, a `rest` group and a `suffix`, through
+    /// [`Seq::new`].
+    fn split(slots: &[Held], rest: u32, suffix: u32, form: ListForm) -> Seq {
+        let (n, r, x) = (slots.len(), rest as usize, suffix as usize);
+        let p = if r == 0 { n } else { n - r - x };
+        let (prefix, tail) = slots.split_at(p);
+        let (group, suffix) = tail.split_at(if r == 0 { 0 } else { r });
+        Seq::new(prefix.to_vec(), group.to_vec(), suffix.to_vec(), form)
     }
 
     /// Every slot: prefix, rest group, suffix.
