@@ -577,6 +577,25 @@ pub trait CrossFileLookup {
         &self,
         _path: &std::path::Path,
     ) -> Option<std::sync::Arc<crate::model::witnesses::ConclusionMap>>;
+    /// The row `path`'s file keeps for `key` (`solver::stored`), while the
+    /// file is the one it was solved from: a row of any other state of the
+    /// file reads absent. Absent means solve the key, never "no answer".
+    fn stored_row(
+        &self,
+        path: &std::path::Path,
+        key: &crate::model::witnesses::solver::stored::StoredKey,
+    ) -> Option<std::sync::Arc<crate::model::witnesses::solver::stored::StoredRow>>;
+    /// Whether this ask is the one to solve `key` for `path`'s file: true
+    /// once per key while it is being solved, so other asks read the file
+    /// meanwhile instead of solving it again.
+    fn reserve_stored_row(&self, path: &std::path::Path, key: &crate::model::witnesses::solver::stored::StoredKey) -> bool;
+    /// Keep the row a reserved ask solved, stamped with the file it came from.
+    fn record_stored_row(
+        &self,
+        path: &std::path::Path,
+        key: &crate::model::witnesses::solver::stored::StoredKey,
+        row: crate::model::witnesses::solver::stored::StoredRow,
+    );
     /// How a call to a callable named `name` defined in another indexed
     /// file ends, from what each declaring file alone says: `None` when
     /// none is known not to come back or to write its arguments (the top).
@@ -1001,6 +1020,25 @@ macro_rules! lookup_defaults {
     (@one class_is_bridged_to) => {
         fn class_is_bridged_to(&self, _class: &str) -> bool {
             true
+        }
+    };
+    (@one stored_rows) => {
+        fn stored_row(
+            &self,
+            _path: &std::path::Path,
+            _key: &$crate::model::witnesses::solver::stored::StoredKey,
+        ) -> Option<std::sync::Arc<$crate::model::witnesses::solver::stored::StoredRow>> {
+            None
+        }
+        fn reserve_stored_row(&self, _path: &std::path::Path, _key: &$crate::model::witnesses::solver::stored::StoredKey) -> bool {
+            false
+        }
+        fn record_stored_row(
+            &self,
+            _path: &std::path::Path,
+            _key: &$crate::model::witnesses::solver::stored::StoredKey,
+            _row: $crate::model::witnesses::solver::stored::StoredRow,
+        ) {
         }
     };
     (@one surface_fingerprint_of) => {
@@ -1801,6 +1839,24 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         path: &std::path::Path,
     ) -> Option<std::sync::Arc<crate::model::witnesses::ConclusionMap>> {
         self.inner.conclusions_for(path)
+    }
+    fn stored_row(
+        &self,
+        path: &std::path::Path,
+        key: &crate::model::witnesses::solver::stored::StoredKey,
+    ) -> Option<std::sync::Arc<crate::model::witnesses::solver::stored::StoredRow>> {
+        self.inner.stored_row(path, key)
+    }
+    fn reserve_stored_row(&self, path: &std::path::Path, key: &crate::model::witnesses::solver::stored::StoredKey) -> bool {
+        self.inner.reserve_stored_row(path, key)
+    }
+    fn record_stored_row(
+        &self,
+        path: &std::path::Path,
+        key: &crate::model::witnesses::solver::stored::StoredKey,
+        row: crate::model::witnesses::solver::stored::StoredRow,
+    ) {
+        self.inner.record_stored_row(path, key, row)
     }
     fn complete_module_names(&self, prefix: &str) -> Vec<(String, Option<FileRole>)> {
         self.inner.complete_module_names(prefix)

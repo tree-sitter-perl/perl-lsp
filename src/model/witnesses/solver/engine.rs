@@ -143,6 +143,14 @@ thread_local! {
 pub struct Scope(());
 
 impl Scope {
+    /// Forget every unknown this scope minted: a run whose answer was
+    /// copied out (a stored system) owns no name another query reads.
+    pub fn forget_minted(&self) {
+        let Some(first) = FRAMES.with(|f| f.borrow().last().map(|(_, first, _)| *first)) else { return };
+        let mine: Vec<u32> = AUX.with(|a| a.borrow().keys().copied().filter(|k| *k >= first).collect());
+        forget_aux(&mine);
+    }
+
     pub fn enter() -> Scope {
         let first = AUX_NEXT.with(|n| n.get());
         FRAMES.with(|f| f.borrow_mut().push((Default::default(), first, Vec::new())));

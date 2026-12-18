@@ -67,7 +67,7 @@ pub enum StoredQuestion {
 }
 
 /// Why a system stays with its file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Unstorable {
     /// A lazy write's right side: typed by its site in the file's bag.
     Lazy,
@@ -83,6 +83,36 @@ pub enum Unstorable {
     Filled,
     /// The query's budget ran out, so its rewrites stopped short.
     Spent,
+}
+
+/// What a reader passes for one key: the key, and the shape of its receiver
+/// and arguments. A row answers any reader whose ask has this shape.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StoredKey {
+    pub key: ConclusionKey,
+    pub receiver: bool,
+    pub nargs: u32,
+    pub lists_from: Option<u32>,
+    pub arity: Option<u32>,
+    pub demand: Option<CallDemand>,
+}
+
+/// What a file keeps for one key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum StoredRow {
+    System(StoredSystem),
+    /// The file answers nothing for the key, whatever is passed.
+    Nothing,
+    /// Read the file itself for the key.
+    Decode(Unstorable),
+}
+
+impl StoredRow {
+    /// Whether the row says something about the file alone. A solve its
+    /// budget cut says how far one query got, so it is kept for none.
+    pub fn about_the_file(&self) -> bool {
+        !matches!(self, StoredRow::Decode(Unstorable::Spent))
+    }
 }
 
 impl Unstorable {

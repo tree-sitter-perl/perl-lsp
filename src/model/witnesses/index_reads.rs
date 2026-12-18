@@ -179,6 +179,26 @@ impl CrossFileLookup for IndexReads<'_> {
     fn conclusions_for(&self, path: &std::path::Path) -> Option<Arc<crate::model::witnesses::ConclusionMap>> {
         self.inner().and_then(|i| i.conclusions_for(path))
     }
+    fn stored_row(
+        &self,
+        path: &std::path::Path,
+        key: &crate::model::witnesses::solver::stored::StoredKey,
+    ) -> Option<Arc<crate::model::witnesses::solver::stored::StoredRow>> {
+        self.inner().and_then(|i| i.stored_row(path, key))
+    }
+    fn reserve_stored_row(&self, path: &std::path::Path, key: &crate::model::witnesses::solver::stored::StoredKey) -> bool {
+        self.inner().is_some_and(|i| i.reserve_stored_row(path, key))
+    }
+    fn record_stored_row(
+        &self,
+        path: &std::path::Path,
+        key: &crate::model::witnesses::solver::stored::StoredKey,
+        row: crate::model::witnesses::solver::stored::StoredRow,
+    ) {
+        if let Some(i) = self.inner() {
+            i.record_stored_row(path, key, row)
+        }
+    }
     fn bag_present(&self, cached: &Arc<CachedModule>) -> Arc<FileAnalysis> {
         self.inner().map_or_else(|| cached.analysis.clone(), |i| i.bag_present(cached))
     }

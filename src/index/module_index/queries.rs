@@ -125,6 +125,35 @@ impl ModuleIndex {
         // 5.1 ms against the ~µs SELECT it serves — 360 s of a cold
         // `--check` at 70k paths. `RetainedReader` reopens on inode change,
         // so `--clear-cache` mid-session is still picked up.
+        {
+            let ckey = ckey.clone();
+            let wkey = ckey.clone();
+            let retained = Arc::new(crate::index::module_cache::RetainedReader::new());
+            // One writer for the lane, opened on the first row: a row is a
+            // point insert, and the mutex is held only for it.
+            let writer: Arc<std::sync::Mutex<Option<rusqlite::Connection>>> = Arc::new(std::sync::Mutex::new(None));
+            self.set_stored_rows(Arc::new(crate::index::stored_rows::StoredRows::new(
+                move |path, key| {
+                    let dir = crate::index::module_cache::cache_dir_for_workspace(ckey.as_deref())?;
+                    let db = crate::index::module_cache::db_path_for(&dir, "perl");
+                    let k = crate::index::module_cache::stored_key_bytes(key)?;
+                    retained
+                        .with(
+                            || crate::index::module_cache::open_reader_retrying(&db).ok(),
+                            |conn| crate::index::module_cache::load_stored_row(conn, &path.to_string_lossy(), &k),
+                        )
+                        .flatten()
+                },
+                move |path, key, fp, row| {
+                    let Some(k) = crate::index::module_cache::stored_key_bytes(key) else { return false };
+                    let Ok(mut w) = writer.lock() else { return false };
+                    if w.is_none() {
+                        *w = crate::index::module_cache::open_cache_db(wkey.as_deref(), "perl");
+                    }
+                    w.as_ref().is_some_and(|c| crate::index::module_cache::save_stored_row(c, &path.to_string_lossy(), &k, fp, row))
+                },
+            )));
+        }
         let retained = Arc::new(crate::index::module_cache::RetainedReader::new());
         self.set_conclusion_cache(Arc::new(
             crate::index::conclusion_cache::ConclusionCache::new(concl_cap, move |path| {

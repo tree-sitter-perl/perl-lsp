@@ -188,6 +188,8 @@ registry! {
         "SELECT qual_kind FROM refs LIMIT 1";
     SHAPE_CONCLUSIONS => NoScratch,
         "SELECT source_fingerprint, flush_generation FROM conclusions LIMIT 1";
+    SHAPE_STORED_ROWS => NoScratch,
+        "SELECT source_fingerprint, row FROM stored_systems LIMIT 1";
     ROWS_REBUILD => Unplanned("DDL batch, once per row-format change"),
         "DROP TABLE IF EXISTS refs;
          DROP TABLE IF EXISTS held;
@@ -240,6 +242,15 @@ registry! {
             source_fingerprint INTEGER NOT NULL,
             flush_generation   INTEGER NOT NULL,
             PRIMARY KEY (path, generation)
+         ) WITHOUT ROWID;";
+    STORED_ROWS_REBUILD => Unplanned("DDL batch, once per stored-row format change"),
+        "DROP TABLE IF EXISTS stored_systems;
+         CREATE TABLE stored_systems (
+            path               TEXT NOT NULL,
+            key                BLOB NOT NULL,
+            source_fingerprint INTEGER NOT NULL,
+            row                BLOB NOT NULL,
+            PRIMARY KEY (path, key)
          ) WITHOUT ROWID;";
     MODULES_ADD_DEPS_STAMP => Unplanned("DDL, in-place migration once per writer open"),
         "ALTER TABLE modules ADD COLUMN deps_stamp INTEGER NOT NULL DEFAULT 0;";
@@ -351,6 +362,11 @@ registry! {
          (path, generation, map, source_fingerprint, flush_generation) \
          VALUES (?1, ?2, ?3, ?4, ?5)";
     CONCLUSIONS_DELETE_PATH => NoScratch, "DELETE FROM conclusions WHERE path = ?1";
+    STORED_ROWS_LOAD => NoScratch,
+        "SELECT source_fingerprint, row FROM stored_systems WHERE path = ?1 AND key = ?2";
+    STORED_ROWS_SAVE => NoScratch,
+        "INSERT OR REPLACE INTO stored_systems (path, key, source_fingerprint, row) VALUES (?1, ?2, ?3, ?4)";
+    STORED_ROWS_CLEAR => NoScratch, "DELETE FROM stored_systems";
     CONCLUSIONS_PRUNE => Scratch("once per flush round, after the publish: a DELETE whose WHERE reads its own table collects the doomed keys first"),
         "DELETE FROM conclusions WHERE generation < ?1 AND generation < (
              SELECT MAX(c2.generation) FROM conclusions c2

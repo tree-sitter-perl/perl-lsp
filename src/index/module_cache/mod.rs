@@ -42,6 +42,8 @@ mod stubs;
 pub use stubs::*;
 mod conclusions_store;
 pub use conclusions_store::*;
+mod stored_store;
+pub use stored_store::*;
 mod warm;
 pub use warm::*;
 pub(crate) mod sql;

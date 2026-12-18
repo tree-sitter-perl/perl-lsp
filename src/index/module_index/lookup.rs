@@ -707,6 +707,30 @@ impl CrossFileLookup for ModuleIndex {
         self.closedness.put(class, cert);
     }
 
+    fn stored_row(
+        &self,
+        path: &std::path::Path,
+        key: &crate::model::witnesses::solver::stored::StoredKey,
+    ) -> Option<std::sync::Arc<crate::model::witnesses::solver::stored::StoredRow>> {
+        let (rows, fp) = self.stored_rows_for(path)?;
+        rows.get(path, key, fp)
+    }
+
+    fn reserve_stored_row(&self, path: &std::path::Path, key: &crate::model::witnesses::solver::stored::StoredKey) -> bool {
+        self.stored_rows_for(path).is_some_and(|(rows, fp)| rows.reserve(path, key, fp))
+    }
+
+    fn record_stored_row(
+        &self,
+        path: &std::path::Path,
+        key: &crate::model::witnesses::solver::stored::StoredKey,
+        row: crate::model::witnesses::solver::stored::StoredRow,
+    ) {
+        if let Some((rows, fp)) = self.stored_rows_for(path) {
+            rows.record(path, key, fp, row);
+        }
+    }
+
     fn conclusions_for(
         &self,
         path: &std::path::Path,
@@ -1077,5 +1101,24 @@ mod member_prefilter_tests {
             !member_prefilter_may_declare(Some(Some(false))),
             "covered and provably absent: the one skip"
         );
+    }
+}
+
+impl ModuleIndex {
+    /// The lane and the stamp a row of `path` must carry: only for a file
+    /// whose surface carries its equations' fingerprint (a dependency at
+    /// `SurfaceDepth::Equations`). A solved surface can stay put while an
+    /// edit moves what a key solves to with the receiver passed, so its file
+    /// keeps no rows and is read as before.
+    fn stored_rows_for(&self, path: &std::path::Path) -> Option<(std::sync::Arc<crate::index::stored_rows::StoredRows>, u64)> {
+        if crate::index::stored_rows::stored_equations_off() {
+            return None;
+        }
+        let canon = crate::util::canonical_path::CanonicalPath::resolve(path);
+        if self.core.surface_depth_of(&canon) != crate::model::surface::SurfaceDepth::Equations {
+            return None;
+        }
+        let fp = self.core.freshness.fingerprint_of(path)?;
+        Some((self.stored_rows_ref()?, fp))
     }
 }

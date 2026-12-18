@@ -28,6 +28,11 @@ pub(super) const REF_ROWS_VERSION: &str = crate::util::cache_epochs::REF_ROWS;
 /// a TYPE wrongly. Sharing one version would make either change wipe both.
 pub(super) const CONCLUSION_ROWS_VERSION: &str = crate::util::cache_epochs::CONCLUSION_ROWS;
 
+/// Row format of the `stored_systems` lane (`cache-epochs/stored-rows/`).
+/// Its own gate: a stored system's shape moves with the solver's terms, which
+/// is no reason to wipe conclusions, and the reverse.
+pub(super) const STORED_ROWS_VERSION: &str = crate::util::cache_epochs::STORED_ROWS;
+
 /// Fingerprint over everything that can change what a derivation CONCLUDES,
 /// computed by `build.rs` at compile time.
 ///
@@ -354,6 +359,16 @@ fn init_schema_in_txn(conn: &Connection) -> rusqlite::Result<()> {
             params!["conclusion_rows_version", CONCLUSION_ROWS_VERSION],
         )?;
     }
+    // Stored systems: same policy. A row is re-solved the next time its key
+    // is asked, so a rebuild costs one solve per key, never a decode.
+    let stored_version: Option<String> = conn
+        .query_row(sql::META_GET.registered(), params!["stored_rows_version"], |row| row.get(0))
+        .ok();
+    let stored_shape_ok = conn.prepare(sql::SHAPE_STORED_ROWS.registered()).is_ok();
+    if stored_version.as_deref() != Some(STORED_ROWS_VERSION) || !stored_shape_ok {
+        conn.execute_batch(sql::STORED_ROWS_REBUILD.registered())?;
+        conn.execute(sql::META_SET.registered(), params!["stored_rows_version", STORED_ROWS_VERSION])?;
+    }
     // Pre-existing tables (same schema version) predate `deps_stamp`; add it
     // in place rather than bumping SCHEMA_VERSION (a bump drops every row —
     // old rows carry 0, which validates only for empty-closure analyses, so
@@ -529,6 +544,8 @@ fn validate_conclusion_fingerprint_inner(
             fingerprint
         );
         conn.execute(sql::CONCLUSIONS_CLEAR.registered(), [])?;
+        // A stored system is a derivation too: the same change voids it.
+        conn.execute(sql::STORED_ROWS_CLEAR.registered(), [])?;
         conn.execute(sql::META_SET.registered(), params!["conclusion_fingerprint", fingerprint])?;
     }
     Ok(())

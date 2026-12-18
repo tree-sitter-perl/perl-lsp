@@ -108,6 +108,7 @@ const EPOCH_GATES: &[(&str, &str, EpochType)] = &[
     ("stub", "STUB", EpochType::Str),
     ("ref-rows", "REF_ROWS", EpochType::Str),
     ("conclusion-rows", "CONCLUSION_ROWS", EpochType::Str),
+    ("stored-rows", "STORED_ROWS", EpochType::Str),
     ("schema", "SCHEMA", EpochType::Str),
     ("macro-cache", "MACRO_CACHE", EpochType::Int),
     ("dependency-map", "DEPENDENCY_MAP", EpochType::Str),

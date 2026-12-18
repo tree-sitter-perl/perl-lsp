@@ -149,6 +149,8 @@ pub(crate) struct IndexCore {
     /// cache; absent on an index with no store, which simply keeps decoding.
     pub(crate) conclusion_cache:
         Arc<std::sync::RwLock<Option<Arc<crate::index::conclusion_cache::ConclusionCache>>>>,
+    /// The stored-systems lane, once the store's path is known.
+    pub(crate) stored_rows: std::sync::RwLock<Option<Arc<crate::index::stored_rows::StoredRows>>>,
     /// The freshness engine (`docs/adr/storage-engine.md`): per-file
     /// span-free surface records + the reverse-dependency index. Every tier
     /// records here, on the whole analysis before its strip: the front doors
@@ -232,6 +234,7 @@ impl IndexCore {
             long_lived: std::sync::atomic::AtomicBool::new(false),
             bag_cache: std::sync::RwLock::new(None),
             conclusion_cache: Arc::new(std::sync::RwLock::new(None)),
+            stored_rows: std::sync::RwLock::new(None),
             freshness: Default::default(),
             open_doc_paths: DashMap::new(),
         }

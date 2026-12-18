@@ -854,6 +854,7 @@ fn enriched_present_default_is_the_raw_bag() {
     struct Bare(Arc<CachedModule>);
     impl crate::model::file_analysis::CrossFileLookup for Bare {
         crate::model::file_analysis::lookup_defaults!(
+            stored_rows,
             identity,
             resolution_epoch,
             class_is_bridged_to,

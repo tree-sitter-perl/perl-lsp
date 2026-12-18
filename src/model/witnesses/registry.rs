@@ -2505,7 +2505,7 @@ impl QueryState {
             return Ok(());
         }
         let here = bag as *const WitnessBag as usize;
-        if sends.iter().any(|(_, c)| c.bag != here && !(std::env::var_os("TMP_BAGFREE").is_some() && c.callee.is_portable())) {
+        if sends.iter().any(|(_, c)| c.bag != here) {
             return Err(SendGap::Why("send_foreign_bag"));
         }
         let mut cases: Vec<std::collections::BTreeMap<String, Option<InferredType>>> = vec![Default::default(); sends.len()];
@@ -5356,21 +5356,24 @@ impl ReducerRegistry {
             // A file asking itself is answered by the reducers above, never
             // by a row: only another file's ask reads one.
             let asks_itself = q.context.and_then(|c| c.file).is_some_and(|f| f == &*cached.path);
-            let stored_key = (!asks_itself).then(|| stored::key_of(idx, &cached.path, q, ladder)).flatten();
+            let stored_key = (!asks_itself).then(|| stored::key_of(q, ladder)).flatten();
             let mut full = None;
             // A key asked for the first time is solved once to the file's
             // edge and kept; this ask and every later one read that row, with
             // no decode of the file.
-            if let Some(sk) = stored_key.as_ref().filter(|k| stored::reserve(k)) {
-                let f = crate::util::ghost_stats::timed("consult.bag_present", || idx.bag_present(cached));
-                crate::util::ghost_stats::timed("consult.stored_record", || {
-                    let row = self.residual_row(&f, q, ladder);
-                    stored::record(sk.clone(), row);
-                });
-                full = Some(f);
-            }
-            if let Some(sys) = stored_key.as_ref().and_then(stored::system_for) {
-                if let Some(v) = crate::util::ghost_stats::timed("consult.stored", || self.answer_stored(q, ladder, state, &sys)) {
+            let row = match stored_key.as_ref() {
+                Some(sk) if idx.reserve_stored_row(&cached.path, sk) => {
+                    let f = crate::util::ghost_stats::timed("consult.bag_present", || idx.bag_present(cached));
+                    let row = crate::util::ghost_stats::timed("consult.stored_record", || self.residual_row(&f, q, ladder));
+                    idx.record_stored_row(&cached.path, sk, row.clone());
+                    full = Some(f);
+                    Some(std::sync::Arc::new(row))
+                }
+                Some(sk) => idx.stored_row(&cached.path, sk),
+                None => None,
+            };
+            if let Some(row) = row {
+                if let Some(v) = crate::util::ghost_stats::timed("consult.stored", || self.answer_stored(q, ladder, state, &row)) {
                     crate::util::ghost_stats::count("consult.stored_answer");
                     let read = state.open_reads_since_aside(q, keyed);
                     state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)))), &v, read, None);
@@ -9177,7 +9180,7 @@ impl ReducerRegistry {
     /// The asked key's system on the decoded `full`: the chase run with the
     /// receiver and each argument free and every exit held as a question
     /// (`IndexReads::residual`), in a scope and a memo of its own.
-    fn residual_row(&self, full: &crate::model::file_analysis::FileAnalysis, q: &ReducerQuery, ladder: &ClassLadder) -> stored::Row {
+    fn residual_row(&self, full: &crate::model::file_analysis::FileAnalysis, q: &ReducerQuery, ladder: &ClassLadder) -> super::solver::stored::StoredRow {
         use super::solver::engine as eng;
         let ctx = BagContext {
             file: full.origin(),
@@ -9202,42 +9205,36 @@ impl ReducerRegistry {
             .with_context(Some(&ctx));
         // The answers one residual run computed that a fresh run computes
         // the same (clean, naming no unknown but the free ones) seed the
-        // next run of the same file (TMP_STORED_SHARE).
-        let share = std::env::var_os("TMP_STORED_SHARE").is_some();
+        // next run of the same file.
         let mut own = QueryState::new();
         let file = full.origin().map(|p| p.to_path_buf());
-        if share {
-            own.seed_memo(stored::clean_entries(&file));
-        }
+        own.seed_memo(stored::clean_entries(&file));
         let raw = (*self.query_rec(&full.witnesses, &free_q, &mut own)).clone();
-        if share {
-            stored::keep_clean(file, own.take_clean_memo());
-        }
+        stored::keep_clean(file, own.take_clean_memo());
         let row = match &raw {
             ReducedValue::Type(t) => match super::solver::stored::store(t) {
-                Ok(sys) => stored::Row::System(std::sync::Arc::new(sys)),
+                Ok(sys) => super::solver::stored::StoredRow::System(sys),
                 Err(why) => {
                     crate::util::ghost_stats::count(why.tag());
-                    stored::Row::Decode(why)
+                    super::solver::stored::StoredRow::Decode(why)
                 }
             },
-            ReducedValue::None => stored::Row::Nothing,
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) => stored::Row::Decode(super::solver::stored::Unstorable::Filled),
+            ReducedValue::None => super::solver::stored::StoredRow::Nothing,
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) => super::solver::stored::StoredRow::Decode(super::solver::stored::Unstorable::Filled),
         };
-        if let ReducedValue::Type(t) = &raw {
-            eng::forget_aux(&eng::aux_reached(t));
-        }
+        _scope.forget_minted();
         row
     }
 
     /// A stored system answered for the asker: loaded under names of this
     /// query's own and answered with no bag of the file it came from, its
     /// facts read through the index alone. `None` when it could not be.
-    fn answer_stored(&self, q: &ReducerQuery, ladder: &ClassLadder, state: &mut QueryState, row: &stored::Row) -> Option<ReducedValue> {
+    fn answer_stored(&self, q: &ReducerQuery, ladder: &ClassLadder, state: &mut QueryState, row: &super::solver::stored::StoredRow) -> Option<ReducedValue> {
+        use super::solver::stored::StoredRow;
         let sys = match row {
-            stored::Row::Nothing => return Some(ReducedValue::None),
-            stored::Row::Decode(_) | stored::Row::Recording => return None,
-            stored::Row::System(sys) => sys,
+            StoredRow::Nothing => return Some(ReducedValue::None),
+            StoredRow::Decode(_) => return None,
+            StoredRow::System(sys) => sys,
         };
         let t = super::solver::stored::load(sys)?;
         let ctx = q.context?;
@@ -9257,11 +9254,18 @@ impl ReducerRegistry {
         };
         let reader = ladder.keep_arity(q.derive(q.attachment)).with_context(Some(&bare));
         let loaded = super::solver::engine::aux_reached(&t);
-        match self.answer_residual(&empty, &reader, state, &t) {
+        let r = self.answer_residual(&empty, &reader, state, &t);
+        // The row's own unknowns are gone with its answer, those it no
+        // longer reaches too (a question answered nothing, a bound name).
+        let held = match &r {
+            Ok(Some(t)) => super::solver::engine::aux_reached(t),
+            _ => Vec::new(),
+        };
+        super::solver::engine::forget_aux(&loaded.iter().copied().filter(|n| !held.contains(n)).collect::<Vec<_>>());
+        match r {
             Ok(Some(t)) => Some(ReducedValue::Type(t)),
             Ok(None) => Some(ReducedValue::None),
             Err(why) => {
-                super::solver::engine::forget_aux(&loaded);
                 crate::util::ghost_stats::count(&format!("stored.unanswered.{why}"));
                 None
             }
@@ -9698,54 +9702,18 @@ fn hold_exit(question: super::solver::engine::Question, receiver: Option<Inferre
     super::solver::engine::mint_aux(receiver.unwrap_or(InferredType::Unknown), super::solver::engine::AuxOp::Ask(Box::new(call)))
 }
 
-/// The stored systems of a run, by key (spike: in memory, one process).
+/// The stored-system key of an ask, and the clean answers one residual run
+/// of a file hands the next.
 mod stored {
-    use super::super::solver::stored::{StoredSystem, Unstorable};
-    use super::super::{CallDemand, ConclusionKey};
+    use super::super::solver::stored::StoredKey;
+    use super::super::ConclusionKey;
     use super::ReducerQuery;
-    use crate::model::file_analysis::CrossFileLookup;
     use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
 
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub(super) struct Key {
-        path: std::path::PathBuf,
-        fingerprint: u64,
-        key: ConclusionKey,
-        receiver: bool,
-        nargs: u32,
-        lists_from: Option<u32>,
-        arity: Option<u32>,
-        demand: Option<CallDemand>,
-    }
-
-    #[derive(Debug, Clone)]
-    pub(super) enum Row {
-        System(Arc<StoredSystem>),
-        /// The file answers nothing for the key, whatever is passed.
-        Nothing,
-        Decode(Unstorable),
-        /// Being solved by another ask: read the file the old way meanwhile.
-        Recording,
-    }
-
-    static ROWS: std::sync::LazyLock<Mutex<HashMap<Key, Row>>> = std::sync::LazyLock::new(Default::default);
-
-    fn enabled() -> bool {
-        static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("TMP_STORED_LIVE").is_some());
-        *ON
-    }
-
-    pub(super) fn key_of(idx: &dyn CrossFileLookup, path: &std::path::Path, q: &ReducerQuery, ladder: &super::ClassLadder) -> Option<Key> {
-        if !enabled() {
-            return None;
-        }
+    pub(super) fn key_of(q: &ReducerQuery, ladder: &super::ClassLadder) -> Option<StoredKey> {
         let key = ConclusionKey::from_attachment(q.attachment)?;
-        let fingerprint = idx.surface_fingerprint_of(path)?;
         let callable = ladder.callable.is_some();
-        Some(Key {
-            path: path.to_path_buf(),
-            fingerprint,
+        Some(StoredKey {
             key,
             receiver: q.receiver().is_some(),
             nargs: q.args().iter().count() as u32,
@@ -9777,26 +9745,6 @@ mod stored {
             }
             c.insert(p, entries);
         });
-    }
-
-    pub(super) fn system_for(k: &Key) -> Option<Row> {
-        ROWS.lock().ok()?.get(k).cloned()
-    }
-
-    /// Whether this ask is the one to solve `k`: true once per key.
-    pub(super) fn reserve(k: &Key) -> bool {
-        let Ok(mut rows) = ROWS.lock() else { return false };
-        if rows.contains_key(k) {
-            return false;
-        }
-        rows.insert(k.clone(), Row::Recording);
-        true
-    }
-
-    pub(super) fn record(k: Key, row: Row) {
-        if let Ok(mut rows) = ROWS.lock() {
-            rows.insert(k, row);
-        }
     }
 }
 

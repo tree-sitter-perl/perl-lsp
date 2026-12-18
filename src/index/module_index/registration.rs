@@ -1360,6 +1360,16 @@ impl ModuleIndex {
         }
     }
 
+    pub fn set_stored_rows(&self, rows: Arc<crate::index::stored_rows::StoredRows>) {
+        if let Ok(mut g) = self.core.stored_rows.write() {
+            *g = Some(rows);
+        }
+    }
+
+    pub(super) fn stored_rows_ref(&self) -> Option<Arc<crate::index::stored_rows::StoredRows>> {
+        self.core.stored_rows.read().ok().and_then(|g| g.clone())
+    }
+
     pub(super) fn conclusion_cache_ref(
         &self,
     ) -> Option<Arc<crate::index::conclusion_cache::ConclusionCache>> {
