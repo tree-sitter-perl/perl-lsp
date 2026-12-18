@@ -2049,7 +2049,7 @@ fn persisting_an_analysis_persists_its_conclusions() {
     let pm = dir.join("concl_roundtrip.pm");
     std::fs::write(
         &pm,
-        "package CR;\nsub build { return LWP::UserAgent->new }\nsub s { return 'x' }\n1;\n",
+        "package CR;\nsub build { return bless {}, 'LWP::UserAgent' }\nsub s { return 'x' }\n1;\n",
     )
     .unwrap();
     let cached = parse_source_to_cached(&std::fs::read_to_string(&pm).unwrap(), &pm);
@@ -2707,7 +2707,7 @@ fn an_answer_made_from_the_invocant_is_not_stored_as_a_constant() {
 #[test]
 fn an_answer_through_a_call_on_the_invocant_is_not_stored_as_a_constant() {
     use crate::model::witnesses::Conclusion;
-    let src = "package VA;\nsub new { bless {}, shift }\npackage VBase;\nsub thing { return VA->new }\nsub make { my $self = shift; return $self->thing }\n1;\n";
+    let src = "package VA;\nsub new { bless {}, shift }\npackage VBase;\nsub thing { return bless {}, 'VA' }\nsub make { my $self = shift; return $self->thing }\n1;\n";
     let make = stored_return(src, "VBase", "make");
     assert!(!matches!(make, Conclusion::Value(_)), "stored as a constant: {make:?}");
     let thing = stored_return(src, "VBase", "thing");

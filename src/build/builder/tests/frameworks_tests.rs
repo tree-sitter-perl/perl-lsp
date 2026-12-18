@@ -1915,3 +1915,14 @@ package A; sub new { bless {}, shift }
     let rt = fa.sub_return_type_at_arity("go", Some(0));
     assert_eq!(rt, Some(InferredType::Unknown));
 }
+
+/// A constructor call answers what its class's `new` returns, which need
+/// not be the class (RPC::XML::Parser->new hands back a parser of another
+/// class).
+#[test]
+fn a_constructor_answers_what_its_new_returns() {
+    let src = "package Other;\nsub new { bless {}, shift }\npackage P;\nsub new { my $class = shift; return Other->new }\npackage main;\nmy $x = P->new;\nmy $y = $x;\n1;\n";
+    let fa = build_fa(src);
+    let x = fa.inferred_type_via_bag("$x", Point::new(6, 0));
+    assert_eq!(x, Some(InferredType::ClassName("Other".into())));
+}
