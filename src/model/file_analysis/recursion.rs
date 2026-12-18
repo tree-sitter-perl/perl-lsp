@@ -527,9 +527,13 @@ impl InferredType {
     /// what a value grown from [`Self::standing`] still may be. The grown
     /// shape holds a copy of each pass's answer so far, and a copy says
     /// nothing of the pass: without the name beside it, the next pass holds
-    /// that copy one level deeper and no two passes agree.
+    /// that copy one level deeper and no two passes agree. A name the
+    /// solver holds stands as itself ([`Self::standing`]): the write is an
+    /// operation on it, so the name is not beside the grown shape too (it
+    /// would read the place as maybe never written).
     pub fn passes_standing(&self) -> Option<InferredType> {
         let named = |t: &InferredType| match t {
+            InferredType::Pending { pass, so_far: None, part } if part.is_empty() && crate::model::witnesses::solver::engine::solves(*pass) => None,
             InferredType::Pending { pass, part, .. } => Some(InferredType::Pending { pass: *pass, so_far: None, part: part.clone() }),
             _ => None,
         };
