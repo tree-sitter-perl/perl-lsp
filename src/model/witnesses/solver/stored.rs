@@ -37,6 +37,8 @@ pub struct StoredEq {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum StoredOp {
     Extend { hops: Vec<WriteKey>, value: Option<InferredType>, replaces: bool },
+    /// A slot's writes laid over its base until they add nothing.
+    Relay { writes: Vec<(Vec<WriteKey>, Option<InferredType>)> },
     Project(ProjectionStep),
     Send { callee: Callee, args: StoredArgs, exact: bool, demand: StoredDemand },
     Reference { hash: bool },
@@ -164,6 +166,12 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
             AuxOp::Extend { hops, value, replaces } => {
                 StoredOp::Extend { hops, value: value.as_ref().map(&to_local).transpose()?, replaces }
             }
+            AuxOp::Relay { writes } => StoredOp::Relay {
+                writes: writes
+                    .into_iter()
+                    .map(|(hops, v)| Ok((hops, v.as_ref().map(&to_local).transpose()?)))
+                    .collect::<Result<Vec<_>, Unstorable>>()?,
+            },
             AuxOp::Project(step) => StoredOp::Project(step),
             AuxOp::Reference { hash } => StoredOp::Reference { hash },
             AuxOp::Send(call) => {
@@ -217,6 +225,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
             StoredOp::Extend { hops, value, replaces } => {
                 AuxOp::Extend { hops: hops.clone(), value: value.as_ref().map(read), replaces: *replaces }
             }
+            StoredOp::Relay { writes } => AuxOp::Relay { writes: writes.iter().map(|(hops, v)| (hops.clone(), v.as_ref().map(read))).collect() },
             StoredOp::Project(step) => AuxOp::Project(step.clone()),
             StoredOp::Reference { hash } => AuxOp::Reference { hash: *hash },
             StoredOp::Send { callee, args: a, exact, demand } => AuxOp::Send(Box::new(SendCall {

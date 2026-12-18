@@ -6241,21 +6241,32 @@ impl ReducerRegistry {
         // nothing, and lists it lengthens merge as at a loop head.
         if let (false, Some(base)) = (temporal, current.as_mut()) {
             let order = class_order(q);
-            for _ in 1..MAX_LOOP_PASSES {
-                let mut again = base.clone();
-                for (x, value) in &slot_writes {
-                    let mut next = base.clone();
-                    if super::extend_in_place(&mut next, &x.hops, value.as_ref(), false, order) {
-                        again = crate::model::file_analysis::join(&again, &next, order);
+            // Over a value the solver holds by name, each pass would write a
+            // fresh term over the last pass's and never repeat: the slot is
+            // one unknown over its own name instead.
+            let names_held = |t: &InferredType| t.passes_named().into_iter().any(super::solver::engine::solves);
+            if names_held(base) || slot_writes.iter().any(|(_, v)| v.as_ref().is_some_and(names_held)) {
+                if !slot_writes.is_empty() {
+                    let writes = slot_writes.iter().map(|(x, v)| (x.hops.clone(), v.clone())).collect();
+                    *base = super::solver::engine::mint_aux(base.clone(), super::solver::engine::AuxOp::Relay { writes });
+                }
+            } else {
+                for _ in 1..MAX_LOOP_PASSES {
+                    let mut again = base.clone();
+                    for (x, value) in &slot_writes {
+                        let mut next = base.clone();
+                        if super::extend_in_place(&mut next, &x.hops, value.as_ref(), false, order) {
+                            again = crate::model::file_analysis::join(&again, &next, order);
+                        }
                     }
+                    if again == *base {
+                        break;
+                    }
+                    *base = match &again {
+                        InferredType::Union(arms) => crate::model::file_analysis::merge_list_arms(arms, order).unwrap_or(again),
+                        _ => again,
+                    };
                 }
-                if again == *base {
-                    break;
-                }
-                *base = match &again {
-                    InferredType::Union(arms) => crate::model::file_analysis::merge_list_arms(arms, order).unwrap_or(again),
-                    _ => again,
-                };
             }
         }
         if let (Some(t), Some(j)) = (current, last_effective) {
