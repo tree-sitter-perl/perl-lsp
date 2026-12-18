@@ -4510,3 +4510,39 @@ fn a_fallback_on_a_loop_value_strips_alike_whichever_read_comes_first() {
     assert!(alone.as_ref().is_some_and(|t| !matches!(t, InferredType::Hopefully(_))), "{alone:?}");
     assert_eq!(alone, left_first);
 }
+
+/// `ProjectionStep::Constructed` builds each arm's object: an object keeps
+/// its class, a `ref` string builds the class it spells.
+#[test]
+fn a_constructed_value_is_each_arms_new_object() {
+    use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+    let mut fa = build_fa_from_source("sub t { }\n");
+    let sid = fa.symbols().iter().find(|s| s.name == "t").map(|s| s.id).expect("t");
+    let at = Point::new(5, 0);
+    let class_of = Span { start: at, end: at };
+    let tag = InferredType::RefTagOf {
+        subject: None,
+        site: class_of,
+        via: RefTagFn::Ref,
+        of: None,
+        names: Some(Box::new(InferredType::ClassName("B".into()))),
+    };
+    let arms = [InferredType::ClassName("A".into()), tag]
+        .into_iter()
+        .reduce(|a, b| join(&a, &b, &Perl))
+        .expect("arms");
+    fa.witnesses.push(Witness {
+        attachment: WitnessAttachment::Expr(class_of),
+        source: WitnessSource::Builder("test".into()),
+        payload: WitnessPayload::InferredType(arms),
+        span: class_of,
+    });
+    fa.witnesses.push(Witness {
+        attachment: WitnessAttachment::Symbol(sid),
+        source: WitnessSource::Builder("test".into()),
+        payload: WitnessPayload::Projected { base: WitnessAttachment::Expr(class_of), step: ProjectionStep::Constructed },
+        span: class_of,
+    });
+    let t = fa.sub_return_type_at_arity("t", None).expect("typed");
+    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "A|B");
+}

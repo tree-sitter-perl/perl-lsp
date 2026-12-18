@@ -6938,6 +6938,7 @@ impl ReducerRegistry {
                                 ProjectionStep::Defined => Some(t.clone()),
                                 ProjectionStep::Admits(needs) => Some(t.admitted(*needs, class_order(q))),
                                 ProjectionStep::ConstrainedInner => t.constrained_inner().cloned(),
+                                ProjectionStep::Constructed => Some(t.clone().new_object().unwrap_or(InferredType::Unknown)),
                                 ProjectionStep::Element => t
                                     .any_element(class_order(q))
                                     .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Element)),
@@ -7044,6 +7045,14 @@ impl ReducerRegistry {
                             ProjectionStep::ConstrainedInner => {
                                 base_ty.join_over_every_arm(class_order(q), |t| project(t, state))
                             }
+                            // Each arm builds its own object; a value nothing
+                            // types may name any class, so builds the top.
+                            ProjectionStep::Constructed => match base_ty.is_open() {
+                                true => base_ty
+                                    .join_over_arms(class_order(q), |t| project(t, state))
+                                    .map(|t| crate::model::file_analysis::join(&t, &crate::model::file_analysis::InferredType::Unknown, class_order(q))),
+                                false => base_ty.join_over_arms(class_order(q), |t| project(t, state)),
+                            },
                             // An open base may be a value nothing names, and
                             // so may what any read of it gives: `X | …` drills
                             // to `X.k | …`, never to a closed `X.k`.
