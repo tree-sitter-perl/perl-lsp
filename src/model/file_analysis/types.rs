@@ -1964,8 +1964,13 @@ impl InferredType {
     }
 
     /// The `Never` a container that holds a never part holds
-    /// ([`Self::holds_never_part`]).
+    /// ([`Self::holds_never_part`]). As deep as the value, so each level
+    /// grows the stack it needs.
     fn never_part(&self) -> Option<&InferredType> {
+        with_stack_headroom(|| self.never_part_here())
+    }
+
+    fn never_part_here(&self) -> Option<&InferredType> {
         fn strict(h: &Held) -> Option<&InferredType> {
             if h.is_hoped() {
                 return None;
@@ -2498,6 +2503,9 @@ impl InferredType {
             // Several shapes the value may be are structure too: a write
             // that grew each of them is a different value, and wins as latest.
             (a @ InferredType::Union(_), b @ InferredType::Union(_)) => a == b,
+            // A name is a value of its own: a write over a pass (an aux
+            // unknown) is not the pass, and wins as latest.
+            (a @ InferredType::Pending { .. }, b @ InferredType::Pending { .. }) => a == b,
             // Identity dominates rep: a blessed object accessed as
             // `$self->{field}` / `$self->[i]` / `$self->()` reveals its
             // internal REPRESENTATION, it does not narrow the object's TYPE
