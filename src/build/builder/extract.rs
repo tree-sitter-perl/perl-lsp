@@ -1018,11 +1018,6 @@ impl<'a> Builder<'a> {
             .unwrap_or_else(|| text.to_string())
     }
 
-    pub(super) fn extract_constructor_class(&self, node: Node<'a>) -> Option<String> {
-        let inv = crate::cst::constructor_invocant(node, self.source)?;
-        self.token_class(inv).or_else(|| inv.utf8_text(self.source).ok().map(str::to_string))
-    }
-
     /// The scalar variable names in a paren-list LHS (`my ($a, $b)` /
     /// `($a, $b) = ...`) — the list-context binding sites. Empty for a
     /// scalar LHS (`my $x`) or a non-declaration. Arrays/hashes in the list

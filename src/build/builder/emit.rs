@@ -412,16 +412,11 @@ impl<'a> Builder<'a> {
                 }))
             }
 
-            // Method call — constructor pattern is closed under
-            // syntax (`Foo->new` → `ClassName("Foo")`), bake. Otherwise
-            // Edge to the call's `Expression(refidx)` attachment;
-            // `emit_method_call_return_edges` re-emits
-            // `Edge(Member{package, method})` there once
-            // `invocant_class` is filled, so the chase resolves through.
+            // Method call: an Edge to the call's `Expression(refidx)`,
+            // whose `Invoke` the registry dispatches. A constructor's class
+            // is what its dispatch answers (a `new` no class declares still
+            // blesses into the class it dispatched on), never the build's.
             Kind::MethodCallExpression => {
-                if let Some(class) = self.extract_constructor_class(node) {
-                    return Some(WitnessPayload::InferredType(InferredType::ClassName(class)));
-                }
                 // A named method, or a `$obj->$m` whose `$m` folded to one
                 // name: the call's ref carries its `Invoke`.
                 if let Some(&[idx]) = self.call_refs.get(&node.id()).map(Vec::as_slice) {

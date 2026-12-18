@@ -1830,7 +1830,8 @@ pub enum ReturnExpr {
     /// A slot's initial value read as its getter's return: the inner value
     /// unless it is `undef` (Mojo `has parent => undef` starts empty and is
     /// set later, so its `undef` is no claim about what the getter returns),
-    /// and open, since the slot is a stored place (`read_from_store`).
+    /// open inside (`read_from_store`) and open itself (`T|…`), since the
+    /// slot is a stored place no one file sees every writer of.
     ///
     /// Kept at the END for bincode variant-index stability.
     StoredDefault(Box<ReturnExpr>),

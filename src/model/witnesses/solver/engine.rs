@@ -645,6 +645,128 @@ pub fn document(eqs: &[Equation<'_>]) -> Result<Value, Unspelled> {
     }))
 }
 
+/// A write on a value no unknown names, laid by the solver's write
+/// (`graph.rs` `write_one`): the one write, so the registry and the solver
+/// never spell one write two ways. `None` where either side holds a name
+/// (the solver takes it as an aux term) or has no spelling.
+// TODO(list-join-spelling): a splice onto an exact list joins differently on
+// the two sides: `unshift @paths, @$extra` onto `qw(...)` (6 entries) is a
+// union of two exact lists here and a layout `[1, 6]` in the registry's
+// join, so the two answers are incomparable. Rule: one list join, the
+// solver's. Owner: the solver port thread.
+pub fn write_closed(
+    base: &InferredType,
+    hops: &[crate::model::file_analysis::WriteKey],
+    value: Option<&InferredType>,
+    replaces: bool,
+    order: &dyn crate::model::file_analysis::TypeOrder,
+) -> Option<InferredType> {
+    if !base.passes_named().is_empty() || value.is_some_and(|v| !v.passes_named().is_empty()) {
+        return None;
+    }
+    // A splice adds the values of the list it is given (`splice` and
+    // `array_splice`'s inserted list), as the registry reads them.
+    // TODO(insert-of-a-reference): Perl's `splice @a, 1, 0, [1, 2]` inserts
+    // one reference (the builder hands one value per argument), PHP's
+    // `array_splice($a, 1, 0, ['x'])` inserts the array's elements; both
+    // sides spread a reference here. Rule: the edit says which it adds (the
+    // pack's capture, as `Extend` does), and the solver's `Hop::Insert`
+    // spreads only a list of values. Owner: the solver port thread.
+    let spread;
+    let value = match (hops.last(), value) {
+        (Some(crate::model::file_analysis::WriteKey::Insert), Some(v)) => {
+            spread = v.dereferenced(false);
+            spread.as_ref().or(Some(v))
+        }
+        (_, v) => v,
+    };
+    // A lazy right side is an opaque atom to the solver, and a write or an
+    // escape through it reads it open (`lazy_opened`); the registry forces it
+    // when a read reaches it, so `$h->{l} = [ @{$h->{l}}, 1 ]` would read
+    // `|…` on one side only.
+    // TODO(lazy-in-closed-write): a lazy slot inside the write is an aux
+    // unknown of the same system (Lean: force = aux), so the solver forces
+    // it exactly. Owner: the solver port thread.
+    if base.holds_lazy() || value.is_some_and(InferredType::holds_lazy) {
+        crate::util::ghost_stats::count("extend.native_lazy");
+        return None;
+    }
+    // The solver holds a value as a tree, so a value the registry holds
+    // shared (literals each holding the one before twice) unfolds as 2^n on
+    // the way in and again on the way out; past a bound that write stays the
+    // registry's.
+    // TODO(shared-print): take and print shared lists as the wire's `Ref`s
+    // so a shared value is one node. Owner: the solver port thread.
+    // Sized before the wire is made: making it is the cost the bound saves.
+    let size = base.expanded_nodes().saturating_add(value.map_or(0, InferredType::expanded_nodes));
+    if size > WRITE_SIZE_BOUND as u64 {
+        crate::util::ghost_stats::count("extend.native_too_big");
+        return None;
+    }
+    let wire = |t: &InferredType| serde_json::to_value(t).ok();
+    let bw = wire(base)?;
+    let vw = match value {
+        Some(v) => Some(wire(v)?),
+        None => None,
+    };
+    let hw = serde_json::to_value(hops).ok()?;
+    let bool_into_numeric = order.holds(crate::model::file_analysis::Subsumption::BoolIntoNumeric);
+    // A write is a function of its four inputs and the language's rule, and
+    // a value written once is written again at every read that lays it: the
+    // solve memo keeps the answer by the inputs' text.
+    let key = serde_json::json!(["write", &bw, &vw, &hw, replaces, bool_into_numeric]);
+    solve_memo::written(&key, || lay_closed(&bw, vw.as_ref(), &hw, replaces, bool_into_numeric))
+}
+
+/// `write_closed` on the wire: the base, the value and the hops as JSON.
+fn lay_closed(bw: &Value, vw: Option<&Value>, hw: &Value, replaces: bool, bool_into_numeric: bool) -> Option<InferredType> {
+    let b = Ty::parse(bw).ok()?;
+    let v = match vw {
+        Some(v) => Some(Ty::parse(v).ok()?),
+        None => None,
+    };
+    let mut unspelled: std::collections::BTreeMap<String, u64> = Default::default();
+    let mut path: Vec<super::graph::Step> =
+        hw.as_array()?.iter().map(|h| super::graph::Step::W(super::term::write_hop(h, &mut unspelled))).collect();
+    // The solver lays a write it has no hop for (`Extend`, `Merge`,
+    // `Default`, `Reorder`, `AnyEntry`) as a write of anything; the registry
+    // keeps its own rule there until the solver spells it.
+    // TODO(solver-write-hops): spell those writes in `graph.rs` `Hop` (as the
+    // registry's `extend_in_place` lays them) so the solver's systems lay
+    // them exactly too. Owner: the solver port thread.
+    if !unspelled.is_empty() {
+        crate::util::ghost_stats::count("extend.native_unspelled");
+        return None;
+    }
+    if replaces {
+        path.push(super::graph::Step::W(super::graph::Hop::Replaces));
+    }
+    // The write widens nothing: the registry's join folds the answer
+    // (`in_registry_spelling`) and widens it by its own rule and mode. A
+    // print the budget cuts would lose what the registry holds whole, so that
+    // write stays the registry's.
+    let budget = b.size() + v.as_ref().map_or(0, Ty::size) + path.len() + super::graph::PRINT_BUDGET;
+    let cfg = super::graph::SolveConfig { width_cap: usize::MAX, print_budget: budget, bool_into_numeric, ..Default::default() };
+    let mut store = super::graph::Store::with_config(cfg);
+    let bn = store.from_ty(&b);
+    let vn = match &v {
+        Some(v) => store.from_ty(v),
+        None => store.novalue,
+    };
+    let n = store.extend(bn, path, vn);
+    store.settle();
+    let out = store.finalize_tagged(&[n], &[None]).pop().flatten();
+    if store.stats.print_cut > 0 {
+        crate::util::ghost_stats::count("extend.native_print_cut");
+        return None;
+    }
+    out.and_then(|t| t.to_inferred_named(None))
+}
+
+/// Type nodes (`InferredType::expanded_nodes`) a closed write may take in
+/// (`write_closed`).
+const WRITE_SIZE_BOUND: usize = 1 << 14;
+
 /// The least solution of the frames' equations, per frame name, as engine
 /// types. `None` for a frame is the bottom (no value: the frame never ends).
 pub fn solve_frames(eqs: &[Equation<'_>]) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
@@ -728,6 +850,7 @@ mod solve_memo {
     #[derive(Default)]
     struct Memo {
         solved: HashMap<String, Every>,
+        written: HashMap<String, Option<InferredType>>,
         bytes: usize,
     }
 
@@ -758,6 +881,27 @@ mod solve_memo {
         g.bytes += k.len();
         g.solved.insert(k, Arc::clone(&e));
         Ok(e)
+    }
+
+    /// A closed write's answer (`write_closed`), by its inputs' text. Every
+    /// write is kept: one write is laid at each read past it, so nearly
+    /// every write is one laid before.
+    pub(super) fn written(key: &Value, lay: impl FnOnce() -> Option<InferredType>) -> Option<InferredType> {
+        let Some(m) = memo() else { return lay() };
+        let k = key.to_string();
+        if let Some(t) = m.lock().unwrap_or_else(|e| e.into_inner()).written.get(&k) {
+            crate::util::ghost_stats::count("solver.memo.write_hit");
+            return t.clone();
+        }
+        crate::util::ghost_stats::count("solver.memo.write_miss");
+        let t = lay();
+        let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
+        if g.bytes + k.len() > MAX_KEY_BYTES {
+            *g = Memo::default();
+        }
+        g.bytes += k.len();
+        g.written.insert(k, t.clone());
+        t
     }
 }
 
@@ -823,3 +967,4 @@ mod tests {
         assert_eq!(out[0].1, out[1].1, "{out:?}");
     }
 }
+
