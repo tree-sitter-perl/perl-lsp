@@ -140,22 +140,38 @@ impl Seq {
     /// list written out reaches here through `InferredType::as_entry`, so
     /// one nothing types counts as one value only where its syntax gives one.
     pub fn measured(entries: Vec<InferredType>, form: ListForm, order: &dyn TypeOrder) -> Seq {
+        // A free binder (a stored system's receiver or argument n) is one
+        // value: the call measured its places before binding them.
+        let free = |t: &InferredType| matches!(t, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && crate::model::witnesses::solver::engine::is_free(*pass));
+        Seq::measure(entries, form, order, &|_, t| !free(t))
+    }
+
+    /// The values a call passes, each entry one place as the call counted
+    /// it: a value the solver still holds by name is one value, since the
+    /// syntax of its place gave one, up to `lists_from`, the first place
+    /// that may give a list nothing has measured yet (`PassedArgs`).
+    pub fn measured_places(entries: Vec<InferredType>, lists_from: Option<usize>, form: ListForm, order: &dyn TypeOrder) -> Seq {
+        Seq::measure(entries, form, order, &|i, _| lists_from.is_some_and(|n| i >= n))
+    }
+
+    /// `measured`, a value the solver holds by name taken for a list of any
+    /// length where `held_list` says it may be one, else for one value.
+    fn measure(entries: Vec<InferredType>, form: ListForm, order: &dyn TypeOrder, held_list: &dyn Fn(usize, &InferredType) -> bool) -> Seq {
         let mut prefix: Vec<Held> = Vec::new();
         let mut rest: Vec<Held> = Vec::new();
         let mut suffix: Vec<Held> = Vec::new();
         let mut spliced = false;
-        for t in entries {
+        for (i, t) in entries.into_iter().enumerate() {
             // A value the solver still holds by name may be a list of any
             // length: a caller that can hold the list as a term builds it
             // with `InferredType::listed`, every other reads it so.
-            // A free binder (a stored system's receiver or argument n) is
-            // one value: the call measured its places before binding them.
-            let free = matches!(&t, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && crate::model::witnesses::solver::engine::is_free(*pass));
-            let t = match t.holds_solver_name() && !free {
+            let held = t.holds_solver_name();
+            let t = match held && held_list(i, &t) {
                 true => InferredType::list_of(InferredType::Unknown, ListForm::Values),
                 false => t,
             };
-            let Some(s) = t.spread(order).filter(|_| !free) else {
+            let one = held && !matches!(t, InferredType::Sequence(_));
+            let Some(s) = (!one).then(|| t.spread(order)).flatten() else {
                 (if rest.is_empty() { &mut prefix } else { &mut suffix }).push(Held::new(t));
                 continue;
             };

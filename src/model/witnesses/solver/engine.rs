@@ -70,6 +70,30 @@ pub enum AuxOp {
     /// A reference taken to the base (`\@a`, `\%h` when `hash`): the same
     /// container held by reference.
     Reference { hash: bool },
+    /// A question this file's chase would put to the index (an exit): held
+    /// as an unknown the reader answers with its own index (`AskCall`). The
+    /// base is the receiver the question carries (`Never` for none).
+    Ask(Box<AskCall>),
+}
+
+/// An exit of a chase solved with no index: the question, with what the
+/// reader's index answered once it is asked.
+#[derive(Debug, Clone)]
+pub struct AskCall {
+    pub question: Question,
+    pub args: crate::model::witnesses::reducers::PassedArgs,
+    pub exact: bool,
+    pub demand: crate::model::witnesses::reducers::Handed,
+    /// The bag the question was met in (its address).
+    pub bag: usize,
+    pub answer: Option<InferredType>,
+}
+
+/// What an exit asks: a call the index dispatches, or an attachment it reads.
+#[derive(Debug, Clone)]
+pub enum Question {
+    Call(crate::model::witnesses::Callee),
+    Read(crate::model::witnesses::WitnessAttachment),
 }
 
 /// A call whose receiver the solver holds by name. Its cases are filled
@@ -79,7 +103,7 @@ pub enum AuxOp {
 pub struct SendCall {
     pub site: tree_sitter::Point,
     pub callee: crate::model::witnesses::Callee,
-    pub args: Vec<InferredType>,
+    pub args: crate::model::witnesses::reducers::PassedArgs,
     pub exact: bool,
     pub demand: crate::model::witnesses::reducers::Handed,
     /// The bag the call was met in (its address): only a system solved
@@ -242,6 +266,10 @@ fn aux_names(a: &Aux) -> Vec<u32> {
             n.extend(call.args.iter().flat_map(InferredType::passes_named));
             n.extend(call.cases.iter().filter_map(|(_, t)| t.as_ref()).flat_map(InferredType::passes_named));
         }
+        AuxOp::Ask(ask) => {
+            n.extend(ask.args.iter().flat_map(InferredType::passes_named));
+            n.extend(ask.answer.iter().flat_map(InferredType::passes_named));
+        }
         AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
     n
@@ -286,6 +314,7 @@ pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
         AuxOp::Project(_) => "solver.aux.project",
         AuxOp::Send(_) => "solver.aux.send",
         AuxOp::Reference { .. } => "solver.aux.reference",
+        AuxOp::Ask(_) => "solver.aux.ask",
     });
     AUX.with(|a| a.borrow_mut().insert(name, Aux { base, op }));
     InferredType::pending(name, None)
@@ -333,6 +362,10 @@ pub fn bind_names(t: &InferredType, bind: &dyn Fn(u32) -> Option<InferredType>) 
                     AuxOp::Send(call) => {
                         call.args.iter_mut().for_each(|v| *v = read(v));
                         call.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(|v| *v = read(v));
+                    }
+                    AuxOp::Ask(ask) => {
+                        ask.args.iter_mut().for_each(|v| *v = read(v));
+                        ask.answer.iter_mut().for_each(|v| *v = read(v));
                     }
                     AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
                 }
@@ -407,6 +440,10 @@ pub fn system_sends(name: u32, body: &InferredType) -> (Vec<(u32, SendCall)>, Re
                 AuxOp::Send(call) => {
                     call.args.iter().for_each(|t| receivers_in(t, &mut receivers));
                     sends.push((*k, *call));
+                }
+                AuxOp::Ask(ask) => {
+                    ask.args.iter().for_each(|t| receivers_in(t, &mut receivers));
+                    ask.answer.iter().for_each(|t| receivers_in(t, &mut receivers));
                 }
                 AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
             }
@@ -483,6 +520,11 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
                     let SendCall { args, cases, .. } = &mut **call;
                     terms.extend(args.iter_mut());
                     terms.extend(cases.iter_mut().filter_map(|(_, t)| t.as_mut()));
+                }
+                AuxOp::Ask(ask) => {
+                    let AskCall { args, answer, .. } = &mut **ask;
+                    terms.extend(args.iter_mut());
+                    terms.extend(answer.iter_mut());
                 }
                 AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
             }
@@ -678,6 +720,8 @@ pub fn document(eqs: &[Equation<'_>]) -> Result<Value, Unspelled> {
                         arms.push(json!({ "on": base, "open": true, "then": spell.term(&ty(&InferredType::Unknown)?)? }));
                         json!({ "case": arms })
                     }
+                    // A question nobody answered yet may answer anything.
+                    AuxOp::Ask(ask) => spell.term(&ty(ask.answer.as_ref().unwrap_or(&InferredType::Unknown))?)?,
                 };
                 (format!("aux{i}"), term)
             }

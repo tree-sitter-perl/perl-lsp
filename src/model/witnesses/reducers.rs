@@ -370,7 +370,67 @@ pub struct Handed {
 /// a rendering. `whole`: they are every value the call passes; otherwise a
 /// spread nothing measured follows them, so the list goes on past them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool);
+pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool, Option<u32>);
+
+/// The values a call passes, one per place as the call counted them: a
+/// place whose syntax gives one value holds one, even a value the solver
+/// still holds by name. `lists_from`: the first place that may give a list
+/// whose length nothing knows yet (`CallArg::MayGiveList` holding a name
+/// the solver holds), from which on the places a window counts are unknown.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct PassedArgs {
+    values: Vec<InferredType>,
+    lists_from: Option<u32>,
+}
+
+impl PassedArgs {
+    /// Places that each hold one value, or the list their type says.
+    pub fn new(values: Vec<InferredType>) -> Self {
+        PassedArgs { values, lists_from: None }
+    }
+
+    pub fn push_one(&mut self, t: InferredType) {
+        self.values.push(t);
+    }
+
+    pub fn extend(&mut self, ts: impl IntoIterator<Item = InferredType>) {
+        self.values.extend(ts);
+    }
+
+    /// A place that may give a list: what its value gives, once solved.
+    pub fn push_list(&mut self, t: InferredType) {
+        if self.lists_from.is_none() && t.holds_solver_name() {
+            self.lists_from = Some(self.values.len() as u32);
+        }
+        self.values.push(t);
+    }
+
+    /// The first place, taken off as a receiver (`$cb->($obj, …)`).
+    pub fn take_first(&mut self) -> Option<InferredType> {
+        if self.values.is_empty() {
+            return None;
+        }
+        self.lists_from = self.lists_from.and_then(|n| n.checked_sub(1));
+        Some(self.values.remove(0))
+    }
+
+    pub fn lists_from(&self) -> Option<u32> {
+        self.lists_from
+    }
+}
+
+impl std::ops::Deref for PassedArgs {
+    type Target = [InferredType];
+    fn deref(&self) -> &[InferredType] {
+        &self.values
+    }
+}
+
+impl std::ops::DerefMut for PassedArgs {
+    fn deref_mut(&mut self) -> &mut [InferredType] {
+        &mut self.values
+    }
+}
 
 impl ArgTypes {
     /// The bytes a memo entry holding these accounts for.
@@ -423,8 +483,24 @@ impl CallArgs {
     /// counted: `arity` is how many it passes, when that is known, so a
     /// call whose arity is their number passed exactly these.
     pub fn passed(types: Vec<InferredType>, arity: Option<u32>) -> Self {
-        let whole = arity == Some(types.len() as u32);
-        CallArgs(Frame::Passed(ArgTypes(types.into(), whole)))
+        CallArgs::passed_args(PassedArgs::new(types), arity)
+    }
+
+    /// `passed`, each place as the call counted it (`PassedArgs`).
+    pub fn passed_args(args: PassedArgs, arity: Option<u32>) -> Self {
+        let whole = arity == Some(args.values.len() as u32);
+        CallArgs(Frame::Passed(ArgTypes(args.values.into(), whole, args.lists_from)))
+    }
+
+    /// The values passed, each place as the call counted it.
+    pub(super) fn passed_values(&self) -> PassedArgs {
+        PassedArgs { values: self.types().map_or_else(Vec::new, |t| t.0.to_vec()), lists_from: self.lists_from() }
+    }
+
+    /// The first place that may give a list of a length nothing knows yet
+    /// (`PassedArgs::lists_from`).
+    pub(super) fn lists_from(&self) -> Option<u32> {
+        self.types().and_then(|t| t.2)
     }
 
     /// Are these every value the call passed (`ArgTypes`)?
