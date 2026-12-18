@@ -192,6 +192,9 @@ struct ReturnInfo {
     /// The arm returns `undef` (`return;`, `return undef`, `return ()`):
     /// a value no `Expr` witness states, the same three the arm fold marks.
     undef: bool,
+    /// Another test sits between the arity guard and the return, so a call
+    /// in the guard's band may pass it and return later.
+    may_pass: bool,
 }
 
 

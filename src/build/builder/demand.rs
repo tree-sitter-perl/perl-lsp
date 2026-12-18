@@ -14,6 +14,9 @@ use crate::model::witnesses::{CallDemand, DemandSet, ScalarReads, SiteDemand};
 pub(super) struct InForce<'t> {
     pub cond: Node<'t>,
     pub holds: bool,
+    /// The node sits in an arm of the branch `cond` tests; else `cond` is an
+    /// earlier exit's test, which control has already passed.
+    pub arm: bool,
 }
 
 impl<'a> Builder<'a> {
@@ -207,7 +210,7 @@ impl<'a> Builder<'a> {
             }
             if let Some((Some(cond), arms)) = super::control::branch_at(self.syntax, self.control_roles(), p) {
                 if let Some(&(holds, _)) = arms.iter().find(|(_, arm)| path.contains(arm)) {
-                    out.push(InForce { cond, holds });
+                    out.push(InForce { cond, holds, arm: true });
                 }
             }
             if kind == Kind::Block {
@@ -232,12 +235,21 @@ impl<'a> Builder<'a> {
     /// the first (the invocant's) moves the branch up by one:
     /// `my ($self, $name) = (shift, shift); return … unless @_` is the
     /// one-argument arm.
-    pub(super) fn arity_branch_at(&self, ret: Node<'a>) -> ArityBranch {
-        let Some((branch, guard)) = self.conditions_in_force(ret).into_iter().find_map(|c| {
+    ///
+    /// Also whether a call in the guard's band may pass the `return` and
+    /// return past the guarded arm: an arm of another test sits between them
+    /// (`if (@_) { $fh->open(@_) or return undef } $fh`). Past an early exit
+    /// the guard holds to the callable's end, so the band's later returns
+    /// are its own.
+    pub(super) fn arity_branch_at(&self, ret: Node<'a>) -> (ArityBranch, bool) {
+        let mut tested_inside = false;
+        let Some((branch, guard, in_arm)) = self.conditions_in_force(ret).into_iter().find_map(|c| {
             let keyword = if c.holds { "if" } else { "unless" };
-            super::arity::classify_arity_condition(c.cond, self.source, keyword).map(|b| (b, c.cond))
+            let found = super::arity::classify_arity_condition(c.cond, self.source, keyword).map(|b| (b, c.cond, c.arm));
+            tested_inside |= found.is_none() && c.arm;
+            found
         }) else {
-            return ArityBranch::Default;
+            return (ArityBranch::Default, false);
         };
         // Counted where the guard tests `@_`, not at the arm it leaves.
         // TODO(function-arity-offset, array-types stack): the first shift is
@@ -247,14 +259,15 @@ impl<'a> Builder<'a> {
         // by the invocant (`seed_arg_windows`' method judgement), which needs
         // the band read after the walk.
         let pulled = self.args_pulled_before(guard).saturating_sub(1);
-        match (branch, pulled) {
+        let branch = match (branch, pulled) {
             (b, 0) => b,
             (ArityBranch::Zero, k) => ArityBranch::Exact(k),
             (ArityBranch::Exact(n), k) => ArityBranch::Exact(n + k),
             (ArityBranch::AtMost(n), k) => ArityBranch::AtMost(n + k),
             (ArityBranch::AtLeast(n), k) => ArityBranch::AtLeast(n + k),
             (ArityBranch::Default, _) => ArityBranch::Default,
-        }
+        };
+        (branch, tested_inside && in_arm)
     }
 
     /// The `shift`s of `@_` that run on every path before the statement of
@@ -314,7 +327,7 @@ impl<'a> Builder<'a> {
             Kind::Block => crate::cst::last_element(*arm).and_then(|s| crate::cst::nth_element(s, 0)).is_some_and(|e| e.is(Kind::ReturnExpression)),
             _ => false,
         };
-        leaves.then_some(InForce { cond, holds: !holds })
+        leaves.then_some(InForce { cond, holds: !holds, arm: false })
     }
 
     /// The demands under which `cond` takes the outcome `holds`, where it
