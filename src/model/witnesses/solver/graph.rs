@@ -393,7 +393,7 @@ impl Step {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
             Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
             Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::Slot(_)) => true,
-            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Admits(_) | PStep::Reference(_) | PStep::Other(_)) => false,
+            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Admits(_) | PStep::Reference(_) | PStep::Constructed | PStep::Other(_)) => false,
         }
     }
 
@@ -423,6 +423,9 @@ pub enum PStep {
     /// A reference taken to the base (`\@a`, `\%h` when `true`): the
     /// engine's `InferredType::referenced`.
     Reference(bool),
+    /// `ProjectionStep::Constructed`: per arm, a new object of the class
+    /// it names (`InferredType::new_object`); an arm naming none, the top.
+    Constructed,
     Other(String),
 }
 
@@ -2846,6 +2849,10 @@ impl Core {
             let a = self.admitted(v, *needs);
             return (self.norm(a), vec![]);
         }
+        if let PStep::Constructed = ps {
+            let c = self.constructed(v);
+            return (self.norm(c), vec![]);
+        }
         if let PStep::Reference(hash) = ps {
             if v.top {
                 return (v.clone(), vec![]);
@@ -2954,6 +2961,40 @@ impl Core {
                 _ => bare(),
             });
         }
+        out
+    }
+
+    /// `ProjectionStep::Constructed`: each arm's new object, one rule with
+    /// the engine (`InferredType::new_object`, read off the opaque atom's
+    /// JSON); an arm naming no class, undef included, opens the value.
+    fn constructed(&mut self, v: &Val) -> Val {
+        if v.top {
+            return v.clone();
+        }
+        let mut out = Val { open: v.open || v.abs.undef() || v.abs.absent(), abs: Abs::Proven, arms: vec![], never: false, top: false };
+        for a in &v.arms {
+            let made = match a {
+                Arm::Class(c) => Some(Arm::Class(c.clone())),
+                Arm::Atom(x) if x.starts_with('{') => serde_json::from_str::<crate::model::file_analysis::InferredType>(x)
+                    .ok()
+                    .and_then(crate::model::file_analysis::InferredType::new_object)
+                    .and_then(|t| serde_json::to_value(&t).ok())
+                    .and_then(|j| match super::ty::Ty::from_json(&j).ok()? {
+                        super::ty::Ty::Class(c) => Some(Arm::Class(c.as_str().into())),
+                        super::ty::Ty::Other(s) => Some(Arm::Atom(s.as_str().into())),
+                        _ => None,
+                    }),
+                _ => None,
+            };
+            match made {
+                Some(m) => self.insert_arm(&mut out.arms, m),
+                None => out.open = true,
+            }
+        }
+        if out.arms.len() > self.cfg.width_cap {
+            out = self.widened(out);
+        }
+        out.never = !out.open && out.arms.is_empty();
         out
     }
 

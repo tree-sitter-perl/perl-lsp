@@ -2201,6 +2201,14 @@ impl InferredType {
         }
     }
 
+    /// The object a constructor makes when handed this one value as the
+    /// class to make it in (`bless {}, ref $self`): a class name string or
+    /// an object stands for its class ([`Self::into_invocant`]); any other
+    /// string names a class nothing here knows, so builds no value named.
+    pub fn new_object(self) -> Option<InferredType> {
+        Some(self.into_invocant()).filter(|t| !t.is_string()).and_then(InferredType::constructed)
+    }
+
     pub fn branded(base: InferredType, marks: Vec<Mark>) -> InferredType {
         let (base, mut all) = match base {
             InferredType::Branded { base, marks } => (*base, marks),

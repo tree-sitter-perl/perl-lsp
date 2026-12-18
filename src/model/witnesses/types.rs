@@ -1645,6 +1645,13 @@ pub enum ProjectionStep {
     /// Kept at the END for bincode variant-index stability (bump
     /// `EXTRACT_VERSION`).
     Admits(UseNeeds),
+    /// A new object of the class the base names (`bless {}, ref $self`,
+    /// `ref($class) || $class`): per arm, an object or class gives a fresh
+    /// one of its class, a `ref` string the class it spells; an arm naming
+    /// no class (a plain string, a container, undef) is an object of a
+    /// class nothing here names, the top. Kept at the END for bincode
+    /// variant-index stability (bump `EXTRACT_VERSION`).
+    Constructed,
 }
 
 /// What a use needs of a value it treats as a reference
@@ -1701,7 +1708,7 @@ impl ProjectionStep {
     /// itself, as a guard's proof does (`Defined`, `Admits`, a constraint's
     /// inner type). Only a part may have been written out of sight.
     pub(super) fn reads_a_part(&self) -> bool {
-        !matches!(self, ProjectionStep::Defined | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner)
+        !matches!(self, ProjectionStep::Defined | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed)
     }
 
     /// Whether the step reads a part `t` holds and nothing types: a key

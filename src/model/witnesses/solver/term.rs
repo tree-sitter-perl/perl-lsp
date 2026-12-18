@@ -707,6 +707,7 @@ fn proj_step(v: &Value) -> PStep {
         Some("Element") => PStep::Element,
         Some("Values") => PStep::Values,
         Some("Defined") => PStep::Defined,
+        Some("Constructed") => PStep::Constructed,
         _ => PStep::Other(v.to_string()),
     }
 }

@@ -1850,7 +1850,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         // A class's name stands for the class: `bless {}, ref $x` is `$x`'s
         // class. A string that spells no class known here names no value.
         ReturnExpr::New(inner) => {
-            eval_return_expr(inner, q).map(InferredType::into_invocant).filter(|t| !t.is_string()).and_then(InferredType::constructed)
+            eval_return_expr(inner, q).and_then(InferredType::new_object)
         }
         // A slot is open until the whole program vouches for every writer,
         // as a `$self->{k}` read of it is: what the writes seen hold AND `…`.
