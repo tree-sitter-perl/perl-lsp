@@ -5400,9 +5400,17 @@ impl ReducerRegistry {
                                     let mut closed: Vec<(u32, InferredType)> = Vec::new();
                                     for k in super::solver::engine::aux_reached(&t2) {
                                         let Some(a) = super::solver::engine::aux_of(k) else { continue };
-                                        let super::solver::engine::AuxOp::Project(step) = &a.op else { continue };
                                         if !a.base.passes_named().is_empty() { continue }
-                                        let v = self.read_step(&full.witnesses, &free_q, &mut probe, a.base.clone(), step).unwrap_or(InferredType::Unknown);
+                                        let v = match &a.op {
+                                            super::solver::engine::AuxOp::Project(step) => self.read_step(&full.witnesses, q, &mut probe, a.base.clone(), step).unwrap_or(InferredType::Unknown),
+                                            super::solver::engine::AuxOp::Extend { hops, value, replaces } if value.as_ref().is_none_or(|v| v.passes_named().is_empty()) => {
+                                                let mut shape = a.base.clone();
+                                                if super::mutation_extension::takes_writes(&shape) { super::mutation_extension::extend_in_place(&mut shape, hops, value.as_ref(), *replaces, class_order(&free_q)); }
+                                                shape
+                                            }
+                                            _ => continue,
+                                        };
+                                        if std::env::var("TMP_INSTDUMP").is_ok_and(|n| format!("{:?}", q.attachment).contains(&format!("name: \"{n}\""))) { eprintln!("CLOSE x{} {:?} @ {:?} => {:?}", k - super::solver::engine::AUX_BASE, a.op, a.base, v); }
                                         closed.push((k, v));
                                     }
                                     if closed.is_empty() { break }
@@ -7294,12 +7302,7 @@ impl ReducerRegistry {
                             ReducedValue::Type(t) => Some(t.clone()),
                             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                         })
-                        .and_then(|t| match t.so_far().receiver_arms() {
-                            [one] => one.class_name().map(|c| {
-                                Box::new(InferredType::branded(InferredType::ClassName(c.to_string()), one.class_marks()))
-                            }),
-                            _ => None,
-                        });
+                        .and_then(|t| ref_tag_names(&t));
                     out.push(Witness {
                         attachment: w.attachment.clone(),
                         source: w.source.clone(),
@@ -9046,8 +9049,19 @@ impl ReducerRegistry {
                             ReducedValue::Type(t) => Some(t.clone()),
                             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                         });
-                        if let Some(n) = operand.filter(|n| !n.receiver_arms().is_empty() && n.receiver_arms().iter().all(|a| a.without_hope().is_unsolved_name())) {
-                            return n.join_over_arms(class_order(q), |a| Some(super::solver::engine::mint_aux(a.clone(), super::solver::engine::AuxOp::Project(step.clone()))));
+                        match operand {
+                            Some(n) if !n.receiver_arms().is_empty() && n.receiver_arms().iter().all(|a| a.without_hope().is_unsolved_name()) => {
+                                return n.join_over_arms(class_order(q), |a| Some(super::solver::engine::mint_aux(a.clone(), super::solver::engine::AuxOp::Project(step.clone()))));
+                            }
+                            // Held when the tag was minted, closed now (the
+                            // caller's binders reached it): the class the
+                            // tag spells is read as minting reads it.
+                            Some(n) => {
+                                let mut named = t.clone();
+                                if let InferredType::RefTagOf { names, .. } = &mut named { *names = ref_tag_names(&n); }
+                                return Some(named.new_object().unwrap_or(InferredType::Unknown));
+                            }
+                            None => {}
                         }
                     }
                     if matches!(t.without_hope(), crate::model::file_analysis::InferredType::Pending { pass, .. } if super::solver::engine::solves(*pass))
@@ -9291,5 +9305,14 @@ impl ReducerRegistry {
                     _ => projected,
                 };
                 projected
+    }
+}
+
+/// The class a `ref`/`blessed` string of `operand` spells: the class its
+/// operand holds, when it holds exactly one.
+fn ref_tag_names(operand: &InferredType) -> Option<Box<InferredType>> {
+    match operand.so_far().receiver_arms() {
+        [one] => one.class_name().map(|c| Box::new(InferredType::branded(InferredType::ClassName(c.to_string()), one.class_marks()))),
+        _ => None,
     }
 }
