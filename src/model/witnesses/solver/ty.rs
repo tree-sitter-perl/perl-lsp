@@ -126,6 +126,21 @@ fn list(v: &Value) -> Result<&Vec<Value>, TyErr> {
 }
 
 impl Ty {
+    /// Nodes this type prints as a tree (heads, slots and back-references).
+    pub fn size(&self) -> usize {
+        1 + match self {
+            Ty::Unit(_) | Ty::Class(_) | Ty::Back(_) | Ty::Other(_) => 0,
+            Ty::Hash { keys, rest, .. } => {
+                keys.iter().filter_map(|(_, t)| t.as_ref()).map(Ty::size).sum::<usize>()
+                    + rest.as_ref().map_or(0, |(k, v)| k.size() + v.size())
+            }
+            Ty::Seq { slots, .. } => slots.iter().map(Ty::size).sum(),
+            Ty::Optional(t) | Ty::Hopefully(t) | Ty::Open(t) => t.size(),
+            Ty::Union(ts) => ts.iter().map(Ty::size).sum(),
+            Ty::Rec { defs, .. } => defs.iter().map(Ty::size).sum(),
+        }
+    }
+
     /// From already-expanded JSON.
     pub fn from_json(v: &Value) -> Result<Ty, TyErr> {
         match v {
@@ -368,7 +383,13 @@ impl Ty {
             Ty::Seq { form, slots, layout } => Ty::Seq { form, slots: slots.into_iter().map(Ty::hope_outermost).collect(), layout },
             Ty::Optional(t) => Ty::Optional(b(t)),
             Ty::Open(t) => Ty::Open(b(t)),
-            Ty::Hopefully(t) => hoped(t.hope_outermost()),
+            // a slot hoped and never written (`{ a: ~never }`) is a key that
+            // may be absent and holds nothing when present: the mark is all
+            // it says, so it stays (the registry's `Held` keeps it too)
+            Ty::Hopefully(t) => match t.hope_outermost() {
+                t @ Ty::Unit(_) if matches!(&t, Ty::Unit(u) if u == "Never") => Ty::Hopefully(Box::new(t)),
+                t => hoped(t),
+            },
             Ty::Union(arms) => Ty::Union(arms.into_iter().map(Ty::hope_outermost).collect()),
             Ty::Rec { defs, root, of } => {
                 let mut defs: Vec<Ty> = defs.into_iter().map(Ty::hope_outermost).collect();

@@ -89,7 +89,7 @@ my $sentinel;
     let ty = fa.inferred_type_via_bag("$x", pt);
     assert_eq!(
         ty,
-        Some(InferredType::String),
+        Some(InferredType::Open(Box::new(InferredType::String))),
         "coderef call of Mojo getter (arity 0 after dropping receiver) must \
          resolve through ReturnExpr's UnionOnArgs::Empty arm to String"
     );

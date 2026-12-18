@@ -110,7 +110,8 @@ fn the_closed_form_keeps_what_entered_and_repeats_what_is_added() {
     assert_eq!(format_type_shape(&pushed), "Sequence<Numeric, String…>");
     let mut shifted_on = entered();
     assert!(append_on_head(&mut shifted_on, &[WriteKey::Prepend], Some(&InferredType::String), order));
-    assert_eq!(format_type_shape(&shifted_on), "Sequence<String…, Numeric>");
+    // An open list keeps no suffix: what entered joins the repeated slot.
+    assert_eq!(format_type_shape(&shifted_on), "Sequence<Numeric|String…>");
     // Adding nothing, or to a list already open, is the plain write's.
     let nothing = InferredType::tuple_of(Vec::new(), None, ListForm::Values);
     assert!(!append_on_head(&mut entered(), &[WriteKey::Append], Some(&nothing), order));
