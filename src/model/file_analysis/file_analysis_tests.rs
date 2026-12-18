@@ -4546,3 +4546,18 @@ fn a_constructed_value_is_each_arms_new_object() {
     let t = fa.sub_return_type_at_arity("t", None).expect("typed");
     assert_eq!(crate::model::file_analysis::format_type_shape(&t), "A|B");
 }
+
+/// `ref $x` of a value a loop writes, read inside the loop: the string
+/// spells the class the loop's value is once it is solved, not the class
+/// of whatever the loop held when the string was asked.
+#[test]
+fn a_ref_of_a_loop_value_spells_its_class() {
+    let fa = build_fa_from_source(
+        "package A;\nsub new { my $c = shift; bless {}, $c }\nsub walk {\n    my $x = A->new;\n    while (@_) {\n        my $class = ref $x;\n        $x = $class->new;\n    }\n    return $x;\n}\n1;\n",
+    );
+    let t = fa.inferred_type_via_bag("$class", Point::new(6, 8)).expect("typed");
+    match t {
+        InferredType::RefTagOf { names: Some(c), .. } => assert_eq!(c.class_name(), Some("A")),
+        other => panic!("not a tag naming A: {other:?}"),
+    }
+}

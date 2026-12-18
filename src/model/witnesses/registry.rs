@@ -6699,6 +6699,7 @@ impl ReducerRegistry {
                                 ProjectionStep::Admits(needs) => Some(t.admitted(*needs, class_order(q))),
                                 ProjectionStep::ConstrainedInner => t.constrained_inner().cloned(),
                                 ProjectionStep::Constructed => Some(t.clone().new_object().unwrap_or(InferredType::Unknown)),
+                                ProjectionStep::RefTag { via, site, subject } => Some(t.ref_tag(*via, *site, subject.clone())),
                                 ProjectionStep::Element => t
                                     .any_element(class_order(q))
                                     .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Element)),
@@ -6805,6 +6806,9 @@ impl ReducerRegistry {
                             ProjectionStep::ConstrainedInner => {
                                 base_ty.join_over_every_arm(class_order(q), |t| project(t, state))
                             }
+                            // The string reads the whole value: it spells a
+                            // class only where the value is one class.
+                            ProjectionStep::RefTag { via, site, subject } => Some(base_ty.ref_tag(*via, *site, subject.clone())),
                             // Each arm builds its own object; a value nothing
                             // types may name any class, so builds the top.
                             ProjectionStep::Constructed => match base_ty.is_open() {
@@ -7123,7 +7127,8 @@ impl ReducerRegistry {
                     if w.attachment == WitnessAttachment::Expr(*site) =>
                 {
                     // The class a `ref`/`blessed` string spells is the class
-                    // its operand holds, when it holds exactly one.
+                    // its operand holds, when it holds exactly one
+                    // (`InferredType::ref_tag`, the one rule).
                     let of_q = {
                         // The operand reads in the same body, under the same
                         // call: `ref $self` names the class the call was
@@ -7132,27 +7137,33 @@ impl ReducerRegistry {
                             .at(Some(super::ReadPoint::position(w.span.start)))
                             .with_arity(None).with_demand(None)
                     };
-                    let names = state
-                        .in_opaque_frame(|state| match &*self.query_rec(bag, &of_q, state) {
-                            ReducedValue::Type(t) => Some(t.clone()),
-                            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
-                        })
-                        .and_then(|t| match t.so_far().receiver_arms() {
-                            [one] => one.class_name().map(|c| {
-                                Box::new(InferredType::branded(InferredType::ClassName(c.to_string()), one.class_marks()))
-                            }),
-                            _ => None,
-                        });
+                    let operand = state.in_opaque_frame(|state| match &*self.query_rec(bag, &of_q, state) {
+                        ReducedValue::Type(t) => Some(t.clone()),
+                        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                    });
+                    use super::solver::engine as eng;
+                    let payload = match operand {
+                        // An operand the solver holds by name has no class
+                        // yet: the string is a term over it, solved with it.
+                        Some(t) if matches!(t.without_hope(), InferredType::Pending { pass, .. } if eng::solves(*pass)) && t.without_hope().is_unsolved_name() => {
+                            eng::mint_aux(t, eng::AuxOp::Project(ProjectionStep::RefTag { via: *via, site: *site, subject: subject.clone() }))
+                        }
+                        Some(t) => match t.ref_tag(*via, *site, subject.clone()) {
+                            InferredType::RefTagOf { names, .. } => InferredType::RefTagOf {
+                                subject: subject.clone(),
+                                site: *site,
+                                via: *via,
+                                of: Some(of.clone()),
+                                names,
+                            },
+                            other => other,
+                        },
+                        None => InferredType::RefTagOf { subject: subject.clone(), site: *site, via: *via, of: Some(of.clone()), names: None },
+                    };
                     out.push(Witness {
                         attachment: w.attachment.clone(),
                         source: w.source.clone(),
-                        payload: WitnessPayload::InferredType(InferredType::RefTagOf {
-                            subject: subject.clone(),
-                            site: *site,
-                            via: *via,
-                            of: Some(of.clone()),
-                            names,
-                        }),
+                        payload: WitnessPayload::InferredType(payload),
                         span: w.span,
                     });
                 }

@@ -393,7 +393,7 @@ impl Step {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
             Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
             Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::Slot(_)) => true,
-            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Admits(_) | PStep::Reference(_) | PStep::Constructed | PStep::Other(_)) => false,
+            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Admits(_) | PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::Other(_)) => false,
         }
     }
 
@@ -426,6 +426,9 @@ pub enum PStep {
     /// `ProjectionStep::Constructed`: per arm, a new object of the class
     /// it names (`InferredType::new_object`); an arm naming none, the top.
     Constructed,
+    /// `ProjectionStep::RefTag`, its fields as their JSON: the string `ref`
+    /// makes of the base (`InferredType::ref_tag`).
+    RefTag(String),
     Other(String),
 }
 
@@ -2853,6 +2856,10 @@ impl Core {
             let c = self.constructed(v);
             return (self.norm(c), vec![]);
         }
+        if let PStep::RefTag(step) = ps {
+            let r = self.ref_tag(v, step);
+            return (self.norm(r), vec![]);
+        }
         if let PStep::Reference(hash) = ps {
             if v.top {
                 return (v.clone(), vec![]);
@@ -2996,6 +3003,39 @@ impl Core {
         }
         out.never = !out.open && out.arms.is_empty();
         out
+    }
+
+    /// `ProjectionStep::RefTag`: the string `ref` makes of the value, one
+    /// rule with the engine (`InferredType::ref_tag`) — the class it spells
+    /// where the defined part is exactly one class, else a bare tag; no
+    /// value where the base has none. Absence and undef are not the defined
+    /// part, and the open mark is not an arm, as in `receiver_arms`.
+    // TODO(ref-tag-monotone) (owner: term-algebra thread): "exactly one
+    // class" is not monotone (C spells C, C|D spells nothing), so a cycle
+    // through `ref` may settle above its least value; per-arm tags would be,
+    // once guards on a tag read a union of them.
+    fn ref_tag(&mut self, v: &Val, step: &str) -> Val {
+        use crate::model::file_analysis::InferredType;
+        if v.is_bottom() {
+            return v.clone();
+        }
+        let Ok(crate::model::witnesses::ProjectionStep::RefTag { via, site, subject }) = serde_json::from_str(step) else {
+            return Val { top: true, ..Val::default() };
+        };
+        let one = match (v.top, v.arms.as_slice()) {
+            (false, [Arm::Class(c)]) => InferredType::ClassName(c.to_string()),
+            (false, [Arm::Atom(x)]) if x.starts_with('{') => serde_json::from_str(x).unwrap_or(InferredType::Unknown),
+            _ => InferredType::Unknown,
+        };
+        let tag = one.ref_tag(via, site, subject);
+        let arm = serde_json::to_value(&tag).ok().and_then(|j| match super::ty::Ty::from_json(&j).ok()? {
+            super::ty::Ty::Other(s) => Some(Arm::Atom(s.as_str().into())),
+            _ => None,
+        });
+        match arm {
+            Some(a) => Val { arms: vec![a], ..Val::default() },
+            None => Val { top: true, ..Val::default() },
+        }
     }
 
     fn admitted(&mut self, v: &Val, n: Needs) -> Val {
