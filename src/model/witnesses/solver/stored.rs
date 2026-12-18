@@ -69,8 +69,6 @@ pub enum StoredQuestion {
 pub enum Unstorable {
     /// A lazy write's right side: typed by its site in the file's bag.
     Lazy,
-    /// `ref` of a value read at a site of the file (`RefTagOf { of }`).
-    RefTagSite,
     /// A frame name the query handed out: its equation is not in the system.
     Frame,
     /// A frame set aside for a system that never closed here.
@@ -89,7 +87,6 @@ impl Unstorable {
     pub fn tag(self) -> &'static str {
         match self {
             Unstorable::Lazy => "stored.refused.lazy",
-            Unstorable::RefTagSite => "stored.refused.reftag_site",
             Unstorable::Frame => "stored.refused.frame",
             Unstorable::Deferred => "stored.refused.deferred",
             Unstorable::LocalCallee => "stored.refused.local_callee",
@@ -100,11 +97,17 @@ impl Unstorable {
     }
 }
 
-/// Every name in `x` renamed by `map` (a name it leaves alone stays).
+/// Every name in `x` renamed by `map` (a name it leaves alone stays). A
+/// `ref` string loses the expression it was read from: that is an
+/// expression of the stored file, which only a read in that file's bag can
+/// ask again, and a row is read in the asker's.
 fn rename(x: &InferredType, map: &dyn Fn(u32) -> Option<u32>) -> InferredType {
     x.rewrite(&mut |_| None, &mut |n| match n {
         InferredType::Pending { pass, so_far, part } => {
             map(*pass).map(|p| InferredType::Pending { pass: p, so_far: so_far.clone(), part: part.clone() })
+        }
+        InferredType::RefTagOf { subject, site, via, of: Some(_), names } => {
+            Some(InferredType::RefTagOf { subject: subject.clone(), site: *site, via: *via, of: None, names: names.clone() })
         }
         _ => None,
     })
@@ -117,7 +120,6 @@ fn local_in(x: &InferredType) -> Option<Unstorable> {
     x.any_node(&mut |n| {
         why = match n {
             InferredType::Lazy(_) => Some(Unstorable::Lazy),
-            InferredType::RefTagOf { of: Some(_), .. } => Some(Unstorable::RefTagSite),
             InferredType::Pending { pass, .. } if !engine::is_free(*pass) && !engine::is_aux(*pass) && !engine::is_deferred(*pass) => Some(Unstorable::Frame),
             _ => None,
         };
