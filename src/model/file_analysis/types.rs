@@ -323,9 +323,29 @@ impl Seq {
     pub fn new(prefix: Vec<Held>, rest: Vec<Held>, suffix: Vec<Held>, form: ListForm) -> Seq {
         // With no rest the length is exact and every slot is the prefix:
         // one layout per list, so a read or edit from the front finds them.
-        let (r, s) = (rest.len() as u32, if rest.is_empty() { 0 } else { suffix.len() as u32 });
-        let slots = prefix.into_iter().chain(rest).chain(suffix).collect::<Vec<_>>();
-        Seq { slots: SharedSeq::new(slots), rest: r, suffix: s, form }
+        if rest.is_empty() {
+            let slots = prefix.into_iter().chain(suffix).collect::<Vec<_>>();
+            return Seq { slots: SharedSeq::new(slots), rest: 0, suffix: 0, form };
+        }
+        if !suffix.is_empty() {
+            return Seq::folded(prefix, rest.into_iter().chain(suffix), form);
+        }
+        let r = rest.len() as u32;
+        let slots = prefix.into_iter().chain(rest).collect::<Vec<_>>();
+        Seq { slots: SharedSeq::new(slots), rest: r, suffix: 0, form }
+    }
+
+    /// An open list keeps a prefix and a repeated part, no suffix: what
+    /// follows the prefix is one repeated slot of any of `tail`. A list of
+    /// that family has a least join with any other (the solver's L5, Lean
+    /// `Lists5.lean`): `[a, b…]` and `[c…, d]` have no least common layout.
+    fn folded(prefix: Vec<Held>, tail: impl Iterator<Item = Held>, form: ListForm) -> Seq {
+        let one = tail
+            .map(|h| h.open().into_owned())
+            .reduce(|a, b| join(&a, &b, &Unordered))
+            .expect("an open list repeats a slot");
+        let slots = prefix.into_iter().chain([Held::new(one)]).collect::<Vec<_>>();
+        Seq { slots: SharedSeq::new(slots), rest: 1, suffix: 0, form }
     }
 
     /// `slots` laid out as a group of `rest` slots and `suffix` slots after
@@ -333,6 +353,10 @@ impl Seq {
     /// layout it knows (an escape's opening, kept once per allocation).
     pub fn laid_out(slots: SharedSeq, rest: u32, suffix: u32, form: ListForm) -> Seq {
         debug_assert!((rest + suffix) as usize <= slots.len() && (rest > 0 || suffix == 0));
+        if suffix > 0 {
+            let p = slots.len() - (rest + suffix) as usize;
+            return Seq::folded(slots[..p].to_vec(), slots[p..].iter().cloned(), form);
+        }
         Seq { slots, rest, suffix, form }
     }
 

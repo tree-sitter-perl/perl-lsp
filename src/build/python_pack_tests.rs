@@ -2850,7 +2850,8 @@ def f(b: list[int]):
     assert_eq!(shown("x"), "Numeric");
     assert_eq!(shown("y"), "String");
     assert_eq!(shown("z"), "String");
-    assert_eq!(shown("u"), "String");
+    // `[*b, 'q']` is an open list: the 'q' joins its repeated slot.
+    assert_eq!(shown("u"), "Hopefully<Numeric|String>");
     assert_eq!(shown("n"), "Numeric");
     assert_eq!(shown("w"), "");
     assert_eq!(shown("t"), "tuple[Numeric, String]");
