@@ -313,8 +313,14 @@ pub fn is_free(name: u32) -> bool {
 /// stored system says once a caller supplies its receiver and arguments,
 /// before its calls are filled and it is solved.
 pub fn instantiate(t: &InferredType, bind: &dyn Fn(u32) -> Option<InferredType>) -> InferredType {
+    bind_names(t, &|n| if is_free(n) { bind(n - FREE_BASE) } else { None })
+}
+
+/// Read each name `bind` gives a value for as that value, in `t` and in
+/// every equation of its system.
+pub fn bind_names(t: &InferredType, bind: &dyn Fn(u32) -> Option<InferredType>) -> InferredType {
     let mut sub = |n: &InferredType| match n {
-        InferredType::Pending { pass, so_far: None, part } if part.is_empty() && is_free(*pass) => bind(*pass - FREE_BASE),
+        InferredType::Pending { pass, so_far: None, part } if part.is_empty() => bind(*pass),
         _ => None,
     };
     let mut read = |x: &InferredType| x.rewrite(&mut |_| None, &mut sub).unwrap_or_else(|| x.clone());

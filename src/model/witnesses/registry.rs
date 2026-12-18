@@ -5392,10 +5392,37 @@ impl ReducerRegistry {
                                     0 => recv_c.clone(),
                                     n => args_c.get(n as usize - 1).cloned(),
                                 });
+                                // A read out of a value the binders closed is
+                                // the registry's read (a slot read asks the
+                                // class's members), until none is left.
+                                let mut t2 = t2;
+                                loop {
+                                    let mut closed: Vec<(u32, InferredType)> = Vec::new();
+                                    for k in super::solver::engine::aux_reached(&t2) {
+                                        let Some(a) = super::solver::engine::aux_of(k) else { continue };
+                                        let super::solver::engine::AuxOp::Project(step) = &a.op else { continue };
+                                        if !a.base.passes_named().is_empty() { continue }
+                                        let v = self.read_step(&full.witnesses, &free_q, &mut probe, a.base.clone(), step).unwrap_or(InferredType::Unknown);
+                                        closed.push((k, v));
+                                    }
+                                    if closed.is_empty() { break }
+                                    let names: Vec<u32> = closed.iter().map(|(k, _)| *k).collect();
+                                    t2 = super::solver::engine::bind_names(&t2, &|n| closed.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone()));
+                                    super::solver::engine::forget_aux(&names);
+                                }
                                 if super::solver::engine::aux_reached(&t2).is_empty() {
                                     Some(Ok(t2))
                                 } else {
                                     const INST: u32 = (1 << 29) - 1;
+                                    if std::env::var("TMP_INSTDUMP").is_ok_and(|n| format!("{:?}", q.attachment).contains(&format!("name: \"{n}\""))) {
+                                        eprintln!("DUMP t2={t2:?}");
+                                        for k in super::solver::engine::aux_reached(&t2) {
+                                            match super::solver::engine::aux_of(k) {
+                                                Some(a) => eprintln!("DUMP  x{} = {:?} @ {:?}", k - super::solver::engine::AUX_BASE, match &a.op { super::solver::engine::AuxOp::Send(c) => format!("send({:?}, args={:?})", c.callee, c.args), o => format!("{o:?}") }, a.base),
+                                                None => eprintln!("DUMP  frame {} = {:?}", k, super::solver::engine::deferred_body(k)),
+                                            }
+                                        }
+                                    }
                                     match probe.fill_sends(self, &full.witnesses, INST, &t2, &free_q) {
                                         Err(e) => { eprintln!("INSTERR fill {}", match e { SendGap::Open => "open".to_string(), SendGap::Why(w) => w.to_string() }); Some(Err("fill")) },
                                         Ok(()) => match super::solver::engine::solve_frame(INST, &t2, &|_| None) {
@@ -6993,271 +7020,7 @@ impl ReducerRegistry {
                         ProjectionStep::Admits(_) => base_t.or(Some(crate::model::file_analysis::InferredType::Unknown)),
                         _ => base_t,
                     };
-                    let answered = base_t.and_then(|base_raw| {
-                        let base_ty = so_far_keeping_held(base_raw.clone(), class_order(q));
-                        let project = |t: &InferredType, state: &mut QueryState| -> Option<InferredType> {
-                            // A read out of a value held by name (a frame
-                            // still being solved) is a term the solver
-                            // applies, never a value guessed now: an aux
-                            // unknown, or the top where the solver has no
-                            // form for the step.
-                            // A `ref`/`blessed` string builds the object
-                            // of the class it names.
-                            // `ref R` of a value the solver holds by name
-                            // names the class `R` will be: the object is
-                            // `Constructed(R)`, a term of its system.
-                            if let (ProjectionStep::Constructed, InferredType::RefTagOf { names: None, of: Some(of), site, .. }) = (step, t) {
-                                let of_q = q.derive(of).at(Some(super::ReadPoint::position(site.start))).with_arity(None).with_demand(None);
-                                let operand = state.in_opaque_frame(|state| match &*self.query_rec(bag, &of_q, state) {
-                                    ReducedValue::Type(t) => Some(t.clone()),
-                                    ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
-                                });
-                                if let Some(n) = operand.filter(|n| !n.receiver_arms().is_empty() && n.receiver_arms().iter().all(|a| a.without_hope().is_unsolved_name())) {
-                                    return n.join_over_arms(class_order(q), |a| Some(super::solver::engine::mint_aux(a.clone(), super::solver::engine::AuxOp::Project(step.clone()))));
-                                }
-                            }
-                            if matches!(t.without_hope(), crate::model::file_analysis::InferredType::Pending { pass, .. } if super::solver::engine::solves(*pass))
-                                && t.without_hope().is_unsolved_name()
-                            {
-                                return Some(match step.solver_reads() {
-                                    true => super::solver::engine::mint_aux(t.clone(), super::solver::engine::AuxOp::Project(step.clone())),
-                                    false => {
-                                        crate::util::ghost_stats::count("solver.aux.unmodelled_step");
-                                        crate::model::file_analysis::InferredType::Unknown
-                                    }
-                                });
-                            }
-                            match step {
-                                ProjectionStep::HashKey(k) => {
-                                    t.key_value(k).flatten().or_else(|| {
-                                        // Where a list is a map, its
-                                        // positions are its keys.
-                                        let InferredType::Sequence(seq) = t.without_hope() else { return None };
-                                        let order = class_order(q);
-                                        if !order.holds(crate::model::file_analysis::Subsumption::ListIntoMap) {
-                                            return None;
-                                        }
-                                        let keyed = seq.as_keyed(order);
-                                        let keyed = if matches!(t, InferredType::Hopefully(_)) { InferredType::hoped(keyed) } else { keyed };
-                                        keyed.key_value(k).flatten()
-                                    }).or_else(|| {
-                                        // Class-typed base: the structural
-                                        // literal can't answer, but a typed
-                                        // slot WRITE can — `Member{class,
-                                        // key, Holds}`, local or (via the arm in
-                                        // query_rec_body) cross-file and up
-                                        // the ancestry. The read drills
-                                        // through the registry, never a
-                                        // baked value.
-                                        let owner = t.class_name()?.to_string();
-                                        let att = WitnessAttachment::holds_of(owner, super::reducers::member_spaces(q).values, k.clone());
-                                        let sub_q = q.derive(&att)
-                                            .with_arity(None).with_demand(None);
-                                        // A slot is open until the whole
-                                        // program vouches for every writer, so
-                                        // the read is what the writes seen hold
-                                        // AND `…`. Opening only when nothing
-                                        // answered made the read depend on
-                                        // whether a self-fed slot was still
-                                        // pending (closed) or settled to
-                                        // nothing (open): not monotone.
-                                        let held = state.in_opaque_frame(|state| {
-                                            match &*self.query_rec(bag, &sub_q, state) {
-                                                ReducedValue::Type(t) => Some(t.clone()),
-                                                ReducedValue::FactMap(_) | ReducedValue::Effects(_)
-                                                | ReducedValue::None => None,
-                                            }
-                                        });
-                                        Some(match held {
-                                            Some(t) => crate::model::file_analysis::join(&t, &InferredType::Unknown, class_order(q)),
-                                            None => InferredType::Unknown,
-                                        })
-                                    })
-                                }
-                                ProjectionStep::ArrayIndex(i) => t.element(*i, class_order(q)),
-                                ProjectionStep::Tail(n) => t.tail(*n as usize, class_order(q)),
-                                ProjectionStep::Slot(n) => t.slot(*n, class_order(q)),
-                                ProjectionStep::Splice => Some(t.splice(class_order(q))),
-                                ProjectionStep::Values => Some(InferredType::Sequence(t.spread(class_order(q)).unwrap_or_else(|| {
-                                    // Any other value is one: `my @a = $x`.
-                                    crate::model::file_analysis::Seq::tuple(
-                                        crate::model::file_analysis::SharedSeq::new(vec![crate::model::file_analysis::Held::new(t.clone())]),
-                                        crate::model::file_analysis::ListForm::Values,
-                                    )
-                                }))),
-                                ProjectionStep::Deref { hash } => t.dereferenced(*hash),
-                                // Each arm is a value the base may be once
-                                // set, so the arm distribution below IS the
-                                // strip: the null is no arm.
-                                ProjectionStep::Defined => Some(t.clone()),
-                                ProjectionStep::Admits(needs) => Some(t.admitted(*needs, class_order(q))),
-                                ProjectionStep::ConstrainedInner => t.constrained_inner().cloned(),
-                                ProjectionStep::Constructed => Some(t.clone().new_object().unwrap_or(InferredType::Unknown)),
-                                ProjectionStep::Element => t
-                                    .any_element(class_order(q))
-                                    .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Element)),
-                                ProjectionStep::Key => t
-                                    .any_key(class_order(q))
-                                    .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Key)),
-                                ProjectionStep::ElementOrKey => t
-                                    .any_entry(class_order(q))
-                                    .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Element)),
-                                ProjectionStep::ParamOf { member, index } => {
-                                    // The dispatch class picks the callee; the
-                                    // callee's bag says whether the position
-                                    // aliases (`Param` fallback below).
-                                    t.class_name().map(str::to_string).and_then(|class| {
-                                        let att = WitnessAttachment::Param {
-                                            package: class,
-                                            name: member.clone(),
-                                            index: *index,
-                                        };
-                                        let sub_q = q.derive(&att)
-                                            .with_arity(None).with_demand(None)
-                                            .with_receiver(self_receiver(Some(t.clone())));
-                                        state.in_opaque_frame(|state| {
-                                            match &*self.query_rec(bag, &sub_q, state) {
-                                                ReducedValue::Type(u) => Some(settle_self(u.clone(), &Some(t.clone()), q.context)),
-                                                ReducedValue::FactMap(_) | ReducedValue::Effects(_)
-                                                | ReducedValue::None => None,
-                                            }
-                                        })
-                                    })
-                                }
-                                ProjectionStep::ValueHop { member, spaces } => {
-                                    // A value read asks what the member HOLDS,
-                                    // so a same-named callable's return never
-                                    // answers it (a call is an `Invoke`). It
-                                    // asks each namespace its site may land in,
-                                    // the legal ones first over the whole MRO
-                                    // and the illegal ones only when none
-                                    // answers, so the member it reads is the
-                                    // one resolution picks. The base type IS
-                                    // the receiver, so a slot typed by the
-                                    // class's template parameters substitutes
-                                    // the base's arguments.
-                                    let class = t.class_name()?.to_string();
-                                    // The first namespace holding the member
-                                    // answers, typed or not: an untyped legal
-                                    // member is still the one the read
-                                    // reaches, and its `Unknown` flows.
-                                    spaces.in_order().find_map(|space| {
-                                        let att = WitnessAttachment::holds_of(class.clone(), space, member.clone());
-                                        let sub_q = q.derive(&att)
-                                            .with_arity(None).with_demand(None)
-                                            .with_receiver(self_receiver(Some(t.clone())));
-                                        state.in_opaque_frame(|state| {
-                                            match &*self.query_rec(bag, &sub_q, state) {
-                                                ReducedValue::Type(u) => Some(settle_self(u.clone(), &Some(t.clone()), q.context)),
-                                                ReducedValue::FactMap(_) | ReducedValue::Effects(_)
-                                                | ReducedValue::None => None,
-                                            }
-                                        })
-                                    })
-                                }
-                            }
-                        };
-                        // The base projects on each value it may be. A value
-                        // that is never unset is no evidence for `Defined`:
-                        // the read keeps whatever else it knows. An arm of a
-                        // join knows nothing else, so there it is the value.
-                        let projected = match step {
-                            // No value of the base is defined, so no value
-                            // reaches past the guard: the arm never runs.
-                            ProjectionStep::Defined if base_ty.is_undef() => Some(crate::model::file_analysis::InferredType::Never),
-                            // A value still held by name is stripped by the
-                            // solver once it is known (an aux term): kept
-                            // whole here, the strip is lost when the name
-                            // reads `Optional`, and which frame was solved
-                            // first decides the answer.
-                            ProjectionStep::Defined if base_ty.receiver_arms().iter().any(|a| a.without_hope().is_unsolved_name()) => {
-                                let arms = base_ty.join_over_arms(class_order(q), |t| match t.is_undef() {
-                                    true => None,
-                                    false => project(t, state),
-                                });
-                                match base_ty.is_open() {
-                                    true => arms.map(|t| crate::model::file_analysis::join(&t, &crate::model::file_analysis::InferredType::Unknown, class_order(q))),
-                                    false => arms,
-                                }
-                            }
-                            ProjectionStep::Defined if !base_ty.may_be_absent()
-                                && !matches!(&base_ty, crate::model::file_analysis::InferredType::Open(known) if known.may_be_absent())
-                                && !matches!(q.attachment, WitnessAttachment::Join { .. } | WitnessAttachment::BranchArm(_)) => None,
-                            // A value read whole is the value: one that holds
-                            // itself keeps its binder.
-                            ProjectionStep::Defined if !base_ty.may_be_absent() && !base_ty.is_open() => Some(base_raw),
-                            // The arm distribution below would drop the `…`.
-                            ProjectionStep::Defined if base_ty.is_open() => base_ty.without_undef(),
-                            // A use's meet reads the whole value, its `…`
-                            // included; an arm the solver still holds meets
-                            // there, as an aux term.
-                            ProjectionStep::Admits(needs) => Some(base_ty.admitted_by(*needs, class_order(q), &mut |t| {
-                                project(t, state).unwrap_or(crate::model::file_analysis::InferredType::Unknown)
-                            })),
-                            // What a constraint admits is a proof, and a
-                            // value that may be no constraint proves nothing.
-                            ProjectionStep::ConstrainedInner => {
-                                base_ty.join_over_every_arm(class_order(q), |t| project(t, state))
-                            }
-                            // Each arm builds its own object; a value nothing
-                            // types may name any class, so builds the top.
-                            ProjectionStep::Constructed => match base_ty.is_open() {
-                                true => base_ty
-                                    .join_over_arms(class_order(q), |t| project(t, state))
-                                    .map(|t| crate::model::file_analysis::join(&t, &crate::model::file_analysis::InferredType::Unknown, class_order(q))),
-                                false => { let r = base_ty.join_over_arms(class_order(q), |t| project(t, state)); if std::env::var_os("TMP_PW").is_some() { eprintln!("CONS base={base_ty:?} open={} r={r:?}", base_ty.is_open()); } r },
-                            },
-                            // An open base may be a value nothing names, and
-                            // so may what any read of it gives: `X | …` drills
-                            // to `X.k | …`, never to a closed `X.k`.
-                            // So may an arm that holds the part read with
-                            // nothing typing it: the other arms' answers
-                            // are not the whole of what the read gives.
-                            _ => {
-                                let mut unseen = base_ty.is_open();
-                                let joined = base_ty.join_over_arms(class_order(q), |t| {
-                                    let part = project(t, state);
-                                    unseen |= part.is_none() && step.lands_untyped(t, class_order(q));
-                                    // A part of a value code out of sight
-                                    // may write is open to it as well.
-                                    match step.reads_a_part() && t.open_to_unseen_writes() {
-                                        true => part.map(|p| super::read_from_store(p, class_order(q))),
-                                        false => part,
-                                    }
-                                });
-                                // What the read cannot see may be missing
-                                // too: `~Top` is the top of a part read.
-                                let top = crate::model::file_analysis::InferredType::hoped(crate::model::file_analysis::InferredType::Unknown);
-                                match (joined, unseen) {
-                                    (Some(t), true) => Some(crate::model::file_analysis::join(&t, &top, class_order(q))),
-                                    // Every arm unseen: the read may give
-                                    // anything, as the solver reads it.
-                                    (None, true) => Some(crate::model::file_analysis::InferredType::Unknown),
-                                    (t, false) => t,
-                                }
-                            }
-                        };
-                        // An rvalue deref of a value that may hold no
-                        // reference reads the empty container there too
-                        // (the arms above see only the defined part). A
-                        // defined part nothing types derefs to anything, so
-                        // the empty container never answers for it alone.
-                        let projected = match step {
-                            ProjectionStep::Deref { hash } if base_ty.may_be_absent() => {
-                                let empty = crate::model::file_analysis::InferredType::empty_container(*hash);
-                                let present = match projected {
-                                    None if base_ty.receiver_is_open() => Some(crate::model::file_analysis::InferredType::Unknown),
-                                    p => p,
-                                };
-                                Some(match present {
-                                    Some(t) => crate::model::file_analysis::join(&t, &empty, class_order(q)),
-                                    None => empty,
-                                })
-                            }
-                            _ => projected,
-                        };
-                        projected
-                    });
+                    let answered = base_t.and_then(|base_raw| self.read_step(bag, q, state, base_raw, step));
                     // An arm of a join is a way in, as an edge arm is: one
                     // nothing types makes the place untyped rather than
                     // leaving the other arms to speak for it.
@@ -9258,4 +9021,275 @@ fn meet_uses(bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue) -> ReducedValu
 /// A place's write that only opens what it finds (`mutation_extension::escapes`).
 fn is_escape(w: &Witness) -> bool {
     matches!(&w.payload, WitnessPayload::Extend(x) if super::mutation_extension::escapes(&x.hops, x.value.as_ref()))
+}
+
+impl ReducerRegistry {
+    /// What `step` reads out of `base_raw`, the value its base answered:
+    /// the registry's one rule for a projection, shared by the chase and by
+    /// a stored system read once its binders are supplied.
+    pub(super) fn read_step(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, base_raw: InferredType, step: &ProjectionStep) -> Option<InferredType> {
+                let base_ty = so_far_keeping_held(base_raw.clone(), class_order(q));
+                let project = |t: &InferredType, state: &mut QueryState| -> Option<InferredType> {
+                    // A read out of a value held by name (a frame
+                    // still being solved) is a term the solver
+                    // applies, never a value guessed now: an aux
+                    // unknown, or the top where the solver has no
+                    // form for the step.
+                    // A `ref`/`blessed` string builds the object
+                    // of the class it names.
+                    // `ref R` of a value the solver holds by name
+                    // names the class `R` will be: the object is
+                    // `Constructed(R)`, a term of its system.
+                    if let (ProjectionStep::Constructed, InferredType::RefTagOf { names: None, of: Some(of), site, .. }) = (step, t) {
+                        let of_q = q.derive(of).at(Some(super::ReadPoint::position(site.start))).with_arity(None).with_demand(None);
+                        let operand = state.in_opaque_frame(|state| match &*self.query_rec(bag, &of_q, state) {
+                            ReducedValue::Type(t) => Some(t.clone()),
+                            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                        });
+                        if let Some(n) = operand.filter(|n| !n.receiver_arms().is_empty() && n.receiver_arms().iter().all(|a| a.without_hope().is_unsolved_name())) {
+                            return n.join_over_arms(class_order(q), |a| Some(super::solver::engine::mint_aux(a.clone(), super::solver::engine::AuxOp::Project(step.clone()))));
+                        }
+                    }
+                    if matches!(t.without_hope(), crate::model::file_analysis::InferredType::Pending { pass, .. } if super::solver::engine::solves(*pass))
+                        && t.without_hope().is_unsolved_name()
+                    {
+                        return Some(match step.solver_reads() {
+                            true => super::solver::engine::mint_aux(t.clone(), super::solver::engine::AuxOp::Project(step.clone())),
+                            false => {
+                                crate::util::ghost_stats::count("solver.aux.unmodelled_step");
+                                crate::model::file_analysis::InferredType::Unknown
+                            }
+                        });
+                    }
+                    match step {
+                        ProjectionStep::HashKey(k) => {
+                            t.key_value(k).flatten().or_else(|| {
+                                // Where a list is a map, its
+                                // positions are its keys.
+                                let InferredType::Sequence(seq) = t.without_hope() else { return None };
+                                let order = class_order(q);
+                                if !order.holds(crate::model::file_analysis::Subsumption::ListIntoMap) {
+                                    return None;
+                                }
+                                let keyed = seq.as_keyed(order);
+                                let keyed = if matches!(t, InferredType::Hopefully(_)) { InferredType::hoped(keyed) } else { keyed };
+                                keyed.key_value(k).flatten()
+                            }).or_else(|| {
+                                // Class-typed base: the structural
+                                // literal can't answer, but a typed
+                                // slot WRITE can — `Member{class,
+                                // key, Holds}`, local or (via the arm in
+                                // query_rec_body) cross-file and up
+                                // the ancestry. The read drills
+                                // through the registry, never a
+                                // baked value.
+                                let owner = t.class_name()?.to_string();
+                                let att = WitnessAttachment::holds_of(owner, super::reducers::member_spaces(q).values, k.clone());
+                                let sub_q = q.derive(&att)
+                                    .with_arity(None).with_demand(None);
+                                // A slot is open until the whole
+                                // program vouches for every writer, so
+                                // the read is what the writes seen hold
+                                // AND `…`. Opening only when nothing
+                                // answered made the read depend on
+                                // whether a self-fed slot was still
+                                // pending (closed) or settled to
+                                // nothing (open): not monotone.
+                                let held = state.in_opaque_frame(|state| {
+                                    match &*self.query_rec(bag, &sub_q, state) {
+                                        ReducedValue::Type(t) => Some(t.clone()),
+                                        ReducedValue::FactMap(_) | ReducedValue::Effects(_)
+                                        | ReducedValue::None => None,
+                                    }
+                                });
+                                Some(match held {
+                                    Some(t) => crate::model::file_analysis::join(&t, &InferredType::Unknown, class_order(q)),
+                                    None => InferredType::Unknown,
+                                })
+                            })
+                        }
+                        ProjectionStep::ArrayIndex(i) => t.element(*i, class_order(q)),
+                        ProjectionStep::Tail(n) => t.tail(*n as usize, class_order(q)),
+                        ProjectionStep::Slot(n) => t.slot(*n, class_order(q)),
+                        ProjectionStep::Splice => Some(t.splice(class_order(q))),
+                        ProjectionStep::Values => Some(InferredType::Sequence(t.spread(class_order(q)).unwrap_or_else(|| {
+                            // Any other value is one: `my @a = $x`.
+                            crate::model::file_analysis::Seq::tuple(
+                                crate::model::file_analysis::SharedSeq::new(vec![crate::model::file_analysis::Held::new(t.clone())]),
+                                crate::model::file_analysis::ListForm::Values,
+                            )
+                        }))),
+                        ProjectionStep::Deref { hash } => t.dereferenced(*hash),
+                        // Each arm is a value the base may be once
+                        // set, so the arm distribution below IS the
+                        // strip: the null is no arm.
+                        ProjectionStep::Defined => Some(t.clone()),
+                        ProjectionStep::Admits(needs) => Some(t.admitted(*needs, class_order(q))),
+                        ProjectionStep::ConstrainedInner => t.constrained_inner().cloned(),
+                        ProjectionStep::Constructed => Some(t.clone().new_object().unwrap_or(InferredType::Unknown)),
+                        ProjectionStep::Element => t
+                            .any_element(class_order(q))
+                            .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Element)),
+                        ProjectionStep::Key => t
+                            .any_key(class_order(q))
+                            .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Key)),
+                        ProjectionStep::ElementOrKey => t
+                            .any_entry(class_order(q))
+                            .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Element)),
+                        ProjectionStep::ParamOf { member, index } => {
+                            // The dispatch class picks the callee; the
+                            // callee's bag says whether the position
+                            // aliases (`Param` fallback below).
+                            t.class_name().map(str::to_string).and_then(|class| {
+                                let att = WitnessAttachment::Param {
+                                    package: class,
+                                    name: member.clone(),
+                                    index: *index,
+                                };
+                                let sub_q = q.derive(&att)
+                                    .with_arity(None).with_demand(None)
+                                    .with_receiver(self_receiver(Some(t.clone())));
+                                state.in_opaque_frame(|state| {
+                                    match &*self.query_rec(bag, &sub_q, state) {
+                                        ReducedValue::Type(u) => Some(settle_self(u.clone(), &Some(t.clone()), q.context)),
+                                        ReducedValue::FactMap(_) | ReducedValue::Effects(_)
+                                        | ReducedValue::None => None,
+                                    }
+                                })
+                            })
+                        }
+                        ProjectionStep::ValueHop { member, spaces } => {
+                            // A value read asks what the member HOLDS,
+                            // so a same-named callable's return never
+                            // answers it (a call is an `Invoke`). It
+                            // asks each namespace its site may land in,
+                            // the legal ones first over the whole MRO
+                            // and the illegal ones only when none
+                            // answers, so the member it reads is the
+                            // one resolution picks. The base type IS
+                            // the receiver, so a slot typed by the
+                            // class's template parameters substitutes
+                            // the base's arguments.
+                            let class = t.class_name()?.to_string();
+                            // The first namespace holding the member
+                            // answers, typed or not: an untyped legal
+                            // member is still the one the read
+                            // reaches, and its `Unknown` flows.
+                            spaces.in_order().find_map(|space| {
+                                let att = WitnessAttachment::holds_of(class.clone(), space, member.clone());
+                                let sub_q = q.derive(&att)
+                                    .with_arity(None).with_demand(None)
+                                    .with_receiver(self_receiver(Some(t.clone())));
+                                state.in_opaque_frame(|state| {
+                                    match &*self.query_rec(bag, &sub_q, state) {
+                                        ReducedValue::Type(u) => Some(settle_self(u.clone(), &Some(t.clone()), q.context)),
+                                        ReducedValue::FactMap(_) | ReducedValue::Effects(_)
+                                        | ReducedValue::None => None,
+                                    }
+                                })
+                            })
+                        }
+                    }
+                };
+                // The base projects on each value it may be. A value
+                // that is never unset is no evidence for `Defined`:
+                // the read keeps whatever else it knows. An arm of a
+                // join knows nothing else, so there it is the value.
+                let projected = match step {
+                    // No value of the base is defined, so no value
+                    // reaches past the guard: the arm never runs.
+                    ProjectionStep::Defined if base_ty.is_undef() => Some(crate::model::file_analysis::InferredType::Never),
+                    // A value still held by name is stripped by the
+                    // solver once it is known (an aux term): kept
+                    // whole here, the strip is lost when the name
+                    // reads `Optional`, and which frame was solved
+                    // first decides the answer.
+                    ProjectionStep::Defined if base_ty.receiver_arms().iter().any(|a| a.without_hope().is_unsolved_name()) => {
+                        let arms = base_ty.join_over_arms(class_order(q), |t| match t.is_undef() {
+                            true => None,
+                            false => project(t, state),
+                        });
+                        match base_ty.is_open() {
+                            true => arms.map(|t| crate::model::file_analysis::join(&t, &crate::model::file_analysis::InferredType::Unknown, class_order(q))),
+                            false => arms,
+                        }
+                    }
+                    ProjectionStep::Defined if !base_ty.may_be_absent()
+                        && !matches!(&base_ty, crate::model::file_analysis::InferredType::Open(known) if known.may_be_absent())
+                        && !matches!(q.attachment, WitnessAttachment::Join { .. } | WitnessAttachment::BranchArm(_)) => None,
+                    // A value read whole is the value: one that holds
+                    // itself keeps its binder.
+                    ProjectionStep::Defined if !base_ty.may_be_absent() && !base_ty.is_open() => Some(base_raw),
+                    // The arm distribution below would drop the `…`.
+                    ProjectionStep::Defined if base_ty.is_open() => base_ty.without_undef(),
+                    // A use's meet reads the whole value, its `…`
+                    // included; an arm the solver still holds meets
+                    // there, as an aux term.
+                    ProjectionStep::Admits(needs) => Some(base_ty.admitted_by(*needs, class_order(q), &mut |t| {
+                        project(t, state).unwrap_or(crate::model::file_analysis::InferredType::Unknown)
+                    })),
+                    // What a constraint admits is a proof, and a
+                    // value that may be no constraint proves nothing.
+                    ProjectionStep::ConstrainedInner => {
+                        base_ty.join_over_every_arm(class_order(q), |t| project(t, state))
+                    }
+                    // Each arm builds its own object; a value nothing
+                    // types may name any class, so builds the top.
+                    ProjectionStep::Constructed => match base_ty.is_open() {
+                        true => base_ty
+                            .join_over_arms(class_order(q), |t| project(t, state))
+                            .map(|t| crate::model::file_analysis::join(&t, &crate::model::file_analysis::InferredType::Unknown, class_order(q))),
+                        false => { let r = base_ty.join_over_arms(class_order(q), |t| project(t, state)); if std::env::var_os("TMP_PW").is_some() { eprintln!("CONS base={base_ty:?} open={} r={r:?}", base_ty.is_open()); } r },
+                    },
+                    // An open base may be a value nothing names, and
+                    // so may what any read of it gives: `X | …` drills
+                    // to `X.k | …`, never to a closed `X.k`.
+                    // So may an arm that holds the part read with
+                    // nothing typing it: the other arms' answers
+                    // are not the whole of what the read gives.
+                    _ => {
+                        let mut unseen = base_ty.is_open();
+                        let joined = base_ty.join_over_arms(class_order(q), |t| {
+                            let part = project(t, state);
+                            unseen |= part.is_none() && step.lands_untyped(t, class_order(q));
+                            // A part of a value code out of sight
+                            // may write is open to it as well.
+                            match step.reads_a_part() && t.open_to_unseen_writes() {
+                                true => part.map(|p| super::read_from_store(p, class_order(q))),
+                                false => part,
+                            }
+                        });
+                        // What the read cannot see may be missing
+                        // too: `~Top` is the top of a part read.
+                        let top = crate::model::file_analysis::InferredType::hoped(crate::model::file_analysis::InferredType::Unknown);
+                        match (joined, unseen) {
+                            (Some(t), true) => Some(crate::model::file_analysis::join(&t, &top, class_order(q))),
+                            // Every arm unseen: the read may give
+                            // anything, as the solver reads it.
+                            (None, true) => Some(crate::model::file_analysis::InferredType::Unknown),
+                            (t, false) => t,
+                        }
+                    }
+                };
+                // An rvalue deref of a value that may hold no
+                // reference reads the empty container there too
+                // (the arms above see only the defined part). A
+                // defined part nothing types derefs to anything, so
+                // the empty container never answers for it alone.
+                let projected = match step {
+                    ProjectionStep::Deref { hash } if base_ty.may_be_absent() => {
+                        let empty = crate::model::file_analysis::InferredType::empty_container(*hash);
+                        let present = match projected {
+                            None if base_ty.receiver_is_open() => Some(crate::model::file_analysis::InferredType::Unknown),
+                            p => p,
+                        };
+                        Some(match present {
+                            Some(t) => crate::model::file_analysis::join(&t, &empty, class_order(q)),
+                            None => empty,
+                        })
+                    }
+                    _ => projected,
+                };
+                projected
+    }
 }
