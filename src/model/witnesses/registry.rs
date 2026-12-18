@@ -5864,6 +5864,7 @@ impl ReducerRegistry {
             .filter(|(_, w)| point.is_none_or(|p| p.reaches(w.span.start) && (w.span.start == w.span.end || p.at <= w.span.end)))
             .collect();
         deltas.sort_by_key(|(_, w)| w.span.start);
+        let delta_sites: Vec<Point> = deltas.iter().map(|(_, w)| w.span.start).collect();
         // Grown shapes, keyed by the raw index of the delta they stand at.
         let mut grown: Vec<(usize, InferredType)> = Vec::new();
         let mut current: Option<InferredType> = None;
@@ -5882,16 +5883,29 @@ impl ReducerRegistry {
         let mut slot_writes: Vec<(&super::KeyExtension, Option<InferredType>)> = Vec::new();
         for (i, d) in deltas {
             let WitnessPayload::Extend(x) = &d.payload else { unreachable!("filtered above") };
-            let at = d.span.start;
+            let mut at = d.span.start;
+            // An escape opens what the place holds where it is read, and
+            // never keeps a kind its site gave it: past a region holding at
+            // the escape (a narrowing, a write held to a block) it lays over
+            // what stands there instead, read without it. Only where no other
+            // write lands in between, whose order it would change.
+            let mut skip = None;
+            if let Some(p) = point.filter(|p| p.skips.is_none() && d.span.start != d.span.end && super::escapes(&x.hops, x.value.as_ref())) {
+                if others.last_closed(at, p.at).is_some() && !delta_sites.iter().any(|&s| at < s && s <= p.at) {
+                    let e = p.at;
+                    skip = Some(Span { start: at, end: at });
+                    at = e;
+                }
+            }
             let fresh = match prev {
                 None => true,
-                Some(prev) => temporal && others.boundary(prev, at),
+                Some(prev) => skip.is_some() || (temporal && others.boundary(prev, at)),
             };
             if fresh {
                 if let (Some(t), Some(j)) = (current.take(), last_effective.take()) {
                     grown.push((j, beside(t, &passes)));
                 }
-                current = match self.extension_base(bag, q, state, raw, &grown, at) {
+                current = match self.extension_base(bag, q, state, raw, &grown, at, skip) {
                     // A pass's value read under the write stands for the
                     // pass: the place holds it here, whatever the write adds.
                     Ok((base, true, under, head)) => {
@@ -6207,13 +6221,14 @@ impl ReducerRegistry {
         raw: &[&Witness],
         grown: &[(usize, InferredType)],
         at: Point,
+        skip: Option<Span>,
     ) -> Result<(Option<InferredType>, bool, Option<InferredType>, bool), LoopPass> {
         let grown = Self::grown_witnesses(q.attachment, raw, grown);
         // The same place in the same body: read under the body's arguments, or
         // a parameter under it reads unbound and the frame answers twice.
         let base_q = q.derive(q.attachment).with_arity(None).with_demand(None);
         let base_q = match q.attachment.is_temporal() {
-            true => base_q.at(Some(ReadPoint { at, skips: q.point().and_then(|p| p.skips) })),
+            true => base_q.at(Some(ReadPoint { at, skips: skip.or_else(|| q.point().and_then(|p| p.skips)) })),
             false => base_q,
         };
         // The base has no frame of its own on the path (it is this frame's
