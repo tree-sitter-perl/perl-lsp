@@ -794,11 +794,22 @@ pub struct SolveConfig {
     /// Nodes an answer prints before its slots print as the top they stand
     /// under (`Stats::cut_roots`).
     pub print_budget: usize,
+    /// `Bool` folds into `Numeric` (`Subsumption::BoolIntoNumeric`): the
+    /// language's own rule, Perl's by default.
+    pub bool_into_numeric: bool,
 }
 
 impl Default for SolveConfig {
     fn default() -> Self {
-        SolveConfig { width_cap: UNION_WIDTH_CAP, chaos: None, full_rounds: false, check_mono: false, max_cells: 20_000_000, print_budget: PRINT_BUDGET }
+        SolveConfig {
+            width_cap: UNION_WIDTH_CAP,
+            chaos: None,
+            full_rounds: false,
+            check_mono: false,
+            max_cells: 20_000_000,
+            print_budget: PRINT_BUDGET,
+            bool_into_numeric: true,
+        }
     }
 }
 
@@ -2480,8 +2491,9 @@ impl Core {
         Slot { n: self.join(&[a.n, b.n]) }
     }
 
-    /// `types.rs::join_precise` for Perl's rules (BoolIntoNumeric), with no
-    /// class graph (a class is only itself).
+    /// `types.rs::join_precise` for the language's rules
+    /// (`SolveConfig::bool_into_numeric`), with no class graph (a class is
+    /// only itself).
     fn precise(&mut self, a: &Arm, b: &Arm) -> Option<Arm> {
         use Arm::*;
         match (a, b) {
@@ -2548,7 +2560,9 @@ impl Core {
                 let any = (vec![Slot { n: self.unknown }], 1, 0);
                 Some(self.merge_seqs(0, &[any, (slots.clone(), *rest, *suffix)]))
             }
-            (Atom(x), Atom(y)) if (x == "Bool" && y == "Numeric") || (x == "Numeric" && y == "Bool") => Some(Atom("Numeric".into())),
+            (Atom(x), Atom(y)) if self.cfg.bool_into_numeric && ((x == "Bool" && y == "Numeric") || (x == "Numeric" && y == "Bool")) => {
+                Some(Atom("Numeric".into()))
+            }
             _ => None,
         }
     }
@@ -4264,7 +4278,7 @@ impl Store {
 /// Type nodes (heads and slots, back-references included) one answer may
 /// print. A graph prints as a tree, so a DAG of n nodes can print as 2^n:
 /// past the budget the rest prints as `…`.
-const PRINT_BUDGET: usize = 128;
+pub(super) const PRINT_BUDGET: usize = 128;
 
 struct Writer<'a> {
     left: std::cell::Cell<usize>,
@@ -4687,7 +4701,7 @@ impl Store {
 
     fn arm_le(&mut self, x: &Arm, y: &Arm, assumed: &mut Assumed) -> bool {
         match (x, y) {
-            (Arm::Atom(p), Arm::Atom(q)) => p == q || (p == "Bool" && q == "Numeric"),
+            (Arm::Atom(p), Arm::Atom(q)) => p == q || (self.cfg.bool_into_numeric && p == "Bool" && q == "Numeric"),
             (Arm::Class(p), Arm::Class(q)) => p == q,
             // the join's own absorptions, read as order: `ArrayRef` is a
             // list of anything. A class and a hash overlap, neither under

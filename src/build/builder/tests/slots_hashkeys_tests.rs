@@ -2260,12 +2260,13 @@ fn a_push_of_a_list_or_a_scalar_splices_the_list() {
 
 /// `@$r` / `%$r` read whole with `$r` maybe undef (or not there) give the
 /// empty list or hash in that case, so the push may add nothing and slot 1
-/// may be missing. A write through the same deref vivifies the container
+/// may be missing: the list is `[1]` or `[1, 'x']`, and slot 1 of the exact
+/// `[1]` reads undef. A write through the same deref vivifies the container
 /// instead, so its element is there.
 #[test]
 fn a_deref_of_a_maybe_undef_ref_reads_the_empty_container_there() {
     for (src, want) in [
-        ("package C;\nsub p { my @a = (1); my $r = rand() ? ['x'] : undef; push @a, @$r; return $a[1]; }\n1;\n", "Hopefully<String>"),
+        ("package C;\nsub p { my @a = (1); my $r = rand() ? ['x'] : undef; push @a, @$r; return $a[1]; }\n1;\n", "Maybe<String>"),
         ("package C;\nsub p { my %h = (k => 1); my $r = rand() ? { j => 'x' } : undef; my %g = (%h, %$r); return $g{j}; }\n1;\n", "Hopefully<String>"),
         ("package C;\nsub p { my $r = rand() ? [] : undef; push @$r, 'x'; return $r->[0]; }\n1;\n", "String"),
     ] {

@@ -272,6 +272,25 @@ fn untyped_slot(h: &Held) -> bool {
     !h.is_hoped() && *h.open() == InferredType::Unknown
 }
 
+/// The solver's answer in the registry's spelling, so one value has one
+/// spelling whichever side laid the write: `[unknown…]` is the `ArrayRef` a
+/// base spelled so (the solver reads `ArrayRef` as `[unknown…]`), and a
+/// union's arms fold through the registry's join (its arm order and merges).
+fn in_registry_spelling(base: &InferredType, t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+    use crate::model::file_analysis::join;
+    let mut spelled = false;
+    base.rewrite(&mut |x: &InferredType| { spelled |= *x == InferredType::ArrayRef; None }, &mut |_| None);
+    let any_list = InferredType::Sequence(Seq::new(vec![], vec![Held::new(InferredType::Unknown)], vec![], ListForm::Ref));
+    let refold = |x: &InferredType| match x {
+        InferredType::Union(arms) => arms.iter().cloned().reduce(|a, b| join(&a, &b, order)).filter(|j| j != x),
+        _ => None,
+    };
+    let mut post = |x: &InferredType| refold(x);
+    let mut pre = |x: &InferredType| (spelled && *x == any_list).then_some(InferredType::ArrayRef);
+    let t = t.rewrite(&mut pre, &mut post).unwrap_or(t);
+    refold(&t).unwrap_or(t)
+}
+
 fn extend_on_stack(
     shape: &mut InferredType,
     hops: &[WriteKey],
@@ -292,6 +311,19 @@ fn extend_on_stack(
         );
         return true;
     }
+    // A write on a value nothing names is the solver's write.
+    if let Some(t) = super::solver::engine::write_closed(shape, hops, vtype, replaces, order) {
+        let t = in_registry_spelling(shape, t, order);
+        let changed = t != *shape;
+        *shape = t;
+        return changed;
+    }
+    // TODO(pending-native-extend): a write on a value the solver still
+    // holds by name is laid here, by the native rules below, so one write
+    // is spelled two ways until it is an aux term of the system holding the
+    // name (`AuxOp::Extend`, as a splice of a held value is above). Owner:
+    // the perf-recovery thread.
+    crate::util::ghost_stats::count("extend.native_pending");
     // What a write that may land on `old` leaves there.
     let any = |old: &InferredType| match vtype {
         Some(v) => join(old, v, order),
@@ -994,16 +1026,15 @@ pub(super) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
             ListForm::Ref,
             &crate::model::file_analysis::Unordered,
         )),
+        // A shift, pop or clear of nothing makes the list it edits, empty.
+        WriteKey::Shift | WriteKey::Pop | WriteKey::Clear => Some(InferredType::Sequence(Seq::tuple(Vec::<InferredType>::new().into(), ListForm::Ref))),
         // A computed subscript names no kind of container, and an edit of
         // a list or map that is not there makes nothing.
         WriteKey::Index(_)
         | WriteKey::Unknown
-        | WriteKey::Shift
-        | WriteKey::Pop
         | WriteKey::AnyEntry
         | WriteKey::Extend
         | WriteKey::Insert
-        | WriteKey::Clear
         | WriteKey::Merge
         | WriteKey::Reorder
         | WriteKey::Default(_) => None,

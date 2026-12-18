@@ -121,11 +121,51 @@ pub fn expand_shared(v: &Value) -> Result<Value, TyErr> {
     top(v)
 }
 
+/// JSON nodes `expand_shared` would make of `v`, counted without making
+/// them (a shared list counts once per `Ref` to it); saturates.
+pub fn expanded_size(v: &Value) -> u64 {
+    fn go(v: &Value, depth: u32, table: &mut Vec<u64>) -> u64 {
+        match v {
+            Value::Object(m) if m.len() == 1 && m.contains_key("Def") && m["Def"].is_array() => {
+                let mut fresh = Vec::new();
+                let t: &mut Vec<u64> = if depth == 0 { &mut fresh } else { table };
+                let n = m["Def"].as_array().unwrap().iter().fold(1u64, |n, x| n.saturating_add(go(x, depth + 1, t)));
+                if depth != 0 {
+                    table.push(n);
+                }
+                n
+            }
+            Value::Object(m) if m.len() == 1 && m.contains_key("Ref") && m["Ref"].is_u64() => {
+                table.get(m["Ref"].as_u64().unwrap() as usize).copied().unwrap_or(1)
+            }
+            Value::Object(m) => m.values().fold(1u64, |n, x| n.saturating_add(go(x, depth, table))),
+            Value::Array(a) => a.iter().fold(1u64, |n, x| n.saturating_add(go(x, depth, table))),
+            _ => 1,
+        }
+    }
+    go(v, 0, &mut Vec::new())
+}
+
 fn list(v: &Value) -> Result<&Vec<Value>, TyErr> {
     v.as_array().ok_or_else(|| TyErr(format!("expected a list, got {v}")))
 }
 
 impl Ty {
+    /// Nodes this type prints as a tree (heads, slots and back-references).
+    pub fn size(&self) -> usize {
+        1 + match self {
+            Ty::Unit(_) | Ty::Class(_) | Ty::Back(_) | Ty::Other(_) => 0,
+            Ty::Hash { keys, rest, .. } => {
+                keys.iter().filter_map(|(_, t)| t.as_ref()).map(Ty::size).sum::<usize>()
+                    + rest.as_ref().map_or(0, |(k, v)| k.size() + v.size())
+            }
+            Ty::Seq { slots, .. } => slots.iter().map(Ty::size).sum(),
+            Ty::Optional(t) | Ty::Hopefully(t) | Ty::Open(t) => t.size(),
+            Ty::Union(ts) => ts.iter().map(Ty::size).sum(),
+            Ty::Rec { defs, .. } => defs.iter().map(Ty::size).sum(),
+        }
+    }
+
     /// From already-expanded JSON.
     pub fn from_json(v: &Value) -> Result<Ty, TyErr> {
         match v {
@@ -368,7 +408,13 @@ impl Ty {
             Ty::Seq { form, slots, layout } => Ty::Seq { form, slots: slots.into_iter().map(Ty::hope_outermost).collect(), layout },
             Ty::Optional(t) => Ty::Optional(b(t)),
             Ty::Open(t) => Ty::Open(b(t)),
-            Ty::Hopefully(t) => hoped(t.hope_outermost()),
+            // a slot hoped and never written (`{ a: ~never }`) is a key that
+            // may be absent and holds nothing when present: the mark is all
+            // it says, so it stays (the registry's `Held` keeps it too)
+            Ty::Hopefully(t) => match t.hope_outermost() {
+                t @ Ty::Unit(_) if matches!(&t, Ty::Unit(u) if u == "Never") => Ty::Hopefully(Box::new(t)),
+                t => hoped(t),
+            },
             Ty::Union(arms) => Ty::Union(arms.into_iter().map(Ty::hope_outermost).collect()),
             Ty::Rec { defs, root, of } => {
                 let mut defs: Vec<Ty> = defs.into_iter().map(Ty::hope_outermost).collect();
