@@ -2221,6 +2221,9 @@ impl InferredType {
         match self {
             InferredType::Branded { base, .. } => Some(InferredType::branded(*base, class)),
             InferredType::RefTagOf { names, .. } => names.and_then(|c| c.constructed()),
+            // A new object is never the invocant itself: it is one of the
+            // invocant's class, as `ref $self` names it.
+            InferredType::FirstParam { package } => Some(InferredType::ClassName(package)),
             other if other.class_name().is_some() || other.as_parametric().is_some() => Some(other),
             _ => None,
         }

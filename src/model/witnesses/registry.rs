@@ -5383,6 +5383,48 @@ impl ReducerRegistry {
                             _ => ("other", String::new()),
                         };
                         eprintln!("FREE\t{kind}\t{:?}\tconc={:?}\tterm={:?}\teqs={}", q.attachment, v, raw, eqs);
+                        // Instantiate with the caller's binders, fill, solve, compare.
+                        let recv_c = q.keyed().receiver.clone();
+                        let args_c: Vec<InferredType> = q.keyed().args.iter().cloned().collect();
+                        let inst = match &raw {
+                            ReducedValue::Type(t) => {
+                                let t2 = super::solver::engine::instantiate(t, &|k| match k {
+                                    0 => recv_c.clone(),
+                                    n => args_c.get(n as usize - 1).cloned(),
+                                });
+                                if super::solver::engine::aux_reached(&t2).is_empty() {
+                                    Some(Ok(t2))
+                                } else {
+                                    const INST: u32 = (1 << 29) - 1;
+                                    match probe.fill_sends(self, &full.witnesses, INST, &t2, &free_q) {
+                                        Err(e) => { eprintln!("INSTERR fill {}", match e { SendGap::Open => "open".to_string(), SendGap::Why(w) => w.to_string() }); Some(Err("fill")) },
+                                        Ok(()) => match super::solver::engine::solve_frame(INST, &t2, &|_| None) {
+                                            Ok((_, auxes)) => {
+                                                let by: std::collections::HashMap<u32, Option<InferredType>> = auxes.into_iter().collect();
+                                                let mut sub = |n: &InferredType| match n {
+                                                    InferredType::Pending { pass, so_far: None, part } if part.is_empty() => by.get(pass).map(|v| v.clone().unwrap_or(InferredType::Never)),
+                                                    _ => None,
+                                                };
+                                                Some(Ok(t2.rewrite(&mut |_| None, &mut sub).unwrap_or(t2)))
+                                            }
+                                            Err(e) => { eprintln!("INSTERR {e:?} t2={:?}", format!("{t2:?}").chars().take(300).collect::<String>()); for k in super::solver::engine::aux_reached(&t2) { if let Some(a) = super::solver::engine::aux_of(k) { let d = format!("{a:?}"); if d.contains("536870912") { eprintln!("  HOLDS_R x{} {}", k, d.chars().take(400).collect::<String>()); } } else if let Some(b) = super::solver::engine::deferred_body(k) { let d = format!("{b:?}"); if d.contains("536870912") { eprintln!("  DEF_R {} {}", k, d.chars().take(400).collect::<String>()); } } } Some(Err("solve")) },
+                                        },
+                                    }
+                                }
+                            }
+                            _ => None,
+                        };
+                        let inst = inst.map(|r| r.map(|t| settle_invocant(self.force_all(&full.witnesses, free_q.context, &mut probe, t), &recv_c, q.context)));
+                        let tag = match &inst {
+                            _ if matches!(&v, ReducedValue::Type(c) if !c.passes_named().is_empty()) => "conc_pending".to_string(),
+                            None => "none".to_string(),
+                            Some(Err(why)) => format!("unsolved_{why}"),
+                            Some(Ok(t)) if matches!(&v, ReducedValue::Type(c) if c == t) => "same".to_string(),
+                            Some(Ok(t)) if !t.passes_named().is_empty() => "pending".to_string(),
+                            Some(Ok(_)) => "differ".to_string(),
+                        };
+                        crate::util::ghost_stats::count(&format!("resid.inst.{tag}"));
+                        eprintln!("INST\t{tag}\t{:?}\tconc={:?}\tinst={:?}", q.attachment, v, inst);
                     }
                     let bare = match (*self.query_rec(&full.witnesses, &bare_q, &mut probe)).clone() {
                         ReducedValue::Type(t) => ReducedValue::Type(settle_invocant(self.force_all(&full.witnesses, bare_q.context, &mut probe, t), q.receiver(), q.context)),
@@ -6961,8 +7003,16 @@ impl ReducerRegistry {
                             // form for the step.
                             // A `ref`/`blessed` string builds the object
                             // of the class it names.
-                            if let (ProjectionStep::Constructed, InferredType::RefTagOf { names: Some(n), .. }) = (step, t) {
-                                if n.receiver_arms().iter().all(|a| a.without_hope().is_unsolved_name()) {
+                            // `ref R` of a value the solver holds by name
+                            // names the class `R` will be: the object is
+                            // `Constructed(R)`, a term of its system.
+                            if let (ProjectionStep::Constructed, InferredType::RefTagOf { names: None, of: Some(of), site, .. }) = (step, t) {
+                                let of_q = q.derive(of).at(Some(super::ReadPoint::position(site.start))).with_arity(None).with_demand(None);
+                                let operand = state.in_opaque_frame(|state| match &*self.query_rec(bag, &of_q, state) {
+                                    ReducedValue::Type(t) => Some(t.clone()),
+                                    ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                                });
+                                if let Some(n) = operand.filter(|n| !n.receiver_arms().is_empty() && n.receiver_arms().iter().all(|a| a.without_hope().is_unsolved_name())) {
                                     return n.join_over_arms(class_order(q), |a| Some(super::solver::engine::mint_aux(a.clone(), super::solver::engine::AuxOp::Project(step.clone()))));
                                 }
                             }
@@ -7155,7 +7205,7 @@ impl ReducerRegistry {
                                 true => base_ty
                                     .join_over_arms(class_order(q), |t| project(t, state))
                                     .map(|t| crate::model::file_analysis::join(&t, &crate::model::file_analysis::InferredType::Unknown, class_order(q))),
-                                false => base_ty.join_over_arms(class_order(q), |t| project(t, state)),
+                                false => { let r = base_ty.join_over_arms(class_order(q), |t| project(t, state)); if std::env::var_os("TMP_PW").is_some() { eprintln!("CONS base={base_ty:?} open={} r={r:?}", base_ty.is_open()); } r },
                             },
                             // An open base may be a value nothing names, and
                             // so may what any read of it gives: `X | …` drills
@@ -7482,9 +7532,6 @@ impl ReducerRegistry {
                             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                         })
                         .and_then(|t| match t.so_far().receiver_arms() {
-                            // A value the solver holds by name names the
-                            // class it will be: `ref R` builds what `R` does.
-                            _ if t.receiver_arms().iter().all(|a| a.without_hope().is_unsolved_name()) => Some(Box::new(t.clone())),
                             [one] => one.class_name().map(|c| {
                                 Box::new(InferredType::branded(InferredType::ClassName(c.to_string()), one.class_marks()))
                             }),

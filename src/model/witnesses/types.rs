@@ -1718,6 +1718,7 @@ impl ProjectionStep {
                 | ProjectionStep::Values
                 | ProjectionStep::Defined
                 | ProjectionStep::Admits(_)
+                | ProjectionStep::Constructed
         )
     }
 

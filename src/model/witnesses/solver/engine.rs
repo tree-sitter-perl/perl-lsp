@@ -308,6 +308,39 @@ pub fn is_free(name: u32) -> bool {
     (FREE_BASE..AUX_BASE).contains(&name)
 }
 
+/// Read every free unknown of `t`'s system as the value `bind` gives it:
+/// the term and each aux equation it reaches, rewritten in place. What a
+/// stored system says once a caller supplies its receiver and arguments,
+/// before its calls are filled and it is solved.
+pub fn instantiate(t: &InferredType, bind: &dyn Fn(u32) -> Option<InferredType>) -> InferredType {
+    let mut sub = |n: &InferredType| match n {
+        InferredType::Pending { pass, so_far: None, part } if part.is_empty() && is_free(*pass) => bind(*pass - FREE_BASE),
+        _ => None,
+    };
+    let mut read = |x: &InferredType| x.rewrite(&mut |_| None, &mut sub).unwrap_or_else(|| x.clone());
+    for k in aux_reached(t) {
+        AUX.with(|a| {
+            if let Some(aux) = a.borrow_mut().get_mut(&k) {
+                aux.base = read(&aux.base);
+                match &mut aux.op {
+                    AuxOp::Extend { value: Some(v), .. } => *v = read(v),
+                    AuxOp::Send(call) => {
+                        call.args.iter_mut().for_each(|v| *v = read(v));
+                        call.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(|v| *v = read(v));
+                    }
+                    AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
+                }
+            }
+        });
+        DEFERRED.with(|d| {
+            if let Some(b) = d.borrow_mut().get_mut(&k) {
+                *b = read(b);
+            }
+        });
+    }
+    read(t)
+}
+
 /// The aux equation of `name`, while its system stands.
 pub fn aux_of(name: u32) -> Option<Aux> {
     AUX.with(|a| a.borrow().get(&name).cloned())
