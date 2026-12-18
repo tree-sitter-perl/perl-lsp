@@ -393,10 +393,14 @@ fn bodiless_declaration_is_a_symbol_marked_bodiless() {
 
 #[test]
 fn bodied_sub_keeps_its_prototype() {
-    let fa = build_fa("sub mymax(\\@) { my $r = shift; $r }\nsub plain { 1 }\n");
+    let fa = build_fa(
+        "sub mymax(\\@) { my $r = shift; $r }\nsub plain { 1 }\nsub none :prototype() { 1 }\nsub bare :prototype { 1 }\n",
+    );
     let proto = |name: &str| fa.symbols().iter().find(|s| s.name == name).and_then(|s| s.prototype().map(str::to_string));
     assert_eq!(proto("mymax").as_deref(), Some("\\@"));
     assert_eq!(proto("plain"), None);
+    assert_eq!(proto("none").as_deref(), Some(""), "`:prototype()` is the empty prototype");
+    assert_eq!(proto("bare"), None, "a bare `:prototype` states none");
 }
 
 #[test]

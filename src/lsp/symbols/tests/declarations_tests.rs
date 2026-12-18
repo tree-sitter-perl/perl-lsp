@@ -92,3 +92,12 @@ fn signature_help_shows_a_declarations_prototype() {
     assert_eq!(sig.signatures[0].label, "fwd($, $)", "the prototype's slots");
     assert_eq!(sig.active_parameter, Some(1));
 }
+
+#[test]
+fn a_declaration_is_not_an_overload_of_its_definition() {
+    let (_, fa) = parsed(SRC);
+    let info = fa.sub_info_view("foo").expect("foo is a sub");
+    assert_eq!(info.param_counts(), vec![1], "the definition alone, not the declaration beside it");
+    let fwd = fa.sub_info_view("fwd").expect("a declaration alone still answers");
+    assert_eq!(fwd.param_counts(), vec![0]);
+}

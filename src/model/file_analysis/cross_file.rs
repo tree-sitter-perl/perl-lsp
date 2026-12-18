@@ -55,7 +55,9 @@ impl FileAnalysis {
             .map(|&sid| self.symbol(sid))
             .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method));
         let primary = syms.next()?;
-        let overloads: Vec<&Symbol> = syms.collect();
+        // A declaration is not an overload of the definition it declares.
+        let defined = !primary.flags.contains(SymbolFlags::BODILESS);
+        let overloads: Vec<&Symbol> = syms.filter(|s| !(defined && s.flags.contains(SymbolFlags::BODILESS))).collect();
 
         // Keys are owned by `Sub { package: primary.package, name }` — the
         // sub's hash keys live under the same package as the sub itself.

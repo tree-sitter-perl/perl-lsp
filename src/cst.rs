@@ -171,17 +171,19 @@ pub(crate) fn unreadable_spans(root: Node) -> Vec<Span> {
 /// prototype rather than a signature.
 pub(crate) fn sub_prototype_parens<'a>(sub: Node<'a>, src: &'a [u8]) -> Option<&'a str> {
     let text = sub.elements().find(|c| c.is(Kind::Prototype))?.text(src)?;
-    Some(text.trim().trim_start_matches('(').trim_end_matches(')'))
+    let text = text.trim();
+    Some(text.strip_prefix('(').and_then(|t| t.strip_suffix(')')).unwrap_or(text))
 }
 
-/// The prototype a sub declaration's `:prototype(...)` attribute states.
+/// The prototype a sub declaration's `:prototype(...)` attribute states;
+/// `:prototype()` states the empty one, a bare `:prototype` none.
 pub(crate) fn sub_prototype_attribute<'a>(sub: Node<'a>, src: &'a [u8]) -> Option<&'a str> {
     sub.field(Field::Attributes)
         .into_iter()
         .flat_map(|l| l.elements())
         .filter(|attr| attr.field_text(Field::Name, src) == Some("prototype"))
         .last()
-        .map(|attr| attr.field_text(Field::Value, src).unwrap_or(""))
+        .and_then(|attr| attr.field_text(Field::Value, src))
 }
 
 /// The prototype in force for a sub declaration: the attribute's, else
