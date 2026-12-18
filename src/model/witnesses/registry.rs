@@ -5353,22 +5353,21 @@ impl ReducerRegistry {
             let truncations_before = query_rec_truncations();
             // A stored system for this key answers it with the asker's own
             // receiver, arguments and index: no decode, no chase of the file.
-            let full = crate::util::ghost_stats::timed(
-                "consult.bag_present", || idx.bag_present(cached));
-            if std::ptr::eq(bag, &full.witnesses) {
-                // Self: the reducers above already tried this bag.
-                // Not an answer about the candidate, so nothing to
-                // remember either.
-                continue;
-            }
-            let stored_key = stored::key_of(idx, &cached.path, q, ladder);
+            // A file asking itself is answered by the reducers above, never
+            // by a row: only another file's ask reads one.
+            let asks_itself = q.context.and_then(|c| c.file).is_some_and(|f| f == &*cached.path);
+            let stored_key = (!asks_itself).then(|| stored::key_of(idx, &cached.path, q, ladder)).flatten();
+            let mut full = None;
             // A key asked for the first time is solved once to the file's
-            // edge and kept; this ask and every later one read that row.
+            // edge and kept; this ask and every later one read that row, with
+            // no decode of the file.
             if let Some(sk) = stored_key.as_ref().filter(|k| stored::reserve(k)) {
+                let f = crate::util::ghost_stats::timed("consult.bag_present", || idx.bag_present(cached));
                 crate::util::ghost_stats::timed("consult.stored_record", || {
-                    let row = self.residual_row(&full, q, ladder);
+                    let row = self.residual_row(&f, q, ladder);
                     stored::record(sk.clone(), row);
                 });
+                full = Some(f);
             }
             if let Some(sys) = stored_key.as_ref().and_then(stored::system_for) {
                 if let Some(v) = crate::util::ghost_stats::timed("consult.stored", || self.answer_stored(q, ladder, state, &sys)) {
@@ -5381,6 +5380,16 @@ impl ReducerRegistry {
                     }
                 }
                 crate::util::ghost_stats::count("consult.stored_unanswered");
+            }
+            let full = match full {
+                Some(f) => f,
+                None => crate::util::ghost_stats::timed("consult.bag_present", || idx.bag_present(cached)),
+            };
+            if std::ptr::eq(bag, &full.witnesses) {
+                // Self: the reducers above already tried this bag.
+                // Not an answer about the candidate, so nothing to
+                // remember either.
+                continue;
             }
             // The walk in a frame of its own, so what it records can be
             // remembered with its answer (`session::CandidateAnswer`).
