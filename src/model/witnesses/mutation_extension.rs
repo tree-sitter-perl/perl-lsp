@@ -291,6 +291,21 @@ fn in_registry_spelling(base: &InferredType, t: InferredType, order: &dyn crate:
     refold(&t).unwrap_or(t)
 }
 
+/// Whether `t` names a pass, and every pass it names is an unknown the
+/// solver holds bare (`InferredType::holds_solver_name`, at any depth).
+fn names_only_held(t: &InferredType) -> bool {
+    let mut named = false;
+    let other = t.any_node(&mut |n| match n {
+        InferredType::Pending { pass, so_far: None, part } if part.is_empty() && super::solver::engine::solves(*pass) => {
+            named = true;
+            false
+        }
+        InferredType::Pending { .. } => true,
+        _ => false,
+    });
+    named && !other
+}
+
 fn extend_on_stack(
     shape: &mut InferredType,
     hops: &[WriteKey],
@@ -300,11 +315,13 @@ fn extend_on_stack(
 ) -> bool {
     use crate::model::file_analysis::join;
     let Some((first, rest)) = hops.split_first() else { return false };
-    // Values the solver holds by name added to a list splice or are one
-    // value as they solve: the add is a term the solver applies.
-    if matches!(hops.last(), Some(WriteKey::Append | WriteKey::Prepend | WriteKey::Extend | WriteKey::Insert))
-        && vtype.is_some_and(InferredType::holds_solver_name)
-    {
+    // A write on a value naming unknowns the solver holds is an operation
+    // on them, and values it holds by name added to a list splice or are
+    // one value as they solve: either way the write is a term the solver
+    // applies.
+    let spliced = matches!(hops.last(), Some(WriteKey::Append | WriteKey::Prepend | WriteKey::Extend | WriteKey::Insert))
+        && vtype.is_some_and(InferredType::holds_solver_name);
+    if spliced || names_only_held(shape) {
         *shape = super::solver::engine::mint_aux(
             shape.clone(),
             super::solver::engine::AuxOp::Extend { hops: hops.to_vec(), value: vtype.cloned(), replaces },
@@ -318,11 +335,8 @@ fn extend_on_stack(
         *shape = t;
         return changed;
     }
-    // TODO(pending-native-extend): a write on a value the solver still
-    // holds by name is laid here, by the native rules below, so one write
-    // is spelled two ways until it is an aux term of the system holding the
-    // name (`AuxOp::Extend`, as a splice of a held value is above). Owner:
-    // the perf-recovery thread.
+    // A value naming a pass the solver does not hold bare (one solved
+    // inside another, a part of one) keeps the rules below.
     crate::util::ghost_stats::count("extend.native_pending");
     // What a write that may land on `old` leaves there.
     let any = |old: &InferredType| match vtype {
