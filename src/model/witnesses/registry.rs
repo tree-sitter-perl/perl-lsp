@@ -4678,9 +4678,7 @@ impl ReducerRegistry {
                 }
             }
             None => {
-                // TMP stored-equations layer 2 spike: the exit is a question the
-                // reader asks its index, held as an unknown of the system.
-                if TMP_RESID_ASK.with(|c| c.get()) {
+                if ctx.index.holds_exits() {
                     // The exit is a question the reader asks its own index,
                     // held as an unknown of the system: a call when the
                     // member is a callable's return, else the read itself.
@@ -4690,7 +4688,8 @@ impl ReducerRegistry {
                         }
                         att => super::solver::engine::Question::Read(att.clone()),
                     };
-                    return Some(ReducedValue::Type(tmp_mint_ask(bag, q, question)));
+                    let demand = super::reducers::Handed { demand: q.keyed().demand, forwarded: true };
+                    return Some(ReducedValue::Type(hold_exit(question, q.receiver().clone(), q.args().passed_values(), demand)));
                 }
                 // Index-less (a bake, a hand-built FA): the candidates are an
                 // exit of the chase. Nameable iff a conclusion key names the
@@ -4777,7 +4776,6 @@ impl ReducerRegistry {
             // hop is nameable even though the parent's FILE is not reachable
             // from here. Each parent is a ladder rung, recorded in MRO order:
             // order IS the semantics of a `Link`'s fan-out.
-            if TMP_RESID_ASK.with(|c| c.get()) { eprintln!("EXIT\tparent_walk\t{:?}", q.attachment); }
             super::note_bake_exit("parent_walk", true);
             for p in &parents {
                 match super::ConclusionKey::from_attachment(&rekey(q.attachment, p.clone())) {
@@ -5376,16 +5374,14 @@ impl ReducerRegistry {
                         let free_args: Vec<InferredType> = (0..nargs).map(|i| super::solver::engine::free(1 + i)).collect();
                         let withheld_ctx = BagContext {
                             file: cached_ctx.file, scopes: cached_ctx.scopes, symbols: cached_ctx.symbols, package_framework: cached_ctx.package_framework,
-                            index: super::IndexReads::withheld(), package_parents: cached_ctx.package_parents, app_surface_consumers: cached_ctx.app_surface_consumers,
+                            index: super::IndexReads::residual(), package_parents: cached_ctx.package_parents, app_surface_consumers: cached_ctx.app_surface_consumers,
                             lattice: cached_ctx.lattice, member_spaces: cached_ctx.member_spaces, iteration: cached_ctx.iteration,
                         };
                         let withheld = std::env::var_os("TMP_RESID_WITHHELD").is_some();
                         let free_q = ladder.keep_arity(q.derive(q.attachment)).at(None).with_receiver(Some(super::solver::engine::free(0))).with_args(super::reducers::CallArgs::passed(free_args, q.arity_hint())).with_context(Some(if withheld { &withheld_ctx } else { &cached_ctx }));
                         let mut probe = QueryState::new();
                         if std::env::var_os("TMP_TRACE").is_some() { TMP_TRACE.with(|t| t.set(1)); }
-                        TMP_RESID_ASK.with(|c| c.set(withheld));
                         let raw = (*self.query_rec(&full.witnesses, &free_q, &mut probe)).clone();
-                        TMP_RESID_ASK.with(|c| c.set(false));
                         let free_q = free_q.with_context(Some(&cached_ctx));
                         TMP_TRACE.with(|t| t.set(0));
                         let (kind, eqs) = match &raw {
@@ -5457,7 +5453,7 @@ impl ReducerRegistry {
                                                 }
                                             }
                                             super::solver::engine::AuxOp::Ask(ask) if ask.args.iter().all(|a| a.passes_named().is_empty()) => {
-                                                let recv = (!a.base.is_never()).then(|| a.base.clone());
+                                                let recv = ask.on_receiver.then(|| a.base.clone());
                                                 let v = match &ask.question {
                                                     super::solver::engine::Question::Call(callee) => self.dispatch_invoke(&full.witnesses, q, &mut probe, Point::new(0, 0), callee, recv, ask.args.clone(), ask.exact, ask.demand),
                                                     super::solver::engine::Question::Read(att) => {
@@ -7982,12 +7978,12 @@ impl ReducerRegistry {
         args: &super::reducers::PassedArgs,
     ) -> Option<InferredType> {
         let Some(ctx) = q.context.filter(|c| c.index.answering().is_some()) else {
-            if TMP_RESID_ASK.with(|c| c.get()) {
+            // The exit is a question the reader asks its own index.
+            if q.context.is_some_and(|c| c.index.holds_exits()) {
                 let question = super::solver::engine::Question::Call(super::Callee::Function {
                     name: name.to_string(), local: None, member_of: None, constructs: None, fallback: fallback.map(Into::into),
                 });
-                let _ = (ask, arity_hint, demand, args);
-                return Some(tmp_mint_ask_with(q, question, receiver, args.clone(), demand));
+                return Some(hold_exit(question, receiver, args.clone(), demand));
             }
             super::note_bake_exit("free_name", false);
             state.note_exit(super::Exit::Free {
@@ -8997,7 +8993,6 @@ enum SendGap {
 
 /// Whether `t` is, or has an arm that is, a name the solver holds bare.
 thread_local! { pub(crate) static TMP_IN_CENSUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-thread_local! { static TMP_RESID_ASK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 thread_local! { pub(crate) static TMP_TRACE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
 
 fn holds_solver_name(t: &InferredType) -> bool {
@@ -9393,15 +9388,10 @@ fn ref_tag_names(operand: &InferredType) -> Option<Box<InferredType>> {
     }
 }
 
-/// TMP layer-2 spike: an exit held as an `Ask` unknown.
-fn tmp_mint_ask(bag: &WitnessBag, q: &ReducerQuery, question: super::solver::engine::Question) -> InferredType {
-    let _ = bag;
-    tmp_mint_ask_with(q, question, q.receiver().clone(), q.args().passed_values(), super::reducers::Handed { demand: q.keyed().demand, forwarded: true })
-}
-
-fn tmp_mint_ask_with(q: &ReducerQuery, question: super::solver::engine::Question, receiver: Option<InferredType>, args: super::reducers::PassedArgs, demand: super::reducers::Handed) -> InferredType {
-    let _ = q;
-    crate::util::ghost_stats::count("tmp.resid_ask");
-    let call = super::solver::engine::AskCall { question, args, exact: true, demand, bag: 0, answer: None };
-    super::solver::engine::mint_aux(receiver.unwrap_or(InferredType::Never), super::solver::engine::AuxOp::Ask(Box::new(call)))
+/// An exit of a chase whose index holds its exits (`IndexReads::residual`):
+/// the question, held as an unknown of the answer's system, with the
+/// receiver it carries as the unknown's base.
+fn hold_exit(question: super::solver::engine::Question, receiver: Option<InferredType>, args: super::reducers::PassedArgs, demand: super::reducers::Handed) -> InferredType {
+    let call = super::solver::engine::AskCall { question, args, exact: true, demand, on_receiver: receiver.is_some(), answer: None };
+    super::solver::engine::mint_aux(receiver.unwrap_or(InferredType::Unknown), super::solver::engine::AuxOp::Ask(Box::new(call)))
 }

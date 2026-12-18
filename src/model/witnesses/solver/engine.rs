@@ -72,7 +72,8 @@ pub enum AuxOp {
     Reference { hash: bool },
     /// A question this file's chase would put to the index (an exit): held
     /// as an unknown the reader answers with its own index (`AskCall`). The
-    /// base is the receiver the question carries (`Never` for none).
+    /// base is the receiver the question carries (`Unknown` where it
+    /// carries none, `AskCall::on_receiver`).
     Ask(Box<AskCall>),
 }
 
@@ -84,8 +85,8 @@ pub struct AskCall {
     pub args: crate::model::witnesses::reducers::PassedArgs,
     pub exact: bool,
     pub demand: crate::model::witnesses::reducers::Handed,
-    /// The bag the question was met in (its address).
-    pub bag: usize,
+    /// Whether the question carries a receiver (the aux's base).
+    pub on_receiver: bool,
     pub answer: Option<InferredType>,
 }
 

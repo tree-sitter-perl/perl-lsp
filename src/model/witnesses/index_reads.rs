@@ -20,6 +20,9 @@ use crate::util::canonical_path::CanonicalPath;
 enum Reach<'a> {
     Live(&'a dyn CrossFileLookup),
     Withheld,
+    /// Withheld, and each exit is held as an unknown of the answer's
+    /// system: a question the reader's own index answers (`holds_exits`).
+    Residual,
     Absent,
 }
 
@@ -38,6 +41,18 @@ impl<'a> IndexReads<'a> {
     /// An index that holds nothing and logs every question: the bake's.
     pub fn withheld() -> Self {
         Self { reach: Reach::Withheld, log: Default::default() }
+    }
+
+    /// An index that holds nothing, under which each exit of the chase is
+    /// held as a question (`AuxOp::Ask`) the reader answers with its own
+    /// index: what a dependency's stored answer leaves open.
+    pub fn residual() -> Self {
+        Self { reach: Reach::Residual, log: Default::default() }
+    }
+
+    /// Is each exit held as a question rather than left unanswered?
+    pub fn holds_exits(&self) -> bool {
+        matches!(self.reach, Reach::Residual)
     }
 
     /// The index, read through this handle; `None` only when no index is in
