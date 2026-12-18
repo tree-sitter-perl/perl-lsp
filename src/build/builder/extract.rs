@@ -117,20 +117,29 @@ impl<'a> Builder<'a> {
 
     /// The builtin handed `container` first (`push @{$h->{k}}, …`).
     fn builtin_editing(&self, container: Node<'a>) -> Option<&'a str> {
+        self.edit_call(container).map(|(_, name)| name)
+    }
+
+    /// The builtin call handed `container` first, and its name.
+    pub(super) fn edit_call(&self, container: Node<'a>) -> Option<(Node<'a>, &'a str)> {
         let call = match self.syntax.parent(container) {
-            Some(list) if crate::cst::is_list_literal(list) => {
-                if crate::cst::nth_element(list, 0) != Some(container) {
-                    return None;
-                }
-                self.syntax.parent(list)
-            }
+            Some(list) if crate::cst::is_list_literal(list) => self.syntax.parent(list),
             other => other,
         }?;
+        self.first_handed(call).filter(|(first, _)| *first == container).map(|(_, name)| (call, name))
+    }
+
+    /// What builtin `call` is handed first, and the builtin's name.
+    pub(super) fn first_handed(&self, call: Node<'a>) -> Option<(Node<'a>, &'a str)> {
         match call.kind_of() {
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
-                call.field(Field::Function).and_then(|f| f.utf8_text(self.source).ok())
+                let name = call.field(Field::Function).and_then(|f| f.utf8_text(self.source).ok())?;
+                crate::cst::call_args(call).into_iter().next().map(|first| (first, name))
             }
-            Kind::Func1opCallExpression => call.child(0).and_then(|k| k.utf8_text(self.source).ok()),
+            Kind::Func1opCallExpression => {
+                let name = call.child(0).and_then(|k| k.utf8_text(self.source).ok())?;
+                crate::cst::nth_element(call, 0).map(|first| (first, name))
+            }
             _ => None,
         }
     }
@@ -199,7 +208,9 @@ impl<'a> Builder<'a> {
     /// `for (@rows)`, `shift @q`) hands it to a second name, which may write
     /// it: an escape of what it copies, `key` and `path` below `var_text`.
     /// It holds from the start of the read, so the copy itself reads the
-    /// opened value, as a variable's copy does.
+    /// opened value, as a variable's copy does; a read that runs before a
+    /// write holding it (`push @a, [@a]`) copies before that write, so its
+    /// escape lands where the write's expression starts.
     pub(super) fn record_copy_out(
         &mut self,
         var_text: String,
@@ -223,7 +234,7 @@ impl<'a> Builder<'a> {
         if !self.first_escape_at((binding, hops), node) {
             return;
         }
-        let at = node.start_position();
+        let at = self.write_run_before(node).map_or(node.start_position(), |s| s.start);
         self.key_writes.push(crate::model::file_analysis::KeyWrite {
             var_text: var_text.clone(),
             key,
@@ -1007,11 +1018,6 @@ impl<'a> Builder<'a> {
     pub(super) fn canonicalize_container(&self, node: Node<'a>, text: &str) -> String {
         crate::cst::canonical_container_name(self.syntax, node, self.source)
             .unwrap_or_else(|| text.to_string())
-    }
-
-    pub(super) fn extract_constructor_class(&self, node: Node<'a>) -> Option<String> {
-        let inv = crate::cst::constructor_invocant(node, self.source)?;
-        self.token_class(inv).or_else(|| inv.utf8_text(self.source).ok().map(str::to_string))
     }
 
     /// The scalar variable names in a paren-list LHS (`my ($a, $b)` /

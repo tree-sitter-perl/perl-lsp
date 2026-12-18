@@ -83,7 +83,7 @@ fn has_nested_options_after_a_comment() {
 #[test]
 fn mojo_has_default_after_a_comment() {
     let fa = build_fa("package Foo;\nuse Mojo::Base -base;\nhas n => # c\n 42;\n1;\n");
-    assert_eq!(fa.sub_return_type_at_arity("n", Some(0)), Some(InferredType::Numeric));
+    assert_eq!(fa.sub_return_type_at_arity("n", Some(0)), Some(InferredType::Open(Box::new(InferredType::Numeric))));
 }
 
 #[test]
@@ -174,7 +174,7 @@ fn implicit_return_hash_owner_before_a_trailing_comment() {
 #[test]
 fn anon_sub_last_statement_before_a_trailing_comment() {
     let fa = build_fa("package Foo;\nuse Mojo::Base -base;\nhas n => sub {\n    42;\n    # trailing\n};\n1;\n");
-    assert_eq!(fa.sub_return_type_at_arity("n", Some(0)), Some(InferredType::Numeric));
+    assert_eq!(fa.sub_return_type_at_arity("n", Some(0)), Some(InferredType::Open(Box::new(InferredType::Numeric))));
 }
 
 #[test]

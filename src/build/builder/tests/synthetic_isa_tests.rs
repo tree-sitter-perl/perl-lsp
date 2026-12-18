@@ -1439,7 +1439,7 @@ fn moose_isa_string_registered_types_are_not_classes() {
     for attr in ["a", "b", "c", "d"] {
         assert_eq!(
             fa.sub_return_type_at_arity(attr, Some(0)),
-            None,
+            Some(InferredType::Unknown),
             "a registered Moose type must not type the accessor at all",
         );
     }
@@ -1463,7 +1463,7 @@ fn moose_isa_string_union_is_not_a_class() {
     // `Str|Undef` parses as a binary expression, not an identifier, so it
     // declines rather than becoming a class with a pipe in its name.
     let fa = build_fa("package M;\nuse Moose;\nhas u => (is=>'ro', isa=>'Str|Undef');\n1;\n");
-    assert_eq!(fa.sub_return_type_at_arity("u", Some(0)), None);
+    assert_eq!(fa.sub_return_type_at_arity("u", Some(0)), Some(InferredType::Unknown));
 }
 
 #[test]

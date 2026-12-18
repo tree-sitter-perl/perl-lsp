@@ -17,6 +17,8 @@ sub one_get { my $self = shift; return $self if @_; return undef unless $self->{
 sub parts { shift->two(x => @_) }
 sub fwd { my $self = shift; $self->one(@_) }
 sub fixed { my $self = shift; return 'none' unless @_; return 'one' if @_ == 1; return $self }
+sub opened { my $self = shift; if (@_) { $self->{k} or return undef; } return 'v' }
+sub checked { my $self = shift; @_ > 0 && ref $_[0] ne 'HASH' and return; return 'v' }
 package main;
 ";
 
@@ -94,3 +96,18 @@ fn returns_in_one_band_join() {
     assert!(is_p(&returns("my $o = P->new; return $o->hdr('x', 1);")), "the setter arm stays its own");
 }
 
+#[test]
+fn a_band_whose_return_may_be_skipped_falls_through() {
+    // `if (@_) { … or return undef }`: a call with arguments may pass the
+    // return and reach the one after the block.
+    let t = returns("my $o = P->new; return $o->opened('x');");
+    assert!(matches!(&t, Some(InferredType::Optional(inner)) if **inner == InferredType::String), "{t:?}");
+}
+
+#[test]
+fn a_band_one_side_of_a_conjunction_guards_falls_through() {
+    // `@_ > 0 && ref $_[0] ne 'HASH' and return`: one argument is needed for
+    // the return, not enough for it; a hash argument reaches the next one.
+    let t = returns("my $o = P->new; return $o->checked({});");
+    assert!(matches!(&t, Some(InferredType::Optional(inner)) if **inner == InferredType::String), "{t:?}");
+}
