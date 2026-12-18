@@ -339,9 +339,15 @@ pub enum Reads {
 
 /// A wrapper around a forced right side, joined again: a term that forced
 /// to the top leaves `Open(Unknown)` or `Optional(Unknown)` where the eager
-/// join made the top, and `Open(Open(x))` where it made `Open(x)`.
+/// join made the top, and `Open(Open(x))` where it made `Open(x)`. A slot
+/// that forced to `Never` is maybe missing (`hope_never_slots`), so forcing
+/// a slot never changes what its container is: a `Reads::Top` reader
+/// decided that before any slot was forced.
 fn rejoin_forced(n: &InferredType) -> Option<InferredType> {
     let top = |t: &InferredType| matches!(t, InferredType::Unknown | InferredType::Open(_) | InferredType::Never);
+    if let Some(hoped) = n.hope_never_slots() {
+        return Some(rejoin_forced(&hoped).unwrap_or(hoped));
+    }
     match n {
         InferredType::Open(inner) if top(inner) => {
             Some(crate::model::file_analysis::join(inner, &InferredType::Unknown, &crate::model::file_analysis::Unordered))
