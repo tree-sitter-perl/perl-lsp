@@ -1772,7 +1772,8 @@ pub enum ReturnExpr {
     /// hint-less query the `Any` branch is preferred, falling back to
     /// `Empty` (so a Mojo `has` getter+writer pair surfaces its primary).
     /// Branch order matters when the hint is concrete — narrow guards
-    /// (`Empty`, `Exact`, `AtLeast`) before `Any`.
+    /// (`Empty`, `Exact`, `AtLeast`) before `Any`. A branch after
+    /// `Unguarded` joins its guard's band without voting on agreement.
     UnionOnArgs { branches: Vec<(ArgGuard, ReturnExpr)> },
     /// The call's `n`-th argument type — the positional mirror of
     /// `Receiver`. A parametric identity/projection macro (`#define ID(x)

@@ -1909,15 +1909,15 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             // only when the guarded branches agree: whether they agree is a
             // fact about their values, read here with the asker's index
             // rather than at build.
+            // The arms before `Unguarded` vote; a band's fall-through past
+            // its guard sits after it (it reads the arm join itself, which
+            // says nothing about whether the arms agree).
             let otherwise = || {
-                let (_, rest) = branches.iter().find(|(g, _)| matches!(g, ArgGuard::Unguarded))?;
-                let guarded: Option<Vec<InferredType>> = branches
-                    .iter()
-                    .filter(|(g, _)| !matches!(g, ArgGuard::Unguarded))
-                    .map(|(_, sub)| eval_return_expr(sub, q))
-                    .collect();
+                let at = branches.iter().position(|(g, _)| matches!(g, ArgGuard::Unguarded))?;
+                let guarded: Option<Vec<InferredType>> =
+                    branches[..at].iter().map(|(_, sub)| eval_return_expr(sub, q)).collect();
                 arms_genuinely_agree(&guarded?, class_order(q))?;
-                eval_return_expr(rest, q)
+                eval_return_expr(&branches[at].1, q)
             };
             // A concrete hint picks the first guard that admits it; every
             // arm under that same guard can return there (`return undef
