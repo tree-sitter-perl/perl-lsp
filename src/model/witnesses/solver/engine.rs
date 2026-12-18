@@ -594,7 +594,7 @@ pub fn document(eqs: &[Equation<'_>]) -> Result<Value, Unspelled> {
     let ty = |t: &InferredType| serde_json::to_value(t).map_err(|err| Unspelled::Refused(err.to_string()));
     for (i, e) in eqs.iter().enumerate() {
         let (label, term) = match e.term {
-            EqTerm::Body(t) => (format!("frame{}", e.name), spell.term(&ty(t)?)?),
+            EqTerm::Body(t) => (format!("frame{i}"), spell.term(&ty(t)?)?),
             EqTerm::Aux(a) => {
                 let base = spell.term(&ty(&a.base)?)?;
                 let term = match &a.op {
@@ -627,7 +627,7 @@ pub fn document(eqs: &[Equation<'_>]) -> Result<Value, Unspelled> {
                         json!({ "case": arms })
                     }
                 };
-                (format!("aux{}", e.name), term)
+                (format!("aux{i}"), term)
             }
         };
         unknowns.push(json!({ "id": i, "scc": 0, "label": label, "engine_known": false, "engine": null }));
@@ -710,8 +710,8 @@ pub fn solve_frames_named(eqs: &[Equation<'_>], names: &dyn Fn(u32) -> Option<De
 }
 
 /// Systems solved by their equations alone. A system is a pure function of
-/// its document less its labels (the engine's names for the unknowns); the
-/// same body asked under keys it does not read is the same system under
+/// its document, which names its unknowns by position, never by the
+/// engine's names for them; the same body asked under keys it does not read is the same system under
 /// other names (openfoodfacts: one 187-unknown hash system solved 8 times).
 /// Only systems big enough to cost more than the key does are kept; the
 /// keys' bytes are capped and the memo starts afresh past the cap.
@@ -736,19 +736,10 @@ mod solve_memo {
         ON.get_or_init(|| (std::env::var("PERL_LSP_SOLVE_MEMO").as_deref() != Ok("0")).then(Mutex::default)).as_ref()
     }
 
+    /// A document's labels are its positions (`document`), so the whole
+    /// text is the key.
     fn key(doc: &Value) -> String {
-        let mut d = doc.clone();
-        for u in d.get_mut("unknowns").and_then(|u| u.as_array_mut()).into_iter().flatten() {
-            if let Some(o) = u.as_object_mut() {
-                o.remove("label");
-            }
-        }
-        for a in d.get_mut("asks").and_then(|u| u.as_array_mut()).into_iter().flatten() {
-            if let Some(o) = a.as_object_mut() {
-                o.remove("key");
-            }
-        }
-        d.to_string()
+        doc.to_string()
     }
 
     pub(super) fn solved(equations: usize, doc: &Value, solve: impl FnOnce() -> Result<Vec<(u32, Option<Ty>)>, Unspelled>) -> Result<Every, Unspelled> {
