@@ -6,11 +6,14 @@
 #
 #   stress/shapes/run.sh [<perl-lsp binary>] [<seconds>] [<address-space bytes>]
 #
-# Work is the sum of the ghost `hop.*` counters. For a case under `curves/`
-# it is read less the same sum for `curves/floor.pm` under the same verb, so
-# it counts the shape and not the `strict`/`warnings` the installed perl
-# ships. `ceilings.tsv` bounds it per case and verb (the #-lines there say
-# how a ceiling is set); a case with no row there is not gated on work. A row for
+# Work is the sum of the ghost counters named by a prefix: `hop.` unless the
+# case's row in `ceilings.tsv` names another in a fourth column (a cost the
+# hops do not see, such as the size of the systems the solver solves). For a
+# case under `curves/` it is read less the same sum for `curves/floor.pm`
+# under the same verb, so it counts the shape and not the `strict`/`warnings`
+# the installed perl ships. `ceilings.tsv` bounds it per case and verb (the
+# #-lines there say how a ceiling is set); a case with no row there is not
+# gated on work. A row for
 # `--equiv-dump` in either table is what makes a case run that verb.
 # `xfail.tsv` names the runs known to die at a bound, each with a wall of
 # its own: dying is XFAIL, finishing is XPASS and fails the suite until the
@@ -28,9 +31,19 @@ mkdir -p "$work/gen"
 perl "$here/gen.pl" "$work/gen" || exit 2
 
 # Third column of the row for a case and verb, or nothing.
-row() { awk -v c="$2" -v v="$3" '!/^#/ && $1 == c && $2 == v { print $3; exit }' "$1"; }
+row() { awk -v c="$2" -v v="$3" -v n="${4:-3}" '!/^#/ && $1 == c && $2 == v { print $n; exit }' "$1"; }
 
-declare -A floor
+# Sum of the counters under a prefix in a ghost file, then frame/join
+# recurrence passes; nothing when the run left no file.
+work_in() {
+    [ -s "$1" ] || return 0
+    perl -MJSON::PP -e '
+        my ($file, $prefix) = @ARGV; open my $fh, "<", $file or die; local $/;
+        my $c = decode_json(<$fh>)->{counters}; my $h = 0;
+        $h += $c->{$_} for grep { index($_, $prefix) == 0 } keys %$c;
+        printf "%d %s/%s\n", $h, map { $c->{"$_.recurrence_passes"} // "-" } qw(frame join)' "$1" "$2"
+}
+
 fail=0
 suite_start=$(date +%s.%N)
 run_case() {
@@ -40,6 +53,8 @@ run_case() {
     cp "$@" "$root/lib/"
     for verb in --check --heatmap --equiv-dump; do
         local max=$(row "$here/ceilings.tsv" "$name" "$verb")
+        local counter=$(row "$here/ceilings.tsv" "$name" "$verb" 4)
+        counter=${counter:-hop.}
         local known=$(row "$here/xfail.tsv" "$name" "$verb")
         local -a cmd=("$bin" "$verb" "$root")
         if [ "$verb" = --equiv-dump ]; then
@@ -56,16 +71,14 @@ run_case() {
         local secs=$(echo "$(date +%s.%N) - $start" | bc)
         local leaks=$(grep -c 'lattice.pass_name_outlived_pass' "$work/err")
         local capped=$(grep -c 'query_rec.depth_cap' "$work/err")
-        # Raw hops, then frame/join recurrence passes; empty when the run died.
-        local hops= passes=-
-        [ -s "$work/ghost.json" ] && read -r hops passes < <(perl -MJSON::PP -e '
-            local $/; my $c = decode_json(<>)->{counters}; my $h = 0;
-            $h += $c->{$_} for grep { /^hop\./ } keys %$c;
-            printf "%d %s/%s\n", $h, map { $c->{"$_.recurrence_passes"} // "-" } qw(frame join)' "$work/ghost.json")
+        # Work under the counter, then frame/join recurrence passes; empty when the run died.
+        local hops= passes=- base=
+        read -r hops passes < <(work_in "$work/ghost.json" "$counter")
         local net=${hops:--}
-        if [ "$name" = floor ]; then floor[$verb]=$hops
-        elif [ -n "$over_floor" ] && [ -n "$hops" ] && [ -n "${floor[$verb]:-}" ]; then net=$((hops - ${floor[$verb]}))
-        elif [ -n "$over_floor" ]; then net=-
+        if [ "$name" = floor ]; then cp "$work/ghost.json" "$work/floor$verb.json" 2>/dev/null
+        elif [ -n "$over_floor" ]; then
+            read -r base _ < <(work_in "$work/floor$verb.json" "$counter")
+            if [ -n "$hops" ] && [ -n "$base" ]; then net=$((hops - base)); else net=-; fi
         fi
         # --check exits 1 when it has diagnostics to report.
         local ok=ok

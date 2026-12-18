@@ -1344,7 +1344,7 @@ sub to  { my $self = shift; return $self; }
     // `Mojolicious::Routes->new` is lifted as the return type.
     let routes_rt = app_fa.find_method_return_type("Mojolicious", "routes", Some(&idx), None);
     assert_eq!(
-        routes_rt.as_ref().and_then(|t| t.class_name()),
+        routes_rt.as_ref().and_then(|t| t.receiver_arms().iter().find_map(|a| a.class_name())),
         Some("Mojolicious::Routes"),
         "hop 2: `Mojolicious::routes` must resolve cross-file to the real Mojo::Base \
              accessor and return Mojolicious::Routes. got: {:?}",
@@ -2353,8 +2353,8 @@ post '/other' => $other;
 fn mojo_base_default_builder_by_reference_or_variable() {
     let src = "package Foo;\nuse Mojo::Base -base;\nsub build_n { 42 }\nmy $mk = sub { 'text' };\nhas n => \\&build_n;\nhas s => $mk;\n1;\n";
     let fa = build_fa(src);
-    assert_eq!(fa.sub_return_type_at_arity("n", Some(0)), Some(InferredType::Numeric));
-    assert_eq!(fa.sub_return_type_at_arity("s", Some(0)), Some(InferredType::String));
+    assert_eq!(fa.sub_return_type_at_arity("n", Some(0)), Some(InferredType::Open(Box::new(InferredType::Numeric))));
+    assert_eq!(fa.sub_return_type_at_arity("s", Some(0)), Some(InferredType::Open(Box::new(InferredType::String))));
 }
 
 // ---- callback contracts: a callable that reaches a slot, however it got there ----
