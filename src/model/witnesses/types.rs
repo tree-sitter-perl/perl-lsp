@@ -1677,6 +1677,17 @@ pub enum ProjectionStep {
     /// class nothing here names, the top. Kept at the END for bincode
     /// variant-index stability (bump `EXTRACT_VERSION`).
     Constructed,
+    /// The string `ref` / `reftype` / `blessed` makes of the base, minted at
+    /// `site` ([`InferredType::ref_tag`], the one rule): the class it
+    /// spells where the base's defined part is exactly one class, else a
+    /// bare tag; no value where the base has none. The term for a `ref` of
+    /// a value the solver holds by name. Kept at the END for bincode
+    /// variant-index stability (bump `EXTRACT_VERSION`).
+    RefTag {
+        via: crate::model::file_analysis::RefTagFn,
+        site: crate::model::file_analysis::Span,
+        subject: Option<String>,
+    },
 }
 
 /// What a use needs of a value it treats as a reference
@@ -1734,7 +1745,10 @@ impl ProjectionStep {
     /// itself, as a guard's proof does (`Defined`, `Admits`, a constraint's
     /// inner type). Only a part may have been written out of sight.
     pub(super) fn reads_a_part(&self) -> bool {
-        !matches!(self, ProjectionStep::Defined | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed)
+        !matches!(
+            self,
+            ProjectionStep::Defined | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::RefTag { .. }
+        )
     }
 
     /// Whether the step reads a part `t` holds and nothing types: a key

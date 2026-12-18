@@ -7372,7 +7372,8 @@ impl ReducerRegistry {
                     if w.attachment == WitnessAttachment::Expr(*site) =>
                 {
                     // The class a `ref`/`blessed` string spells is the class
-                    // its operand holds, when it holds exactly one.
+                    // its operand holds, when it holds exactly one
+                    // (`InferredType::ref_tag`, the one rule).
                     let of_q = {
                         // The operand reads in the same body, under the same
                         // call: `ref $self` names the class the call was
@@ -7381,22 +7382,33 @@ impl ReducerRegistry {
                             .at(Some(super::ReadPoint::position(w.span.start)))
                             .with_arity(None).with_demand(None)
                     };
-                    let names = state
-                        .in_opaque_frame(|state| match &*self.query_rec(bag, &of_q, state) {
-                            ReducedValue::Type(t) => Some(t.clone()),
-                            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
-                        })
-                        .and_then(|t| ref_tag_names(&t));
+                    let operand = state.in_opaque_frame(|state| match &*self.query_rec(bag, &of_q, state) {
+                        ReducedValue::Type(t) => Some(t.clone()),
+                        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                    });
+                    use super::solver::engine as eng;
+                    let payload = match operand {
+                        // An operand the solver holds by name has no class
+                        // yet: the string is a term over it, solved with it.
+                        Some(t) if matches!(t.without_hope(), InferredType::Pending { pass, .. } if eng::solves(*pass)) && t.without_hope().is_unsolved_name() => {
+                            eng::mint_aux(t, eng::AuxOp::Project(ProjectionStep::RefTag { via: *via, site: *site, subject: subject.clone() }))
+                        }
+                        Some(t) => match t.ref_tag(*via, *site, subject.clone()) {
+                            InferredType::RefTagOf { names, .. } => InferredType::RefTagOf {
+                                subject: subject.clone(),
+                                site: *site,
+                                via: *via,
+                                of: Some(of.clone()),
+                                names,
+                            },
+                            other => other,
+                        },
+                        None => InferredType::RefTagOf { subject: subject.clone(), site: *site, via: *via, of: Some(of.clone()), names: None },
+                    };
                     out.push(Witness {
                         attachment: w.attachment.clone(),
                         source: w.source.clone(),
-                        payload: WitnessPayload::InferredType(InferredType::RefTagOf {
-                            subject: subject.clone(),
-                            site: *site,
-                            via: *via,
-                            of: Some(of.clone()),
-                            names,
-                        }),
+                        payload: WitnessPayload::InferredType(payload),
                         span: w.span,
                     });
                 }
@@ -9400,7 +9412,11 @@ impl ReducerRegistry {
                             // tag spells is read as minting reads it.
                             Some(n) => {
                                 let mut named = t.clone();
-                                if let InferredType::RefTagOf { names, .. } = &mut named { *names = ref_tag_names(&n); }
+                                if let InferredType::RefTagOf { names, via, site, subject, .. } = &mut named {
+                                    if let InferredType::RefTagOf { names: n_names, .. } = n.ref_tag(*via, *site, subject.clone()) {
+                                        *names = n_names;
+                                    }
+                                }
                                 return Some(named.new_object().unwrap_or(InferredType::Unknown));
                             }
                             None => {}
@@ -9483,6 +9499,7 @@ impl ReducerRegistry {
                         ProjectionStep::Admits(needs) => Some(t.admitted(*needs, class_order(q))),
                         ProjectionStep::ConstrainedInner => t.constrained_inner().cloned(),
                         ProjectionStep::Constructed => Some(t.clone().new_object().unwrap_or(InferredType::Unknown)),
+                        ProjectionStep::RefTag { via, site, subject } => Some(t.ref_tag(*via, *site, subject.clone())),
                         ProjectionStep::Element => t
                             .any_element(class_order(q))
                             .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Element)),
@@ -9591,6 +9608,9 @@ impl ReducerRegistry {
                     }
                     // Each arm builds its own object; a value nothing
                     // types may name any class, so builds the top.
+                    // The string reads the whole value: it spells a
+                    // class only where the value is one class.
+                    ProjectionStep::RefTag { via, site, subject } => Some(base_ty.ref_tag(*via, *site, subject.clone())),
                     ProjectionStep::Constructed => match base_ty.is_open() {
                         true => base_ty
                             .join_over_arms(class_order(q), |t| project(t, state))
@@ -9647,18 +9667,6 @@ impl ReducerRegistry {
                     _ => projected,
                 };
                 projected
-    }
-}
-
-/// The class a `ref`/`blessed` string of `operand` spells: the class its
-/// operand holds, when it holds exactly one.
-fn ref_tag_names(operand: &InferredType) -> Option<Box<InferredType>> {
-    match operand.so_far().receiver_arms() {
-        // The invocant's class is still the invocant's: `ref $self` names
-        // whatever class the call was made on.
-        [InferredType::FirstParam { package }] => Some(Box::new(InferredType::FirstParam { package: package.clone() })),
-        [one] => one.class_name().map(|c| Box::new(InferredType::branded(InferredType::ClassName(c.to_string()), one.class_marks()))),
-        _ => None,
     }
 }
 
