@@ -238,9 +238,11 @@ impl<'a> Builder<'a> {
     ///
     /// Also whether a call in the guard's band may pass the `return` and
     /// return past the guarded arm: an arm of another test sits between them
-    /// (`if (@_) { $fh->open(@_) or return undef } $fh`). Past an early exit
-    /// the guard holds to the callable's end, so the band's later returns
-    /// are its own.
+    /// (`if (@_) { $fh->open(@_) or return undef } $fh`), or the guard is a
+    /// conjunction whose other side is another test (`@_ > 0 && ref $_[0] ne
+    /// 'HASH' and return`): the band is necessary for the return, not
+    /// enough. Past an early exit the guard holds to the callable's end, so
+    /// the band's later returns are its own.
     pub(super) fn arity_branch_at(&self, ret: Node<'a>) -> (ArityBranch, bool) {
         let mut tested_inside = false;
         let Some((branch, guard, in_arm)) = self.conditions_in_force(ret).into_iter().find_map(|c| {
@@ -267,7 +269,8 @@ impl<'a> Builder<'a> {
             (ArityBranch::AtLeast(n), k) => ArityBranch::AtLeast(n + k),
             (ArityBranch::Default, _) => ArityBranch::Default,
         };
-        (branch, tested_inside && in_arm)
+        let conjunction = guard.is(Kind::BinaryExpression);
+        (branch, (tested_inside && in_arm) || conjunction)
     }
 
     /// The `shift`s of `@_` that run on every path before the statement of
