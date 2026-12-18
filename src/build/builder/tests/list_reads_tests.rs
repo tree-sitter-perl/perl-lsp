@@ -506,7 +506,7 @@ return }
 fn a_write_through_an_accessors_result_lands_on_its_slot() {
     let fa = build_fa(THROUGH);
     assert_eq!(at(&fa, "$i", 12), "Hopefully<Item|…>");
-    assert_eq!(at(&fa, "$c", 12), "{ a: Hopefully<Numeric|…>, b: Hopefully<Item|…>, … }");
+    assert_eq!(at(&fa, "$c", 12), "{ a: Hopefully<Numeric|…>, b: Hopefully<Item|…>, … }|…");
 }
 
 #[test]

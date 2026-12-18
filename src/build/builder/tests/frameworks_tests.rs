@@ -304,7 +304,7 @@ has 'name';
     let return_type = __r.as_ref();
     if let SymbolDetail::Sub { is_method, .. } = getter.detail {
         assert!(is_method);
-        assert!(return_type.is_none(), "getter has no return type");
+        assert_eq!(return_type, Some(&InferredType::Unknown), "a getter with no default reads its open slot");
     }
     // Setter: 1 param, fluent return
     let setter = methods
@@ -380,7 +380,7 @@ has app;               # no default; getter has no return type
     // arity=0 → getter returns its scalar accessor type.
     assert_eq!(
         fa.sub_return_type_at_arity("level", Some(0)),
-        Some(InferredType::String),
+        Some(InferredType::Open(Box::new(InferredType::String))),
         "Mojo::Base getter at arity=0 returns the default-value type"
     );
 
@@ -459,7 +459,7 @@ has ioloop          => sub { My::IOLoop->new };
     // the fold only kicks in for the short-circuit operators.
     assert_eq!(
         fa.sub_return_type_at_arity("ioloop", Some(0)),
-        Some(InferredType::ClassName("My::IOLoop".into())),
+        Some(InferredType::Open(Box::new(InferredType::ClassName("My::IOLoop".into())))),
         "class-constructor default is unaffected by the || fold"
     );
 }
@@ -921,7 +921,7 @@ has 'name';
     let __r = fa.symbol_return_type_stated(getter.unwrap().id, None);
     let return_type = __r.as_ref();
     if let SymbolDetail::Sub { .. } = getter.unwrap().detail {
-        assert!(return_type.is_none());
+        assert_eq!(return_type, Some(&InferredType::Unknown));
     }
     // Setter: fluent return
     let __r = fa.symbol_return_type_stated(setter.unwrap().id, None);
@@ -1038,12 +1038,12 @@ has flavor => sub { [1, 2, 3] };
 
     assert_eq!(
         fa.find_method_return_type("Sweet", "flavor", None, Some(0)),
-        Some(InferredType::String),
+        Some(InferredType::Open(Box::new(InferredType::String))),
         "Sweet::flavor getter returns String (from 'caramel' default), \
          not Sour's ArrayRef"
     );
     assert!(
-        fa.find_method_return_type("Sour", "flavor", None, Some(0)).is_some_and(|t| t.is_array_shaped()),
+        fa.find_method_return_type("Sour", "flavor", None, Some(0)).is_some_and(|t| t.receiver_arms().iter().any(InferredType::is_array_shaped)),
         "Sour::flavor getter returns ArrayRef (from sub-returning-array \
          default), not Sweet's String",
     );
@@ -1096,13 +1096,13 @@ has 'title';
     );
     // Getter (0 args): no return type
     let rt_getter = fa.find_method_return_type("Bar", "title", None, Some(0));
-    assert!(rt_getter.is_none(), "getter should have no return type");
+    assert_eq!(rt_getter, Some(InferredType::Unknown), "a getter with no default reads its open slot");
     // Setter (1 arg): fluent return (ClassName)
     let rt_setter = fa.find_method_return_type("Bar", "title", None, Some(1));
     assert_eq!(rt_setter, Some(InferredType::ClassName("Bar".into())));
     // Default (None): getter (primary, first symbol)
     let rt_default = fa.find_method_return_type("Bar", "title", None, None);
-    assert!(rt_default.is_none(), "default should return getter type");
+    assert_eq!(rt_default, Some(InferredType::Unknown), "default should return getter type");
 }
 
 #[test]
@@ -1117,7 +1117,7 @@ has name => 'default';
     let rt = fa.find_method_return_type("App", "name", None, Some(0));
     assert_eq!(
         rt,
-        Some(InferredType::String),
+        Some(InferredType::Open(Box::new(InferredType::String))),
         "string default → String getter"
     );
 }
@@ -1133,7 +1133,7 @@ has items => sub { [] };
     );
     let rt = fa.find_method_return_type("App", "items", None, Some(0));
     assert!(
-        rt.is_some_and(|t| t.is_array_shaped()),
+        rt.is_some_and(|t| t.receiver_arms().iter().any(InferredType::is_array_shaped)),
         "sub {{ [] }} default → ArrayRef getter",
     );
 }
@@ -1149,7 +1149,7 @@ has config => sub { {} };
     );
     let rt = fa.find_method_return_type("App", "config", None, Some(0));
     assert!(
-        rt.is_some_and(|t| t.is_hash_shaped()),
+        rt.is_some_and(|t| t.receiver_arms().iter().any(InferredType::is_hash_shaped)),
         "sub {{{{ }}}} default → HashRef getter",
     );
 }
@@ -1166,7 +1166,7 @@ has ua => sub { Mojo::UserAgent->new };
     let rt = fa.find_method_return_type("App", "ua", None, Some(0));
     assert_eq!(
         rt,
-        Some(InferredType::ClassName("Mojo::UserAgent".into())),
+        Some(InferredType::Open(Box::new(InferredType::ClassName("Mojo::UserAgent".into())))),
         "sub {{ Foo->new }} default → ClassName getter"
     );
 }
@@ -1183,7 +1183,7 @@ has timeout => 30;
     let rt = fa.find_method_return_type("App", "timeout", None, Some(0));
     assert_eq!(
         rt,
-        Some(InferredType::Numeric),
+        Some(InferredType::Open(Box::new(InferredType::Numeric))),
         "number default → Numeric getter"
     );
 }
@@ -1198,7 +1198,7 @@ has 'name';
 ",
     );
     let rt = fa.find_method_return_type("App", "name", None, Some(0));
-    assert!(rt.is_none(), "no default → no getter type");
+    assert_eq!(rt, Some(InferredType::Unknown), "no default → the open slot");
 }
 
 // ---- Constant folding + export extraction tests ----
@@ -1878,4 +1878,40 @@ fn moo_new_returns_the_class_it_is_called_on() {
         fa.find_method_return_type("Foo", "new", Some(&idx), None),
         Some(InferredType::ClassName("Foo".into())),
     );
+}
+
+/// An accessor's one-argument call stores in its slot, so a getter whose
+/// default reads the getter back (Mojo::Server's `app`) reads what was set,
+/// and stays open for writers no file shows.
+#[test]
+fn a_setter_call_writes_the_slot_its_getter_reads() {
+    let fa = build_fa(
+        "package S;
+use Mojo::Base -base;
+has app => sub { shift->build_app };
+sub build_app { my $self = shift; return $self->app(A->new)->app }
+sub go { my $self = shift; my $a = $self->app; $a }
+package A; sub new { bless {}, shift }
+1;
+",
+    );
+    let rt = fa.find_method_return_type("S", "app", None, Some(0));
+    assert_eq!(rt, Some(InferredType::Open(Box::new(InferredType::ClassName("A".into())))));
+}
+
+/// A one-argument call of a method that is no accessor stores nothing a
+/// slot read sees.
+#[test]
+fn a_call_of_any_other_method_writes_no_slot() {
+    let fa = build_fa(
+        "package S;
+use Mojo::Base -base;
+sub log { }
+sub go { my $self = shift; $self->log(A->new); $self->{log} }
+package A; sub new { bless {}, shift }
+1;
+",
+    );
+    let rt = fa.sub_return_type_at_arity("go", Some(0));
+    assert_eq!(rt, Some(InferredType::Unknown));
 }

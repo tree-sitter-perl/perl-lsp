@@ -485,6 +485,7 @@ fn build_pass(
         sub_tail: std::collections::HashMap::new(),
         slot_write_rhs_span: std::collections::HashMap::new(),
         literal_slot_writes: Vec::new(),
+        setter_writes: Vec::new(),
         call_bindings: Vec::new(),
         pod_texts: Vec::new(),
         package_parents: Default::default(),
@@ -1246,6 +1247,17 @@ impl<'a> Builder<'a> {
                 attachment: WitnessAttachment::holds_of(class, crate::model::conventions::PERL_CONVENTIONS.member_spaces.values, key),
                 source: WitnessSource::Builder("slot_write".into()),
                 payload: WitnessPayload::Edge(WitnessAttachment::Expr(rhs_span)),
+                span,
+            });
+        }
+        for (key, span, rhs_span, receiver) in std::mem::take(&mut self.setter_writes) {
+            self.bag.push(Witness {
+                attachment: WitnessAttachment::SlotWrites { space: crate::model::file_analysis::NamespaceId::CALLABLES, name: key },
+                source: WitnessSource::Builder("setter_write".into()),
+                payload: WitnessPayload::SlotWrite {
+                    receiver,
+                    value: crate::model::witnesses::SlotValue::Holds(WitnessAttachment::Expr(rhs_span)),
+                },
                 span,
             });
         }
