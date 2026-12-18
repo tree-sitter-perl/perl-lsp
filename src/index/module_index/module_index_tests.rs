@@ -1827,7 +1827,8 @@ fn a_remembered_candidate_answer_reads_what_its_consult_read() {
     let (again, again_reads) = ask();
     let stats = ResolutionSession::stats().expect("session is open");
     assert_eq!(stats.consults, 1, "the second ask must ride the memo, or the test proves nothing");
-    assert!(first.contains("Prov"), "control: the provider answered; got {first}");
+    // `$self` is the receiver the call passed.
+    assert!(first.contains("Kid"), "control: the provider answered; got {first}");
     assert_eq!(again, first);
     assert!(first_reads.contains(Binders::RECEIVER), "read {first_reads:?}");
     assert_eq!(again_reads, first_reads, "the memo hit dropped the consult's reads");

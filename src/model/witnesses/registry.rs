@@ -3489,12 +3489,11 @@ pub(super) fn fresh_dispatch_receiver(
         if matches!(t, InferredType::Pending { pass, .. } if super::solver::engine::is_free(*pass)) {
             return Some(t.clone());
         }
-        if let Some(cn) = t.class_name() {
-            // Preserve a receiver that IS the dispatch class — or a SUBCLASS of
-            // it (SUPER:: dispatch, inherited methods): more specific, still valid.
-            if cn == class || ctx.is_some_and(|c| is_subclass_of(cn, class, c)) {
-                return Some(t.clone());
-            }
+        // The invocant is whatever the call passed (`$obj->Maker::build`
+        // on an Invoker is an Invoker); only a receiver naming no class
+        // falls back to the class the method was found in.
+        if t.class_name().is_some() {
+            return Some(t.clone());
         }
     }
     Some(InferredType::ClassName(class.to_string()))
