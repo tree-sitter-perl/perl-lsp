@@ -2437,7 +2437,7 @@ impl QueryState {
                 }
                 // The body holds a frame still open above: its equation is
                 // one of that frame's system, solved with it.
-                Err(eng::Unspelled::Foreign(p)) if p != name && (eng::frame_open(p) || eng::is_deferred(p)) => {
+                Err(eng::Unspelled::Foreign(p)) if p != name && (eng::frame_open(p) || eng::is_deferred(p) || eng::is_free(p)) => {
                     eng::defer_frame(name, t.clone());
                     return Ok(ReducedValue::Type(InferredType::pending(name, None)));
                 }
@@ -2487,7 +2487,7 @@ impl QueryState {
             return Ok(());
         }
         let here = bag as *const WitnessBag as usize;
-        if sends.iter().any(|(_, c)| c.bag != here) {
+        if sends.iter().any(|(_, c)| c.bag != here && !(std::env::var_os("TMP_BAGFREE").is_some() && c.callee.is_portable())) {
             return Err(SendGap::Why("send_foreign_bag"));
         }
         let mut cases: Vec<std::collections::BTreeMap<String, Option<InferredType>>> = vec![Default::default(); sends.len()];
@@ -5333,6 +5333,21 @@ impl ReducerRegistry {
             // below asks "did the cap fire during THIS chase"
             // rather than "has it ever fired on this thread".
             let truncations_before = query_rec_truncations();
+            // A stored system for this key answers it with the asker's own
+            // receiver, arguments and index: no decode, no chase of the file.
+            let stored_key = stored::key_of(idx, &cached.path, q, ladder);
+            if let Some(sys) = stored_key.as_ref().and_then(stored::system_for) {
+                if let Some(v) = crate::util::ghost_stats::timed("consult.stored", || self.answer_stored(q, ladder, state, &sys)) {
+                    crate::util::ghost_stats::count("consult.stored_answer");
+                    let read = state.open_reads_since_aside(q, keyed);
+                    state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)))), &v, read, None);
+                    match rungs.offer(ladder, v) {
+                        Some(v) => return Some(v),
+                        None => continue,
+                    }
+                }
+                crate::util::ghost_stats::count("consult.stored_unanswered");
+            }
             let full = crate::util::ghost_stats::timed(
                 "consult.bag_present", || idx.bag_present(cached));
             if std::ptr::eq(bag, &full.witnesses) {
@@ -5352,7 +5367,7 @@ impl ReducerRegistry {
                     "consult.attempt", || attempt(&full, state));
                 // TMP census (stored-equations layer 1, never commit): the
                 // same chase asked bare, settled with the asker's binders.
-                if std::env::var_os("TMP_RESID_CENSUS").is_some() && !TMP_IN_CENSUS.with(|c| c.get()) && (q.receiver().is_some() || *q.args() != super::reducers::CallArgs::default()) {
+                if std::env::var_os("TMP_RESID_CENSUS").is_some() && !TMP_IN_CENSUS.with(|c| c.get()) && (q.receiver().is_some() || *q.args() != super::reducers::CallArgs::default()) && TMP_CENSUS_SEEN.with(|s| s.borrow_mut().insert(format!("{:?}|{:?}|{:?}|{:?}", q.attachment, q.receiver(), q.args(), q.keyed().demand))) {
                     let cached_ctx = BagContext {
                         file: full.origin(),
                         scopes: &full.scopes,
@@ -5406,14 +5421,81 @@ impl ReducerRegistry {
                             _ => ("other", String::new()),
                         };
                         eprintln!("FREE\t{kind}\t{:?}\tconc={:?}\tterm={:?}\targs={:?}\teqs={}", q.attachment, v, raw, q.args(), eqs);
+                        if let ReducedValue::Type(t) = &raw {
+                            // TMP: what keeps this residual from being stored as is.
+                            use super::solver::engine as eng;
+                            let mut flags: std::collections::BTreeSet<&'static str> = Default::default();
+                            let mut scan = |x: &InferredType, flags: &mut std::collections::BTreeSet<&'static str>| {
+                                x.any_node(&mut |n| {
+                                    match n {
+                                        InferredType::Lazy(_) => { flags.insert("lazy"); }
+                                        InferredType::RefTagOf { of: Some(_), .. } => { flags.insert("reftag_site"); }
+                                        InferredType::Pending { pass, .. } if !eng::is_free(*pass) && !eng::is_aux(*pass) && !eng::is_deferred(*pass) => { flags.insert("frame"); }
+                                        _ => {}
+                                    }
+                                    false
+                                });
+                            };
+                            scan(t, &mut flags);
+                            for k in eng::aux_reached(t) {
+                                match eng::aux_of(k) {
+                                    Some(a) => {
+                                        scan(&a.base, &mut flags);
+                                        match &a.op {
+                                            eng::AuxOp::Send(c) => {
+                                                flags.insert(match &c.callee { super::Callee::Function { local: Some(_), .. } => "send_local", super::Callee::Value(_) => "send_value", _ => "send" });
+                                                c.args.iter().for_each(|x| scan(x, &mut flags));
+                                            }
+                                            eng::AuxOp::Ask(ask) => {
+                                                if let eng::Question::Read(att) = &ask.question { if super::ConclusionKey::from_attachment(att).is_none() { flags.insert("ask_local_read"); } }
+                                                ask.args.iter().for_each(|x| scan(x, &mut flags));
+                                            }
+                                            eng::AuxOp::Extend { value: Some(v), .. } => scan(v, &mut flags),
+                                            eng::AuxOp::Project(_) => { flags.insert("project"); }
+                                            _ => {}
+                                        }
+                                    }
+                                    None => { flags.insert("deferred"); if let Some(b) = eng::deferred_body(k) { scan(&b, &mut flags); } }
+                                }
+                            }
+                            eprintln!("PORT\t{:?}\t{}", q.attachment, flags.into_iter().collect::<Vec<_>>().join(","));
+                        }
                         // Instantiate with the caller's binders, fill, solve, compare.
                         // The reader is its own query: the residual run's memo holds
                         // answers naming its own asks.
                         let mut probe = QueryState::new();
+                        // TMP: the residual through its stored form, when asked.
+                        let raw = match &raw {
+                            ReducedValue::Type(t) if std::env::var_os("TMP_STORED").is_some() => match super::solver::stored::store(t) {
+                                Ok(st) => {
+                                    let bytes = bincode::serialize(&st).expect("stored system encodes");
+                                    let back: super::solver::stored::StoredSystem = bincode::deserialize(&bytes).expect("stored system decodes");
+                                    eprintln!("STORED\tbytes={}\teqs={}", bytes.len(), back.eqs.len());
+                                    match super::solver::stored::load(&back) { Some(t) => ReducedValue::Type(t), None => ReducedValue::None }
+                                }
+                                Err(why) => { eprintln!("UNSTORABLE\t{}\t{:?}", why.tag(), q.attachment); ReducedValue::None }
+                            },
+                            r => r.clone(),
+                        };
                         let inst = match &raw {
                             ReducedValue::Type(t) => {
+                                if std::env::var_os("TMP_BAGFREE").is_some() {
+                                    // A reader with none of the dependency's own
+                                    // file: an empty bag, its facts read through
+                                    // the index alone.
+                                    let empty = WitnessBag::default();
+                                    let no_packages: std::collections::HashMap<String, crate::model::file_analysis::PackageFacts> = Default::default();
+                                    let bare_ctx = BagContext {
+                                        file: None, scopes: &[], symbols: &[], package_framework: &no_packages,
+                                        index: super::IndexReads::new(Some(idx)), package_parents: &no_packages, app_surface_consumers: &[],
+                                        lattice: cached_ctx.lattice, member_spaces: cached_ctx.member_spaces, iteration: cached_ctx.iteration,
+                                    };
+                                    let reader = ladder.keep_arity(q.derive(q.attachment)).with_context(Some(&bare_ctx));
+                                    Some(self.answer_residual(&empty, &reader, &mut probe, t))
+                                } else {
                                 let reader = ladder.keep_arity(q.derive(q.attachment)).with_context(Some(&cached_ctx));
                                 Some(self.answer_residual(&full.witnesses, &reader, &mut probe, t))
+                                }
                             }
                             _ => None,
                         };
@@ -5422,17 +5504,19 @@ impl ReducerRegistry {
                             _ if matches!(&v, ReducedValue::Type(c) if !c.passes_named().is_empty()) => "conc_pending".to_string(),
                             None => "none".to_string(),
                             Some(Err(why)) => format!("unsolved_{why}"),
-                            Some(Ok(t)) if matches!(&v, ReducedValue::Type(c) if c == t) => "same".to_string(),
-                            Some(Ok(t)) if !t.passes_named().is_empty() => "pending".to_string(),
-                            Some(Ok(_)) => "differ".to_string(),
+                            Some(Ok(None)) if v == ReducedValue::None => "same".to_string(),
+                            Some(Ok(None)) => "differ".to_string(),
+                            Some(Ok(Some(t))) if matches!(&v, ReducedValue::Type(c) if c == t) => "same".to_string(),
+                            Some(Ok(Some(t))) if !t.passes_named().is_empty() => "pending".to_string(),
+                            Some(Ok(Some(_))) => "differ".to_string(),
                         };
                         crate::util::ghost_stats::count(&format!("resid.inst.{tag}"));
                         eprintln!("INST\t{tag}\t{:?}\tconc={:?}\tinst={:?}", q.attachment, v, inst);
                     }
-                    let bare = match (*self.query_rec(&full.witnesses, &bare_q, &mut probe)).clone() {
+                    let bare = if std::env::var_os("TMP_RESID_BARE").is_none() { v.clone() } else { match (*self.query_rec(&full.witnesses, &bare_q, &mut probe)).clone() {
                         ReducedValue::Type(t) => ReducedValue::Type(settle_invocant(self.force_all(&full.witnesses, bare_q.context, &mut probe, t), q.receiver(), q.context)),
                         v => v,
-                    };
+                    } };
                     let has_args = *q.args() != super::reducers::CallArgs::default();
                     let pend = matches!(&v, ReducedValue::Type(t) if !t.passes_named().is_empty());
                     let tag = if pend { "conc_pending" } else if bare == v { "same" } else if bare == ReducedValue::None { "bare_none" } else if v == ReducedValue::None { "conc_none" } else { "differ" };
@@ -5443,6 +5527,12 @@ impl ReducerRegistry {
                         eprintln!("RESID\t{tag}\targs={has_args}\t{:?}\trecv={:?}\tconc={:?}\tbare={:?}", q.attachment, q.receiver(), v, bare);
                     }
                     TMP_IN_CENSUS.with(|c| c.set(false));
+                }
+                if let Some(sk) = stored_key.filter(|k| stored::system_for(k).is_none()) {
+                    crate::util::ghost_stats::timed("consult.stored_record", || {
+                        let row = self.residual_row(&full, q, ladder);
+                        stored::record(sk, row);
+                    });
                 }
                 crate::util::ghost_stats::count(if v == ReducedValue::None {
                     "moc.provider_no_answer"
@@ -8906,6 +8996,7 @@ enum SendGap {
 
 /// Whether `t` is, or has an arm that is, a name the solver holds bare.
 thread_local! { pub(crate) static TMP_IN_CENSUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! { static TMP_CENSUS_SEEN: std::cell::RefCell<std::collections::HashSet<String>> = Default::default(); }
 thread_local! { pub(crate) static TMP_TRACE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
 
 fn holds_solver_name(t: &InferredType) -> bool {
@@ -9016,7 +9107,93 @@ impl ReducerRegistry {
     /// value they close done as the registry does it, each exit asked of
     /// `q`'s index, then its calls filled and its system solved. `Err` names
     /// what kept it from closing.
-    pub(super) fn answer_residual(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, t: &InferredType) -> Result<InferredType, &'static str> {
+    /// The asked key's system on the decoded `full`: the chase run with the
+    /// receiver and each argument free and every exit held as a question
+    /// (`IndexReads::residual`), in a scope and a memo of its own.
+    fn residual_row(&self, full: &crate::model::file_analysis::FileAnalysis, q: &ReducerQuery, ladder: &ClassLadder) -> stored::Row {
+        use super::solver::engine as eng;
+        let ctx = BagContext {
+            file: full.origin(),
+            scopes: &full.scopes,
+            symbols: full.symbols(),
+            package_framework: &full.packages,
+            index: super::IndexReads::residual(),
+            package_parents: &full.packages,
+            app_surface_consumers: &full.plugin.app_surface_consumers,
+            lattice: crate::model::conventions::lattice_for(&full.language),
+            member_spaces: crate::model::conventions::member_spaces_for(&full.language),
+            iteration: &crate::model::conventions::conventions_of(&full.language).iteration,
+        };
+        let _scope = eng::Scope::enter();
+        let nargs = q.args().iter().count() as u32;
+        let frees = super::reducers::PassedArgs::from_places((0..nargs).map(|i| eng::free(1 + i)).collect(), q.args().lists_from());
+        let free_q = ladder
+            .keep_arity(q.derive(q.attachment))
+            .at(None)
+            .with_receiver(q.receiver().is_some().then(|| eng::free(0)))
+            .with_args(super::reducers::CallArgs::passed_args(frees, q.arity_hint()))
+            .with_context(Some(&ctx));
+        // TMP spike: one residual memo per file (TMP_STORED_SHARE).
+        let share = std::env::var_os("TMP_STORED_SHARE").is_some();
+        let mut own = if share { stored::take_state(full.origin().map(|p| p.to_path_buf())) } else { QueryState::new() };
+        let raw = (*self.query_rec(&full.witnesses, &free_q, &mut own)).clone();
+        if share { stored::put_state(full.origin().map(|p| p.to_path_buf()), own); }
+        let row = match &raw {
+            ReducedValue::Type(t) => match super::solver::stored::store(t) {
+                Ok(sys) => stored::Row::System(std::sync::Arc::new(sys)),
+                Err(why) => {
+                    crate::util::ghost_stats::count(why.tag());
+                    stored::Row::Decode(why)
+                }
+            },
+            ReducedValue::None => stored::Row::Nothing,
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) => stored::Row::Decode(super::solver::stored::Unstorable::Filled),
+        };
+        if let ReducedValue::Type(t) = &raw {
+            eng::forget_aux(&eng::aux_reached(t));
+        }
+        row
+    }
+
+    /// A stored system answered for the asker: loaded under names of this
+    /// query's own and answered with no bag of the file it came from, its
+    /// facts read through the index alone. `None` when it could not be.
+    fn answer_stored(&self, q: &ReducerQuery, ladder: &ClassLadder, state: &mut QueryState, row: &stored::Row) -> Option<ReducedValue> {
+        let sys = match row {
+            stored::Row::Nothing => return Some(ReducedValue::None),
+            stored::Row::Decode(_) => return None,
+            stored::Row::System(sys) => sys,
+        };
+        let t = super::solver::stored::load(sys)?;
+        let ctx = q.context?;
+        let empty = WitnessBag::default();
+        let no_packages: std::collections::HashMap<String, crate::model::file_analysis::PackageFacts> = Default::default();
+        let bare = BagContext {
+            file: None,
+            scopes: &[],
+            symbols: &[],
+            package_framework: &no_packages,
+            index: super::IndexReads::new(ctx.index.answering()),
+            package_parents: &no_packages,
+            app_surface_consumers: &[],
+            lattice: ctx.lattice,
+            member_spaces: ctx.member_spaces,
+            iteration: ctx.iteration,
+        };
+        let reader = ladder.keep_arity(q.derive(q.attachment)).with_context(Some(&bare));
+        let loaded = super::solver::engine::aux_reached(&t);
+        match self.answer_residual(&empty, &reader, state, &t) {
+            Ok(Some(t)) => Some(ReducedValue::Type(t)),
+            Ok(None) => Some(ReducedValue::None),
+            Err(why) => {
+                super::solver::engine::forget_aux(&loaded);
+                crate::util::ghost_stats::count(&format!("stored.unanswered.{why}"));
+                None
+            }
+        }
+    }
+
+    pub(super) fn answer_residual(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, t: &InferredType) -> Result<Option<InferredType>, &'static str> {
         use super::solver::engine as eng;
         let receiver = q.keyed().receiver.clone();
         let args = q.args().passed_values();
@@ -9027,10 +9204,26 @@ impl ReducerRegistry {
         // A step whose operands the binders closed is the registry's, until
         // none is left: a read out of a class's slot asks its members, a call
         // on a closed receiver dispatches.
+        //
+        // A question the index answers nothing to is no answer, and so is
+        // every step taken on it, as the registry's own reads give none on
+        // a base that gave none: held apart (`nothing`) until no step is
+        // left to take on it, then the answer is none if it is the whole
+        // term, and the top inside a value.
+        let mut nothing: Vec<u32> = Vec::new();
         loop {
             let mut closed: Vec<(u32, InferredType)> = Vec::new();
+            let mut none_now: Vec<u32> = Vec::new();
             for k in eng::aux_reached(&t) {
+                if nothing.contains(&k) {
+                    continue;
+                }
                 let Some(a) = eng::aux_of(k) else { continue };
+                let on_nothing = matches!(&a.base, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && nothing.contains(pass));
+                if on_nothing && !matches!(&a.op, eng::AuxOp::Ask(ask) if !ask.on_receiver) {
+                    none_now.push(k);
+                    continue;
+                }
                 if !a.base.passes_named().is_empty() {
                     continue;
                 }
@@ -9045,7 +9238,7 @@ impl ReducerRegistry {
                     }
                     // Its cases are the registry's dispatch per class, joined
                     // by the solver's send rule.
-                    eng::AuxOp::Send(call) if call.bag == bag as *const WitnessBag as usize && call.args.iter().all(|a| a.passes_named().is_empty()) => {
+                    eng::AuxOp::Send(call) if (call.bag == bag as *const WitnessBag as usize || call.callee.is_portable()) && call.args.iter().all(|a| a.passes_named().is_empty()) => {
                         const ONE: u32 = (1 << 29) - 2;
                         let me = InferredType::Pending { pass: k, so_far: None, part: Default::default() };
                         if state.fill_sends(self, bag, ONE, &me, q).is_err() {
@@ -9068,14 +9261,31 @@ impl ReducerRegistry {
                                 }
                             }
                         };
-                        answer.unwrap_or(InferredType::Unknown)
+                        match answer {
+                            Some(v) => v,
+                            None => {
+                                none_now.push(k);
+                                continue;
+                            }
+                        }
                     }
                     _ => continue,
                 };
                 closed.push((k, v));
             }
+            if !none_now.is_empty() {
+                nothing.extend(none_now);
+                continue;
+            }
             if closed.is_empty() {
-                break;
+                if matches!(&t, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && nothing.contains(pass)) {
+                    eng::forget_aux(&nothing);
+                    return Ok(None);
+                }
+                if nothing.is_empty() {
+                    break;
+                }
+                closed = std::mem::take(&mut nothing).into_iter().map(|k| (k, InferredType::Unknown)).collect();
             }
             let names: Vec<u32> = closed.iter().map(|(k, _)| *k).collect();
             t = eng::bind_names(&t, &|n| closed.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone()));
@@ -9088,6 +9298,7 @@ impl ReducerRegistry {
                 SendGap::Why(w) => w,
             })?;
             let (_, auxes) = eng::solve_frame(INST, &t, &|_| None).map_err(|_| "solve")?;
+            eng::forget_aux(&auxes.iter().map(|(n, _)| *n).collect::<Vec<_>>());
             let by: std::collections::HashMap<u32, Option<InferredType>> = auxes.into_iter().collect();
             let mut sub = |n: &InferredType| match n {
                 InferredType::Pending { pass, so_far: None, part } if part.is_empty() => by.get(pass).map(|v| v.clone().unwrap_or(InferredType::Never)),
@@ -9095,7 +9306,7 @@ impl ReducerRegistry {
             };
             t = t.rewrite(&mut |_| None, &mut sub).unwrap_or(t);
         }
-        Ok(settle_invocant(self.force_all(bag, q.context, state, t), &receiver, q.context))
+        Ok(Some(settle_invocant(self.force_all(bag, q.context, state, t), &receiver, q.context)))
     }
 
     pub(super) fn read_step(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, base_raw: InferredType, step: &ProjectionStep) -> Option<InferredType> {
@@ -9394,4 +9605,82 @@ fn ref_tag_names(operand: &InferredType) -> Option<Box<InferredType>> {
 fn hold_exit(question: super::solver::engine::Question, receiver: Option<InferredType>, args: super::reducers::PassedArgs, demand: super::reducers::Handed) -> InferredType {
     let call = super::solver::engine::AskCall { question, args, exact: true, demand, on_receiver: receiver.is_some(), answer: None };
     super::solver::engine::mint_aux(receiver.unwrap_or(InferredType::Unknown), super::solver::engine::AuxOp::Ask(Box::new(call)))
+}
+
+/// The stored systems of a run, by key (spike: in memory, one process).
+mod stored {
+    use super::super::solver::stored::{StoredSystem, Unstorable};
+    use super::super::{CallDemand, ConclusionKey};
+    use super::ReducerQuery;
+    use crate::model::file_analysis::CrossFileLookup;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub(super) struct Key {
+        path: std::path::PathBuf,
+        fingerprint: u64,
+        key: ConclusionKey,
+        receiver: bool,
+        nargs: u32,
+        lists_from: Option<u32>,
+        arity: Option<u32>,
+        demand: Option<CallDemand>,
+    }
+
+    #[derive(Debug, Clone)]
+    pub(super) enum Row {
+        System(Arc<StoredSystem>),
+        /// The file answers nothing for the key, whatever is passed.
+        Nothing,
+        Decode(Unstorable),
+    }
+
+    static ROWS: std::sync::LazyLock<Mutex<HashMap<Key, Row>>> = std::sync::LazyLock::new(Default::default);
+
+    fn enabled() -> bool {
+        static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("TMP_STORED_LIVE").is_some());
+        *ON
+    }
+
+    pub(super) fn key_of(idx: &dyn CrossFileLookup, path: &std::path::Path, q: &ReducerQuery, ladder: &super::ClassLadder) -> Option<Key> {
+        if !enabled() {
+            return None;
+        }
+        let key = ConclusionKey::from_attachment(q.attachment)?;
+        let fingerprint = idx.surface_fingerprint_of(path)?;
+        let callable = ladder.callable.is_some();
+        Some(Key {
+            path: path.to_path_buf(),
+            fingerprint,
+            key,
+            receiver: q.receiver().is_some(),
+            nargs: q.args().iter().count() as u32,
+            lists_from: q.args().lists_from(),
+            arity: if callable { q.arity_hint() } else { None },
+            demand: if callable { q.keyed().demand } else { None },
+        })
+    }
+
+    thread_local! {
+        static STATES: std::cell::RefCell<HashMap<Option<std::path::PathBuf>, super::QueryState>> = Default::default();
+    }
+
+    pub(super) fn take_state(p: Option<std::path::PathBuf>) -> super::QueryState {
+        STATES.with(|s| s.borrow_mut().remove(&p)).unwrap_or_else(super::QueryState::new)
+    }
+
+    pub(super) fn put_state(p: Option<std::path::PathBuf>, st: super::QueryState) {
+        STATES.with(|s| s.borrow_mut().insert(p, st));
+    }
+
+    pub(super) fn system_for(k: &Key) -> Option<Row> {
+        ROWS.lock().ok()?.get(k).cloned()
+    }
+
+    pub(super) fn record(k: Key, row: Row) {
+        if let Ok(mut rows) = ROWS.lock() {
+            rows.entry(k).or_insert(row);
+        }
+    }
 }

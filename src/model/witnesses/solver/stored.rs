@@ -1,0 +1,249 @@
+//! A dependency's answer to one asked key, kept as its equation system:
+//! the chase solved as far as the dependency's own file decides it, with
+//! the receiver and arguments free (`engine::free`) and every question the
+//! file would put to the index held as an `Ask`. A reader loads it under
+//! names of its own and answers it with its own receiver, arguments and
+//! index (`ReducerRegistry::answer_residual`), never decoding the file.
+//!
+//! Only a system that names nothing of the file it came from is stored:
+//! the names a query hands out, a lazy write's site, a call on a value or
+//! on a sub of the file's own, a read of an attachment only that file can
+//! read. Each refusal says which (`Unstorable`), so the reader decodes that
+//! key and the count says what a richer form would buy.
+
+use super::engine::{self, AskCall, Aux, AuxOp, Question, SendCall};
+use crate::model::file_analysis::{InferredType, WriteKey};
+use crate::model::witnesses::reducers::{Handed, PassedArgs};
+use crate::model::witnesses::{CallDemand, Callee, ConclusionKey, ProjectionStep, WitnessAttachment};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// One key's system: the answer's term and the equations of the aux
+/// unknowns it reaches, the `i`-th named `engine::AUX_BASE + i`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredSystem {
+    pub term: InferredType,
+    pub eqs: Vec<StoredEq>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredEq {
+    pub base: InferredType,
+    pub op: StoredOp,
+}
+
+/// `engine::AuxOp` with nothing of the query it was met in: a call keeps
+/// its callee, places and demand, never the bag or site it was met at.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum StoredOp {
+    Extend { hops: Vec<WriteKey>, value: Option<InferredType>, replaces: bool },
+    Project(ProjectionStep),
+    Send { callee: Callee, args: StoredArgs, exact: bool, demand: StoredDemand },
+    Reference { hash: bool },
+    Ask { question: StoredQuestion, args: StoredArgs, exact: bool, demand: StoredDemand, on_receiver: bool },
+    /// A frame whose system reads the receiver or an argument: its body
+    /// (the equation's `base`), solved once they are bound.
+    Frame,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredArgs {
+    pub values: Vec<InferredType>,
+    pub lists_from: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct StoredDemand {
+    pub demand: Option<CallDemand>,
+    pub forwarded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum StoredQuestion {
+    Call(Callee),
+    Read(WitnessAttachment),
+}
+
+/// Why a system stays with its file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unstorable {
+    /// A lazy write's right side: typed by its site in the file's bag.
+    Lazy,
+    /// `ref` of a value read at a site of the file (`RefTagOf { of }`).
+    RefTagSite,
+    /// A frame name the query handed out: its equation is not in the system.
+    Frame,
+    /// A frame set aside for a system that never closed here.
+    Deferred,
+    /// A call only the file's bag dispatches (a code value, a sub of its own).
+    LocalCallee,
+    /// A read of an attachment only the file can read.
+    LocalRead,
+    /// A call or question already answered: a solve's state, not an equation.
+    Filled,
+    /// The query's budget ran out, so its rewrites stopped short.
+    Spent,
+}
+
+impl Unstorable {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Unstorable::Lazy => "stored.refused.lazy",
+            Unstorable::RefTagSite => "stored.refused.reftag_site",
+            Unstorable::Frame => "stored.refused.frame",
+            Unstorable::Deferred => "stored.refused.deferred",
+            Unstorable::LocalCallee => "stored.refused.local_callee",
+            Unstorable::LocalRead => "stored.refused.local_read",
+            Unstorable::Filled => "stored.refused.filled",
+            Unstorable::Spent => "stored.refused.spent",
+        }
+    }
+}
+
+/// Every name in `x` renamed by `map` (a name it leaves alone stays).
+fn rename(x: &InferredType, map: &dyn Fn(u32) -> Option<u32>) -> InferredType {
+    x.rewrite(&mut |_| None, &mut |n| match n {
+        InferredType::Pending { pass, so_far, part } => {
+            map(*pass).map(|p| InferredType::Pending { pass: p, so_far: so_far.clone(), part: part.clone() })
+        }
+        _ => None,
+    })
+    .unwrap_or_else(|| x.clone())
+}
+
+/// What in `x` names its file.
+fn local_in(x: &InferredType) -> Option<Unstorable> {
+    let mut why = None;
+    x.any_node(&mut |n| {
+        why = match n {
+            InferredType::Lazy(_) => Some(Unstorable::Lazy),
+            InferredType::RefTagOf { of: Some(_), .. } => Some(Unstorable::RefTagSite),
+            InferredType::Pending { pass, .. } if !engine::is_free(*pass) && !engine::is_aux(*pass) && !engine::is_deferred(*pass) => Some(Unstorable::Frame),
+            _ => None,
+        };
+        why.is_some()
+    });
+    why
+}
+
+fn args_of(a: &PassedArgs) -> StoredArgs {
+    StoredArgs { values: a.to_vec(), lists_from: a.lists_from() }
+}
+
+fn demand_of(h: Handed) -> StoredDemand {
+    StoredDemand { demand: h.demand, forwarded: h.forwarded }
+}
+
+/// `t`'s system as it stands in this query, spelled to be stored.
+pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
+    if crate::util::query_budget::spent().is_some() {
+        return Err(Unstorable::Spent);
+    }
+    let reached = engine::aux_reached(t);
+    let local: HashMap<u32, u32> = reached.iter().enumerate().map(|(i, k)| (*k, engine::AUX_BASE + i as u32)).collect();
+    let to_local = |x: &InferredType| -> Result<InferredType, Unstorable> {
+        if let Some(why) = local_in(x) {
+            return Err(why);
+        }
+        Ok(rename(x, &|n| local.get(&n).copied()))
+    };
+    let mut eqs = Vec::with_capacity(reached.len());
+    for k in &reached {
+        let Some(Aux { base, op }) = engine::aux_of(*k) else {
+            let Some(body) = engine::deferred_body(*k) else { return Err(Unstorable::Deferred) };
+            eqs.push(StoredEq { base: to_local(&body)?, op: StoredOp::Frame });
+            continue;
+        };
+        let args = |a: &PassedArgs| -> Result<StoredArgs, Unstorable> {
+            let values = a.iter().map(&to_local).collect::<Result<Vec<_>, _>>()?;
+            Ok(StoredArgs { values, ..args_of(a) })
+        };
+        let op = match op {
+            AuxOp::Extend { hops, value, replaces } => {
+                StoredOp::Extend { hops, value: value.as_ref().map(&to_local).transpose()?, replaces }
+            }
+            AuxOp::Project(step) => StoredOp::Project(step),
+            AuxOp::Reference { hash } => StoredOp::Reference { hash },
+            AuxOp::Send(call) => {
+                if !call.cases.is_empty() {
+                    return Err(Unstorable::Filled);
+                }
+                if !call.callee.is_portable() {
+                    return Err(Unstorable::LocalCallee);
+                }
+                StoredOp::Send { args: args(&call.args)?, callee: call.callee, exact: call.exact, demand: demand_of(call.demand) }
+            }
+            AuxOp::Ask(ask) => {
+                if ask.answer.is_some() {
+                    return Err(Unstorable::Filled);
+                }
+                let question = match ask.question {
+                    Question::Call(c) if c.is_portable() => StoredQuestion::Call(c),
+                    Question::Call(_) => return Err(Unstorable::LocalCallee),
+                    Question::Read(att) if ConclusionKey::from_attachment(&att).is_some() => StoredQuestion::Read(att),
+                    Question::Read(_) => return Err(Unstorable::LocalRead),
+                };
+                StoredOp::Ask { question, args: args(&ask.args)?, exact: ask.exact, demand: demand_of(ask.demand), on_receiver: ask.on_receiver }
+            }
+        };
+        eqs.push(StoredEq { base: to_local(&base)?, op });
+    }
+    let term = to_local(t)?;
+    if crate::util::query_budget::spent().is_some() {
+        return Err(Unstorable::Spent);
+    }
+    Ok(StoredSystem { term, eqs })
+}
+
+/// The stored system read back under aux names of this query's own: its
+/// term, holding them. `None` when the query's budget stops the renaming
+/// short (a half-renamed system would name another query's unknowns).
+pub fn load(s: &StoredSystem) -> Option<InferredType> {
+    let placeholder = || Aux { base: InferredType::Unknown, op: AuxOp::Reference { hash: false } };
+    let names: Vec<u32> = s.eqs.iter().map(|_| engine::adopt_aux(placeholder())).collect();
+    let map = |n: u32| n.checked_sub(engine::AUX_BASE).and_then(|i| names.get(i as usize).copied());
+    let read = |x: &InferredType| rename(x, &map);
+    let args = |a: &StoredArgs| PassedArgs::from_places(a.values.iter().map(read).collect(), a.lists_from);
+    let handed = |d: StoredDemand| Handed { demand: d.demand, forwarded: d.forwarded };
+    for (eq, name) in s.eqs.iter().zip(&names) {
+        let op = match &eq.op {
+            StoredOp::Frame => {
+                engine::forget_aux(&[*name]);
+                engine::defer_frame(*name, read(&eq.base));
+                continue;
+            }
+            StoredOp::Extend { hops, value, replaces } => {
+                AuxOp::Extend { hops: hops.clone(), value: value.as_ref().map(read), replaces: *replaces }
+            }
+            StoredOp::Project(step) => AuxOp::Project(step.clone()),
+            StoredOp::Reference { hash } => AuxOp::Reference { hash: *hash },
+            StoredOp::Send { callee, args: a, exact, demand } => AuxOp::Send(Box::new(SendCall {
+                site: Default::default(),
+                callee: callee.clone(),
+                args: args(a),
+                exact: *exact,
+                demand: handed(*demand),
+                bag: 0,
+                cases: Vec::new(),
+            })),
+            StoredOp::Ask { question, args: a, exact, demand, on_receiver } => AuxOp::Ask(Box::new(AskCall {
+                question: match question {
+                    StoredQuestion::Call(c) => Question::Call(c.clone()),
+                    StoredQuestion::Read(att) => Question::Read(att.clone()),
+                },
+                args: args(a),
+                exact: *exact,
+                demand: handed(*demand),
+                on_receiver: *on_receiver,
+                answer: None,
+            })),
+        };
+        engine::set_aux(*name, Aux { base: read(&eq.base), op });
+    }
+    let term = read(&s.term);
+    if crate::util::query_budget::spent().is_some() {
+        engine::forget_aux(&names);
+        return None;
+    }
+    Some(term)
+}

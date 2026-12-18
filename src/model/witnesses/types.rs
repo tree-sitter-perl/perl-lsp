@@ -1549,6 +1549,14 @@ pub enum Callee {
     Package { package: String, name: String },
 }
 
+impl Callee {
+    /// Does the call name its callee the same in every file (by name, by
+    /// class), so a reader without the calling file's bag can dispatch it?
+    pub fn is_portable(&self) -> bool {
+        !matches!(self, Callee::Value(_) | Callee::Function { local: Some(_), .. })
+    }
+}
+
 /// Where a named method's lookup starts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Lookup {

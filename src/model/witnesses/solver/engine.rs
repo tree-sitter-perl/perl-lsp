@@ -605,6 +605,23 @@ pub fn aux_holding(name: u32) -> Vec<u32> {
     out
 }
 
+/// A fresh aux name holding `aux` as it is: a stored system's equation,
+/// read back under a name of this query's own (`stored::load`).
+pub(crate) fn adopt_aux(aux: Aux) -> u32 {
+    let name = AUX_NEXT.with(|n| {
+        let v = n.get();
+        n.set(if v == u32::MAX { AUX_BASE } else { v + 1 });
+        v
+    });
+    AUX.with(|a| a.borrow_mut().insert(name, aux));
+    name
+}
+
+/// Replace the equation of aux `name` (its names read back in place).
+pub(crate) fn set_aux(name: u32, aux: Aux) {
+    AUX.with(|a| a.borrow_mut().insert(name, aux));
+}
+
 /// The aux unknowns a system solved are gone with it.
 pub fn forget_aux(names: &[u32]) {
     AUX.with(|a| {

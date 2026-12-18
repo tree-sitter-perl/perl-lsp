@@ -389,6 +389,11 @@ impl PassedArgs {
         PassedArgs { values, lists_from: None }
     }
 
+    /// Places as a stored system spelled them (`solver::stored`).
+    pub fn from_places(values: Vec<InferredType>, lists_from: Option<u32>) -> Self {
+        PassedArgs { values, lists_from }
+    }
+
     pub fn push_one(&mut self, t: InferredType) {
         self.values.push(t);
     }
