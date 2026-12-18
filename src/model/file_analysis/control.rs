@@ -1005,8 +1005,14 @@ impl<'v> JoinPlan<'v> {
         match self.closing(c, a, writes).filter(|k| reached.len() < 64 && !reached.iter().any(|r| std::ptr::eq(*r, *k))) {
             // A branch's arm holding a write that gives no kind would carry
             // out the kind its test gave the place there: the arm comes out
-            // past the branch, as the place stands there.
-            Some(inner) if inner.kind == ControlKind::Branch && writes.kindless.is_some_and(|e| inner.arms.iter().any(|a| contains(a.span, e))) => {
+            // past the branch, as the place stands there. Not where the
+            // branch ends with `c` (an `elsif` closing the arm before it):
+            // past it stands the join of `c` itself.
+            Some(inner)
+                if inner.kind == ControlKind::Branch
+                    && past(inner.span) < past(c.span)
+                    && writes.kindless.is_some_and(|e| inner.arms.iter().any(|a| contains(a.span, e))) =>
+            {
                 if !self.leaves[ix] {
                     out.push(JoinArm { at: past(inner.span), arm: Some(a.span), untaken: None, gates: Vec::new(), mute: false })
                 }
