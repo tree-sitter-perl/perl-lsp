@@ -176,7 +176,7 @@ pub fn frame_closes(name: u32) {
 /// Whether an operation on `name` held with no value is the solver's: a
 /// frame the innermost query is chasing, or an aux unknown of one.
 pub fn solves(name: u32) -> bool {
-    is_aux(name) || is_deferred(name) || FRAMES.with(|f| f.borrow().last().is_some_and(|(set, _, _)| set.contains(&name)))
+    is_aux(name) || is_free(name) || is_deferred(name) || FRAMES.with(|f| f.borrow().last().is_some_and(|(set, _, _)| set.contains(&name)))
 }
 
 /// Where a foreign name lives (diagnostic).
@@ -293,6 +293,19 @@ pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
 
 pub fn is_aux(name: u32) -> bool {
     name >= AUX_BASE
+}
+
+/// Free names (a stored system's receiver and arguments) live below the
+/// aux names and above every frame name a query hands out.
+pub const FREE_BASE: u32 = 1 << 29;
+
+/// The free unknown `k` (0 = the receiver, 1 + n = argument n).
+pub fn free(k: u32) -> InferredType {
+    InferredType::pending(FREE_BASE + k, None)
+}
+
+pub fn is_free(name: u32) -> bool {
+    (FREE_BASE..AUX_BASE).contains(&name)
 }
 
 /// The aux equation of `name`, while its system stands.

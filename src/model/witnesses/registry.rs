@@ -2967,6 +2967,7 @@ impl QueryState {
         if names_it && q.keyed().receiver.is_none() {
             reads = reads.union(Binders::INVOCANT);
         } else if !names_it && reads.contains(Binders::INVOCANT) {
+            if std::env::var_os("TMP_MARK").is_some() { eprintln!("INV->RECV {:?} result={result:?}", q.attachment); }
             reads = reads.without(Binders::INVOCANT).union(Binders::RECEIVER);
         }
         open.effect.reads = reads;
@@ -3258,7 +3259,7 @@ impl ReducerRegistry {
                     let sub_q = q.derive(from)
                         .with_arity(None).with_demand(None)
                         .with_receiver(None)
-                        .with_args(CallArgs::default());
+                        .with_args(super::reducers::CallArgs::default());
                     let set: Vec<(String, String)> = match &*self.query_rec(bag, &sub_q, state) {
                         ReducedValue::Type(src) => src
                             .marks()
@@ -3316,16 +3317,18 @@ fn passed_window(
     if !place.path.is_empty() || !q.args().binds(bag, owner) {
         return unresolved();
     }
-    let known = if q.receiver().is_some() { known } else { &[] };
-    // The window holds the values the call passes: an array argument
-    // splices its values in, so places are counted on the measured list.
+    // The window holds the values the call passes, its receiver first: an
+    // array argument splices its values in, so places are counted on the
+    // measured list. What the sub states its head to be is the read with
+    // no call (`known`), never one a call overrides.
+    let _ = known;
     let order = super::reducers::class_order(q);
     let passed = crate::model::file_analysis::Seq::measured(
         q.receiver().iter().chain(q.args().iter()).cloned().collect(),
         crate::model::file_analysis::ListForm::Values,
         order,
     );
-    let past = passed.tail(from as usize + known.len(), order);
+    let past = passed.tail(from as usize, order);
     if past.slots().is_empty() {
         return unresolved();
     }
@@ -3339,12 +3342,7 @@ fn passed_window(
             crate::model::file_analysis::ListForm::Values,
         )
     };
-    ReturnExpr::Concrete(InferredType::Sequence(crate::model::file_analysis::Seq::new(
-        known.iter().cloned().map(crate::model::file_analysis::Held::new).chain(past.prefix().iter().cloned()).collect(),
-        past.rest().to_vec(),
-        past.suffix().to_vec(),
-        crate::model::file_analysis::ListForm::Values,
-    )))
+    ReturnExpr::Concrete(InferredType::Sequence(past))
 }
 
 /// The values a spread argument gives, when its length is known: a list
@@ -3464,6 +3462,12 @@ pub(super) fn settle_invocant(t: InferredType, receiver: &Option<InferredType>, 
     if !t.names_invocant() {
         return t;
     }
+    // TMP spike: a free receiver is the invocant's value.
+    if let Some(r @ InferredType::Pending { pass, .. }) = receiver {
+        if super::solver::engine::is_free(*pass) {
+            return t.settle_invocant(&mut |_| r.clone());
+        }
+    }
     t.settle_invocant(&mut |package| {
         fresh_dispatch_receiver(receiver, package, ctx).unwrap_or_else(|| InferredType::ClassName(package.to_string()))
     })
@@ -3475,6 +3479,10 @@ pub(super) fn fresh_dispatch_receiver(
     ctx: Option<&BagContext>,
 ) -> Option<InferredType> {
     if let Some(t) = incoming {
+        // TMP spike: a free receiver is whatever the caller supplies.
+        if matches!(t, InferredType::Pending { pass, .. } if super::solver::engine::is_free(*pass)) {
+            return Some(t.clone());
+        }
         if let Some(cn) = t.class_name() {
             // Preserve a receiver that IS the dispatch class — or a SUBCLASS of
             // it (SUPER:: dispatch, inherited methods): more specific, still valid.
@@ -3949,7 +3957,17 @@ impl ReducerRegistry {
                 return v;
             }
         }
-        crate::model::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, q, state))
+        let tr = TMP_TRACE.with(|t| { if t.get() == 0 && std::env::var_os("TMP_TRACE_ALL").is_some() { t.set(1) } t.get() });
+        if tr > 0 {
+            TMP_TRACE.with(|t| t.set(tr + 1));
+            eprintln!("{:w$}> {:?} recv={:?} args={:?}", "", q.attachment, q.keyed().receiver, q.keyed().args, w = (tr as usize) * 2);
+        }
+        let v = crate::model::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, q, state));
+        if tr > 0 {
+            TMP_TRACE.with(|t| t.set(tr));
+            eprintln!("{:w$}< {:?}", "", v, w = (tr as usize) * 2);
+        }
+        v
     }
 
     fn query_rec_on_stack(
@@ -5311,6 +5329,71 @@ impl ReducerRegistry {
             let v = {
                 let v = crate::util::ghost_stats::timed(
                     "consult.attempt", || attempt(&full, state));
+                // TMP census (stored-equations layer 1, never commit): the
+                // same chase asked bare, settled with the asker's binders.
+                if std::env::var_os("TMP_RESID_CENSUS").is_some() && !TMP_IN_CENSUS.with(|c| c.get()) && (q.receiver().is_some() || *q.args() != super::reducers::CallArgs::default()) {
+                    let cached_ctx = BagContext {
+                        file: full.origin(),
+                        scopes: &full.scopes,
+                        symbols: full.symbols(),
+                        package_framework: &full.packages,
+                        index: super::IndexReads::new(Some(idx)),
+                        package_parents: &full.packages,
+                        app_surface_consumers: &full.plugin.app_surface_consumers,
+                        lattice: crate::model::conventions::lattice_for(&full.language),
+                        member_spaces: crate::model::conventions::member_spaces_for(&full.language),
+                        iteration: &crate::model::conventions::conventions_of(&full.language).iteration,
+                    };
+                    let bare_q = ladder.keep_arity(q.derive(q.attachment)).at(None).with_receiver(Some(InferredType::FirstParam { package: package.to_string() })).with_args(super::reducers::CallArgs::default()).with_context(Some(&cached_ctx));
+                    TMP_IN_CENSUS.with(|c| c.set(true));
+                    let mut probe = QueryState::new();
+                    if std::env::var_os("TMP_RESID_FREE").is_some() {
+                        let _scope = super::solver::engine::Scope::enter();
+                        let nargs = q.args().iter().count() as u32;
+                        let free_args: Vec<InferredType> = (0..nargs).map(|i| super::solver::engine::free(1 + i)).collect();
+                        let free_q = ladder.keep_arity(q.derive(q.attachment)).at(None).with_receiver(Some(super::solver::engine::free(0))).with_args(super::reducers::CallArgs::passed(free_args, q.arity_hint())).with_context(Some(&cached_ctx));
+                        let mut probe = QueryState::new();
+                        if std::env::var_os("TMP_TRACE").is_some() { TMP_TRACE.with(|t| t.set(1)); }
+                        let raw = (*self.query_rec(&full.witnesses, &free_q, &mut probe)).clone();
+                        TMP_TRACE.with(|t| t.set(0));
+                        let (kind, eqs) = match &raw {
+                            ReducedValue::Type(t) => {
+                                let mut seen: Vec<u32> = Vec::new();
+                                let mut todo = super::solver::engine::aux_reached(t);
+                                let mut eqs = String::new();
+                                while let Some(k) = todo.pop() {
+                                    if seen.contains(&k) { continue; }
+                                    seen.push(k);
+                                    if let Some(a) = super::solver::engine::aux_of(k) {
+                                        let opk = match &a.op { super::solver::engine::AuxOp::Send(c) => format!("send({:?})", c.callee), o => format!("{o:?}").chars().take(60).collect() };
+                                        eqs.push_str(&format!(" x{}={}@{:?};", k - super::solver::engine::AUX_BASE, opk, a.base));
+                                        todo.extend(super::solver::engine::aux_reached(&a.base));
+                                    }
+                                }
+                                let names = t.passes_named();
+                                let k = if names.is_empty() && seen.is_empty() { "closed" } else if seen.is_empty() { "free_only" } else { "aux" };
+                                (k, eqs)
+                            }
+                            ReducedValue::None => ("none", String::new()),
+                            _ => ("other", String::new()),
+                        };
+                        eprintln!("FREE\t{kind}\t{:?}\tconc={:?}\tterm={:?}\teqs={}", q.attachment, v, raw, eqs);
+                    }
+                    let bare = match (*self.query_rec(&full.witnesses, &bare_q, &mut probe)).clone() {
+                        ReducedValue::Type(t) => ReducedValue::Type(settle_invocant(self.force_all(&full.witnesses, bare_q.context, &mut probe, t), q.receiver(), q.context)),
+                        v => v,
+                    };
+                    let has_args = *q.args() != super::reducers::CallArgs::default();
+                    let pend = matches!(&v, ReducedValue::Type(t) if !t.passes_named().is_empty());
+                    let tag = if pend { "conc_pending" } else if bare == v { "same" } else if bare == ReducedValue::None { "bare_none" } else if v == ReducedValue::None { "conc_none" } else { "differ" };
+                    crate::util::ghost_stats::count(&format!("resid.{tag}{}", if has_args { ".args" } else { "" }));
+                    if tag == "same" || tag == "conc_pending" {
+                        eprintln!("RESID\t{tag}\targs={has_args}\t{:?}\trecv={:?}", q.attachment, q.receiver());
+                    } else {
+                        eprintln!("RESID\t{tag}\targs={has_args}\t{:?}\trecv={:?}\tconc={:?}\tbare={:?}", q.attachment, q.receiver(), v, bare);
+                    }
+                    TMP_IN_CENSUS.with(|c| c.set(false));
+                }
                 crate::util::ghost_stats::count(if v == ReducedValue::None {
                     "moc.provider_no_answer"
                 } else {
@@ -6871,6 +6954,13 @@ impl ReducerRegistry {
                             // applies, never a value guessed now: an aux
                             // unknown, or the top where the solver has no
                             // form for the step.
+                            // A `ref`/`blessed` string builds the object
+                            // of the class it names.
+                            if let (ProjectionStep::Constructed, InferredType::RefTagOf { names: Some(n), .. }) = (step, t) {
+                                if n.receiver_arms().iter().all(|a| a.without_hope().is_unsolved_name()) {
+                                    return n.join_over_arms(class_order(q), |a| Some(super::solver::engine::mint_aux(a.clone(), super::solver::engine::AuxOp::Project(step.clone()))));
+                                }
+                            }
                             if matches!(t.without_hope(), crate::model::file_analysis::InferredType::Pending { pass, .. } if super::solver::engine::solves(*pass))
                                 && t.without_hope().is_unsolved_name()
                             {
@@ -7387,6 +7477,9 @@ impl ReducerRegistry {
                             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                         })
                         .and_then(|t| match t.so_far().receiver_arms() {
+                            // A value the solver holds by name names the
+                            // class it will be: `ref R` builds what `R` does.
+                            _ if t.receiver_arms().iter().all(|a| a.without_hope().is_unsolved_name()) => Some(Box::new(t.clone())),
                             [one] => one.class_name().map(|c| {
                                 Box::new(InferredType::branded(InferredType::ClassName(c.to_string()), one.class_marks()))
                             }),
@@ -8522,7 +8615,7 @@ impl ReducerRegistry {
         let sub_q = q.derive(&att)
             .with_arity(None).with_demand(None)
             .with_receiver(None)
-            .with_args(CallArgs::default());
+            .with_args(super::reducers::CallArgs::default());
         state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
             ReducedValue::Effects(e) => Some(*e),
             ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::None => None,
@@ -8640,7 +8733,7 @@ impl ReducerRegistry {
         let mut t = held?;
         for w in may {
             let WitnessPayload::MayBe(target) = &w.payload else { continue };
-            let sub_q = q.derive(target).whole_as(q).at(None).with_args(CallArgs::default());
+            let sub_q = q.derive(target).whole_as(q).at(None).with_args(super::reducers::CallArgs::default());
             let also = state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(t.clone()),
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -9009,6 +9102,9 @@ enum SendGap {
 }
 
 /// Whether `t` is, or has an arm that is, a name the solver holds bare.
+thread_local! { pub(crate) static TMP_IN_CENSUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! { pub(crate) static TMP_TRACE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+
 fn holds_solver_name(t: &InferredType) -> bool {
     t.holds_solver_name()
 }

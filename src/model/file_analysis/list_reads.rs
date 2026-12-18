@@ -148,11 +148,14 @@ impl Seq {
             // A value the solver still holds by name may be a list of any
             // length: a caller that can hold the list as a term builds it
             // with `InferredType::listed`, every other reads it so.
-            let t = match t.holds_solver_name() {
+            // A free binder (a stored system's receiver or argument n) is
+            // one value: the call measured its places before binding them.
+            let free = matches!(&t, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && crate::model::witnesses::solver::engine::is_free(*pass));
+            let t = match t.holds_solver_name() && !free {
                 true => InferredType::list_of(InferredType::Unknown, ListForm::Values),
                 false => t,
             };
-            let Some(s) = t.spread(order) else {
+            let Some(s) = t.spread(order).filter(|_| !free) else {
                 (if rest.is_empty() { &mut prefix } else { &mut suffix }).push(Held::new(t));
                 continue;
             };

@@ -1104,6 +1104,7 @@ fn bake_one_from(
     // A call inside chose its method by the invocant's class, or the chase
     // read a binder a caller supplies: the answer is one caller's.
     let callers = effect.reads.from_callers();
+    if std::env::var_os("TMP_PW").is_some() { eprintln!("BAKE {att:?} t={t:?} reads={:?} thru={}", effect.reads, effect.through_invocant); }
     if effect.through_invocant || (!callers.is_empty() && !(callers == super::Binders::ARGS && args_leave_answer(registry, bag, att, ctx, &t))) {
         crate::util::ghost_stats::count("bake.binder_dependent");
         return Conclusion::OpenNone(OpenReason::BinderDependent);
@@ -1138,7 +1139,9 @@ fn args_leave_answer(
         .with_receiver(receiver.clone())
         .with_args(CallArgs::passed(vec![probe_class], Some(1)));
     let settled = super::registry::settle_invocant(t.clone(), &receiver, ctx);
-    matches!(registry.query(bag, &q), ReducedValue::Type(t2) if t2 == settled)
+    let got = registry.query(bag, &q);
+    if std::env::var_os("TMP_PW").is_some() { eprintln!("ALA settled={settled:?} got={got:?}"); }
+    matches!(got, ReducedValue::Type(t2) if t2 == settled)
 }
 
 /// Shape breakdown of the self-only population, one hop: does the attachment
