@@ -672,14 +672,18 @@ impl<'v> JoinPlan<'v> {
         // A try it reaches joins its own arms (`try_joins`).
         for k in reached.into_iter().filter(|k| k.kind == ControlKind::Branch && contains(k.span, written)) {
             let entry = entry_point(k);
-            // The first arm starts where the test leaves the variable; each
-            // one written after another starts over from the entering value.
+            // The first arm starts where the test leaves the variable; the arm
+            // holding the write and each one after it start over from the
+            // entering value. A write in the test runs before every arm, so it
+            // starts none over: a start there would read the place from before
+            // the test, without the write, and stand on past a scope holding it.
             let first = k.arms.iter().map(|a| a.span.start).min();
+            let from_written_arm = |s: Point| k.arms.iter().any(|a| a.span.start <= s && contains(a.span, written));
             let mut lands: Vec<Point> = k
                 .arms
                 .iter()
                 .map(|a| a.span.start)
-                .filter(|&s| s > entry && Some(s) != first && contains(written_in, Span { start: s, end: s }))
+                .filter(|&s| s > entry && Some(s) != first && from_written_arm(s) && contains(written_in, Span { start: s, end: s }))
                 .collect();
             // A test written after what it guards runs first.
             if let Some(cond) = k.cond.filter(|cond| k.arms.iter().all(|a| a.span.end <= cond.start)) {
