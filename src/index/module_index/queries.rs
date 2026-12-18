@@ -279,6 +279,20 @@ impl ModuleIndex {
         self.core.reads_wait.store(true, std::sync::atomic::Ordering::Release);
     }
 
+    /// Run `read` waiting in place for what it misses, on this thread only:
+    /// a server's diagnostics, which publish once and would otherwise show
+    /// hints a landing then takes back. Hover and completion answer now.
+    pub fn waiting<R>(&self, read: impl FnOnce() -> R) -> R {
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                WAIT_HERE.with(|w| w.set(self.0));
+            }
+        }
+        let _restore = Restore(WAIT_HERE.with(|w| w.replace(true)));
+        read()
+    }
+
     /// When reads wait, ask for `name` and block until the resolver has
     /// answered it at the current map generation; `true` once it has. A
     /// name the map places nowhere, or one already answered, is not waited
@@ -290,7 +304,8 @@ impl ModuleIndex {
     fn await_answer(&self, name: &str) -> bool {
         use std::sync::atomic::Ordering::Acquire;
         let q = &self.core.queue;
-        if !self.core.reads_wait.load(Acquire) || !q.served.load(Acquire) {
+        let waits = self.core.reads_wait.load(Acquire) || WAIT_HERE.with(|w| w.get());
+        if !waits || !q.served.load(Acquire) {
             return false;
         }
         let ask = crate::build::dependency_map::Ask::Name(name.to_string());
@@ -788,6 +803,8 @@ impl ModuleIndex {
 }
 
 thread_local! {
+    /// Reads on this thread wait in place (`ModuleIndex::waiting`).
+    static WAIT_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The names the open `collect_pending` gather on this thread missed.
     static PENDING: std::cell::RefCell<Option<std::collections::BTreeSet<String>>> = const { std::cell::RefCell::new(None) };
 }
