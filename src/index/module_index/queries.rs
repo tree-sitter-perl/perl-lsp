@@ -368,7 +368,10 @@ impl ModuleIndex {
         name: &str,
     ) -> Option<Arc<CachedModule>> {
         use std::ops::ControlFlow;
+        // A body ends the walk; a bodiless declaration answers only when
+        // no module the walk reaches defines the name.
         let mut found = None;
+        let mut declared = None;
         self.for_each_reexport_module(std::iter::once(entry.to_string()), |cached| {
             use crate::model::file_analysis::CrossFileLookup;
             // A name every package shares (`main`) has hundreds of
@@ -380,14 +383,19 @@ impl ModuleIndex {
             }
             // Existence probe over symbols only — the caller takes the
             // CachedModule and chooses its own view for detail reads.
-            if self.symbols_present(cached).sub_info_view(name).is_some() {
-                found = Some(Arc::clone(cached));
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
+            match self.symbols_present(cached).sub_info_view(name).map(|s| s.is_bodiless()) {
+                Some(false) => {
+                    found = Some(Arc::clone(cached));
+                    ControlFlow::Break(())
+                }
+                Some(true) => {
+                    declared.get_or_insert_with(|| Arc::clone(cached));
+                    ControlFlow::Continue(())
+                }
+                None => ControlFlow::Continue(()),
             }
         });
-        found
+        found.or(declared)
     }
 
     /// Return cached module path only — never does I/O.

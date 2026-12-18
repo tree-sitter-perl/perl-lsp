@@ -10,6 +10,18 @@ impl FileAnalysis {
         self.symbols.named(name)
     }
 
+    /// Whether `sym` is a bodiless declaration of a callable this file
+    /// also defines with a body, in the same package: a listing shows the
+    /// definition alone.
+    pub fn declaration_defined_here(&self, sym: &Symbol) -> bool {
+        sym.flags.contains(SymbolFlags::BODILESS)
+            && self.symbols_named(&sym.name).iter().map(|&sid| self.symbol(sid)).any(|d| {
+                !d.flags.contains(SymbolFlags::BODILESS)
+                    && matches!(d.kind, SymKind::Sub | SymKind::Method)
+                    && d.package == sym.package
+            })
+    }
+
     /// The local callable a package-scoped `FunctionCall` targets: the
     /// Sub/Method whose `package` equals `resolved_package`, keyed by the
     /// call's unqualified tail (symbols are stored under the bare name).

@@ -1463,7 +1463,8 @@ impl LanguageServer for Backend {
                 for sym in analysis.symbols().iter().chain(gated) {
                     if sym.name.to_lowercase().contains(&query) {
                         if let Some(info) = symbols::symbol_to_workspace_info(sym, uri.clone()) {
-                            results.push(info);
+                            let bodiless = sym.flags.contains(crate::model::file_analysis::SymbolFlags::BODILESS);
+                            results.push((info, bodiless));
                         }
                     }
                 }
@@ -1473,7 +1474,7 @@ impl LanguageServer for Backend {
                 for ns in &analysis.plugin.namespaces {
                     let hay = format!("{} {}", ns.id.to_lowercase(), ns.kind.to_lowercase());
                     if hay.contains(&query) {
-                        results.push(symbols::plugin_namespace_to_workspace_info(ns, uri.clone()));
+                        results.push((symbols::plugin_namespace_to_workspace_info(ns, uri.clone()), false));
                     }
                 }
             };
@@ -1505,10 +1506,13 @@ impl LanguageServer for Backend {
                     continue;
                 }
                 if let Some(info) = symbols::sym_row_to_workspace_info(&hit) {
-                    results.push(info);
+                    let bodiless = hit.flags & crate::model::file_analysis::SymRowSeed::FLAG_BODILESS != 0;
+                    results.push((info, bodiless));
                 }
             }
 
+            symbols::prefer_definitions(&mut results, symbols::workspace_callable);
+            let mut results: Vec<SymbolInformation> = results.into_iter().map(|(info, _)| info).collect();
             symbols::dedup_workspace_symbols(&mut results);
             (!results.is_empty()).then_some(results)
         })

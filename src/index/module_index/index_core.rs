@@ -539,7 +539,7 @@ impl IndexCore {
             self.record_landed_surface(m, surfaces.remove(&m.path));
             match door {
                 FrontDoor::Hub => {
-                    self.edges.feed(module_name, &m.path, &m.analysis);
+                    self.edges.feed(module_name, &m.path, &m.analysis, FeedScope::Whole);
                     self.record_load_contributor(&m.path, &m.analysis);
                 }
                 FrontDoor::Pack => {
@@ -760,6 +760,15 @@ impl IndexCore {
         }
     }
 
+    /// How `path`'s names are fed: a project file is fed under each package
+    /// it declares, a dependency under the one name it landed as.
+    pub(crate) fn feed_scope(&self, path: &crate::util::canonical_path::CanonicalPath) -> FeedScope {
+        match self.records.role_of(path) {
+            Some(crate::model::file_analysis::FileRole::Workspace) => FeedScope::EachPackage,
+            _ => FeedScope::Whole,
+        }
+    }
+
     /// `path` is no longer a candidate under `name`: re-feed the name's
     /// edges from the survivors and re-derive its slot.
     fn drop_candidate(&self, name: &str, path: &crate::util::canonical_path::CanonicalPath) {
@@ -770,7 +779,7 @@ impl IndexCore {
         self.edges.purge_module(name);
         let survivors: Vec<Arc<CachedModule>> = self.all_defs.get(name).map(|v| v.to_vec()).unwrap_or_default();
         for c in &survivors {
-            self.edges.feed(name, &c.path, &c.analysis);
+            self.edges.feed(name, &c.path, &c.analysis, self.feed_scope(&c.path));
         }
         if survivors.is_empty() {
             if matches!(self.cache.get(name).as_deref(), Some(Some(c)) if c.path == *path) {

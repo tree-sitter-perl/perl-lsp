@@ -48,10 +48,12 @@ impl FileAnalysis {
         // Prefer the first matching Sub/Method symbol. Builder may emit several
         // when rw accessors exist (getter + setter); overloads are collected as
         // additional symbols with the same name.
+        // Through the name index, so a body outranks a bodiless declaration.
         let mut syms = self
-            .symbols
+            .symbols_named(name)
             .iter()
-            .filter(|s| s.name == name && matches!(s.kind, SymKind::Sub | SymKind::Method));
+            .map(|&sid| self.symbol(sid))
+            .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method));
         let primary = syms.next()?;
         let overloads: Vec<&Symbol> = syms.collect();
 
@@ -98,11 +100,26 @@ impl FileAnalysis {
     /// file's own module name (DateTime::PP), so a class-keyed method
     /// lookup must ask by package, not by module-name match.
     pub fn has_sub_in_package(&self, name: &str, package: &str) -> bool {
-        self.symbols.iter().any(|s| {
-            s.name == name
-                && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                && s.package.as_deref() == Some(package)
-        })
+        self.callables_named(name).any(|s| s.package.as_deref() == Some(package))
+    }
+
+    /// How well this file answers a lookup of callable `name` in
+    /// `package`, lower is better: a body under the package, a bodiless
+    /// declaration under it, a body under another package (a cross-package
+    /// install), a declaration under another. `None` when it declares no
+    /// callable of that name. Among files, a body anywhere beats a
+    /// declaration anywhere; the candidates' own order breaks ties.
+    pub fn callable_rank(&self, name: &str, package: &str) -> Option<u8> {
+        self.callables_named(name)
+            .map(|s| 2 * u8::from(s.package.as_deref() != Some(package)) + u8::from(s.flags.contains(SymbolFlags::BODILESS)))
+            .min()
+    }
+
+    fn callables_named<'s>(&'s self, name: &str) -> impl Iterator<Item = &'s Symbol> + 's {
+        self.symbols_named(name)
+            .iter()
+            .map(|&sid| self.symbol(sid))
+            .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
     }
 
     /// Every package this file attributes a sub/method to — exactly the
@@ -202,6 +219,11 @@ impl<'a> SubInfo<'a> {
             SymbolDetail::Sub { params, .. } => params,
             _ => &[],
         }
+    }
+
+    /// Whether the sub is only declared here (`sub NAME;`), with no body.
+    pub fn is_bodiless(&self) -> bool {
+        self.primary.flags.contains(SymbolFlags::BODILESS)
     }
 
     pub fn is_method(&self) -> bool {
@@ -1123,16 +1145,20 @@ macro_rules! lookup_defaults {
             pkg: &str,
             member: &str,
         ) -> Option<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
+            // The best `callable_rank`, first in candidate order; a body
+            // under `pkg` is the best there is, so it ends the scan.
+            let mut best: Option<(u8, &std::sync::Arc<$crate::model::file_analysis::CachedModule>)> = None;
             let cands = self.visible_def_candidates(module_key);
-            cands
-                .iter()
-                .find(|c| self.symbols_present(c).has_sub_in_package(member, pkg))
-                .or_else(|| {
-                    cands
-                        .iter()
-                        .find(|c| self.symbols_present(c).sub_info_view(member).is_some())
-                })
-                .cloned()
+            for c in &cands {
+                let Some(rank) = self.symbols_present(c).callable_rank(member, pkg) else { continue };
+                if best.is_none_or(|(b, _)| rank < b) {
+                    best = Some((rank, c));
+                }
+                if rank == 0 {
+                    break;
+                }
+            }
+            best.map(|(_, c)| c.clone())
         }
     };
     (@one bag_present) => {

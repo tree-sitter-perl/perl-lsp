@@ -166,6 +166,30 @@ pub(crate) fn unreadable_spans(root: Node) -> Vec<Span> {
     out
 }
 
+/// The prototype a sub declaration writes in parentheses after its name
+/// (`sub f($$)`), without them — where the grammar read them as a
+/// prototype rather than a signature.
+pub(crate) fn sub_prototype_parens<'a>(sub: Node<'a>, src: &'a [u8]) -> Option<&'a str> {
+    let text = sub.elements().find(|c| c.is(Kind::Prototype))?.text(src)?;
+    Some(text.trim().trim_start_matches('(').trim_end_matches(')'))
+}
+
+/// The prototype a sub declaration's `:prototype(...)` attribute states.
+pub(crate) fn sub_prototype_attribute<'a>(sub: Node<'a>, src: &'a [u8]) -> Option<&'a str> {
+    sub.field(Field::Attributes)
+        .into_iter()
+        .flat_map(|l| l.elements())
+        .filter(|attr| attr.field_text(Field::Name, src) == Some("prototype"))
+        .last()
+        .map(|attr| attr.field_text(Field::Value, src).unwrap_or(""))
+}
+
+/// The prototype in force for a sub declaration: the attribute's, else
+/// the parenthesized one (Perl lets `:prototype` override).
+pub(crate) fn sub_prototype<'a>(sub: Node<'a>, src: &'a [u8]) -> Option<&'a str> {
+    sub_prototype_attribute(sub, src).or_else(|| sub_prototype_parens(sub, src))
+}
+
 pub(crate) fn fq_tail_span(node: Node, text: &str) -> Span {
     let sep = crate::model::conventions::PERL_SEP;
     match text.rfind(sep) {

@@ -418,9 +418,10 @@ impl FileAnalysis {
             let module = idx.defining_module_cached(package, name).or_else(|| idx.candidate_defining_sub(package, name))?;
             let fa = idx.symbols_present(&module);
             let sym = fa
-                .symbols()
+                .symbols_named(name)
                 .iter()
-                .filter(|s| s.name == name && matches!(s.detail, SymbolDetail::Sub { .. }))
+                .map(|&sid| fa.symbol(sid))
+                .filter(|s| matches!(s.detail, SymbolDetail::Sub { .. }))
                 .min_by_key(|s| s.package.as_deref() != Some(package))?;
             Some((sym.package.clone(), CalleeAt::There { module: module.clone(), span: sym.selection_span }))
         });
@@ -452,15 +453,12 @@ impl FileAnalysis {
             MethodResolution::CrossFile { class, member, def_module, .. } => {
                 let idx = index?;
                 let module = idx.candidate_defining_sub_in_package(def_module.as_deref().unwrap_or(&class), &class, &member)?;
-                let span = idx
-                    .symbols_present(&module)
-                    .symbols()
+                let fa = idx.symbols_present(&module);
+                let span = fa
+                    .symbols_named(&member)
                     .iter()
-                    .find(|s| {
-                        s.name == member
-                            && s.package.as_deref() == Some(class.as_str())
-                            && matches!(s.detail, SymbolDetail::Sub { .. })
-                    })?
+                    .map(|&sid| fa.symbol(sid))
+                    .find(|s| s.package.as_deref() == Some(class.as_str()) && matches!(s.detail, SymbolDetail::Sub { .. }))?
                     .selection_span;
                 Some(CalleeAt::There { module, span })
             }

@@ -47,14 +47,11 @@ impl<'t> PrototypeSurvey<'t> {
             Kind::SubroutineDeclarationStatement => {
                 let Some(name) = n.field_text(Field::Name, src) else { return };
                 let d = self.declared.entry(name).or_default();
-                if let Some(text) = n.elements().find(|c| c.is(Kind::Prototype)).and_then(|p| p.text(src)) {
-                    let slots = text.trim().trim_start_matches('(').trim_end_matches(')');
+                if let Some(slots) = crate::cst::sub_prototype_parens(n, src) {
                     d.parens = Some(prototype_is_unary(slots));
                 }
-                for attr in n.field(Field::Attributes).into_iter().flat_map(|l| l.elements()) {
-                    if attr.field_text(Field::Name, src) == Some("prototype") {
-                        d.attribute = Some(attr.field_text(Field::Value, src).is_some_and(prototype_is_unary));
-                    }
+                if let Some(slots) = crate::cst::sub_prototype_attribute(n, src) {
+                    d.attribute = Some(prototype_is_unary(slots));
                 }
             }
             Kind::UseStatement => {
@@ -74,8 +71,8 @@ impl<'t> PrototypeSurvey<'t> {
         }
         // TODO(cross-file-prototypes), owner: the whole-program epic. A unary
         // prototype another file's SOURCE declares (`sub isaFilename($)` in a
-        // module this file uses) belongs in this set too: the sub's prototype
-        // is a fact on its symbol, projected on the Surface, and a file that
+        // module this file uses) belongs in this set too: the prototype is on
+        // its symbol (`Symbol::prototype`), to be projected on the Surface, and a file that
         // uses the declaring module reads it here unless it declares the name
         // itself. That makes a file's parse a function of its dependencies'
         // facts, so the engine has to rebuild a consumer when the fact lands

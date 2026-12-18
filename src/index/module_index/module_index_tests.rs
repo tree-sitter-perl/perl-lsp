@@ -2083,7 +2083,7 @@ fn the_record_driven_purge_matches_the_whole_map_sweep() {
         let edges = ModuleEdgeIndexes::new();
         for (i, (name, src)) in srcs.iter().enumerate() {
             let fa = build_fa(src);
-            edges.feed(name, &PathBuf::from(format!("/fake/f{i}.pm")), &fa);
+            edges.feed(name, &PathBuf::from(format!("/fake/f{i}.pm")), &fa, FeedScope::Whole);
         }
         edges.publish_spec("Primary::T", "Dup::Mod");
         edges.publish_child("Base::One", "Dup::Mod");
@@ -2125,7 +2125,7 @@ fn a_purge_retracts_every_sibling_feed_under_one_name() {
     .enumerate()
     {
         let fa = build_fa(src);
-        edges.feed("Dup::Mod", &PathBuf::from(format!("/fake/s{i}.pm")), &fa);
+        edges.feed("Dup::Mod", &PathBuf::from(format!("/fake/s{i}.pm")), &fa, FeedScope::Whole);
     }
     edges.purge_module("Dup::Mod");
     assert!(
@@ -2851,13 +2851,13 @@ fn a_stripped_copy_keeps_its_handler_owner_bridges() {
     };
     let path = PathBuf::from("/fake/emitter.pm");
     let edges = ModuleEdgeIndexes::new();
-    edges.feed("My::Emitter", &path, &fa);
+    edges.feed("My::Emitter", &path, &fa, FeedScope::Whole);
     let whole = bridges(&edges);
     assert!(!whole.is_empty(), "the owned handler bridges its owner");
 
     fa.evict_to(crate::model::file_analysis::Residency::Skeleton);
     edges.purge_module("My::Emitter");
-    edges.feed("My::Emitter", &path, &fa);
+    edges.feed("My::Emitter", &path, &fa, FeedScope::Whole);
     assert_eq!(bridges(&edges), whole, "the stripped replay lost a bridge");
 }
 
@@ -2909,8 +2909,8 @@ fn a_module_name_s_ends_row_speaks_for_every_file_under_it() {
     let returns = build_fa("package Pkg;\nsub bail { return 1 }\n1;\n");
     for (first, second) in [(&dies, &returns), (&returns, &dies)] {
         let edges = ModuleEdgeIndexes::new();
-        edges.feed("Pkg", &PathBuf::from("/fake/a.pm"), first);
-        edges.feed("Pkg", &PathBuf::from("/fake/b.pm"), second);
+        edges.feed("Pkg", &PathBuf::from("/fake/a.pm"), first, FeedScope::Whole);
+        edges.feed("Pkg", &PathBuf::from("/fake/b.pm"), second, FeedScope::Whole);
         let ends = edges.callable_ends("bail").expect("a never-returning declarer is recorded");
         assert!(ends.contains(Ends::COMPLETES), "the returning declaration was dropped: {ends:?}");
     }
@@ -3467,4 +3467,29 @@ fn module_names_carry_the_role_of_their_file() {
         got,
         [("Shop::Dep".to_string(), Some(FileRole::Dependency)), ("Shop::Mine".to_string(), Some(FileRole::Workspace))]
     );
+}
+
+/// A project file is fed under each package it declares, so a sub's name
+/// goes under its own package alone: a file of a thousand packages (an
+/// XS-declarations file) files N names, not packages × names. A dependency
+/// is fed under the one name it landed as, so all its names go there.
+#[test]
+fn a_project_files_subs_are_filed_under_their_own_package() {
+    let src = "package A;\nsub a1 {}\npackage B;\nsub b1;\nsub shared {}\npackage A;\nsub shared {}\n1;\n";
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(PathBuf::from("/tmp/perl_lsp_scope_AB.pm"), Arc::new(build_fa(src)));
+    let sorted = |name: &str| {
+        let mut m = idx.modules_with_symbol(name);
+        m.sort();
+        m
+    };
+    assert_eq!(sorted("a1"), vec!["A"]);
+    assert_eq!(sorted("b1"), vec!["B"]);
+    assert_eq!(sorted("shared"), vec!["A", "B"]);
+    assert_eq!(idx.modules_providing_package("B"), vec!["B"], "a package it declares is provided under itself");
+    assert_eq!(sorted("B"), vec!["B"], "a package's own name goes under itself");
+
+    let dep = ModuleIndex::new_for_test();
+    dep.insert_cache("A", Some(parse_source_to_cached(src, "A")));
+    assert_eq!(dep.modules_with_symbol("b1"), vec!["A"], "a dependency's names go under its module");
 }

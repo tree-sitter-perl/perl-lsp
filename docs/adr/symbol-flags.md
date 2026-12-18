@@ -32,6 +32,18 @@ symbol, from its `new` convention and from a role's `requires`.
 declares is in force across its scope, so the binding rule
 (`variable_use`) reads it off the symbol.
 
+`BODILESS` is Perl's `sub NAME;` / `method NAME;`, minted where the walker
+sees no body: all the Perl text an XS or AUTOLOADed sub has. Whether a
+definition exists elsewhere is resolution's to answer, so the rule lives
+on the lookups: a file's name index lists bodied symbols first, and
+`FileAnalysis::callable_rank` orders candidate files the same way (a body
+anywhere beats a declaration anywhere), so a declaration answers only for
+a name nothing defines. The listing views (outline, completion,
+workspace/symbol's `prefer_definitions`) drop a declaration a definition
+covers. cpp's bodiless prototypes do not mint it yet: its decl→def
+ranking (`preferred_definitions`) asks whether a callable has a body
+scope.
+
 A `@mark` also states a declared attribute whose modifiers come in any
 order, which one def pattern cannot list (php's `private` / `protected`
 beside `static`, `readonly`, `abstract`). A

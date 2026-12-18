@@ -466,6 +466,51 @@ pub fn prototype_is_unary(proto: &str) -> bool {
     matches!(slots.strip_prefix(';').unwrap_or(&slots), "$" | "_")
 }
 
+/// The argument slots a prototype declares, in order, each as written:
+/// `&@` is `&`, `@`; `\@$;$` is `\@`, `$`, `$`; `\[$@%]` is one slot.
+/// The `;` that makes the rest optional is not a slot.
+pub fn prototype_slots(proto: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = proto.trim();
+    while let Some(c) = rest.chars().next() {
+        let len = match c {
+            ';' | ' ' | '\t' => {
+                rest = &rest[c.len_utf8()..];
+                continue;
+            }
+            '\\' => match rest[1..].chars().next() {
+                Some('[') => rest.find(']').map_or(rest.len(), |i| i + 1),
+                Some(t) => 1 + t.len_utf8(),
+                None => 1,
+            },
+            _ => c.len_utf8(),
+        };
+        out.push(&rest[..len]);
+        rest = &rest[len..];
+    }
+    out
+}
+
+/// A prototype's slots as the parameters a call fills: a list slot (`@`,
+/// `%`) takes every argument left.
+pub fn prototype_params(proto: &str) -> Vec<crate::model::file_analysis::ParamInfo> {
+    prototype_slots(proto)
+        .into_iter()
+        .map(|slot| crate::model::file_analysis::ParamInfo {
+            name: slot.to_string(),
+            pass: if matches!(slot, "@" | "%") {
+                crate::model::file_analysis::ParamPass::RestPositional
+            } else {
+                crate::model::file_analysis::ParamPass::Positional
+            },
+            default: None,
+            key: None,
+            is_invocant: false,
+            binding_site: None,
+        })
+        .collect()
+}
+
 /// `use strict 'vars'` exempts these from declaration on top of the special
 /// variables: `$a`/`$b` are `sort`'s comparator globals.
 pub fn is_strict_vars_exempt(name: &str) -> bool {
@@ -985,6 +1030,15 @@ impl<'a> MethodToken<'a> {
 mod tests {
     use super::{is_bareword_class_name, InvocantText, MethodToken, PERL_SPELLINGS};
     use crate::model::file_analysis::{ClassSpelling, NameSpellings};
+
+    #[test]
+    fn a_prototype_splits_into_its_slots() {
+        use super::prototype_slots;
+        assert_eq!(prototype_slots("&@"), vec!["&", "@"]);
+        assert_eq!(prototype_slots("\\@$;$"), vec!["\\@", "$", "$"]);
+        assert_eq!(prototype_slots("\\[$@%];_"), vec!["\\[$@%]", "_"]);
+        assert_eq!(prototype_slots(" "), Vec::<&str>::new());
+    }
 
     #[test]
     fn a_sub_name_states_its_role() {

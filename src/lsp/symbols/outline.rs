@@ -92,6 +92,31 @@ pub fn dedup_workspace_symbols(results: &mut Vec<SymbolInformation>) {
     });
 }
 
+/// Drop each bodiless declaration (`sub NAME;`) whose callable another hit
+/// defines with a body: a definition anywhere is the answer, and a
+/// declaration only when nothing defines the name. `hits` pairs each hit
+/// with whether it is bodiless; `callable` names a callable hit by
+/// `(package, name)` and is `None` for any other kind.
+pub fn prefer_definitions<T>(hits: &mut Vec<(T, bool)>, callable: impl Fn(&T) -> Option<(Option<&str>, &str)>) {
+    let defined: std::collections::HashSet<(Option<String>, String)> = hits
+        .iter()
+        .filter(|(_, bodiless)| !bodiless)
+        .filter_map(|(h, _)| callable(h).map(|(p, n)| (p.map(str::to_string), n.to_string())))
+        .collect();
+    if defined.is_empty() {
+        return;
+    }
+    hits.retain(|(h, bodiless)| {
+        !bodiless || callable(h).is_none_or(|(p, n)| !defined.contains(&(p.map(str::to_string), n.to_string())))
+    });
+}
+
+/// The `(package, name)` of a workspace/symbol hit that is a callable.
+pub fn workspace_callable(info: &SymbolInformation) -> Option<(Option<&str>, &str)> {
+    matches!(info.kind, SymbolKind::FUNCTION | SymbolKind::METHOD)
+        .then(|| (info.container_name.as_deref(), info.name.as_str()))
+}
+
 /// `symbol_to_workspace_info`'s row twin — identical kind gate and
 /// hidden/lexical suppressions, sourced from the baked row flags.
 // `SymbolInformation::deprecated` is a deprecated-but-required field.

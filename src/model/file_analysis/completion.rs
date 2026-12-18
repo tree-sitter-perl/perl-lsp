@@ -391,6 +391,7 @@ impl FileAnalysis {
             // (`complete_lexical_methods_at`) is their one member source.
             .filter(|s| !matches!(&s.detail, SymbolDetail::Sub { lexical: true, .. }))
             .filter(|s| !s.namespace.is_framework())
+            .filter(|s| !self.declaration_defined_here(s))
             .filter(|s| seen.insert(s.name.clone()))
             .map(|s| CompletionCandidate {
                 label: s.name.clone(),
@@ -695,6 +696,7 @@ impl FileAnalysis {
         for sym in &self.symbols {
             if matches!(sym.kind, SymKind::Sub | SymKind::Method)
                 && crate::model::conventions::is_callable_sub_name(&sym.name, self.names())
+                && !self.declaration_defined_here(sym)
             {
                 // A lexical sub (`my sub helper`) is callable only inside
                 // its declaring block, from its declaration down — offering
@@ -920,10 +922,11 @@ impl FileAnalysis {
     fn signature_of(&self, name: &str, is_method: bool, resolved: ResolvedSub<'_>) -> Option<SignatureInfo> {
         match resolved {
             ResolvedSub::Local(sub_sym) => {
-                let (params, sym_is_method) = match &sub_sym.detail {
-                    SymbolDetail::Sub { params, is_method, .. } => (params.clone(), *is_method),
+                let sym_is_method = match &sub_sym.detail {
+                    SymbolDetail::Sub { is_method, .. } => *is_method,
                     _ => return None,
                 };
+                let params = sub_sym.signature_params().into_owned();
 
                 let mut params = params;
                 let is_method = is_method
@@ -1355,7 +1358,7 @@ pub(super) fn format_cross_file_signature(method_name: &str, sub_info: &SubInfo<
 
 /// Build a `ResolvedSub::CrossFile` from a SubInfo view, snapshotting owned data.
 fn cross_file_resolved(sub_info: &SubInfo<'_>, idx: Option<&dyn CrossFileLookup>) -> ResolvedSub<'static> {
-    let params: Vec<ParamInfo> = sub_info.params().to_vec();
+    let params: Vec<ParamInfo> = sub_info.symbol().signature_params().into_owned();
     let param_types: Vec<Option<InferredType>> = params
         .iter()
         .map(|p| sub_info.param_inferred_type(&p.name, idx))

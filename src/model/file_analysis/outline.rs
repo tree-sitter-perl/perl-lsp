@@ -230,7 +230,7 @@ impl FileAnalysis {
             // Per-symbol opt-out. Plugins mark DSL imports / internal
             // infrastructure so the outline stays focused on real
             // user-visible structure.
-            if sym.hidden_in_outline() || sym.is_mention() { continue; }
+            if sym.hidden_in_outline() || sym.is_mention() || self.declaration_defined_here(sym) { continue; }
             if matches!(sym.kind, SymKind::Sub | SymKind::Method) && sym.namespace.is_framework() {
                 let key = (
                     sym.kind,
