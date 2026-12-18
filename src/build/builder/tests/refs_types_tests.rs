@@ -492,6 +492,16 @@ fn a_write_in_an_inner_test_stays_in_its_outer_arm() {
     assert!(!format_type_shape(&k).contains("HashRef") && !format_type_shape(&k).contains('{'), "{}", format_type_shape(&k));
 }
 
+/// An escape in an `elsif` arm comes out where the whole chain ends, which is
+/// where the chain's own join stands: that arm must not read the join it feeds.
+#[test]
+fn an_escape_in_an_elsif_arm_comes_out_of_the_chain() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa("sub t { my ($s, %p) = @_; if ($s->{a}) { return 1 } elsif ($p{b}) { my $q = $s } return $s }\n");
+    let t = fa.sub_return_type_at_arity("t", None).expect("typed");
+    assert!(format_type_shape(&t).contains("HashRef"), "{}", format_type_shape(&t));
+}
+
 /// A value read out of a container is the same value under a second name, so
 /// a write through that name reaches the container: the copy-out records an
 /// escape on what it copies, at the start of the read.
