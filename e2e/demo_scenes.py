@@ -19,7 +19,7 @@ Each scene is retried until it answers or its deadline passes, as on the
 page: cross-file answers arrive once the resolver has landed the other
 files.
 """
-import json, os, shutil, subprocess, sys, tempfile, threading, time, queue
+import html, json, os, shutil, subprocess, sys, tempfile, threading, time, queue
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.join(HERE, "..", "web", "demo", "project")
@@ -181,8 +181,9 @@ def answer(server, scene, pos):
     if action == "hover":
         # An editor's hover card carries the diagnostics under the cursor.
         here = [d["message"] for d in diagnostics if covers(d["range"], pos)]
-        # ...and renders the markdown: a code span shows without its backticks.
-        return flatten(server.ask("textDocument/hover", at)).replace("`", "") + flatten(here)
+        # ...and renders the markdown: a code span shows without its backticks,
+        # an escaped `&lt;` as the `<` it stands for.
+        return html.unescape(flatten(server.ask("textDocument/hover", at)).replace("`", "")) + flatten(here)
     if action in ("definition", "references", "implementation"):
         params = dict(at, context={"includeDeclaration": True}) if action == "references" else at
         return server.ask("textDocument/" + action, params)

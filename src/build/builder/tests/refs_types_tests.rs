@@ -479,6 +479,50 @@ fn an_escape_in_a_branch_stays_out_of_its_sibling() {
     assert!((t.contains("Sequence") || t.contains("ArrayRef")) && t.contains('{'), "both arms come back: {t}");
 }
 
+/// A write in an inner branch's test runs before both its arms, so neither
+/// arm starts over from the value before the test; a start there would also
+/// stand on past the outer arm holding it, into the outer `elsif`.
+#[test]
+fn a_write_in_an_inner_test_stays_in_its_outer_arm() {
+    use crate::model::file_analysis::format_type_shape;
+    let src = "sub t { my ($r, $c) = @_; if (ref $r eq 'HASH') { if ($r->{age} = $c) { 1 } else { 2 } } elsif (ref $r eq 'ARRAY') { my $k = $r; return $k } }\n";
+    let fa = build_fa(src);
+    let at = src.find("my $k").unwrap() + 20;
+    let k = fa.inferred_type_via_bag("$k", Point::new(0, at)).expect("the array arm reads");
+    assert!(!format_type_shape(&k).contains("HashRef") && !format_type_shape(&k).contains('{'), "{}", format_type_shape(&k));
+}
+
+/// An escape in an `elsif` arm comes out where the whole chain ends, which is
+/// where the chain's own join stands: that arm must not read the join it feeds.
+#[test]
+fn an_escape_in_an_elsif_arm_comes_out_of_the_chain() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa("sub t { my ($s, %p) = @_; if ($s->{a}) { return 1 } elsif ($p{b}) { my $q = $s } return $s }\n");
+    let t = fa.sub_return_type_at_arity("t", None).expect("typed");
+    assert!(format_type_shape(&t).contains("HashRef"), "{}", format_type_shape(&t));
+}
+
+/// A builtin's other arguments run before its edit: `push @{$m->{a}},
+/// $m->{c}` reads `$m` as it was, not through the push it feeds.
+#[test]
+fn a_push_reads_its_arguments_before_it_edits() {
+    let src = "sub t { my $m = { a => [], b => [] }; push @{$m->{a}}, $m->{c}; return $m->{b} }\n";
+    let fa = build_fa(src);
+    let at = src.find("return").unwrap();
+    assert!(fa.inferred_type_via_bag("$m", Point::new(0, at)).is_some());
+}
+
+/// A C-style `for` with no test still runs its body with the value it was
+/// entered with.
+#[test]
+fn a_for_with_no_test_enters_its_body() {
+    let src = "sub t { my ($o) = @_; $o = {}; for (my $c = 1;; $c++) { my $t = $o; last if $c } return $o }\n";
+    let fa = build_fa(src);
+    let at = src.find("my $t = $o").unwrap() + 10;
+    let o = fa.inferred_type_via_bag("$o", Point::new(0, at)).expect("the body reads the entering value");
+    assert!(crate::model::file_analysis::format_type_shape(&o).contains('{'), "{}", crate::model::file_analysis::format_type_shape(&o));
+}
+
 /// A value read out of a container is the same value under a second name, so
 /// a write through that name reaches the container: the copy-out records an
 /// escape on what it copies, at the start of the read.
@@ -2512,4 +2556,15 @@ fn a_nested_anonymous_sub_returns_for_itself() {
     let fa = build_fa("my $cb = sub { my $g = sub { return; }; my $h = sub { 'x' }; return 1 };\nmy $r = $cb->();\nmy $z;");
     let ty = fa.inferred_type_via_bag("$r", Point::new(2, 0));
     assert_eq!(ty, Some(InferredType::Numeric));
+}
+
+/// A push's values are read before it lands, a read nested in a value
+/// included: `push @a, [@a]` copies `@a` as it was, not through the push
+/// it feeds (that read closed to Never).
+#[test]
+fn a_push_reads_a_container_nested_in_its_value_before_it_edits() {
+    let src = "sub t { my @a = (1); push @a, [@a]; return \\@a }\n";
+    let fa = build_fa(src);
+    let t = fa.sub_return_type_at_arity("t", None).expect("typed");
+    assert_eq!(format_type_shape(&t), "Sequence<Numeric, Sequence<Numeric>>");
 }

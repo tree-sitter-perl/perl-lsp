@@ -192,6 +192,9 @@ struct ReturnInfo {
     /// The arm returns `undef` (`return;`, `return undef`, `return ()`):
     /// a value no `Expr` witness states, the same three the arm fold marks.
     undef: bool,
+    /// Another test sits between the arity guard and the return, so a call
+    /// in the guard's band may pass it and return later.
+    may_pass: bool,
 }
 
 
@@ -361,6 +364,9 @@ struct Builder<'a> {
     /// `(key, key span, value span, the object written)`, filed like an
     /// `$obj->{k} = v` write whose object is not typed yet.
     literal_slot_writes: Vec<(String, Span, Span, crate::model::witnesses::WitnessAttachment)>,
+    /// One-argument member calls (`$o->m($x)`): a write of `$x` to the slot
+    /// `m` keeps, if `m` is a slot's accessor.
+    setter_writes: Vec<(String, Span, Span, crate::model::witnesses::WitnessAttachment)>,
     /// Values that are what a call returns (assignments, `return other()`).
     call_bindings: Vec<CallBinding>,
     /// Raw POD text blocks collected during the walk (for tail-POD post-pass).
