@@ -262,7 +262,7 @@ impl ModuleIndex {
             held.filter(|h| self.core.placed_now(&h.path, module_name))
         };
         let found = read();
-        if found.is_some() {
+        if found.is_some() || HELD_ONLY.with(|h| h.get()) {
             return found;
         }
         if self.await_answer(module_name) {
@@ -802,7 +802,24 @@ impl ModuleIndex {
 
 }
 
+/// Run `probe` asking only what is held: no miss in it waits or is noted
+/// pending. For a probe that takes any name, not only a module's, and asks
+/// a question no landing answers (does any held file define this macro?):
+/// a Perl sub named `ok` would otherwise land `ok.pm` and its tree.
+pub(crate) fn held_only<R>(probe: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            HELD_ONLY.with(|h| h.set(self.0));
+        }
+    }
+    let _restore = Restore(HELD_ONLY.with(|h| h.replace(true)));
+    probe()
+}
+
 thread_local! {
+    /// Misses on this thread demand nothing (`held_only`).
+    static HELD_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Reads on this thread wait in place (`ModuleIndex::waiting`).
     static WAIT_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The names the open `collect_pending` gather on this thread missed.
