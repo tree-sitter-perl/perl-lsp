@@ -121,6 +121,51 @@ impl Binders {
     }
 }
 
+/// A question kept past the frames that asked it, to be asked again from
+/// the top: the frame the depth cap stopped (`ReducerRegistry::deepen`).
+/// Every binder is the question's own there, as at any top-level ask.
+pub(super) struct HeldQuestion {
+    attachment: WitnessAttachment,
+    point: Option<ReadPoint>,
+    arity_hint: Option<u32>,
+    demand: Option<super::CallDemand>,
+    receiver: Option<InferredType>,
+    args: CallArgs,
+    identity: bool,
+    forcing: bool,
+}
+
+impl HeldQuestion {
+    pub(super) fn of(q: &ReducerQuery) -> Self {
+        HeldQuestion {
+            attachment: q.attachment.clone(),
+            point: q.point,
+            arity_hint: q.arity_hint,
+            demand: q.demand,
+            receiver: q.receiver.clone(),
+            args: q.args.clone(),
+            identity: q.identity,
+            forcing: q.forcing,
+        }
+    }
+
+    pub(super) fn ask<'a>(&'a self, context: Option<&'a BagContext<'a>>) -> ReducerQuery<'a> {
+        ReducerQuery {
+            attachment: &self.attachment,
+            point: self.point,
+            arity_hint: self.arity_hint,
+            demand: self.demand,
+            receiver: self.receiver.clone(),
+            args: self.args.clone(),
+            context,
+            passed: Binders::NONE,
+            reads: std::cell::Cell::new(Binders::NONE),
+            identity: self.identity,
+            forcing: self.forcing,
+        }
+    }
+}
+
 /// A query's binders as a memo key reads them: identity, not a read.
 pub(crate) struct KeyedBinders<'q> {
     pub point: Option<ReadPoint>,
