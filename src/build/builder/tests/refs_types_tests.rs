@@ -502,6 +502,16 @@ fn an_escape_in_an_elsif_arm_comes_out_of_the_chain() {
     assert!(format_type_shape(&t).contains("HashRef"), "{}", format_type_shape(&t));
 }
 
+/// A builtin's other arguments run before its edit: `push @{$m->{a}},
+/// $m->{c}` reads `$m` as it was, not through the push it feeds.
+#[test]
+fn a_push_reads_its_arguments_before_it_edits() {
+    let src = "sub t { my $m = { a => [], b => [] }; push @{$m->{a}}, $m->{c}; return $m->{b} }\n";
+    let fa = build_fa(src);
+    let at = src.find("return").unwrap();
+    assert!(fa.inferred_type_via_bag("$m", Point::new(0, at)).is_some());
+}
+
 /// A value read out of a container is the same value under a second name, so
 /// a write through that name reaches the container: the copy-out records an
 /// escape on what it copies, at the start of the read.
