@@ -720,7 +720,10 @@ impl<'v> JoinPlan<'v> {
         let LoopParts { ix, body, step, heads, .. } = parts;
         let span = |a: usize| c.arms[a].span;
         let continues: Vec<JoinArm> = self.aimed(ix, LeaveKind::Continue).collect();
-        let first = heads[0];
+        // The value entering is read ahead of every land the loop makes:
+        // a C-style `for` with no test lands its step's entry before the
+        // body, and a read past it would come from the passes alone.
+        let first = step.map(|s| span(s).start).filter(|&s| s < heads[0]).unwrap_or(heads[0]);
         let mut head = vec![read(before(first))];
         let mut out = Vec::new();
         match step {

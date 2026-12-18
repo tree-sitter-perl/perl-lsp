@@ -1004,9 +1004,8 @@ impl<'a> Builder<'a> {
     /// call reads its operand before its own edit lands, so the read skips
     /// the call.
     fn edited_after_read(&self, node: Node<'a>) -> Option<Span> {
-        let call = self.syntax.parent(node)?;
-        let edits = self.builtin_call_name(call).is_some_and(|n| crate::model::builtins::modifies_its_array_argument(&n));
-        (edits && crate::cst::nth_element(call, 0) == Some(node)).then(|| node_to_span(call))
+        let (call, name) = self.edit_call(node)?;
+        crate::model::builtins::modifies_its_array_argument(name).then(|| node_to_span(call))
     }
 
     /// The write a read of `node` runs before, though the write lands
@@ -1030,8 +1029,8 @@ impl<'a> Builder<'a> {
                 let part = |l: &Node<'a>| matches!(l.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression | Kind::SliceExpression);
                 return up.field(Field::Left).filter(|l| part(l) && same_root(*l)).map(|_| node_to_span(up));
             }
-            if self.builtin_call_name(up).is_some_and(|n| crate::model::builtins::modifies_its_array_argument(&n)) {
-                return crate::cst::nth_element(up, 0).filter(|a| !a.byte_range().contains(&node.start_byte()) && same_root(*a)).map(|_| node_to_span(up));
+            if let Some((first, _)) = self.first_handed(up).filter(|(_, name)| crate::model::builtins::modifies_its_array_argument(name)) {
+                return (!first.byte_range().contains(&node.start_byte()) && same_root(first)).then(|| node_to_span(up));
             }
             below = up;
         }

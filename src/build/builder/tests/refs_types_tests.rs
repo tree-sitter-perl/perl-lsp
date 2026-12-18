@@ -502,6 +502,27 @@ fn an_escape_in_an_elsif_arm_comes_out_of_the_chain() {
     assert!(format_type_shape(&t).contains("HashRef"), "{}", format_type_shape(&t));
 }
 
+/// A builtin's other arguments run before its edit: `push @{$m->{a}},
+/// $m->{c}` reads `$m` as it was, not through the push it feeds.
+#[test]
+fn a_push_reads_its_arguments_before_it_edits() {
+    let src = "sub t { my $m = { a => [], b => [] }; push @{$m->{a}}, $m->{c}; return $m->{b} }\n";
+    let fa = build_fa(src);
+    let at = src.find("return").unwrap();
+    assert!(fa.inferred_type_via_bag("$m", Point::new(0, at)).is_some());
+}
+
+/// A C-style `for` with no test still runs its body with the value it was
+/// entered with.
+#[test]
+fn a_for_with_no_test_enters_its_body() {
+    let src = "sub t { my ($o) = @_; $o = {}; for (my $c = 1;; $c++) { my $t = $o; last if $c } return $o }\n";
+    let fa = build_fa(src);
+    let at = src.find("my $t = $o").unwrap() + 10;
+    let o = fa.inferred_type_via_bag("$o", Point::new(0, at)).expect("the body reads the entering value");
+    assert!(crate::model::file_analysis::format_type_shape(&o).contains('{'), "{}", crate::model::file_analysis::format_type_shape(&o));
+}
+
 /// A value read out of a container is the same value under a second name, so
 /// a write through that name reaches the container: the copy-out records an
 /// escape on what it copies, at the start of the read.

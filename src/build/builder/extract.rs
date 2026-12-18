@@ -117,20 +117,29 @@ impl<'a> Builder<'a> {
 
     /// The builtin handed `container` first (`push @{$h->{k}}, …`).
     fn builtin_editing(&self, container: Node<'a>) -> Option<&'a str> {
+        self.edit_call(container).map(|(_, name)| name)
+    }
+
+    /// The builtin call handed `container` first, and its name.
+    pub(super) fn edit_call(&self, container: Node<'a>) -> Option<(Node<'a>, &'a str)> {
         let call = match self.syntax.parent(container) {
-            Some(list) if crate::cst::is_list_literal(list) => {
-                if crate::cst::nth_element(list, 0) != Some(container) {
-                    return None;
-                }
-                self.syntax.parent(list)
-            }
+            Some(list) if crate::cst::is_list_literal(list) => self.syntax.parent(list),
             other => other,
         }?;
+        self.first_handed(call).filter(|(first, _)| *first == container).map(|(_, name)| (call, name))
+    }
+
+    /// What builtin `call` is handed first, and the builtin's name.
+    pub(super) fn first_handed(&self, call: Node<'a>) -> Option<(Node<'a>, &'a str)> {
         match call.kind_of() {
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
-                call.field(Field::Function).and_then(|f| f.utf8_text(self.source).ok())
+                let name = call.field(Field::Function).and_then(|f| f.utf8_text(self.source).ok())?;
+                crate::cst::call_args(call).into_iter().next().map(|first| (first, name))
             }
-            Kind::Func1opCallExpression => call.child(0).and_then(|k| k.utf8_text(self.source).ok()),
+            Kind::Func1opCallExpression => {
+                let name = call.child(0).and_then(|k| k.utf8_text(self.source).ok())?;
+                crate::cst::nth_element(call, 0).map(|first| (first, name))
+            }
             _ => None,
         }
     }
