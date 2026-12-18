@@ -339,9 +339,15 @@ pub enum Reads {
 
 /// A wrapper around a forced right side, joined again: a term that forced
 /// to the top leaves `Open(Unknown)` or `Optional(Unknown)` where the eager
-/// join made the top, and `Open(Open(x))` where it made `Open(x)`.
+/// join made the top, and `Open(Open(x))` where it made `Open(x)`. A slot
+/// that forced to `Never` is maybe missing (`hope_never_slots`), so forcing
+/// a slot never changes what its container is: a `Reads::Top` reader
+/// decided that before any slot was forced.
 fn rejoin_forced(n: &InferredType) -> Option<InferredType> {
     let top = |t: &InferredType| matches!(t, InferredType::Unknown | InferredType::Open(_) | InferredType::Never);
+    if let Some(hoped) = n.hope_never_slots() {
+        return Some(rejoin_forced(&hoped).unwrap_or(hoped));
+    }
     match n {
         InferredType::Open(inner) if top(inner) => {
             Some(crate::model::file_analysis::join(inner, &InferredType::Unknown, &crate::model::file_analysis::Unordered))
@@ -7576,8 +7582,12 @@ impl ReducerRegistry {
         // is `x = x ⊔ pass x`, whose least value is nothing: never the
         // head's value. It reads the top round the loop, as a head the
         // solver cannot take does.
+        // An aux unknown holds the frames its base holds: a write over the
+        // enclosing head is that head, grown.
         let other_frame = |t: &InferredType| {
-            t.passes_named().iter().any(|p| Some(*p) != name && !super::solver::engine::is_aux(*p))
+            let frame = |p: &u32| Some(*p) != name && !super::solver::engine::is_aux(*p);
+            t.passes_named().iter().any(frame)
+                || super::solver::engine::aux_reached(t).iter().any(|a| super::solver::engine::aux_of(*a).is_some_and(|aux| aux.base.passes_named().iter().any(frame)))
         };
         let has_entry = untyped_entry || out.iter().any(|w| match &w.payload {
             WitnessPayload::InferredType(t) if t.is_known() && !reaches(t) => true,

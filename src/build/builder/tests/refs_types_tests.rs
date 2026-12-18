@@ -2560,11 +2560,13 @@ fn a_nested_anonymous_sub_returns_for_itself() {
 
 /// A push's values are read before it lands, a read nested in a value
 /// included: `push @a, [@a]` copies `@a` as it was, not through the push
-/// it feeds (that read closed to Never).
+/// it feeds (that read closed to Never). The copy is an escape of `@a`'s
+/// elements, and an escape opens every value a read finds past the latest
+/// whole value of the place, the pushed copy among them.
 #[test]
 fn a_push_reads_a_container_nested_in_its_value_before_it_edits() {
     let src = "sub t { my @a = (1); push @a, [@a]; return \\@a }\n";
     let fa = build_fa(src);
     let t = fa.sub_return_type_at_arity("t", None).expect("typed");
-    assert_eq!(format_type_shape(&t), "Sequence<Numeric, Sequence<Numeric>>");
+    assert_eq!(format_type_shape(&t), "Sequence<Numeric, Sequence<Numeric|…, unknown…>>");
 }

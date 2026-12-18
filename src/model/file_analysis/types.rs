@@ -1964,8 +1964,13 @@ impl InferredType {
     }
 
     /// The `Never` a container that holds a never part holds
-    /// ([`Self::holds_never_part`]).
+    /// ([`Self::holds_never_part`]). As deep as the value, so each level
+    /// grows the stack it needs.
     fn never_part(&self) -> Option<&InferredType> {
+        with_stack_headroom(|| self.never_part_here())
+    }
+
+    fn never_part_here(&self) -> Option<&InferredType> {
         fn strict(h: &Held) -> Option<&InferredType> {
             if h.is_hoped() {
                 return None;
@@ -1984,6 +1989,26 @@ impl InferredType {
                     never = Some(a.never_part()?);
                 }
                 never
+            }
+            _ => None,
+        }
+    }
+
+    /// This container with each part it needs that holds `Never` marked as
+    /// maybe missing instead; `None` when it holds no such part at its own
+    /// level. For a slot a lazy right side forced to `Never`: the write
+    /// never finished, so the slot may be missing, and the container (whose
+    /// kind a read of its top decided before any slot was forced) stands.
+    pub fn hope_never_slots(&self) -> Option<InferredType> {
+        let never = |h: &Held| !h.is_hoped() && h.term().is_never();
+        match self {
+            InferredType::HashWithKeys { keys, rest, form } if keys.iter().any(|(_, v)| v.as_ref().is_some_and(never)) => {
+                let keys = keys.iter().map(|(k, v)| (k.clone(), v.clone().map(|h| if never(&h) { h.hoped(true) } else { h }))).collect();
+                Some(InferredType::HashWithKeys { keys: SharedKeys::in_order(keys), rest: rest.clone(), form: *form })
+            }
+            InferredType::Sequence(s) if s.prefix().iter().chain(s.suffix()).any(never) => {
+                let slots = s.slots().iter().map(|h| if never(h) { h.clone().hoped(true) } else { h.clone() }).collect::<Vec<_>>();
+                Some(InferredType::Sequence(s.with_slots(SharedSeq::new(slots))))
             }
             _ => None,
         }
@@ -2478,6 +2503,9 @@ impl InferredType {
             // Several shapes the value may be are structure too: a write
             // that grew each of them is a different value, and wins as latest.
             (a @ InferredType::Union(_), b @ InferredType::Union(_)) => a == b,
+            // A name is a value of its own: a write over a pass (an aux
+            // unknown) is not the pass, and wins as latest.
+            (a @ InferredType::Pending { .. }, b @ InferredType::Pending { .. }) => a == b,
             // Identity dominates rep: a blessed object accessed as
             // `$self->{field}` / `$self->[i]` / `$self->()` reveals its
             // internal REPRESENTATION, it does not narrow the object's TYPE
