@@ -133,7 +133,21 @@ pub fn sccs(sys: &System, fv: &mut Fv) -> Vec<Vec<u32>> {
             None => vec![],
         })
         .collect();
-    let n = ids.len();
+    components(&succ)
+        .into_iter()
+        .map(|c| {
+            let mut comp: Vec<u32> = c.into_iter().map(|w| ids[w]).collect();
+            comp.sort();
+            comp
+        })
+        .collect()
+}
+
+/// Strongly connected components of the graph `succ` (node -> successors),
+/// each after every component it reaches (Tarjan, iterative, nodes visited
+/// in ascending order).
+fn components(succ: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let n = succ.len();
     let mut index = vec![usize::MAX; n];
     let mut low = vec![0; n];
     let mut on = vec![false; n];
@@ -174,12 +188,11 @@ pub fn sccs(sys: &System, fv: &mut Fv) -> Vec<Vec<u32>> {
                     loop {
                         let w = st.pop().unwrap();
                         on[w] = false;
-                        comp.push(ids[w]);
+                        comp.push(w);
                         if w == v {
                             break;
                         }
                     }
-                    comp.sort();
                     out.push(comp);
                 }
             }
@@ -304,10 +317,6 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
 /// spell, and the lists need no closure form. A function of the equations
 /// and the values fixed before the SCC (Lean, 2026-12-17), so of no order.
 fn lengths_cycle(eqs: &HashMap<u32, T>, comp: &BTreeSet<u32>, spread: &HashMap<u32, bool>, store: &Store) -> bool {
-    // per unknown of the comp: the writes its value reaches through
-    // whole-value positions, and through any
-    let mut whole: HashMap<u32, BTreeSet<usize>> = HashMap::new();
-    let mut any: HashMap<u32, BTreeSet<usize>> = HashMap::new();
     let mut writes: Vec<T> = Vec::new();
     let mut ids: HashMap<usize, usize> = HashMap::new();
     for u in comp {
@@ -318,59 +327,141 @@ fn lengths_cycle(eqs: &HashMap<u32, T>, comp: &BTreeSet<u32>, spread: &HashMap<u
     if writes.is_empty() {
         return false;
     }
-    loop {
-        let mut moved = false;
-        for u in comp {
-            let Some(t) = eqs.get(u) else { continue };
-            let r = Reach { comp, whole: &whole, any: &any, spread, ids: &ids, store };
-            let (w, a) = (r.whole(t), r.any(t));
-            moved |= whole.get(u) != Some(&w) || any.get(u) != Some(&a);
-            whole.insert(*u, w);
-            any.insert(*u, a);
-        }
-        if !moved {
-            break;
+    // One graph: a node per write, and per unknown of the comp one for the
+    // writes its value reaches through whole-value positions and one for
+    // those through any. `w -> w'` paths through unknown nodes are the
+    // write edges, so a write cycle is a component holding a write that is
+    // more than one node or loops on itself.
+    let at: HashMap<u32, usize> = comp.iter().enumerate().map(|(k, u)| (*u, k)).collect();
+    let (whole_of, any_of) = (|u: &u32| writes.len() + 2 * at[u], |u: &u32| writes.len() + 2 * at[u] + 1);
+    let mut succ: Vec<Vec<usize>> = vec![vec![]; writes.len() + 2 * comp.len()];
+    let mut paths = Paths { comp, ids: &ids, whole: HashMap::new(), any: HashMap::new() };
+    let mut flow = |r: &Reached, into: usize, by: &dyn Fn(&u32) -> usize, succ: &mut Vec<Vec<usize>>| {
+        r.writes.iter().for_each(|&i| succ[i].push(into));
+        r.via.iter().for_each(|v| succ[by(v)].push(into));
+    };
+    for u in comp {
+        if let Some(t) = eqs.get(u) {
+            flow(&paths.whole(t), whole_of(u), &whole_of, &mut succ);
+            flow(&paths.any(t), any_of(u), &any_of, &mut succ);
         }
     }
-    let r = Reach { comp, whole: &whole, any: &any, spread, ids: &ids, store };
-    let mut succ: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); writes.len()];
+    let r = Reach { comp, spread, store };
     for (j, w) in writes.iter().enumerate() {
         let Term::Extend(b, p, v) = &**w else { continue };
-        for i in r.whole(b) {
-            succ[i].insert(j);
-        }
+        flow(&paths.whole(b), j, &whole_of, &mut succ);
         if matches!(p.last(), Some(Step::W(Hop::Append | Hop::Prepend))) && r.spread(v) {
-            for i in r.any(v) {
-                succ[i].insert(j);
-            }
+            flow(&paths.any(v), j, &any_of, &mut succ);
         }
     }
-    // a cycle: some write reaches itself
-    (0..writes.len()).any(|start| {
-        let mut seen = vec![false; writes.len()];
-        let mut stack: Vec<usize> = succ[start].iter().copied().collect();
-        while let Some(i) = stack.pop() {
-            if i == start {
-                return true;
-            }
-            if !std::mem::replace(&mut seen[i], true) {
-                stack.extend(succ[i].iter().copied());
-            }
-        }
-        false
+    components(&succ).iter().any(|c| match c.as_slice() {
+        [w] => *w < writes.len() && succ[*w].contains(w),
+        c => c.iter().any(|w| *w < writes.len()),
     })
+}
+
+/// What a value reaches on its own: the list writes it spells, and the
+/// comp's unknowns whose reach it takes on.
+#[derive(Default)]
+struct Reached {
+    writes: BTreeSet<usize>,
+    via: BTreeSet<u32>,
+}
+
+impl Reached {
+    fn union(parts: impl IntoIterator<Item = Rc<Reached>>) -> Reached {
+        let mut out = Reached::default();
+        for p in parts {
+            out.writes.extend(p.writes.iter().copied());
+            out.via.extend(p.via.iter().copied());
+        }
+        out
+    }
+}
+
+/// Each term's `Reached`, once per shared node: the equations are a DAG,
+/// and walking it as a tree costs its paths, not its nodes.
+struct Paths<'a> {
+    comp: &'a BTreeSet<u32>,
+    ids: &'a HashMap<usize, usize>,
+    whole: HashMap<usize, Rc<Reached>>,
+    any: HashMap<usize, Rc<Reached>>,
+}
+
+impl Paths<'_> {
+    /// The writes whose list this value is, as a whole value: a read that
+    /// keeps the container (`Deref`, `Values`, a guard) passes it on, a
+    /// part read or a template starts another.
+    fn whole(&mut self, t: &T) -> Rc<Reached> {
+        if let Some(r) = self.whole.get(&term::ptr(t)) {
+            return r.clone();
+        }
+        let out = Rc::new(match &**t {
+            Term::X(u) if self.comp.contains(u) => Reached { writes: BTreeSet::new(), via: BTreeSet::from([*u]) },
+            Term::Val(_) | Term::X(_) | Term::Hash { .. } | Term::Seq { .. } => Reached::default(),
+            Term::Join(ts) => Reached::union(ts.iter().map(|u| self.whole(u)).collect::<Vec<_>>()),
+            Term::When(a, _, b) => Reached::union([self.whole(a), self.whole(b)]),
+            Term::Read(b, p) if p.iter().all(keeps_container) => return self.remember_whole(t, b),
+            Term::Read(..) => Reached::default(),
+            Term::Extend(b, ..) => match self.ids.get(&term::ptr(t)) {
+                Some(&i) => Reached { writes: BTreeSet::from([i]), via: BTreeSet::new() },
+                None => return self.remember_whole(t, b),
+            },
+        });
+        self.whole.insert(term::ptr(t), out.clone());
+        out
+    }
+
+    fn remember_whole(&mut self, t: &T, inner: &T) -> Rc<Reached> {
+        let r = self.whole(inner);
+        self.whole.insert(term::ptr(t), r.clone());
+        r
+    }
+
+    /// The writes this value reaches through any position.
+    fn any(&mut self, t: &T) -> Rc<Reached> {
+        if let Some(r) = self.any.get(&term::ptr(t)) {
+            return r.clone();
+        }
+        let out = Rc::new(match &**t {
+            Term::X(u) if self.comp.contains(u) => Reached { writes: BTreeSet::new(), via: BTreeSet::from([*u]) },
+            Term::Val(_) | Term::X(_) => Reached::default(),
+            Term::Join(ts) => Reached::union(ts.iter().map(|u| self.any(u)).collect::<Vec<_>>()),
+            Term::Hash { keys, rest, .. } => {
+                let mut parts: Vec<Rc<Reached>> = keys.iter().map(|(_, v)| self.any(v)).collect();
+                if let Some((a, b)) = rest {
+                    parts.push(self.any(a));
+                    parts.push(self.any(b));
+                }
+                Reached::union(parts)
+            }
+            Term::Seq { slots, .. } => Reached::union(slots.iter().map(|u| self.any(u)).collect::<Vec<_>>()),
+            Term::Read(b, _) => {
+                let r = self.any(b);
+                self.any.insert(term::ptr(t), r.clone());
+                return r;
+            }
+            Term::When(a, _, b) => Reached::union([self.any(a), self.any(b)]),
+            Term::Extend(b, _, v) => {
+                let mut r = Reached::union([self.any(b), self.any(v)]);
+                r.writes.extend(self.ids.get(&term::ptr(t)).copied());
+                r
+            }
+        });
+        self.any.insert(term::ptr(t), out.clone());
+        out
+    }
 }
 
 /// Per unknown of `comp`: whether its value may be a list of values
 /// (`Reach::spread`), the least fixed point over the comp's equations.
 fn spreads(sys: &System, comp: &BTreeSet<u32>, store: &Store) -> HashMap<u32, bool> {
-    let (whole, any, ids) = (HashMap::new(), HashMap::new(), HashMap::new());
     let mut spread: HashMap<u32, bool> = comp.iter().map(|u| (*u, false)).collect();
     loop {
         let mut moved = false;
         for u in comp {
             let Some(t) = sys.eqs.get(u) else { continue };
-            let sp = Reach { comp, whole: &whole, any: &any, spread: &spread, ids: &ids, store }.spread(t);
+            let sp = Reach { comp, spread: &spread, store }.spread(t);
             moved |= spread.insert(*u, sp) != Some(sp);
         }
         if !moved {
@@ -382,8 +473,7 @@ fn spreads(sys: &System, comp: &BTreeSet<u32>, store: &Store) -> HashMap<u32, bo
 /// `t` with each push of one value (no list of values) onto a list written
 /// out of known length made that list with the value as its last slot.
 fn inline_pushes(t: &T, comp: &BTreeSet<u32>, spread: &HashMap<u32, bool>, store: &Store) -> T {
-    let (whole, any, ids) = (HashMap::new(), HashMap::new(), HashMap::new());
-    let r = Reach { comp, whole: &whole, any: &any, spread, ids: &ids, store };
+    let r = Reach { comp, spread, store };
     let mut memo: HashMap<usize, T> = HashMap::new();
     inline_in(t, &r, &mut memo)
 }
@@ -459,54 +549,11 @@ fn collect_writes(t: &T, out: &mut Vec<T>, ids: &mut HashMap<usize, usize>, seen
 
 struct Reach<'a> {
     comp: &'a BTreeSet<u32>,
-    whole: &'a HashMap<u32, BTreeSet<usize>>,
-    any: &'a HashMap<u32, BTreeSet<usize>>,
     spread: &'a HashMap<u32, bool>,
-    ids: &'a HashMap<usize, usize>,
     store: &'a Store,
 }
 
 impl Reach<'_> {
-    /// The writes whose list this value is, as a whole value: a read that
-    /// keeps the container (`Deref`, `Values`, a guard) passes it on, a
-    /// part read or a template starts another.
-    fn whole(&self, t: &T) -> BTreeSet<usize> {
-        match &**t {
-            Term::X(u) if self.comp.contains(u) => self.whole.get(u).cloned().unwrap_or_default(),
-            Term::Val(_) | Term::X(_) | Term::Hash { .. } | Term::Seq { .. } => BTreeSet::new(),
-            Term::Join(ts) => ts.iter().flat_map(|u| self.whole(u)).collect(),
-            Term::When(a, _, b) => self.whole(a).into_iter().chain(self.whole(b)).collect(),
-            Term::Read(b, p) if p.iter().all(keeps_container) => self.whole(b),
-            Term::Read(..) => BTreeSet::new(),
-            Term::Extend(b, ..) => match self.ids.get(&term::ptr(t)) {
-                Some(&i) => BTreeSet::from([i]),
-                None => self.whole(b),
-            },
-        }
-    }
-
-    /// The writes this value reaches through any position.
-    fn any(&self, t: &T) -> BTreeSet<usize> {
-        match &**t {
-            Term::X(u) if self.comp.contains(u) => self.any.get(u).cloned().unwrap_or_default(),
-            Term::Val(_) | Term::X(_) => BTreeSet::new(),
-            Term::Join(ts) => ts.iter().flat_map(|u| self.any(u)).collect(),
-            Term::Hash { keys, rest, .. } => keys
-                .iter()
-                .flat_map(|(_, v)| self.any(v))
-                .chain(rest.iter().flat_map(|(a, b)| self.any(a).into_iter().chain(self.any(b))))
-                .collect(),
-            Term::Seq { slots, .. } => slots.iter().flat_map(|u| self.any(u)).collect(),
-            Term::Read(b, _) => self.any(b),
-            Term::When(a, _, b) => self.any(a).into_iter().chain(self.any(b)).collect(),
-            Term::Extend(b, _, v) => {
-                let mut s: BTreeSet<usize> = self.any(b).into_iter().chain(self.any(v)).collect();
-                s.extend(self.ids.get(&term::ptr(t)).copied());
-                s
-            }
-        }
-    }
-
     /// Whether this value may be a list of values, which a push splices.
     fn spread(&self, t: &T) -> bool {
         match &**t {
