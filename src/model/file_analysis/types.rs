@@ -3387,23 +3387,6 @@ fn untyped(slot: &Held) -> bool {
     !slot.is_hoped() && *slot.term() == InferredType::Unknown
 }
 
-/// The layout [`merge_seqs`] gives `seqs` (prefix, rest group and suffix
-/// lengths, `Seq::layout`), and whether the rest merges group slot by
-/// group slot. Read off the sides' layouts alone.
-fn merged_layout(seqs: &[&Seq]) -> ((usize, usize, usize), bool) {
-    let n0 = seqs[0].slots().len();
-    if seqs.iter().all(|s| s.is_exact() && s.slots().len() == n0) {
-        return ((n0, 0, 0), false);
-    }
-    let p = seqs.iter().map(|s| s.prefix().len()).min().unwrap_or(0);
-    let x = seqs.iter().map(|s| s.suffix().len()).min().unwrap_or(0);
-    let mut holding = seqs.iter().filter(|s| s.slots().len() > p + x);
-    let group = holding.clone().next().map_or(0, |s| s.rest().len());
-    let groupwise = group > 0
-        && holding.all(|s| s.rest().len() == group && s.prefix().len() == p && s.suffix().len() == x);
-    ((p, if groupwise { group } else { 1 }, x), groupwise)
-}
-
 /// Arms that are all lists of one form, merged structurally at once
 /// ([`merge_seqs`]): what a loop head holds, so a list a loop appends to
 /// settles in two passes instead of growing one union arm per pass
@@ -3463,14 +3446,15 @@ impl TypeOrder for LoopHead<'_> {
 /// order-free in its inputs, so a fold over arms answers the same in any
 /// order.
 ///
-/// - exact tuples of one length merge slot by slot;
-/// - otherwise the common prefix and the common suffix merge slot by slot,
-///   and everything between (a longer side's extra slots, every rest) is the
-///   rest: group slot by group slot where every side holding anything there
-///   is a rest of one group size over the same prefix and suffix, else one
-///   slot joining all of it;
-/// - a rest of one unknown slot and nothing else is `ArrayRef`, the one
-///   spelling of an array nothing is known about.
+/// Exact tuples of one length merge slot by slot. Otherwise the merge is the
+/// least list of the open family holding every side (the solver's L7, Lean
+/// Lists5.lean `lj_least`): the prefix is the shortest prefix; the repeated
+/// group's length is the gcd of every side's group length and every side's
+/// overhang past that prefix; group slot `k` joins every position `i` past
+/// the prefix with `(i - p) mod g = k`, an open side's taken over its
+/// overhang and one lap of its group, which covers it. A rest of one unknown
+/// slot and nothing else is `ArrayRef`, the one spelling of an array nothing
+/// is known about.
 ///
 /// The sides share one [`ListForm`]; the join never merges two forms.
 pub(super) fn merge_seqs(
@@ -3487,45 +3471,33 @@ pub(super) fn merge_seqs(
             super::recursion::join_slots(&acc, s, order, trace)
         })
     };
-    let ((p, group, x), groupwise) = merged_layout(seqs);
-    if group == 0 {
-        let slots: Vec<Held> = (0..p)
-            .map(|i| fold(&mut seqs.iter().map(|s| &s.slots()[i]), trace))
-            .collect();
-        return InferredType::Sequence(Seq::tuple(SharedSeq::new(slots), form));
-    }
-    fn middle<'s>(s: &'s Seq, p: usize, x: usize) -> &'s [Held] {
-        &s.slots()[p..s.slots().len() - x]
-    }
-    let holding: Vec<&Seq> = seqs
+    // (slots, prefix length, group length); an open list holds no suffix
+    // (`Seq::new`), so its slots are its prefix and one lap of its group.
+    let sides: Vec<(&[Held], usize, usize)> = seqs
         .iter()
-        .copied()
-        .filter(|s| !middle(s, p, x).is_empty())
+        .map(|s| {
+            let slots: &[Held] = &s.slots()[..];
+            if s.is_exact() { (slots, slots.len(), 0) } else { (slots, s.prefix().len(), slots.len() - s.prefix().len()) }
+        })
         .collect();
-    let prefix: Vec<Held> = (0..p)
-        .map(|i| fold(&mut seqs.iter().map(|s| &s.slots()[i]), trace))
-        .collect();
-    let rest: Vec<Held> = if groupwise {
-        (0..group)
-            .map(|i| fold(&mut holding.iter().map(|s| &middle(s, p, x)[i]), trace))
-            .collect()
-    } else {
-        vec![fold(
-            &mut holding.iter().flat_map(|s| middle(s, p, x).iter()),
-            trace,
-        )]
-    };
-    let suffix: Vec<Held> = (0..x)
-        .map(|j| {
-            fold(
-                &mut seqs.iter().map(|s| &s.slots()[s.slots().len() - x + j]),
-                trace,
-            )
+    fn gcd(a: usize, b: usize) -> usize {
+        if b == 0 { a } else { gcd(b, a % b) }
+    }
+    let p = sides.iter().map(|s| s.1).min().unwrap_or(0);
+    let g = sides.iter().fold(0, |acc, s| gcd(gcd(acc, s.2), s.1 - p));
+    let prefix: Vec<Held> = (0..p).map(|i| fold(&mut sides.iter().map(|s| &s.0[i]), trace)).collect();
+    if g == 0 {
+        return InferredType::Sequence(Seq::tuple(SharedSeq::new(prefix), form));
+    }
+    let rest: Vec<Held> = (0..g)
+        .map(|k| {
+            let mut parts = sides.iter().flat_map(|&(slots, _, _)| (p..slots.len()).filter(move |i| (i - p) % g == k).map(move |i| &slots[i]));
+            fold(&mut parts, trace)
         })
         .collect();
     // `ArrayRef` is a reference to a list of anything; a list of values
     // read nowhere is still values, never a reference to them.
-    let merged = Seq::new(prefix, rest, suffix, form);
+    let merged = Seq::new(prefix, rest, Vec::new(), form);
     if merged.is_any_array() {
         return InferredType::ArrayRef;
     }
