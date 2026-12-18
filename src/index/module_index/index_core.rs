@@ -138,6 +138,16 @@ pub(crate) struct IndexCore {
     /// one-shot invocation reuses. (`--check`/`--dump-package` consume
     /// `enriched_snapshot` directly and are unaffected by this gate.)
     pub(crate) long_lived: std::sync::atomic::AtomicBool,
+    /// A read that misses a name the resolver has not answered asks for it
+    /// and waits for the answer (`ModuleIndex::get_cached`). Set by a
+    /// one-shot run once its startup demand has landed: it has no later
+    /// refresh to republish a partial answer. A server leaves it off and
+    /// collects what its reads missed instead (`collect_pending`).
+    pub(crate) reads_wait: std::sync::atomic::AtomicBool,
+    /// Whether the map places a name at all, per map generation: a read
+    /// misses names no map holds (a sub's name, `CORE`) on every query,
+    /// and locating one stats every search root.
+    pub(crate) placeable: DashMap<String, (u64, bool)>,
     /// Slice-2 rehydration store, keyed to the served language's DB
     /// (`modules.db` installed by `set_workspace_root`, `modules-{lang}.db`
     /// by the pack indexer). A type query reaching into an evicted file
@@ -230,6 +240,8 @@ impl IndexCore {
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             },
             long_lived: std::sync::atomic::AtomicBool::new(false),
+            reads_wait: std::sync::atomic::AtomicBool::new(false),
+            placeable: DashMap::new(),
             bag_cache: std::sync::RwLock::new(None),
             conclusion_cache: Arc::new(std::sync::RwLock::new(None)),
             freshness: Default::default(),
@@ -369,6 +381,21 @@ impl IndexCore {
     /// The current map generation (0: no map yet).
     pub(crate) fn map_generation(&self) -> u64 {
         self.map_gen.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Whether the current map places `name` anywhere. Before a map is
+    /// published nothing can be judged unplaceable.
+    pub(crate) fn places(&self, name: &str) -> bool {
+        let (map, map_gen) = self.current_map();
+        if map_gen == 0 {
+            return true;
+        }
+        if let Some(e) = self.placeable.get(name).filter(|e| e.0 == map_gen) {
+            return e.1;
+        }
+        let places = !map.locate(&crate::build::dependency_map::Ask::Name(name.to_string())).is_empty();
+        self.placeable.insert(name.to_string(), (map_gen, places));
+        places
     }
 
     /// Whether `ask` was answered at the current generation.
@@ -1037,4 +1064,10 @@ pub(crate) fn read_and_keep(
         });
     }
     Some(map)
+}
+
+thread_local! {
+    /// This thread is the resolver's: it lands, so it never waits for a
+    /// landing.
+    pub(crate) static ON_RESOLVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

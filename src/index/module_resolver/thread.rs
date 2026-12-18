@@ -13,6 +13,7 @@ use crate::index::module_index::{FrontDoor, Outcome};
 /// protocol (memoization, persistence, strip, `insert_resolved`) has a
 /// single spelling and cannot drift between the two spawn fronts.
 pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>) {
+    crate::index::module_index::ON_RESOLVER.with(|r| r.set(true));
     // Wait for workspace root from initialize() for per-project cache path.
     let ws_root = wait_for_workspace_root(&core.workspace_root);
     let root_path = ws_root.as_ref().map(|r| r.dir().to_path_buf());
