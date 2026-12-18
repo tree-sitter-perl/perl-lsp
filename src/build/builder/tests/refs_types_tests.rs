@@ -479,6 +479,19 @@ fn an_escape_in_a_branch_stays_out_of_its_sibling() {
     assert!((t.contains("Sequence") || t.contains("ArrayRef")) && t.contains('{'), "both arms come back: {t}");
 }
 
+/// A write in an inner branch's test runs before both its arms, so neither
+/// arm starts over from the value before the test; a start there would also
+/// stand on past the outer arm holding it, into the outer `elsif`.
+#[test]
+fn a_write_in_an_inner_test_stays_in_its_outer_arm() {
+    use crate::model::file_analysis::format_type_shape;
+    let src = "sub t { my ($r, $c) = @_; if (ref $r eq 'HASH') { if ($r->{age} = $c) { 1 } else { 2 } } elsif (ref $r eq 'ARRAY') { my $k = $r; return $k } }\n";
+    let fa = build_fa(src);
+    let at = src.find("my $k").unwrap() + 20;
+    let k = fa.inferred_type_via_bag("$k", Point::new(0, at)).expect("the array arm reads");
+    assert!(!format_type_shape(&k).contains("HashRef") && !format_type_shape(&k).contains('{'), "{}", format_type_shape(&k));
+}
+
 /// A value read out of a container is the same value under a second name, so
 /// a write through that name reaches the container: the copy-out records an
 /// escape on what it copies, at the start of the read.
