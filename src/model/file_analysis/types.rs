@@ -1964,8 +1964,13 @@ impl InferredType {
     }
 
     /// The `Never` a container that holds a never part holds
-    /// ([`Self::holds_never_part`]).
+    /// ([`Self::holds_never_part`]). As deep as the value, so each level
+    /// grows the stack it needs.
     fn never_part(&self) -> Option<&InferredType> {
+        with_stack_headroom(|| self.never_part_here())
+    }
+
+    fn never_part_here(&self) -> Option<&InferredType> {
         fn strict(h: &Held) -> Option<&InferredType> {
             if h.is_hoped() {
                 return None;
