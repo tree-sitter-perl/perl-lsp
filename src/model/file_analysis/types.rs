@@ -1908,6 +1908,42 @@ impl InferredType {
         matches!(self, InferredType::Never)
     }
 
+    /// A container that needs a part which never has a value: a key proven
+    /// present, or a list slot outside its repeated group, holding `Never`
+    /// or such a container. None is ever built (composites are strict, as
+    /// the solver's are, `graph.rs` `Arm::strict_slots`), so a join drops
+    /// it as it drops `Never`. A slot that may be missing, a key past the
+    /// named ones and a repeated group may hold nothing.
+    pub fn holds_never_part(&self) -> bool {
+        self.never_part().is_some()
+    }
+
+    /// The `Never` a container that holds a never part holds
+    /// ([`Self::holds_never_part`]).
+    fn never_part(&self) -> Option<&InferredType> {
+        fn strict(h: &Held) -> Option<&InferredType> {
+            if h.is_hoped() {
+                return None;
+            }
+            match h.term() {
+                t if t.is_never() => Some(t),
+                t => t.never_part(),
+            }
+        }
+        match self {
+            InferredType::HashWithKeys { keys, .. } => keys.iter().find_map(|(_, v)| v.as_ref().and_then(strict)),
+            InferredType::Sequence(s) => s.prefix().iter().chain(s.suffix()).find_map(strict),
+            InferredType::Union(arms) => {
+                let mut never = None;
+                for a in arms.iter() {
+                    never = Some(a.never_part()?);
+                }
+                never
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the value is known to be possibly undef: an `Optional` or
     /// `Undef` itself. `Unknown` says nothing either way, and neither does an
     /// open union: an undef arm beside one nothing names says only that the
@@ -2703,6 +2739,13 @@ fn join_exact(
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening),
 ) -> InferredType {
+    // A container holding a never part is never (`holds_never_part`).
+    match (a.never_part(), b.never_part()) {
+        (Some(never), Some(_)) => return never.clone(),
+        (Some(_), None) => return b.clone(),
+        (None, Some(_)) => return a.clone(),
+        (None, None) => {}
+    }
     if a == b {
         return a.clone();
     }
@@ -2920,7 +2963,8 @@ impl InferredType {
                 *absent = (*absent).max(Absence::Unproven);
                 inner.collect_arms(arms, absent, open);
             }
-            InferredType::Union(us) => arms.extend(us.iter().cloned()),
+            InferredType::Union(us) => arms.extend(us.iter().filter(|a| !a.holds_never_part()).cloned()),
+            t if t.holds_never_part() => {}
             t => arms.push(t.clone()),
         }
     }

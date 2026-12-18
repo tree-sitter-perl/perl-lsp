@@ -230,9 +230,23 @@ pub(crate) fn extend_in_place(
     replaces: bool,
     order: &dyn crate::model::file_analysis::TypeOrder,
 ) -> bool {
+    // A value that never comes is never stored: the container the write
+    // would leave needs it (composites are strict,
+    // `InferredType::holds_never_part`), so nothing is left.
+    if let Some(never) = vtype.filter(|v| v.is_never() && !hops.is_empty()) {
+        let changed = !shape.is_never();
+        *shape = never.clone();
+        return changed;
+    }
     // Entered from deep inside a query chase, and its own frame is large in
     // a debug build.
-    crate::model::stack::with_stack_headroom(|| extend_on_stack(shape, hops, vtype, replaces, order))
+    let changed = crate::model::stack::with_stack_headroom(|| extend_on_stack(shape, hops, vtype, replaces, order));
+    // What the write built is strict too: a reorder can move a slot that may
+    // be missing to one proven present.
+    if changed && shape.holds_never_part() {
+        *shape = crate::model::file_analysis::join(shape, shape, order);
+    }
+    changed
 }
 
 /// Whether a write is an escape: it writes nothing named at its end, so it
