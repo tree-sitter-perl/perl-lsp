@@ -371,7 +371,7 @@ impl Step {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
             Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
             Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::Slot(_)) => true,
-            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Admits(_) | PStep::Reference(_) | PStep::Other(_)) => false,
+            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Admits(_) | PStep::Reference(_) | PStep::Constructed | PStep::Other(_)) => false,
         }
     }
 
@@ -401,6 +401,9 @@ pub enum PStep {
     /// A reference taken to the base (`\@a`, `\%h` when `true`): the
     /// engine's `InferredType::referenced`.
     Reference(bool),
+    /// `ProjectionStep::Constructed`: per arm, a new object of the class
+    /// it names (`InferredType::new_object`); an arm naming none, the top.
+    Constructed,
     Other(String),
 }
 
@@ -772,11 +775,22 @@ pub struct SolveConfig {
     /// Nodes an answer prints before its slots print as the top they stand
     /// under (`Stats::cut_roots`).
     pub print_budget: usize,
+    /// `Bool` folds into `Numeric` (`Subsumption::BoolIntoNumeric`): the
+    /// language's own rule, Perl's by default.
+    pub bool_into_numeric: bool,
 }
 
 impl Default for SolveConfig {
     fn default() -> Self {
-        SolveConfig { width_cap: UNION_WIDTH_CAP, chaos: None, full_rounds: false, check_mono: false, max_cells: 20_000_000, print_budget: PRINT_BUDGET }
+        SolveConfig {
+            width_cap: UNION_WIDTH_CAP,
+            chaos: None,
+            full_rounds: false,
+            check_mono: false,
+            max_cells: 20_000_000,
+            print_budget: PRINT_BUDGET,
+            bool_into_numeric: true,
+        }
     }
 }
 
@@ -2458,8 +2472,9 @@ impl Core {
         Slot { n: self.join(&[a.n, b.n]) }
     }
 
-    /// `types.rs::join_precise` for Perl's rules (BoolIntoNumeric), with no
-    /// class graph (a class is only itself).
+    /// `types.rs::join_precise` for the language's rules
+    /// (`SolveConfig::bool_into_numeric`), with no class graph (a class is
+    /// only itself).
     fn precise(&mut self, a: &Arm, b: &Arm) -> Option<Arm> {
         use Arm::*;
         match (a, b) {
@@ -2526,7 +2541,9 @@ impl Core {
                 let any = (vec![Slot { n: self.unknown }], 1, 0);
                 Some(self.merge_seqs(0, &[any, (slots.clone(), *rest, *suffix)]))
             }
-            (Atom(x), Atom(y)) if (x == "Bool" && y == "Numeric") || (x == "Numeric" && y == "Bool") => Some(Atom("Numeric".into())),
+            (Atom(x), Atom(y)) if self.cfg.bool_into_numeric && ((x == "Bool" && y == "Numeric") || (x == "Numeric" && y == "Bool")) => {
+                Some(Atom("Numeric".into()))
+            }
             _ => None,
         }
     }
@@ -2810,6 +2827,10 @@ impl Core {
             let a = self.admitted(v, *needs);
             return (self.norm(a), vec![]);
         }
+        if let PStep::Constructed = ps {
+            let c = self.constructed(v);
+            return (self.norm(c), vec![]);
+        }
         if let PStep::Reference(hash) = ps {
             if v.top {
                 return (v.clone(), vec![]);
@@ -2918,6 +2939,40 @@ impl Core {
                 _ => bare(),
             });
         }
+        out
+    }
+
+    /// `ProjectionStep::Constructed`: each arm's new object, one rule with
+    /// the engine (`InferredType::new_object`, read off the opaque atom's
+    /// JSON); an arm naming no class, undef included, opens the value.
+    fn constructed(&mut self, v: &Val) -> Val {
+        if v.top {
+            return v.clone();
+        }
+        let mut out = Val { open: v.open || v.abs.undef() || v.abs.absent(), abs: Abs::Proven, arms: vec![], never: false, top: false };
+        for a in &v.arms {
+            let made = match a {
+                Arm::Class(c) => Some(Arm::Class(c.clone())),
+                Arm::Atom(x) if x.starts_with('{') => serde_json::from_str::<crate::model::file_analysis::InferredType>(x)
+                    .ok()
+                    .and_then(crate::model::file_analysis::InferredType::new_object)
+                    .and_then(|t| serde_json::to_value(&t).ok())
+                    .and_then(|j| match super::ty::Ty::from_json(&j).ok()? {
+                        super::ty::Ty::Class(c) => Some(Arm::Class(c.as_str().into())),
+                        super::ty::Ty::Other(s) => Some(Arm::Atom(s.as_str().into())),
+                        _ => None,
+                    }),
+                _ => None,
+            };
+            match made {
+                Some(m) => self.insert_arm(&mut out.arms, m),
+                None => out.open = true,
+            }
+        }
+        if out.arms.len() > self.cfg.width_cap {
+            out = self.widened(out);
+        }
+        out.never = !out.open && out.arms.is_empty();
         out
     }
 
@@ -4242,7 +4297,7 @@ impl Store {
 /// Type nodes (heads and slots, back-references included) one answer may
 /// print. A graph prints as a tree, so a DAG of n nodes can print as 2^n:
 /// past the budget the rest prints as `…`.
-const PRINT_BUDGET: usize = 128;
+pub(super) const PRINT_BUDGET: usize = 128;
 
 struct Writer<'a> {
     left: std::cell::Cell<usize>,
@@ -4665,7 +4720,7 @@ impl Store {
 
     fn arm_le(&mut self, x: &Arm, y: &Arm, assumed: &mut Assumed) -> bool {
         match (x, y) {
-            (Arm::Atom(p), Arm::Atom(q)) => p == q || (p == "Bool" && q == "Numeric"),
+            (Arm::Atom(p), Arm::Atom(q)) => p == q || (self.cfg.bool_into_numeric && p == "Bool" && q == "Numeric"),
             (Arm::Class(p), Arm::Class(q)) => p == q,
             // the join's own absorptions, read as order: `ArrayRef` is a
             // list of anything. A class and a hash overlap, neither under

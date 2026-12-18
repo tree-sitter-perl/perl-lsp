@@ -281,3 +281,51 @@ fn a_lazy_term_is_carried_and_reads_anything() {
 fn escape_through_a_computed_key_opens_the_rest() {
     check("escape-any-key-rest", 0)
 }
+
+/// `ProjectionStep::Constructed` in the solver builds each arm's object as
+/// the engine does (`InferredType::new_object`): an object or class keeps
+/// its class, a `ref` string builds the class it spells, an arm naming no
+/// class opens the value; a value that constructs itself round a cycle
+/// closes on what it starts from.
+#[test]
+fn constructed_builds_each_arms_object() {
+    use crate::model::file_analysis::{InferredType, RefTagFn, Span};
+    let at = tree_sitter::Point::new(0, 0);
+    let tag = InferredType::RefTagOf {
+        subject: None,
+        site: Span { start: at, end: at },
+        via: RefTagFn::Ref,
+        of: None,
+        names: Some(Box::new(InferredType::ClassName("B".into()))),
+    };
+    let ty = |t: &InferredType| serde_json::json!({ "ty": serde_json::to_value(t).unwrap() });
+    let proj = |x: u32| serde_json::json!({ "project": { "base": { "x": x }, "step": "Constructed" } });
+    let doc = serde_json::json!({
+        "ir_version": 1,
+        "path": "constructed",
+        "unknowns": [
+            { "id": 0, "scc": 0, "label": "x0", "engine_known": true, "engine": null },
+            { "id": 1, "scc": 0, "label": "x1", "engine_known": true, "engine": null },
+            { "id": 2, "scc": 1, "label": "x2", "engine_known": true, "engine": null },
+            { "id": 3, "scc": 1, "label": "x3", "engine_known": true, "engine": null },
+        ],
+        "sccs": [
+            { "id": 0, "unknowns": [0, 1], "canonical_order": [0, 1], "heads": [] },
+            { "id": 1, "unknowns": [2, 3], "canonical_order": [2, 3], "heads": [] },
+        ],
+        "equations": [
+            { "x": 0, "term": { "join": [ty(&InferredType::ClassName("A".into())), ty(&tag)] } },
+            { "x": 1, "term": proj(0) },
+            { "x": 2, "term": { "join": [ty(&InferredType::ClassName("A".into())), ty(&InferredType::String), proj(3)] } },
+            { "x": 3, "term": proj(2) },
+        ],
+        "asks": [
+            { "key": "x1", "x": 1, "engine": null },
+            { "key": "x3", "x": 3, "engine": null },
+        ],
+    });
+    let o = ir::run(&doc, None).unwrap();
+    let got = |k: &str| o.answers.iter().find(|(kk, _)| kk == k).and_then(|(_, t)| t.clone()).map(|t| t.to_json());
+    assert_eq!(got("x1"), Some(serde_json::json!({ "Union": [{ "ClassName": "A" }, { "ClassName": "B" }] })));
+    assert_eq!(got("x3"), Some(serde_json::json!({ "Open": { "ClassName": "A" } })));
+}

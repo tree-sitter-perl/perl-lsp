@@ -241,12 +241,13 @@ impl<'a> Builder<'a> {
                 let undef = body.is_none_or(|b| matches!(b.kind_of(), Kind::UndefExpression | Kind::StubExpression));
                 let scope = self.enclosing_sub_scope();
                 if let Some(scope) = scope {
-                    let arity_branch = Some(self.arity_branch_at(node));
+                    let (arity_branch, may_pass) = self.arity_branch_at(node);
                     self.return_infos.push(ReturnInfo {
                         scope,
-                        arity_branch,
+                        arity_branch: Some(arity_branch),
                         body_span,
                         undef,
+                        may_pass,
                     });
                 }
                 self.queue_children_then(node, move |b| {

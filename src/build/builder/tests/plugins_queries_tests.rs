@@ -538,7 +538,7 @@ sub to  { my $self = shift; return $self; }
     // "didn't crash" — the state is actually usable).
     let r_type = fa.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 5, column: 0 }), Some(&idx));
     assert!(
-        r_type.as_ref().and_then(|t| t.class_name()) == Some("Mojolicious::Routes"),
+        r_type.as_ref().and_then(|t| t.receiver_arms().iter().find_map(|a| a.class_name())) == Some("Mojolicious::Routes"),
         "after two enrichments, $$r should still be typed as Mojolicious::Routes; got: {:?}",
         r_type,
     );
@@ -765,7 +765,7 @@ sub to { my $self = shift; return $self; }
     let r_point = probe(row_r_get_to, col_of(line_r_get_to, "$r"));
     let r_type = fa.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(r_point), Some(&idx));
     assert_eq!(
-        r_type.as_ref().and_then(|t| t.class_name()),
+        r_type.as_ref().and_then(|t| t.receiver_arms().iter().find_map(|a| a.class_name())),
         Some("Mojolicious::Routes"),
         "`$$r` must be typed as Mojolicious::Routes at the `$$r->get` \
              call site. Without this, the rest of line 71 is dead. got: {:?}",

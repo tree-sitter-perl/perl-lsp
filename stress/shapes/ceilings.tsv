@@ -1,7 +1,12 @@
 # Most work a case may do under a verb: what the run measured when the row was
 # written, plus a quarter, rounded up to two figures. Raise a row only with the
 # reason the curve grew.
-# case	verb	max_work
+# A fourth column names the counters a row sums instead of the hops (see
+# run.sh). The merge curves gate the equations the solver solves under
+# --check: list edits held as solver terms grow those, and the wall with them,
+# while the hops stay level. Their --heatmap runs read the cache --check
+# wrote, so their equations say nothing there.
+# case	verb	max_work	counter
 attrs-1	--check	2300
 attrs-3	--check	6900
 attrs-5	--check	15000
@@ -19,6 +24,9 @@ guarded-hash-16	--check	1200
 guarded-hash-64	--check	4300
 guarded-scalar-16	--check	630
 guarded-scalar-64	--check	2300
+merge-2	--check	4900	solver.system_equations
+merge-4	--check	5600	solver.system_equations
+merge-8	--check	7000	solver.system_equations
 mutator-1	--check	23000
 mutator-3	--check	91000
 mutator-5	--check	230000

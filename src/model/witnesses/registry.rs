@@ -339,9 +339,15 @@ pub enum Reads {
 
 /// A wrapper around a forced right side, joined again: a term that forced
 /// to the top leaves `Open(Unknown)` or `Optional(Unknown)` where the eager
-/// join made the top, and `Open(Open(x))` where it made `Open(x)`.
+/// join made the top, and `Open(Open(x))` where it made `Open(x)`. A slot
+/// that forced to `Never` is maybe missing (`hope_never_slots`), so forcing
+/// a slot never changes what its container is: a `Reads::Top` reader
+/// decided that before any slot was forced.
 fn rejoin_forced(n: &InferredType) -> Option<InferredType> {
     let top = |t: &InferredType| matches!(t, InferredType::Unknown | InferredType::Open(_) | InferredType::Never);
+    if let Some(hoped) = n.hope_never_slots() {
+        return Some(rejoin_forced(&hoped).unwrap_or(hoped));
+    }
     match n {
         InferredType::Open(inner) if top(inner) => {
             Some(crate::model::file_analysis::join(inner, &InferredType::Unknown, &crate::model::file_analysis::Unordered))
@@ -6947,6 +6953,7 @@ impl ReducerRegistry {
                                 ProjectionStep::Defined => Some(t.clone()),
                                 ProjectionStep::Admits(needs) => Some(t.admitted(*needs, class_order(q))),
                                 ProjectionStep::ConstrainedInner => t.constrained_inner().cloned(),
+                                ProjectionStep::Constructed => Some(t.clone().new_object().unwrap_or(InferredType::Unknown)),
                                 ProjectionStep::Element => t
                                     .any_element(class_order(q))
                                     .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Element)),
@@ -7053,6 +7060,14 @@ impl ReducerRegistry {
                             ProjectionStep::ConstrainedInner => {
                                 base_ty.join_over_every_arm(class_order(q), |t| project(t, state))
                             }
+                            // Each arm builds its own object; a value nothing
+                            // types may name any class, so builds the top.
+                            ProjectionStep::Constructed => match base_ty.is_open() {
+                                true => base_ty
+                                    .join_over_arms(class_order(q), |t| project(t, state))
+                                    .map(|t| crate::model::file_analysis::join(&t, &crate::model::file_analysis::InferredType::Unknown, class_order(q))),
+                                false => base_ty.join_over_arms(class_order(q), |t| project(t, state)),
+                            },
                             // An open base may be a value nothing names, and
                             // so may what any read of it gives: `X | …` drills
                             // to `X.k | …`, never to a closed `X.k`.
@@ -7474,8 +7489,12 @@ impl ReducerRegistry {
         // is `x = x ⊔ pass x`, whose least value is nothing: never the
         // head's value. It reads the top round the loop, as a head the
         // solver cannot take does.
+        // An aux unknown holds the frames its base holds: a write over the
+        // enclosing head is that head, grown.
         let other_frame = |t: &InferredType| {
-            t.passes_named().iter().any(|p| Some(*p) != name && !super::solver::engine::is_aux(*p))
+            let frame = |p: &u32| Some(*p) != name && !super::solver::engine::is_aux(*p);
+            t.passes_named().iter().any(frame)
+                || super::solver::engine::aux_reached(t).iter().any(|a| super::solver::engine::aux_of(*a).is_some_and(|aux| aux.base.passes_named().iter().any(frame)))
         };
         let has_entry = untyped_entry || out.iter().any(|w| match &w.payload {
             WitnessPayload::InferredType(t) if t.is_known() && !reaches(t) => true,

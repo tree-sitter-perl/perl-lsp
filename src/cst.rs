@@ -1952,23 +1952,6 @@ pub(crate) fn is_element_access_base<'t>(syn: &SyntaxForest<'t>, node: Node<'t>)
     }
 }
 
-/// `Class->new(...)` — a constructor call with a class-shaped invocant.
-/// Returns the invocant (`Foo::Bar` or `__PACKAGE__`); `None` for
-/// non-constructor methods and variable/positional invocants, whose class
-/// comes from inference. The caller resolves `__PACKAGE__` — the enclosing
-/// package is builder state this layer doesn't hold.
-pub(crate) fn constructor_invocant<'a>(node: Node<'a>, src: &'a [u8]) -> Option<Node<'a>> {
-    let call = MethodCall::cast(node)?;
-    if !call
-        .method()?
-        .text(src)
-        .is_some_and(crate::model::conventions::is_constructor_name)
-    {
-        return None;
-    }
-    class_invocant(node, src)
-}
-
 /// `Class->m(...)` — a method call whose invocant names a class (`Foo::Bar`
 /// or `__PACKAGE__`), whatever the method. `None` for a variable or
 /// positional invocant. The caller resolves `__PACKAGE__`.
