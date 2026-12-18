@@ -45,13 +45,13 @@ fn an_exact_tuple_reads_undef_past_either_end() {
 fn a_negative_index_reads_the_suffix_and_hopes_past_it() {
     use crate::model::file_analysis::{Held, ListForm, Seq, Unordered};
     use InferredType::{Numeric as N, String as S};
-    // (Numeric, then any number of Bool, then String): `[-1]` is the
-    // suffix, `[-2]` a Bool or the Numeric before the rest.
+    // (Numeric, then any number of Bool, then String) keeps no suffix: an
+    // open list is a prefix and one repeated slot, so the String joins the
+    // rest. `[-1]` is any of the rest or the Numeric before none of it.
     let seq = Seq::new(vec![Held::new(N)], vec![Held::new(InferredType::Bool)], vec![Held::new(S)], ListForm::Values);
-    assert_eq!(seq.element_at(-1, &Unordered), S);
-    assert_eq!(format_type_shape(&seq.element_at(-2, &Unordered)), "Hopefully<Numeric|Bool>");
+    assert_eq!(format_type_shape(&InferredType::Sequence(seq.clone())), "Sequence<Numeric, String|Bool…>");
+    assert_eq!(format_type_shape(&seq.element_at(-1, &Unordered)), "Hopefully<Numeric|String|Bool>");
     assert_eq!(seq.element_at(0, &Unordered), N);
-    // Index 1 is a Bool of the rest or the String after none of it.
     assert_eq!(format_type_shape(&seq.element_at(1, &Unordered)), "Hopefully<String|Bool>");
 }
 
@@ -657,7 +657,7 @@ fn an_untyped_entry_that_can_give_a_list_opens_the_positions_after_it() {
     for var in ["$c", "$m2", "$k2", "$e2", "$sl2", "$pd2", "$sp2", "$lt2", "$g2"] {
         assert_eq!(at(&fa, var, row), "Hopefully<User|…>", "{var}");
     }
-    assert_eq!(at(&fa, "@m", row), "Sequence<unknown…, User>");
+    assert_eq!(at(&fa, "@m", row), "Sequence<(User|…)…>");
     assert_eq!(at(&fa, "$r", row), "Sequence<unknown…>");
     assert_eq!(at(&fa, "$r3", row), "unknown");
 }
