@@ -697,6 +697,12 @@ pub fn write_closed(
     // registry's.
     // TODO(shared-print): take and print shared lists as the wire's `Ref`s
     // so a shared value is one node. Owner: the solver port thread.
+    // Sized before the wire is made: making it is the cost the bound saves.
+    let size = base.expanded_nodes().saturating_add(value.map_or(0, InferredType::expanded_nodes));
+    if size > WRITE_SIZE_BOUND as u64 {
+        crate::util::ghost_stats::count("extend.native_too_big");
+        return None;
+    }
     let wire = |t: &InferredType| serde_json::to_value(t).ok();
     let bw = wire(base)?;
     let vw = match value {
@@ -714,11 +720,6 @@ pub fn write_closed(
 
 /// `write_closed` on the wire: the base, the value and the hops as JSON.
 fn lay_closed(bw: &Value, vw: Option<&Value>, hw: &Value, replaces: bool, bool_into_numeric: bool) -> Option<InferredType> {
-    let size = super::ty::expanded_size(bw).saturating_add(vw.map_or(0, super::ty::expanded_size));
-    if size > WRITE_SIZE_BOUND as u64 {
-        crate::util::ghost_stats::count("extend.native_too_big");
-        return None;
-    }
     let b = Ty::parse(bw).ok()?;
     let v = match vw {
         Some(v) => Some(Ty::parse(v).ok()?),
@@ -762,8 +763,9 @@ fn lay_closed(bw: &Value, vw: Option<&Value>, hw: &Value, replaces: bool, bool_i
     out.and_then(|t| t.to_inferred_named(None))
 }
 
-/// JSON nodes a closed write may take in (`write_closed`).
-const WRITE_SIZE_BOUND: usize = 1 << 16;
+/// Type nodes (`InferredType::expanded_nodes`) a closed write may take in
+/// (`write_closed`).
+const WRITE_SIZE_BOUND: usize = 1 << 14;
 
 /// The least solution of the frames' equations, per frame name, as engine
 /// types. `None` for a frame is the bottom (no value: the frame never ends).

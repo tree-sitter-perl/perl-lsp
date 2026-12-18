@@ -3904,6 +3904,72 @@ impl InferredType {
         self.holds_mark(NodeMark::Lazy)
     }
 
+    /// Nodes this value has written out as a tree, a shared list counted
+    /// at every place it stands (as the wire's `Ref`s expand); saturates.
+    /// Linear in the value as held: a shared list is sized once.
+    pub fn expanded_nodes(&self) -> u64 {
+        type Sizes = std::collections::HashMap<usize, u64, crate::model::witnesses::FixedState>;
+        fn held(h: &Held, sizes: &mut Sizes) -> u64 {
+            match h.term() {
+                InferredType::Rec(r) => {
+                    let defs = r.defs();
+                    if let Some(n) = sizes.get(&defs.addr()) {
+                        return *n;
+                    }
+                    sizes.insert(defs.addr(), 1);
+                    let n = defs.iter().fold(1u64, |n, d| n.saturating_add(go(d, sizes)));
+                    sizes.insert(defs.addr(), n);
+                    n
+                }
+                t => go(t, sizes),
+            }
+        }
+        fn go(t: &InferredType, sizes: &mut Sizes) -> u64 {
+            use InferredType as T;
+            1u64.saturating_add(with_stack_headroom(|| match t {
+                T::HashWithKeys { keys, rest, .. } => {
+                    let r = rest.as_ref().map_or(0, |r| held(&r.key, sizes).saturating_add(held(&r.value, sizes)));
+                    let k = match keys.nests().then(|| sizes.get(&keys.addr()).copied()).flatten() {
+                        Some(n) => n,
+                        None => {
+                            let n = keys.iter().filter_map(|(_, v)| v.as_ref()).fold(0u64, |n, s| n.saturating_add(1).saturating_add(held(s, sizes)));
+                            if keys.nests() {
+                                sizes.insert(keys.addr(), n);
+                            }
+                            n
+                        }
+                    };
+                    r.saturating_add(k)
+                }
+                T::Sequence(seq) => {
+                    let elems = seq.slots();
+                    match elems.nests().then(|| sizes.get(&elems.addr()).copied()).flatten() {
+                        Some(n) => n,
+                        None => {
+                            let n = elems.iter().fold(0u64, |n, s| n.saturating_add(held(s, sizes)));
+                            if elems.nests() {
+                                sizes.insert(elems.addr(), n);
+                            }
+                            n
+                        }
+                    }
+                }
+                T::Parametric(ParametricType::Instance { args, .. }) => args.iter().fold(0u64, |n, t| n.saturating_add(go(t, sizes))),
+                T::Union(arms) => arms.iter().fold(0u64, |n, t| n.saturating_add(go(t, sizes))),
+                T::Optional(t)
+                | T::Open(t)
+                | T::Hopefully(t)
+                | T::TypeConstraintOf(Some(t))
+                | T::Pending {
+                    so_far: Some(t), ..
+                } => go(t, sizes),
+                T::Branded { base, .. } => go(base, sizes),
+                _ => 0,
+            }))
+        }
+        go(self, &mut Sizes::default())
+    }
+
     fn any_node_in(
         &self,
         f: &mut dyn FnMut(&InferredType) -> bool,

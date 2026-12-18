@@ -121,31 +121,6 @@ pub fn expand_shared(v: &Value) -> Result<Value, TyErr> {
     top(v)
 }
 
-/// JSON nodes `expand_shared` would make of `v`, counted without making
-/// them (a shared list counts once per `Ref` to it); saturates.
-pub fn expanded_size(v: &Value) -> u64 {
-    fn go(v: &Value, depth: u32, table: &mut Vec<u64>) -> u64 {
-        match v {
-            Value::Object(m) if m.len() == 1 && m.contains_key("Def") && m["Def"].is_array() => {
-                let mut fresh = Vec::new();
-                let t: &mut Vec<u64> = if depth == 0 { &mut fresh } else { table };
-                let n = m["Def"].as_array().unwrap().iter().fold(1u64, |n, x| n.saturating_add(go(x, depth + 1, t)));
-                if depth != 0 {
-                    table.push(n);
-                }
-                n
-            }
-            Value::Object(m) if m.len() == 1 && m.contains_key("Ref") && m["Ref"].is_u64() => {
-                table.get(m["Ref"].as_u64().unwrap() as usize).copied().unwrap_or(1)
-            }
-            Value::Object(m) => m.values().fold(1u64, |n, x| n.saturating_add(go(x, depth, table))),
-            Value::Array(a) => a.iter().fold(1u64, |n, x| n.saturating_add(go(x, depth, table))),
-            _ => 1,
-        }
-    }
-    go(v, 0, &mut Vec::new())
-}
-
 fn list(v: &Value) -> Result<&Vec<Value>, TyErr> {
     v.as_array().ok_or_else(|| TyErr(format!("expected a list, got {v}")))
 }
