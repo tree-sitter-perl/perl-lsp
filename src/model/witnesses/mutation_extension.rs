@@ -230,9 +230,23 @@ pub(crate) fn extend_in_place(
     replaces: bool,
     order: &dyn crate::model::file_analysis::TypeOrder,
 ) -> bool {
+    // A value that never comes is never stored: the container the write
+    // would leave needs it (composites are strict,
+    // `InferredType::holds_never_part`), so nothing is left.
+    if let Some(never) = vtype.filter(|v| v.is_never() && !hops.is_empty()) {
+        let changed = !shape.is_never();
+        *shape = never.clone();
+        return changed;
+    }
     // Entered from deep inside a query chase, and its own frame is large in
     // a debug build.
-    crate::model::stack::with_stack_headroom(|| extend_on_stack(shape, hops, vtype, replaces, order))
+    let changed = crate::model::stack::with_stack_headroom(|| extend_on_stack(shape, hops, vtype, replaces, order));
+    // What the write built is strict too: a reorder can move a slot that may
+    // be missing to one proven present.
+    if changed && shape.holds_never_part() {
+        *shape = crate::model::file_analysis::join(shape, shape, order);
+    }
+    changed
 }
 
 /// Whether a write is an escape: it writes nothing named at its end, so it
@@ -258,6 +272,40 @@ fn untyped_slot(h: &Held) -> bool {
     !h.is_hoped() && *h.open() == InferredType::Unknown
 }
 
+/// The solver's answer in the registry's spelling, so one value has one
+/// spelling whichever side laid the write: `[unknown…]` is the `ArrayRef` a
+/// base spelled so (the solver reads `ArrayRef` as `[unknown…]`), and a
+/// union's arms fold through the registry's join (its arm order and merges).
+fn in_registry_spelling(base: &InferredType, t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+    use crate::model::file_analysis::join;
+    let mut spelled = false;
+    base.rewrite(&mut |x: &InferredType| { spelled |= *x == InferredType::ArrayRef; None }, &mut |_| None);
+    let any_list = InferredType::Sequence(Seq::new(vec![], vec![Held::new(InferredType::Unknown)], vec![], ListForm::Ref));
+    let refold = |x: &InferredType| match x {
+        InferredType::Union(arms) => arms.iter().cloned().reduce(|a, b| join(&a, &b, order)).filter(|j| j != x),
+        _ => None,
+    };
+    let mut post = |x: &InferredType| refold(x);
+    let mut pre = |x: &InferredType| (spelled && *x == any_list).then_some(InferredType::ArrayRef);
+    let t = t.rewrite(&mut pre, &mut post).unwrap_or(t);
+    refold(&t).unwrap_or(t)
+}
+
+/// Whether `t` names a pass, and every pass it names is an unknown the
+/// solver holds bare (`InferredType::holds_solver_name`, at any depth).
+fn names_only_held(t: &InferredType) -> bool {
+    let mut named = false;
+    let other = t.any_node(&mut |n| match n {
+        InferredType::Pending { pass, so_far: None, part } if part.is_empty() && super::solver::engine::solves(*pass) => {
+            named = true;
+            false
+        }
+        InferredType::Pending { .. } => true,
+        _ => false,
+    });
+    named && !other
+}
+
 fn extend_on_stack(
     shape: &mut InferredType,
     hops: &[WriteKey],
@@ -267,17 +315,29 @@ fn extend_on_stack(
 ) -> bool {
     use crate::model::file_analysis::join;
     let Some((first, rest)) = hops.split_first() else { return false };
-    // Values the solver holds by name added to a list splice or are one
-    // value as they solve: the add is a term the solver applies.
-    if matches!(hops.last(), Some(WriteKey::Append | WriteKey::Prepend | WriteKey::Extend | WriteKey::Insert))
-        && vtype.is_some_and(InferredType::holds_solver_name)
-    {
+    // A write on a value naming unknowns the solver holds is an operation
+    // on them, and values it holds by name added to a list splice or are
+    // one value as they solve: either way the write is a term the solver
+    // applies.
+    let spliced = matches!(hops.last(), Some(WriteKey::Append | WriteKey::Prepend | WriteKey::Extend | WriteKey::Insert))
+        && vtype.is_some_and(InferredType::holds_solver_name);
+    if spliced || names_only_held(shape) {
         *shape = super::solver::engine::mint_aux(
             shape.clone(),
             super::solver::engine::AuxOp::Extend { hops: hops.to_vec(), value: vtype.cloned(), replaces },
         );
         return true;
     }
+    // A write on a value nothing names is the solver's write.
+    if let Some(t) = super::solver::engine::write_closed(shape, hops, vtype, replaces, order) {
+        let t = in_registry_spelling(shape, t, order);
+        let changed = t != *shape;
+        *shape = t;
+        return changed;
+    }
+    // A value naming a pass the solver does not hold bare (one solved
+    // inside another, a part of one) keeps the rules below.
+    crate::util::ghost_stats::count("extend.native_pending");
     // What a write that may land on `old` leaves there.
     let any = |old: &InferredType| match vtype {
         Some(v) => join(old, v, order),
@@ -980,16 +1040,15 @@ pub(super) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
             ListForm::Ref,
             &crate::model::file_analysis::Unordered,
         )),
+        // A shift, pop or clear of nothing makes the list it edits, empty.
+        WriteKey::Shift | WriteKey::Pop | WriteKey::Clear => Some(InferredType::Sequence(Seq::tuple(Vec::<InferredType>::new().into(), ListForm::Ref))),
         // A computed subscript names no kind of container, and an edit of
         // a list or map that is not there makes nothing.
         WriteKey::Index(_)
         | WriteKey::Unknown
-        | WriteKey::Shift
-        | WriteKey::Pop
         | WriteKey::AnyEntry
         | WriteKey::Extend
         | WriteKey::Insert
-        | WriteKey::Clear
         | WriteKey::Merge
         | WriteKey::Reorder
         | WriteKey::Default(_) => None,

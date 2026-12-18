@@ -425,6 +425,7 @@ impl<'a> Builder<'a> {
             self.record_plugin_loads(name, node, invocant_node);
         }
 
+        self.record_setter_write(node);
         self.queue_children(node);
     }
 
@@ -646,6 +647,26 @@ impl<'a> Builder<'a> {
 
         self.record_literal_slot_writes(node);
         self.queue_children(node);
+    }
+
+    /// A call of a member by name with one argument (`$o->app($x)`) stores
+    /// that argument where the member's slot is kept, if the member is a
+    /// slot's accessor: the write is filed under the callable's name, and
+    /// only a declared accessor reads it (`slot_getter_return`), so a call
+    /// of any other method stores nothing anyone reads.
+    fn record_setter_write(&mut self, node: Node<'a>) {
+        let call = crate::cst::MethodCall::cast(node).expect("visit_method_call's node");
+        let Some(name) = call.method().filter(|m| m.is(Kind::Method) && m.elements().next().is_none()).and_then(|m| m.utf8_text(self.source).ok()) else {
+            return;
+        };
+        let crate::model::conventions::MethodToken::Bare(name) = crate::model::conventions::MethodToken::parse(name) else { return };
+        let name = name.to_string();
+        let args = self.extract_call_args(node);
+        let ([value], Some(invocant)) = (args.as_slice(), call.invocant()) else { return };
+        let value = *value;
+        self.emit_expr_witness(value);
+        let object = self.object_edge(invocant);
+        self.setter_writes.push((name, node_to_span(node), node_to_span(value), object));
     }
 
     /// A hash literal that becomes an object writes each of its pairs to

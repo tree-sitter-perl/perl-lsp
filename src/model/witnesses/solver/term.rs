@@ -645,7 +645,7 @@ fn show_node(t: &T) -> String {
 }
 
 /// `dispatch.rs::WriteKey`, serde JSON.
-fn write_hop(h: &Value, other: &mut BTreeMap<String, u64>) -> Hop {
+pub(super) fn write_hop(h: &Value, other: &mut BTreeMap<String, u64>) -> Hop {
     if let Some(k) = h.get("Hash").and_then(|k| k.as_str()) {
         return Hop::Hash(k.to_string());
     }
@@ -707,6 +707,7 @@ fn proj_step(v: &Value) -> PStep {
         Some("Element") => PStep::Element,
         Some("Values") => PStep::Values,
         Some("Defined") => PStep::Defined,
+        Some("Constructed") => PStep::Constructed,
         _ => PStep::Other(v.to_string()),
     }
 }

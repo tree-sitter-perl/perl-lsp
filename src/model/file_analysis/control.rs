@@ -672,14 +672,18 @@ impl<'v> JoinPlan<'v> {
         // A try it reaches joins its own arms (`try_joins`).
         for k in reached.into_iter().filter(|k| k.kind == ControlKind::Branch && contains(k.span, written)) {
             let entry = entry_point(k);
-            // The first arm starts where the test leaves the variable; each
-            // one written after another starts over from the entering value.
+            // The first arm starts where the test leaves the variable; the arm
+            // holding the write and each one after it start over from the
+            // entering value. A write in the test runs before every arm, so it
+            // starts none over: a start there would read the place from before
+            // the test, without the write, and stand on past a scope holding it.
             let first = k.arms.iter().map(|a| a.span.start).min();
+            let from_written_arm = |s: Point| k.arms.iter().any(|a| a.span.start <= s && contains(a.span, written));
             let mut lands: Vec<Point> = k
                 .arms
                 .iter()
                 .map(|a| a.span.start)
-                .filter(|&s| s > entry && Some(s) != first && contains(written_in, Span { start: s, end: s }))
+                .filter(|&s| s > entry && Some(s) != first && from_written_arm(s) && contains(written_in, Span { start: s, end: s }))
                 .collect();
             // A test written after what it guards runs first.
             if let Some(cond) = k.cond.filter(|cond| k.arms.iter().all(|a| a.span.end <= cond.start)) {
@@ -716,7 +720,10 @@ impl<'v> JoinPlan<'v> {
         let LoopParts { ix, body, step, heads, .. } = parts;
         let span = |a: usize| c.arms[a].span;
         let continues: Vec<JoinArm> = self.aimed(ix, LeaveKind::Continue).collect();
-        let first = heads[0];
+        // The value entering is read ahead of every land the loop makes:
+        // a C-style `for` with no test lands its step's entry before the
+        // body, and a read past it would come from the passes alone.
+        let first = step.map(|s| span(s).start).filter(|&s| s < heads[0]).unwrap_or(heads[0]);
         let mut head = vec![read(before(first))];
         let mut out = Vec::new();
         match step {
@@ -1001,8 +1008,14 @@ impl<'v> JoinPlan<'v> {
         match self.closing(c, a, writes).filter(|k| reached.len() < 64 && !reached.iter().any(|r| std::ptr::eq(*r, *k))) {
             // A branch's arm holding a write that gives no kind would carry
             // out the kind its test gave the place there: the arm comes out
-            // past the branch, as the place stands there.
-            Some(inner) if inner.kind == ControlKind::Branch && writes.kindless.is_some_and(|e| inner.arms.iter().any(|a| contains(a.span, e))) => {
+            // past the branch, as the place stands there. Not where the
+            // branch ends with `c` (an `elsif` closing the arm before it):
+            // past it stands the join of `c` itself.
+            Some(inner)
+                if inner.kind == ControlKind::Branch
+                    && past(inner.span) < past(c.span)
+                    && writes.kindless.is_some_and(|e| inner.arms.iter().any(|a| contains(a.span, e))) =>
+            {
                 if !self.leaves[ix] {
                     out.push(JoinArm { at: past(inner.span), arm: Some(a.span), untaken: None, gates: Vec::new(), mute: false })
                 }

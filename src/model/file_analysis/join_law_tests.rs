@@ -89,6 +89,12 @@ fn held(rng: &mut Rng, depth: usize, recs: &[InferredType], order: &dyn TypeOrde
 
 /// A value as a producer makes one: a shape's keys in any order written, a
 /// union as a join made it.
+/// A container as the registry builds one: holding a part that never has a
+/// value, it is that never (composites are strict, `holds_never_part`).
+fn built(t: InferredType, order: &dyn TypeOrder) -> InferredType {
+    if t.holds_never_part() { join(&t, &t, order) } else { t }
+}
+
 fn value(rng: &mut Rng, depth: usize, recs: &[InferredType], order: &dyn TypeOrder) -> InferredType {
     use InferredType as T;
     if depth == 0 {
@@ -107,13 +113,13 @@ fn value(rng: &mut Rng, depth: usize, recs: &[InferredType], order: &dyn TypeOrd
                 key: Held::new(if rng.below(2) == 0 { T::String } else { T::Numeric }),
                 value: held(rng, depth - 1, recs, order),
             });
-            T::HashWithKeys { keys: SharedKeys::in_order(keys), rest, form: form(rng) }
+            built(T::HashWithKeys { keys: SharedKeys::in_order(keys), rest, form: form(rng) }, order)
         }
         3..=5 => {
             let mut part = |n: usize| (0..rng.below(n)).map(|_| held(rng, depth - 1, recs, order)).collect::<Vec<_>>();
             let (prefix, rest) = (part(3), part(3));
             let suffix = if rest.is_empty() { Vec::new() } else { part(2) };
-            T::Sequence(Seq::new(prefix, rest, suffix, form(rng)))
+            built(T::Sequence(Seq::new(prefix, rest, suffix, form(rng))), order)
         }
         // Past the cap as often as under it.
         6..=7 => {
@@ -316,13 +322,27 @@ fn writes_laid_are_monotone(writes: &[WriteKey], reading: Reading) -> String {
         // reads the one as the other). On meanings `x|…` admits anything, as
         // the top does; on hints it shows `x`, and `x ⊔ unknown = x|…` puts
         // the untyped value below every open one.
+        // A union is read as its arms joined, at every level: under classes
+        // `A|C` with `C` an `A` is `A`, however the value came to spell it.
         let norm = |t: &InferredType| {
             let mut pre = |t: &InferredType| match t {
                 InferredType::ArrayRef => Some(InferredType::Sequence(Seq::new(vec![], vec![Held::new(InferredType::Unknown)], vec![], ListForm::Ref))),
                 InferredType::Open(_) if reading == Reading::Meanings => Some(InferredType::Unknown),
                 _ => None,
             };
-            t.rewrite(&mut pre, &mut |_| None).unwrap_or_else(|| t.clone())
+            // On meanings `HashRef` is a reference to any hash, so it stands
+            // above every keyed shape of that form (the solver's join drops
+            // them under it; the registry's keeps them for the keys a hint
+            // shows).
+            let mut post = |t: &InferredType| match t {
+                InferredType::Union(arms) => {
+                    let any_hash = reading == Reading::Meanings && arms.iter().any(|a| *a == InferredType::HashRef);
+                    let kept = arms.iter().filter(|a| !(any_hash && matches!(a, InferredType::HashWithKeys { form: ListForm::Ref, .. })));
+                    kept.cloned().reduce(|a, b| join(&a, &b, order)).filter(|j| j != t)
+                }
+                _ => None,
+            };
+            t.rewrite(&mut pre, &mut post).unwrap_or_else(|| t.clone())
         };
         let le = |x: &InferredType, y: &InferredType| {
             let y_meant = norm(y);
