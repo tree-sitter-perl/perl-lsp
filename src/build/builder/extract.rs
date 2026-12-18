@@ -208,7 +208,9 @@ impl<'a> Builder<'a> {
     /// `for (@rows)`, `shift @q`) hands it to a second name, which may write
     /// it: an escape of what it copies, `key` and `path` below `var_text`.
     /// It holds from the start of the read, so the copy itself reads the
-    /// opened value, as a variable's copy does.
+    /// opened value, as a variable's copy does; a read that runs before a
+    /// write holding it (`push @a, [@a]`) copies before that write, so its
+    /// escape lands where the write's expression starts.
     pub(super) fn record_copy_out(
         &mut self,
         var_text: String,
@@ -232,7 +234,7 @@ impl<'a> Builder<'a> {
         if !self.first_escape_at((binding, hops), node) {
             return;
         }
-        let at = node.start_position();
+        let at = self.write_run_before(node).map_or(node.start_position(), |s| s.start);
         self.key_writes.push(crate::model::file_analysis::KeyWrite {
             var_text: var_text.clone(),
             key,

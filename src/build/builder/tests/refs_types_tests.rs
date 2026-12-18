@@ -2557,3 +2557,14 @@ fn a_nested_anonymous_sub_returns_for_itself() {
     let ty = fa.inferred_type_via_bag("$r", Point::new(2, 0));
     assert_eq!(ty, Some(InferredType::Numeric));
 }
+
+/// A push's values are read before it lands, a read nested in a value
+/// included: `push @a, [@a]` copies `@a` as it was, not through the push
+/// it feeds (that read closed to Never).
+#[test]
+fn a_push_reads_a_container_nested_in_its_value_before_it_edits() {
+    let src = "sub t { my @a = (1); push @a, [@a]; return \\@a }\n";
+    let fa = build_fa(src);
+    let t = fa.sub_return_type_at_arity("t", None).expect("typed");
+    assert_eq!(format_type_shape(&t), "Sequence<Numeric, Sequence<Numeric>>");
+}
