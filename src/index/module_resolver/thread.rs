@@ -351,7 +351,7 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
 /// what exports and inheritance a session may walk before anyone asks.
 /// `returned`: under `PERL_LSP_EAGER_DEPS`, the classes the providers'
 /// callables return (`inc.rs::returned_classes`); otherwise empty, and a
-/// read that reaches a returned class asks it (`ModuleIndex::settled`).
+/// read that reaches a returned class asks it (`ModuleIndex::get_cached`).
 fn descent(providers: &[Arc<CachedModule>], returned: Vec<String>, prefetch: bool) -> Vec<Ask> {
     use crate::model::file_analysis::InferredType;
     let mut asks: Vec<String> = returned;
