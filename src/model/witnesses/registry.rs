@@ -1969,6 +1969,24 @@ fn fan_out_name(key: &FanOutKey) -> Option<crate::model::file_analysis::DefName>
 }
 
 impl QueryState {
+    /// The remembered answers a fresh query computes the same: clean, and
+    /// naming no unknown but a stored system's free ones.
+    /// The memo, kept to the answers any fresh run computes the same: clean,
+    /// naming no unknown but the free ones.
+    fn take_clean_memo(&mut self) -> super::QueryMap<PathMemoKey, MemoEntry> {
+        let mut m = std::mem::take(&mut self.memo);
+        m.retain(|_, e| e.2 == Taint::CLEAN && match &*e.0 {
+            ReducedValue::Type(t) => t.passes_named().iter().all(|p| super::solver::engine::is_free(*p)),
+            _ => true,
+        });
+        m
+    }
+
+    fn seed_memo(&mut self, entries: super::QueryMap<PathMemoKey, MemoEntry>) {
+        debug_assert!(self.memo.is_empty());
+        self.memo = entries;
+    }
+
     /// `f`, and whether a join it read went silent.
     fn noting_silenced<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> (T, bool) {
         let outer = std::mem::take(&mut self.silenced);
@@ -5335,7 +5353,23 @@ impl ReducerRegistry {
             let truncations_before = query_rec_truncations();
             // A stored system for this key answers it with the asker's own
             // receiver, arguments and index: no decode, no chase of the file.
+            let full = crate::util::ghost_stats::timed(
+                "consult.bag_present", || idx.bag_present(cached));
+            if std::ptr::eq(bag, &full.witnesses) {
+                // Self: the reducers above already tried this bag.
+                // Not an answer about the candidate, so nothing to
+                // remember either.
+                continue;
+            }
             let stored_key = stored::key_of(idx, &cached.path, q, ladder);
+            // A key asked for the first time is solved once to the file's
+            // edge and kept; this ask and every later one read that row.
+            if let Some(sk) = stored_key.as_ref().filter(|k| stored::reserve(k)) {
+                crate::util::ghost_stats::timed("consult.stored_record", || {
+                    let row = self.residual_row(&full, q, ladder);
+                    stored::record(sk.clone(), row);
+                });
+            }
             if let Some(sys) = stored_key.as_ref().and_then(stored::system_for) {
                 if let Some(v) = crate::util::ghost_stats::timed("consult.stored", || self.answer_stored(q, ladder, state, &sys)) {
                     crate::util::ghost_stats::count("consult.stored_answer");
@@ -5347,14 +5381,6 @@ impl ReducerRegistry {
                     }
                 }
                 crate::util::ghost_stats::count("consult.stored_unanswered");
-            }
-            let full = crate::util::ghost_stats::timed(
-                "consult.bag_present", || idx.bag_present(cached));
-            if std::ptr::eq(bag, &full.witnesses) {
-                // Self: the reducers above already tried this bag.
-                // Not an answer about the candidate, so nothing to
-                // remember either.
-                continue;
             }
             // The walk in a frame of its own, so what it records can be
             // remembered with its answer (`session::CandidateAnswer`).
@@ -5527,12 +5553,6 @@ impl ReducerRegistry {
                         eprintln!("RESID\t{tag}\targs={has_args}\t{:?}\trecv={:?}\tconc={:?}\tbare={:?}", q.attachment, q.receiver(), v, bare);
                     }
                     TMP_IN_CENSUS.with(|c| c.set(false));
-                }
-                if let Some(sk) = stored_key.filter(|k| stored::system_for(k).is_none()) {
-                    crate::util::ghost_stats::timed("consult.stored_record", || {
-                        let row = self.residual_row(&full, q, ladder);
-                        stored::record(sk, row);
-                    });
                 }
                 crate::util::ghost_stats::count(if v == ReducedValue::None {
                     "moc.provider_no_answer"
@@ -7884,6 +7904,21 @@ impl ReducerRegistry {
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
             })
         });
+        // Under an index that holds its exits, a method no class here
+        // answers is the call's exit, not the member's: the reader's own
+        // dispatch then runs what follows the lookup (overrides, the
+        // constructor's class, the invocant settled), as it would here.
+        if let (Callee::Method { .. }, Some(InferredType::Pending { pass, so_far: None, part })) = (callee, &found) {
+            let exit = part.is_empty()
+                && q.context.is_some_and(|c| c.index.holds_exits())
+                && super::solver::engine::aux_of(*pass).is_some_and(|a| matches!(&a.op, super::solver::engine::AuxOp::Ask(ask) if matches!(&ask.question,
+                    super::solver::engine::Question::Call(_) | super::solver::engine::Question::Read(WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }))));
+            if exit {
+                super::solver::engine::forget_aux(&[*pass]);
+                let question = super::solver::engine::Question::Call(callee.clone());
+                return Some(hold_exit(question, recv, arg_types, demand));
+            }
+        }
         let found = match callee {
             Callee::Method { name, lookup: Lookup::Receiver, .. } => self.with_overrides(bag, q, state, found, name, &recv, arity, demand, &arg_types),
             _ => found,
@@ -9133,11 +9168,19 @@ impl ReducerRegistry {
             .with_receiver(q.receiver().is_some().then(|| eng::free(0)))
             .with_args(super::reducers::CallArgs::passed_args(frees, q.arity_hint()))
             .with_context(Some(&ctx));
-        // TMP spike: one residual memo per file (TMP_STORED_SHARE).
+        // The answers one residual run computed that a fresh run computes
+        // the same (clean, naming no unknown but the free ones) seed the
+        // next run of the same file (TMP_STORED_SHARE).
         let share = std::env::var_os("TMP_STORED_SHARE").is_some();
-        let mut own = if share { stored::take_state(full.origin().map(|p| p.to_path_buf())) } else { QueryState::new() };
+        let mut own = QueryState::new();
+        let file = full.origin().map(|p| p.to_path_buf());
+        if share {
+            own.seed_memo(stored::clean_entries(&file));
+        }
         let raw = (*self.query_rec(&full.witnesses, &free_q, &mut own)).clone();
-        if share { stored::put_state(full.origin().map(|p| p.to_path_buf()), own); }
+        if share {
+            stored::keep_clean(file, own.take_clean_memo());
+        }
         let row = match &raw {
             ReducedValue::Type(t) => match super::solver::stored::store(t) {
                 Ok(sys) => stored::Row::System(std::sync::Arc::new(sys)),
@@ -9161,7 +9204,7 @@ impl ReducerRegistry {
     fn answer_stored(&self, q: &ReducerQuery, ladder: &ClassLadder, state: &mut QueryState, row: &stored::Row) -> Option<ReducedValue> {
         let sys = match row {
             stored::Row::Nothing => return Some(ReducedValue::None),
-            stored::Row::Decode(_) => return None,
+            stored::Row::Decode(_) | stored::Row::Recording => return None,
             stored::Row::System(sys) => sys,
         };
         let t = super::solver::stored::load(sys)?;
@@ -9276,6 +9319,26 @@ impl ReducerRegistry {
             if !none_now.is_empty() {
                 nothing.extend(none_now);
                 continue;
+            }
+            if closed.is_empty() && !nothing.is_empty() {
+                // No answer is the join's identity, as the registry's folds
+                // drop an arm that answers nothing: an arm of it goes. An
+                // optional or a hope of it is none: the undef beside it is
+                // no proof the value is undef.
+                let is_nothing = |x: &InferredType| matches!(x, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && nothing.contains(pass));
+                let order = class_order(q);
+                t = eng::rewrite_system(&t, &|n| match n {
+                    InferredType::Union(arms) if arms.iter().any(is_nothing) => {
+                        let rest: Vec<InferredType> = arms.iter().filter(|a| !is_nothing(a)).cloned().collect();
+                        Some(match crate::model::file_analysis::join_all(&rest, order) {
+                            Some(j) => j,
+                            None => arms.iter().find(|a| is_nothing(a)).cloned().unwrap_or(InferredType::Never),
+                        })
+                    }
+                    InferredType::Optional(inner) if is_nothing(inner) => Some((**inner).clone()),
+                    InferredType::Hopefully(inner) if is_nothing(inner) => Some((**inner).clone()),
+                    _ => None,
+                });
             }
             if closed.is_empty() {
                 if matches!(&t, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && nothing.contains(pass)) {
@@ -9634,6 +9697,8 @@ mod stored {
         /// The file answers nothing for the key, whatever is passed.
         Nothing,
         Decode(Unstorable),
+        /// Being solved by another ask: read the file the old way meanwhile.
+        Recording,
     }
 
     static ROWS: std::sync::LazyLock<Mutex<HashMap<Key, Row>>> = std::sync::LazyLock::new(Default::default);
@@ -9663,24 +9728,47 @@ mod stored {
     }
 
     thread_local! {
-        static STATES: std::cell::RefCell<HashMap<Option<std::path::PathBuf>, super::QueryState>> = Default::default();
+        // Never dropped: an entry's drop may read thread-locals already
+        // gone when the thread ends.
+        static CLEAN: std::cell::RefCell<std::mem::ManuallyDrop<HashMap<Option<std::path::PathBuf>, crate::model::witnesses::QueryMap<super::PathMemoKey, super::MemoEntry>>>> = Default::default();
     }
 
-    pub(super) fn take_state(p: Option<std::path::PathBuf>) -> super::QueryState {
-        STATES.with(|s| s.borrow_mut().remove(&p)).unwrap_or_else(super::QueryState::new)
+    /// Taken, not copied: a nested run of the same file starts empty.
+    pub(super) fn clean_entries(p: &Option<std::path::PathBuf>) -> crate::model::witnesses::QueryMap<super::PathMemoKey, super::MemoEntry> {
+        CLEAN.with(|c| c.borrow_mut().remove(p).unwrap_or_default())
     }
 
-    pub(super) fn put_state(p: Option<std::path::PathBuf>, st: super::QueryState) {
-        STATES.with(|s| s.borrow_mut().insert(p, st));
+    /// Back after the run; a nested run's map kept meanwhile is merged in.
+    pub(super) fn keep_clean(p: Option<std::path::PathBuf>, mut entries: crate::model::witnesses::QueryMap<super::PathMemoKey, super::MemoEntry>) {
+        CLEAN.with(|c| {
+            let mut c = c.borrow_mut();
+            if let Some(nested) = c.remove(&p) {
+                for (k, e) in nested {
+                    entries.entry(k).or_insert(e);
+                }
+            }
+            c.insert(p, entries);
+        });
     }
 
     pub(super) fn system_for(k: &Key) -> Option<Row> {
         ROWS.lock().ok()?.get(k).cloned()
     }
 
+    /// Whether this ask is the one to solve `k`: true once per key.
+    pub(super) fn reserve(k: &Key) -> bool {
+        let Ok(mut rows) = ROWS.lock() else { return false };
+        if rows.contains_key(k) {
+            return false;
+        }
+        rows.insert(k.clone(), Row::Recording);
+        true
+    }
+
     pub(super) fn record(k: Key, row: Row) {
         if let Ok(mut rows) = ROWS.lock() {
-            rows.entry(k).or_insert(row);
+            rows.insert(k, row);
         }
     }
 }
+
