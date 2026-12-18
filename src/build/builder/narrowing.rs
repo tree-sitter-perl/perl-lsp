@@ -1548,6 +1548,7 @@ impl<'a> Builder<'a> {
         reassigns: bool,
     ) {
         let scope = self.scope_of(site);
+        if std::env::var_os("TMP_FLOW").is_some() { eprintln!("FLOW {name} at={at:?} src={source:?} {extraction:?}"); }
         // The write's reset marker, idempotent with the walk's own — the two
         // lanes agree on every write site by construction.
         self.push_reset_marker(name.clone(), scope, at);

@@ -582,10 +582,10 @@ impl WitnessPayload {
             | WitnessPayload::Unbind
             | WitnessPayload::InferredType(_)
             | WitnessPayload::Composite(_)
-            | WitnessPayload::Observation(_) => true,
+            | WitnessPayload::Observation(_)
+            | WitnessPayload::Projected { .. } => true,
             WitnessPayload::ReturnExpr(_)
             | WitnessPayload::Used { .. }
-            | WitnessPayload::Projected { .. }
             | WitnessPayload::Invoke { .. }
             | WitnessPayload::Tuple(_)
             | WitnessPayload::Extend(_)

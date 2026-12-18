@@ -3965,7 +3965,8 @@ impl ReducerRegistry {
         let tr = TMP_TRACE.with(|t| { if t.get() == 0 && std::env::var_os("TMP_TRACE_ALL").is_some() { t.set(1) } t.get() });
         if tr > 0 {
             TMP_TRACE.with(|t| t.set(tr + 1));
-            eprintln!("{:w$}> {:?} recv={:?} args={:?}", "", q.attachment, q.keyed().receiver, q.keyed().args, w = (tr as usize) * 2);
+            eprintln!("{:w$}> {:?} pt={:?} recv={:?} args={:?}", "", q.attachment, q.point().map(|p| (p.at.row, p.at.column, p.skips.map(|s| (s.start.column, s.end.column)))), q.keyed().receiver, q.keyed().args, w = (tr as usize) * 2);
+            if matches!(q.attachment, WitnessAttachment::Place(_)) { for w0 in bag.iter_attachment(&q.attachment) { eprintln!("{:w$}  W {:?} {:?}", "", (w0.span.start.row, w0.span.start.column, w0.span.end.column), format!("{:?}", w0.payload).chars().take(160).collect::<String>(), w = (tr as usize) * 2); } }
         }
         let v = crate::model::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, q, state));
         if tr > 0 {
@@ -5408,6 +5409,24 @@ impl ReducerRegistry {
                                                 if super::mutation_extension::takes_writes(&shape) { super::mutation_extension::extend_in_place(&mut shape, hops, value.as_ref(), *replaces, class_order(&free_q)); }
                                                 shape
                                             }
+                                            // A call on a value the binders closed is the
+                                            // registry's dispatch, as a send's case is.
+                                            super::solver::engine::AuxOp::Send(call)
+                                                if call.bag == (&full.witnesses as *const WitnessBag as usize)
+                                                    && call.args.iter().all(|a| a.passes_named().is_empty()) =>
+                                            {
+                                                // Its cases are the registry's dispatch per
+                                                // class, joined by the solver's send rule.
+                                                const ONE: u32 = (1 << 29) - 2;
+                                                let me = InferredType::Pending { pass: k, so_far: None, part: Default::default() };
+                                                match probe.fill_sends(self, &full.witnesses, ONE, &me, q) {
+                                                    Ok(()) => match super::solver::engine::solve_frame(ONE, &me, &|_| None) {
+                                                        Ok((_, auxes)) => auxes.into_iter().find(|(n, _)| *n == k).and_then(|(_, v)| v).unwrap_or(InferredType::Never),
+                                                        Err(_) => continue,
+                                                    },
+                                                    Err(_) => continue,
+                                                }
+                                            }
                                             _ => continue,
                                         };
                                         if std::env::var("TMP_INSTDUMP").is_ok_and(|n| format!("{:?}", q.attachment).contains(&format!("name: \"{n}\""))) { eprintln!("CLOSE x{} {:?} @ {:?} => {:?}", k - super::solver::engine::AUX_BASE, a.op, a.base, v); }
@@ -5974,7 +5993,13 @@ impl ReducerRegistry {
         // A variable's fact made in a nested block is a region that ends
         // with the block: past it, the fact is not there at all.
         if let Some(p) = q.attachment.is_temporal().then(|| q.point()).flatten() {
-            raw.retain(|w| super::reaches(w, p.at) && !p.skips_site(w.span.start));
+            // A write past the point is not the value there: a payload the
+            // window decides by position (`is_windowed`) is never read past it.
+            raw.retain(|w| {
+                super::reaches(w, p.at)
+                    && !p.skips_site(w.span.start)
+                    && (std::env::var_os("TMP_NOFILT").is_some() || !(w.span.start == w.span.end && w.payload.is_windowed() && !p.reaches(w.span.start)))
+            });
         }
         let sole = raw.len() == 1;
         self.materialize_raw(bag, q, state, raw, sole)
@@ -9312,6 +9337,9 @@ impl ReducerRegistry {
 /// operand holds, when it holds exactly one.
 fn ref_tag_names(operand: &InferredType) -> Option<Box<InferredType>> {
     match operand.so_far().receiver_arms() {
+        // The invocant's class is still the invocant's: `ref $self` names
+        // whatever class the call was made on.
+        [InferredType::FirstParam { package }] => Some(Box::new(InferredType::FirstParam { package: package.clone() })),
         [one] => one.class_name().map(|c| Box::new(InferredType::branded(InferredType::ClassName(c.to_string()), one.class_marks()))),
         _ => None,
     }
