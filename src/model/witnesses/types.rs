@@ -1153,6 +1153,12 @@ pub enum OneValueKind {
     Numeric,
     String,
     Bool,
+    /// A number, or undef where the builtin finds nothing (`pos` with no
+    /// match, `fileno` of a closed handle, a `getpw*` lookup that misses).
+    NumericOrUndef,
+    /// A string, or undef at the end or on failure (`readline` at EOF,
+    /// `readlink`, `substr` past the end, `readdir` exhausted).
+    StringOrUndef,
 }
 
 impl OneValueKind {
@@ -1162,6 +1168,8 @@ impl OneValueKind {
             OneValueKind::Numeric => InferredType::Numeric,
             OneValueKind::String => InferredType::String,
             OneValueKind::Bool => InferredType::Bool,
+            OneValueKind::NumericOrUndef => InferredType::Optional(Box::new(InferredType::Numeric)),
+            OneValueKind::StringOrUndef => InferredType::Optional(Box::new(InferredType::String)),
         }
     }
 }

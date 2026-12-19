@@ -771,6 +771,27 @@ sub g {
 }
 
 #[test]
+fn defined_guard_on_open_value_is_no_verdict() {
+    // A string or number use reads an open value as `String|…`/`Numeric|…`;
+    // the `…` may still be undef, so neither guard is decided.
+    let src = r#"
+package Main;
+sub g {
+    my ($c) = @_;
+    my $out = $c;
+    my $y = $out . "a";
+    if (!defined($out)) { return 1; }
+    my $z = $c + 1;
+    return 2 unless defined $c;
+    return 3;
+}
+1;
+"#;
+    let diags = guard_diags(src);
+    assert!(diags.is_empty(), "an open value proves nothing: {:?}", diags);
+}
+
+#[test]
 fn d3_isa_redundant_same_and_subclass() {
     let src = r#"
 package Base;
