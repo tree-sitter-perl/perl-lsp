@@ -3433,6 +3433,31 @@ fn a_parent_call_in_a_stored_system_hands_its_receiver_on() {
     }
 }
 
+/// A constructor that stores itself in its own slot after writes laid in a
+/// loop (XML::Twig's `new`: `$self->{twig} = $self`) answers its class
+/// through a stored row as through the file.
+#[test]
+fn a_self_store_after_loop_writes_answers_with_rows_on() {
+    let tw = parse_source_to_cached(
+        "package Tw;\nsub new { my ($class) = @_; my $self = bless {}, $class; $self->{h} = 1; foreach my $tag (@tags) { $self->{k}->{$tag} = 1; } $self->{twig} = $self; }\n1;\n",
+        "Tw",
+    );
+    for rows in [false, true] {
+        let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
+        let idx = if rows { index_keeping_rows_in(Arc::clone(&kept)) } else { ModuleIndex::new_for_test() };
+        idx.register_workspace_module(tw.path.to_path_buf(), Arc::clone(&tw.analysis));
+        let src = "use Tw;\nmy $t = Tw->new;\n1;\n";
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let fa = crate::build::builder::build(&tree, src.as_bytes());
+        for _ in 0..2 {
+            let t = fa.inferred_type_via_bag_ctx("$t", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
+            assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("Tw"), "rows {rows}: {t:?}");
+        }
+    }
+}
+
 /// A plugin's contract over the receiver (dbic.rhai: `all` in list demand
 /// is `ListOf(RowOf(Receiver))`) is kept in the row as the contract, never
 /// applied to the free receiver, and the reader applies it to the receiver
