@@ -4489,6 +4489,22 @@ fn a_ref_of_a_loop_value_spells_its_class() {
     }
 }
 
+/// A list op over a loop-written value is a solver step: `grep` over
+/// `keys` of a slot the loop writes reads a list whichever question is
+/// asked first.
+#[test]
+fn a_list_op_over_a_loop_value_reads_a_list_in_any_order() {
+    let src = "package Y;\nsub like {\n  my ($arg, $re) = @_;\n  while ($re) {\n    my @exports  = keys %{ $arg->{c} };\n    my @matching = grep { $_ =~ $re } @exports;\n    push @{ $arg->{i} }, [ @matching ];\n  }\n  1;\n}\n1;\n";
+    let alone = build_fa_from_source(src);
+    let first = alone.inferred_type_via_bag("@matching", Point::new(6, 24)).expect("typed alone");
+    let after = build_fa_from_source(src);
+    let _ = after.inferred_type_via_bag("$arg", Point::new(6, 14));
+    let _ = after.inferred_type_via_bag("@exports", Point::new(5, 40));
+    let second = after.inferred_type_via_bag("@matching", Point::new(6, 24)).expect("typed after");
+    assert!(matches!(first.without_hope(), InferredType::Sequence(_)), "not a list: {first:?}");
+    assert_eq!(first, second);
+}
+
 /// A bare sigil completes Perl's own variables too (`perlvar`), in the forms
 /// that sigil takes them, as the built-in tier below the file's own: `$`
 /// offers `$_`, `$ENV{` and `$ARGV[`; `@` offers `@ARGV` and the slice
