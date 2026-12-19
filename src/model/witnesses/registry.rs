@@ -7126,9 +7126,17 @@ impl ReducerRegistry {
             true => recv.clone(),
             false => None,
         };
+        // A lookup that never reads the receiver (`$self->Parent::m`,
+        // `SUPER::m`) hands it on as it hands on an argument: a name the
+        // solver holds stays a name, so the callee's `$self` is the
+        // receiver as passed (a stored system's free receiver among them).
+        let hands_on = matches!(callee, Callee::Method { lookup: Lookup::Named(_) | Lookup::Super { .. }, .. });
         let recv = match held_receiver {
             true => None,
-            false => recv.map(|t| t.into_so_far().into_invocant()),
+            false => recv.map(|t| match hands_on {
+                true => so_far_keeping_held(t, class_order(q)).into_invocant(),
+                false => t.into_so_far().into_invocant(),
+            }),
         };
         // Positional argument types up to the first spread; an operand that
         // types nothing holds its position as `Unknown`. A named argument
