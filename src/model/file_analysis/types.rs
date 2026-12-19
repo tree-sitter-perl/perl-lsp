@@ -2286,6 +2286,9 @@ impl InferredType {
     pub fn marks(&self) -> &[Mark] {
         match self {
             InferredType::Branded { marks, .. } => marks,
+            // a value that may also be one nothing types carries the marks
+            // of the instance it names (`Route<controller=x>|…`)
+            InferredType::Open(known) => known.marks(),
             _ => &[],
         }
     }
