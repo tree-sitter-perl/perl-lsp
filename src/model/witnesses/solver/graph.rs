@@ -697,6 +697,9 @@ pub struct Core {
     /// dead entries (`seal`).
     join2_memo: HashMap<(N, N), N>,
     read_memo: HashMap<(N, Step), N>,
+    /// Per write cell and value: whether the value is the write's own
+    /// result (`names_its_write`).
+    self_written: HashMap<(N, N), bool>,
     ext_memo: HashMap<(N, Vec<Step>, N), N>,
     when_memo: HashMap<(N, Guard, N), N>,
     atom_memo: HashMap<String, N>,
@@ -1435,6 +1438,7 @@ impl Core {
             join_memo: HashMap::default(),
             join2_memo: HashMap::default(),
             read_memo: HashMap::default(),
+            self_written: HashMap::default(),
             ext_memo: HashMap::default(),
             when_memo: HashMap::default(),
             atom_memo: HashMap::default(),
@@ -1629,6 +1633,46 @@ impl Core {
                 _ => {}
             }
         }
+    }
+
+    /// Whether the value `v` in the write cell `w` is `w`'s own
+    /// result (that name, through aliases and joins), by the equations
+    /// (never by values, so it is a constant of the system). `$n->{tail} =
+    /// $n` stores the container that already exists: the write is laid at
+    /// once and the slot is the container (μ).
+    /// A WIDENING, not the least solution: a list built as a push of a call
+    /// that never returns (`sub tree { [1, tree()] }`) gets the μ too,
+    /// where the least solution has no value.
+    fn names_its_write(&mut self, w: N, v: N) -> bool {
+        let w = self.resolve(w);
+        if let Some(&b) = self.self_written.get(&(w, v)) {
+            return b;
+        }
+        let mut seen: HashSet<N> = HashSet::default();
+        let mut stack = vec![v];
+        let mut found = false;
+        let mut unbuilt = false;
+        while let Some(n) = stack.pop() {
+            let n = self.resolve(n);
+            if n == w {
+                found = true;
+                break;
+            }
+            // the value IS the container (the name, or a join that holds
+            // it), not a part read off it or a value built from it
+            if seen.insert(n) {
+                match &self.ops[n as usize] {
+                    Op::Join(set) => stack.extend(set.iter().copied()),
+                    Op::Hole => unbuilt = true,
+                    _ => {}
+                }
+            }
+        }
+        // a name whose equation is not built yet answers later, as built
+        if found || !unbuilt {
+            self.self_written.insert((w, v), found);
+        }
+        found
     }
 
     pub fn resolve(&self, mut n: N) -> N {
@@ -1953,6 +1997,12 @@ impl Core {
     /// bottom; a maybe key or a repeated part whose value is bottom is not
     /// there (a repeated part then repeats zero times). Bottom never sits
     /// in a slot.
+    // TODO(self-literal-slot): a literal slot that is the literal's own
+    // result (`sub f { { next => f() } }`) stays strict, so it reads no
+    // value where the same shape written (`[1, f()]` as a push) reads μ by
+    // `names_its_write`. Laying it at once broke the join law over
+    // recursions (join_law_tests, one in 4000). Owner: the term-algebra
+    // thread, with Lean.
     fn ctor_val(&mut self, vals: &[Val], arm: Arm) -> Val {
         let arm = match arm {
             Arm::Hash { form, keys, rest } => {
@@ -2063,17 +2113,23 @@ impl Core {
                 acc
             }
             Op::Extend(b, path, v) => {
-                // a write happens once its value exists
-                if v != self.novalue && self.cur(vals, v).is_bottom() {
+                // a write happens once its value exists; a value that names
+                // the write's own result is the container, which exists as
+                // the base does (read before the write lands): laid at once,
+                // and never without its base
+                if v != self.novalue && self.cur(vals, v).is_bottom() && !self.names_its_write(c, v) {
                     return Val::default();
                 }
                 let bv = self.cur(vals, b);
+                if bv.is_bottom() && v != self.novalue && self.names_its_write(c, v) {
+                    return Val::default();
+                }
                 let bv = self.opened(vals, bv);
                 self.lay(vals, bv, &path, v, &Site { e: c, pi: vec![] })
             }
             Op::Below(site) => {
                 let (b, path, v) = self.sites[&site.e].clone();
-                if v != self.novalue && self.cur(vals, v).is_bottom() {
+                if v != self.novalue && self.cur(vals, v).is_bottom() && !self.names_its_write(site.e, v) {
                     return Val::default();
                 }
                 let bv = self.at(vals, b, &site.pi);
@@ -4302,8 +4358,21 @@ impl Store {
         let mut queue: Vec<usize> = Vec::new();
         // node i's arms are waiting[arm_base[i]..]
         let mut arm_base: Vec<usize> = Vec::with_capacity(order.len());
+        // the writes laid with a slot that is themselves, by their equations
+        let own: Vec<bool> = order
+            .iter()
+            .map(|&n| match self.core.ops[n as usize].clone() {
+                Op::Extend(_, _, v) => self.core.names_its_write(n, v),
+                Op::Below(site) => {
+                    let v = self.core.sites[&site.e].2;
+                    self.core.names_its_write(site.e, v)
+                }
+                _ => false,
+            })
+            .collect();
         for (i, n) in order.iter().enumerate() {
             let v = &vals[n];
+            let own = own[i];
             if v.open || v.abs != Abs::Proven {
                 if !inhabited[i] {
                     inhabited[i] = true;
@@ -4314,9 +4383,14 @@ impl Store {
             for (ai, a) in v.arms.iter().enumerate() {
                 let w = waiting.len();
                 let mut count = 0usize;
+                // A slot a write laid with its own container exists as the
+                // value does: heap cycles are values (Methods.lean site
+                // atoms), so only the other slots decide.
                 let mut watch = |d: usize| {
-                    watchers[d].push(w);
-                    count += 1;
+                    if !(own && d == i) {
+                        watchers[d].push(w);
+                        count += 1;
+                    }
                 };
                 match a {
                     Arm::Hash { keys, .. } => keys.iter().for_each(|(_, s)| watch(ids[&res(self, s.n)])),
