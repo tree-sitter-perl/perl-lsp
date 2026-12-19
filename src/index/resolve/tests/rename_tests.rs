@@ -343,3 +343,40 @@ fn rename_from_child_call_site_includes_inherited_base_declaration() {
         locs,
     );
 }
+
+/// `__PACKAGE__` refers to the package it is written in, so references of
+/// the package list it; it does not spell the name, so renaming the package
+/// leaves it as written. The `package` statement and a qualifier that does
+/// spell the name are rewritten.
+#[test]
+fn rename_package_leaves_current_package_token() {
+    use crate::index::module_index::ModuleIndex;
+    use std::sync::Arc;
+    const SRC: &str = "package Foo::Bar;\nsub baz { 1 }\nsub me { __PACKAGE__->baz }\npackage main;\nFoo::Bar::baz();\n1;\n";
+    let store = OpenDocs::new();
+    let idx = ModuleIndex::new_for_test();
+    let path = PathBuf::from("/tmp/rn_pkg_token.pm");
+    idx.register_workspace_module(path.clone(), Arc::new(parse(SRC)));
+    idx.insert_workspace_for_test(path.clone(), parse(SRC));
+    let fa = idx.workspace_file_for_test(&path).unwrap();
+    let cs = resolve(
+        &store,
+        &fa,
+        FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(path.clone())),
+        tree_sitter::Point { row: 0, column: 9 },
+        Some(&idx),
+        OverrideScope::default(),
+    );
+    let rows = |locs: Vec<RefLocation>| {
+        let mut rows: Vec<usize> = locs.iter().map(|l| l.span.start.row).collect();
+        rows.sort();
+        rows.dedup();
+        rows
+    };
+    let refs = rows(cs.references());
+    assert!(refs.contains(&2), "references list __PACKAGE__: {refs:?}");
+    let edits = rows(cs.rename_edits("Qux::Zed").expect("renames").into_iter().map(|(l, _)| l).collect());
+    assert_eq!(edits, vec![0, 4], "rename rewrites the package statement and the qualifier, never __PACKAGE__");
+    let local: Vec<usize> = fa.rename_package("Foo::Bar", "Qux::Zed").iter().map(|(s, _)| s.start.row).collect();
+    assert!(!local.contains(&2), "the in-file rename leaves __PACKAGE__ too: {local:?}");
+}

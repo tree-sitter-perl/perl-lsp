@@ -4,6 +4,14 @@
 use crate::model::file_analysis::ReceiverPolicy;
 use super::*;
 
+/// The Mojo chain tests read the real Mojolicious off @INC. Off CI they skip
+/// when it is missing; on CI (which installs it) a missing copy fails, so the
+/// tests can never go quiet there again.
+fn skip_without_mojo() {
+    assert!(std::env::var_os("CI").is_none(), "Mojolicious must be on @INC in CI (ci.yml installs it)");
+    eprintln!("SKIP: Mojolicious not installed in @INC");
+}
+
 // ---- data-printer plugin: full intelligence ----
 
 /// Build a CachedModule under the real package name we want, with
@@ -178,8 +186,7 @@ fn test_demo_file_chain_to_resolves_on_line_71() {
     );
 
     // Use the ACTUAL Mojolicious library from @INC — the same
-    // code nvim analyzes. If Mojo isn't installed, skip cleanly
-    // so CI on bare systems doesn't break.
+    // code nvim analyzes.
     let inc_paths = crate::build::inc::read_map(None);
     let insert_real = |name: &str| -> bool {
         let mut p = crate::index::module_resolver::create_parser();
@@ -196,7 +203,7 @@ fn test_demo_file_chain_to_resolves_on_line_71() {
         && insert_real("Mojolicious::Routes::Route")
         && insert_real("Mojolicious::Lite");
     if !have_mojo {
-        eprintln!("SKIP: Mojolicious not installed in @INC");
+        skip_without_mojo();
         return;
     }
     let _ = PathBuf::new(); // keep the import used in both branches
@@ -233,7 +240,7 @@ fn test_demo_file_chain_to_resolves_on_line_71() {
     };
 
     // Diagnostics — what does the analysis actually see?
-    let r_ty_bag = analysis.inferred_type_via_bag("$r", pt(r_col));
+    let r_ty_bag = analysis.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(pt(r_col)), Some(&idx));
     let r_ty_legacy = analysis.inferred_type("$r", pt(r_col)).cloned();
     let cb_for_r: Vec<_> = analysis
         .call_bindings
@@ -262,7 +269,8 @@ fn test_demo_file_chain_to_resolves_on_line_71() {
     );
 
     // (a) `$r` is typed. This uses the EXACT path cursor_context
-    // uses to type an invocant — inferred_type_via_bag.
+    // uses to type an invocant, with the asker's index: `app`'s
+    // `Mojolicious` answers `->routes` only through the index.
     let r_ty = r_ty_bag;
     let r_class = r_ty.as_ref().and_then(|t| t.class_name());
     assert!(
@@ -366,7 +374,7 @@ fn test_route_pm_chain_decomposition() {
     let route_path: PathBuf = match route_path {
         Some(p) => p,
         None => {
-            eprintln!("SKIP: Mojo not installed");
+            skip_without_mojo();
             return;
         }
     };
@@ -594,7 +602,7 @@ fn test_demo_chain_empirical_truth_table() {
         && install("Mojolicious::Routes::Route")
         && install("Mojolicious::Lite"))
     {
-        eprintln!("SKIP: Mojolicious not installed");
+        skip_without_mojo();
         return;
     }
 
@@ -621,7 +629,7 @@ fn test_demo_chain_empirical_truth_table() {
     };
 
     // --- Link 1: $r's type ---
-    let r_ty = analysis.inferred_type_via_bag("$r", pt(r_col));
+    let r_ty = analysis.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(pt(r_col)), Some(&idx));
     let r_class = r_ty
         .as_ref()
         .and_then(|t| t.class_name())

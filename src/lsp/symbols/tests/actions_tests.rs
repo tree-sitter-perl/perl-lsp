@@ -521,7 +521,7 @@ fn test_hover_on_builtin_uses_module_index() {
         crate::index::resolve::OverrideScope::default(),
     )
     .with_source(source);
-    let hover = perl_hover(&cs, &module_index).expect("expected hover on `push`");
+    let hover = perl_hover(&cs, &module_index, None).expect("expected hover on `push`");
     let text = match hover.contents {
         HoverContents::Markup(m) => m.value,
         _ => panic!("expected markdown hover"),
@@ -547,7 +547,7 @@ fn presenter_hover(source: &str, point: Point) -> Option<String> {
     )
     .with_source(source);
     let has_defs = !cs.definitions().is_empty();
-    let hover = crate::lsp::symbols::perl_hover_markdown(&cs, &module_index);
+    let hover = crate::lsp::symbols::perl_hover_markdown(&cs, &module_index, None);
     // Hover and goto-def answer one resolution: a hover without a
     // definition is a hover goto-def would refuse.
     if hover.is_some() {
@@ -789,4 +789,163 @@ fn a_dependencys_internal_member_waits_for_its_prefix() {
         assert!(!hold_back_members(&mut c, typed), "{typed:?}");
         assert_eq!(c.len(), 4, "{typed:?}");
     }
+}
+
+/// A bare sigil offers Perl's own variables after the file's, but not where
+/// it starts the name of a new lexical (`my $|`, `state ($a, $|`), which
+/// none of them can be; `local $|` localizes one, so it keeps them.
+#[test]
+fn bare_sigil_offers_runtime_variables_except_in_a_new_lexical() {
+    let labels_at = completion_labels_at;
+    let use_site = labels_at("my $name = 1;\nprint $", 1, 7);
+    for want in ["$name", "$_", "$0", "$ENV{}", "$ARGV[]"] {
+        assert!(use_site.iter().any(|l| l == want), "{want} after $; got {use_site:?}");
+    }
+    let local = labels_at("local $", 0, 7);
+    assert!(local.iter().any(|l| l == "$/"), "local $ keeps Perl's variables; got {local:?}");
+    for (source, character) in [("my $", 4), ("state ($a, $", 12), ("my (  $", 7)] {
+        let got = labels_at(source, 0, character);
+        assert!(!got.iter().any(|l| l == "$_" || l == "$0"), "{source:?} names a new lexical; got {got:?}");
+    }
+}
+
+/// A name typed after the sigil keeps the variable arm, runtime variables
+/// included: `$E|` offers `$ENV{}`, `$AR|` offers `$ARGV` and `$ARGV[]`
+/// and no function (`abs` cannot follow a `$`). `my $fo|` names a new
+/// lexical, so it offers none of Perl's.
+#[test]
+fn typed_variable_name_offers_runtime_variables_and_no_functions() {
+    let labels_at = completion_labels_at;
+    let env = labels_at("print $E", 0, 8);
+    assert!(env.iter().any(|l| l == "$ENV{}"), "$E: {env:?}");
+    let argv = labels_at("my $y = $AR", 0, 11);
+    for want in ["$ARGV", "$ARGV[]"] {
+        assert!(argv.iter().any(|l| l == want), "{want} after $AR: {argv:?}");
+    }
+    assert!(!argv.iter().any(|l| l == "abs" || l == "accept"), "no functions after $: {argv:?}");
+    let declaring = labels_at("my $fo", 0, 6);
+    assert!(!declaring.iter().any(|l| l == "$_" || l == "$ENV{}"), "my $fo names a new lexical: {declaring:?}");
+}
+
+/// Labels offered at `line:character` of `source`, against an empty index.
+fn completion_labels_at(source: &str, line: u32, character: u32) -> Vec<String> {
+    let analysis = parse_analysis(source);
+    let idx = ModuleIndex::new_for_test();
+    idx.set_workspace_root(None);
+    let tree = crate::index::document::Document::new(source.to_string())
+        .unwrap()
+        .tree;
+    completion_items_for_test(&analysis, &tree, source, Position { line, character }, &idx, None)
+        .into_iter()
+        .map(|i| i.label)
+        .collect()
+}
+
+#[test]
+fn test_framework_keywords_complete_in_granting_package() {
+    // `use Moose` installs `has`/`extends`/... into the package: they
+    // complete there like any imported name. Each is typed up to its
+    // second letter: an empty index already offers more than the cap, so
+    // the list is narrowed by the typed prefix.
+    for keyword in ["has", "extends", "with", "around", "augment", "override"] {
+        let labels = completion_labels_at(&format!("package Foo;\nuse Moose;\n{}\n", &keyword[..2]), 2, 2);
+        assert!(labels.iter().any(|l| l == keyword), "{keyword} missing: {labels:?}");
+    }
+
+    // A role maker adds `requires`; Moo has no `augment`.
+    let labels = completion_labels_at("package Foo;\nuse Moo::Role;\nre\n", 2, 2);
+    assert!(labels.iter().any(|l| l == "requires"), "requires missing: {labels:?}");
+    let labels = completion_labels_at("package Foo;\nuse Moo::Role;\nau\n", 2, 2);
+    assert!(!labels.iter().any(|l| l == "augment"), "Moo has no augment: {labels:?}");
+}
+
+#[test]
+fn test_framework_keywords_stay_in_their_package() {
+    let labels = completion_labels_at("package Foo;\nuse Moose;\npackage Bar;\nha\n", 3, 2);
+    assert!(!labels.iter().any(|l| l == "has"), "Bar never used Moose: {labels:?}");
+}
+
+#[test]
+fn test_local_sub_shadows_framework_keyword() {
+    let source = "package Foo;\nuse Moose;\nsub has { }\nha\n";
+    let analysis = parse_analysis(source);
+    let idx = ModuleIndex::new_for_test();
+    idx.set_workspace_root(None);
+    let tree = crate::index::document::Document::new(source.to_string())
+        .unwrap()
+        .tree;
+    let items = completion_items_for_test(&analysis, &tree, source, Position { line: 3, character: 2 }, &idx, None);
+    let has: Vec<_> = items.iter().filter(|i| i.label == "has").collect();
+    assert_eq!(has.len(), 1, "one `has`, the local sub: {has:?}");
+    assert!(
+        !has[0].detail.as_deref().unwrap_or_default().contains("keyword"),
+        "the local sub wins: {has:?}"
+    );
+}
+
+/// Hover on a keyword shows the section the cursor tier names; a name under
+/// the cursor still answers first, so the file's own `DESTROY` shows itself.
+#[test]
+fn keyword_hover_shows_its_section_after_the_name_ladder() {
+    let source = "package Foo;\nsub DESTROY { 1 }\nif ($x) { }\n";
+    let hover_at = |point: Point| {
+        let analysis = parse_analysis(source);
+        let module_index = ModuleIndex::new_for_test();
+        module_index.set_workspace_root(None);
+        let files = crate::index::open_docs::OpenDocs::new();
+        let idx: &dyn crate::model::file_analysis::CrossFileLookup = &module_index;
+        let cs = crate::index::resolve::resolve(
+            &files,
+            &analysis,
+            crate::index::open_docs::FileKey::Url(Url::parse("file:///test.pl").unwrap(), Default::default()),
+            point,
+            Some(idx),
+            crate::index::resolve::OverrideScope::default(),
+        )
+        .with_source(source);
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(source, None).unwrap();
+        let syntax = crate::lsp::cursor_slot::syntax_doc_at(&tree, source, point, "perl");
+        crate::lsp::symbols::perl_hover_markdown(&cs, &module_index, syntax)
+    };
+    let keyword = hover_at(Point::new(2, 0)).expect("hover on `if`");
+    assert!(keyword.starts_with("### Compound Statements") && keyword.contains("*from perlsyn.pod (perl "), "{keyword}");
+    let own = hover_at(Point::new(1, 6)).expect("hover on the file's DESTROY");
+    assert!(!own.contains("### Destructors"), "{own}");
+}
+
+/// A keyword binds through its import row like any imported name: hover
+/// names the module whose `use` installed it, and goto-def lands on that
+/// `use` when the module declares no sub of the name.
+#[test]
+fn test_framework_keyword_hover_and_goto_def_reach_its_use() {
+    let source = "package Foo;\nuse Moo;\nhas name => (is => 'ro');\n";
+    let analysis = parse_analysis(source);
+    let module_index = ModuleIndex::new_for_test();
+    module_index.set_workspace_root(None);
+    module_index.register_workspace_module(
+        std::path::PathBuf::from("/tmp/perl_lsp_keyword_Moo.pm"),
+        std::sync::Arc::new(parse_analysis("package Moo;\nsub import { }\n1;\n")),
+    );
+    let files = crate::index::open_docs::OpenDocs::new();
+    let idx: &dyn crate::model::file_analysis::CrossFileLookup = &module_index;
+    let uri = Url::parse("file:///keyword.pm").unwrap();
+    let cs = crate::index::resolve::resolve(
+        &files,
+        &analysis,
+        crate::index::open_docs::FileKey::Url(uri, Default::default()),
+        Point::new(2, 1),
+        Some(idx),
+        crate::index::resolve::OverrideScope::default(),
+    )
+    .with_source(source);
+    let hover = perl_hover(&cs, &module_index, None).expect("hover on `has`");
+    let text = match hover.contents {
+        HoverContents::Markup(m) => m.value,
+        _ => panic!("expected markdown hover"),
+    };
+    assert!(text.contains("`Moo`"), "hover names the installing module: {text}");
+    let rows: Vec<u32> = cs.definitions().iter().map(|d| d.span.start.row as u32).collect();
+    assert_eq!(rows, vec![1], "goto-def lands on `use Moo;`");
 }
