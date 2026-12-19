@@ -3,6 +3,7 @@
 //! sanctioned extraction seam (plugins, pod, query packs, reparse).
 
 pub mod builder;
+pub mod core_pods;
 pub mod cpanfile;
 // Composer's autoload data: php's reader of the dependency map
 #[cfg(feature = "php")]
@@ -40,6 +41,7 @@ pub mod query_extract;
 #[allow(dead_code)]
 // the one source-file walk and guarded analyze the indexers share
 pub mod source_files;
+pub mod syntax_docs;
 // python virtual environments: python's reader of the dependency map
 #[cfg(feature = "python")]
 pub mod venv;
