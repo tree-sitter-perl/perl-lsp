@@ -395,11 +395,6 @@ impl<'a> Builder<'a> {
         crate::model::file_analysis::namespace_range_at(&self.namespace_ranges, point).map(|r| r.namespace.as_str())
     }
 
-    /// The package a `use` here imports into — the walk's current package.
-    pub(super) fn import_package(&self) -> &str {
-        self.current_package.as_deref().unwrap_or(crate::model::conventions::PERL_ROOT_PACKAGE)
-    }
-
     /// The import scope in force at `point` — the namespace lane's package,
     /// as `FileAnalysis::import_scope_at` reads it. Asked by position, never
     /// by the walk's `current_package`: a deferred or fold-phase read sees
@@ -412,6 +407,18 @@ impl<'a> Builder<'a> {
 
     pub(super) fn add_ref(&mut self, kind: RefKind, span: Span, target_name: String, access: AccessKind) {
         self.add_bound_ref(kind, span, target_name, access, None);
+    }
+
+    /// A qualified name's package part is a reference to that package
+    /// (`Foo::Bar` in `Foo::Bar::baz()`): the narrowest token (rule #7)
+    /// beside the name's own tail ref, so goto-def, references and rename
+    /// of the package reach it as they reach `Foo::Bar->new`.
+    pub(super) fn add_qualifier_ref(&mut self, node: Node<'a>, text: &str) {
+        if let Some((span, qualifier)) = crate::cst::fq_qualifier_span(node, text)
+            .filter(|(_, q)| crate::model::conventions::qualifier_names_a_package(q))
+        {
+            self.add_ref(RefKind::PackageRef, span, qualifier.to_string(), AccessKind::Read);
+        }
     }
 
     /// `add_ref` for a ref cut from `node`, whose order is `node`'s: a span
@@ -441,6 +448,18 @@ impl<'a> Builder<'a> {
     ) {
         let evaluated_before = self.evaluated_before_span(span);
         self.push_ref(kind, span, target_name, access, binding, evaluated_before);
+    }
+
+    /// A bare word in value position (`throw_io;`), pinned as `throw_io()`
+    /// would be; whether it calls is resolution's answer
+    /// (`FileAnalysis::resolved_kind`).
+    pub(super) fn add_bareword_ref(
+        &mut self,
+        span: Span,
+        target_name: String,
+        binding: Option<crate::model::file_analysis::RefBinding>,
+    ) {
+        self.add_bound_ref(RefKind::Bareword, span, target_name, AccessKind::Read, binding);
     }
 
     fn push_ref(
