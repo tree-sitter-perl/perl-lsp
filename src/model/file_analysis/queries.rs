@@ -469,6 +469,18 @@ impl FileAnalysis {
         self.ref_at(span.start).filter(|r| r.span == span).map(Ref::read_point)
     }
 
+    /// What a narrowing subject holds at `point`, each method invocant left
+    /// as the object a caller will pass (`query_place_value`).
+    pub fn subject_value_at(
+        &self,
+        subject: &Place,
+        point: ReadPoint,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Option<InferredType> {
+        self.scope_at(point.at)?;
+        crate::model::witnesses::query_place_value(&self.witnesses, &self.bag_context(module_index), subject, point, Reads::Whole)
+    }
+
     /// What a narrowing subject holds at `point`.
     pub fn subject_type_at(
         &self,
