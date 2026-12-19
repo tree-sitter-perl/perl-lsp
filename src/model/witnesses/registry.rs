@@ -6029,11 +6029,36 @@ impl ReducerRegistry {
                     q.attachment,
                     WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }
                 );
+                // An edge is no call: it hands on the receiver it was
+                // asked with only to a member that receiver can be an
+                // object of (an inherited one). A delegation
+                // (`handles => [qw(totals)]`) runs the far member on its
+                // own class, not on the delegating object.
+                // A free receiver (a stored system's) stands for an
+                // object of the class whose member is answered.
+                let answering = || match q.attachment {
+                    WitnessAttachment::Symbol(sid) => q.context.and_then(|c| c.symbols.get(sid.0 as usize)).and_then(|s| s.package.clone()),
+                    WitnessAttachment::Member { owner, .. } => Some(owner.clone()),
+                    _ => None,
+                };
+                let receiver_class = || match q.receiver() {
+                    Some(InferredType::Pending { pass, .. }) if super::solver::engine::is_free(*pass) => answering(),
+                    r => r.as_ref().and_then(|r| r.class_name()).map(str::to_string),
+                };
+                let unrelated = |package: &str| {
+                    receiver_class().is_some_and(|cn| {
+                        let cn = cn.as_str();
+                        cn != package && !q.context.is_some_and(|c| is_subclass_of(cn, package, c))
+                    })
+                };
                 let dispatched = match target {
                     WitnessAttachment::Member { owner: package, aspect: crate::model::witnesses::MemberAspect::Returns, .. }
-                        if redispatched =>
+                        if redispatched || unrelated(package) =>
                     {
-                        Some(fresh_dispatch_receiver(q.receiver(), package, q.context))
+                        Some(match unrelated(package) {
+                            true => Some(InferredType::ClassName(package.to_string())),
+                            false => fresh_dispatch_receiver(q.receiver(), package, q.context),
+                        })
                     }
                     _ => None,
                 };

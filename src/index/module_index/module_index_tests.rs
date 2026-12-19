@@ -3371,3 +3371,32 @@ fn a_stored_self_store_on_the_receiver_reads_the_object() {
         assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("Tw"), "Tw->new reads the object: {t:?}");
     }
 }
+
+/// A delegation (`handles => [qw(totals)]`) runs the far member on its own
+/// class: the delegating object is not the `$self` that member reads.
+#[test]
+fn a_delegated_member_reads_its_own_class_as_self() {
+    let cart = parse_source_to_cached(
+        "package Cart;\nsub new { bless {}, shift }\nsub label { 'cart' }\nsub totals { my ($self) = @_; return { label => $self->label } }\n1;\n",
+        "Cart",
+    );
+    let customer = parse_source_to_cached(
+        "package Customer;\nuse Moo;\nuse Types::Standard qw(InstanceOf);\nhas cart => ( is => 'ro', handles => [qw(totals)], isa => InstanceOf ['Cart'] );\n1;\n",
+        "Customer",
+    );
+    for rows in [true, false] {
+        let idx = if rows { index_keeping_rows_in_memory() } else { ModuleIndex::new_for_test() };
+        idx.register_workspace_module(cart.path.to_path_buf(), Arc::clone(&cart.analysis));
+        idx.register_workspace_module(customer.path.to_path_buf(), Arc::clone(&customer.analysis));
+        let src = "use Customer;\nmy $t = Customer->new->totals;\n1;\n";
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let fa = crate::build::builder::build(&tree, src.as_bytes());
+        for _ in 0..2 {
+            let t = fa.inferred_type_via_bag_ctx("$t", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
+            let label = t.as_ref().and_then(|t| t.key_value("label")).flatten();
+            assert!(matches!(label, Some(InferredType::String)), "rows {rows}: totals reads Cart's label: {t:?}");
+        }
+    }
+}
