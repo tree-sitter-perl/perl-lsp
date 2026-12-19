@@ -300,13 +300,13 @@ impl From<EmittedParam> for ParamInfo {
 /// They round-trip through bincode and survive the module boundary.
 /// Adding one of these is purely additive — no builder coupling.
 ///
-/// **Builder side-effects** (`FrameworkImport`, `VarHolds`) reach INTO
-/// the builder's in-progress state (`framework_imports`,
-/// `deferred_var_holds`). They're pragmatic: the Perl-semantic data
-/// they carry doesn't fit the plain Symbol/Ref vocabulary (the callback
-/// body's scope doesn't exist yet when `VarHolds` is emitted), but they
-/// ARE the exceptions — prefer a data emission when you can express the
-/// same thing that way. New side-effect variants need explicit sign-off.
+/// **Builder side-effects** (`VarHolds`) reach INTO the builder's
+/// in-progress state (`deferred_var_holds`). They're pragmatic: the
+/// Perl-semantic data they carry doesn't fit the plain Symbol/Ref
+/// vocabulary (the callback body's scope doesn't exist yet when
+/// `VarHolds` is emitted), but they ARE the exceptions — prefer a data
+/// emission when you can express the same thing that way. New
+/// side-effect variants need explicit sign-off.
 /// See [`FrameworkPlugin::topic_route_dsl`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TopicRouteDsl {
@@ -718,13 +718,6 @@ pub enum EmitAction {
     // serialized graph. They work, but they're the exception, not
     // the pattern — expand the data vocabulary before adding new ones.
 
-    /// Implicit keyword import (same purpose as builder's
-    /// `framework_imports`). Silences the unresolved-function
-    /// diagnostic for DSL verbs (`get`, `post`, `has`, `with`, ...)
-    /// that a framework auto-imports. Side-effect: mutates
-    /// `Builder.framework_imports`.
-    FrameworkImport { keyword: String },
-
     /// Synthesize an `Import` for names a framework pulls into scope at
     /// import time. `use Mojolicious::Lite` monkey-patches `get`, `post`,
     /// `helper`, ... into the caller as thin pass-throughs to real
@@ -737,6 +730,10 @@ pub enum EmitAction {
     /// Mojolicious::Lite is really `delete` on Route, so the plugin
     /// emits `ImportedSymbol::renamed("del", "delete")`. Same-name
     /// imports (the common case) use `ImportedSymbol::same(name)`.
+    ///
+    /// A keyword the `use` installs with no producer sub behind it
+    /// (Dancer2's `get`) is a symbol with `keyword: true` on a row for
+    /// the `use`d module; where its names begin is `input_keys()`'s.
     ///
     /// `span` is the `use` statement's span — used for gd's "jump to
     /// use statement" branch and for range-based diagnostics.
@@ -783,8 +780,7 @@ pub enum EmitAction {
     /// Equivalent in every respect to the user having written
     /// `use <module> <args>` at that point — same plugin dispatch,
     /// same framework detection, same Import/Module symbol emission,
-    /// same `package_uses` / `package_parents` / `framework_imports`
-    /// writes.
+    /// same `package_uses` / `package_parents` / keyword-row writes.
     ///
     /// Powers "style kits" (`Import::Base` subclasses, `ToolKit`,
     /// company-wide `use Co::Base -Class` shims) — a single user-facing
