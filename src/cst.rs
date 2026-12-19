@@ -429,7 +429,8 @@ impl AssignOp {
     }
 }
 
-/// Where an assignment's write lands: after the whole expression, so every
+/// Where an assignment's write lands (or an in-place edit's,
+/// [`scalar_edit_target`]): after the whole expression, so every
 /// read inside it — the RHS of `$n = $n->parent`, the implicit read of
 /// `$x ||= …` — sees the value being replaced. A declaration is the
 /// exception: its RHS can't name the variable it declares, and the facts a
@@ -440,6 +441,17 @@ pub(crate) fn assignment_write_point(assign: Node) -> tree_sitter::Point {
         Some(left) if left.is(Kind::VariableDeclaration) => left.start_position(),
         _ => value_end(assign),
     }
+}
+
+/// The scalar an increment or decrement writes in place (`$x++`, `--$x`):
+/// an edit whose value is its own expression, written where the expression
+/// ends, as an assignment's is ([`assignment_write_point`]). `None` for any
+/// other node, and for an element (`$h{k}++`), which is a part write.
+pub(crate) fn scalar_edit_target(node: Node) -> Option<Node> {
+    if !matches!(node.kind_of(), Kind::PostincExpression | Kind::PreincExpression) {
+        return None;
+    }
+    node.field(Field::Operand).filter(|o| o.is(Kind::Scalar))
 }
 
 /// The operator of an `assignment_expression`. `None` for any other kind, or
