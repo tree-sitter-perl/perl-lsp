@@ -60,6 +60,50 @@ pub fn extract_head2_section(sub_name: &str, pod_text: &str) -> Option<String> {
     if result.is_empty() { None } else { Some(result) }
 }
 
+/// The section under the `=headN` whose title is `heading`, rendered
+/// as markdown: every paragraph up to the next heading of the same or a
+/// higher level (`=head1`..`=headN`), or `=cut`. Subsections come with
+/// it. Capped at `POD_MARKDOWN_CAP` bytes, like any hover body.
+///
+/// The section is found by its command lines and only its own text is
+/// parsed: a construct the POD grammar cannot read elsewhere in a long
+/// page (`perlop`'s `C<<<EOF>`) would otherwise swallow every heading
+/// after it.
+pub fn extract_heading_section(heading: &str, pod_text: &str) -> Option<String> {
+    let mut level: Option<u8> = None;
+    let mut body: Vec<&str> = Vec::new();
+    let mut in_title = false;
+    for line in pod_text.lines() {
+        let command = line.split_whitespace().next().unwrap_or("");
+        if let Some(open) = level {
+            if head_level(command).is_some_and(|l| l <= open) || command == "=cut" {
+                break;
+            }
+            // The title paragraph runs to the first blank line; index
+            // entries (`X<...>`) may follow the title on it.
+            if in_title {
+                in_title = !line.trim().is_empty();
+                continue;
+            }
+            body.push(line);
+        } else if let Some(l) = head_level(command) {
+            if line[command.len()..].trim() == heading {
+                level = Some(l);
+                in_title = true;
+            }
+        }
+    }
+    level?;
+    let pod = format!("=pod\n\n{}\n", body.join("\n"));
+    let result = pod_to_markdown(&pod);
+    if result.is_empty() { None } else { Some(result) }
+}
+
+/// `N` for a `=headN` command, `None` for any other.
+fn head_level(cmd: &str) -> Option<u8> {
+    cmd.strip_prefix("=head")?.parse().ok()
+}
+
 /// Extract documentation for a sub from =item blocks within =over/=back.
 pub fn extract_item_section(sub_name: &str, pod_text: &str) -> Option<String> {
     let tree = parse_pod(pod_text)?;

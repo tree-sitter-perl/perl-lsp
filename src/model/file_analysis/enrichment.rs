@@ -476,7 +476,7 @@ impl FileAnalysis {
         // closure (~340 overlay builds, ~146k overlay consults on crm) for
         // answers nothing consumed.
         let needed_names: std::collections::HashSet<&str> = self
-            .variable_function_calls()
+            .variable_function_calls(module_index)
             .flat_map(|(_, func, _)| [func, split_qualified(func, self.names()).1])
             .collect();
         // A file with no call bindings needs no provider walk at all.
@@ -614,7 +614,7 @@ impl FileAnalysis {
         // cross-file scan resolved. A local sub's value reaches the
         // variable through its flow edge to the call instead.
         let mut to_push: Vec<TypeConstraint> = Vec::new();
-        for (variable, func, binding) in self.variable_function_calls() {
+        for (variable, func, binding) in self.variable_function_calls(module_index) {
             if self.sub_return_type_local(func).is_some()
                 || crate::model::builtins::builtin_return_type(func).is_some()
             {
