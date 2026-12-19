@@ -3775,10 +3775,15 @@ impl ReducerRegistry {
     pub fn query(&self, bag: &WitnessBag, q: &ReducerQuery) -> ReducedValue {
         // An invocant is a value of the chase and of the stored conclusions.
         // A reader outside gets the object its query named, or the class.
-        match self.query_effect(bag, q).0 {
+        match self.query_value(bag, q) {
             ReducedValue::Type(t) => ReducedValue::Type(settle_invocant(t, q.receiver(), q.context)),
             v => v,
         }
+    }
+
+    /// `query` with each invocant the answer holds left unsettled.
+    pub fn query_value(&self, bag: &WitnessBag, q: &ReducerQuery) -> ReducedValue {
+        self.query_effect(bag, q).0
     }
 
     /// `query`, and the places the chase would have left the file, sorted:
@@ -6433,8 +6438,8 @@ impl ReducerRegistry {
         // effect arm a gate closes ends the way that gate's call does: the
         // callable was looked at, so never no evidence; a path its join
         // speaks for nothing on, reached, silences the join.
-        // A `WhereIsa` witness holds only where its class isa its ancestor
-        // in the reader's context; one with no context does not hold.
+        // A `Where` witness reads its `then` arm where its question holds
+        // as the reader's context decides it, else its `otherwise` arm.
         // A `TagGuard` holds only where its tag reads as the one its site
         // computed.
         // A `Receives` witness is what the calls passing its callable pass
@@ -6443,7 +6448,7 @@ impl ReducerRegistry {
             matches!(
                 w.payload,
                 WitnessPayload::Gated { .. }
-                    | WitnessPayload::WhereIsa { .. }
+                    | WitnessPayload::Where { .. }
                     | WitnessPayload::TagGuard(_)
                     | WitnessPayload::Receives { .. }
                     | WitnessPayload::Demanded(_)
@@ -6466,9 +6471,16 @@ impl ReducerRegistry {
                     let ends = self.expr_ends(bag, q, state, call, EndsAsk::ArgWrites);
                     ends.is_none_or(|e| e.contains(super::types::Ends::WRITES_ARGS)).then(|| (**arm).clone())
                 }
-                WitnessPayload::WhereIsa { class, ancestor, arm } => {
-                    use crate::model::file_analysis::TypeOrder;
-                    q.context.filter(|ctx| ctx.isa(class, ancestor)).map(|_| (**arm).clone())
+                WitnessPayload::Where { question, then, otherwise } => {
+                    use crate::model::file_analysis::Verdict;
+                    let verdict = match q.context {
+                        Some(ctx) => question.decide(ctx),
+                        None => question.undecided(),
+                    };
+                    match verdict {
+                        Verdict::Yes => Some((**then).clone()),
+                        Verdict::No => otherwise.as_deref().cloned(),
+                    }
                 }
                 WitnessPayload::Demanded(d) => open_demanded(d, q.demand()),
                 WitnessPayload::ScalarOf { of, reads } => read_as_one_value(&WitnessPayload::Edge(of.clone()), *reads),

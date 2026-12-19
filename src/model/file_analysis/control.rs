@@ -594,8 +594,9 @@ impl<'v> JoinPlan<'v> {
     /// How a call to `sid`, whose body is `body`, ends, as `Effect` arms on
     /// its `SymbolEffects`: a way out per leave and, where control reaches
     /// it, the body's end past the calls it makes there ([`Self::body_ends`]).
-    /// A return anywhere in it, in a nested body too, comes back: one too
-    /// many only says a call may come back.
+    /// A return anywhere in its own text comes back: one too many only says
+    /// a call may come back. A return in a body nested in it (`my $f = sub
+    /// { return 1 }`) leaves that body, never this one.
     pub fn effect_arms(&self, sid: super::SymbolId, body: Span) -> Vec<crate::model::witnesses::Witness> {
         use crate::model::witnesses::{Effect, Ends, Witness, WitnessAttachment, WitnessPayload, WitnessSource, EFFECT_ARM_SOURCE};
         let attachment = WitnessAttachment::SymbolEffects(sid);
@@ -620,7 +621,8 @@ impl<'v> JoinPlan<'v> {
                 arm(payload, at)
             })
             .collect();
-        if let Some(ret) = self.view.returns.iter().find(|&&r| contains(body, r)) {
+        let nested = |r: Span| self.view.bodies.iter().any(|b| b.span != body && contains(body, b.span) && contains(b.span, r));
+        if let Some(ret) = self.view.returns.iter().find(|&&r| contains(body, r) && !nested(r)) {
             out.push(arm(WitnessPayload::Effect(Effect::Ends(Ends::COMPLETES)), ret.start));
         }
         out

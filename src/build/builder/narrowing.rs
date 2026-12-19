@@ -277,6 +277,9 @@ pub(super) struct PendingNarrow {
     fact: RegionFact,
     region: Span,
     scope: ScopeId,
+    /// Where the walk met the construct that stated it: facts apply in
+    /// walk order, whenever the guard was read.
+    order: u32,
 }
 
 
@@ -463,6 +466,14 @@ fn recognize_atom<'a>(builder: &Builder<'a>, cond: Node<'a>) -> Option<GuardFact
         }
         kind if is_subject_node_kind(kind) => Some(GuardFact {
             subject: builder.narrow_subject_of(cond)?,
+            op: NarrowOp::Truthy { read: node_to_span(cond) },
+            asserts_when_true: true,
+            read: cond,
+        }),
+        // `if (my $x = f())`, `$x = f() or die`: the test is the value the
+        // assignment stored, so it is a truth test of the scalar it wrote.
+        Kind::AssignmentExpression => Some(GuardFact {
+            subject: builder.narrow_subject_of(crate::cst::scalar_assign_target(cond)?)?,
             op: NarrowOp::Truthy { read: node_to_span(cond) },
             asserts_when_true: true,
             read: cond,
@@ -1045,11 +1056,31 @@ impl<'a> Builder<'a> {
     }
 
     fn emit_region_fact(&mut self, subject: &NarrowSubject, fact: RegionFact, region: Span) {
+        let order = self.narrowing_at.unwrap_or_else(|| self.walk_tick());
         self.pending_narrowings.push(PendingNarrow {
             subject: subject.clone(),
             fact,
             region,
             scope: self.current_scope(),
+            order,
+        });
+    }
+
+    fn walk_tick(&mut self) -> u32 {
+        self.walk_clock += 1;
+        self.walk_clock
+    }
+
+    /// Read `construct`'s guard once its children are walked, so a name its
+    /// test declares (`if (my $x = f())`, `my $x = f() or die`) is bound
+    /// when the guard names it; what it proves still applies in the order
+    /// the walk met the construct.
+    pub(super) fn narrow_after_children(&mut self, construct: Node<'a>, narrow: fn(&mut Builder<'a>, Node<'a>)) {
+        let at = self.walk_tick();
+        self.queue_children_then(construct, move |b| {
+            let outer = b.narrowing_at.replace(at);
+            narrow(b, construct);
+            b.narrowing_at = outer;
         });
     }
 
@@ -1116,7 +1147,8 @@ impl<'a> Builder<'a> {
     /// too: their code runs, so a write there disturbs a place.
     pub(super) fn apply_narrowing_cutoffs(&mut self) {
         use crate::model::witnesses::{Witness, WitnessPayload, WitnessSource};
-        let pending = std::mem::take(&mut self.pending_narrowings);
+        let mut pending = std::mem::take(&mut self.pending_narrowings);
+        pending.sort_by_key(|pn| pn.order);
         let joined = self.guard_seeds.iter().flat_map(|g| g.places.iter().map(|(p, _)| p));
         let wanted: std::collections::HashSet<String> = pending
             .iter()

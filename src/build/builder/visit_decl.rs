@@ -65,21 +65,19 @@ impl<'a> Builder<'a> {
             // operator's right side); a statement-level exit guard refines
             // the rest of the block.
             Kind::ConditionalStatement => {
-                self.narrow_block_guard(node);
-                self.queue_children(node);
+                self.narrow_after_children(node, Builder::narrow_block_guard);
             }
             Kind::PostfixConditionalExpression | Kind::PostfixLoopExpression => {
-                self.narrow_postfix(node);
-                self.queue_children(node);
+                self.narrow_after_children(node, Builder::narrow_postfix);
             }
             Kind::LoopStatement | Kind::CstyleForStatement => {
-                self.narrow_loop(node);
-                self.queue_children(node);
+                self.narrow_after_children(node, Builder::narrow_loop);
             }
             Kind::LowprecLogicalExpression => {
-                self.narrow_logical_rhs(node);
-                self.record_logical_exit_guard(node);
-                self.queue_children(node);
+                self.narrow_after_children(node, |b, node| {
+                    b.narrow_logical_rhs(node);
+                    b.record_logical_exit_guard(node);
+                });
             }
             Kind::MapGrepExpression | Kind::SortExpression => {
                 let names: &'static [&'static str] = match node.kind_of() {
@@ -96,8 +94,7 @@ impl<'a> Builder<'a> {
                 self.queue_children(node);
             }
             Kind::ConditionalExpression => {
-                self.narrow_ternary(node);
-                self.queue_children(node);
+                self.narrow_after_children(node, Builder::narrow_ternary);
             }
 
             // Variable references. The `scalar` keyword token of
@@ -188,9 +185,8 @@ impl<'a> Builder<'a> {
 
             // Binary operators → type constraints on variable operands
             Kind::BinaryExpression => {
-                self.narrow_logical_rhs(node);
                 self.infer_binary_op_type(node);
-                self.queue_children(node);
+                self.narrow_after_children(node, Builder::narrow_logical_rhs);
             }
             Kind::EqualityExpression | Kind::RelationalExpression => {
                 self.infer_comparison_type(node);
@@ -1337,7 +1333,7 @@ impl<'a> Builder<'a> {
     /// Apply plugin `param_types()` rules to a sub declaration: for every rule
     /// whose `method` matches (or is `None` = any method) and whose named param
     /// is present, assert the param's type in the bag, holding only where the
-    /// enclosing package isa the rule's `in_role` (`WitnessPayload::WhereIsa`).
+    /// enclosing package isa the rule's `in_role` (`WitnessPayload::Where`).
     /// The builder cannot check that gate (the ancestor may be reachable only
     /// cross-file), so each query opens it with the ancestry its reader sees.
     /// Called inside the sub scope (like `detect_first_param_type`).
@@ -1397,10 +1393,10 @@ impl<'a> Builder<'a> {
             self.push_witness(crate::model::witnesses::Witness {
                 attachment: crate::model::witnesses::WitnessAttachment::Variable { name: variable, scope },
                 source: crate::model::witnesses::WitnessSource::Builder("param_types".into()),
-                payload: crate::model::witnesses::WitnessPayload::WhereIsa {
-                    class: package,
-                    ancestor: in_role,
-                    arm: Box::new(crate::model::witnesses::WitnessPayload::InferredType(InferredType::ClassName(class))),
+                payload: crate::model::witnesses::WitnessPayload::Where {
+                    question: Box::new(crate::model::file_analysis::Question::Isa { class: package, ancestor: in_role }),
+                    then: Box::new(crate::model::witnesses::WitnessPayload::InferredType(InferredType::ClassName(class))),
+                    otherwise: None,
                 },
                 span: Span { start: span.start, end: span.start },
             });
