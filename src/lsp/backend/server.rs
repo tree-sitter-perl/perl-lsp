@@ -1073,8 +1073,8 @@ impl LanguageServer for Backend {
         self.await_index_ready(WaitPolicy::Interactive).await;
         // Snapshot + drop the store guard before `resolve()` (reentrant
         // `for_each_open`); see `Document::analysis`.
-        let (analysis, text, language) = match self.open_docs.get_open(uri) {
-            Some(doc) => (Arc::clone(&doc.analysis), doc.text.clone(), doc.language),
+        let (analysis, text, language, tree) = match self.open_docs.get_open(uri) {
+            Some(doc) => (Arc::clone(&doc.analysis), doc.text.clone(), doc.language, doc.tree.clone()),
             None => return self.not_ready_or_null(uri),
         };
         // Both languages present the set's resolution — constructed exactly
@@ -1094,11 +1094,13 @@ impl LanguageServer for Backend {
                     crate::index::resolve::OverrideScope::default(),
                 )
                 .with_source(&text);
+            let syntax =
+                crate::lsp::cursor_slot::syntax_doc_at(&tree, &text, symbols::position_to_point(pos), language);
             let caps = crate::build::language_driver::LanguageRegistry::caps(language);
             if !caps.hover_info {
-                return symbols::pack_hover(&cs, language);
+                return symbols::pack_hover(&cs, language, syntax);
             }
-            symbols::perl_hover(&cs, cx.index())
+            symbols::perl_hover(&cs, cx.index(), syntax)
         })
         .await
     }
