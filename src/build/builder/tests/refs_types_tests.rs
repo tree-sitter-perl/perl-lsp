@@ -1302,6 +1302,18 @@ fn test_builtin_return_type_propagates() {
 }
 
 #[test]
+fn eval_value_holds_the_die_path() {
+    // perlfunc: a die inside eval leaves undef where one value is asked.
+    let fa = build_fa("my $v = eval { join(',', @a) };\n$v;");
+    assert_eq!(
+        fa.inferred_type_via_bag("$v", Point::new(1, 0)),
+        Some(InferredType::Optional(Box::new(InferredType::String))),
+    );
+    let fa = build_fa("my $v = do { join(',', @a) };\n$v;");
+    assert_eq!(fa.inferred_type_via_bag("$v", Point::new(1, 0)), Some(InferredType::String), "do has no die path");
+}
+
+#[test]
 fn builtins_that_can_fail_return_maybe() {
     // perlfunc: readlink fails, substr runs past the end, readline hits EOF,
     // readdir runs out, pos has no match.
