@@ -367,10 +367,18 @@ impl<'a> Builder<'a> {
             }
             // A `do` / `eval` block's value is its last statement's, read as
             // the demand on the block hands it down (`block_value_holder`).
-            Kind::DoExpression | Kind::EvalExpression => {
+            Kind::DoExpression => {
                 let last = self.block_value(node)?;
                 self.emit_expr_witness(last);
                 Some(WitnessPayload::Edge(WitnessAttachment::Expr(node_to_span(last))))
+            }
+            // An `eval` block's value is its last statement's, or what a die
+            // inside it leaves: undef, the empty list where a list is asked.
+            // Two arms, folded as a ternary's are.
+            Kind::EvalExpression => {
+                let last = self.block_value(node)?;
+                self.emit_expr_witness(last);
+                Some(self.eval_arms(node, last))
             }
 
             // `map` / `grep` / `sort` over a list, `keys` / `values` /
@@ -1308,6 +1316,34 @@ impl<'a> Builder<'a> {
             // retry is a no-op.
             self.unresolved_expr_nodes.push(node);
         }
+    }
+
+    /// The arms of `eval`'s value on `BranchArm(eval)`: the block's `last`
+    /// value, and the die path's undef. Once per span, like every
+    /// expression witness.
+    fn eval_arms(&mut self, eval: Node<'a>, last: Node<'a>) -> crate::model::witnesses::WitnessPayload {
+        use crate::model::witnesses::{tags, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let arm_att = WitnessAttachment::BranchArm(node_to_span(eval));
+        if self.bag.for_attachment(&arm_att).is_empty() {
+            let payload = self.slot_value(last);
+            self.push_witness(Witness {
+                attachment: arm_att.clone(),
+                source: WitnessSource::Builder("branch_arm".into()),
+                payload,
+                span: node_to_span(last),
+            });
+            self.push_witness(Witness {
+                attachment: arm_att.clone(),
+                source: WitnessSource::Builder(tags::FACT_UNDEF_ARM.into()),
+                payload: WitnessPayload::Fact {
+                    family: tags::FACT_UNDEF_ARM.into(),
+                    key: String::new(),
+                    value: tags::UndefArm::EmptyList.as_fact_value(),
+                },
+                span: node_to_span(eval),
+            });
+        }
+        WitnessPayload::Edge(arm_att)
     }
 
     /// Type `Expr(span)` as a short-circuit of `lhs` and `rhs`. The RHS is
