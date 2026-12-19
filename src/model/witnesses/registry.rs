@@ -2236,7 +2236,8 @@ impl QueryState {
         // tables (`round_begins`, the solver's frames).
         PASS_NAMES.with(|n| {
             let v = n.get();
-            n.set(if v + 1 >= super::solver::engine::AUX_BASE { 1 } else { v + 1 });
+            // Below the free names, as every frame name is.
+            n.set(if v + 1 >= super::solver::engine::FREE_BASE { 1 } else { v + 1 });
             v
         })
     }
@@ -8625,13 +8626,22 @@ impl ReducerRegistry {
                     // Its cases are the registry's dispatch per class, joined
                     // by the solver's send rule.
                     eng::AuxOp::Send(call) if (call.bag == bag as *const WitnessBag as usize || call.callee.is_portable()) && call.args.iter().all(|a| a.passes_named().is_empty()) => {
-                        const ONE: u32 = (1 << 29) - 2;
+                        // The send alone, as a frame of a name no other
+                        // system holds (a reader nested in this one names
+                        // its own). One it cannot close here stays in the
+                        // term for the whole system's solve below, which
+                        // closes it or refuses the row with the reason.
+                        let one = state.name_pass();
                         let me = InferredType::Pending { pass: k, so_far: None, part: Default::default() };
-                        if state.fill_sends(self, bag, ONE, &me, q).is_err() {
+                        if state.fill_sends(self, bag, one, &me, q).is_err() {
                             continue;
                         }
-                        match eng::solve_frame(ONE, &me, &|_| None) {
-                            Ok((_, auxes)) => auxes.into_iter().find(|(n, _)| *n == k).and_then(|(_, v)| v).unwrap_or(InferredType::Never),
+                        match eng::solve_frame(one, &me, &|_| None) {
+                            // The solver's no value is the bottom.
+                            Ok((_, auxes)) => match auxes.into_iter().find(|(n, _)| *n == k) {
+                                Some((_, v)) => v.unwrap_or(InferredType::Never),
+                                None => return Err("solve_unreached"),
+                            },
                             Err(_) => continue,
                         }
                     }
@@ -8705,12 +8715,12 @@ impl ReducerRegistry {
             eng::forget_aux(&names);
         }
         if !eng::aux_reached(&t).is_empty() {
-            const INST: u32 = (1 << 29) - 1;
+            let inst = state.name_pass();
             // A system holding a frame open above it is one of that frame's,
             // as a body holding it is: its unknowns stay live, and that
             // frame's system solves them when it closes.
-            let open_above = match state.fill_sends(self, bag, INST, &t, q) {
-                Ok(()) => eng::holds_frame_open_above(INST, &t),
+            let open_above = match state.fill_sends(self, bag, inst, &t, q) {
+                Ok(()) => eng::holds_frame_open_above(inst, &t),
                 Err(SendGap::Open) => true,
                 Err(SendGap::Why(w)) => return Err(w),
             };
@@ -8718,13 +8728,14 @@ impl ReducerRegistry {
                 crate::util::ghost_stats::count("stored.answer_held_open");
                 return Ok(Some(settle_invocant(t, &receiver, q.context)));
             }
-            let (_, auxes) = eng::solve_frame(INST, &t, &|_| None).map_err(|e| match e {
+            let (_, auxes) = eng::solve_frame(inst, &t, &|_| None).map_err(|e| match e {
                 eng::Unspelled::Copy => "solve_copy",
                 eng::Unspelled::Foreign(_) => "solve_foreign",
                 eng::Unspelled::Refused(_) => "solve_refused",
             })?;
             eng::forget_aux(&auxes.iter().map(|(n, _)| *n).collect::<Vec<_>>());
             let by: std::collections::HashMap<u32, Option<InferredType>> = auxes.into_iter().collect();
+            // The solver's no value is the bottom.
             let mut sub = |n: &InferredType| match n {
                 InferredType::Pending { pass, so_far: None, part } if part.is_empty() => by.get(pass).map(|v| v.clone().unwrap_or(InferredType::Never)),
                 _ => None,
