@@ -701,7 +701,7 @@ impl FileAnalysis {
             }
         }
         if let Some((recv_idx, kind)) =
-            self.refs.call_spanning(span).map(|i| (i, &self.refs[i].kind))
+            self.refs.call_spanning(span).map(|i| (i, self.resolved_kind(&self.refs[i], module_index)))
         {
             match kind {
                 RefKind::MethodCall { .. } => {
@@ -785,7 +785,7 @@ impl FileAnalysis {
             .filter(|&i| self.refs[i].span.end <= span.end)
             // The lowest index: the first such call in ref order.
             .min()
-            .map(|i| (i, &self.refs[i].kind))
+            .map(|i| (i, self.resolved_kind(&self.refs[i], module_index)))
         {
             match kind {
                 RefKind::MethodCall { .. } => {
