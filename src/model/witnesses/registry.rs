@@ -3122,19 +3122,30 @@ impl ReducerRegistry {
     fn apply_brand_overlays(&self, bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue, state: &mut QueryState) -> ReducedValue {
         let ReducedValue::Type(mut t) = v else { return v };
         // Marks land only on an `on_class` instance: a value nothing types
-        // carries none until whole-program typing reaches it.
+        // carries none until whole-program typing reaches it. In a value
+        // that may be several (`Route|…`, a union), they land on each arm
+        // that is one, and the rest stays as it was.
         let is_instance = |t: &InferredType, on_class: &str| {
             t.class_name().is_some_and(|c| c == on_class || q.context.is_some_and(|ctx| is_subclass_of(c, on_class, ctx)))
         };
+        fn on_instances(t: InferredType, is: &dyn Fn(&InferredType) -> bool, mark: &mut dyn FnMut(InferredType) -> InferredType) -> InferredType {
+            match t {
+                InferredType::Open(known) => InferredType::Open(Box::new(on_instances(*known, is, mark))),
+                InferredType::Union(arms) => arms.map(|a| on_instances(a.clone(), is, mark)),
+                t if is(&t) => mark(t),
+                t => t,
+            }
+        }
+        let holds_instance = |t: &InferredType, on_class: &str| t.receiver_arms().iter().any(|a| is_instance(a, on_class));
         // Inherited marks first: the value's own overlays set over them.
         let inherited = bag.iter_attachment(q.attachment).filter(|w| matches!(w.payload, WitnessPayload::MarksFrom { .. }));
         let own = bag.iter_attachment(q.attachment).filter(|w| !matches!(w.payload, WitnessPayload::MarksFrom { .. }));
         for w in inherited.chain(own) {
             match &w.payload {
-                WitnessPayload::BrandOverlay { ns, on_class, set, drop } if is_instance(&t, on_class) => {
-                    t = t.overlay(ns, set, drop);
+                WitnessPayload::BrandOverlay { ns, on_class, set, drop } if holds_instance(&t, on_class) => {
+                    t = on_instances(t, &|a| is_instance(a, on_class), &mut |a| a.overlay(ns, set, drop));
                 }
-                WitnessPayload::MarksFrom { ns, on_class, from } if is_instance(&t, on_class) => {
+                WitnessPayload::MarksFrom { ns, on_class, from } if holds_instance(&t, on_class) => {
                     let sub_q = q.derive(from)
                         .with_arity(None).with_demand(None)
                         .with_receiver(None)
@@ -3149,7 +3160,7 @@ impl ReducerRegistry {
                         ReducedValue::FactMap(_) | ReducedValue::None | ReducedValue::Effects(_) => Vec::new(),
                     };
                     if !set.is_empty() {
-                        t = t.overlay(ns, &set, &[]);
+                        t = on_instances(t, &|a| is_instance(a, on_class), &mut |a| a.overlay(ns, &set, &[]));
                     }
                 }
                 _ => {}
