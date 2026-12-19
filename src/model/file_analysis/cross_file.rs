@@ -632,6 +632,10 @@ pub trait CrossFileLookup {
     /// must weigh candidates themselves (definition-over-prototype). Default:
     /// the winner alone.
     fn def_candidates(&self, name: &str) -> Vec<std::sync::Arc<CachedModule>>;
+    /// Whether any file the index holds declares the class `name`.
+    fn holds_class(&self, name: &str) -> bool {
+        self.get_cached(name).is_some() || !self.def_candidates(name).is_empty()
+    }
     /// The files declaring a use-map class whose LEAF is `leaf`, under any
     /// namespace — the widening relation, read only where nothing indexed
     /// declares an identity (`ScopedLookup::use_map_candidates`). Kept apart

@@ -50,3 +50,8 @@ call-chain-4	--check	240000
 slot-relay-2	--check	9	solver.system_equations
 slot-relay-8	--check	17	solver.system_equations
 slot-relay-32	--check	47	solver.system_equations
+# The unguarded-writes curve gates the writes laid (memo hits and misses
+# alike): each read lays every write before it, N²/2 for N write-read pairs.
+unguarded-writes-16	--check	210	solver.memo.write
+unguarded-writes-64	--check	2800	solver.memo.write
+unguarded-writes-256	--check	42000	solver.memo.write

@@ -102,22 +102,17 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// `meth Class(ARGS)` when Perl reads it as `Class->meth(ARGS)`. Perl
-    /// decides while compiling the statement (toke.c `intuit_method`): a sub
-    /// named `Class` makes it a function call, a package named `Class` a
-    /// method call. A sub named `meth` defers to that package test, and a
-    /// bare `use` may have exported one, so only a package the file has
-    /// named by this point (declared, `use`d or `require`d) makes it a
-    /// method call here.
-    ///
-    /// TODO(indirect-held-reading): a site this file cannot decide — the
-    /// class is a package only another file names (`throw Error::Simple(..)`
-    /// under `use Error`), or a sub a bare `use` exports by default — takes
-    /// the function reading. The exact rule holds both readings and decides
-    /// at query time, with the index, from this package's own `use` rows and
-    /// those modules' exports. Owner: the whole-program engine's held
-    /// readings.
-    pub(super) fn indirect_method_call(&self, node: Node<'a>) -> Option<crate::cst::IndirectObjectCall<'a>> {
+    /// How Perl reads `meth Class(ARGS)`: as `Class->meth(ARGS)`, as the
+    /// call `meth(Class(ARGS))` (`None`), or as one of the two only the
+    /// index can pick. Perl decides while compiling the statement (toke.c
+    /// `intuit_method`), from what it knows by then: a sub named `Class`
+    /// makes it a function call; a verb that is no sub, a method call; a
+    /// verb that is a sub, a method call only where `Class` is a package.
+    /// A bare `use` before the site may have exported either word, and
+    /// whether a package the file never names exists is the whole
+    /// program's to say, so such a site holds both readings
+    /// (`Question::IndirectCall`).
+    pub(super) fn indirect_reading(&self, node: Node<'a>) -> Option<IndirectReading<'a>> {
         let io = crate::cst::indirect_object_call(node, self.source)?;
         if self.is_indirect_object_filehandle_call(node) {
             return None;
@@ -131,11 +126,39 @@ impl<'a> Builder<'a> {
         {
             return None;
         }
-        let names_package = self.imports.iter().any(|i| i.span.start < at && i.module_name == class)
+        let class_named = self.imports.iter().any(|i| i.span.start < at && i.module_name == class)
             || self.symbols.iter().any(|s| {
                 s.span.start < at && s.name == class && matches!(s.kind, SymKind::Package | SymKind::Class)
             });
-        names_package.then_some(io)
+        let verb_is_sub = self.sub_declared_before(method, at);
+        let exporters: Vec<crate::model::file_analysis::Import> = self
+            .imports
+            .in_scope(self.import_scope_at(at).parsed_before(at))
+            .filter(|i| i.needs_surface())
+            .map(|i| (*i).clone())
+            .collect();
+        if exporters.is_empty() && (!verb_is_sub || class_named) {
+            return Some(IndirectReading::Method(io));
+        }
+        Some(IndirectReading::Held(
+            io,
+            crate::model::file_analysis::IndirectSite {
+                verb: method.to_string(),
+                class: class.to_string(),
+                verb_is_sub,
+                class_named,
+                exporters,
+            },
+        ))
+    }
+
+    /// The method reading the refs of an indirect-object site take: the
+    /// settled one, or a held site's reading without the index.
+    pub(super) fn indirect_method_call(&self, node: Node<'a>) -> Option<crate::cst::IndirectObjectCall<'a>> {
+        match self.indirect_reading(node)? {
+            IndirectReading::Method(io) => Some(io),
+            IndirectReading::Held(io, site) => site.class_named.then_some(io),
+        }
     }
 
     /// An indirect-object call is a method call on its class: the same
@@ -890,4 +913,12 @@ impl<'a> Builder<'a> {
         }
         None
     }
+}
+
+/// An indirect-object site's reading, when it may be a method call.
+pub(super) enum IndirectReading<'a> {
+    /// `Class->meth(ARGS)`, settled by what the file says before the site.
+    Method(crate::cst::IndirectObjectCall<'a>),
+    /// Either reading; the index decides.
+    Held(crate::cst::IndirectObjectCall<'a>, crate::model::file_analysis::IndirectSite),
 }
