@@ -76,13 +76,16 @@ pub enum Slot {
     },
     /// `$h->{|` — keys of the owner.
     Key { owner: OwnerCtx },
-    /// A bare identifier, including a bare sigil trigger (`$|`/`@|`/`%|`)
-    /// — the visible-universe projection (`CandidateSet::complete`).
-    /// `prefix` is exactly what's been typed since the last non-identifier
-    /// boundary; a lone sigil in `prefix` is Perl's variable-sigil trigger
-    /// (`Slot::sigil` decodes it — the fact is data on the slot, not a
-    /// shape a consumer re-derives from the tree).
+    /// A bare identifier — the visible-universe projection
+    /// (`CandidateSet::complete`). `prefix` is exactly what's been typed
+    /// since the last non-identifier boundary.
     Identifier { prefix: String },
+    /// `$|`, `$va|`, `@|`, `%h|` — a variable: the sigil written and the
+    /// name typed after it (empty for a bare sigil). Perl's; a pack
+    /// language has no sigil. The variable candidates' labels carry the
+    /// sigil, so the list narrows by `sigil` + `prefix`. `declaring` when
+    /// it is a new lexical's name (`my $|`), which no runtime variable is.
+    Variable { sigil: char, prefix: String, declaring: bool },
     /// `f(ti|` / `f(a: 1, |` — a bare word written as a call's argument,
     /// which may be a value OR the label of a named argument: the
     /// identifier universe plus the callee's named inputs. `prefix` is as
@@ -157,20 +160,6 @@ pub struct DetectedSlot {
 }
 
 impl Slot {
-    /// Decode a bare sigil trigger (`$|`/`@|`/`%|`, nothing else typed)
-    /// out of an `Identifier` slot. `None` for every other slot, and for
-    /// an `Identifier` whose prefix is empty, a real word, or longer than
-    /// one char — i.e. `None` means "run the general identifier path",
-    /// matching `cursor_context::CursorContext::General`'s old fallthrough.
-    pub fn sigil(&self) -> Option<char> {
-        let Slot::Identifier { prefix } = self else { return None };
-        let mut chars = prefix.chars();
-        let c = chars.next()?;
-        if chars.next().is_some() {
-            return None;
-        }
-        matches!(c, '$' | '@' | '%').then_some(c)
-    }
 
     /// The type expected at this slot, when derivable — the seam for
     /// type-constrained completion (`docs/adr/cursor-slots.md`). Two
@@ -215,6 +204,20 @@ impl Slot {
             .collect();
         crate::model::file_analysis::join_all(&types, &analysis.type_order(module_index))
     }
+}
+
+/// The construct of the language's own syntax under the cursor (`if`,
+/// `__FILE__`, `class`), as the language's syntax documents say it is
+/// documented: what hover shows where no name answers. A language that
+/// registers no such documents has none.
+pub fn syntax_doc_at(
+    tree: &Tree,
+    source: &str,
+    point: Point,
+    language: &str,
+) -> Option<crate::build::syntax_docs::SyntaxDocAt> {
+    let docs = crate::build::language_driver::LanguageRegistry::compiled().for_id(language)?.syntax_docs()?;
+    crate::build::syntax_docs::syntax_doc_at(docs, tree, source.as_bytes(), point)
 }
 
 /// The one identity-question entry (`docs/adr/cursor-slots.md`). Which
@@ -340,8 +343,8 @@ fn detect_slot_tree_native(
 
 fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
     let (slot, arm) = match ctx {
-        CursorContext::Variable { sigil } => {
-            (Slot::Identifier { prefix: sigil.to_string() }, DetectorArm::Variable)
+        CursorContext::Variable { sigil, prefix, declaring } => {
+            (Slot::Variable { sigil, prefix, declaring }, DetectorArm::Variable)
         }
         CursorContext::Method { invocant_type, invocant_text } => (
             Slot::Member {
@@ -372,7 +375,7 @@ fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
         CursorContext::QualifiedPath { package } => {
             (Slot::ModulePath { prefix: package }, DetectorArm::QualifiedPath)
         }
-        CursorContext::General => (Slot::Identifier { prefix: String::new() }, DetectorArm::General),
+        CursorContext::General => (Slot::Identifier { prefix: typed.to_string() }, DetectorArm::General),
     };
     DetectedSlot { slot, arm }
 }
