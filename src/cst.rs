@@ -6,7 +6,7 @@
 //! grammar trap is encoded exactly once:
 //!
 //! - `=>` is a comma that autoquotes its LHS — pair walking
-//!   ([`pair_nodes`]) is separator-agnostic by construction, so the
+//!   ([`pair_items`]) is separator-agnostic by construction, so the
 //!   plain-comma spelling can't be silently dropped.
 //! - a plain comma list is flat (tree-sitter-perl ≥1.1.4), but EXPLICIT parens
 //!   still nest a sub-list (`a => (b => c)` → `a, (b, c)`) — [`flatten_list`]
@@ -178,6 +178,27 @@ pub(crate) fn fq_tail_span(node: Node, text: &str) -> Span {
         }
         None => node_to_span(node),
     }
+}
+
+/// The qualifier of a qualified name (`Foo::Bar` of `Foo::Bar::baz`,
+/// `$Foo::Bar::VERSION`, `&Foo::Bar::baz`): its span and text, as written.
+/// The sigils before the name are not part of it. `None` for an
+/// unqualified name and a name spanning lines. Whether the qualifier names
+/// a package is `conventions::qualifier_names_a_package`'s to say.
+pub(crate) fn fq_qualifier_span<'t>(node: Node, text: &'t str) -> Option<(Span, &'t str)> {
+    let sep = crate::model::conventions::PERL_SEP;
+    let s = node.start_position();
+    if node.end_position().row != s.row {
+        return None;
+    }
+    let body = text.trim_start_matches(['$', '@', '%', '&', '*']);
+    let lead = text.len() - body.len();
+    let qualifier = &body[..body.rfind(sep)?];
+    let span = Span {
+        start: tree_sitter::Point { row: s.row, column: s.column + lead },
+        end: tree_sitter::Point { row: s.row, column: s.column + lead + qualifier.len() },
+    };
+    Some((span, qualifier))
 }
 
 pub(crate) struct NamedChildren<'a> {
@@ -743,19 +764,6 @@ pub(crate) fn first_named_child_where<'a>(
 }
 
 
-/// position, never matched. This is THE pairing primitive — gating pair
-/// walking on the `fat_comma` node silently drops the plain-comma spelling
-/// (`{ 'GAMMA', 3 }` is identical to `{ GAMMA => 3 }`).
-pub(crate) fn pair_nodes_in<'a>(children: &[Node<'a>]) -> Vec<(Node<'a>, Node<'a>)> {
-    pair_items(children, Spreads::AsElements)
-        .into_iter()
-        .filter_map(|item| match item {
-            PairItem::Pair(k, v) => Some((k, v)),
-            PairItem::Spread(_) | PairItem::Dangling(_) => None,
-        })
-        .collect()
-}
-
 /// How [`pair_items`] treats a flattening element (`%other`, `@_`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Spreads {
@@ -766,45 +774,99 @@ pub(crate) enum Spreads {
     AsUnits,
 }
 
+/// One element of a pair walk: a node, or one word of a `qw` list. The
+/// grammar keeps a whole `qw` list as one node, but each of its words is an
+/// element of the list it sits in: `{ A => 1, qw/B 2/ }` holds four.
+#[derive(Clone, Debug)]
+pub(crate) enum Element<'a> {
+    Node(Node<'a>),
+    Word { list: Node<'a>, text: String, span: Span },
+}
+
+impl<'a> Element<'a> {
+    /// The element's node: for a word, the `qw` list it sits in.
+    pub(crate) fn node(&self) -> Node<'a> {
+        match self {
+            Element::Node(n) => *n,
+            Element::Word { list, .. } => *list,
+        }
+    }
+
+    /// The element's node, when it is one: a word has none of its own.
+    pub(crate) fn as_node(&self) -> Option<Node<'a>> {
+        match self {
+            Element::Node(n) => Some(*n),
+            Element::Word { .. } => None,
+        }
+    }
+
+    /// Where the element is written: a word's own span, not its list's.
+    pub(crate) fn span(&self) -> Span {
+        match self {
+            Element::Node(n) => node_to_span(*n),
+            Element::Word { span, .. } => *span,
+        }
+    }
+
+    /// Whether the element is written over `point`, ends included.
+    pub(crate) fn covers(&self, point: Point) -> bool {
+        let span = self.span();
+        span.start <= point && point <= span.end
+    }
+}
+
 /// One position of a pair walk.
 pub(crate) enum PairItem<'a> {
-    Pair(Node<'a>, Node<'a>),
+    Pair(Element<'a>, Element<'a>),
     /// A flattening element, under [`Spreads::AsUnits`].
     Spread(Node<'a>),
     /// A trailing key with no value.
-    Dangling(Node<'a>),
+    Dangling(Element<'a>),
+}
+
+impl<'a> PairItem<'a> {
+    /// The key and value, when this position is a pair.
+    pub(crate) fn into_pair(self) -> Option<(Element<'a>, Element<'a>)> {
+        match self {
+            PairItem::Pair(k, v) => Some((k, v)),
+            PairItem::Spread(_) | PairItem::Dangling(_) => None,
+        }
+    }
 }
 
 /// The pair walk every positional key/value reader shares: `children` paired
-/// `elem[2k]` → key, `elem[2k+1]` → value, separators and trivia skipped.
-pub(crate) fn pair_items<'a>(children: &[Node<'a>], spreads: Spreads) -> Vec<PairItem<'a>> {
+/// `elem[2k]` → key, `elem[2k+1]` → value, separators and trivia skipped, a
+/// `qw` list's words each an element.
+pub(crate) fn pair_items<'a>(children: &[Node<'a>], spreads: Spreads, src: &[u8]) -> Vec<PairItem<'a>> {
+    let mut elements = Vec::new();
+    for &c in children {
+        if !is_list_element(c) {
+            continue;
+        }
+        if c.is(Kind::QuotedWordList) {
+            let mut words = Vec::new();
+            qw_word_spans(c, src, &mut words);
+            elements.extend(words.into_iter().map(|(text, span)| Element::Word { list: c, text, span }));
+        } else {
+            elements.push(Element::Node(c));
+        }
+    }
     let mut out = Vec::new();
-    let count = children.len();
-    let mut i = 0;
-    while i < count {
-        let k_node = children[i];
-        i += 1;
-        if !is_list_element(k_node) {
-            continue;
-        }
-        if spreads == Spreads::AsUnits && is_flattening(k_node) {
-            out.push(PairItem::Spread(k_node));
-            continue;
-        }
-        // Skip the comma / fat comma to the next named node (the value).
-        let val = loop {
-            match children.get(i) {
-                Some(c) if is_list_element(*c) => break Some(*c),
-                Some(_) => i += 1,
-                None => break None,
+    let mut elements = elements.into_iter();
+    while let Some(key) = elements.next() {
+        if let Element::Node(n) = key {
+            if spreads == Spreads::AsUnits && is_flattening(n) {
+                out.push(PairItem::Spread(n));
+                continue;
             }
-        };
-        let Some(val) = val else {
-            out.push(PairItem::Dangling(k_node));
-            break;
-        };
-        i += 1; // step past the value so the next key isn't read off it
-        out.push(PairItem::Pair(k_node, val));
+        }
+        match elements.next() {
+            Some(value) => out.push(PairItem::Pair(key, value)),
+            None => {
+                out.push(PairItem::Dangling(key));
+                break;
+            }
+        }
     }
     out
 }
@@ -850,11 +912,12 @@ pub(crate) fn literal_body(literal: Node) -> Node {
     literal.named().find(|c| is_list_literal(*c)).unwrap_or(literal)
 }
 
-/// Pair-walk a container node: a bare `list_expression` /
+/// The key/value pairs of a container: a bare `list_expression` /
 /// `parenthesized_expression`, or an `anonymous_hash_expression` (walked
-/// through [`literal_body`]). Composition of [`flatten_list`] +
-/// [`pair_nodes_in`].
-pub(crate) fn pair_nodes<'a>(container: Node<'a>) -> Vec<(Node<'a>, Node<'a>)> {
+/// through [`literal_body`]). [`flatten_list`] then [`pair_items`] under
+/// [`Spreads::AsElements`], pairs only: a `qw` word is an element like any
+/// other, so `(qw(host localhost), port => 80)` holds two pairs.
+pub(crate) fn pairs<'a>(container: Node<'a>, src: &[u8]) -> Vec<(Element<'a>, Element<'a>)> {
     let list = if container.is(Kind::AnonymousHashExpression) {
         literal_body(container)
     } else {
@@ -862,7 +925,10 @@ pub(crate) fn pair_nodes<'a>(container: Node<'a>) -> Vec<(Node<'a>, Node<'a>)> {
     };
     let mut children = Vec::new();
     flatten_list(list, &mut children);
-    pair_nodes_in(&children)
+    pair_items(&children, Spreads::AsElements, src)
+        .into_iter()
+        .filter_map(PairItem::into_pair)
+        .collect()
 }
 
 /// The `varname` child of a variable node (`scalar` / `array` / `hash` /

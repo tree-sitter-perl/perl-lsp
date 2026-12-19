@@ -143,6 +143,13 @@ impl<'a> Builder<'a> {
             // survives, mirroring the FQ-call narrowing. The full
             // `target_name` keeps the path; `qualified_var_target()` decodes
             // `(pkg, sigil+basename)` for cross-package resolution.
+            // `$Foo::Bar::x`: the qualifier names a package. Minted before
+            // the variable's ref, whose index the lines below record.
+            if crate::cst::braced_varname(node).is_none() {
+                if let Ok(raw) = node.utf8_text(self.source) {
+                    self.add_qualifier_ref(node, raw);
+                }
+            }
             if reassigns {
                 self.reassigning_refs.push(self.refs.len());
             }
@@ -360,6 +367,9 @@ impl<'a> Builder<'a> {
                 // only `baz` and the qualifier survives. `target_name` keeps
                 // the full path (the hash-key binding + provenance rely on
                 // it); resolution sites read `unqualified_target_name()`.
+                // The qualifier's PackageRef goes first: the call's own ref
+                // must stay `refs.len() - 1` for the bookkeeping below.
+                self.add_qualifier_ref(func_node, raw);
                 let ref_span = fq_tail_span(func_node, raw);
                 self.add_bound_ref(
                     RefKind::FunctionCall,
@@ -405,7 +415,7 @@ impl<'a> Builder<'a> {
                 // on the package actually importing `option` (per the
                 // framework-mode manifest) so an unrelated `option(...)` sub
                 // elsewhere isn't read as an attribute declaration.
-                if name == "option" && self.imports.keyword(self.import_scope_at(node.start_position()), "option") {
+                if name == "option" && self.imports.keyword(self.import_scope_at(node.start_position()), "option").is_some() {
                     if let Some(mode) = self.current_package.as_ref()
                         .and_then(|pkg| self.framework_modes.get(pkg).copied())
                     {
@@ -426,7 +436,7 @@ impl<'a> Builder<'a> {
                 // role sugar actually being in scope (a plain class
                 // never imports `requires`) so a user-defined sub of
                 // the same name doesn't synthesize bogus methods.
-                if name == "requires" && self.imports.keyword(self.import_scope_at(node.start_position()), "requires") {
+                if name == "requires" && self.imports.keyword(self.import_scope_at(node.start_position()), "requires").is_some() {
                     if let Some(pkg) = self.current_package.clone() {
                         if self.framework_modes.contains_key(&pkg) {
                             self.visit_requires_call(node, &pkg);
@@ -1014,7 +1024,7 @@ impl<'a> Builder<'a> {
         }
         let mut pins: Vec<(usize, String)> = Vec::new();
         for (i, r) in self.refs.iter().enumerate() {
-            if !matches!(r.kind, RefKind::FunctionCall) || r.binding.is_some() {
+            if !matches!(r.kind, RefKind::FunctionCall | RefKind::Bareword) || r.binding.is_some() {
                 continue;
             }
             if crate::model::file_analysis::split_qualified(&r.target_name, &crate::model::conventions::PERL_SPELLINGS).0.is_some() {
@@ -1172,7 +1182,7 @@ impl<'a> Builder<'a> {
         for list in lists {
             self.for_each_pair_in_list(list, |key, val| {
                 if matches!(key, "export" | "export_ok") {
-                    names.extend(Self::keep_sub_export_names(self.extract_string_names(val)));
+                    names.extend(Self::keep_sub_export_names(self.extract_element_names(&val)));
                 }
                 true
             });

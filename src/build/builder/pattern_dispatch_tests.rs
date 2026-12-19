@@ -422,3 +422,101 @@ fn receiver_isa_gate_holds_on_an_untyped_receiver() {
     let view = fa.with_view_verdicts(&fa.view_verdicts(None));
     assert!(dispatch_refs(&view).is_empty(), "an untyped receiver holds the emission");
 }
+
+/// Declares `throw_io` in the package that `use`s `Thrower`, from a
+/// pattern: the emission lands after the walk, as Exception::Class's
+/// `alias` subs do in a plugin.
+struct ThrowerPlugin {
+    triggers: Vec<Trigger>,
+    patterns: Vec<PatternSpec>,
+}
+
+impl ThrowerPlugin {
+    fn new() -> Self {
+        Self {
+            triggers: vec![Trigger::UsesModule("Thrower".into())],
+            patterns: vec![PatternSpec {
+                name: "use_thrower".into(),
+                language: "perl".into(),
+                query: r#"((use_statement) @use (#match? @use "^use Thrower"))"#.into(),
+                projections: Default::default(),
+                receiver: None,
+                bind_args: None,
+                expect: vec![],
+            }],
+        }
+    }
+}
+
+impl FrameworkPlugin for ThrowerPlugin {
+    fn id(&self) -> &str {
+        "test-thrower"
+    }
+    fn triggers(&self) -> &[Trigger] {
+        &self.triggers
+    }
+    fn patterns(&self) -> &[PatternSpec] {
+        &self.patterns
+    }
+    fn on_match(&self, _pattern: &str, m: &MatchContext) -> Vec<EmitAction> {
+        vec![EmitAction::Symbol {
+            name: "throw_io".into(),
+            kind: crate::model::file_analysis::SymKind::Sub,
+            span: m.span,
+            selection_span: m.span,
+            detail: crate::model::file_analysis::SymbolDetail::Sub {
+                params: vec![],
+                is_method: false,
+                doc: None,
+                opaque_return: false,
+                is_constant: false,
+                lexical: false,
+                returns_own_keys: false,
+            },
+            return_type: None,
+            display: None,
+            hide_in_outline: false,
+            verb: None,
+        }]
+    }
+}
+
+/// A bare `throw_io;` names the sub a pattern emission declared, although
+/// the walk reached it before the emission: it resolves as `throw_io()`
+/// does, to that sub. Only in the package the sub was declared in.
+#[test]
+fn bare_call_of_a_pattern_declared_sub_is_a_function_call() {
+    let mut reg = PluginRegistry::new();
+    reg.register(Box::new(ThrowerPlugin::new()));
+    let source = "package App;\nuse Thrower;\nthrow_io;\nthrow_io();\npackage Other;\nthrow_io;\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&ts_parser_perl::LANGUAGE.into())
+        .unwrap();
+    let tree = parser.parse(source, None).unwrap();
+    let fa = crate::build::builder::build_with_plugins(&tree, source.as_bytes(), Arc::new(reg));
+
+    let calls: Vec<(usize, Option<String>)> = fa
+        .refs()
+        .iter()
+        .filter(|r| r.target_name == "throw_io" && fa.is_function_call(r, None))
+        .map(|r| (r.span.start.row, r.resolved_package().map(str::to_string)))
+        .collect();
+    assert!(
+        calls.contains(&(2, Some("App".into()))),
+        "the bare call in App binds to App's throw_io; got {:?}",
+        calls
+    );
+    assert!(calls.iter().any(|(row, _)| *row == 3), "the call with parentheses keeps its ref; got {:?}", calls);
+    assert!(
+        !calls.iter().any(|(row, _)| *row == 5),
+        "a bare word in a package without the sub is no call; got {:?}",
+        calls
+    );
+
+    // goto-def from the bare word lands on the declaration, as from the call.
+    let decl = fa.find_definition(tree_sitter::Point::new(3, 2), None).expect("throw_io() resolves");
+    assert_eq!(fa.find_definition(tree_sitter::Point::new(2, 2), None), Some(decl));
+    assert_eq!(fa.find_definition(tree_sitter::Point::new(5, 2), None), None, "Other's bare word names nothing");
+    assert!(fa.rename_kind_at(tree_sitter::Point::new(5, 2), None).is_none(), "Other's bare word has no identity");
+}

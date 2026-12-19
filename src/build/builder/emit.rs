@@ -34,8 +34,8 @@ impl<'a> Builder<'a> {
         crate::cst::flatten_list(crate::cst::literal_body(node), &mut flat);
 
         let mut parts: Vec<HashPart> = Vec::new();
-        for item in crate::cst::pair_items(&flat, crate::cst::Spreads::AsUnits) {
-            let (elem, v_node) = match item {
+        for item in crate::cst::pair_items(&flat, crate::cst::Spreads::AsUnits, self.source) {
+            let (key_elem, value) = match item {
                 crate::cst::PairItem::Pair(k, v) => (k, v),
                 // Spread (`%other` / `%$ref` / `@_` / `@rest`): what it
                 // holds merges in. Arrays included: `my %h = (default => 1,
@@ -50,12 +50,20 @@ impl<'a> Builder<'a> {
                     continue;
                 }
             };
-            let Some((key, false)) = self.extract_key_text(elem) else {
-                parts.push(HashPart::Open);
-                continue;
+            let key = match &key_elem {
+                crate::cst::Element::Word { text, .. } => text.clone(),
+                crate::cst::Element::Node(k) => match self.extract_key_text(*k) {
+                    Some((key, false)) => key,
+                    _ => {
+                        parts.push(HashPart::Open);
+                        continue;
+                    }
+                },
             };
-            self.emit_expr_witness(v_node);
-            parts.push(HashPart::Key(key, WitnessAttachment::Expr(node_to_span(v_node))));
+            if let crate::cst::Element::Node(v) = value {
+                self.emit_expr_witness(v);
+            }
+            parts.push(HashPart::Key(key, WitnessAttachment::Expr(self.element_value_span(&value))));
         }
         WitnessPayload::Composite(Box::new(Composite::Hash { parts, form }))
     }
@@ -1052,6 +1060,23 @@ impl<'a> Builder<'a> {
         let out = crate::model::stack::with_stack_headroom(|| self.emit_expr_witness_inner(node));
         self.expr_type_depth -= 1;
         out
+    }
+
+    /// The span whose `Expr` witness holds a pair element's value. A node
+    /// is witnessed by the walk; a `qw` word, which the walk never visits,
+    /// is the string literal it is, witnessed here at the word's own span.
+    pub(super) fn element_value_span(&mut self, elem: &crate::cst::Element<'a>) -> Span {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let span = elem.span();
+        if matches!(elem, crate::cst::Element::Word { .. }) && !self.has_expression_witness(span) {
+            self.push_witness(Witness {
+                attachment: WitnessAttachment::Expr(span),
+                source: WitnessSource::Builder("expression".into()),
+                payload: WitnessPayload::InferredType(InferredType::String),
+                span,
+            });
+        }
+        span
     }
 
     /// One "expression"-source witness per `Expr(span)` is the contract:
