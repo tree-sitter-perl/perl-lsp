@@ -208,6 +208,15 @@ impl<'a> ReducerQuery<'a> {
         self
     }
 
+    /// The same question with its receiver and arguments as `receiver` and
+    /// `args`, standing for the same values (forced: no term of the asker's
+    /// bag in them), so the binders it was handed stay handed.
+    pub(super) fn with_values_handed(mut self, receiver: Option<InferredType>, args: CallArgs) -> Self {
+        self.receiver = receiver;
+        self.args = args;
+        self
+    }
+
     pub fn with_args(mut self, args: CallArgs) -> Self {
         self.args = args;
         self.passed = self.passed.without(Binders::ARGS);
@@ -427,6 +436,16 @@ impl CallArgs {
         CallArgs(Frame::Passed(ArgTypes(types.into(), whole)))
     }
 
+    /// These arguments, each value as `f` reads it, in the same frame.
+    pub(super) fn map_types(&self, mut f: impl FnMut(&InferredType) -> InferredType) -> CallArgs {
+        let map = |t: &ArgTypes, f: &mut dyn FnMut(&InferredType) -> InferredType| ArgTypes(t.0.iter().map(f).collect(), t.1);
+        CallArgs(match &self.0 {
+            Frame::None => Frame::None,
+            Frame::Passed(t) => Frame::Passed(map(t, &mut f)),
+            Frame::Bound(t, at) => Frame::Bound(map(t, &mut f), *at),
+        })
+    }
+
     /// Are these every value the call passed (`ArgTypes`)?
     pub(super) fn whole(&self) -> bool {
         self.types().is_some_and(|t| t.1)
@@ -582,6 +601,17 @@ pub struct BagContext<'a> {
     pub iteration: &'a crate::model::conventions::IterationProtocol,
 }
 
+/// A deferred question is decided by the same isa graph and index a join
+/// reads, so a read through the index records what decided it.
+impl crate::model::file_analysis::DecideFacts for BagContext<'_> {
+    fn parents(&self) -> &dyn crate::model::file_analysis::LocalParents {
+        self.package_parents
+    }
+    fn index(&self) -> Option<&dyn crate::model::file_analysis::CrossFileLookup> {
+        self.index.lookup()
+    }
+}
+
 /// A bag's context is the order its joins read: its isa graph (local
 /// parents plus the cross-file graph) and its language's rules. Read in
 /// place, so a join asks it without building anything.
@@ -603,7 +633,7 @@ impl crate::model::file_analysis::TypeOrder for BagContext<'_> {
         use crate::model::file_analysis::SymKind;
         let declared = |c: &str| {
             self.symbols.iter().any(|s| matches!(s.kind, SymKind::Class | SymKind::Package) && s.name == c)
-                || self.index.lookup().is_some_and(|idx| idx.get_cached(c).is_some() || !idx.def_candidates(c).is_empty())
+                || self.index.lookup().is_some_and(|idx| idx.holds_class(c))
         };
         crate::model::file_analysis::ancestry_closed(class, self.package_parents, self.index.lookup(), &declared)
     }
