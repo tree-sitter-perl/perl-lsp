@@ -872,6 +872,7 @@ impl FileAnalysis {
                     // `unchecked-key` miss it. Rule: such a receiver is a
                     // site, typed by its invocant's `Expr` witness, its read
                     // named by its last place step as `hoped_read` does.
+                    // Owner: the array-types stack.
                     let Some(name) = invocant.as_name() else { continue };
                     if !matches!(name.classify(), InvocantText::Scalar(_)) {
                         continue;

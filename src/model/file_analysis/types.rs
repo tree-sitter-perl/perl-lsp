@@ -2037,6 +2037,7 @@ impl InferredType {
             // TODO(hoped-hold): a hold of a frame keeps no mark of its own
             // yet; `close_pass` reads `Hopefully(Pending)` as no hold. The
             // mark belongs on the hold (Lean review of the solver port, item 8).
+            // Owner: the solver port.
             InferredType::Never | InferredType::Hopefully(_) | InferredType::Pending { .. } => t,
             t => InferredType::Hopefully(Box::new(t)),
         }

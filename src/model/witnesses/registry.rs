@@ -302,7 +302,7 @@ fn read_as_one_value(arm: &WitnessPayload, reads: super::ScalarReads) -> Option<
 // same gap from the other side: an answer's exits can depend on the order
 // its questions were asked (the ADR's `cursor` probe). Rule: the closing position is a
 // read of every binder the key compares. docs/adr/answer-memo.md, "What an
-// answer read".
+// answer read". Owner: the array-types stack.
 fn cycle_key(key: &VisitedKey) -> VisitedKey {
     let mut k = key.clone();
     k.6 = None;

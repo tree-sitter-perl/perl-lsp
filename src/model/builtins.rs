@@ -481,6 +481,11 @@ pub fn hands_on_operand_values(name: &str) -> bool {
     !matches!(handles(name), Some(Handles::OneValue | Handles::Views(super::file_analysis::ListOp::Keys)))
 }
 
+// TODO(list-context-builtins): a builtin whose row carries a scalar return
+// but gives a list where a list is read (`readline`, `<$fh>`) counts as one
+// value here. Rule: the row says whether the builtin gives a list in list
+// context, and such a builtin is measured like a call. Owner: the
+// array-types stack.
 /// The builtins whose value where a list is read is one value: a stable
 /// scalar contract, the operand read as one value, the slot an end edit
 /// takes off, the count an append leaves, the demand reported.

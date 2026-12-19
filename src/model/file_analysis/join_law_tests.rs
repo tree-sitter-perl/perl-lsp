@@ -197,7 +197,7 @@ fn equal(x: &InferredType, y: &InferredType, _: &dyn TypeOrder) -> bool {
 // opened one level where another order answers it closed. Both spell one
 // type and the graph that settles recursions does not yet make them one
 // node; until it does, an answer holding a recursion is compared as a type,
-// not as a spelling. Owner: the recursive-shapes design thread.
+// not as a spelling. Owner: the term-algebra thread.
 fn equal_as_types(x: &InferredType, y: &InferredType, order: &dyn TypeOrder) -> bool {
     let _exact = Exact::enter();
     let (xy, yx) = (join(x, y, order), join(y, x, order));
