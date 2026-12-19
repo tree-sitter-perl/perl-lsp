@@ -1660,11 +1660,12 @@ impl Core {
                 break;
             }
             // the value IS the container (the name, a join that holds it,
-            // or a later write onto it, which leaves the same container),
-            // not a part read off it or a value built from it
+            // a narrowing of it, or a later write onto it, which leaves the
+            // same container), not a part read off it or a value built from it
             if seen.insert(n) {
                 match &self.ops[n as usize] {
                     Op::Join(set) => stack.extend(set.iter().copied()),
+                    Op::Read(b, Step::P(PStep::Admits(_) | PStep::Defined)) => stack.push(*b),
                     Op::Extend(b, _, _) => stack.push(*b),
                     Op::Below(site) => stack.push(self.sites[&site.e].0),
                     Op::Hole => unbuilt = true,
