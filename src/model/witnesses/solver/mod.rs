@@ -33,20 +33,33 @@ impl ty::Ty {
         self.to_inferred_named(None)
     }
 
+    /// The solver's absorbing top spelled as the engine's `Unknown`: both
+    /// stand for any value, and the engine has no second spelling of it.
+    /// Typed, so a class or a key that happens to be named `Top` keeps its
+    /// name.
+    fn engine_top(self) -> ty::Ty {
+        use ty::Ty;
+        let b = |t: Box<Ty>| Box::new(t.engine_top());
+        match self {
+            Ty::Unit(u) if u == "Top" => Ty::Unit("Unknown".into()),
+            Ty::Hash { form, keys, rest } => Ty::Hash {
+                form,
+                keys: keys.into_iter().map(|(k, t)| (k, t.map(Ty::engine_top))).collect(),
+                rest: rest.map(|(k, v)| (b(k), b(v))),
+            },
+            Ty::Seq { form, slots, layout } => Ty::Seq { form, slots: slots.into_iter().map(Ty::engine_top).collect(), layout },
+            Ty::Optional(t) => Ty::Optional(b(t)),
+            Ty::Hopefully(t) => Ty::Hopefully(b(t)),
+            Ty::Open(t) => Ty::Open(b(t)),
+            Ty::Union(arms) => Ty::Union(arms.into_iter().map(Ty::engine_top).collect()),
+            Ty::Rec { defs, root, of } => Ty::Rec { defs: defs.into_iter().map(Ty::engine_top).collect(), root, of },
+            t @ (Ty::Unit(_) | Ty::Class(_) | Ty::Back(_) | Ty::Other(_)) => t,
+        }
+    }
+
     /// `to_inferred`, each recursion's defs named by `names` (`ty::NameOf`).
     pub fn to_inferred_named(&self, names: Option<ty::NameOf<'_>>) -> Option<InferredType> {
-        // The solver's absorbing top is the engine's `Unknown`: both stand
-        // for any value, and the engine has no second spelling of it.
-        fn engine_top(v: &mut serde_json::Value) {
-            match v {
-                serde_json::Value::String(s) if s == "Top" => *s = "Unknown".into(),
-                serde_json::Value::Array(a) => a.iter_mut().for_each(engine_top),
-                serde_json::Value::Object(m) => m.values_mut().for_each(engine_top),
-                _ => {}
-            }
-        }
-        let mut v = self.clone().hope_outermost().to_json_named(names);
-        engine_top(&mut v);
+        let v = self.clone().hope_outermost().engine_top().to_json_named(names);
         serde_json::from_value(v).ok()
     }
 }

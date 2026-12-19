@@ -243,6 +243,9 @@ fn engine_types_round_trip_through_the_solver() {
         r#"{"Open":{"Sequence":{"form":0,"layout":[1,0],"slots":{"Def":["Numeric","String"]}}}}"#,
         r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Numeric"}]]},"rest":{"key":"String","value":"String"}}}"#,
         r#"{"Union":["Numeric",{"ClassName":"Foo"}]}"#,
+        // a class and a key named like the solver's top keep their names
+        r#"{"ClassName":"Top"}"#,
+        r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["Top","Numeric"]]},"rest":null}}"#,
     ] {
         let t: InferredType = serde_json::from_str(j).unwrap();
         let back = ty::Ty::of_inferred(&t).and_then(|x| x.to_inferred());
