@@ -371,7 +371,7 @@ impl Step {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
             Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
             Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::Slot(_)) => true,
-            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Admits(_) | PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::Other(_)) => false,
+            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Admits(_) | PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Other(_)) => false,
         }
     }
 
@@ -407,6 +407,9 @@ pub enum PStep {
     /// `ProjectionStep::RefTag`, its fields as their JSON: the string `ref`
     /// makes of the base (`InferredType::ref_tag`).
     RefTag(String),
+    /// `ProjectionStep::List`: a list op over the base
+    /// (`InferredType::list_op`); for `map` the base is `[list, pass]`.
+    List(crate::model::file_analysis::ListOp),
     Other(String),
 }
 
@@ -2838,6 +2841,10 @@ impl Core {
             let r = self.ref_tag(v, step);
             return (self.norm(r), vec![]);
         }
+        if let PStep::List(op) = ps {
+            let l = self.list_op(v, *op, base);
+            return (self.norm(l), vec![]);
+        }
         if let PStep::Reference(hash) = ps {
             if v.top {
                 return (v.clone(), vec![]);
@@ -3014,6 +3021,139 @@ impl Core {
             Some(a) => Val { arms: vec![a], ..Val::default() },
             None => Val { top: true, ..Val::default() },
         }
+    }
+
+    /// `ProjectionStep::List`, the engine's `InferredType::list_op` arm by
+    /// arm: a list op makes a list whatever it is given (of a value nothing
+    /// names, a list of any length of anything), and beside the open mark
+    /// the list stays open.
+    // TODO(list-op-precision) (owner: term-algebra thread): a hash's
+    // `keys`/`values` and `map` read here as lists of any length, where the
+    // engine counts a hash whose every key is proven and repeats `map`'s
+    // pass over an exact list: wider, never narrower.
+    fn list_op(&mut self, v: &Val, op: crate::model::file_analysis::ListOp, base: N) -> Val {
+        use crate::model::file_analysis::ListOp as L;
+        if v.top {
+            return v.clone();
+        }
+        if v.is_bottom() {
+            return v.clone();
+        }
+        let any_list = |elem: N| Arm::Seq { form: 1, slots: vec![Slot { n: elem }], rest: 1, suffix: 0 };
+        let empty = || Arm::Seq { form: 1, slots: vec![], rest: 0, suffix: 0 };
+        // The op makes a list of whatever it is given: of the unknown part
+        // of `T|…` (or of a value nothing names), any list.
+        let arms = self.read_arms(v);
+        let of_unknown = v.open || arms.is_empty();
+        let mut out = Val { open: false, abs: Abs::Proven, arms: vec![], never: false, top: false };
+        for a in &arms {
+            let made = match op {
+                L::Keys | L::Values | L::Each => {
+                    let (n, elem) = match a {
+                        Arm::Hash { keys, rest, .. } => {
+                            if keys.is_empty() && rest.is_none() {
+                                (Some(0), self.bottom)
+                            } else if op == L::Keys {
+                                let mut ks = vec![self.atom("String")];
+                                ks.extend(rest.map(|(k, _)| k.n));
+                                (None, self.join(&ks))
+                            } else {
+                                let mut vs: Vec<N> = keys.iter().map(|(_, s)| s.n).collect();
+                                vs.extend(rest.map(|(_, v)| v.n));
+                                (None, self.join(&vs))
+                            }
+                        }
+                        Arm::Seq { slots, rest, .. } => {
+                            let elem = match op {
+                                L::Keys => self.atom("Numeric"),
+                                _ => {
+                                    let ns: Vec<N> = slots.iter().map(|s| s.n).collect();
+                                    self.join(&ns)
+                                }
+                            };
+                            ((*rest == 0).then_some(slots.len()), elem)
+                        }
+                        _ => (None, self.unknown),
+                    };
+                    match (op, n) {
+                        (L::Each, _) => {
+                            let other = match a {
+                                Arm::Hash { keys, rest, .. } => {
+                                    let mut vs: Vec<N> = keys.iter().map(|(_, s)| s.n).collect();
+                                    vs.extend(rest.map(|(_, v)| v.n));
+                                    self.join(&vs)
+                                }
+                                Arm::Seq { slots, .. } => {
+                                    let ns: Vec<N> = slots.iter().map(|s| s.n).collect();
+                                    self.join(&ns)
+                                }
+                                _ => self.unknown,
+                            };
+                            let key = match a {
+                                Arm::Hash { rest, .. } => {
+                                    let mut ks = vec![self.atom("String")];
+                                    ks.extend(rest.map(|(k, _)| k.n));
+                                    self.join(&ks)
+                                }
+                                Arm::Seq { .. } => self.atom("Numeric"),
+                                _ => self.unknown,
+                            };
+                            let (key, other) = (if key == self.bottom { self.unknown } else { key }, if other == self.bottom { self.unknown } else { other });
+                            Arm::Seq { form: 1, slots: vec![Slot { n: key }, Slot { n: other }], rest: 0, suffix: 0 }
+                        }
+                        (_, Some(0)) => empty(),
+                        (_, Some(n)) if elem != self.bottom => Arm::Seq { form: 1, slots: vec![Slot { n: elem }; n], rest: 0, suffix: 0 },
+                        _ => any_list(if elem == self.bottom { self.unknown } else { elem }),
+                    }
+                }
+                L::Map => match a {
+                    Arm::Seq { form: 0, slots, .. } if slots.len() == 2 => {
+                        let elem = self.read(slots[1].n, &[Step::P(PStep::Values), Step::P(PStep::Element)]);
+                        any_list(elem)
+                    }
+                    _ => any_list(self.unknown),
+                },
+                _ => {
+                    let Arm::Seq { slots, rest, suffix, .. } = self.values_arm(a, base) else { continue };
+                    let (n, r, sf) = (slots.len(), rest as usize, suffix as usize);
+                    let ns: Vec<N> = slots.iter().map(|s| s.n).collect();
+                    if r == 0 && n == 0 {
+                        empty()
+                    } else {
+                        match op {
+                            L::Sort => {
+                                let e = self.join(&ns);
+                                Arm::Seq { form: 1, slots: vec![Slot { n: e }; n], rest, suffix }
+                            }
+                            L::Reverse => {
+                                let p = n - r - sf;
+                                let mut back: Vec<Slot> = slots[n - sf..].iter().rev().copied().collect();
+                                back.extend(slots[p..n - sf].iter().rev().copied());
+                                back.extend(slots[..p].iter().rev().copied());
+                                Arm::Seq { form: 1, slots: back, rest, suffix: p as u32 }
+                            }
+                            L::Repeat(Some(0)) => empty(),
+                            L::Repeat(Some(k)) if r == 0 && n.saturating_mul(k as usize) <= crate::model::file_analysis::COMPUTED_SLOTS => {
+                                let rep: Vec<Slot> = (0..k).flat_map(|_| slots.iter().copied()).collect();
+                                Arm::Seq { form: 1, slots: rep, rest: 0, suffix: 0 }
+                            }
+                            _ => {
+                                let e = self.join(&ns);
+                                any_list(e)
+                            }
+                        }
+                    }
+                }
+            };
+            self.insert_arm(&mut out.arms, made);
+        }
+        if of_unknown {
+            self.insert_arm(&mut out.arms, any_list(self.unknown));
+        }
+        if out.arms.len() > self.cfg.width_cap {
+            out = self.widened(out);
+        }
+        out
     }
 
     fn admitted(&mut self, v: &Val, n: Needs) -> Val {
