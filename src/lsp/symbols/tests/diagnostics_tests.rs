@@ -820,6 +820,28 @@ sub g {
 }
 
 #[test]
+fn a_guessed_invocant_proves_nothing_to_a_guard() {
+    // `default_sorter` is a sort callback, called through a code ref with
+    // plain values: its first parameter is no `T`, whatever the package says.
+    let src = r#"
+package T;
+sub new { my ($c) = @_; return bless { sorter => \&default_sorter }, $c }
+sub sort_rows { my ($self, $a, $b) = @_; my $f = $self->{sorter}; return &$f($a, $b) }
+sub default_sorter {
+    my ($value1, $value2) = @_;
+    if (ref($value1) && $value1->isa("T::Action")) { return 0 }
+    return 1 if defined $value1;
+    return lc($value1) cmp lc($value2);
+}
+package T::Action;
+sub new { bless {}, shift }
+1;
+"#;
+    let diags = guard_diags(src);
+    assert!(diags.is_empty(), "a guessed invocant proves nothing: {:?}", diags);
+}
+
+#[test]
 fn d3_isa_redundant_same_and_subclass() {
     let src = r#"
 package Base;
