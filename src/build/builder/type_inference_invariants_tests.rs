@@ -475,6 +475,17 @@ fn exec_may_come_back() {
     assert_eq!(query_expr_ends(&fa.witnesses, &WitnessAttachment::Expr(span), Some(&ctx)), Ends::EXITS | Ends::COMPLETES);
 }
 
+/// A `return` in an anonymous sub leaves that sub: the sub around it still
+/// never comes back when its own text always exits.
+#[test]
+fn a_return_in_a_nested_sub_is_not_the_outer_subs() {
+    use crate::model::witnesses::Ends;
+    let source = "sub error {\n    my $out = sub { return $_[0] };\n    print &$out('x');\n    exit(1);\n}\n";
+    let fa = build_with(source, Arc::new(PluginRegistry::new()));
+    let error = fa.symbols().iter().find(|s| s.name == "error").expect("error");
+    assert_eq!(fa.symbol_ends(error.id), Ends::EXITS);
+}
+
 /// How a call ends is read through the call: a builtin states it on
 /// itself, a call the file can pin to its definition reads that
 /// definition's answer, and a call it cannot pin is the top.

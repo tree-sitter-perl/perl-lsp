@@ -217,6 +217,9 @@ thread_local! {
     /// their answer is their own name until that system is solved.
     static DEFERRED: std::cell::RefCell<HashMap<u32, InferredType>> = Default::default();
     static AUX_NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(AUX_BASE) };
+    /// Aux unknowns whose terms a closing name was read into: the ones that
+    /// may now hold nothing outside their own system (`set_aside_closed`).
+    static REREAD: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
 }
 
 thread_local! {
@@ -277,6 +280,7 @@ impl Drop for Scope {
             for k in &mine {
                 a.remove(k);
             }
+            REREAD.with(|r| r.borrow_mut().retain(|k| !(*k >= first && *k < last)));
             if !mine.is_empty() {
                 if cfg!(any(test, debug_assertions)) && !std::thread::panicking() {
                     panic!("a question ended with an aux unknown unsolved");
@@ -617,19 +621,20 @@ pub fn set_send_cases(name: u32, cases: Vec<(String, Option<InferredType>)>) {
 /// `close` reads the closed names in a batch of terms.
 pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&InferredType]) -> Vec<InferredType>) {
     let names = |t: &InferredType| t.passes_named().iter().any(|p| passes.iter().any(|(q, _)| q == p));
-    let read = |terms: &mut [&mut InferredType]| {
+    let read = |terms: &mut [&mut InferredType]| -> bool {
         let at: Vec<usize> = (0..terms.len()).filter(|&i| names(terms[i])).collect();
         if at.is_empty() {
-            return;
+            return false;
         }
         let now = close(&at.iter().map(|&i| &*terms[i]).collect::<Vec<_>>());
         for (i, t) in at.into_iter().zip(now) {
             *terms[i] = t;
         }
+        true
     };
     DEFERRED.with(|d| {
         for body in d.borrow_mut().values_mut() {
-            read(&mut [body]);
+            let _ = read(&mut [body]);
         }
     });
     AUX.with(|a| {
@@ -658,21 +663,77 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
                 AuxOp::Relay { writes } => terms.extend(writes.iter_mut().filter_map(|(_, v)| v.as_mut())),
                 AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
             }
-            read(&mut terms);
+            if read(&mut terms) {
+                REREAD.with(|r| r.borrow_mut().insert(k));
+            }
             });
         }
     });
 }
 
-/// The frames set aside whose equation names no unknown but their own:
-/// every name they held has closed (a closed name that reads as the top
-/// takes the names beside it with it), so no system will take them. Each
-/// is its own system, solved where it is found.
-pub fn deferred_closed() -> Vec<(u32, InferredType)> {
-    let mut out: Vec<(u32, InferredType)> =
-        DEFERRED.with(|d| d.borrow().iter().filter(|(k, b)| b.passes_named().iter().all(|p| p == *k)).map(|(k, b)| (*k, b.clone())).collect());
-    out.sort_by_key(|(k, _)| *k);
-    out
+/// The first unknown set aside (a deferred frame or an aux) whose system
+/// now holds nothing outside it: every name its equations held beyond the
+/// system has closed (a closed name that reads as the top takes the names
+/// beside it with it), so no system still to be solved will take it. An
+/// unknown's value never waits on what holds it (an equation naming it
+/// reads it once it closes), so it is solved where it is found, with the
+/// system it holds. The unknown, a deferred frame's body, and the system's
+/// unknowns (an aux's own name among them).
+pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
+    let live: HashMap<u32, Vec<u32>> = live_unknowns().into_iter().collect();
+    // Frames set aside, and the aux a closing name was read into: an aux
+    // still being built (no name of it closed yet) is its frame's to solve.
+    let mut keys: Vec<u32> = DEFERRED.with(|d| d.borrow().keys().copied().collect());
+    REREAD.with(|r| keys.extend(r.borrow().iter().filter(|k| live.contains_key(k))));
+    keys.sort_unstable();
+    keys.dedup();
+    keys.into_iter().find_map(|k| {
+        let body = deferred_body(k);
+        let inside = system(k, body.as_ref().unwrap_or(&InferredType::pending(k, None)));
+        let holds_only_itself = std::iter::once(&k)
+            .chain(&inside)
+            .all(|m| live.get(m).is_none_or(|ns| ns.iter().all(|n| *n == k || inside.contains(n))));
+        holds_only_itself.then_some((k, body, inside))
+    })
+}
+
+/// Whether every call among the unknowns `inside` has a case for each
+/// receiver the system names (`system_sends`): a call missing one has no
+/// equation the solver can read without dispatching it.
+pub fn sends_filled(inside: &[u32]) -> bool {
+    let mut receivers = Receivers::new();
+    let mut sends: Vec<SendCall> = Vec::new();
+    for k in inside {
+        if let Some(a) = aux_of(*k) {
+            receivers_in(&a.base, &mut receivers);
+            match a.op {
+                AuxOp::Extend { value: Some(v), .. } => receivers_in(&v, &mut receivers),
+                AuxOp::Send(call) => {
+                    call.args.iter().for_each(|t| receivers_in(t, &mut receivers));
+                    sends.push(*call);
+                }
+                AuxOp::Ask(ask) => {
+                    ask.args.iter().chain(&ask.answer).chain(&ask.otherwise).for_each(|t| receivers_in(t, &mut receivers));
+                }
+                AuxOp::Relay { writes } => writes.iter().filter_map(|(_, v)| v.as_ref()).for_each(|v| receivers_in(v, &mut receivers)),
+                AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
+            }
+        }
+        if let Some(b) = deferred_body(*k) {
+            receivers_in(&b, &mut receivers);
+        }
+    }
+    sends.iter().all(|c| receivers.keys().all(|r| c.cases.iter().any(|(k, _)| k == r)))
+}
+
+/// Solve the unknowns `inside` set aside (aux and deferred frames), whose
+/// equations name nothing outside them: each one's least value.
+pub fn solve_set_aside(inside: &[u32], names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
+    let auxes: Vec<(u32, Aux)> = AUX.with(|a| inside.iter().filter_map(|k| a.borrow().get(k).map(|x| (*k, x.clone()))).collect());
+    let frames: Vec<(u32, InferredType)> = DEFERRED.with(|d| inside.iter().filter_map(|k| d.borrow().get(k).map(|b| (*k, b.clone()))).collect());
+    let mut eqs: Vec<Equation> = frames.iter().map(|(k, b)| Equation { name: *k, term: EqTerm::Body(b) }).collect();
+    eqs.extend(auxes.iter().map(|(k, a)| Equation { name: *k, term: EqTerm::Aux(a) }));
+    solve_frames_named(&eqs, names)
 }
 
 /// The equation a frame set aside for a later system was given.
@@ -766,6 +827,12 @@ pub fn forget_aux(names: &[u32]) {
         let mut d = d.borrow_mut();
         for n in names {
             d.remove(n);
+        }
+    });
+    REREAD.with(|r| {
+        let mut r = r.borrow_mut();
+        for n in names {
+            r.remove(n);
         }
     });
 }
