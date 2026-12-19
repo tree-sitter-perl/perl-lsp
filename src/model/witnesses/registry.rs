@@ -6711,6 +6711,7 @@ impl ReducerRegistry {
                                 ProjectionStep::ConstrainedInner => t.constrained_inner().cloned(),
                                 ProjectionStep::Constructed => Some(t.clone().new_object().unwrap_or(InferredType::Unknown)),
                                 ProjectionStep::RefTag { via, site, subject } => Some(t.ref_tag(*via, *site, subject.clone())),
+                                ProjectionStep::List(op) => t.list_step(*op, class_order(q)),
                                 ProjectionStep::Element => t
                                     .any_element(class_order(q))
                                     .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Element)),
@@ -6820,6 +6821,9 @@ impl ReducerRegistry {
                             // The string reads the whole value: it spells a
                             // class only where the value is one class.
                             ProjectionStep::RefTag { via, site, subject } => Some(base_ty.ref_tag(*via, *site, subject.clone())),
+                            // A list op reads the whole value, as its literal
+                            // does.
+                            ProjectionStep::List(op) => base_ty.list_step(*op, class_order(q)),
                             // Each arm builds its own object; a value nothing
                             // types may name any class, so builds the top.
                             ProjectionStep::Constructed => match base_ty.is_open() {
@@ -7050,7 +7054,24 @@ impl ReducerRegistry {
                         }
                         super::Composite::Transform { source, op, pass } => {
                             let pass = match pass { Some(p) => part(p), None => None };
-                            part(source).and_then(|t| t.list_op(*op, pass.as_ref(), class_order(q)))
+                            let source = part(source).unwrap_or(InferredType::Unknown);
+                            // Over a value the solver holds by name, the list
+                            // it makes is a term solved with it.
+                            let held = |t: &InferredType| t.passes_named().into_iter().any(super::solver::engine::solves);
+                            match held(&source) || pass.as_ref().is_some_and(held) {
+                                true => {
+                                    use crate::model::file_analysis::{Held, ListForm, ListOp, Seq, SharedSeq};
+                                    let base = match op {
+                                        ListOp::Map => InferredType::Sequence(Seq::tuple(
+                                            SharedSeq::new(vec![Held::new(source), Held::new(pass.unwrap_or(InferredType::Unknown))]),
+                                            ListForm::Ref,
+                                        )),
+                                        _ => source,
+                                    };
+                                    Some(super::solver::engine::mint_aux(base, super::solver::engine::AuxOp::Project(ProjectionStep::List(*op))))
+                                }
+                                false => source.list_op(*op, pass.as_ref(), class_order(q)),
+                            }
                         }
                     };
                     // Every operand of a literal, a join of strings, a
