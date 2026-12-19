@@ -272,7 +272,7 @@ fn test_demo_file_chain_to_resolves_on_line_71() {
     // uses to type an invocant, with the asker's index: `app`'s
     // `Mojolicious` answers `->routes` only through the index.
     let r_ty = r_ty_bag;
-    let r_class = r_ty.as_ref().and_then(|t| t.class_name());
+    let r_class = r_ty.as_ref().and_then(|t| analysis.dispatch_classes_of(t, Some(&idx)).hoped().map(str::to_string));
     assert!(
         r_class.is_some(),
         "$r should be typed (any class) at {}:{}; got {:?}",
@@ -287,7 +287,7 @@ fn test_demo_file_chain_to_resolves_on_line_71() {
     assert_eq!(get_ref.target_name, "get");
     if matches!(get_ref.kind, crate::model::file_analysis::RefKind::MethodCall { .. }) {
         let _ = (&tree, demo_source.as_bytes(), &idx, get_col);
-        let klass = analysis.receiver_classes(get_ref, Some(&idx), ReceiverPolicy::Navigate).single().map(str::to_string);
+        let klass = analysis.receiver_classes(get_ref, Some(&idx), ReceiverPolicy::Navigate).hoped().map(str::to_string);
         assert!(
             klass.is_some(),
             "`->get`'s invocant (= $r) should resolve to SOME class; got {:?}",
@@ -317,7 +317,7 @@ fn test_demo_file_chain_to_resolves_on_line_71() {
     );
     if matches!(to_ref.kind, crate::model::file_analysis::RefKind::MethodCall { .. }) {
         let _ = (&tree, demo_source.as_bytes(), &idx, to_col);
-        let klass = analysis.receiver_classes(to_ref, Some(&idx), ReceiverPolicy::Navigate).single().map(str::to_string);
+        let klass = analysis.receiver_classes(to_ref, Some(&idx), ReceiverPolicy::Navigate).hoped().map(str::to_string);
         eprintln!(
             "DIAG: ->to invocant class (real Mojo): {:?} \
                  (None expected until deep chain through \
@@ -632,13 +632,13 @@ fn test_demo_chain_empirical_truth_table() {
     let r_ty = analysis.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(pt(r_col)), Some(&idx));
     let r_class = r_ty
         .as_ref()
-        .and_then(|t| t.class_name())
-        .map(|s| s.to_string());
+        .and_then(|t| analysis.dispatch_classes_of(t, Some(&idx)).hoped().map(str::to_string));
+
 
     // --- Link 2: ->get's invocant class (= $r's class) ---
     let get_ref = analysis.ref_at(pt(get_col)).expect("ref at ->get");
     let get_invocant_class = if matches!(get_ref.kind, crate::model::file_analysis::RefKind::MethodCall { .. }) {
-        analysis.receiver_classes(get_ref, Some(&idx), ReceiverPolicy::Navigate).single().map(str::to_string)
+        analysis.receiver_classes(get_ref, Some(&idx), ReceiverPolicy::Navigate).hoped().map(str::to_string)
     } else {
         None
     };
@@ -671,7 +671,7 @@ fn test_demo_chain_empirical_truth_table() {
     // --- Link 4: ->to's invocant class (= ->get's return class) ---
     let to_ref = analysis.ref_at(pt(to_col)).expect("ref at ->to");
     let to_invocant_class = if matches!(to_ref.kind, crate::model::file_analysis::RefKind::MethodCall { .. }) {
-        analysis.receiver_classes(to_ref, Some(&idx), ReceiverPolicy::Navigate).single().map(str::to_string)
+        analysis.receiver_classes(to_ref, Some(&idx), ReceiverPolicy::Navigate).hoped().map(str::to_string)
     } else {
         None
     };
@@ -737,7 +737,7 @@ fn test_demo_chain_empirical_truth_table() {
              _generate_route → _route's plugin override"
     );
     assert_eq!(
-        get_return_ty.as_ref().and_then(|t| t.class_name()),
+        get_return_ty.as_ref().and_then(|t| analysis.dispatch_classes_of(t, Some(&idx)).hoped().map(str::to_string)).as_deref(),
         Some("Mojolicious::Routes::Route"),
         "->get returns the Route class so ->to can chain off it"
     );
