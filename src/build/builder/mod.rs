@@ -786,6 +786,10 @@ struct Builder<'a> {
     /// minted FlowEdges (`apply_narrowing_cutoffs`) — the edge-driven rebind
     /// truncation that replaced the `cst::rebinds_scalar` grammar scan.
     pending_narrowings: Vec<narrowing::PendingNarrow>,
+    /// Counts the constructs that state narrowing facts, in walk order.
+    walk_clock: u32,
+    /// The walk-order stamp of the construct whose guard is being read.
+    narrowing_at: Option<u32>,
     /// Regions where a guard proves a variable defined (`defined $g`, a
     /// truth test), with the variable's place: the loop heads read there
     /// are partitioned on it (`assemble_joins`).

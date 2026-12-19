@@ -3868,10 +3868,15 @@ impl ReducerRegistry {
     pub fn query_reading(&self, bag: &WitnessBag, q: &ReducerQuery, reads: Reads) -> ReducedValue {
         // An invocant is a value of the chase and of the stored conclusions.
         // A reader outside gets the object its query named, or the class.
-        match self.query_effect(bag, q, reads).0 {
+        match self.query_value(bag, q, reads) {
             ReducedValue::Type(t) => ReducedValue::Type(settle_invocant(t, q.receiver(), q.context)),
             v => v,
         }
+    }
+
+    /// `query_reading` with each invocant the answer holds left unsettled.
+    pub fn query_value(&self, bag: &WitnessBag, q: &ReducerQuery, reads: Reads) -> ReducedValue {
+        self.query_effect(bag, q, reads).0
     }
 
     /// `query`, and the places the chase would have left the file, sorted:

@@ -684,6 +684,34 @@ sub use_it {
 }
 
 #[test]
+fn an_assignment_tested_for_truth_narrows_what_it_wrote() {
+    // The test reads the value the assignment stored: where it held, the
+    // scalar it wrote is defined, a `my` declared in the test included.
+    let src = r#"
+package Foo;
+sub new { return rand() ? bless({}, shift) : undef }
+sub name { "foo" }
+package P;
+sub use_it {
+    my $l = Foo->new or die;
+    $l->name;
+    my $m;
+    $m = Foo->new or die;
+    $m->name;
+    (my $n = Foo->new) || die;
+    $n->name;
+    if (my $p = Foo->new) { $p->name }
+    my $q = Foo->new;
+    $q->name;
+}
+1;
+"#;
+    let diags = optional_deref_diags(src);
+    let messages: Vec<&String> = diags.iter().map(|d| &d.message).collect();
+    assert!(messages.len() == 1 && messages[0].contains("'$q'"), "only the untested `$q` warns: {messages:?}");
+}
+
+#[test]
 fn d2_quick_fix_inserts_defined_guard() {
     let analysis = parse_analysis(OPTIONAL_SRC);
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
@@ -786,6 +814,28 @@ sub g {
 "#;
     let diags = guard_diags(src);
     assert!(diags.is_empty(), "an open value proves nothing: {:?}", diags);
+}
+
+#[test]
+fn a_guessed_invocant_proves_nothing_to_a_guard() {
+    // `default_sorter` is a sort callback, called through a code ref with
+    // plain values: its first parameter is no `T`, whatever the package says.
+    let src = r#"
+package T;
+sub new { my ($c) = @_; return bless { sorter => \&default_sorter }, $c }
+sub sort_rows { my ($self, $a, $b) = @_; my $f = $self->{sorter}; return &$f($a, $b) }
+sub default_sorter {
+    my ($value1, $value2) = @_;
+    if (ref($value1) && $value1->isa("T::Action")) { return 0 }
+    return 1 if defined $value1;
+    return lc($value1) cmp lc($value2);
+}
+package T::Action;
+sub new { bless {}, shift }
+1;
+"#;
+    let diags = guard_diags(src);
+    assert!(diags.is_empty(), "a guessed invocant proves nothing: {:?}", diags);
 }
 
 #[test]
