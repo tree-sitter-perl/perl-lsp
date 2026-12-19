@@ -1565,7 +1565,6 @@ fn language_spellings_have_one_home() {
         ("model/file_analysis/outline.rs", 1, "Perl sigil default (legacy)"),
         ("model/file_analysis/queries.rs", 1, "Perl sigil probe (legacy)"),
         ("lsp/cursor_context.rs", 3, "the sanctioned Perl cursor detector (rule #6): Perl's sigils in source text at the cursor"),
-        ("lsp/cursor_slot.rs", 1, "the same Perl detector, in the slot taxonomy's sigil arm"),
         ("lsp/symbols/links.rs", 1, "Perl interpolation sigils in the documentLink text scan: source text, the Perl lane"),
     ];
     let mut drift = allowlist_drift("rule #12 (separators and sigils)", &seen, allow);
@@ -2241,6 +2240,7 @@ fn tree_steps_go_through_the_syntax_tree() {
         ("build/cpp_reparse/synthetic.rs", 1, "the C++ reparse's own trees, outside any build forest"),
         ("build/cpp_reparse/validate.rs", 3, "the C++ reparse's own trees, outside any build forest"),
         ("build/cursor_sentinel.rs", 2, "cursor time: one climb per request over the sentinel reparse"),
+        ("build/syntax_docs.rs", 1, "cursor time: one climb per hover request, to the token's grandparent the query runs under"),
         ("build/dependency_map.rs", 1, "std::path::Path, not a tree"),
         ("build/packs/python.rs", 3, "std::path::Path, not a tree"),
         ("build/venv.rs", 1, "std::path::Path, not a tree"),

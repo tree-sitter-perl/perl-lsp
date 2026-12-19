@@ -361,8 +361,13 @@ fn render_symbol_hover(
     out
 }
 
-pub fn pack_hover(cs: &crate::index::resolve::CandidateSet, language: &str) -> Option<Hover> {
-    let value = pack_hover_markdown(cs, language)?;
+pub fn pack_hover(
+    cs: &crate::index::resolve::CandidateSet,
+    language: &str,
+    syntax: Option<crate::build::syntax_docs::SyntaxDocAt>,
+) -> Option<Hover> {
+    // A candidate is the name under the cursor; a keyword names none.
+    let value = pack_hover_markdown(cs, language).or_else(|| syntax?.markdown())?;
     Some(Hover {
         contents: HoverContents::Markup(MarkupContent {
             kind: MarkupKind::Markdown,
@@ -384,8 +389,9 @@ pub fn pack_hover(cs: &crate::index::resolve::CandidateSet, language: &str) -> O
 pub fn perl_hover(
     cs: &crate::index::resolve::CandidateSet,
     module_index: &ModuleIndex,
+    syntax: Option<crate::build::syntax_docs::SyntaxDocAt>,
 ) -> Option<Hover> {
-    let value = perl_hover_markdown(cs, module_index)?;
+    let value = perl_hover_markdown(cs, module_index, syntax)?;
     Some(Hover {
         contents: HoverContents::Markup(MarkupContent {
             kind: MarkupKind::Markdown,
@@ -398,8 +404,15 @@ pub fn perl_hover(
 pub fn perl_hover_markdown(
     cs: &crate::index::resolve::CandidateSet,
     module_index: &ModuleIndex,
+    syntax: Option<crate::build::syntax_docs::SyntaxDocAt>,
 ) -> Option<String> {
     if let Some(markdown) = perl_hover_named(cs, module_index) {
+        return Some(markdown);
+    }
+    // Perl's own syntax under the cursor (`if`, `__FILE__`, `<>`, `class`):
+    // the section of the core POD that documents it, as the cursor tier
+    // found it (`cursor_slot::syntax_doc_at`).
+    if let Some(markdown) = syntax.and_then(|s| s.markdown()) {
         return Some(markdown);
     }
     // Nothing the name-keyed ladder above knows how to render. Present the
@@ -431,7 +444,7 @@ fn perl_hover_named(
     }
 
     let r = analysis.ref_at(point)?;
-    if !matches!(r.kind, RefKind::FunctionCall | RefKind::ImportedName) {
+    if !matches!(analysis.resolved_kind(r, Some(module_index)), RefKind::FunctionCall | RefKind::ImportedName) {
         return None;
     }
     if crate::model::builtins::is_builtin(&r.target_name) {
