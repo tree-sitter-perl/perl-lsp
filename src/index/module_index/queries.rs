@@ -9,7 +9,6 @@ impl ModuleIndex {
         ModuleIndex {
             core,
             loaded_modules: Arc::new(DashMap::new()),
-            closedness: Arc::new(Default::default()),
             enriched: Arc::new(DashMap::new()),
             enriched_order: Arc::new(std::sync::Mutex::new(Default::default())),
             gated_views: Arc::new(Default::default()),
@@ -71,8 +70,7 @@ impl ModuleIndex {
         // rehydrate through this, same as a pack language's. Fixed
         // 128 MiB cap (Perl analyses are 10-100x smaller than cpp ones).
         let ckey = key.clone();
-        // Retained across rehydrates — a per-call open was the same disease
-        // the conclusion loader had (`RetainedReader`); the LRU's whole job
+        // Retained across rehydrates (`RetainedReader`): the LRU's whole job
         // is to make misses rare, and each miss was paying a fresh open on
         // top of its decode.
         let bag_retained = Arc::new(crate::index::module_cache::RetainedReader::new());
@@ -110,15 +108,6 @@ impl ModuleIndex {
             loader,
         )));
 
-        // Conclusions ride the same cache-key. 16 MiB rather than the bag
-        // cache's 128: the whole substrate's maps measured 15.4 MB, so this
-        // holds a realistic workspace outright and eviction is the exception.
-
-        let concl_cap = std::env::var("PERL_LSP_CONCL_CACHE_MB")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .map(|mb| mb * 1024 * 1024)
-            .unwrap_or(16 * 1024 * 1024);
         // One retained connection for the whole cache's lifetime, not an
         // open per miss: the consult path misses once per unique path, and
         // a fresh open (WAL handshake + the CANTOPEN retry ladder) measured
@@ -154,26 +143,6 @@ impl ModuleIndex {
                 },
             )));
         }
-        let retained = Arc::new(crate::index::module_cache::RetainedReader::new());
-        self.set_conclusion_cache(Arc::new(
-            crate::index::conclusion_cache::ConclusionCache::new(concl_cap, move |path| {
-                let dir = crate::index::module_cache::cache_dir_for_workspace(ckey.as_deref())?;
-                let db = crate::index::module_cache::db_path_for(&dir, "perl");
-                retained
-                    .with(
-                        || crate::index::module_cache::open_reader_retrying(&db).ok(),
-                        |conn| {
-                            let at = crate::index::module_cache::current_generation(conn);
-                            crate::index::module_cache::load_conclusions_stamped(
-                                conn,
-                                &path.to_string_lossy(),
-                                at,
-                            )
-                        },
-                    )
-                    .flatten()
-            }),
-        ));
     }
 
     /// The workspace root, if set.
@@ -700,20 +669,6 @@ impl ModuleIndex {
         found
     }
 
-    /// Create a ModuleIndex for CLI mode: a real (headless) resolver
-    /// thread — same name listing, SQLite warm/persist, and resolve loop as
-    /// the server's, without the LSP progress/builtins warmup. One-shot
-    /// CLI sessions previously carried NO resolver, so they could never
-    /// resolve a module the editor hadn't already cached. The thread
-    /// blocks until `set_workspace_root` fires in `cli_full_startup`.
-    /// How many paths consults have pushed to the repair lane but the
-    /// resolver has not yet adopted. Test-only: the drain is on the resolver
-    /// thread, so a unit test asserting the push half needs to read the
-    /// handoff without one.
-    #[cfg(test)]
-    pub fn repair_pushed_len_for_test(&self) -> usize {
-        self.core.repair_pushed.len()
-    }
 
     pub fn new_for_cli() -> Self {
         let core = Arc::new(IndexCore::new());

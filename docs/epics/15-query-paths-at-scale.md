@@ -53,9 +53,8 @@ tree has moved, and a number without a fresh date is a hypothesis.
    gate) took the cross-file provider chase from 1,541 ms to 241 ms.
 4. `docs/adr/relational-ref-index.md` — the row store that made
    `references` return at all.
-5. `docs/adr/conclusion-layer.md` and `model/witnesses/closedness.rs` —
-   the persisted bake and the closedness certificate; both exist to
-   avoid decodes, and both are levers here.
+5. `docs/adr/stored-equations.md` — a key's system stored per file,
+   which exists to avoid decodes; a lever here.
 6. `docs/prompt-storage-residuals.md` — the known unbounded residuals,
    deliberately listed.
 7. `bench/MEASURE.md` and the `edit-bench` skill — the protocol.
@@ -85,9 +84,9 @@ and bounded — not yet fast.
    column breaks that. Use `PERL_LSP_REF_ROWS=0` and
    `--refs-parity <root> [--sample=N]` as the A/B nets.
 3. **Reduce the whole-copy upgrades.** Every upgrade is a full decode.
-   The honest lever is making more verdicts bakeable — which is the
-   conclusion layer's job, and `OpenReason`'s tally exists to measure
-   exactly which population would convert.
+   The honest lever is making more keys storable — stored equations'
+   job, and the `stored.refused.*` counts measure exactly which
+   population would convert.
 4. **Acceptance:** the 138k hot-name reference query in **interactive
    time or with a declared, visible incompleteness** — and if it stays
    slow, an honest bound stated in the docs rather than a silent
@@ -217,8 +216,8 @@ So:
    axis.** Do not merge them, and do not cite one's numbers as evidence
    about the other.
 2. **But the shared machinery is shared, and every fix here must be
-   proven not to hurt the pack side.** The row store, the conclusion
-   layer, the closedness certificate, the eviction/residency discipline,
+   proven not to hurt the pack side.** The row store, stored
+   equations, the eviction/residency discipline,
    and the warm-stub path all serve both. Every phase
    runs `cargo test --features cpp` and the gold suite with
    `lang-skip 0`.

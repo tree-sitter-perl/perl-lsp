@@ -1,8 +1,8 @@
 //! Persistence for stored systems (`solver::stored`): one row per (file,
-//! asked key), stamped with the surface fingerprint of the file it was solved
-//! from. Validity is the reader's compare against what the freshness index
-//! records for the path now, as for conclusion rows: a row of any other state
-//! of the file reads absent, so nothing has to remember to delete one.
+//! asked key), stamped with the sealed bag of the file it was solved from
+//! (`FileAnalysis::equations_stamp`). Validity is the reader's compare
+//! against the stamp of the copy it holds now: a row of any other state of
+//! the file reads absent, so nothing has to remember to delete one.
 
 use super::*;
 use crate::model::witnesses::solver::stored::{StoredKey, StoredRow};
@@ -22,6 +22,13 @@ pub fn load_stored_row(conn: &Connection, path: &str, key: &[u8]) -> Option<(u64
         .ok()?;
     let bin = super::unzstd(&blob)?;
     Some((fp as u64, bincode::deserialize(&bin).ok()?))
+}
+
+/// Drop every row of `path`: a file the store no longer holds keeps none.
+pub fn forget_stored_rows(conn: &Connection, path: &str) {
+    if let Err(e) = conn.execute(sql::STORED_ROWS_DELETE_PATH.registered(), params![path]) {
+        log::warn!("stored rows: could not forget '{path}': {e}");
+    }
 }
 
 /// Write one row, replacing what the key held. `false` when it would not

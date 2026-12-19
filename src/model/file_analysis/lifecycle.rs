@@ -112,6 +112,7 @@ impl FileAnalysis {
             witnesses,
             bag_evicted: false,
             base_witness_count: 0,
+            equations_stamp: None,
             provisional_dispatches,
             guard_sites,
             arrow_deref_sites,
@@ -247,7 +248,7 @@ impl FileAnalysis {
             let _g = crate::util::ghost_stats::ScopedNs::start("finalize::seal_unrowed");
             self.seal_unrowed_attachment_names();
         }
-        self.base_witness_count = self.witnesses.len();
+        self.seal_witness_baseline();
         self.symbols.seal_baseline();
         self.refs.seal_baseline();
     }
@@ -260,7 +261,22 @@ impl FileAnalysis {
         for w in witnesses {
             self.witnesses.push(w);
         }
+        self.seal_witness_baseline();
+    }
+
+    /// Seal the bag as built: the enrichment baseline and the stamp its
+    /// stored rows carry describe the same witnesses by construction.
+    fn seal_witness_baseline(&mut self) {
         self.base_witness_count = self.witnesses.len();
+        self.equations_stamp = Some(self.witnesses.content_fingerprint());
+    }
+
+    /// The stamp of the bag this copy reads: `None` once enrichment has
+    /// added to it, since what an enriched bag solves to depends on other
+    /// files too (an evicted bag rehydrates sealed).
+    pub fn equations_stamp(&self) -> Option<u64> {
+        let enriched = !self.bag_evicted && self.witnesses.len() != self.base_witness_count;
+        self.equations_stamp.filter(|_| !enriched)
     }
 
     /// Derive `unrowed_attachment_names` from the FINAL bag: every

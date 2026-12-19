@@ -98,19 +98,6 @@ struct SessionState {
     index_id: usize,
     /// `resolution_epoch()` when the memo was last known good.
     epoch: u64,
-    /// The store generation of the FIRST conclusions row this walk consumed
-    /// — an audit mark, not a gate.
-    ///
-    /// Rows carry a content fingerprint, and one passes only against the
-    /// world the index currently believes; the bake is deterministic, so two
-    /// rows that pass carry the same content whatever generation published
-    /// them. Per-row fingerprint validity therefore IS the torn-read
-    /// protection, and a generation compare at admission adds only darkness:
-    /// a walk that refused the first differing generation went blind for the
-    /// rest of the corpus, and WHICH rows it lost depended on consult order
-    /// — nondeterminism shaped by wall-clock, which is the class this layer
-    /// exists to delete.
-    conclusion_generation: Option<i64>,
     paths: HashMap<PathBuf, u32>,
     memo: HashMap<CandidateKey, CandidateAnswer>,
     /// `visible_def_candidates` is a clone + sort of the whole candidate
@@ -233,7 +220,6 @@ impl ResolutionSession {
             *slot = Some(SessionState {
                 index_id: id,
                 epoch,
-                conclusion_generation: None,
                 paths: HashMap::new(),
                 memo: HashMap::new(),
                 candidates: HashMap::new(),
@@ -313,25 +299,6 @@ impl ResolutionSession {
         SESSION.with(|s| s.borrow().as_ref().map(|st| st.stats))
     }
 
-    /// Record that this walk read a conclusions row published at
-    /// `generation`, and count it when a walk spans more than one.
-    ///
-    /// Observation only — it admits nothing and refuses nothing. Whether a
-    /// row may be read is settled by its fingerprint before this is called
-    /// (see the field's doc for why that is sufficient). The count is worth
-    /// keeping because a walk spanning generations means a flush published
-    /// underneath it, which is the thing to look at first if a cross-file
-    /// answer ever does turn out incoherent.
-    ///
-    /// Called with the index the consult is running against so a foreign
-    /// index's rows can't mark this session.
-    pub fn note_conclusion_generation(idx: &dyn CrossFileLookup, generation: i64) {
-        with_session(idx, |st| match st.conclusion_generation {
-            None => st.conclusion_generation = Some(generation),
-            Some(seen) if seen == generation => {}
-            Some(_) => crate::util::ghost_stats::count("conclrow.generation_skew"),
-        });
-    }
 
     /// Declare that this walk answered with less than it could have. Any
     /// degradation a consumer cannot otherwise see routes here — the
@@ -392,9 +359,6 @@ fn with_session<R>(
         if now != st.epoch {
             crate::util::ghost_stats::count("session.epoch_clear");
             st.epoch = now;
-            // The mark goes with the memo: the index moved, so a later
-            // generation is the new truth rather than a skew worth counting.
-            st.conclusion_generation = None;
             st.memo.clear();
             st.candidates.clear();
             st.paths.clear();

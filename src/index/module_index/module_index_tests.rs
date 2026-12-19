@@ -857,11 +857,6 @@ fn enriched_present_default_is_the_raw_bag() {
             stored_rows,
             identity,
             resolution_epoch,
-            class_is_bridged_to,
-            surface_fingerprint_of,
-            closedness_certificate,
-            store_closedness_certificate,
-            conclusions_for,
             callable_ends,
             callable_never_completes,
             member_ends,
@@ -1079,7 +1074,6 @@ fn an_inherited_method_answers_before_a_bridged_helper() {
             Arc::new(fa),
         ))),
     );
-    assert!(idx.class_is_bridged_to("Painter"), "fixture must bridge render to Painter");
 
     // Asked from the file declaring Painter, whose own ancestry is the only
     // route to Base.
@@ -2373,248 +2367,11 @@ fn provider_edges_replay_for_a_symbol_evicted_copy() {
     );
 }
 
-/// One eraser drops BOTH derived copies.
-///
-/// They are void for the same reason and at the same moment, and dropping only
-/// one is silently wrong in different ways — a stale bag costs a wrong
-/// reference walk, a stale map costs a wrong ANSWER, because the cross-file
-/// primary consults the map before it decodes anything and an
-/// `Outcome::Answer` short-circuits the chase. The conclusion half sat unwired
-/// for as long as it was a separate method a caller had to remember; this
-/// pins that it no longer can be.
-#[test]
-fn invalidating_derived_copies_takes_the_bake_as_well_as_the_bag() {
-    use crate::index::conclusion_cache::{Cached, ConclusionCache};
-    use crate::model::witnesses::ConclusionMap;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let path = std::path::PathBuf::from("/derived/A.pm");
-    let loads = Arc::new(AtomicUsize::new(0));
-    let l = Arc::clone(&loads);
-    let cache = Arc::new(ConclusionCache::new(1 << 20, move |_p| {
-        l.fetch_add(1, Ordering::Relaxed);
-        Some((
-            ConclusionMap::default(),
-            crate::index::module_cache::RowStamp {
-                source_fingerprint: 0,
-                flush_generation: crate::index::module_cache::Generation(0),
-            },
-        ))
-    }));
 
-    let idx = ModuleIndex::new_for_cli();
-    idx.set_conclusion_cache(Arc::clone(&cache));
 
-    assert!(matches!(cache.get(&path), Cached::Map(..)));
-    assert!(matches!(cache.get(&path), Cached::Map(..)));
-    assert_eq!(loads.load(Ordering::Relaxed), 1, "precondition: memoized");
 
-    idx.invalidate_derived_copies(&path);
 
-    assert!(matches!(cache.get(&path), Cached::Map(..)));
-    assert_eq!(
-        loads.load(Ordering::Relaxed),
-        2,
-        "the baked map survived a derived-copy invalidation — the next \
-         consult would be answered from the previous version of the file"
-    );
-}
-
-/// SPEC 3's correctness argument, positive control.
-///
-/// A conclusions row carries the surface fingerprint of the analysis it was
-/// baked from. When that still matches what the index records for the path,
-/// the row describes the file a consumer can see, and the consult is answered
-/// from it — which is the entire point of persisting the layer.
-#[test]
-fn a_conclusions_row_matching_the_recorded_surface_is_used() {
-    use crate::index::conclusion_cache::ConclusionCache;
-    use crate::index::module_cache::{Generation, RowStamp};
-    use crate::model::file_analysis::CrossFileLookup;
-    use crate::model::witnesses::ConclusionMap;
-
-    let path = std::path::PathBuf::from("/fake/Steady.pm");
-    let fa = parse_source_to_cached("package Steady;\nsub a { 1 }\n1;\n", "Steady");
-    let stamp = RowStamp {
-        source_fingerprint: surface_fp(&fa),
-        flush_generation: Generation(0),
-    };
-
-    let idx = ModuleIndex::new_for_cli();
-    idx.set_conclusion_cache(Arc::new(ConclusionCache::new(1 << 20, move |_p| {
-        Some((ConclusionMap::default(), stamp))
-    })));
-    idx.record_surface(&path, &fa.analysis);
-
-    assert!(
-        idx.conclusions_for(&path).is_some(),
-        "a row whose stamp matches the recorded surface was rejected — the \
-         persisted layer would never be read and every consult pays the chase"
-    );
-}
-
-/// The stale arm: the file moved since the row was written.
-///
-/// This is the failure the stamp exists to catch. A row baked from a previous
-/// version of the file is not a slow answer, it is a WRONG one — it concludes
-/// over code that no longer exists, and nothing downstream can tell.
-#[test]
-fn a_conclusions_row_whose_source_moved_reads_absent() {
-    use crate::index::conclusion_cache::ConclusionCache;
-    use crate::index::module_cache::{Generation, RowStamp};
-    use crate::model::file_analysis::CrossFileLookup;
-    use crate::model::witnesses::ConclusionMap;
-
-    let path = std::path::PathBuf::from("/fake/Moved.pm");
-    let before = parse_source_to_cached("package Moved;\nsub a { 1 }\n1;\n", "Moved");
-    let after =
-        parse_source_to_cached("package Moved;\nsub a { 1 }\nsub b { 2 }\n1;\n", "Moved");
-    assert_ne!(
-        surface_fp(&before),
-        surface_fp(&after),
-        "fixture must actually move the cross-file-visible surface"
-    );
-
-    // The row on disk was baked from the OLD analysis...
-    let stamp = RowStamp {
-        source_fingerprint: surface_fp(&before),
-        flush_generation: Generation(0),
-    };
-    let idx = ModuleIndex::new_for_cli();
-    idx.set_conclusion_cache(Arc::new(ConclusionCache::new(1 << 20, move |_p| {
-        Some((ConclusionMap::default(), stamp))
-    })));
-    // ...while the index has since recorded the NEW one.
-    idx.record_surface(&path, &after.analysis);
-
-    assert!(
-        idx.conclusions_for(&path).is_none(),
-        "a row baked from a previous version of the file was served as its \
-         conclusions — consults would answer from deleted code"
-    );
-}
-
-/// The unrecorded arm, which is also the ORPHANED arm.
-///
-/// A row can outlive the `modules` row it was written beside (a partial clear,
-/// an interrupted write, a deleted file whose freshness record was removed),
-/// and a fresh process starts with an empty in-memory index regardless. In all
-/// of those the index has nothing to vouch with, and the only safe direction
-/// is to decode — never to trust a stamp we cannot compare against.
-#[test]
-fn a_conclusions_row_for_an_unrecorded_path_reads_absent() {
-    use crate::index::conclusion_cache::ConclusionCache;
-    use crate::index::module_cache::{Generation, RowStamp};
-    use crate::model::file_analysis::CrossFileLookup;
-    use crate::model::witnesses::ConclusionMap;
-
-    let path = std::path::PathBuf::from("/fake/Orphan.pm");
-    let fa = parse_source_to_cached("package Orphan;\nsub a { 1 }\n1;\n", "Orphan");
-    let stamp = RowStamp {
-        source_fingerprint: surface_fp(&fa),
-        flush_generation: Generation(0),
-    };
-
-    let idx = ModuleIndex::new_for_cli();
-    idx.set_conclusion_cache(Arc::new(ConclusionCache::new(1 << 20, move |_p| {
-        Some((ConclusionMap::default(), stamp))
-    })));
-    // Deliberately no `record_surface`: the row's own stamp is self-consistent
-    // and would pass any check that only asked the ROW whether it was valid.
-
-    assert!(
-        idx.conclusions_for(&path).is_none(),
-        "a row for a path the index has never recorded was trusted — an \
-         orphaned row survives a clear and its stamp always agrees with itself"
-    );
-}
-
-/// The fingerprint a conclusions row stamps itself with, spelled once for the
-/// row-validity tests so they cannot drift from what the writer computes.
-fn surface_fp(c: &Arc<CachedModule>) -> u64 {
-    crate::model::surface::surface_fingerprint(&crate::model::surface::Surface::project(
-        &c.analysis,
-    ))
-}
-
-/// A walk reads every row whose FINGERPRINT is valid, whatever generation
-/// published it.
-///
-/// The fingerprint is the whole validity decision. A row passes only against
-/// the world the index currently believes, and the bake is deterministic, so
-/// two rows that both pass carry the same content — reading one from
-/// generation N and one from N+1 is the same answer twice, not a torn read.
-///
-/// This replaces a generation pin that refused the second generation a walk
-/// met. That was worse than the problem it addressed: the walk went blind for
-/// the rest of the corpus, and WHICH rows it lost depended on the order
-/// consults happened to arrive in — nondeterminism shaped by wall-clock,
-/// which is the class this layer exists to delete. Base-verify by restoring
-/// the refusal: `later` then reads absent inside the walk and present outside
-/// it, which is the shape the bug had.
-#[test]
-fn a_walk_reads_valid_rows_across_generations() {
-    use crate::index::conclusion_cache::ConclusionCache;
-    use crate::index::module_cache::{Generation, RowStamp};
-    use crate::model::file_analysis::CrossFileLookup;
-    use crate::model::witnesses::{ConclusionMap, ResolutionSession};
-
-    let early = std::path::PathBuf::from("/fake/Early.pm");
-    let later = std::path::PathBuf::from("/fake/Later.pm");
-    let fa_e = parse_source_to_cached("package Early;\nsub a { 1 }\n1;\n", "Early");
-    let fa_l = parse_source_to_cached("package Later;\nsub b { 2 }\n1;\n", "Later");
-
-    // Both rows are FRESH — each stamp matches what the index records. The
-    // only thing separating them is the generation they were published at,
-    // which is exactly what must NOT matter.
-    let (fp_e, fp_l) = (surface_fp(&fa_e), surface_fp(&fa_l));
-    let (e_path, l_path) = (early.clone(), later.clone());
-    let idx = ModuleIndex::new_for_cli();
-    idx.set_conclusion_cache(Arc::new(ConclusionCache::new(1 << 20, move |p| {
-        let stamp = if p == e_path {
-            RowStamp { source_fingerprint: fp_e, flush_generation: Generation(7) }
-        } else if p == l_path {
-            RowStamp { source_fingerprint: fp_l, flush_generation: Generation(8) }
-        } else {
-            return None;
-        };
-        Some((ConclusionMap::default(), stamp))
-    })));
-    idx.record_surface(&early, &fa_e.analysis);
-    idx.record_surface(&later, &fa_l.analysis);
-
-    // Outside a walk — the control. Without it the assertions below would
-    // pass against a `conclusions_for` that answered everything blindly.
-    assert!(idx.conclusions_for(&early).is_some());
-    assert!(idx.conclusions_for(&later).is_some());
-
-    let _walk = ResolutionSession::enter(Some(&idx as &dyn CrossFileLookup));
-    assert!(idx.conclusions_for(&early).is_some(), "generation 7 must read");
-    assert!(
-        idx.conclusions_for(&later).is_some(),
-        "a row from generation 8 read as absent inside a walk that had already \
-         seen generation 7 — the walk goes dark for every later generation, \
-         and which rows it loses depends on consult order"
-    );
-    assert!(
-        idx.conclusions_for(&early).is_some(),
-        "generation 7 must still read after 8 was seen"
-    );
-
-    // A stale fingerprint is still refused — the compare that replaced the
-    // pin has to be doing the work, not merely absent.
-    let moved = parse_source_to_cached(
-        "package Later;\nsub b { 2 }\nsub c { 3 }\n1;\n",
-        "Later",
-    );
-    assert_ne!(surface_fp(&moved), fp_l, "fixture must move the surface");
-    idx.record_surface(&later, &moved.analysis);
-    idx.invalidate_derived_copies(&later);
-    assert!(
-        idx.conclusions_for(&later).is_none(),
-        "a row whose fingerprint no longer matches must read absent"
-    );
-}
 
 
 /// The witness seams' retry gate: a one-shot process's `enriched_present` is
@@ -2676,50 +2433,6 @@ fn a_new_bridge_to_the_consumers_class_moves_the_enrichment_key() {
     );
 }
 
-/// A consult that rejects a stale row says so, once.
-///
-/// The repair frontier is enumerated from the store's own "what is missing"
-/// query, which sees absence and cannot see a row that exists and is simply
-/// wrong. Without this push the residual drift never self-heals: the row is
-/// rejected on every consult, forever, and the layer pays a decode each time
-/// while a correct row sits one repair away.
-///
-/// Once, because a stale path is rejected as many times as it is consulted —
-/// tens of thousands per sweep — and that is still one repair.
-#[test]
-fn a_rejected_row_enqueues_its_path_for_repair_exactly_once() {
-    use crate::index::conclusion_cache::ConclusionCache;
-    use crate::index::module_cache::{Generation, RowStamp};
-    use crate::model::file_analysis::CrossFileLookup;
-    use crate::model::witnesses::ConclusionMap;
-
-    let path = std::path::PathBuf::from("/fake/Drifted.pm");
-    let before = parse_source_to_cached("package Drifted;\nsub a { 1 }\n1;\n", "Drifted");
-    let after =
-        parse_source_to_cached("package Drifted;\nsub a { 1 }\nsub b { 2 }\n1;\n", "Drifted");
-    assert_ne!(surface_fp(&before), surface_fp(&after), "fixture must move");
-
-    let stamp = RowStamp {
-        source_fingerprint: surface_fp(&before),
-        flush_generation: Generation(1),
-    };
-    let idx = ModuleIndex::new_for_cli();
-    idx.set_conclusion_cache(Arc::new(ConclusionCache::new(1 << 20, move |_p| {
-        Some((ConclusionMap::default(), stamp))
-    })));
-    idx.record_surface(&path, &after.analysis);
-
-    assert_eq!(idx.repair_pushed_len_for_test(), 0, "precondition");
-    for _ in 0..5 {
-        assert!(idx.conclusions_for(&path).is_none(), "the row is stale");
-    }
-    assert_eq!(
-        idx.repair_pushed_len_for_test(),
-        1,
-        "a rejected row must enqueue its path for repair — and five \
-         rejections of one path are one repair, not five"
-    );
-}
 
 /// A Background write LANDS on an open path the open-doc lane has not
 /// recorded yet — and the consumer edge it declares exists immediately.
@@ -3234,9 +2947,7 @@ fn a_map_move_keeps_the_rows_and_answers_from_the_new_map() {
 
 /// A landed dependency is recorded like every other tier's file, with the
 /// surface its row was persisted with: cold, from the row in the next
-/// session, and with no store at all. It keeps its equations, so no
-/// conclusions are baked for it (under `PERL_LSP_EAGER_DEPS` they are, and
-/// the record vouches for them).
+/// session, and with no store at all.
 /// Opening and closing it hands the record back to the disk state, and a
 /// retired landing takes its record with it.
 #[test]
@@ -3276,18 +2987,6 @@ fn a_landed_dependency_records_the_surface_its_row_describes() {
     let fp = recorded(&cold).expect("a landed dependency is recorded");
     let persisted = module_cache::load_surface(&conn, &path.to_string_lossy()).expect("the row's surface");
     assert_eq!(fp, surface_fingerprint(&persisted), "the record is the row's projection");
-    let baked = module_cache::load_conclusions_stamped(
-        &conn,
-        &path.to_string_lossy(),
-        module_cache::current_generation(&conn),
-    );
-    match crate::model::witnesses::eager_deps() {
-        true => {
-            let (_, stamp) = baked.expect("an eager landing bakes conclusions");
-            assert_eq!(stamp.source_fingerprint, fp, "the record vouches for the row's conclusions");
-        }
-        false => assert!(baked.is_none(), "a dependency keeps its equations: nothing is baked"),
-    }
 
     assert_eq!(recorded(&land(Some(&conn))), Some(fp), "a landing from the row records what the row holds");
     assert_eq!(recorded(&land(None)), Some(fp), "a landing with no store projects the same surface");

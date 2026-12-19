@@ -20,17 +20,9 @@ pub const EXTRACT_VERSION: i64 = crate::util::cache_epochs::EXTRACT;
 /// next warm re-shreds rows from the already-decoded analyses for free.
 pub(super) const REF_ROWS_VERSION: &str = crate::util::cache_epochs::REF_ROWS;
 
-/// Row format of the `conclusions` lane. Moves on any change to the row's
-/// SHAPE or to what its stamp means (`cache-epochs/conclusion-rows/`).
-///
-/// Separate from `REF_ROWS_VERSION` because the lanes fail differently: a
-/// stale ref row answers a retrieval wrongly, a stale conclusion row answers
-/// a TYPE wrongly. Sharing one version would make either change wipe both.
-pub(super) const CONCLUSION_ROWS_VERSION: &str = crate::util::cache_epochs::CONCLUSION_ROWS;
-
 /// Row format of the `stored_systems` lane (`cache-epochs/stored-rows/`).
 /// Its own gate: a stored system's shape moves with the solver's terms, which
-/// is no reason to wipe conclusions, and the reverse.
+/// is no reason to wipe the ref rows, and the reverse.
 pub(super) const STORED_ROWS_VERSION: &str = crate::util::cache_epochs::STORED_ROWS;
 
 /// Fingerprint over everything that can change what a derivation CONCLUDES,
@@ -41,34 +33,27 @@ pub(super) const STORED_ROWS_VERSION: &str = crate::util::cache_epochs::STORED_R
 /// guards MEANING — a reducer edit leaves bytes that decode perfectly and
 /// answer wrongly — and there is nothing downstream to notice. A version
 /// someone has to remember to bump is the wrong instrument for a failure
-/// nothing else can see (`docs/adr/conclusion-layer.md`).
-pub(super) const CONCLUSION_SOURCE_FINGERPRINT: &str = env!("PERL_LSP_CONCLUSION_FINGERPRINT");
+/// nothing else can see.
+pub(super) const DERIVATION_SOURCE_FINGERPRINT: &str = env!("PERL_LSP_DERIVATION_FINGERPRINT");
 
-/// The source fingerprint, plus the ENV that steers what a bake produces.
+/// The source fingerprint, plus the ENV that steers what an answer is: a
+/// stored system outlives the process that solved it, so one measurement run
+/// under a flag would otherwise leave every later run reading systems it
+/// would never have solved.
 ///
-/// Source alone is not the derivation. `PERL_LSP_MINT_LINKS` and
-/// `PERL_LSP_NO_BAKE` change what gets STORED, and their output outlives the
-/// process that wrote it — so one measurement run under a flag leaves every
-/// later run reading maps it would never have baked, with nothing to notice.
-/// Caught the honest way: a `--check` under `MINT_LINKS=1` took a gold row from
-/// PASS to FAIL for every subsequent run until the cache was wiped by hand, and
-/// the failure looked exactly like a code regression.
-///
-/// Consult-side flags (`PERL_LSP_CONCL_EQUIV`, `PERL_LSP_NO_TRUST_ABSENT`)
-/// deliberately stay OUT: they change how a stored map is READ, not what it
-/// contains, so folding them in would discard a good cache on every
+/// Consult-side flags stay OUT: they change how a stored row is READ, not
+/// what it contains, so folding them in would discard a good cache on every
 /// measurement.
-pub fn conclusion_fingerprint() -> &'static str {
+pub fn derivation_fingerprint() -> &'static str {
     static FP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    FP.get_or_init(|| conclusion_fingerprint_under(&Steering::of_process()))
+    FP.get_or_init(|| derivation_fingerprint_under(&Steering::of_process()))
 }
 
 /// The projection version a persisted `Surface` is stamped with.
 ///
 /// `Surface::project` reads the witness bag, so a warm lane that re-projects
 /// from a bag-EVICTED copy records a different surface for the same unchanged
-/// file than the cold lane did — measured at 76.7% of conclusions rows
-/// rejected against rows that were in fact correct, and a warm-start freshness
+/// file than the cold lane did — a warm-start freshness
 /// verdict computed over a degraded projection
 /// (`docs/adr/storage-engine.md`). Persisting the cold projection
 /// is what makes the two lanes agree.
@@ -80,7 +65,7 @@ pub fn conclusion_fingerprint() -> &'static str {
 /// simply describes a file that no longer exists in that shape.
 ///
 /// A surface's returns are registry answers, so the stamp carries what
-/// steers an answer as the conclusion fingerprint does: the solver's
+/// steers an answer as the derivation fingerprint does: the solver's
 /// switches and the query budgets. A run under `--query-work 1000` persists
 /// returns its budget cut, and a default run must re-project them rather
 /// than read them as answers that charge nothing.
@@ -97,15 +82,12 @@ pub fn extract_version() -> i64 {
     *V.get_or_init(|| extract_version_under(&Steering::of_process()))
 }
 
-/// The env vars that change what a bake STORES. Consult-side flags do not
-/// belong here — see `conclusion_fingerprint`. The solver's switches
-/// (`ANSWER_STEERING_FLAGS`) are the tail: they change the answers a bake
-/// stores and a Surface projects. `PERL_LSP_READ_AUDIT` is not one (it
-/// compares the asker's answer with a shared one and serves the asker's),
-/// nor `PERL_LSP_BUDGET_TRACE` (it writes a file).
-const BAKE_STEERING_FLAGS: [&str; 8] = [
-    "PERL_LSP_MINT_LINKS",
-    "PERL_LSP_NO_BAKE",
+/// The switches that change what an answer IS: what a stored system solves
+/// and a Surface projects. Consult-side flags do not belong here — see
+/// `derivation_fingerprint`. `PERL_LSP_READ_AUDIT` is not one (it compares
+/// the asker's answer with a shared one and serves the asker's), nor
+/// `PERL_LSP_BUDGET_TRACE` (it writes a file).
+const ANSWER_STEERING_FLAGS: [&str; 6] = [
     "PERL_LSP_SAFE_CUTS",
     "PERL_LSP_RECV_CLASS",
     "PERL_LSP_READ_ARGS",
@@ -114,12 +96,6 @@ const BAKE_STEERING_FLAGS: [&str; 8] = [
     // A dependency's persisted surface is solved or structure-only by it.
     "PERL_LSP_EAGER_DEPS",
 ];
-
-/// The switches that change what an answer IS: the tail of
-/// `BAKE_STEERING_FLAGS`.
-fn answer_steering_flags() -> &'static [&'static str] {
-    &BAKE_STEERING_FLAGS[2..]
-}
 
 /// The switches that change what the builder extracts: `SAFE_CUTS`'s
 /// `callbacks` cut decides whether a closure's part write mints a join
@@ -138,7 +114,7 @@ pub(super) struct Steering {
 impl Steering {
     pub(super) fn of_process() -> Steering {
         Steering {
-            flags: BAKE_STEERING_FLAGS.iter().map(|f| (*f, std::env::var(f).ok())).collect(),
+            flags: ANSWER_STEERING_FLAGS.iter().map(|f| (*f, std::env::var(f).ok())).collect(),
             budgets: crate::util::query_budget::configured(),
         }
     }
@@ -147,7 +123,7 @@ impl Steering {
     #[cfg(test)]
     pub(super) fn default_run() -> Steering {
         Steering {
-            flags: BAKE_STEERING_FLAGS.iter().map(|f| (*f, None)).collect(),
+            flags: ANSWER_STEERING_FLAGS.iter().map(|f| (*f, None)).collect(),
             budgets: crate::index::cache_policy::query_budgets(None, None),
         }
     }
@@ -185,8 +161,8 @@ impl Steering {
     }
 }
 
-pub(super) fn conclusion_fingerprint_under(steering: &Steering) -> String {
-    under_budgets(format!("{CONCLUSION_SOURCE_FINGERPRINT}{}", steering.spelled(&BAKE_STEERING_FLAGS)), steering.budgets)
+pub(super) fn derivation_fingerprint_under(steering: &Steering) -> String {
+    under_budgets(format!("{DERIVATION_SOURCE_FINGERPRINT}{}", steering.spelled(&ANSWER_STEERING_FLAGS)), steering.budgets)
 }
 
 pub(super) fn surface_stamp_under(steering: &Steering) -> String {
@@ -203,7 +179,7 @@ pub(super) fn answer_steering() -> &'static str {
 }
 
 fn answer_steering_under(steering: &Steering) -> String {
-    under_budgets(steering.spelled(answer_steering_flags()), steering.budgets)
+    under_budgets(steering.spelled(&ANSWER_STEERING_FLAGS), steering.budgets)
 }
 
 pub(super) fn extract_version_under(steering: &Steering) -> i64 {
@@ -220,7 +196,7 @@ pub(super) fn extract_version_under(steering: &Steering) -> i64 {
     h as i64
 }
 
-/// A baked answer is the answer under the query budgets that baked it: one
+/// A stored answer is the answer under the query budgets that solved it: one
 /// its budget cut is open there and may be whole under another, so a run
 /// under other budgets reads none of them.
 fn under_budgets(fp: String, budgets: crate::util::query_budget::Budgets) -> String {
@@ -234,25 +210,22 @@ mod fingerprint_tests {
     /// Every steering switch, set to any value, moves the key of every store
     /// it reaches, because what it steers OUTLIVES the process that wrote it.
     ///
-    /// Base-verify by dropping a flag from `BAKE_STEERING_FLAGS`: this fails,
-    /// and the failure it stands in for does not — one `--check` under
-    /// `PERL_LSP_MINT_LINKS=1` left a gold row failing for every later run
-    /// until the cache was wiped by hand, looking exactly like a code
-    /// regression.
+    /// Base-verify by dropping a flag from `ANSWER_STEERING_FLAGS`: this fails,
+    /// and the failure it stands in for does not — one `--check` under a
+    /// switch left a gold row failing for every later run until the cache was
+    /// wiped by hand, looking exactly like a code regression.
     #[test]
     fn a_steering_flag_changes_the_key_of_every_store_it_reaches() {
         let plain = Steering::default_run();
-        for flag in BAKE_STEERING_FLAGS {
+        for flag in ANSWER_STEERING_FLAGS {
             for value in ["0", "1", "audit"] {
                 let tuned = plain.clone().with_flag(flag, value);
                 assert_ne!(
-                    conclusion_fingerprint_under(&tuned),
-                    conclusion_fingerprint_under(&plain),
-                    "{flag}={value} does not move the conclusion fingerprint"
+                    derivation_fingerprint_under(&tuned),
+                    derivation_fingerprint_under(&plain),
+                    "{flag}={value} does not move the derivation fingerprint"
                 );
-                if answer_steering_flags().contains(&flag) {
-                    assert_ne!(surface_stamp_under(&tuned), surface_stamp_under(&plain), "{flag}={value}: surface stamp");
-                }
+                assert_ne!(surface_stamp_under(&tuned), surface_stamp_under(&plain), "{flag}={value}: surface stamp");
                 if EXTRACT_STEERING_FLAGS.contains(&flag) {
                     assert_ne!(extract_version_under(&tuned), extract_version_under(&plain), "{flag}={value}: extract version");
                 }
@@ -262,15 +235,11 @@ mod fingerprint_tests {
         let a = plain.clone().with_flag("PERL_LSP_SAFE_CUTS", "splat");
         let b = plain.clone().with_flag("PERL_LSP_SAFE_CUTS", "append");
         assert_ne!(extract_version_under(&a), extract_version_under(&b), "values of one switch do not collide");
-        assert_ne!(
-            conclusion_fingerprint_under(&plain.clone().with_flag("PERL_LSP_MINT_LINKS", "1")),
-            conclusion_fingerprint_under(&plain.clone().with_flag("PERL_LSP_NO_BAKE", "1")),
-        );
     }
 
-    /// Budgets steer the answers a bake stores and a Surface projects.
+    /// Budgets steer the answers a stored system solves and a Surface projects.
     #[test]
-    fn the_query_budgets_are_in_the_conclusion_and_surface_keys() {
+    fn the_query_budgets_are_in_the_derivation_and_surface_keys() {
         use crate::util::query_budget::{Budgets, UNBOUNDED};
         let plain = Steering::default_run();
         let default = plain.budgets;
@@ -280,7 +249,7 @@ mod fingerprint_tests {
             Budgets::UNBOUNDED,
         ] {
             let t = plain.clone().with_budgets(tuned);
-            assert_ne!(conclusion_fingerprint_under(&t), conclusion_fingerprint_under(&plain));
+            assert_ne!(derivation_fingerprint_under(&t), derivation_fingerprint_under(&plain));
             assert_ne!(surface_stamp_under(&t), surface_stamp_under(&plain));
             assert_eq!(extract_version_under(&t), extract_version_under(&plain), "extraction reads no answer");
         }
@@ -338,28 +307,11 @@ fn init_schema_in_txn(conn: &Connection) -> rusqlite::Result<()> {
         bump_strings_generation(conn)?;
     }
 
-    // The conclusions lane's own version + shape probe, same policy and same
-    // reason: a DB stamped current by a build whose migration did not reshape
-    // the table would keep serving rows whose stamp columns do not exist, and
-    // every validity compare would fail open to "no stamp" — which reads as a
-    // usable row rather than an unusable one.
-    //
-    // Wipe and re-bake, never a blob drop: the blobs are the derivation of
-    // record and the repair frontier re-bakes from them.
-    let concl_version: Option<String> = conn
-        .query_row(sql::META_GET.registered(), params!["conclusion_rows_version"], |row| row.get(0))
-        .ok();
-    let concl_shape_ok = conn
-        .prepare(sql::SHAPE_CONCLUSIONS.registered())
-        .is_ok();
-    if concl_version.as_deref() != Some(CONCLUSION_ROWS_VERSION) || !concl_shape_ok {
-        conn.execute_batch(sql::CONCLUSIONS_REBUILD.registered())?;
-        conn.execute(
-            sql::META_SET.registered(),
-            params!["conclusion_rows_version", CONCLUSION_ROWS_VERSION],
-        )?;
-    }
-    // Stored systems: same policy. A row is re-solved the next time its key
+    // The retired conclusions lane: its rows answer nothing any more.
+    conn.execute_batch(sql::CONCLUSIONS_DROP.registered())?;
+    // Stored systems: a DB stamped current by a build whose migration did
+    // not reshape the table would keep serving rows whose stamp columns do
+    // not exist, so the shape is probed as well. A row is re-solved the next time its key
     // is asked, so a rebuild costs one solve per key, never a decode.
     let stored_version: Option<String> = conn
         .query_row(sql::META_GET.registered(), params!["stored_rows_version"], |row| row.get(0))
@@ -380,10 +332,6 @@ fn init_schema_in_txn(conn: &Connection) -> rusqlite::Result<()> {
     // `EXTRACT_VERSION` and every reader filters on it. So they age out by
     // re-resolution rather than needing a migration or a format probe.
     let _ = conn.execute_batch(sql::MODULES_ADD_BAG.registered());
-    // Pre-existing DBs predate the conclusion store; create it rather than
-    // bumping SCHEMA_VERSION, which drops every blob row. An empty store is
-    // correct on arrival — absent means "not baked", never "no answer".
-    let _ = conn.execute_batch(sql::CONCLUSIONS_CREATE_LEGACY.registered());
     // Stub generation gate — stamped here so every fresh DB is writable by
     // the persist writers (their per-chunk `stub_version_current` check
     // would otherwise fail-closed until the first warm scan stamped it).
@@ -445,9 +393,16 @@ pub fn strings_generation(conn: &Connection) -> i64 {
 }
 
 /// `meta` keys no reader asks any more: the store-wide dependency gates
-/// (`inc_hash`, then `dependency_map`). A dependency row is valid by its own
-/// stamp, so nothing replaced them; `--gc-cache` deletes them.
-const RETIRED_META_KEYS: &[&str] = &["inc_hash", "dependency_map"];
+/// (`inc_hash`, then `dependency_map`) — a dependency row is valid by its own
+/// stamp — and the retired conclusions lane's stamps. `--gc-cache` deletes
+/// them.
+const RETIRED_META_KEYS: &[&str] = &[
+    "inc_hash",
+    "dependency_map",
+    "conclusion_rows_version",
+    "conclusion_generation",
+    "conclusion_fingerprint",
+];
 
 /// Delete the `RETIRED_META_KEYS` rows; returns how many were present.
 pub fn forget_retired_meta(conn: &Connection) -> usize {
@@ -511,42 +466,38 @@ pub fn hydrate_builtins(conn: &Connection) -> rusqlite::Result<DashMap<String, S
     Ok(map)
 }
 
-/// Drop the conclusion store when the derivation that produced it changed.
+/// Drop the stored systems when the derivation that solved them changed.
 ///
-/// Deliberately NOT a `modules` wipe. A source change invalidates what the
-/// conclusions MEAN while leaving every blob perfectly valid, so the right
-/// cost is one re-bake per file — a decode of a blob we already have, which
-/// is precisely the decode stage 1 made cheaper. Dropping blobs here would
-/// turn a re-bake into a re-parse of the whole corpus for no reason.
+/// Deliberately NOT a `modules` wipe. A source change invalidates what a
+/// stored system MEANS while leaving every blob valid, so the right cost is
+/// one solve per key asked again, never a re-parse of the corpus.
 ///
 /// Same meta-row shape as `validate_plugin_fingerprint`, including the
 /// IMMEDIATE transaction: two validators racing on a missing stamp would both
 /// clear, and the second would delete rows the first had just written.
-pub fn validate_conclusion_fingerprint(
+pub fn validate_derivation_fingerprint(
     conn: &Connection,
     fingerprint: &str,
 ) -> rusqlite::Result<()> {
-    in_immediate_txn(conn, || validate_conclusion_fingerprint_inner(conn, fingerprint))
+    in_immediate_txn(conn, || validate_derivation_fingerprint_inner(conn, fingerprint))
 }
 
-fn validate_conclusion_fingerprint_inner(
+fn validate_derivation_fingerprint_inner(
     conn: &Connection,
     fingerprint: &str,
 ) -> rusqlite::Result<()> {
     let stored: Option<String> = conn
-        .query_row(sql::META_GET.registered(), params!["conclusion_fingerprint"], |row| row.get(0))
+        .query_row(sql::META_GET.registered(), params!["derivation_fingerprint"], |row| row.get(0))
         .ok();
     if stored.as_deref() != Some(fingerprint) {
         log::info!(
-            "Conclusion derivation changed (was {:?}, now {}), clearing conclusions \
-             (blobs kept — each file re-bakes from the blob it already has)",
+            "Derivation changed (was {:?}, now {}), clearing stored systems \
+             (blobs kept — each key is solved again when it is next asked)",
             stored,
             fingerprint
         );
-        conn.execute(sql::CONCLUSIONS_CLEAR.registered(), [])?;
-        // A stored system is a derivation too: the same change voids it.
         conn.execute(sql::STORED_ROWS_CLEAR.registered(), [])?;
-        conn.execute(sql::META_SET.registered(), params!["conclusion_fingerprint", fingerprint])?;
+        conn.execute(sql::META_SET.registered(), params!["derivation_fingerprint", fingerprint])?;
     }
     Ok(())
 }

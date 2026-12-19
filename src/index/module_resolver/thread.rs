@@ -26,7 +26,7 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
     core.dependency_map_for(served, root_path.as_deref());
     let (mut map, mut map_gen) = core.current_map();
     let mut parse = Parse::of(served);
-    // The hub's store gates, builtin docs, cpanfile demand and conclusion
+    // The hub's store gates, builtin docs, cpanfile demand and surface
     // repair are its own; a pack's store has the one gate its indexer runs.
     let hub = FrontDoor::of(served) == FrontDoor::Hub;
 
@@ -50,10 +50,10 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
         );
         // Beside the plugin gate, and for the same reason: a cached artifact
         // that describes a derivation we no longer run. This one clears
-        // conclusions only — the blobs stay, because the repair is a re-bake.
-        let _ = module_cache::validate_conclusion_fingerprint(
+        // stored systems only — the blobs stay, and each key is solved again.
+        let _ = module_cache::validate_derivation_fingerprint(
             conn,
-            module_cache::conclusion_fingerprint(),
+            module_cache::derivation_fingerprint(),
         );
         if server.is_some() {
             // Hydrate Perl builtin hover docs (cached in SQLite, re-parsed
@@ -114,40 +114,22 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
         }
     }
 
-    // The conclusion-repair frontier: paths holding a valid blob whose map the
-    // derivation-fingerprint gate cleared. Enumerated ONCE here rather than
-    // re-queried per slice — the set only shrinks as we drain it, and a
-    // re-query per slice would be an O(corpus) scan for every 32 files.
+    // The surface-repair frontier: paths holding a valid blob whose persisted
+    // surface is from another projection version. Enumerated ONCE here
+    // rather than re-queried per slice — the set only shrinks as we drain it.
     //
-    // Deliberately NOT drained before the loop. It has no deadline, and the
-    // resolver thread is what answers a real cross-file request; a corpus-sized
-    // repair run ahead of the loop would put minutes in front of the first
-    // resolve. It runs in the gap where this thread would otherwise be blocked
-    // on its condvar, which is the definition of "post-ready background".
-    //
-    // With baking switched off, the frontier narrows to the SURFACE half
-    // rather than emptying: the map half is the second producer of a
-    // conclusions row (leaving it on would let the control's own arm bake
-    // the whole corpus in the background and measure a full layer from its
-    // second warm run onward), but the surface half is the freshness
-    // machinery's product, which the control does not claim to ablate —
-    // gating the whole frontier left a NO_BAKE arm running against
-    // un-repaired surfaces.
+    // Deliberately NOT drained before the loop: it has no deadline, and the
+    // resolver thread is what answers a real cross-file request. It runs in
+    // the gap where this thread would otherwise wait on its condvar.
     let mut repair_frontier: Vec<String> = db
         .as_ref()
         .filter(|_| hub)
         .map(|conn| {
-            let at = module_cache::current_generation(conn);
-            let f = module_cache::paths_needing_repair(
-                conn,
-                at,
-                !crate::model::witnesses::bake_disabled(),
-            );
+            let f = module_cache::paths_needing_surface_repair(conn);
             if !f.is_empty() {
                 log::info!(
-                    "Derivation repair: {} file(s) hold a blob whose map or \
-                     surface is missing or from another version; re-deriving \
-                     in the background",
+                    "Surface repair: {} file(s) hold a blob whose surface is \
+                     missing or from another version; re-projecting in the background",
                     f.len()
                 );
             }
@@ -175,7 +157,7 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
     }
 
     loop {
-        let batch = drain_or_repair(&core, &core.queue, &mut repair_frontier, db.as_ref());
+        let batch = drain_or_repair(&core.queue, &mut repair_frontier, db.as_ref());
 
         if core.queue.map_inputs_moved.swap(false, std::sync::atomic::Ordering::AcqRel) {
             core.reread_dependency_map(served, root_path.as_deref());
@@ -443,50 +425,16 @@ fn notify_resolved(core: &IndexCore) {
     core.resolved.cv.notify_all();
 }
 
-/// `drain_next_batch`, except the idle wait is spent re-baking conclusions.
+/// `drain_next_batch`, except the idle wait is spent re-projecting surfaces.
 ///
 /// Real work always wins: the queue is checked before every slice, so an ask
-/// waits at most one slice (32 files) behind repair rather than behind the
-/// whole frontier. When the frontier is empty this is exactly the blocking
-/// drain.
-/// Move what consults pushed onto the repair frontier.
-///
-/// The frontier is enumerated once from the store's own "what is missing"
-/// query; this is the other half — paths whose row EXISTS and was rejected,
-/// which that query cannot see.
-///
-/// Adopted rather than signalled, so a push costs a consult one map insert and
-/// nothing else. The cost is latency, not correctness: a push landing while
-/// the resolver is blocked on its queue waits for the next resolve request.
-/// Repair has no deadline, and the set is path-keyed, so the wait bounds at
-/// one entry per stale file rather than one per rejection.
-///
-/// Split out of `drain_or_repair` so the handoff is testable on its own: the
-/// caller blocks on the resolve queue, so a test of it through the resolver
-/// would be a test of that race rather than of this transfer. Note the counter
-/// is emitted HERE, at ADOPTION — an absent `repair.pushed` means nothing was
-/// drained, never that nothing was pushed.
-fn adopt_pushed_repairs(core: &IndexCore, frontier: &mut Vec<String>) {
-    if core.repair_pushed.is_empty() {
-        return;
-    }
-    let pushed: Vec<String> = core
-        .repair_pushed
-        .iter()
-        .map(|e| e.key().to_string_lossy().into_owned())
-        .collect();
-    core.repair_pushed.clear();
-    crate::util::ghost_stats::count_by("repair.pushed", pushed.len() as u64);
-    frontier.extend(pushed);
-}
-
+/// waits at most one slice behind repair rather than behind the whole
+/// frontier. When the frontier is empty this is exactly the blocking drain.
 fn drain_or_repair(
-    core: &IndexCore,
     queue: &ResolveQueue,
     frontier: &mut Vec<String>,
     db: Option<&rusqlite::Connection>,
 ) -> Vec<Ask> {
-    adopt_pushed_repairs(core, frontier);
     while !frontier.is_empty() {
         if let Some(batch) = try_drain_next_batch(queue) {
             return batch;
@@ -499,10 +447,9 @@ fn drain_or_repair(
         };
         let take = module_cache::REPAIR_SLICE.min(frontier.len());
         let slice: Vec<String> = frontier.split_off(frontier.len() - take);
-        let at = module_cache::current_generation(conn);
-        module_cache::repair_conclusions_slice(conn, &slice, at);
+        module_cache::repair_surfaces_slice(conn, &slice);
         if frontier.is_empty() {
-            log::info!("Derivation repair: frontier drained");
+            log::info!("Surface repair: frontier drained");
         }
     }
     drain_next_batch(queue)
@@ -571,48 +518,4 @@ fn warm_available(core: &Arc<IndexCore>) {
     rayon::spawn(move || {
         core.available_names();
     });
-}
-
-#[cfg(test)]
-mod repair_adoption_tests {
-    use super::*;
-
-    /// What consults pushed reaches the repair frontier, once, and the set
-    /// empties behind it.
-    ///
-    /// This is the half neither local instrument could reach: a `--check` run
-    /// never produces a stale row, and a saved-dep e2e produces eight but is
-    /// over in 2.5 s — long before the resolver idles into a repair pass. So
-    /// the transfer is asserted directly rather than by winning that race.
-    ///
-    /// The emptying is the load-bearing half. Without it every later pass
-    /// re-adopts the same paths, and the frontier grows without bound while
-    /// re-repairing files it already repaired.
-    #[test]
-    fn pushed_paths_are_adopted_once_and_the_set_empties() {
-        let core = IndexCore::new();
-        let mut frontier: Vec<String> = vec!["/pre/existing.pm".to_string()];
-
-        core.repair_pushed.insert(std::path::PathBuf::from("/a.pm"), ());
-        core.repair_pushed.insert(std::path::PathBuf::from("/b.pm"), ());
-
-        adopt_pushed_repairs(&core, &mut frontier);
-        frontier.sort();
-        assert_eq!(
-            frontier,
-            vec!["/a.pm".to_string(), "/b.pm".to_string(), "/pre/existing.pm".to_string()],
-            "pushed paths must join the frontier the store's own query built, \
-             not replace it"
-        );
-        assert!(
-            core.repair_pushed.is_empty(),
-            "the set must empty on adoption — otherwise every later pass \
-             re-adopts the same paths and the frontier grows without bound"
-        );
-
-        // A second pass with nothing pushed adds nothing.
-        let before = frontier.len();
-        adopt_pushed_repairs(&core, &mut frontier);
-        assert_eq!(frontier.len(), before, "an empty set must adopt nothing");
-    }
 }

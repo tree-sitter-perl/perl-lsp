@@ -676,132 +676,35 @@ impl CrossFileLookup for ModuleIndex {
         // `enriched_present` is `bag_present` — never distinct.
         self.core.long_lived.load(std::sync::atomic::Ordering::Relaxed)
     }
-    fn class_is_bridged_to(&self, class: &str) -> bool {
-        // Bucket NON-EMPTY, not key-present: `purge_module` can leave an empty
-        // bucket behind, and a key-exists test would then report a bridge that
-        // no longer exists — permanently pessimising a class that used to be
-        // bridged.
-        self.core
-            .edges
-            .bridges
-            .get(class)
-            .is_some_and(|b| !b.is_empty())
-    }
 
-    fn surface_fingerprint_of(&self, path: &std::path::Path) -> Option<u64> {
-        self.core.freshness.fingerprint_of(path)
-    }
 
-    fn closedness_certificate(
-        &self,
-        class: &str,
-    ) -> Option<std::sync::Arc<crate::model::witnesses::ClosednessCertificate>> {
-        self.closedness.get(class)
-    }
 
-    fn store_closedness_certificate(
-        &self,
-        class: &str,
-        cert: std::sync::Arc<crate::model::witnesses::ClosednessCertificate>,
-    ) {
-        self.closedness.put(class, cert);
-    }
 
     fn stored_row(
         &self,
         path: &std::path::Path,
+        stamp: u64,
         key: &crate::model::witnesses::solver::stored::StoredKey,
     ) -> Option<std::sync::Arc<crate::model::witnesses::solver::stored::StoredRow>> {
-        let (rows, fp) = self.stored_rows_for(path)?;
-        rows.get(path, key, fp)
+        self.stored_rows_for()?.get(path, key, stamp)
     }
 
-    fn reserve_stored_row(&self, path: &std::path::Path, key: &crate::model::witnesses::solver::stored::StoredKey) -> bool {
-        self.stored_rows_for(path).is_some_and(|(rows, fp)| rows.reserve(path, key, fp))
+    fn reserve_stored_row(&self, path: &std::path::Path, stamp: u64, key: &crate::model::witnesses::solver::stored::StoredKey) -> bool {
+        self.stored_rows_for().is_some_and(|rows| rows.reserve(path, key, stamp))
     }
 
     fn record_stored_row(
         &self,
         path: &std::path::Path,
+        stamp: u64,
         key: &crate::model::witnesses::solver::stored::StoredKey,
         row: crate::model::witnesses::solver::stored::StoredRow,
     ) {
-        if let Some((rows, fp)) = self.stored_rows_for(path) {
-            rows.record(path, key, fp, row);
+        if let Some(rows) = self.stored_rows_for() {
+            rows.record(path, key, stamp, row);
         }
     }
 
-    fn conclusions_for(
-        &self,
-        path: &std::path::Path,
-    ) -> Option<std::sync::Arc<crate::model::witnesses::ConclusionMap>> {
-        use crate::index::conclusion_cache::Cached;
-        // The Arc, not a clone of what it holds. Handing back an owned map
-        // deep-copies a ~72-entry HashMap per consult, and the consult path
-        // runs this tens of thousands of times per check — measured at a
-        // 6.7% REGRESSION against no conclusions at all, which is the whole
-        // saving spent on copying the thing that produced it.
-        let Cached::Map(m, stamp) = self.conclusion_cache_ref()?.get(path) else {
-            return None;
-        };
-        // THE validity decision, and the only one. A row asserts the surface
-        // fingerprint of the analysis it was baked from; the index knows what
-        // that path's surface fingerprints to NOW. Equal means the map still
-        // describes what a consumer can see of this file.
-        //
-        // Never re-hash here. The fingerprint is looked UP, not computed —
-        // consults run tens of thousands of times per check, and hashing a
-        // projected surface on that path would cost more than the chase this
-        // layer exists to avoid.
-        //
-        // One compare, three failure modes: an ORPHANED row whose `modules`
-        // row was erased, a STALE row for an edited file, and a row from an
-        // INTERRUPTED write all fail it identically and read as absent, which
-        // falls back to the live chase. Correctness therefore stops depending
-        // on any caller remembering an eraser — `invalidate_derived_copies`
-        // survives for space and hygiene, not for truth.
-        //
-        // No freshness record means absent, not valid: a path the index has
-        // never recorded is one we cannot vouch for, and the fail-open
-        // direction here is "decode", never "trust".
-        match self.core.freshness.fingerprint_of(path) {
-            Some(fp) if fp == stamp.source_fingerprint => {
-                // The fingerprint is the WHOLE decision, generation included.
-                // A flush can publish a round while this walk is in flight,
-                // but a row passes the compare only against the world the
-                // index currently believes, and the bake is deterministic —
-                // so two rows that both pass carry the same content whichever
-                // generation published them. Reading one from N and one from
-                // N+1 is not a torn read; it is the same answer twice.
-                //
-                // Refusing the second generation was the earlier design and
-                // it was worse than the problem: the walk went blind for the
-                // rest of the corpus, and WHICH rows it lost depended on the
-                // order consults happened to arrive in.
-                crate::model::witnesses::ResolutionSession::note_conclusion_generation(
-                    self,
-                    stamp.flush_generation.0,
-                );
-                crate::util::ghost_stats::count("conclrow.valid");
-                Some(m)
-            }
-            Some(_) => {
-                crate::util::ghost_stats::count("conclrow.stale");
-                // Push half of the repair lane. This site is the only one
-                // that KNOWS the row is wrong rather than missing — the
-                // frontier query sees absence, and a fingerprint join would
-                // turn a check we just performed into an O(corpus) scan. One
-                // entry per path: a stale row rejected ten thousand times in
-                // a sweep is still one repair.
-                self.core.repair_pushed.insert(path.to_path_buf(), ());
-                None
-            }
-            None => {
-                crate::util::ghost_stats::count("conclrow.unrecorded");
-                None
-            }
-        }
-    }
 
     fn bag_present(&self, cached: &Arc<CachedModule>) -> Arc<FileAnalysis> {
         // Never-evicted copy (open docs, degraded files kept whole): a cheap
@@ -1105,20 +1008,13 @@ mod member_prefilter_tests {
 }
 
 impl ModuleIndex {
-    /// The lane and the stamp a row of `path` must carry: only for a file
-    /// whose surface carries its equations' fingerprint (a dependency at
-    /// `SurfaceDepth::Equations`). A solved surface can stay put while an
-    /// edit moves what a key solves to with the receiver passed, so its file
-    /// keeps no rows and is read as before.
-    fn stored_rows_for(&self, path: &std::path::Path) -> Option<(std::sync::Arc<crate::index::stored_rows::StoredRows>, u64)> {
+    /// The row lane, unless `PERL_LSP_NO_STORED_EQUATIONS` is set. Every
+    /// tier keeps rows: a row is stamped with its file's sealed bag
+    /// (`FileAnalysis::equations_stamp`), which any edit to the file moves.
+    fn stored_rows_for(&self) -> Option<std::sync::Arc<crate::index::stored_rows::StoredRows>> {
         if crate::index::stored_rows::stored_equations_off() {
             return None;
         }
-        let canon = crate::util::canonical_path::CanonicalPath::resolve(path);
-        if self.core.surface_depth_of(&canon) != crate::model::surface::SurfaceDepth::Equations {
-            return None;
-        }
-        let fp = self.core.freshness.fingerprint_of(path)?;
-        Some((self.stored_rows_ref()?, fp))
+        self.stored_rows_ref()
     }
 }

@@ -58,7 +58,7 @@ fn main() {
     // survivable here (a different toolchain is a legitimately different
     // build), an unspecified hash is a poor thing to hang a cache invariant
     // on when the specified one is four lines.
-    println!("cargo:rustc-env=PERL_LSP_CONCLUSION_FINGERPRINT={acc:016x}");
+    println!("cargo:rustc-env=PERL_LSP_DERIVATION_FINGERPRINT={acc:016x}");
 
     // The SURFACE lane's own gate, narrower on purpose.
     //
@@ -107,7 +107,6 @@ const EPOCH_GATES: &[(&str, &str, EpochType)] = &[
     ("extract", "EXTRACT", EpochType::Int),
     ("stub", "STUB", EpochType::Str),
     ("ref-rows", "REF_ROWS", EpochType::Str),
-    ("conclusion-rows", "CONCLUSION_ROWS", EpochType::Str),
     ("stored-rows", "STORED_ROWS", EpochType::Str),
     ("schema", "SCHEMA", EpochType::Str),
     ("macro-cache", "MACRO_CACHE", EpochType::Int),

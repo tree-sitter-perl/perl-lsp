@@ -1,6 +1,5 @@
 //! A binder an answer turns on is among the reads its effect records
-//! (`ChaseEffect::reads`): the memo and the conclusion layer take that
-//! record on trust, so each place a read is recorded off the straight path is pinned
+//! (`ChaseEffect::reads`): the memo takes that record on trust, so each place a read is recorded off the straight path is pinned
 //! here, and the read audit runs over shapes that reach all of them.
 
 use super::registry::QueryState;

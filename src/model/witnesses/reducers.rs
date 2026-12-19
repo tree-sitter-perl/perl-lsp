@@ -10,10 +10,10 @@ use super::*;
 /// witness).
 ///
 /// The four BINDERS — `point`, `arity_hint`, `receiver`, `args` — are what a
-/// caller supplies and a stored conclusion cannot know, so they are private:
+/// caller supplies and a stored system leaves free, so they are private:
 /// a read goes through an accessor that marks it (`reads`), and the chase
 /// carries the marks up to the question that supplied the binder
-/// (`docs/adr/conclusion-layer.md` §Effects). A query built from another
+/// (`docs/adr/stored-equations.md`). A query built from another
 /// with `derive` hands its binders down unchanged (`passed`); a `with_*` sets
 /// one afresh, and a read of it is then the new query's own. Memo keys read
 /// the binders through `keyed`, which marks nothing.

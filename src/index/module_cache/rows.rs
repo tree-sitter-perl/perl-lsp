@@ -321,42 +321,21 @@ pub fn invalidate_generation(conn: &Connection, path: &str) {
     forget_orphaned_derivations(conn, path);
 }
 
-/// Drop a path's baked map once no blob is left to have derived it.
+/// Drop a path's derivations once no blob is left to have derived them: its
+/// persisted surface and its stored systems.
 ///
-/// The bake is a derivation of the blob, so it must not outlive it. What an
-/// orphaned map RISKS is a wrong answer rather than a slow one — the
-/// cross-file primary consults the map before it decodes anything, and an
-/// `Outcome::Answer` short-circuits the chase.
-///
-/// Honest about its own reach: no end-to-end path has been demonstrated that
-/// reads an orphaned map. Both routes that produce one re-persist the file
-/// (blob and map together) or answer from the open-document tier before any
-/// consult reaches the stale row. This closes the invariant, not a reproduced
-/// bug — and it is worth closing regardless, because "a derivation outlives
-/// its source" is exactly the shape whose consequences are invisible until a
-/// future caller order makes them visible.
-///
+/// A derivation must not outlive its source: a surviving surface would let
+/// the warm lane adopt a projection of a file the store no longer holds.
 /// Conditioned on the modules row rather than unconditional, because the
 /// tier-scoped eraser legitimately leaves one behind: a dual-homed file whose
 /// import-tier rows the walk GC'd still has a valid workspace blob, and its
-/// map still describes it. Dropping maps for every tier eviction would darken
-/// the layer across a whole GC sweep and put the survivors on the repair
-/// frontier for nothing.
-///
-/// Covers BOTH derivations of the blob — the baked map and the projected
-/// surface. They are written together by one `encode_analysis` and share this
-/// condition exactly, so they are erased together; a surviving surface would
-/// be the same "a derivation outlived its source" shape one table over, and
-/// the warm lane would adopt a projection of a file the store no longer holds.
-///
-/// The RAM twin is `ModuleIndex::invalidate_conclusions`; both halves are
-/// needed and neither is sufficient.
+/// derivations still describe it.
 fn forget_orphaned_derivations(conn: &Connection, path: &str) {
     let still_persisted: bool = conn
         .query_row(sql::MODULES_PATH_EXISTS.registered(), params![path], |_| Ok(()))
         .is_ok();
     if !still_persisted {
-        super::forget_conclusions(conn, path);
+        super::forget_stored_rows(conn, path);
         super::forget_surface(conn, path);
     }
 }

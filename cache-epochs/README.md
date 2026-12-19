@@ -14,7 +14,6 @@ every reader compares the version for equality.
 | `extract`         | analysis blobs (`modules.extract_version`)    | rows re-analyze                          |
 | `stub`            | warm-scan stubs                               | `stubs` wiped, backfilled from blobs     |
 | `ref-rows`        | relational ref/sym row format                 | row tables rebuilt, re-shredded          |
-| `conclusion-rows` | `conclusions` row shape                       | table rebuilt, re-baked                  |
 | `stored-rows`     | `stored_systems` row shape (`solver::stored`) | table rebuilt, rows re-solved on demand  |
 | `schema`          | `modules` table DDL and keying                | `modules` dropped                        |
 | `macro-cache`     | persisted C/C++ macro tables                  | tables re-gathered                       |

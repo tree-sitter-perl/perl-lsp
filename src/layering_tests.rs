@@ -1407,46 +1407,6 @@ fn every_reduced_value_match_names_its_variants() {
     );
 }
 
-/// A bake-steering control must have exactly ONE reader.
-///
-/// There are two producers of a conclusions row — the persist path's
-/// `encode_analysis` and the background repair lane — and a control that gates
-/// only one of them is not a control. That was the shipped state: an A/B whose
-/// OFF arm was primed cold reported 72,305 provider fetches on its first run
-/// and 57,481 on its third, byte-identical to the ON arm, because repair had
-/// baked the frontier in between. The flag disabled itself after one warm run,
-/// the conclusions row count looked full and correct throughout, and no output
-/// distinguished a control that ran from a control that controlled.
-///
-/// Pinned as a source rule rather than a behaviour test because the failure is
-/// a MISSING call: no assertion about the two producers we know of would catch
-/// a third one added later reading the env directly.
-#[test]
-fn the_bake_gate_has_one_reader() {
-    let needle = "std::env::var(\"PERL_LSP_NO_BAKE\")";
-    let mut sites = Vec::new();
-    for (f, _layer, _module) in source_files() {
-        let text = fs::read_to_string(&f).expect("read source");
-        for (ln, line) in text.lines().enumerate() {
-            if line.contains(needle) {
-                sites.push(format!("{}:{}", f.display(), ln + 1));
-            }
-        }
-    }
-    assert_eq!(
-        sites.len(),
-        1,
-        "PERL_LSP_NO_BAKE must be read only by `conclusions::bake_disabled()` — \
-         every producer of a conclusions row asks it. Found:\n{}",
-        sites.join("\n")
-    );
-    assert!(
-        sites[0].contains("conclusions.rs"),
-        "the single reader must be the accessor in `model/witnesses/conclusions.rs`, \
-         found it at {}",
-        sites[0]
-    );
-}
 
 /// A key's owners are a set read at query time (`KeyOwners`,
 /// `docs/adr/structural-shapes.md` §Whose keys a held value carries): a
@@ -1955,15 +1915,15 @@ fn the_chase_reads_the_index_through_its_handle() {
     let seen = count_lines(&files, &|l| l.contains("CrossFileLookup"));
     let allow: &[(&str, usize, &str)] = &[
         ("model/witnesses/index_reads.rs", 7, "the handle itself"),
-        ("model/witnesses/registry.rs", 16, "a memo scope keyed by the index it was opened on (identity only), \
+        ("model/witnesses/registry.rs", 15, "a memo scope keyed by the index it was opened on (identity only), \
           a request's scope and the key-owner entries it admits (the pinned index's identity and \
           resolution epoch, read to file an answer, never to answer one), and consult helpers handed the \
           handle's own `lookup()`, among them the two that remember a candidate's answer once its \
           passes have closed, the sweep filing that refuses a walk a spent budget may have stopped, \
           and the candidate walk beneath the wrapper that holds its reads aside"),
-        ("model/witnesses/session.rs", 19, "resolution sessions keyed by the index's identity, and the \
-          sweep's receiver memo keyed by its identity and epoch; the consult passes the handle's `lookup()`"),
-        ("model/witnesses/closedness.rs", 5, "certificates built and checked by the consult, from the handle"),
+        ("model/witnesses/session.rs", 18, "resolution sessions keyed by the index's identity, the query \
+          budget meters read off it, and the sweep's receiver memo keyed by its identity and epoch; \
+          the consult passes the handle's `lookup()`"),
     ];
     let drift = allowlist_drift("raw index in the witnesses module", &seen, allow);
     assert!(drift.is_empty(), "{}", drift.join("\n"));

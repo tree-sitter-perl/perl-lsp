@@ -556,10 +556,6 @@ pub struct ChaseEffect {
 }
 
 impl ChaseEffect {
-    /// Nothing outside the bag and the question's attachment moves the answer.
-    pub fn is_closed(&self) -> bool {
-        self.exits.is_empty() && self.reads.from_callers().is_empty() && !self.through_invocant && !self.truncated
-    }
 
     /// The exits, sorted and without duplicates: the form a stored record
     /// compares by.
@@ -1982,15 +1978,13 @@ fn fan_out_name(key: &FanOutKey) -> Option<crate::model::file_analysis::DefName>
 }
 
 impl QueryState {
-    /// The remembered answers a fresh query computes the same: clean, and
-    /// naming no unknown but a stored system's free ones.
     /// The memo, kept to the answers any fresh run computes the same: clean,
     /// naming no unknown but the free ones.
     fn take_clean_memo(&mut self) -> super::QueryMap<PathMemoKey, MemoEntry> {
         let mut m = std::mem::take(&mut self.memo);
         m.retain(|_, e| e.2 == Taint::CLEAN && match &*e.0 {
             ReducedValue::Type(t) => t.passes_named().iter().all(|p| super::solver::engine::is_free(*p)),
-            _ => true,
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => true,
         });
         m
     }
@@ -2388,7 +2382,6 @@ impl QueryState {
                 _ => Err(result),
             };
         }
-        let ReducedValue::Type(t) = &result else { return Err(result) };
         // A lazy right side the system holds stays a term (`graph::Val::
         // lazy_opened`): only a read that opens its slot types it, never the
         // solve, so typing one never walks back into the system's cycle.
@@ -3004,7 +2997,6 @@ impl QueryState {
         if names_it && q.keyed().receiver.is_none() {
             reads = reads.union(Binders::INVOCANT);
         } else if !names_it && reads.contains(Binders::INVOCANT) {
-            if std::env::var_os("TMP_MARK").is_some() { eprintln!("INV->RECV {:?} result={result:?}", q.attachment); }
             reads = reads.without(Binders::INVOCANT).union(Binders::RECEIVER);
         }
         open.effect.reads = reads;
@@ -3501,12 +3493,6 @@ pub(super) fn settle_invocant(t: InferredType, receiver: &Option<InferredType>, 
     if !t.names_invocant() {
         return t;
     }
-    // TMP spike: a free receiver is the invocant's value.
-    if let Some(r @ InferredType::Pending { pass, .. }) = receiver {
-        if super::solver::engine::is_free(*pass) {
-            return t.settle_invocant(&mut |_| r.clone());
-        }
-    }
     t.settle_invocant(&mut |package| {
         fresh_dispatch_receiver(receiver, package, ctx).unwrap_or_else(|| InferredType::ClassName(package.to_string()))
     })
@@ -3518,7 +3504,7 @@ pub(super) fn fresh_dispatch_receiver(
     ctx: Option<&BagContext>,
 ) -> Option<InferredType> {
     if let Some(t) = incoming {
-        // TMP spike: a free receiver is whatever the caller supplies.
+        // A stored system's receiver is free: the caller fills it in.
         if matches!(t, InferredType::Pending { pass, .. } if super::solver::engine::is_free(*pass)) {
             return Some(t.clone());
         }
@@ -3832,22 +3818,9 @@ impl ReducerRegistry {
         self.reducers.push(r);
     }
 
-    /// `query`, plus the chase's residuals when it can be expressed as an
-    /// ordered `Link`.
-    ///
-    /// `None` when the chase was poisoned or recorded nothing. Only the bake
-    /// asks: a live query's exits are not residualization candidates, and
-    /// counting them would mint `Link`s from ordinary degraded lookups.
-    pub fn query_with_residuals(
-        &self,
-        bag: &WitnessBag,
-        q: &ReducerQuery,
-    ) -> (ReducedValue, Option<Vec<super::ConclusionKey>>) {
-        let (out, residuals, _) = self.query_traced(bag, q);
-        (out, residuals)
-    }
 
-    /// `query_with_residuals`, and what the answer depends on beyond the bag
+    /// `query`, the chase's ladder rungs when it can be expressed as an
+    /// ordered ladder, and what the answer depends on beyond the bag
     /// (`ChaseEffect`).
     pub fn query_traced(
         &self,
@@ -3895,7 +3868,7 @@ impl ReducerRegistry {
 
     /// `query` for a reader that reads `reads` of the answer.
     pub fn query_reading(&self, bag: &WitnessBag, q: &ReducerQuery, reads: Reads) -> ReducedValue {
-        // An invocant is a value of the chase and of the stored conclusions.
+        // An invocant is a value of the chase and of the stored systems.
         // A reader outside gets the object its query named, or the class.
         match self.query_effect(bag, q, reads).0 {
             ReducedValue::Type(t) => ReducedValue::Type(settle_invocant(t, q.receiver(), q.context)),
@@ -3923,12 +3896,10 @@ impl ReducerRegistry {
             && !build_memos_disabled())
         .then(FoldMemoScope::enter);
         let mut state = QueryState::for_query(q);
-        // Is the CONCLUSION LAYER CLOSED for the shape that dominates
-        // cross-file traffic? A `Member` answer that never reads an
-        // `Expr(span)` witness could be served from stored conclusions; one
-        // that does needs the raw derivation, so the bag has to come along.
-        // Measured at the top-level query only — inner hops are the thing
-        // being counted, not separate questions.
+        // Does the answer to the shape that dominates cross-file traffic
+        // read an `Expr(span)` witness? Measured at the top-level query
+        // only — inner hops are the thing being counted, not separate
+        // questions.
         let top_moc = matches!(q.attachment, WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. });
         if top_moc {
             // Attribution: what share of top-level moc queries are main-keyed?
@@ -3967,7 +3938,7 @@ impl ReducerRegistry {
             crate::util::ghost_stats::count(if TOUCHED_EXPR.with(|c| c.get()) {
                 "moc.touched_expr"
             } else {
-                "moc.conclusions_only"
+                "moc.no_expr"
             });
         }
         (out, effect)
@@ -3995,18 +3966,7 @@ impl ReducerRegistry {
                 return v;
             }
         }
-        let tr = TMP_TRACE.with(|t| { if t.get() == 0 && std::env::var_os("TMP_TRACE_ALL").is_some() { t.set(1) } t.get() });
-        if tr > 0 {
-            TMP_TRACE.with(|t| t.set(tr + 1));
-            eprintln!("{:w$}> {:?} pt={:?} recv={:?} args={:?}", "", q.attachment, q.point().map(|p| (p.at.row, p.at.column, p.skips.map(|s| (s.start.column, s.end.column)))), q.keyed().receiver, q.keyed().args, w = (tr as usize) * 2);
-            if matches!(q.attachment, WitnessAttachment::Place(_)) { for w0 in bag.iter_attachment(&q.attachment) { eprintln!("{:w$}  W {:?} {:?}", "", (w0.span.start.row, w0.span.start.column, w0.span.end.column), format!("{:?}", w0.payload).chars().take(160).collect::<String>(), w = (tr as usize) * 2); } }
-        }
-        let v = crate::model::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, q, state));
-        if tr > 0 {
-            TMP_TRACE.with(|t| t.set(tr));
-            eprintln!("{:w$}< {:?}", "", v, w = (tr as usize) * 2);
-        }
-        v
+        crate::model::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, q, state))
     }
 
     fn query_rec_on_stack(
@@ -4722,13 +4682,10 @@ impl ReducerRegistry {
                     let demand = super::reducers::Handed { demand: q.keyed().demand, forwarded: true };
                     return Some(ReducedValue::Type(hold_exit(question, q.receiver().clone(), q.args().passed_values(), demand)));
                 }
-                // Index-less (a bake, a hand-built FA): the candidates are an
-                // exit of the chase. Nameable iff a conclusion key names the
-                // attachment; an unnamed one (a value hop) runs under an opaque
-                // frame, so it is counted, not poisoned.
-                let key = super::ConclusionKey::from_attachment(q.attachment);
-                super::note_bake_exit(ladder.site, key.is_some());
-                if let Some(k) = key {
+                // Index-less (a Surface projection, a hand-built FA): the
+                // candidates are an exit of the chase, nameable iff a key
+                // names the attachment.
+                if let Some(k) = super::ConclusionKey::from_attachment(q.attachment) {
                     state.note_exit(super::Exit::Declarers(k));
                 }
             }
@@ -4750,10 +4707,9 @@ impl ReducerRegistry {
                         }
                     }
                 }
-                // A bridging file is a candidate the bake cannot enumerate:
-                // counted, not poisoned. The consult side asks the index
-                // (`class_is_bridged_to`) before trusting what this map says.
-                None => super::note_bake_exit("bridge", false),
+                // A bridging file is a candidate no index-less chase can
+                // enumerate.
+                None => {}
             }
         }
         rungs.rest()
@@ -4806,8 +4762,7 @@ impl ReducerRegistry {
             // The parent NAME is local (`PackageFacts.parents`), so a parent
             // hop is nameable even though the parent's FILE is not reachable
             // from here. Each parent is a ladder rung, recorded in MRO order:
-            // order IS the semantics of a `Link`'s fan-out.
-            super::note_bake_exit("parent_walk", true);
+            // order IS the semantics of the ladder.
             for p in &parents {
                 match super::ConclusionKey::from_attachment(&rekey(q.attachment, p.clone())) {
                     Some(k) => state.note_exit(super::Exit::Parent(k)),
@@ -5008,338 +4963,6 @@ impl ReducerRegistry {
             if !super::session::spend_consult(idx) {
                 break;
             }
-            // THE CONCLUSION LOOKUP, ahead of the decode.
-            //
-            // This is the whole point of the layer: 78% of a
-            // consult is the chase, not the fetch, and a baked
-            // answer skips both. Placed after the session memo
-            // (a hit there is cheaper still) and before
-            // `bag_present` (which decodes).
-            //
-            // The three outcomes are NOT interchangeable:
-            //   Answer  — serve it, no decode.
-            //   None    — the map PROVES no answer; fall through
-            //             to the next candidate exactly as a
-            //             decoded miss would, still no decode.
-            //   Decode  — `OpenNone`: unbakeable here, so pay the
-            //             full price for this key alone.
-            // A `Follow` is not yet honoured — see below.
-            let mut baked_said_absent = false;
-            // The map proved this candidate has no LOCAL answer. Weaker than
-            // `baked_said_absent` (which can end the whole resolution) and
-            // stronger than a decode (which would discover the same thing).
-            let mut not_local = false;
-            // WHY this candidate is about to be decoded, so the decode's
-            // OUTCOME can be attributed back to its cause. That is the number
-            // that decides whether a per-class conclusion form is worth
-            // building: a decode whose chase then answers nothing locally was
-            // spent walking to a parent the map could have named.
-            let mut decode_cause: Option<super::OpenReason> = None;
-            // Set when a certificate said this candidate's silence is real and
-            // `PERL_LSP_CLOSED_EQUIV` asked for the decode anyway, so the arm
-            // below can report an answer the trust claimed could not exist.
-            let mut closed_absence = false;
-            // Under the equivalence flag a followed answer is held
-            // rather than returned, so the chase below runs and can
-            // contradict it.
-            let mut followed_answer: Option<InferredType> = None;
-            if let Some(key) =
-                super::ConclusionKey::from_attachment(q.attachment)
-            {
-                if let Some(map) = idx.conclusions_for(&cached.path) {
-                    match map.evaluate(
-                        &key,
-                        q.receiver().as_ref(),
-                        q.arity_hint(),
-                        q.args(),
-                    ) {
-                        super::Outcome::Answer(t) => {
-                            crate::util::ghost_stats::count("consult.baked_answer");
-                            // A stored invocant is settled as the live fold
-                            // settles it: only with a receiver in hand.
-                            let t = if q.receiver().is_some() { settle_invocant(t, q.receiver(), q.context) } else { t };
-                            let v = ReducedValue::Type(t);
-                            // The memo still gets the answer. A
-                            // baked hit is cheap but not free, and
-                            // the memo is the tier above it.
-                            let read = state.open_reads_since_aside(q, keyed);
-                            state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)))), &v, read, None);
-                            match rungs.offer(ladder, v) {
-                                Some(v) => return Some(v),
-                                None => continue,
-                            }
-                        }
-                        // ABSENT. The spec lets this mean a proven
-                        // `None` and skip the candidate outright —
-                        // "the sharpest knife in the design" — but
-                        // that is sound only if the bake enumerated
-                        // every key the bag could answer, and today
-                        // it does not: it walks the bag's
-                        // attachment index, while the live chase
-                        // also answers keys that carry no witnesses
-                        // (inheritance edges, reducer synthesis).
-                        //
-                        // A wrongly-absent key makes the ladder
-                        // skip a candidate that would have
-                        // answered; the answer is then found
-                        // further up the parent walk, so the OUTPUT
-                        // agrees and only the cost betrays it.
-                        // Measured on `--dump-package Catalyst`:
-                        // trusting absence took 892 decodes to
-                        // 2,721 and 2.76s to 4.20s, byte-identical
-                        // output throughout. A silent 3x, invisible
-                        // to every correctness check we have.
-                        //
-                        // So absence falls through to the decode
-                        // until the enumeration is provably
-                        // complete. `PERL_LSP_TRUST_ABSENT` turns
-                        // the knife back on for measuring that work
-                        // as it lands.
-                        super::Outcome::None => {
-                            crate::util::ghost_stats::count("consult.baked_none");
-                            baked_said_absent = true;
-                            // Absence is conclusive only for a
-                            // class with NO ancestors at all. The
-                            // per-file bake cannot establish that:
-                            // Perl packages are open, and a file
-                            // that REOPENS a package without
-                            // repeating its `@ISA` sees a
-                            // parentless class. `PPI::XSAccessor`
-                            // does exactly that to `PPI::Token`,
-                            // and it accounted for 75 of the
-                            // equivalence breaks left after the
-                            // per-file check.
-                            //
-                            // So the question is asked where the
-                            // cross-file union lives, through the
-                            // same `parents_of` every other
-                            // ancestor walk uses.
-                            let has_ancestors =
-                                !crate::model::file_analysis::parents_of(
-                                    package,
-                                    ctx.package_parents,
-                                    ctx.index.lookup(),
-                                    ctx.app_surface_consumers,
-                                )
-                                .is_empty();
-                            if has_ancestors {
-                                crate::util::ghost_stats::count(
-                                    "consult.absent_but_inherits",
-                                );
-                                baked_said_absent = false;
-                            }
-                            // Under the equivalence flag, do NOT
-                            // trust it — fall through, run the
-                            // real chase, and let the arm below
-                            // report any answer that absence
-                            // claimed did not exist.
-                            if baked_said_absent
-                                && super::trust_absent_conclusions()
-                                && !super::verify_absent_conclusions()
-                            {
-                                // Remember the None BEFORE
-                                // continuing. Skipping the memo
-                                // was the actual cost of trusting
-                                // absence: this candidate is asked
-                                // hundreds of times per run, and
-                                // each repeat re-walked its
-                                // ancestors instead of hitting the
-                                // tier that exists to stop exactly
-                                // that.
-                                let read = state.open_reads_since_aside(q, keyed);
-                                state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)))), &ReducedValue::None, read, None);
-                                continue;
-                            }
-                        }
-                        // PROVEN NOT-LOCAL. The file declares the
-                        // class and enumerated its own members;
-                        // the key is not among them, so its chase
-                        // has nothing local to find. Skip the
-                        // candidate and let the ladder continue —
-                        // more candidates, then the parent walk,
-                        // then bridges — which is precisely what
-                        // the decode was going to discover.
-                        //
-                        // Measured before it was built: of the
-                        // decodes this replaces, 43,465 answered
-                        // nothing against 558 that answered.
-                        //
-                        // NOT a `Follow` at the parents. That would
-                        // skip candidates 2..n, and a reopened
-                        // package's method lives in a later
-                        // candidate. Continuing the loop keeps the
-                        // ladder's order correct by construction.
-                        super::Outcome::NotLocal => {
-                            crate::util::ghost_stats::count("consult.not_local");
-                            not_local = !super::not_local_disabled();
-                        }
-                        // Cross-file hop: re-enter the ladder at
-                        // the target file's map, no decode.
-                        //
-                        // This is the first conclusion form whose
-                        // failure is UNSOUND rather than merely
-                        // slow — a wrong absence costs a decode, a
-                        // wrong `Link` serves a wrong answer — so
-                        // it is scored by `PERL_LSP_CONCL_EQUIV`
-                        // against the chase it replaces, and it
-                        // degrades to that chase whenever the walk
-                        // cannot complete.
-                        super::Outcome::Follow {
-                            targets,
-                            arity,
-                            receiver,
-                        } if !idx.class_is_bridged_to(package) => {
-                            match follow_link(idx, &targets, &receiver, arity, q.args()) {
-                                Some(t) => {
-                                    crate::util::ghost_stats::count(
-                                        "consult.baked_follow",
-                                    );
-                                    if super::verify_absent_conclusions() {
-                                        followed_answer = Some(t);
-                                    } else {
-                                        let v = ReducedValue::Type(t);
-                                        let read = state.open_reads_since_aside(q, keyed);
-                                        state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)))), &v, read, None);
-                                        match rungs.offer(ladder, v) {
-                                            Some(v) => return Some(v),
-                                            None => continue,
-                                        }
-                                    }
-                                }
-                                None => {
-                                    crate::util::ghost_stats::count(
-                                        "consult.baked_follow_incomplete",
-                                    );
-                                }
-                            }
-                        }
-                        // A `Link` says "everything before the
-                        // bridge arm answered None", which a
-                        // bridged class can contradict. Decode.
-                        super::Outcome::Follow { .. } => {
-                            crate::util::ghost_stats::count(
-                                "consult.follow_but_bridged",
-                            );
-                        }
-                        // The cause rides the outcome, so the tally is taken
-                        // where the cost lands. A bake-side count would count
-                        // KEYS; this counts decodes, weighted by how often
-                        // each key is actually asked.
-                        super::Outcome::Decode(reason) => {
-                            crate::util::ghost_stats::count("consult.baked_open");
-                            crate::util::ghost_stats::count(reason.tag());
-                            // World-level closedness (§6j). `AbsentNotClosed`
-                            // means "this file never declared the class, so
-                            // its silence says nothing" — but if the class's
-                            // whole ancestry is enumerable AND every provider
-                            // still matches what a certificate recorded, then
-                            // silence across that closure is a real None and
-                            // the decode buys nothing. Measured at 96.8%
-                            // wasted in this population.
-                            //
-                            // The certificate is consulted HERE, at the
-                            // consumption site, because this is where the
-                            // index is in hand — the verdict itself is
-                            // produced index-free inside the bake, which is
-                            // what keeps maps index-free and both EQUIV
-                            // disciplines intact.
-                            if reason == super::OpenReason::AbsentNotClosed
-                                && super::closedness::class_is_closed(
-                                    idx,
-                                    &cached.analysis,
-                                    package,
-                                )
-                            {
-                                crate::util::ghost_stats::count(
-                                    "closed.trusted_absence",
-                                );
-                                if super::verify_closedness() {
-                                    // Score the read: decode anyway and let
-                                    // the arm below report any answer this
-                                    // trusted absence claimed could not exist.
-                                    closed_absence = true;
-                                    decode_cause = Some(reason);
-                                } else {
-                                    continue;
-                                }
-                            } else {
-                                decode_cause = Some(reason);
-                            }
-                        }
-                    }
-                } else {
-                    crate::util::ghost_stats::count("consult.not_baked");
-                }
-            }
-            // Skip the decode the verdict just made pointless. Under the
-            // equivalence flag, do NOT skip: run the chase and let the arm
-            // below report any answer the verdict claimed this file could not
-            // give.
-            if not_local {
-                // THE CHECK, and it has to ask the right question. The failure
-                // this verdict can cause is serving a PARENT's answer where the
-                // candidate defines the method itself and the bake's
-                // enumeration missed it. So the comparison is against a
-                // LOCAL-ONLY chase — the same index-less context the bake ran
-                // under — not against the candidate's full chase, which walks
-                // its own parents and legitimately answers for methods the
-                // verdict correctly calls not-local.
-                //
-                // My first version compared against the full chase and read
-                // 555 breaks, every one an inherited accessor the verdict was
-                // right about. A check that fires on correct behaviour is
-                // worse than none: it would have sent me hunting an
-                // enumeration gap that isn't there.
-                if super::verify_absent_conclusions() {
-                    let full = idx.bag_present(cached);
-                    let local_ctx = BagContext {
-                        file: full.origin(),
-                        scopes: &full.scopes,
-                        symbols: full.symbols(),
-                        package_framework: &full.packages,
-                        index: super::IndexReads::withheld(),
-                        package_parents: &full.packages,
-                        app_surface_consumers: &full.plugin.app_surface_consumers,
-                        lattice: crate::model::conventions::lattice_for(&full.language),
-
-                        member_spaces: crate::model::conventions::member_spaces_for(&full.language),
-
-                        iteration: &crate::model::conventions::conventions_of(&full.language).iteration,
-                    };
-                    let sub_q = ladder.keep_arity(q.derive(q.attachment))
-                        .with_context(Some(&local_ctx));
-                    // A fresh state: this is a separate question, and threading
-                    // the live one would let its cycle guard answer `None` for
-                    // a key the local chase can actually resolve.
-                    let mut probe_state = QueryState::new();
-                    let local = (*self.query_rec(&full.witnesses, &sub_q, &mut probe_state))
-                        .clone();
-                    if local != ReducedValue::None {
-                        crate::util::ghost_stats::count("concl.not_local_break");
-                        log::error!(
-                            "conclusion not-local break: the map proved {:?} has no LOCAL \
-                             answer in {:?}, but an index-less chase of that file answered \
-                             {local:?} — the bake's local enumeration is incomplete, and \
-                             skipping the candidate would serve a parent's answer over its \
-                             own",
-                            q.attachment,
-                            cached.path
-                        );
-                        debug_assert!(
-                            false,
-                            "a not-local verdict hid a local answer; see log"
-                        );
-                    } else {
-                        crate::util::ghost_stats::count("concl.not_local_ok");
-                    }
-                }
-                // Remember it, for the reason trusting absence had to learn
-                // the hard way: a candidate is asked hundreds of times per
-                // run, and skipping the memo costs more than the decode saved.
-                let read = state.open_reads_since_aside(q, keyed);
-                state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)))), &ReducedValue::None, read, None);
-                continue;
-            }
             crate::util::ghost_stats::count("moc.provider_fetched");
             crate::util::ghost_stats::count(ladder.fetch_tag);
             // Attribution twin of `mocpkg.*`: which class family drives the
@@ -5360,29 +4983,29 @@ impl ReducerRegistry {
             // `bagcache.decode` into `decode.2_zstd`/`3_bincode`.
             // Summing a `consult.*` against a `decode.*` term
             // double-counts the same microseconds.
-            // Snapshotted before the chase runs, so the classifier
-            // below asks "did the cap fire during THIS chase"
-            // rather than "has it ever fired on this thread".
-            let truncations_before = query_rec_truncations();
             // A stored system for this key answers it with the asker's own
             // receiver, arguments and index: no decode, no chase of the file.
             // A file asking itself is answered by the reducers above, never
             // by a row: only another file's ask reads one.
             let asks_itself = q.context.and_then(|c| c.file).is_some_and(|f| f == &*cached.path);
-            let stored_key = (!asks_itself).then(|| stored::key_of(q, ladder)).flatten();
+            // A row is stamped with the bag it was solved from, so only a
+            // sealed analysis keeps one.
+            let stored_key = (!asks_itself)
+                .then(|| stored::key_of(q, ladder).zip(cached.analysis.equations_stamp()))
+                .flatten();
             let mut full = None;
             // A key asked for the first time is solved once to the file's
             // edge and kept; this ask and every later one read that row, with
             // no decode of the file.
             let row = match stored_key.as_ref() {
-                Some(sk) if idx.reserve_stored_row(&cached.path, sk) => {
+                Some((sk, stamp)) if idx.reserve_stored_row(&cached.path, *stamp, sk) => {
                     let f = crate::util::ghost_stats::timed("consult.bag_present", || idx.bag_present(cached));
                     let row = crate::util::ghost_stats::timed("consult.stored_record", || self.residual_row(&f, q, ladder));
-                    idx.record_stored_row(&cached.path, sk, row.clone());
+                    idx.record_stored_row(&cached.path, *stamp, sk, row.clone());
                     full = Some(f);
                     Some(std::sync::Arc::new(row))
                 }
-                Some(sk) => idx.stored_row(&cached.path, sk),
+                Some((sk, stamp)) => idx.stored_row(&cached.path, *stamp, sk),
                 None => None,
             };
             if let Some(row) = row {
@@ -5416,198 +5039,11 @@ impl ReducerRegistry {
             let v = {
                 let v = crate::util::ghost_stats::timed(
                     "consult.attempt", || attempt(&full, state));
-                // TMP census (stored-equations layer 1, never commit): the
-                // same chase asked bare, settled with the asker's binders.
-                if std::env::var_os("TMP_RESID_CENSUS").is_some() && !TMP_IN_CENSUS.with(|c| c.get()) && (q.receiver().is_some() || *q.args() != super::reducers::CallArgs::default()) && TMP_CENSUS_SEEN.with(|s| s.borrow_mut().insert(format!("{:?}|{:?}|{:?}|{:?}", q.attachment, q.receiver(), q.args(), q.keyed().demand))) {
-                    let cached_ctx = BagContext {
-                        file: full.origin(),
-                        scopes: &full.scopes,
-                        symbols: full.symbols(),
-                        package_framework: &full.packages,
-                        index: super::IndexReads::new(Some(idx)),
-                        package_parents: &full.packages,
-                        app_surface_consumers: &full.plugin.app_surface_consumers,
-                        lattice: crate::model::conventions::lattice_for(&full.language),
-                        member_spaces: crate::model::conventions::member_spaces_for(&full.language),
-                        iteration: &crate::model::conventions::conventions_of(&full.language).iteration,
-                    };
-                    let bare_q = ladder.keep_arity(q.derive(q.attachment)).at(None).with_receiver(Some(InferredType::FirstParam { package: package.to_string() })).with_args(super::reducers::CallArgs::default()).with_context(Some(&cached_ctx));
-                    TMP_IN_CENSUS.with(|c| c.set(true));
-                    let mut probe = QueryState::new();
-                    if std::env::var_os("TMP_RESID_FREE").is_some() {
-                        let _scope = super::solver::engine::Scope::enter();
-                        let nargs = q.args().iter().count() as u32;
-                        let free_args: Vec<InferredType> = (0..nargs).map(|i| super::solver::engine::free(1 + i)).collect();
-                        let withheld_ctx = BagContext {
-                            file: cached_ctx.file, scopes: cached_ctx.scopes, symbols: cached_ctx.symbols, package_framework: cached_ctx.package_framework,
-                            index: super::IndexReads::residual(), package_parents: cached_ctx.package_parents, app_surface_consumers: cached_ctx.app_surface_consumers,
-                            lattice: cached_ctx.lattice, member_spaces: cached_ctx.member_spaces, iteration: cached_ctx.iteration,
-                        };
-                        let withheld = std::env::var_os("TMP_RESID_WITHHELD").is_some();
-                        let free_q = ladder.keep_arity(q.derive(q.attachment)).at(None).with_receiver(Some(super::solver::engine::free(0))).with_args(super::reducers::CallArgs::passed(free_args, q.arity_hint())).with_context(Some(if withheld { &withheld_ctx } else { &cached_ctx }));
-                        let mut probe = QueryState::new();
-                        if std::env::var_os("TMP_TRACE").is_some() { TMP_TRACE.with(|t| t.set(1)); }
-                        let raw = (*self.query_rec(&full.witnesses, &free_q, &mut probe)).clone();
-
-                        TMP_TRACE.with(|t| t.set(0));
-                        let (kind, eqs) = match &raw {
-                            ReducedValue::Type(t) => {
-                                let mut seen: Vec<u32> = Vec::new();
-                                let mut todo = super::solver::engine::aux_reached(t);
-                                let mut eqs = String::new();
-                                while let Some(k) = todo.pop() {
-                                    if seen.contains(&k) { continue; }
-                                    seen.push(k);
-                                    if let Some(a) = super::solver::engine::aux_of(k) {
-                                        let opk = match &a.op { super::solver::engine::AuxOp::Send(c) => format!("send({:?})", c.callee), o => format!("{o:?}").chars().take(60).collect() };
-                                        eqs.push_str(&format!(" x{}={}@{:?};", k - super::solver::engine::AUX_BASE, opk, a.base));
-                                        todo.extend(super::solver::engine::aux_reached(&a.base));
-                                    }
-                                }
-                                let names = t.passes_named();
-                                let k = if names.is_empty() && seen.is_empty() { "closed" } else if seen.is_empty() { "free_only" } else { "aux" };
-                                (k, eqs)
-                            }
-                            ReducedValue::None => ("none", String::new()),
-                            _ => ("other", String::new()),
-                        };
-                        eprintln!("FREE\t{kind}\t{:?}\tconc={:?}\tterm={:?}\targs={:?}\teqs={}", q.attachment, v, raw, q.args(), eqs);
-                        if let ReducedValue::Type(t) = &raw {
-                            // TMP: what keeps this residual from being stored as is.
-                            use super::solver::engine as eng;
-                            let mut flags: std::collections::BTreeSet<&'static str> = Default::default();
-                            let mut scan = |x: &InferredType, flags: &mut std::collections::BTreeSet<&'static str>| {
-                                x.any_node(&mut |n| {
-                                    match n {
-                                        InferredType::Lazy(_) => { flags.insert("lazy"); }
-                                        InferredType::RefTagOf { of: Some(_), .. } => { flags.insert("reftag_site"); }
-                                        InferredType::Pending { pass, .. } if !eng::is_free(*pass) && !eng::is_aux(*pass) && !eng::is_deferred(*pass) => { flags.insert("frame"); }
-                                        _ => {}
-                                    }
-                                    false
-                                });
-                            };
-                            scan(t, &mut flags);
-                            for k in eng::aux_reached(t) {
-                                match eng::aux_of(k) {
-                                    Some(a) => {
-                                        scan(&a.base, &mut flags);
-                                        match &a.op {
-                                            eng::AuxOp::Send(c) => {
-                                                flags.insert(match &c.callee { super::Callee::Function { local: Some(_), .. } => "send_local", super::Callee::Value(_) => "send_value", _ => "send" });
-                                                c.args.iter().for_each(|x| scan(x, &mut flags));
-                                            }
-                                            eng::AuxOp::Ask(ask) => {
-                                                if let eng::Question::Read(att) = &ask.question { if super::ConclusionKey::from_attachment(att).is_none() { flags.insert("ask_local_read"); } }
-                                                ask.args.iter().for_each(|x| scan(x, &mut flags));
-                                            }
-                                            eng::AuxOp::Extend { value: Some(v), .. } => scan(v, &mut flags),
-                                            eng::AuxOp::Project(_) => { flags.insert("project"); }
-                                            _ => {}
-                                        }
-                                    }
-                                    None => { flags.insert("deferred"); if let Some(b) = eng::deferred_body(k) { scan(&b, &mut flags); } }
-                                }
-                            }
-                            eprintln!("PORT\t{:?}\t{}", q.attachment, flags.into_iter().collect::<Vec<_>>().join(","));
-                        }
-                        // Instantiate with the caller's binders, fill, solve, compare.
-                        // The reader is its own query: the residual run's memo holds
-                        // answers naming its own asks.
-                        let mut probe = QueryState::new();
-                        // TMP: the residual through its stored form, when asked.
-                        let raw = match &raw {
-                            ReducedValue::Type(t) if std::env::var_os("TMP_STORED").is_some() => match super::solver::stored::store(t) {
-                                Ok(st) => {
-                                    let bytes = bincode::serialize(&st).expect("stored system encodes");
-                                    let back: super::solver::stored::StoredSystem = bincode::deserialize(&bytes).expect("stored system decodes");
-                                    eprintln!("STORED\tbytes={}\teqs={}", bytes.len(), back.eqs.len());
-                                    match super::solver::stored::load(&back) { Some(t) => ReducedValue::Type(t), None => ReducedValue::None }
-                                }
-                                Err(why) => { eprintln!("UNSTORABLE\t{}\t{:?}", why.tag(), q.attachment); ReducedValue::None }
-                            },
-                            r => r.clone(),
-                        };
-                        let inst = match &raw {
-                            ReducedValue::Type(t) => {
-                                if std::env::var_os("TMP_BAGFREE").is_some() {
-                                    // A reader with none of the dependency's own
-                                    // file: an empty bag, its facts read through
-                                    // the index alone.
-                                    let empty = WitnessBag::default();
-                                    let no_packages: std::collections::HashMap<String, crate::model::file_analysis::PackageFacts> = Default::default();
-                                    let bare_ctx = BagContext {
-                                        file: None, scopes: &[], symbols: &[], package_framework: &no_packages,
-                                        index: super::IndexReads::new(Some(idx)), package_parents: &no_packages, app_surface_consumers: &[],
-                                        lattice: cached_ctx.lattice, member_spaces: cached_ctx.member_spaces, iteration: cached_ctx.iteration,
-                                    };
-                                    let reader = ladder.keep_arity(q.derive(q.attachment)).with_context(Some(&bare_ctx));
-                                    Some(self.answer_residual(&empty, &reader, &mut probe, t))
-                                } else {
-                                let reader = ladder.keep_arity(q.derive(q.attachment)).with_context(Some(&cached_ctx));
-                                Some(self.answer_residual(&full.witnesses, &reader, &mut probe, t))
-                                }
-                            }
-                            _ => None,
-                        };
-                        if let Some(Err(why)) = &inst { eprintln!("INSTERR {why}"); }
-                        let tag = match &inst {
-                            _ if matches!(&v, ReducedValue::Type(c) if !c.passes_named().is_empty()) => "conc_pending".to_string(),
-                            None => "none".to_string(),
-                            Some(Err(why)) => format!("unsolved_{why}"),
-                            Some(Ok(None)) if v == ReducedValue::None => "same".to_string(),
-                            Some(Ok(None)) => "differ".to_string(),
-                            Some(Ok(Some(t))) if matches!(&v, ReducedValue::Type(c) if c == t) => "same".to_string(),
-                            Some(Ok(Some(t))) if !t.passes_named().is_empty() => "pending".to_string(),
-                            Some(Ok(Some(_))) => "differ".to_string(),
-                        };
-                        crate::util::ghost_stats::count(&format!("resid.inst.{tag}"));
-                        eprintln!("INST\t{tag}\t{:?}\tconc={:?}\tinst={:?}", q.attachment, v, inst);
-                    }
-                    let bare = if std::env::var_os("TMP_RESID_BARE").is_none() { v.clone() } else { match (*self.query_rec(&full.witnesses, &bare_q, &mut probe)).clone() {
-                        ReducedValue::Type(t) => ReducedValue::Type(settle_invocant(self.force_all(&full.witnesses, bare_q.context, &mut probe, t), q.receiver(), q.context)),
-                        v => v,
-                    } };
-                    let has_args = *q.args() != super::reducers::CallArgs::default();
-                    let pend = matches!(&v, ReducedValue::Type(t) if !t.passes_named().is_empty());
-                    let tag = if pend { "conc_pending" } else if bare == v { "same" } else if bare == ReducedValue::None { "bare_none" } else if v == ReducedValue::None { "conc_none" } else { "differ" };
-                    crate::util::ghost_stats::count(&format!("resid.{tag}{}", if has_args { ".args" } else { "" }));
-                    if tag == "same" || tag == "conc_pending" {
-                        eprintln!("RESID\t{tag}\targs={has_args}\t{:?}\trecv={:?}", q.attachment, q.receiver());
-                    } else {
-                        eprintln!("RESID\t{tag}\targs={has_args}\t{:?}\trecv={:?}\tconc={:?}\tbare={:?}", q.attachment, q.receiver(), v, bare);
-                    }
-                    TMP_IN_CENSUS.with(|c| c.set(false));
-                }
                 crate::util::ghost_stats::count(if v == ReducedValue::None {
                     "moc.provider_no_answer"
                 } else {
                     "moc.provider_answered"
                 });
-                if let Some(cause) = decode_cause {
-                    // `enabled()` first: `format!` allocates before `count`
-                    // can decline.
-                    if crate::util::ghost_stats::enabled() {
-                        crate::util::ghost_stats::count(&format!(
-                            "{}.{}",
-                            cause.tag(),
-                            if v == ReducedValue::None { "wasted" } else { "paid" }
-                        ));
-                    }
-                }
-                if closed_absence && v != ReducedValue::None {
-                    // The certificate validated and the class's whole
-                    // ancestry was enumerable, yet the chase found an answer
-                    // there. Trusting that silence would have served a
-                    // confident `None` — the one failure in this arc whose
-                    // cost is a wrong answer rather than a decode.
-                    crate::util::ghost_stats::count("closedequiv.break");
-                    log::warn!(
-                        "closed equiv: trusted absence for '{package}' but the \
-                         chase answered — the certificate's closure is not the \
-                         whole world for this class"
-                    );
-                }
                 if v != ReducedValue::None {
                     v
                 } else {
@@ -5638,79 +5074,6 @@ impl ReducerRegistry {
                 }
             };
             let walk_effect = walking.then(|| state.pop_candidate_effect(q));
-            if let Some(followed) = &followed_answer {
-                // Scored against the chase, not against the output.
-                // A wrong `Link` is the layer's only failure mode
-                // that serves a wrong ANSWER rather than costing a
-                // decode, so it is the one that must be compared
-                // where the claim is made.
-                let agrees = matches!(&v, ReducedValue::Type(t) if t == followed);
-                if !agrees {
-                    // WHY the chase said `None`, because two of
-                    // the reasons are not disagreement at all:
-                    //
-                    //  * TRUNCATED — the depth cap fired, so the
-                    //    `None` means "ran out of frames".
-                    //  * GUARDED — the shared cycle guard had this
-                    //    very candidate key on the path, so the
-                    //    chase returned without walking a rung. The
-                    //    outer frame still standing on it walks
-                    //    them.
-                    //
-                    // Over the substrate every remaining break is
-                    // the second. The probe this replaced asked
-                    // whether a LINK TARGET was on the path, which
-                    // was doubly wrong: the guard cuts on the
-                    // candidate key, and before self-rungs were
-                    // filtered the targets included the key being
-                    // chased, so it matched every time. A
-                    // classifier that cannot fail is not one.
-                    let candidate_key = cycle_key(&visited_key(&full.witnesses, q));
-                    let excused = if truncations_before
-                        != query_rec_truncations()
-                    {
-                        Some("concl.follow_break_truncated")
-                    } else if state.visited.contains_key(&candidate_key) {
-                        Some("concl.follow_break_guarded")
-                    } else {
-                        None
-                    };
-                    crate::util::ghost_stats::count(
-                        excused.unwrap_or("concl.follow_break"),
-                    );
-                    log::error!(
-                        "conclusion follow break: a Link for {:?} in {:?} \
-                         resolved to {followed:?} but the chase answered {v:?} \
-                         — a baked cross-file hop disagrees with the hop it \
-                         replaces",
-                        q.attachment,
-                        cached.path
-                    );
-                    debug_assert!(
-                        excused.is_some(),
-                        "Link disagreed with a chase that actually walked; see log"
-                    );
-                } else {
-                    crate::util::ghost_stats::count("concl.follow_ok");
-                }
-            }
-            if super::verify_absent_conclusions()
-                && baked_said_absent
-                && v != ReducedValue::None
-            {
-                crate::util::ghost_stats::count("concl.equiv_break");
-                log::error!(
-                    "conclusion equivalence break: the map reported {:?} ABSENT for \
-                     {:?} (which is read as a proven None) but the chase answered \
-                     {v:?} — the bake's key enumeration is incomplete",
-                    q.attachment,
-                    cached.path
-                );
-                debug_assert!(
-                    false,
-                    "conclusion absence disagreed with the chase; see log"
-                );
-            }
             if prefilter_denied && v != ReducedValue::None {
                 // Equiv mode ran the attempt the pre-filter would have
                 // skipped, and it answered: some route the gates and rows
@@ -6082,7 +5445,7 @@ impl ReducerRegistry {
             raw.retain(|w| {
                 super::reaches(w, p.at)
                     && !p.skips_site(w.span.start)
-                    && (std::env::var_os("TMP_NOFILT").is_some() || !(w.span.start == w.span.end && w.payload.is_windowed() && !p.reaches(w.span.start)))
+                    && !(w.span.start == w.span.end && w.payload.is_windowed() && !p.reaches(w.span.start))
             });
         }
         let sole = raw.len() == 1;
@@ -8071,7 +7434,6 @@ impl ReducerRegistry {
                 });
                 return Some(hold_exit(question, receiver, args.clone(), demand));
             }
-            super::note_bake_exit("free_name", false);
             state.note_exit(super::Exit::Free {
                 name: name.to_string(),
                 fallback: fallback.map(str::to_string),
@@ -8912,127 +8274,6 @@ fn scope_point(scopes: &[Scope], scope: ScopeId) -> tree_sitter::Point {
         .unwrap_or(tree_sitter::Point { row: 0, column: 0 })
 }
 
-/// Walk a `Link` chain through the conclusion maps, without decoding a bag.
-///
-/// `None` means the walk could not complete — a cycle, the hop cap, a file with
-/// no map, or a key that resolves to `OpenNone`. Every one of those degrades to
-/// the decode the caller would have done anyway, so an incomplete walk is slow
-/// rather than wrong. Only a completed walk returns an answer.
-///
-/// The visited set is `(path, key, receiver, arity)` — the same identity
-/// `VisitedKey` uses for the live chase, because a `Link` chain can revisit a
-/// file under a DIFFERENT receiver and that is a distinct question, not a cycle.
-fn follow_link(
-    idx: &dyn crate::model::file_analysis::CrossFileLookup,
-    targets: &[super::ConclusionKey],
-    receiver: &Option<InferredType>,
-    arity: Option<u32>,
-    args: &[InferredType],
-) -> Option<InferredType> {
-    follow_link_with(
-        &|class: &str| {
-            super::session::visible_def_candidates(idx, class)
-                .iter()
-                .map(|c| {
-                    (
-                        c.path.to_string_lossy().into_owned(),
-                        idx.conclusions_for(&c.path),
-                    )
-                })
-                .collect()
-        },
-        targets,
-        receiver,
-        arity,
-        args,
-    )
-}
-
-/// The walk itself, over a resolver rather than the index.
-///
-/// Split so the traversal — visited set, ladder semantics, hop cap — can be
-/// tested against hand-built maps. Testing it through `CrossFileLookup` would
-/// mean standing up a whole index, which is how a walk this delicate ends up
-/// exercised only by whatever the corpus happens to contain.
-pub(super) fn follow_link_with(
-    resolve: &dyn Fn(&str) -> Vec<(String, Option<std::sync::Arc<super::ConclusionMap>>)>,
-    targets: &[super::ConclusionKey],
-    receiver: &Option<InferredType>,
-    arity: Option<u32>,
-    args: &[InferredType],
-) -> Option<InferredType> {
-    // First-answer-wins over the rungs, mirroring the ladder that produced
-    // them. A rung that proves `None` moves to the next; anything that cannot
-    // be resolved without a bag abandons the whole walk.
-    for t in targets {
-        if let Some(v) = follow_one(resolve, t, receiver, arity, args) {
-            return Some(v);
-        }
-    }
-    None
-}
-
-fn follow_one(
-    resolve: &dyn Fn(&str) -> Vec<(String, Option<std::sync::Arc<super::ConclusionMap>>)>,
-    target: &super::ConclusionKey,
-    receiver: &Option<InferredType>,
-    arity: Option<u32>,
-    args: &[InferredType],
-) -> Option<InferredType> {
-    let mut key = target.clone();
-    let mut recv = receiver.clone();
-    let mut ar = arity;
-    let mut seen: std::collections::HashSet<(String, super::ConclusionKey, String, Option<u32>)> =
-        std::collections::HashSet::new();
-
-    for _ in 0..super::MAX_FOLLOW_HOPS {
-        // A hop resolves to candidate FILES only through a class ladder —
-        // the ladder that baked the `Link` names whose files they are.
-        let att = key.to_attachment()?;
-        let candidates = resolve(ClassLadder::of(&att)?.owner);
-        let mut next: Option<(super::ConclusionKey, Option<InferredType>, Option<u32>)> = None;
-        for (path, map) in candidates.into_iter() {
-            let ident = (path, key.clone(), format!("{recv:?}"), ar);
-            if !seen.insert(ident) {
-                continue;
-            }
-            let map = map?;
-            match map.evaluate(&key, recv.as_ref(), ar, args) {
-                // An invocant under a receiver needs the class order to
-                // settle, which a walk over stored maps does not hold.
-                super::Outcome::Answer(t) if t.names_invocant() && recv.is_some() => return None,
-                super::Outcome::Answer(t) => return Some(t),
-                // This candidate proves nothing; the ladder moves on, exactly
-                // as the live chase's candidate loop does.
-                super::Outcome::None => continue,
-                // Unbakeable here, so the walk cannot answer without the bag.
-                // Proves nothing LOCAL, which for a follow is the same licence
-                // as `None`: this candidate cannot answer, the ladder moves on.
-                super::Outcome::NotLocal => continue,
-                super::Outcome::Decode(_) => return None,
-                super::Outcome::Follow {
-                    targets,
-                    arity,
-                    receiver,
-                } => {
-                    // Follow the first rung of a nested fan-out; the remaining
-                    // rungs of THAT link are explored by the recursion above
-                    // only if this one dead-ends, which the outer loop handles.
-                    next = targets.into_iter().next().map(|t| (t, receiver, arity));
-                    break;
-                }
-            }
-        }
-        let (t, r, a) = next?;
-        key = t;
-        recv = r;
-        ar = a;
-    }
-    // Hop cap. Continuing costs more than the decode this is replacing.
-    crate::util::ghost_stats::count("follow.hop_cap");
-    None
-}
-
 #[cfg(test)]
 #[path = "consult_prefilter_tests.rs"]
 mod consult_prefilter_tests;
@@ -9078,9 +8319,6 @@ enum SendGap {
 }
 
 /// Whether `t` is, or has an arm that is, a name the solver holds bare.
-thread_local! { pub(crate) static TMP_IN_CENSUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-thread_local! { static TMP_CENSUS_SEEN: std::cell::RefCell<std::collections::HashSet<String>> = Default::default(); }
-thread_local! { pub(crate) static TMP_TRACE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
 
 fn holds_solver_name(t: &InferredType) -> bool {
     t.holds_solver_name()
@@ -9349,7 +8587,7 @@ impl ReducerRegistry {
                                 let rq = q.derive(att).at(None).with_receiver(recv).with_args(CallArgs::passed_args(ask.args.clone(), None));
                                 match &*self.query_rec(bag, &rq, state) {
                                     ReducedValue::Type(t) => Some(t.clone()),
-                                    _ => None,
+                                    ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                                 }
                             }
                         };
@@ -9652,7 +8890,7 @@ impl ReducerRegistry {
                         true => base_ty
                             .join_over_arms(class_order(q), |t| project(t, state))
                             .map(|t| crate::model::file_analysis::join(&t, &crate::model::file_analysis::InferredType::Unknown, class_order(q))),
-                        false => { let r = base_ty.join_over_arms(class_order(q), |t| project(t, state)); if std::env::var_os("TMP_PW").is_some() { eprintln!("CONS base={base_ty:?} open={} r={r:?}", base_ty.is_open()); } r },
+                        false => base_ty.join_over_arms(class_order(q), |t| project(t, state)),
                     },
                     // An open base may be a value nothing names, and
                     // so may what any read of it gives: `X | …` drills

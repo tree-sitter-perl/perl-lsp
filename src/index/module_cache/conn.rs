@@ -403,10 +403,10 @@ pub fn open_cache_db_readonly(_workspace_root: Option<&str>, _lang: &str) -> Opt
 /// underneath one (inode change — `--clear-cache`, a row-format rebuild).
 ///
 /// The ONE speller of retain-with-recheck: `ModuleIndex::with_rows_conn`,
-/// the bag-LRU loader and the conclusion cache's loader all ride it. A
+/// and the bag-LRU loader ride it. A
 /// per-call open costs milliseconds (file open, WAL handshake, the
 /// CANTOPEN retry ladder) against the microsecond query it serves —
-/// measured at 5.1 ms/call over 70k conclusion-map loads, 360 s of
+/// measured at 5.1 ms/call over 70k per-file row loads, 360 s of
 /// accumulated open cost in one cold `--check`, 13x the next-largest term
 /// in the run.
 ///

@@ -10,7 +10,7 @@
 use super::*;
 
 /// The surface each file of a landing was persisted with, by path: the
-/// projection its row's stamp and conclusions were made from, so the record
+/// projection its row was made from, so the record
 /// and the row agree by construction.
 pub(crate) type Surfaces = std::collections::HashMap<crate::util::canonical_path::CanonicalPath, crate::model::surface::Surface>;
 
@@ -38,19 +38,6 @@ pub(crate) struct IndexCore {
     /// Only the set is kept: a load's receiver and config value are read
     /// where a reader asks (`ModuleIndex::settled_loads_of`), with its index.
     pub(crate) load_contributors: DashMap<crate::util::canonical_path::CanonicalPath, ()>,
-    /// Paths whose persisted derivation a consult found STALE — the repair
-    /// lane's push half.
-    ///
-    /// The frontier query detects ABSENCE (no map, or no surface at this
-    /// projection version); it cannot see a row that exists and is simply
-    /// wrong, and teaching it a fingerprint join would make an O(corpus) scan
-    /// out of a check the consult already performed. So the site that
-    /// rejected the row says so, and residual drift self-heals through the
-    /// same lane as absence.
-    ///
-    /// A set, not a queue: a stale path rejected ten thousand times in one
-    /// sweep is one repair.
-    pub(crate) repair_pushed: DashMap<std::path::PathBuf, ()>,
     /// Perl builtins hover docs, name → rendered markdown. Hydrated
     /// from SQLite by the resolver thread at startup (parsed from
     /// `perlfunc.pod` on first cold-cache miss). Empty until the
@@ -145,10 +132,6 @@ pub(crate) struct IndexCore {
     /// See `docs/adr/memory-slice-2-lru.md`.
     pub(crate) bag_cache:
         std::sync::RwLock<Option<Arc<crate::index::pack_bag_cache::PackBagCache>>>,
-    /// Resident baked conclusions, byte-bounded. Installed alongside the bag
-    /// cache; absent on an index with no store, which simply keeps decoding.
-    pub(crate) conclusion_cache:
-        Arc<std::sync::RwLock<Option<Arc<crate::index::conclusion_cache::ConclusionCache>>>>,
     /// The stored-systems lane, once the store's path is known.
     pub(crate) stored_rows: std::sync::RwLock<Option<Arc<crate::index::stored_rows::StoredRows>>>,
     /// The freshness engine (`docs/adr/storage-engine.md`): per-file
@@ -157,9 +140,7 @@ pub(crate) struct IndexCore {
     /// at registration, the resolver thread at each dependency landing, the
     /// open-doc lane on rebuilds. `dirty_consumers` names who must re-enrich
     /// after a surface CHANGE, and an Unchanged verdict is the early-cutoff.
-    /// It is the core's because the resolver thread lands dependencies, and
-    /// a conclusions row or a closedness certificate is vouched for only by
-    /// a record.
+    /// It is the core's because the resolver thread lands dependencies.
     pub(crate) freshness: crate::model::surface::FreshnessIndex,
     /// Open documents, and whether the OPEN-DOC lane has actually recorded a
     /// surface for each yet (`SurfaceWrite` — background writes yield). The
@@ -206,7 +187,6 @@ impl IndexCore {
             cache: DashMap::new(),
             edges: ModuleEdgeIndexes::new(),
             load_contributors: DashMap::new(),
-            repair_pushed: DashMap::new(),
             builtins: DashMap::new(),
             available: Default::default(),
             all_defs: DashMap::new(),
@@ -233,7 +213,6 @@ impl IndexCore {
             },
             long_lived: std::sync::atomic::AtomicBool::new(false),
             bag_cache: std::sync::RwLock::new(None),
-            conclusion_cache: Arc::new(std::sync::RwLock::new(None)),
             stored_rows: std::sync::RwLock::new(None),
             freshness: Default::default(),
             open_doc_paths: DashMap::new(),

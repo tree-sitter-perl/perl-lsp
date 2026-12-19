@@ -4121,19 +4121,16 @@ fn returned_variable_keys_are_the_subs() {
     assert_eq!(keys("tail"), ["a", "b"]);
 }
 
-/// A scope answers a fact about a file or a class with its index's answer:
-/// another file's stored conclusions, its fingerprint. It
-/// answered for the index before, so a query through a scope never used a
-/// stored answer and decoded instead.
+/// A scope answers a fact about a file with its index's answer: another
+/// file's stored system for a key. A scope that answered for the index would
+/// never use a stored answer and would decode instead.
 #[test]
 fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     use std::sync::Arc;
     struct Holds;
     impl CrossFileLookup for Holds {
         crate::model::file_analysis::lookup_defaults!(
-            stored_rows,
-            identity, resolution_epoch, closedness_certificate,
-            store_closedness_certificate, callable_ends, callable_never_completes, member_ends, get_cached_scoped,
+            identity, resolution_epoch, callable_ends, callable_never_completes, member_ends, get_cached_scoped,
             def_candidates, leaf_def_candidates, module_member_target, visible_def_candidates,
             visible_def_candidates_widening, candidate_defining_sub,
             candidate_defining_sub_in_package, bag_present, enriched_present, serves_enriched,
@@ -4145,17 +4142,24 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
             for_each_entity_bridged_to_named, for_each_handler_bridged_to,
             direct_specializations_of, includers_of, visible_defs_with_prefix, defs_with_prefix,
         );
-        fn class_is_bridged_to(&self, _class: &str) -> bool {
-            false
-        }
-        fn surface_fingerprint_of(&self, _path: &std::path::Path) -> Option<u64> {
-            Some(9)
-        }
-        fn conclusions_for(
+        fn stored_row(
             &self,
             _path: &std::path::Path,
-        ) -> Option<Arc<crate::model::witnesses::ConclusionMap>> {
-            Some(Arc::new(crate::model::witnesses::ConclusionMap::default()))
+            stamp: u64,
+            _key: &crate::model::witnesses::solver::stored::StoredKey,
+        ) -> Option<Arc<crate::model::witnesses::solver::stored::StoredRow>> {
+            (stamp == 9).then(|| Arc::new(crate::model::witnesses::solver::stored::StoredRow::Nothing))
+        }
+        fn reserve_stored_row(&self, _path: &std::path::Path, _stamp: u64, _key: &crate::model::witnesses::solver::stored::StoredKey) -> bool {
+            false
+        }
+        fn record_stored_row(
+            &self,
+            _path: &std::path::Path,
+            _stamp: u64,
+            _key: &crate::model::witnesses::solver::stored::StoredKey,
+            _row: crate::model::witnesses::solver::stored::StoredRow,
+        ) {
         }
         fn complete_module_names(&self, _prefix: &str) -> Vec<(String, Option<FileRole>)> {
             vec![("Shop::Cart".into(), Some(FileRole::Dependency))]
@@ -4196,9 +4200,15 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     let fa = build_fa_from_source("package Shop::Order;\nsub total { $_[0]->{cart}->total }\n");
     let scope = ScopedLookup::for_origin(&Holds, &fa, None, PackVisibility::Host);
     let other = std::path::Path::new("/lib/Shop/Cart.pm");
-    assert!(scope.conclusions_for(other).is_some(), "another file's stored answers");
-    assert_eq!(scope.surface_fingerprint_of(other), Some(9));
-    assert!(!scope.class_is_bridged_to("Shop::Cart"));
+    let key = crate::model::witnesses::solver::stored::StoredKey {
+        key: crate::model::witnesses::ConclusionKey::returns_of("Shop::Cart", "total"),
+        receiver: true,
+        nargs: 0,
+        lists_from: None,
+        arity: None,
+        demand: None,
+    };
+    assert!(scope.stored_row(other, 9, &key).is_some(), "another file's stored system");
     assert_eq!(scope.complete_module_names("Shop"), vec![("Shop::Cart".to_string(), Some(FileRole::Dependency))]);
 }
 

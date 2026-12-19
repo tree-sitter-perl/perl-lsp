@@ -251,11 +251,6 @@ pub struct ModuleIndex {
     /// forgot to load); installed CPAN plugins keep the generous
     /// "downloaded = intended" resolution.
     workspace_modules: Arc<DashMap<String, ()>>,
-    /// Closedness certificates, byte-bounded (`docs/prompt-enrichment-
-    /// alternatives.md` §6j). Derived state that decides nothing on its own:
-    /// every hit is validated against the live index before it is trusted, so
-    /// a stale entry costs a failed validation and a decode.
-    closedness: Arc<crate::index::closedness_store::ClosednessStore>,
     /// The enrichment overlay (R4): derived enriched copies keyed by the
     /// surface fingerprints of the file + its providers. Bounded FIFO —
     /// `enriched_order` is the eviction queue.
