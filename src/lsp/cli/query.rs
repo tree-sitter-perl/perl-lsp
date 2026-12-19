@@ -745,7 +745,14 @@ fn run_one(
             // seen by both the resident sweep and the rows pass.
             let mut seen: std::collections::HashSet<(String, String, String, usize, usize)> =
                 std::collections::HashSet::new();
-            let mut push = |name: &str, kind: &file_analysis::SymKind, file: String, span: file_analysis::Span| {
+            // Each hit carries its callable identity `(package, name)` and
+            // whether it is bodiless, for `prefer_definitions`.
+            let mut push = |name: &str,
+                            kind: &file_analysis::SymKind,
+                            file: String,
+                            span: file_analysis::Span,
+                            package: Option<&str>,
+                            bodiless: bool| {
                 if name.to_lowercase().contains(&q) {
                     let key = (
                         name.to_string(), format!("{:?}", kind), file.clone(),
@@ -754,11 +761,14 @@ fn run_one(
                     if !seen.insert(key) {
                         return;
                     }
-                    results.push(serde_json::json!({
+                    let callable = matches!(kind, file_analysis::SymKind::Sub | file_analysis::SymKind::Method)
+                        .then(|| (package.map(str::to_string), name.to_string()));
+                    let hit = serde_json::json!({
                         "name": name, "kind": format!("{:?}", kind),
                         "file": file,
                         "line": span.start.row, "col": span.start.column,
-                    }));
+                    });
+                    results.push(((hit, callable), bodiless));
                 }
             };
             // Same resident + rows composition as the LSP handler: a
@@ -772,11 +782,12 @@ fn run_one(
                 if !analysis.symbols_are_evicted() {
                     covered.insert(path.to_path_buf());
                 }
-                for sym in analysis.symbols().iter().chain(&idx.shown_gated_symbols(cached, &q)) {
+                for sym in analysis.listed_symbols().chain(&idx.shown_gated_symbols(cached, &q)) {
                     if sym.hidden_in_outline() {
                         continue;
                     }
-                    push(&sym.name, &sym.kind, file.clone(), sym.selection_span);
+                    let bodiless = sym.flags.contains(file_analysis::SymbolFlags::BODILESS);
+                    push(&sym.name, &sym.kind, file.clone(), sym.selection_span, sym.package.as_deref(), bodiless);
                 }
             });
             for hit in idx.sym_search(&q) {
@@ -792,8 +803,13 @@ fn run_one(
                     start: tree_sitter::Point::new(hit.start_row, hit.start_col),
                     end: tree_sitter::Point::new(hit.end_row, hit.end_col),
                 };
-                push(&hit.name, &kind, hit.path.clone(), span);
+                let bodiless = hit.flags & file_analysis::SymRowSeed::FLAG_BODILESS != 0;
+                push(&hit.name, &kind, hit.path.clone(), span, hit.container.as_deref(), bodiless);
             }
+            file_analysis::prefer_definitions(&mut results, |(_, callable): &(serde_json::Value, Option<(Option<String>, String)>)| {
+                callable.as_ref().map(|(p, n)| (p.as_deref(), n.as_str()))
+            });
+            let results: Vec<serde_json::Value> = results.into_iter().map(|((hit, _), _)| hit).collect();
             Ok(serde_json::to_string_pretty(&results).unwrap())
         }
         "rename" => {

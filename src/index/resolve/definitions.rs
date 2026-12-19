@@ -1,6 +1,7 @@
 //! The `definitions()` projection and its ranking helpers (member/overload
 //! def locations, preferred-definition laddering).
 use super::*;
+use crate::model::file_analysis::SymbolFlags;
 
 impl<'a> CandidateSet<'a> {
     /// The def site of `member` on `class` — origin symbols first, then the
@@ -83,6 +84,41 @@ impl<'a> CandidateSet<'a> {
         hit.map(|(p, span)| RefLocation::at(FileKey::Path(p), span, AccessKind::Declaration))
     }
 
+    /// Decl→def preference (Perl routing): a location on a bodiless
+    /// `sub NAME;` offers the bodied definition first, declaration kept.
+    /// The definition is the one every call lookup lands on — the file's
+    /// own (`definition_of_declaration`), else the index's ranked candidate
+    /// for the package (`candidate_defining_sub`, a body anywhere beating a
+    /// declaration anywhere) — so goto-def from the declaration and from a
+    /// call agree by construction.
+    fn bodiless_definitions(&self, decl: RefLocation, decl_fa: &FileAnalysis) -> Vec<RefLocation> {
+        let Some(sym) = decl_fa
+            .symbols()
+            .iter()
+            .find(|s| s.selection_span.start == decl.span.start && s.flags.contains(SymbolFlags::BODILESS))
+        else {
+            return vec![decl];
+        };
+        if let Some(def) = decl_fa.definition_of_declaration(sym) {
+            let def = RefLocation::at(decl.key.clone(), def.selection_span, AccessKind::Declaration);
+            return vec![def, decl];
+        }
+        let (Some(idx), Some(pkg)) = (self.idx(), sym.package.as_deref()) else {
+            return vec![decl];
+        };
+        let Some(module) = idx.candidate_defining_sub(pkg, &sym.name) else {
+            return vec![decl];
+        };
+        let key = FileKey::Path(module.path.clone());
+        if file_key_eq(&key, &decl.key) {
+            return vec![decl];
+        }
+        match idx.symbols_present(&module).bodied_callable(&sym.name, Some(pkg)) {
+            Some(def) => vec![RefLocation::at(key, def.selection_span, AccessKind::Declaration), decl],
+            None => vec![decl],
+        }
+    }
+
     /// Decl→def preference (pack routing): when a resolved location is a
     /// bodiless DECLARATION — a function prototype, an `extern` variable
     /// decl — rank the bodied definition(s) of the same identity first,
@@ -97,7 +133,7 @@ impl<'a> CandidateSet<'a> {
     /// isn't a bodiless decl of those shapes passes through untouched.
     pub(super) fn preferred_definitions(&self, decl: RefLocation, decl_fa: &FileAnalysis) -> Vec<RefLocation> {
         if !self.pack {
-            return vec![decl];
+            return self.bodiless_definitions(decl, decl_fa);
         }
         let Some(sym) = decl_fa
             .symbols()
@@ -112,7 +148,7 @@ impl<'a> CandidateSet<'a> {
             }
             SymKind::Variable => {
                 decl_fa.symbol_is_file_scope_value(sym)
-                    && sym.flags.contains(crate::model::file_analysis::SymbolFlags::EXTERN)
+                    && sym.flags.contains(SymbolFlags::EXTERN)
             }
             _ => false,
         };
@@ -144,7 +180,7 @@ impl<'a> CandidateSet<'a> {
                     _ => {
                         matches!(s.kind, SymKind::Variable)
                             && a.symbol_is_file_scope_value(s)
-                            && !s.flags.contains(crate::model::file_analysis::SymbolFlags::EXTERN)
+                            && !s.flags.contains(SymbolFlags::EXTERN)
                     }
                 }
         };

@@ -165,6 +165,7 @@ fn test_resolve_sub_return_type() {
                 is_constant: false,
                 lexical: false,
                 returns_own_keys: false,
+                prototype: None,
             },
             namespace: Namespace::Language,
             presentation: Default::default(),

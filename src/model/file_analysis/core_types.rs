@@ -804,6 +804,11 @@ bitflags::bitflags! {
         /// `DESTROY`, `BUILDARGS`, `import`; python's `__eq__`; php's
         /// `__get`): code rarely writes the call itself.
         const HOOK = 1 << 30;
+        /// A callable declared without a body (Perl's `sub f;`, an XS sub's
+        /// declaration): a bodied definition of the same name, in any file,
+        /// is where it lands; the declaration answers only when none exists.
+        /// Minted by the walker, never spelled as an attribute.
+        const BODILESS = 1 << 31;
     }
 }
 
@@ -1445,6 +1450,26 @@ impl Symbol {
         }
     }
 
+    /// The prototype a sub's declaration states, without its parentheses.
+    pub fn prototype(&self) -> Option<&str> {
+        match &self.detail {
+            SymbolDetail::Sub { prototype, .. } => prototype.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The parameters a call of this sub fills, as signature help shows
+    /// them: those the declaration binds, else its prototype's slots.
+    pub fn signature_params(&self) -> std::borrow::Cow<'_, [ParamInfo]> {
+        match &self.detail {
+            SymbolDetail::Sub { params, prototype: Some(proto), .. } if params.is_empty() => {
+                std::borrow::Cow::Owned(crate::model::conventions::prototype_params(proto))
+            }
+            SymbolDetail::Sub { params, .. } => std::borrow::Cow::Borrowed(params),
+            _ => std::borrow::Cow::Borrowed(&[]),
+        }
+    }
+
     /// The name listing views (outline, hover) show the symbol by.
     pub fn listed_name(&self) -> &str {
         self.presentation.label().unwrap_or(&self.name)
@@ -1973,6 +1998,10 @@ pub enum SymbolDetail {
         /// different one (`FileAnalysis::returned_keys_owner`).
         #[serde(default)]
         returns_own_keys: bool,
+        /// The prototype the declaration states (`&@` for `sub first(&@)`,
+        /// `$$` for `:prototype($$)`), without its parentheses.
+        #[serde(default)]
+        prototype: Option<String>,
     },
     Class {
         parent: Option<String>,
@@ -2774,6 +2803,8 @@ pub struct SymRowSeed {
     /// bit 3: exported — the name is in this file's `@EXPORT` / `@EXPORT_OK`
     /// surface (`exports_name`), baked so the unused-exports query selects the
     /// export set straight from the rows, no blob rehydrate.
+    /// bit 4: bodiless — `SymbolFlags::BODILESS`, so the rows-backed
+    /// workspace/symbol prefers a definition as the resident sweep does.
     pub flags: u8,
 }
 
@@ -2782,6 +2813,7 @@ impl SymRowSeed {
     pub const FLAG_HIDDEN_IN_OUTLINE: u8 = 1 << 1;
     pub const FLAG_LEXICAL_SUB: u8 = 1 << 2;
     pub const FLAG_EXPORTED: u8 = 1 << 3;
+    pub const FLAG_BODILESS: u8 = 1 << 4;
 }
 
 /// Inverse of `sym_kind_code` — rehydrating a row's kind for consumers

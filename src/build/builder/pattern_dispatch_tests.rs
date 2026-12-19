@@ -472,6 +472,7 @@ impl FrameworkPlugin for ThrowerPlugin {
                 is_constant: false,
                 lexical: false,
                 returns_own_keys: false,
+                prototype: None,
             },
             return_type: None,
             display: None,

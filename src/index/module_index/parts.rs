@@ -185,7 +185,7 @@ pub struct ModuleEdgeIndexes {
     /// file's names for its siblings. `purge_module` keeps it
     /// (re-feeds are exactly when it's needed); `remove_path_record` drops
     /// it when the file itself goes.
-    name_records: DashMap<std::path::PathBuf, FedNames>,
+    name_records: DashMap<std::path::PathBuf, Arc<FedNames>>,
     /// Every module name `feed` has published edges under, and — the point
     /// — WHICH bucket keys it was published under in each map, so
     /// `purge_module` touches only its own edges.
@@ -262,14 +262,39 @@ struct FedKeys {
     ends: ModuleBucket,
 }
 
+/// Which of the modules a file is fed under its callables' names go under.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FeedScope {
+    /// The file is fed under each package it declares (a project file), so
+    /// a callable's name goes under its own package alone.
+    EachPackage,
+    /// The file is fed under one module name (a landed dependency), so
+    /// every name it declares goes under that one.
+    Whole,
+}
+
 /// The symbols-derived parts of one FILE's feed, recorded together so a
 /// replay over a symbol-evicted copy can never carry one and miss another.
 /// All are read from `analysis.symbols()`, the only evictable axis `feed`
 /// touches (bridges through the handlers a file owns).
-#[derive(Default, Clone)]
+#[derive(Default)]
 struct FedNames {
+    /// The names fed under every module the file is fed under.
     names: Vec<String>,
+    /// The names that belong to a package the file declares (its callables,
+    /// the package's own name), by that package: under
+    /// `FeedScope::EachPackage` each goes under its own package alone, so
+    /// a file of many packages (an XS-declarations file lists a thousand)
+    /// does not file every name under every package.
+    homed: std::collections::HashMap<String, Vec<String>>,
+    /// The analysis content these were read from
+    /// (`FileAnalysis::content_generation`): a file fed under each of its
+    /// packages reads them once.
+    content: Option<(u64, u64, u64)>,
+    /// The packages the file's callables are attributed to, scoped like
+    /// `homed`: one the file declares is provided under its own module.
     providers: Vec<String>,
+    homed_providers: std::collections::HashSet<String>,
     bridges: Vec<String>,
     /// The file's callables by name and package, for each name one of
     /// them never comes back under: local answers that need the bag, so
@@ -319,28 +344,51 @@ impl ModuleEdgeIndexes {
     /// (bucket, module_name): re-feeding never grows a bucket, so the
     /// candidate-set rebuilds (purge + one feed per candidate) can overlap
     /// without accumulation.
-    pub fn feed(&self, module_name: &str, path: &std::path::Path, analysis: &FileAnalysis) {
-        let FedNames { names, providers, bridges, ends } = if analysis.symbols_are_evicted() {
+    pub fn feed(&self, module_name: &str, path: &std::path::Path, analysis: &FileAnalysis, scope: FeedScope) {
+        let rec: Arc<FedNames> = if analysis.symbols_are_evicted() {
             match self.name_records.get(path) {
-                Some(rec) => rec.clone(),
+                Some(rec) => Arc::clone(&rec),
                 // No record (a stripped copy fed without ever being fed
                 // whole — shouldn't happen, but degrade to the pinned
                 // export names rather than nothing).
-                None => Self::symbol_derived_names(analysis),
+                None => Arc::new(Self::symbol_derived_names(analysis)),
             }
         } else {
-            let rec = Self::symbol_derived_names(analysis);
-            self.name_records.insert(path.to_path_buf(), rec.clone());
-            rec
+            let content = analysis.content_generation();
+            match self.name_records.get(path).filter(|rec| content.is_some() && rec.content == content) {
+                Some(rec) => Arc::clone(&rec),
+                None => {
+                    let rec = Arc::new(Self::symbol_derived_names(analysis));
+                    self.name_records.insert(path.to_path_buf(), Arc::clone(&rec));
+                    rec
+                }
+            }
         };
+        let FedNames { names, homed, providers, homed_providers, bridges, ends, content: _ } = &*rec;
+        // Every declared package's own name is homed under it, so a module
+        // name missing from `homed` is not one of the file's packages (an
+        // alias, a path-derived name): it speaks for the whole file.
+        let scope = if homed.contains_key(module_name) { scope } else { FeedScope::Whole };
+        let (homed_here, providers_here): (Box<dyn Iterator<Item = &String>>, Box<dyn Iterator<Item = &String>>) =
+            match scope {
+                FeedScope::Whole => (Box::new(homed.values().flatten()), Box::new(homed_providers.iter())),
+                FeedScope::EachPackage => (
+                    Box::new(homed.get(module_name).into_iter().flatten()),
+                    Box::new(homed_providers.get(module_name).into_iter()),
+                ),
+            };
+        let names: Vec<&String> = names.iter().chain(homed_here).collect();
         // Built locally and merged once: holding a `fed_modules` entry across
         // the edge-map writes would nest two DashMap locks on the bulk path
         // for no reason.
         let mut fed = FedKeys::default();
         let push_unique =
-            |map: &DashMap<String, ModuleBucket>, key: String, seen: &mut ModuleBucket| {
-                seen.insert(&key);
-                map.entry(key).or_default().insert(module_name);
+            |map: &DashMap<String, ModuleBucket>, key: &str, seen: &mut ModuleBucket| {
+                seen.insert(key);
+                match map.get_mut(key) {
+                    Some(mut bucket) => bucket.insert(module_name),
+                    None => map.entry(key.to_string()).or_default().insert(module_name),
+                }
             };
         // A module name can hold several files, and its row speaks for all
         // of them: a second never-returning declaration joins the row, and
@@ -351,7 +399,7 @@ impl ModuleEdgeIndexes {
                 .get(name)
                 .is_some_and(|b| b.as_slice().iter().any(|m| m == module_name))
         };
-        for (name, packages) in &ends {
+        for (name, packages) in ends {
             let came_back = fed_before(name);
             let mut rows = self.ends.entry(name.clone()).or_default();
             match rows.iter_mut().find(|r| r.module == module_name) {
@@ -371,7 +419,8 @@ impl ModuleEdgeIndexes {
             }
             fed.ends.insert(name);
         }
-        for name in names.iter().filter(|n| !ends.iter().any(|(e, _)| e == *n)) {
+        let ending: std::collections::HashSet<&str> = ends.iter().map(|(e, _)| e.as_str()).collect();
+        for name in names.iter().filter(|n| !ending.contains(n.as_str())) {
             if let Some(mut rows) = self.ends.get_mut(name.as_str()) {
                 if let Some(row) = rows.iter_mut().find(|r| r.module == module_name) {
                     row.widened = true;
@@ -385,12 +434,12 @@ impl ModuleEdgeIndexes {
             push_unique(&self.bridges, class, &mut fed.bridges);
         }
         for parent in Self::parent_classes(analysis) {
-            push_unique(&self.children, parent, &mut fed.children);
+            push_unique(&self.children, &parent, &mut fed.children);
         }
         for primary in Self::spec_primaries(analysis) {
-            push_unique(&self.specs, primary, &mut fed.specs);
+            push_unique(&self.specs, &primary, &mut fed.specs);
         }
-        for pkg in providers {
+        for pkg in providers.iter().chain(providers_here) {
             push_unique(&self.providers, pkg, &mut fed.providers);
         }
         // UNION, not replace: several files can feed under one package name
@@ -503,7 +552,7 @@ impl ModuleEdgeIndexes {
     pub fn record_names(&self, path: &std::path::Path, analysis: &FileAnalysis) {
         debug_assert!(!analysis.symbols_are_evicted());
         self.name_records
-            .insert(path.to_path_buf(), Self::symbol_derived_names(analysis));
+            .insert(path.to_path_buf(), Arc::new(Self::symbol_derived_names(analysis)));
     }
 
     /// Remove `module_name` from every bucket of every map. Runs
@@ -608,9 +657,17 @@ impl ModuleEdgeIndexes {
     /// record they land in is what a stripped copy replays.
     fn symbol_derived_names(analysis: &FileAnalysis) -> FedNames {
         use crate::model::witnesses::Ends;
+        let declared: std::collections::HashSet<String> =
+            super::package_names(analysis).into_iter().map(|(p, _)| p).collect();
+        let (names, homed) = Self::indexable_names(analysis, &declared);
+        let (homed_providers, providers): (Vec<String>, Vec<String>) =
+            analysis.provided_packages().into_iter().partition(|p| declared.contains(p));
         FedNames {
-            names: Self::indexable_names(analysis),
-            providers: analysis.provided_packages(),
+            names,
+            homed,
+            content: analysis.content_generation(),
+            providers,
+            homed_providers: homed_providers.into_iter().collect(),
             bridges: analysis.bridge_classes(),
             // One row per name: every callable of it the file defines, in
             // any package, joined, so a returning one anywhere in the file
@@ -639,21 +696,32 @@ impl ModuleEdgeIndexes {
     /// declared module-visible symbols plus the export/export_ok lists.
     /// Variables and fields are skipped — file-local, not queryable
     /// across files.
-    fn indexable_names(analysis: &FileAnalysis) -> Vec<String> {
-        let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    fn indexable_names(
+        analysis: &FileAnalysis,
+        packages: &std::collections::HashSet<String>,
+    ) -> (Vec<String>, std::collections::HashMap<String, Vec<String>>) {
+        let mut names: std::collections::HashSet<(String, Option<String>)> = std::collections::HashSet::new();
         let gated = analysis.gated_candidates();
         for sym in analysis.symbols().iter().chain(&gated.symbols) {
-            if matches!(
-                sym.kind,
-                SymKind::Sub | SymKind::Method | SymKind::Package | SymKind::Class
-                    | SymKind::Module | SymKind::HashKeyDef | SymKind::Handler,
-            ) {
-                names.insert(sym.name.clone());
+            let home = match sym.kind {
+                SymKind::Sub | SymKind::Method => sym.package.clone().filter(|p| packages.contains(p)),
+                SymKind::Package | SymKind::Class => Some(sym.name.clone()).filter(|p| packages.contains(p)),
+                SymKind::Module | SymKind::HashKeyDef | SymKind::Handler => None,
+                _ => continue,
+            };
+            names.insert((sym.name.clone(), home));
+        }
+        names.extend(analysis.export.iter().map(|n| (n.clone(), None)));
+        names.extend(analysis.export_ok.iter().map(|n| (n.clone(), None)));
+        let mut everywhere = Vec::new();
+        let mut homed: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+        for (name, home) in names {
+            match home {
+                Some(package) => homed.entry(package).or_default().push(name),
+                None => everywhere.push(name),
             }
         }
-        names.extend(analysis.export.iter().cloned());
-        names.extend(analysis.export_ok.iter().cloned());
-        names.into_iter().collect()
+        (everywhere, homed)
     }
 
     /// Every primary a specialization in the analysis names — the values of

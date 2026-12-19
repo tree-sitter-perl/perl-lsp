@@ -91,7 +91,10 @@ impl SymbolTable {
         self.symbols.push(s);
     }
 
-    /// SymbolIds declared under `name`.
+    /// SymbolIds declared under `name`, in source order except that a
+    /// bodiless declaration follows every symbol with a body: a lookup that
+    /// takes the first match lands on a definition whenever the file has
+    /// one, and on the declaration only when it is all there is.
     pub fn named(&self, name: &str) -> &[SymbolId] {
         self.by_name.get(name).map_or(&[], |v| v.as_slice())
     }
@@ -129,6 +132,9 @@ impl SymbolTable {
                 if exported(&s.name) {
                     flags |= SymRowSeed::FLAG_EXPORTED;
                 }
+                if s.flags.contains(SymbolFlags::BODILESS) {
+                    flags |= SymRowSeed::FLAG_BODILESS;
+                }
                 SymRowSeed {
                     name: s.name.clone(),
                     key: name_match_key(&s.name, names),
@@ -161,6 +167,10 @@ impl SymbolTable {
         for sym in &self.symbols {
             self.by_name.entry(sym.name.clone()).or_default().push(sym.id);
             self.by_scope.entry(sym.scope).or_default().push(sym.id);
+        }
+        let symbols = &self.symbols;
+        for ids in self.by_name.values_mut().filter(|ids| ids.len() > 1) {
+            ids.sort_by_key(|id| symbols[id.0 as usize].flags.contains(SymbolFlags::BODILESS));
         }
     }
 

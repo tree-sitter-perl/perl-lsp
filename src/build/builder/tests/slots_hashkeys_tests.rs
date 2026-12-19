@@ -1095,6 +1095,9 @@ my $x = later;
 sub later { 1 }
 my $y = later;
 sub f { my $z = f; 1 }
+sub fwd;
+my $w = fwd;
+sub fwd { 1 }
 ";
     let fa = build_fa(src);
     let calls = |name: &str| -> Vec<(usize, bool)> {
@@ -1106,6 +1109,8 @@ sub f { my $z = f; 1 }
     };
     assert_eq!(calls("later"), vec![(1, false), (3, true)]);
     assert_eq!(calls("f"), vec![(4, false)]);
+    // A forward declaration makes the word a call, as Perl reads it.
+    assert_eq!(calls("fwd"), vec![(6, true)]);
     assert!(fa.find_definition(tree_sitter::Point::new(1, 9), None).is_none(), "the word before `sub later` names nothing");
     assert!(fa.find_definition(tree_sitter::Point::new(3, 9), None).is_some());
 }

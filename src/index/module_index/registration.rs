@@ -574,7 +574,7 @@ impl ModuleIndex {
             .unwrap_or_default();
         self.core.edges.purge_module(name);
         for c in &cands {
-            self.core.edges.feed(name, &c.path, &c.analysis);
+            self.core.edges.feed(name, &c.path, &c.analysis, self.core.feed_scope(&c.path));
         }
         if cands.is_empty() {
             if self.workspace_modules.remove(name).is_some() {

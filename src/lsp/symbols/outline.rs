@@ -92,6 +92,12 @@ pub fn dedup_workspace_symbols(results: &mut Vec<SymbolInformation>) {
     });
 }
 
+/// The `(package, name)` of a workspace/symbol hit that is a callable.
+pub fn workspace_callable(info: &SymbolInformation) -> Option<(Option<&str>, &str)> {
+    matches!(info.kind, SymbolKind::FUNCTION | SymbolKind::METHOD)
+        .then(|| (info.container_name.as_deref(), info.name.as_str()))
+}
+
 /// `symbol_to_workspace_info`'s row twin — identical kind gate and
 /// hidden/lexical suppressions, sourced from the baked row flags.
 // `SymbolInformation::deprecated` is a deprecated-but-required field.

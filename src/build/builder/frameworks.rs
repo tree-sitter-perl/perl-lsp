@@ -33,6 +33,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    prototype: None,
                 },
             );
             self.symbols[sid.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::CONTRACT;
@@ -395,6 +396,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    prototype: None,
                         },
                     );
                     accessor_ids.push((name.clone(), getter_id));
@@ -436,6 +438,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    prototype: None,
                             },
                         );
                         // Same name+span as the getter — hide so the outline
@@ -477,6 +480,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    prototype: None,
                             },
                         );
                         let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::AtLeast(1), t));
@@ -549,6 +553,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    prototype: None,
                         },
                     );
                     accessor_ids.push((name.clone(), getter_id));
@@ -580,6 +585,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    prototype: None,
                         },
                     );
                     // Same name+span as the getter — hide so the outline

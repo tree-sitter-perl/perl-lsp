@@ -365,22 +365,42 @@ fn test_bless_into_ref_invocant_types_clone_return() {
 }
 
 #[test]
-fn test_forward_declaration_does_not_duplicate_symbol() {
-    // `sub foo;` is a forward declaration, not a definition: only the bodied
-    // `sub foo { ... }` should produce a symbol (no outline dup / goto-def shadow).
-    let fa = build_fa("package P;\nsub foo;\nsub foo { my ($self, $x) = @_; $x }\n");
-    let foos: Vec<_> = fa
-        .symbols()
-        .iter()
-        .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && s.name == "foo")
-        .collect();
-    assert_eq!(
-        foos.len(),
-        1,
-        "expected one `foo` symbol (the definition), got {:?}",
-        foos.iter().map(|s| s.span.start.row).collect::<Vec<_>>()
+fn bodiless_declaration_is_a_symbol_marked_bodiless() {
+    // `sub foo;` states that `P::foo` exists: a symbol, marked as having no
+    // body, beside the bodied `sub foo { ... }` it may precede. Which of the
+    // two a query lands on is resolution's call, not the build's.
+    let fa = build_fa(
+        "package P;\nsub foo;\nsub foo { my ($self, $x) = @_; $x }\nsub first(&@);\nsub pick :prototype($$);\nmethod m;\n",
     );
-    assert_eq!(foos[0].span.start.row, 2, "the symbol should be the bodied def on line 2");
+    let subs = |name: &str| -> Vec<(usize, bool)> {
+        fa.symbols()
+            .iter()
+            .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && s.name == name)
+            .map(|s| (s.span.start.row, s.flags.contains(SymbolFlags::BODILESS)))
+            .collect()
+    };
+    assert_eq!(subs("foo"), vec![(1, true), (2, false)]);
+    assert_eq!(subs("first"), vec![(3, true)]);
+    assert_eq!(subs("m"), vec![(5, true)]);
+    let first = fa.symbols().iter().find(|s| s.name == "first").unwrap();
+    assert_eq!(first.package.as_deref(), Some("P"));
+    assert_eq!(first.prototype(), Some("&@"));
+    let pick = fa.symbols().iter().find(|s| s.name == "pick").unwrap();
+    assert_eq!(pick.prototype(), Some("$$"), "the attribute spelling is the same fact");
+    let m = fa.symbols().iter().find(|s| s.name == "m").unwrap();
+    assert_eq!(m.kind, SymKind::Method);
+}
+
+#[test]
+fn bodied_sub_keeps_its_prototype() {
+    let fa = build_fa(
+        "sub mymax(\\@) { my $r = shift; $r }\nsub plain { 1 }\nsub none :prototype() { 1 }\nsub bare :prototype { 1 }\n",
+    );
+    let proto = |name: &str| fa.symbols().iter().find(|s| s.name == name).and_then(|s| s.prototype().map(str::to_string));
+    assert_eq!(proto("mymax").as_deref(), Some("\\@"));
+    assert_eq!(proto("plain"), None);
+    assert_eq!(proto("none").as_deref(), Some(""), "`:prototype()` is the empty prototype");
+    assert_eq!(proto("bare"), None, "a bare `:prototype` states none");
 }
 
 #[test]

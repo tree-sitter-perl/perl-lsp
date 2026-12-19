@@ -396,6 +396,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    prototype: None,
                 },
             );
         }
@@ -641,16 +642,6 @@ impl<'a> Builder<'a> {
         let name = leaf.to_string();
         let selection = crate::cst::fq_tail_span(name_node, spelled);
 
-        // A bodyless `sub NAME;` / `method NAME;` is a forward declaration, not
-        // a definition (ts-parser-perl 1.1.1 parses these as real decl
-        // statements). Emitting a symbol would duplicate the real definition in
-        // the outline and shadow it in goto-def with a body-less target. Skip
-        // it — the navigable symbol is the actual definition (in this file,
-        // cross-file, or installed via AUTOLOAD/XS).
-        if node.field(Field::Body).is_none() {
-            return;
-        }
-
         // Extract params
         let mut params = self.extract_params(node);
 
@@ -688,15 +679,25 @@ impl<'a> Builder<'a> {
         // keep it) but not a workspace-addressable entity (workspace
         // search drops it).
         let lexical = node.field(Field::Lexical).is_some();
+        let prototype = crate::cst::sub_prototype(node, self.source).map(str::to_string);
         let sub_id = self.add_symbol_in_package(
             name.clone(),
             if is_method { SymKind::Method } else { SymKind::Sub },
             node_to_span(node),
             selection,
-            SymbolDetail::Sub { params: params.clone(), is_method, doc, opaque_return: false, is_constant: false, lexical, returns_own_keys: false },
+            SymbolDetail::Sub { params: params.clone(), is_method, doc, opaque_return: false, is_constant: false, lexical, returns_own_keys: false, prototype },
             Namespace::Language,
             package.clone(),
         );
+
+        // `sub NAME;` / `method NAME;` declares the callable without a body.
+        // It is all an XS sub or an AUTOLOADed one has in Perl text; where a
+        // bodied definition of the name exists, resolution lands there
+        // instead. Nothing runs, so it opens no scope.
+        if node.field(Field::Body).is_none() {
+            self.symbols[sub_id.0 as usize].flags |= SymbolFlags::BODILESS;
+            return;
+        }
 
         // Exporter::Extensible method-attribute export form: `sub foo :Export`.
         // The sub's name is the export; recognizing the attribute is builder
@@ -934,6 +935,7 @@ impl<'a> Builder<'a> {
                 is_constant: false,
                 lexical: false,
                 returns_own_keys: false,
+                prototype: None,
             },
         );
         // Not a nameable entity — resolvable, never listed.
@@ -1616,7 +1618,7 @@ impl<'a> Builder<'a> {
                         SymKind::Method,
                         node_to_span(node),
                         bare_span,
-                        SymbolDetail::Sub { params: vec![], is_method: true, doc: None, opaque_return: false, is_constant: false, lexical: false, returns_own_keys: false },
+                        SymbolDetail::Sub { params: vec![], is_method: true, doc: None, opaque_return: false, is_constant: false, lexical: false, returns_own_keys: false , prototype: None},
                     );
                 }
                 if has_writer {
@@ -1640,6 +1642,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    prototype: None,
                         },
                     );
                 }
