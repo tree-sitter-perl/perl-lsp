@@ -63,6 +63,10 @@ pub struct StoredDemand {
 pub enum StoredQuestion {
     Call(Callee),
     Read(WitnessAttachment),
+    /// The file's stated contract (`Question::Stated`). The row is valid
+    /// as long as the bag stamp is, which covers the plugin witnesses that
+    /// state it, and a change of plugin set clears every row.
+    Stated(Box<crate::model::witnesses::ReturnExpr>),
 }
 
 /// Why a system stays with its file.
@@ -86,8 +90,9 @@ pub enum Unstorable {
     /// every receiver the system reaches, a solve the reader does not run
     /// without the file's bag (`fill_sends`), so a read of it never answers.
     Send,
-    /// A contract the file states, read with a value the reader fills in
-    /// (`RowOf(Receiver)` on the receiver): its statement is in the file.
+    /// A contract the file states that reads more of the file than it says
+    /// (an attachment, the call it is entered under, an unknown of the
+    /// file's): the reader cannot apply it alone.
     Stated,
 }
 
@@ -222,6 +227,7 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
                     Question::Call(_) => return Err(Unstorable::LocalCallee),
                     Question::Read(att) if ConclusionKey::from_attachment(&att).is_some() => StoredQuestion::Read(att),
                     Question::Read(_) => return Err(Unstorable::LocalRead),
+                    Question::Stated(re) if re.stands_alone() => StoredQuestion::Stated(re),
                     Question::Stated(_) => return Err(Unstorable::Stated),
                 };
                 StoredOp::Ask { question, args: args(&ask.args)?, exact: ask.exact, demand: demand_of(ask.demand), on_receiver: ask.on_receiver }
@@ -263,6 +269,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
                 question: match question {
                     StoredQuestion::Call(c) => Question::Call(c.clone()),
                     StoredQuestion::Read(att) => Question::Read(att.clone()),
+                    StoredQuestion::Stated(re) => Question::Stated(re.clone()),
                 },
                 args: args(a),
                 exact: *exact,

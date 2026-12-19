@@ -532,6 +532,9 @@ fn validate_plugin_fingerprint_inner(conn: &Connection, fingerprint: &str) -> ru
         );
         conn.execute(sql::MODULES_CLEAR.registered(), [])?;
         clear_derived_rows(conn)?;
+        // A stored row may carry a plugin's contract for its reader to
+        // apply (`StoredQuestion::Stated`): a new plugin set states others.
+        conn.execute(sql::STORED_ROWS_CLEAR.registered(), [])?;
         conn.execute(sql::META_SET.registered(), params!["plugin_fingerprint", fingerprint])?;
     }
     Ok(())

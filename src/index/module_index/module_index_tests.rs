@@ -3304,10 +3304,14 @@ fn a_returned_class_lands_when_a_read_reaches_it() {
 }
 
 /// An index whose stored rows live in memory, as the cache keeps them on disk.
+type RowsInMemory = std::collections::HashMap<(PathBuf, Vec<u8>), (u64, crate::model::witnesses::solver::stored::StoredRow)>;
+
 fn index_keeping_rows_in_memory() -> ModuleIndex {
+    index_keeping_rows_in(Default::default())
+}
+
+fn index_keeping_rows_in(rows: Arc<std::sync::Mutex<RowsInMemory>>) -> ModuleIndex {
     let idx = ModuleIndex::new_for_test();
-    type Rows = std::collections::HashMap<(PathBuf, Vec<u8>), (u64, crate::model::witnesses::solver::stored::StoredRow)>;
-    let rows: Arc<std::sync::Mutex<Rows>> = Default::default();
     let saved = Arc::clone(&rows);
     idx.set_stored_rows(Arc::new(crate::index::stored_rows::StoredRows::new(
         move |path, key| rows.lock().unwrap().get(&(path.to_path_buf(), crate::index::module_cache::stored_key_bytes(key)?)).cloned(),
@@ -3430,14 +3434,17 @@ fn a_parent_call_in_a_stored_system_hands_its_receiver_on() {
 }
 
 /// A plugin's contract over the receiver (dbic.rhai: `all` in list demand
-/// is `ListOf(RowOf(Receiver))`) cannot be read with a stored system's
-/// free receiver: the row is refused and the reader reads the file.
+/// is `ListOf(RowOf(Receiver))`) is kept in the row as the contract, never
+/// applied to the free receiver, and the reader applies it to the receiver
+/// it passes: no decode of the file, and the answer decoding gives.
 #[test]
 fn a_stated_contract_over_the_receiver_answers_with_rows_on() {
+    use crate::model::witnesses::solver::stored::{StoredOp, StoredQuestion, StoredRow};
     let rs = parse_source_to_cached("package DBIx::Class::ResultSet;\nsub new { bless {}, shift }\nsub all { my $self = shift; my $c = $self->{cache}; return @$c }\n1;\n", "DBIx::Class::ResultSet");
     let row = parse_source_to_cached("package DeepRow;\nuse base 'DBIx::Class::Core';\n__PACKAGE__->table('deep');\n__PACKAGE__->add_columns(qw(id title));\n1;\n", "DeepRow");
     for rows in [false, true] {
-        let idx = if rows { index_keeping_rows_in_memory() } else { ModuleIndex::new_for_test() };
+        let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
+        let idx = if rows { index_keeping_rows_in(Arc::clone(&kept)) } else { ModuleIndex::new_for_test() };
         for m in [&rs, &row] {
             idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
         }
@@ -3446,14 +3453,48 @@ fn a_stated_contract_over_the_receiver_answers_with_rows_on() {
         parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
         let tree = parser.parse(src, None).unwrap();
         let fa = crate::build::builder::build(&tree, src.as_bytes());
-        let t = fa.inferred_type_via_bag_ctx("$only", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
-        let row = t.as_ref().and_then(|t| match t {
-            InferredType::Hopefully(inner) => inner.as_parametric().cloned(),
-            t => t.as_parametric().cloned(),
-        });
-        assert!(
-            matches!(&row, Some(crate::model::file_analysis::ParametricType::Row { moniker, .. }) if moniker == "DeepRow"),
-            "rows {rows}: `all` in list demand is a DeepRow row: {t:?}"
-        );
+        // Twice: the first ask records the row, the second only reads it.
+        for _ in 0..2 {
+            let t = fa.inferred_type_via_bag_ctx("$only", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
+            let row = t.as_ref().and_then(|t| match t {
+                InferredType::Hopefully(inner) => inner.as_parametric().cloned(),
+                t => t.as_parametric().cloned(),
+            });
+            assert!(
+                matches!(&row, Some(crate::model::file_analysis::ParametricType::Row { moniker, .. }) if moniker == "DeepRow"),
+                "rows {rows}: `all` in list demand is a DeepRow row: {t:?}"
+            );
+        }
+        if rows {
+            let kept = kept.lock().unwrap();
+            let of_rs: Vec<&StoredRow> = kept.iter().filter(|((p, _), _)| p.as_path() == &*rs.path).map(|(_, (_, r))| r).collect();
+            assert!(!of_rs.iter().any(|r| matches!(r, StoredRow::Decode(_))), "no ResultSet row decodes: {of_rs:?}");
+            let states = |r: &&StoredRow| matches!(r, StoredRow::System(s) if s.eqs.iter().any(|e| matches!(&e.op, StoredOp::Ask { question: StoredQuestion::Stated(_), .. })));
+            assert!(of_rs.iter().any(states), "the row keeps the contract for its reader: {of_rs:?}");
+        }
+    }
+}
+
+/// The contract answers for the callee the reader's dispatch found: a
+/// subclass that overrides `all` with no contract answers from its body,
+/// with rows on as with rows off.
+#[test]
+fn a_contract_less_override_answers_from_its_body_with_rows_on() {
+    let rs = parse_source_to_cached("package DBIx::Class::ResultSet;\nsub new { bless {}, shift }\nsub all { my $self = shift; my $c = $self->{cache}; return @$c }\n1;\n", "DBIx::Class::ResultSet");
+    let mine = parse_source_to_cached("package MyRs;\nuse parent -norequire, 'DBIx::Class::ResultSet';\nsub all { return 'all of them' }\n1;\n", "MyRs");
+    for rows in [false, true] {
+        let idx = if rows { index_keeping_rows_in_memory() } else { ModuleIndex::new_for_test() };
+        for m in [&rs, &mine] {
+            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+        }
+        let src = "use MyRs;\nmy $r = MyRs->new;\nmy $all = $r->all;\n1;\n";
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let fa = crate::build::builder::build(&tree, src.as_bytes());
+        for _ in 0..2 {
+            let t = fa.inferred_type_via_bag_ctx("$all", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(3, 0)), Some(&idx));
+            assert_eq!(t, Some(InferredType::String), "rows {rows}: MyRs::all answers from its body");
+        }
     }
 }

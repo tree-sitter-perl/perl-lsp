@@ -1878,12 +1878,12 @@ impl WitnessReducer for ReturnExprReducer {
         };
         // A stated contract that reads the shape of a stored system's free
         // receiver or argument (`RowOf(Receiver)` on the resultset a reader
-        // will fill in) has no answer yet: it is the file's own statement
-        // applied to that value, which only the file can read, so the row
-        // is refused and the reader decodes.
+        // will fill in) has no answer yet: the contract itself is the exit,
+        // applied by the reader once it fills the value in. It is never
+        // applied to the free value here, since a reader may pass anything.
         if projects_free_value(re, q) {
             let call = super::solver::engine::AskCall {
-                question: super::solver::engine::Question::Stated(w.attachment.clone()),
+                question: super::solver::engine::Question::Stated(Box::new(re.clone())),
                 args: q.args().passed_values(),
                 exact: true,
                 demand: Handed { demand: q.keyed().demand, forwarded: false },

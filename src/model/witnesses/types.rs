@@ -1938,6 +1938,23 @@ impl ReturnExpr {
         }
     }
 
+    /// Whether the expression says what it says without the file that
+    /// states it: no attachment to read, no call to read it under, and no
+    /// value naming one of the file's unknowns. Only such a contract goes
+    /// into a stored row for a reader to apply.
+    pub fn stands_alone(&self) -> bool {
+        match self {
+            ReturnExpr::Of(_) | ReturnExpr::Called(_) | ReturnExpr::Passed { .. } => false,
+            ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) => t.passes_named().is_empty(),
+            ReturnExpr::Receiver | ReturnExpr::Arg(_) => true,
+            ReturnExpr::UnionOnArgs { branches } => branches.iter().all(|(_, e)| e.stands_alone()),
+            ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.stands_alone(),
+            ReturnExpr::Operator(ParametricOp::RowOf(r) | ParametricOp::ParamOf { of: r, .. } | ParametricOp::ListOf(r)) => r.stands_alone(),
+            ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().all(ReturnExpr::stands_alone),
+            ReturnExpr::Operator(ParametricOp::MonikerRows { schema, .. }) => schema.stands_alone(),
+        }
+    }
+
     /// True when the expression reads another attachment the registry must
     /// resolve first.
     pub fn reads_attachments(&self) -> bool {
