@@ -202,47 +202,29 @@ fn param_types() {
 
 // ── on_use: imports and context setup ────────────────────────────────
 //
-// When `use Catalyst` or `use Catalyst::Controller` appears, suppress
-// unresolved-function diagnostics for Catalyst's action-attribute verbs
-// and common exported helpers. These are typically installed into the
-// caller's namespace by Catalyst at import time.
+// `use Catalyst` installs the app helpers into the caller's namespace:
+// they bind as keywords of the `use`, so a bare call of one is no
+// unresolved function.
+//
+// TODO(catalyst-attribute-words): the action-attribute words (`Local`,
+// `Path`, `Chained`, `Args`, `GET`, …) are not functions, so they are no
+// import rows; `__PACKAGE__` is no function either. Neither is a call ref
+// today. If an attribute word ever reads as one, it needs an answer of
+// its own (an attribute vocabulary), not a keyword.
 fn on_use(ctx) {
-    let m = ctx.module_name;
+    if ctx.module_name != "Catalyst" { return []; }
 
-    // Catalyst app class: `use Catalyst qw(...)` loads plugins listed in
-    // the import list. No specific function imports, but action attribute
-    // verbs need to be silenced.
-    let is_catalyst_app = m == "Catalyst";
-    let is_catalyst_ctrl = m == "Catalyst::Controller"
-        || m == "Catalyst::Controller::REST"
-        || m == "Catalyst::Controller::ActionRole";
-
-    if !is_catalyst_app && !is_catalyst_ctrl { return []; }
-
-    let out = [];
-
-    // Action-attribute verbs. These aren't ordinary function calls in Perl
-    // source, but some analysis paths surface them as unresolved. Suppress.
-    let attr_verbs = [
-        "Local", "Path", "Chained", "PathPart", "CaptureArgs",
-        "Args", "Private", "Global", "LocalRegex", "GlobalRegex",
-        "ActionClass", "Does", "GET", "POST", "PUT", "DELETE", "PATCH",
-    ];
-    for v in attr_verbs {
-        out += #{ FrameworkImport: #{ keyword: v } };
+    let keywords = [];
+    for h in ["setup", "config"] {
+        keywords += #{ local_name: h, keyword: true };
     }
-
-    // Common Catalyst helpers that appear as bare function calls.
-    if is_catalyst_app {
-        let app_helpers = [
-            "__PACKAGE__", "setup", "config",
-        ];
-        for h in app_helpers {
-            out += #{ FrameworkImport: #{ keyword: h } };
+    [#{
+        Import: #{
+            module_name: ctx.module_name,
+            imported_symbols: keywords,
+            span: ctx.span,
         }
-    }
-
-    out
+    }]
 }
 
 // ── context_call pattern: component accessors + action dispatch ───────

@@ -1399,7 +1399,7 @@ impl<'a> Builder<'a> {
         // definition. Scoped to autoload-backed packages: we only touch refs
         // whose target is one of the freshly minted names.
         for r in self.refs.iter_mut() {
-            if matches!(r.kind, RefKind::FunctionCall) {
+            if matches!(r.kind, RefKind::FunctionCall | RefKind::Bareword) {
                 if r.binding.is_none() && synth_names.contains(&r.target_name) {
                     let in_pkg = crate::model::file_analysis::namespace_range_at(&self.namespace_ranges, r.span.start)
                         .is_some_and(|pr| pr.namespace == pkg);

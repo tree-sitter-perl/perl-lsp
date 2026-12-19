@@ -285,8 +285,8 @@ fn plugin_data_printer_skips_unrelated_use_statements() {
 // ---- Dancer2 plugin tests ----
 
 /// `use Dancer2` autoimports ~90 DSL keywords — unresolved-function
-/// diagnostics must skip all of them. The plugin stashes a
-/// `FrameworkImport` per keyword into `framework_imports`.
+/// diagnostics must skip all of them. The plugin lands them as a
+/// row of keywords for Dancer2.
 #[test]
 fn plugin_dancer2_autoimports_dsl_keywords() {
     let src = r#"
@@ -343,7 +343,7 @@ post '/login' => sub { my $u = param('user'); session user => $u; };
     ] {
         assert!(
             fa.imports.keyword_names().contains(*kw),
-            "`{}` must be autoimported by `use Dancer2`; framework_imports={:?}",
+            "`{}` must be autoimported by `use Dancer2`; keywords={:?}",
             kw,
             fa.imports.keyword_names(),
         );
@@ -474,8 +474,8 @@ package main;
 use Mojolicious::Lite;
 "#;
     let fa = build_fa(src);
-    // `param` is a Dancer2 keyword — it should NOT appear in
-    // framework_imports just because of Mojolicious::Lite.
+    // `param` is a Dancer2 keyword — it should NOT be a keyword
+    // just because of Mojolicious::Lite.
     // (Mojolicious::Lite does not expose `param` as a standalone function.)
     // We verify via the synthesized Sub symbol: the dancer plugin
     // should not have emitted one.

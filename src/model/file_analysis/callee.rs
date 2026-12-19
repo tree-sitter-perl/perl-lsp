@@ -202,7 +202,12 @@ impl FileAnalysis {
         if let (RefKind::DispatchCall { .. }, Some(key)) = (&call.kind, call.handler_key()) {
             return Some(self.handler_callee(key, index));
         }
-        if !matches!(call.kind, RefKind::FunctionCall) {
+        let kind = self.resolved_kind(call, index);
+        // A bare word that calls nothing has no callee.
+        if matches!(kind, RefKind::Bareword) {
+            return None;
+        }
+        if !matches!(kind, RefKind::FunctionCall) {
             let class = self.receiver_classes(call, index, ReceiverPolicy::Edge).hoped()?.to_string();
             let receiver = Some(self.names().receiver);
             return self.member_callee(call, &class, index).map(|c| Callee { receiver, ..c });
@@ -244,11 +249,9 @@ impl FileAnalysis {
             return Some(self.packaged_callee(&module, &remote, index));
         }
         // A keyword a `use` installed runs the module's: `has` is Moo's.
-        if let Some(k) = self.imports.keyword_import(self.import_scope_at(call.span.start), name) {
-            if let Some(module) = &k.module {
-                let at = Some(CalleeAt::Installed { names_at: k.names_at });
-                return Some(Callee { input: HashKeyOwner::named_input(Some(module.clone()), name), at, receiver: None });
-            }
+        if let Some((module, keyword)) = self.imports.keyword(self.import_scope_at(call.span.start), name) {
+            let at = Some(CalleeAt::Installed { names_at: keyword.names_at });
+            return Some(Callee { input: HashKeyOwner::named_input(Some(module.to_string()), name), at, receiver: None });
         }
         if let Some(package) = call.resolved_package() {
             return Some(self.packaged_callee(package, name, index));
@@ -469,9 +472,13 @@ impl FileAnalysis {
     /// name it is declared under there: the package's own `use`s, later
     /// wins, each binding what `imported_names` says it binds (a bare
     /// `use M` its exports, a `-as` rename its local name to the remote
-    /// one). A split exporter's surface lives across its candidates.
+    /// one). A split exporter's surface lives across its candidates. A
+    /// keyword the `use` installed is declared nowhere, so it answers none.
     pub(crate) fn imported_callable(&self, name: &str, at: Point, index: &dyn CrossFileLookup) -> Option<(String, String)> {
         self.imports.in_scope(self.import_scope_at(at)).rev().find_map(|import| {
+            if import.explicit(name).is_some_and(|s| s.keyword) {
+                return None;
+            }
             index.visible_def_candidates(&import.module_name).iter().find_map(|cached| {
                 let surface = cached.analysis.export_surface_with_index(&import.module_name, index);
                 imported_names(import, &surface)
@@ -481,16 +488,87 @@ impl FileAnalysis {
             })
         })
     }
+
+    /// The kind `r` is read as where calls are asked for: a bare word that
+    /// calls is the `FunctionCall` it would be written with parentheses,
+    /// and every other ref is its own kind. A bare word that calls nothing
+    /// stays a `Bareword`, which no call reader matches.
+    pub fn resolved_kind<'r>(&self, r: &'r Ref, index: Option<&dyn CrossFileLookup>) -> &'r RefKind {
+        static FUNCTION_CALL: RefKind = RefKind::FunctionCall;
+        match r.kind {
+            RefKind::Bareword if self.bareword_calls(r, index) => &FUNCTION_CALL,
+            _ => &r.kind,
+        }
+    }
+
+    /// Whether `r` is a free function call: one written as a call, or a
+    /// bare word whose name resolves to a callable.
+    pub fn is_function_call(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> bool {
+        matches!(self.resolved_kind(r, index), RefKind::FunctionCall)
+    }
+
+    /// Whether the bare word `r` calls something: a callable the package
+    /// its name resolves into declares before it, one imported into the
+    /// package it is written in, or a keyword a `use` installed there.
+    /// Perl decides a bare word as it compiles it, so only what is
+    /// declared or imported by then counts.
+    fn bareword_calls(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> bool {
+        let name = r.unqualified_target_name(self.names());
+        let at = r.span.start;
+        if let Some(package) = r.resolved_package() {
+            if self.declares_callable_before(package, name, at, index) {
+                return true;
+            }
+            if split_qualified(&r.target_name, self.names()).0.is_some() {
+                return false;
+            }
+        }
+        let scope = self.import_scope_at(at);
+        if self.imports.binding(scope, name).is_some() || self.imports.keyword(scope, name).is_some() {
+            return true;
+        }
+        if index.is_some_and(|idx| self.imported_callable(name, at, idx).is_some()) {
+            return true;
+        }
+        let package = scope.package();
+        !package.is_empty() && self.declares_callable_before(package, name, at, index)
+    }
+
+    /// Whether `package` declares a callable `name` that a bare word at `at`
+    /// sees. This file's declaration, where it holds one, counts only once
+    /// it is complete (`sub f { f }` does not see `f`); one only another
+    /// file holds counts wherever it stands.
+    fn declares_callable_before(&self, package: &str, name: &str, at: Point, index: Option<&dyn CrossFileLookup>) -> bool {
+        let mut here = self
+            .symbols_named(name)
+            .iter()
+            .map(|&sid| self.symbol(sid))
+            .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && s.package.as_deref() == Some(package))
+            .peekable();
+        if here.peek().is_some() {
+            return here.any(|s| s.span.end <= at);
+        }
+        self.declares_callable(package, name, index)
+    }
+
+    /// Whether `package` declares a callable `name`, here or in a file the
+    /// index holds.
+    pub(super) fn declares_callable(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> bool {
+        self.packaged_callee(package, name, index).at.is_some()
+    }
 }
 
 impl FileAnalysis {
     /// The bindings of a variable to a function call, with the call's name:
     /// what the imported-return-type propagation reads.
-    pub(crate) fn variable_function_calls(&self) -> impl Iterator<Item = (&str, &str, &CallBinding)> + '_ {
-        self.call_bindings.iter().filter_map(|b| {
+    pub(crate) fn variable_function_calls<'a>(
+        &'a self,
+        index: Option<&'a dyn CrossFileLookup>,
+    ) -> impl Iterator<Item = (&'a str, &'a str, &'a CallBinding)> + 'a {
+        self.call_bindings.iter().filter_map(move |b| {
             let CallHolder::Variable(var) = &b.holder;
             let call = self.refs.get(b.call.0 as usize)?;
-            matches!(call.kind, RefKind::FunctionCall).then_some((var.as_str(), call.target_name.as_str(), b))
+            self.is_function_call(call, index).then_some((var.as_str(), call.target_name.as_str(), b))
         })
     }
 }

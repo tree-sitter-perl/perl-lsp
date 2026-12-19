@@ -571,7 +571,7 @@ impl FileAnalysis {
                         };
                         let key = crate::model::conventions::name_match_key(name, self.names());
                         let call = self.refs.by_key(&key).iter().map(|&i| &self.refs[i]).find(|r| {
-                            matches!(r.kind, RefKind::FunctionCall)
+                            self.is_function_call(r, module_index)
                                 && value.contains(&r.span)
                                 && match package {
                                     Some(p) => r.unqualified_target_name(self.names()) == name && r.resolved_package() == Some(p),
