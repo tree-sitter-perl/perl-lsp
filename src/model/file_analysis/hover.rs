@@ -239,7 +239,7 @@ impl FileAnalysis {
     pub fn hover_info(&self, point: Point, source: &str, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
         // Check refs first
         if let Some(r) = self.ref_at(point) {
-            match &r.kind {
+            match self.resolved_kind(r, module_index) {
                 RefKind::Variable | RefKind::ContainerAccess => {
                     // Check if this variable is also a dynamic method call target
                     // (e.g. $self->$method() where $method is a known constant).
@@ -339,7 +339,7 @@ impl FileAnalysis {
                 // A package name has no hover of its own here: the presenter
                 // renders the set's candidate, so a local and a cross-file
                 // package answer through the one resolution goto-def reads.
-                RefKind::PackageRef => {}
+                RefKind::PackageRef | RefKind::Bareword => {}
                 RefKind::HashKeyAccess { .. } => {
                     // The defs of the first owner that declares the key.
                     let owners = self.key_owner(r, module_index);
