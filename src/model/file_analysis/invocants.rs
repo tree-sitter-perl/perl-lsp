@@ -16,7 +16,7 @@ impl FileAnalysis {
     pub(super) fn resolve_target_at(&self, point: Point, module_index: Option<&dyn CrossFileLookup>) -> Option<(SymbolId, bool)> {
         // Check refs first
         if let Some(r) = self.ref_at(point) {
-            match &r.kind {
+            match self.resolved_kind(r, module_index) {
                 RefKind::Variable | RefKind::ContainerAccess => {
                     if let Some(sym_id) = r.resolved_symbol() {
                         return Some((sym_id, !self.symbol(sym_id).is_mention()));
@@ -126,7 +126,7 @@ impl FileAnalysis {
                         return Some((sym.id, true));
                     }
                 }
-                RefKind::DispatchCall { .. } => {}
+                RefKind::DispatchCall { .. } | RefKind::Bareword => {}
             }
         }
 

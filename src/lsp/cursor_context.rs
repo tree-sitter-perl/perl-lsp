@@ -16,8 +16,10 @@ use crate::model::file_analysis::{CrossFileLookup, FileAnalysis, InferredType, S
 /// Detected from the text before the cursor (no tree needed).
 #[derive(Debug, PartialEq)]
 pub enum CursorContext {
-    /// After `$`, `@`, or `%` — variable completion.
-    Variable { sigil: char },
+    /// A sigil (`$`, `@`, `%`) and the name typed after it, if any (`$|`,
+    /// `$va|`): variable completion, narrowed by `prefix`. `declaring` when
+    /// the variable is a new lexical's name (`my $|`, `state ($a, $|`).
+    Variable { sigil: char, prefix: String, declaring: bool },
     /// After `->` — method completion. Type is resolved when available.
     Method { invocant_type: Option<InferredType>, invocant_text: String },
     /// After `$var->{` or `$hash{` — hash key completion. Type is resolved when available.
@@ -205,9 +207,10 @@ pub fn detect_cursor_context(
                     };
                 }
             }
-            // Direct hash access: $hash{
+            // Direct hash access: $hash{. A lone sigil (`${`) names no hash:
+            // it opens a braced variable name, the sigil trigger below.
             let var_text = extract_invocant_from_prefix(prefix);
-            if !var_text.is_empty() && var_text.starts_with('$') {
+            if var_text.len() > 1 && var_text.starts_with('$') {
                 let owner_type = resolve_text_invocant(var_text, point, analysis, module_index);
                 return CursorContext::HashKey {
                     owner_type,
@@ -248,10 +251,27 @@ pub fn detect_cursor_context(
         }
     }
 
-    // Check for sigil trigger
-    if let Some(last_char) = trimmed.chars().last() {
-        if matches!(last_char, '$' | '@' | '%') {
-            return CursorContext::Variable { sigil: last_char };
+    // A variable: a sigil, and the name typed right after it (`$va|`), or a
+    // bare sigil (`$|`, or the braced name it opens, `${|`). A sigil glued
+    // to a term before it (`$a%b`, `)%x`) is an operator, and the word its
+    // operand.
+    let word = &before[strip_trailing_identifier(before).len()..];
+    let head = if word.is_empty() { trimmed } else { &before[..before.len() - word.len()] };
+    let brace = if word.is_empty() && head.ends_with('{') { "{" } else { "" };
+    let head = &head[..head.len() - brace.len()];
+    if let Some(last_char) = head.chars().last() {
+        let after_term = || head[..head.len() - last_char.len_utf8()]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ')' | ']' | '}'));
+        if matches!(last_char, '$' | '@' | '%') && (word.is_empty() || !after_term()) {
+            let cursor = crate::build::cursor_sentinel::point_to_byte(source, point).min(source.len());
+            let sigil_at = cursor - word.len() - brace.len() - last_char.len_utf8();
+            return CursorContext::Variable {
+                sigil: last_char,
+                prefix: word.to_string(),
+                declaring: declares_a_name(&source[..sigil_at]),
+            };
         }
     }
 
@@ -426,6 +446,23 @@ fn resolve_text_invocant(
 
 /// Strip trailing identifier chars (partial method name typed so far).
 /// `"$p->mag"` → `"$p->"`, `"$p->"` → `"$p->"` (unchanged).
+/// Whether a variable written right after `before` is a name being
+/// declared (`my $|`, `state ($a, $|`, `field $|`), which none of Perl's
+/// own variables can be. Read from the text: the statement is an `ERROR`
+/// node while its name is unwritten. A list declaration reaches back to its
+/// open paren within the statement.
+fn declares_a_name(before: &str) -> bool {
+    let mut before = before.trim_end();
+    if before.ends_with([',', '(']) {
+        match before.rfind(['(', ')', ';', '{', '}']) {
+            Some(open) if before[open..].starts_with('(') => before = before[..open].trim_end(),
+            _ => return false,
+        }
+    }
+    let word = &before[strip_trailing_identifier(before).len()..];
+    crate::model::conventions::declares_new_lexical(word)
+}
+
 fn strip_trailing_identifier(s: &str) -> &str {
     let bytes = s.as_bytes();
     let mut i = bytes.len();
@@ -1280,10 +1317,10 @@ pub fn used_keys_in_enclosing_hash(tree: &Tree, source: &[u8], point: Point) -> 
         if node.is(Kind::AnonymousHashExpression) {
             // A cursor inside one of the literal's values (`{ a => $h{‸} }`)
             // is some other slot: the literal's keys say nothing about it.
-            let in_value = crate::cst::pair_nodes(node)
-                .into_iter()
-                .map(|(_, value)| value)
-                .any(|v| v.start_position() <= check_point && check_point < v.end_position());
+            let in_value = crate::cst::pairs(node, source).into_iter().any(|(_, value)| {
+                let span = value.span();
+                span.start <= check_point && check_point < span.end
+            });
             if in_value {
                 return HashSet::new();
             }
@@ -1299,10 +1336,13 @@ pub fn used_keys_in_enclosing_hash(tree: &Tree, source: &[u8], point: Point) -> 
 /// position, so `'a', 1` names `a` exactly as `a => 1` does. The key the
 /// cursor is in is being typed, not already written.
 fn used_keys_in_pairs(container: Node, source: &[u8], point: Point) -> HashSet<String> {
-    crate::cst::pair_nodes(container)
+    crate::cst::pairs(container, source)
         .into_iter()
-        .filter(|(key, _)| !(key.start_position() <= point && point <= key.end_position()))
-        .filter_map(|(key, _)| extract_key_text(key, source))
+        .filter(|(key, _)| !key.covers(point))
+        .filter_map(|(key, _)| match key {
+            crate::cst::Element::Node(n) => extract_key_text(n, source),
+            crate::cst::Element::Word { text, .. } => Some(text),
+        })
         .collect()
 }
 

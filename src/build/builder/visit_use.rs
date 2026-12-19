@@ -190,10 +190,17 @@ impl<'a> Builder<'a> {
     /// pairs as a right-leaning `list_expression`, so recurse into those.
     pub(super) fn extract_class_tiny_hash_keys(&self, node: Node<'a>, names: &mut Vec<(String, Span)>) {
         let elems = crate::cst::list_elements(crate::cst::literal_body(node));
-        for item in crate::cst::pair_items(&elems, crate::cst::Spreads::AsElements) {
+        for item in crate::cst::pair_items(&elems, crate::cst::Spreads::AsElements, self.source) {
             let key = match item {
                 crate::cst::PairItem::Pair(k, _) | crate::cst::PairItem::Dangling(k) => k,
                 crate::cst::PairItem::Spread(_) => continue,
+            };
+            let key = match key {
+                crate::cst::Element::Node(key) => key,
+                crate::cst::Element::Word { text, span, .. } => {
+                    names.push((text, span));
+                    continue;
+                }
             };
             match key.kind_of() {
                 Kind::AutoquotedBareword | Kind::Bareword => {
@@ -325,13 +332,13 @@ impl<'a> Builder<'a> {
         // list). Shared with SyntheticUse, so kit chains grant mode through
         // either hop. Mojo::Base stays a structural arm — its OO-ness is
         // decided by `-base`/parent args, not a name match.
+        // The keywords the `use` installs, by the module that installs them:
+        // a row of their own after the statement's.
+        let mut installed: Option<(String, String, Vec<String>)> = None;
         if let Some(pkg) = self.current_package.as_ref().cloned() {
             if let Some(grant) = self.framework_mode_modules.get(&module_name).cloned() {
                 self.framework_modes.insert(pkg.clone(), grant.mode);
-                for keyword in grant.imports {
-                    let names_at = self.keyword_names_at(&module_name, &keyword);
-                    self.imports.push_keyword(&pkg, keyword, Some(&module_name), names_at);
-                }
+                installed = Some((module_name.clone(), pkg.clone(), grant.imports));
                 for alias in grant.inputs {
                     let from = HashKeyOwner::named_input(Some(pkg.clone()), alias.from).with_slot(alias.slot);
                     let to = HashKeyOwner::named_input(Some(pkg.clone()), alias.to);
@@ -360,13 +367,13 @@ impl<'a> Builder<'a> {
                     parents.push("Mojo::Base".to_string());
                 }
                 if !parents.is_empty() {
-                    self.apply_mojo_base_mode(pkg, parents, node);
+                    installed = Some(self.apply_mojo_base_mode(pkg, parents, node));
                 }
             } else if raw_args.iter().any(|a| a == "-base") {
                 // `use Mojo::EventEmitter -base` / any `use X -base`: X becomes a
                 // parent AND the package inherits Mojo::Base's `has`/`attr`/`tap`/
                 // `new` (the `-base` flag is Mojo::Base's "inherit from me" sugar).
-                self.apply_mojo_base_mode(pkg, vec![module_name.clone()], node);
+                installed = Some(self.apply_mojo_base_mode(pkg, vec![module_name.clone()], node));
             }
         }
 
@@ -494,6 +501,10 @@ impl<'a> Builder<'a> {
                 .with_qw_close(qw_close_paren)
                 .binding_nothing(empty_import),
         );
+        // `use Moose;` binds as if it were written `use Moose qw(has extends …)`.
+        if let Some((module, package, keywords)) = installed.filter(|(_, _, k)| !k.is_empty()) {
+            self.push_keyword_row(module, keywords, span, package);
+        }
 
         // Plugin dispatch for use-statements. Mojolicious::Lite
         // autoimports a verb set (`get`, `post`, `helper`, ...) —
@@ -556,11 +567,11 @@ impl<'a> Builder<'a> {
         let mut pair_values = Vec::new();
         for c in crate::cst::list_elements(list) {
             match &name {
+                // The name is a bareword or a constant string:
+                // `use constant 'X' => 1` declares `X` like `use constant X => 1`.
                 None => {
-                    if matches!(c.kind_of(), Kind::AutoquotedBareword | Kind::Bareword) {
-                        if let Ok(text) = c.utf8_text(self.source) {
-                            name = Some((text.to_string(), c));
-                        }
+                    if let Some(text) = self.extract_node_string(c) {
+                        name = Some((text, c));
                     }
                 }
                 Some(_) => {
@@ -573,7 +584,7 @@ impl<'a> Builder<'a> {
         }
         if let Some((n, name_node)) = name {
             self.write_constant(&n, list, Some(pair_values));
-            self.register_constant_symbol(&n, name_node);
+            self.register_constant_symbol(&n, node_to_span(name_node));
         }
     }
 
@@ -583,26 +594,44 @@ impl<'a> Builder<'a> {
     /// the same positional sequence (autoquoting a bareword key changes its CST
     /// node, not its role), so names come from `extract_node_string` (bareword
     /// *or* quoted string), never from a `=>`-presence gate.
+    ///
+    /// A `qw` list among the entries contributes its words as entries
+    /// (`{ A => 1, qw/B 2 C 3/ }` declares `A`, `B` and `C`, each word its
+    /// own declaration span), and a flattening element (`@list`, `%$h`) is
+    /// skipped as one unit, so the pairs after it stay aligned.
     pub(super) fn accumulate_constant_block(&mut self, hash: Node<'a>) {
-        let mut decls: Vec<(String, Node<'a>, Vec<String>)> = Vec::new();
-        for (name_node, val_node) in crate::cst::pair_nodes(hash) {
-            if let Some(n) = self.extract_node_string(name_node) {
-                decls.push((n, name_node, self.extract_string_names(val_node)));
+        let mut children = Vec::new();
+        crate::cst::flatten_list(crate::cst::literal_body(hash), &mut children);
+        let mut decls: Vec<(String, Span, Vec<String>)> = Vec::new();
+        for item in crate::cst::pair_items(&children, crate::cst::Spreads::AsUnits, self.source) {
+            let (key, value) = match item {
+                crate::cst::PairItem::Pair(k, v) => (k, Some(v)),
+                crate::cst::PairItem::Dangling(k) => (k, None),
+                crate::cst::PairItem::Spread(_) => continue,
+            };
+            let name = match key {
+                crate::cst::Element::Node(n) => self.extract_node_string(n).map(|t| (t, node_to_span(n))),
+                crate::cst::Element::Word { text, span, .. } => Some((text, span)),
+            };
+            let values = match value {
+                Some(crate::cst::Element::Node(v)) => self.extract_string_names(v),
+                Some(crate::cst::Element::Word { text, .. }) => vec![text],
+                None => Vec::new(),
+            };
+            if let Some((name, span)) = name {
+                decls.push((name, span, values));
             }
         }
-        for (name, name_node, values) in decls {
-            self.register_constant_symbol(&name, name_node);
+        for (name, span, values) in decls {
+            self.register_constant_symbol(&name, span);
             self.write_constant(&name, hash, Some(values));
         }
     }
 
-    /// Emit a `FunctionCall` ref for a standalone value-position bareword that
-    /// names a `use constant`: the unqualified form when declared in the
-    /// enclosing package, the fully-qualified form (`Pkg::NAME`) unconditionally
-    /// (it names a constant sub in another package, mirroring an FQ function
-    /// call). Resolution is by-name post-walk (same as any FunctionCall ref),
-    /// so it points at the constant's Sub symbol — goto-def and references on
-    /// the usage, cross-file for the FQ spelling.
+    /// Record a value-position bareword (`throw_io;`, `MAX_RETRIES`,
+    /// `Pkg::NAME`, `STDERR`) as a `RefKind::Bareword`, pinned as
+    /// `throw_io()` would be. Whether it calls is resolution's answer, with
+    /// the index (`FileAnalysis::resolved_kind`).
     pub(super) fn visit_const_usage(&mut self, node: Node<'a>) {
         let name = match node.utf8_text(self.source) {
             Ok(t) => t,
@@ -655,62 +684,40 @@ impl<'a> Builder<'a> {
             }
         }
         if let (Some(qualifier), _) = crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS) {
+            self.add_qualifier_ref(node, name);
             let ref_span = fq_tail_span(node, name);
-            self.add_bound_ref(
-                RefKind::FunctionCall,
+            self.add_bareword_ref(
                 ref_span,
                 name.to_string(),
-                AccessKind::Read,
                 Some(crate::model::file_analysis::RefBinding::Function {
                     package: qualifier.to_string(),
                 }),
             );
             return;
         }
-        let pkg = match self.current_package.as_ref() {
-            Some(p) => p.clone(),
-            None => return,
+        let Some(pkg) = self.current_package.clone() else { return };
+        // Pinned as `name()` is: a constant or sub this package declares,
+        // else what an import row binds the name to. The word is recorded
+        // whether or not anything is declared yet — a sub a plugin pattern
+        // declares, one another file declares, one a bare `use` exports —
+        // and whether it is a call is resolution's answer, with the index.
+        let owner = if self.declared_constants.get(&pkg).is_some_and(|set| set.contains(name)) {
+            Some(pkg)
+        } else {
+            self.resolve_call_package(name, node.start_position())
         };
-        let is_declared = self
-            .declared_constants
-            .get(&pkg)
-            .is_some_and(|set| set.contains(name));
-        if is_declared {
-            self.add_bound_ref(
-                RefKind::FunctionCall,
-                node_to_span(node),
-                name.to_string(),
-                AccessKind::Read,
-                Some(crate::model::file_analysis::RefBinding::Function { package: pkg }),
-            );
-            return;
-        }
-        // A bareword naming an in-scope sub IS a call — Perl prefers
-        // the defined sub over the class-name reading (`get_config->`
-        // calls get_config()), so `my $x = get_config;` and the deref
-        // base in `get_config->{host}` deserve the full function
-        // treatment: hover, goto-def, references, rename, semantic
-        // tokens. `resolve_call_package` is the one seam for "whose
-        // sub is this" (enclosing package, then imports) — no pin, no
-        // ref, so unresolvable barewords (filehandles, prototypes'
-        // leftovers) stay untouched.
-        if let Some(owner) = self.resolve_call_package(name, node.start_position()) {
-            self.add_bound_ref(
-                RefKind::FunctionCall,
-                node_to_span(node),
-                name.to_string(),
-                AccessKind::Read,
-                Some(crate::model::file_analysis::RefBinding::Function { package: owner }),
-            );
-        }
+        self.add_bareword_ref(
+            node_to_span(node),
+            name.to_string(),
+            owner.map(|package| crate::model::file_analysis::RefBinding::Function { package }),
+        );
     }
 
     /// Register a single `use constant` name as a parameterless Sub symbol.
-    pub(super) fn register_constant_symbol(&mut self, name: &str, name_node: Node<'a>) {
+    pub(super) fn register_constant_symbol(&mut self, name: &str, span: Span) {
         if let Some(pkg) = self.current_package.clone() {
             self.declared_constants.entry(pkg).or_default().insert(name.to_string());
         }
-        let span = node_to_span(name_node);
         self.add_symbol(
             name.to_string(),
             SymKind::Sub,
@@ -1057,35 +1064,31 @@ impl<'a> Builder<'a> {
     /// `unary_expression` wrapping `as` in the fat-comma form, a `string_literal`
     /// in the plain-comma form), never on a `=>` gate.
     pub(super) fn extract_as_alias(&self, hashref: Node<'a>) -> Option<(String, Span)> {
-        let mut children: Vec<Node<'a>> = Vec::new();
-        crate::cst::flatten_list(crate::cst::literal_body(hashref), &mut children);
-        let mut alias = None;
-        self.for_each_pair_node_in_children(&children, |k_node, v_node| {
-            let key = k_node
-                .utf8_text(self.source)
-                .unwrap_or("")
-                .trim()
-                .trim_matches(|c| c == '\'' || c == '"')
-                .trim_start_matches('-')
-                .to_string();
-            if key == "as" {
-                let local = v_node
-                    .utf8_text(self.source)
-                    .unwrap_or("")
-                    .trim()
-                    .trim_matches(|c| c == '\'' || c == '"')
-                    .trim_start_matches('-')
-                    .to_string();
-                if !local.is_empty() {
-                    // Content span (inside the quotes) so rename rewrites just
-                    // the alias name, not `'renamed_beta'`.
-                    alias = Some((local, crate::cst::string_content_span(v_node)));
-                    return false;
-                }
+        // A key or value's text without its quotes or leading `-`.
+        let text = |e: &crate::cst::Element<'a>| -> String {
+            let raw = match e {
+                crate::cst::Element::Node(n) => n.utf8_text(self.source).unwrap_or(""),
+                crate::cst::Element::Word { text, .. } => text.as_str(),
+            };
+            raw.trim().trim_matches(|c| c == '\'' || c == '"').trim_start_matches('-').to_string()
+        };
+        for (key, value) in crate::cst::pairs(hashref, self.source) {
+            if text(&key) != "as" {
+                continue;
             }
-            true
-        });
-        alias
+            let local = text(&value);
+            if local.is_empty() {
+                continue;
+            }
+            // Content span (inside the quotes) so rename rewrites just the
+            // alias name, not `'renamed_beta'`.
+            let span = match value {
+                crate::cst::Element::Node(n) => crate::cst::string_content_span(n),
+                crate::cst::Element::Word { span, .. } => span,
+            };
+            return Some((local, span));
+        }
+        None
     }
 
     /// Extract the import list from a use statement: each word with its
