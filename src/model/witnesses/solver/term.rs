@@ -700,6 +700,9 @@ fn proj_step(v: &Value) -> PStep {
     if let Some(r) = v.get("Reference") {
         return PStep::Reference(r.get("hash").and_then(|h| h.as_bool()).unwrap_or(false));
     }
+    if v.get("RefTag").is_some() {
+        return PStep::RefTag(v.to_string());
+    }
     if let Some(d) = v.get("Deref") {
         return PStep::Deref(d.get("hash").and_then(|h| h.as_bool()).unwrap_or(false));
     }

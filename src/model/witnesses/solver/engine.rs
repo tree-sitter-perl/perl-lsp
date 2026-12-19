@@ -70,6 +70,11 @@ pub enum AuxOp {
     /// A reference taken to the base (`\@a`, `\%h` when `hash`): the same
     /// container held by reference.
     Reference { hash: bool },
+    /// A slot's writes laid over its base until they add nothing: each runs
+    /// any number of times, in any order, so the slot is the least `S` with
+    /// `S = base ⊔ ⋃ extend(S, w)` (`lower_extensions_on_stack`'s re-lay,
+    /// solved once over the name `S` where the base or a write holds one).
+    Relay { writes: Vec<(Vec<crate::model::file_analysis::WriteKey>, Option<InferredType>)> },
 }
 
 /// A call whose receiver the solver holds by name. Its cases are filled
@@ -242,6 +247,7 @@ fn aux_names(a: &Aux) -> Vec<u32> {
             n.extend(call.args.iter().flat_map(InferredType::passes_named));
             n.extend(call.cases.iter().filter_map(|(_, t)| t.as_ref()).flat_map(InferredType::passes_named));
         }
+        AuxOp::Relay { writes } => n.extend(writes.iter().filter_map(|(_, v)| v.as_ref()).flat_map(InferredType::passes_named)),
         AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
     n
@@ -286,6 +292,7 @@ pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
         AuxOp::Project(_) => "solver.aux.project",
         AuxOp::Send(_) => "solver.aux.send",
         AuxOp::Reference { .. } => "solver.aux.reference",
+        AuxOp::Relay { .. } => "solver.aux.relay",
     });
     AUX.with(|a| a.borrow_mut().insert(name, Aux { base, op }));
     InferredType::pending(name, None)
@@ -356,6 +363,7 @@ pub fn system_sends(name: u32, body: &InferredType) -> (Vec<(u32, SendCall)>, Re
                     call.args.iter().for_each(|t| receivers_in(t, &mut receivers));
                     sends.push((*k, *call));
                 }
+                AuxOp::Relay { writes } => writes.iter().filter_map(|(_, v)| v.as_ref()).for_each(|v| receivers_in(v, &mut receivers)),
                 AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
             }
         }
@@ -432,6 +440,7 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
                     terms.extend(args.iter_mut());
                     terms.extend(cases.iter_mut().filter_map(|(_, t)| t.as_mut()));
                 }
+                AuxOp::Relay { writes } => terms.extend(writes.iter_mut().filter_map(|(_, v)| v.as_mut())),
                 AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
             }
             read(&mut terms);
@@ -608,6 +617,19 @@ pub fn document(eqs: &[Equation<'_>]) -> Result<Value, Unspelled> {
                         "base": base,
                         "step": serde_json::to_value(step).map_err(|err| Unspelled::Refused(err.to_string()))?,
                     }}),
+                    AuxOp::Relay { writes } => {
+                        let me = spell.term(&ty(&InferredType::pending(e.name, None))?)?;
+                        let mut arms = vec![base];
+                        for (hops, value) in writes {
+                            arms.push(json!({ "extend": {
+                                "base": me.clone(),
+                                "hops": serde_json::to_value(hops).map_err(|err| Unspelled::Refused(err.to_string()))?,
+                                "value": match value { Some(v) => spell.term(&ty(v)?)?, None => Value::Null },
+                                "replaces": false,
+                            }}));
+                        }
+                        json!({ "join": arms })
+                    }
                     AuxOp::Reference { hash } => json!({ "project": {
                         "base": base,
                         "step": { "Reference": { "hash": hash } },

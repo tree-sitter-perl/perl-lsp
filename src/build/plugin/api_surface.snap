@@ -216,7 +216,6 @@ bridges: Vec<Bridge>,
 entity_names: Vec<String>,
 decl_span: Span,
 },
-FrameworkImport { keyword: String },
 Import {
 module_name: String,
 imported_symbols: Vec<crate::model::file_analysis::ImportedSymbol>,

@@ -329,3 +329,52 @@ fn constructed_builds_each_arms_object() {
     assert_eq!(got("x1"), Some(serde_json::json!({ "Union": [{ "ClassName": "A" }, { "ClassName": "B" }] })));
     assert_eq!(got("x3"), Some(serde_json::json!({ "Open": { "ClassName": "A" } })));
 }
+
+/// `my $class = ref $self` over a value the solver holds: the tag spells
+/// the class where the value is one class, and building on it builds that
+/// class, round a cycle too; two classes spell none.
+#[test]
+fn a_ref_tag_spells_the_class_of_a_held_value() {
+    use crate::model::file_analysis::{InferredType, RefTagFn, Span};
+    use crate::model::witnesses::ProjectionStep;
+    let at = tree_sitter::Point::new(3, 4);
+    let site = Span { start: at, end: at };
+    let step = serde_json::to_value(ProjectionStep::RefTag { via: RefTagFn::Ref, site, subject: None }).unwrap();
+    let ty = |t: &InferredType| serde_json::json!({ "ty": serde_json::to_value(t).unwrap() });
+    let tag = |x: u32| serde_json::json!({ "project": { "base": { "x": x }, "step": step.clone() } });
+    let new = |t: serde_json::Value| serde_json::json!({ "project": { "base": t, "step": "Constructed" } });
+    let doc = serde_json::json!({
+        "ir_version": 1,
+        "path": "ref-tag",
+        "unknowns": [
+            { "id": 0, "scc": 0, "label": "x0", "engine_known": true, "engine": null },
+            { "id": 1, "scc": 0, "label": "x1", "engine_known": true, "engine": null },
+            { "id": 2, "scc": 1, "label": "x2", "engine_known": true, "engine": null },
+        ],
+        "sccs": [
+            { "id": 0, "unknowns": [0, 1], "canonical_order": [0, 1], "heads": [] },
+            { "id": 1, "unknowns": [2], "canonical_order": [2], "heads": [] },
+        ],
+        "equations": [
+            // $x = A->new; loop: $x = (ref $x)->new
+            { "x": 0, "term": { "join": [ty(&InferredType::ClassName("A".into())), { "x": 1 }] } },
+            { "x": 1, "term": new(tag(0)) },
+            { "x": 2, "term": tag(0) },
+        ],
+        "asks": [
+            { "key": "x0", "x": 0, "engine": null },
+            { "key": "x2", "x": 2, "engine": null },
+        ],
+    });
+    let o = ir::run(&doc, None).unwrap();
+    let got = |k: &str| o.answers.iter().find(|(kk, _)| kk == k).and_then(|(_, t)| t.clone()).map(|t| t.to_json());
+    assert_eq!(got("x0"), Some(serde_json::json!({ "ClassName": "A" })));
+    let spelled = InferredType::ClassName("A".into()).ref_tag(RefTagFn::Ref, site, None);
+    assert_eq!(got("x2"), Some(serde_json::to_value(&spelled).unwrap()));
+    let two = crate::model::file_analysis::join(
+        &InferredType::ClassName("A".into()),
+        &InferredType::ClassName("B".into()),
+        &crate::model::file_analysis::Unordered,
+    );
+    assert!(matches!(two.ref_tag(RefTagFn::Ref, site, None), InferredType::RefTagOf { names: None, .. }));
+}
