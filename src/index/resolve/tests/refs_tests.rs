@@ -2452,6 +2452,84 @@ fn refs_to_links_implicit_export_to_bare_use_consumer() {
     );
 }
 
+/// A bare word is a call to what its name resolves to with the index,
+/// whatever the build could see: a sub a bare `use` exports (`@EXPORT`),
+/// one its package declares in another file. One that resolves nowhere is
+/// no call.
+#[test]
+fn bareword_resolves_through_the_index() {
+    use crate::index::module_index::ModuleIndex;
+    use std::sync::Arc;
+
+    let store = OpenDocs::new();
+    let bank = PathBuf::from("/tmp/bareword_bank.pm");
+    let app = PathBuf::from("/tmp/bareword_app.pm");
+    let consumer = PathBuf::from("/tmp/bareword_use.pl");
+    let bank_src = "package Bank;\nuse Exporter 'import';\nour @EXPORT = ('make_account');\nsub make_account { 1 }\n1;\n";
+    let app_src = "package App;\nsub helper { 1 }\n1;\n";
+    let use_src = "package App;\nuse Bank;\nmy $a = make_account;\nmy $b = helper;\nmy $c = STRAY;\nhelper();\n";
+
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(bank.clone(), Arc::new(parse(bank_src)));
+    idx.register_workspace_module(app.clone(), Arc::new(parse(app_src)));
+    idx.insert_workspace_for_test(bank.clone(), parse(bank_src));
+    idx.insert_workspace_for_test(consumer.clone(), parse(use_src));
+
+    let fa = parse(use_src);
+    let word = |name: &str| fa.refs().iter().find(|r| r.target_name == name && r.kind == RefKind::Bareword).expect(name).clone();
+    for name in ["make_account", "helper"] {
+        assert!(fa.is_function_call(&word(name), Some(&idx)), "{name} is a call with the index");
+        assert!(!fa.is_function_call(&word(name), None), "{name}'s declaration is in another file");
+    }
+    assert!(!fa.is_function_call(&word("STRAY"), Some(&idx)), "a word nothing declares calls nothing");
+
+    let in_consumer = |package: &str, name: &str| -> Vec<usize> {
+        let target = TargetRef {
+            names: crate::model::conventions::PERL_SPELLINGS,
+            name: name.to_string(),
+            kind: TargetKind::Sub { package: Some(package.to_string()) },
+            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        };
+        let consumer = crate::util::canonical_path::CanonicalPath::resolve(&consumer);
+        let mut rows: Vec<usize> = refs_to(&store, Some(&idx), &target, RoleMask::EDITABLE)
+            .into_iter()
+            .filter(|r| matches!(&r.key, FileKey::Path(x) if *x == consumer))
+            .map(|r| r.span.start.row)
+            .collect();
+        rows.sort_unstable();
+        rows
+    };
+    assert_eq!(in_consumer("Bank", "make_account"), vec![2], "references to Bank::make_account reach the bare word");
+    assert_eq!(in_consumer("App", "helper"), vec![3, 5], "references to App::helper reach the bare word and the call");
+}
+
+/// A call to a sub nothing declares is still a call, with an identity of
+/// its own; a bare word of that name calls nothing, so it is none of its
+/// references.
+#[test]
+fn bareword_calling_nothing_is_no_reference_of_a_call() {
+    use crate::model::file_analysis::RenameKind;
+
+    let store = OpenDocs::new();
+    let path = PathBuf::from("/tmp/bareword_stray.pl");
+    let src = "STRAY();\nmy $x = STRAY;\n";
+    let fa = parse(src);
+    let identity = fa.rename_kind_at(tree_sitter::Point::new(0, 1), None);
+    assert!(matches!(identity, Some(RenameKind::Function { ref name, package: None }) if name == "STRAY"), "{identity:?}");
+    assert!(fa.rename_kind_at(tree_sitter::Point::new(1, 9), None).is_none());
+
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.insert_workspace_for_test(path, parse(src));
+    let target = TargetRef {
+        names: crate::model::conventions::PERL_SPELLINGS,
+        name: "STRAY".to_string(),
+        kind: TargetKind::Sub { package: None },
+        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+    };
+    let rows: Vec<usize> = refs_to(&store, Some(&idx), &target, RoleMask::EDITABLE).iter().map(|r| r.span.start.row).collect();
+    assert_eq!(rows, vec![0], "only the call");
+}
+
 /// Cross-file return-hash key rename: a sub's `return { host => … }` key,
 /// consumed in another file as `$c->{host}` where `$c = imported_sub()`.
 /// Both directions must reach the producer's real def + the consumer access:
