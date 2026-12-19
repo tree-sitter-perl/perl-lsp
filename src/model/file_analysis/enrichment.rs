@@ -973,11 +973,17 @@ impl FileAnalysis {
                 }
             }
             let Some(prior) = self
-                .subject_type_at(&g.subject, crate::model::witnesses::ReadPoint::position(g.before_point), module_index)
+                .subject_value_at(&g.subject, crate::model::witnesses::ReadPoint::position(g.before_point), module_index)
                 .filter(InferredType::is_known)
             else {
                 continue;
             };
+            // A method's own invocant is a guess until a caller says what
+            // it passes: the sub may be called as a plain function
+            // (`&$sorter($a, $b)`), and a subclass may answer any `isa`.
+            if prior.names_invocant() {
+                continue;
+            }
             // (definitely satisfies the raw predicate, definitely contradicts it)
             let (satisfied, contradicted) = match &g.predicate {
                 GuardPredicate::Defined => match &prior {

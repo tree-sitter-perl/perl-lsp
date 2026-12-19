@@ -479,13 +479,7 @@ impl FileAnalysis {
             if import.explicit(name).is_some_and(|s| s.keyword) {
                 return None;
             }
-            index.visible_def_candidates(&import.module_name).iter().find_map(|cached| {
-                let surface = cached.analysis.export_surface_with_index(&import.module_name, index);
-                imported_names(import, &surface)
-                    .into_iter()
-                    .find(|(local, _)| local == name)
-                    .map(|(_, remote)| (import.module_name.clone(), remote))
-            })
+            import.binds_through(name, index).map(|remote| (import.module_name.clone(), remote))
         })
     }
 
