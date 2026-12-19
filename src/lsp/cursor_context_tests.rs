@@ -4,7 +4,29 @@ use super::*;
 fn test_detect_variable_context() {
     let source = "my $x = $";
     let ctx = detect_cursor_context(source, Point::new(0, 9), None, None);
-    assert_eq!(ctx, CursorContext::Variable { sigil: '$' });
+    assert_eq!(ctx, CursorContext::Variable { sigil: '$', prefix: String::new(), declaring: false });
+}
+
+/// A word typed right after a sigil is a variable's name, carried as the
+/// prefix (`$va|`, `@ar|`, `%E|`, `$$na|`). A sigil glued to a term before
+/// it is an operator, so its word stays a bare identifier (`$a%b|`).
+#[test]
+fn test_detect_variable_context_with_a_typed_name() {
+    for (source, sigil, prefix) in [
+        ("my $y = $va", '$', "va"),
+        ("my $y = $AR", '$', "AR"),
+        ("push @ar", '@', "ar"),
+        ("keys %E", '%', "E"),
+        ("say $$na", '$', "na"),
+        ("say $1", '$', "1"),
+    ] {
+        let ctx = detect_cursor_context(source, Point::new(0, source.len()), None, None);
+        assert_eq!(ctx, CursorContext::Variable { sigil, prefix: prefix.to_string(), declaring: false }, "{source:?}");
+    }
+    for source in ["my $y = $a%b", "f($x)%len", "my $y = $x % le"] {
+        let ctx = detect_cursor_context(source, Point::new(0, source.len()), None, None);
+        assert_eq!(ctx, CursorContext::General, "{source:?}");
+    }
 }
 
 #[test]
@@ -627,6 +649,21 @@ fn a_subscript_in_a_literal_value_does_not_take_the_literals_keys() {
     assert!(used.contains("currency"), "a key position still sees them: {used:?}");
 }
 
+/// A `qw` list is as many elements as it has words: its key word is a key
+/// already written, and the pairs after it stay aligned, so `c` is one and
+/// `3` is not.
+#[test]
+fn used_keys_stay_aligned_after_a_qw_entry() {
+    let source = "my $h = { a => 1, qw/b 2/, c => 3, };";
+    let tree = parse(source);
+    let at = source.find(", }").unwrap() + 2;
+    let used = used_keys_in_enclosing_hash(&tree, source.as_bytes(), Point::new(0, at));
+    for key in ["a", "b", "c"] {
+        assert!(used.contains(key), "{key}: {used:?}");
+    }
+    assert!(!used.contains("2") && !used.contains("3"), "a value is no key: {used:?}");
+}
+
 /// The key the cursor is in is being typed: it is not one already written,
 /// so retyping `port` still offers it.
 #[test]
@@ -640,4 +677,31 @@ fn the_key_under_the_cursor_is_not_already_written() {
     let source = "my $h = { host => 1, port => 2 };";
     let used = used_keys_in_enclosing_hash(&parse(source), source.as_bytes(), Point::new(0, 23));
     assert!(used.contains("host") && !used.contains("port"), "{used:?}");
+}
+
+/// A variable that is a new lexical's name is `declaring`: after `my`,
+/// `state` or `field`, alone or in a list, with or without a name typed.
+/// `our` names a package variable, which may be one of Perl's own, and a
+/// variable read anywhere else is not declaring.
+#[test]
+fn test_detect_variable_context_declaring_a_new_lexical() {
+    for (source, declaring) in [
+        ("my $", true),
+        ("my $fo", true),
+        ("state @", true),
+        ("field $", true),
+        ("my ($a, $", true),
+        ("my (\n  $a,\n  $", true),
+        ("our $", false),
+        ("say $", false),
+        ("my $x = $", false),
+        ("foo(my_thing($a, $", false),
+    ] {
+        let row = source.matches('\n').count();
+        let col = source.lines().last().unwrap().len();
+        match detect_cursor_context(source, Point::new(row, col), None, None) {
+            CursorContext::Variable { declaring: got, .. } => assert_eq!(got, declaring, "{source:?}"),
+            other => panic!("expected a variable for {source:?}, got {other:?}"),
+        }
+    }
 }

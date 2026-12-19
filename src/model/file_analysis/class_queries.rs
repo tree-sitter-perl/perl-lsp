@@ -1503,7 +1503,7 @@ impl FileAnalysis {
                 continue;
             }
             match &r.kind {
-                RefKind::PackageRef | RefKind::FunctionCall | RefKind::ImportedName => {
+                RefKind::PackageRef | RefKind::FunctionCall | RefKind::ImportedName | RefKind::Bareword => {
                     spelled.insert(r.unqualified_target_name(self.names()).to_string());
                 }
                 RefKind::MethodCall { invocant, .. } | RefKind::FieldAccess { invocant, .. } => {

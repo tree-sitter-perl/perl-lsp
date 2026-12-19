@@ -2482,8 +2482,15 @@ impl Ref {
             | RefBinding::Receiver(_)
             | RefBinding::CallArgKey { .. }
             | RefBinding::CallValueKey { .. }
-            | RefBinding::ElementValueKey { .. } => None,
+            | RefBinding::ElementValueKey { .. }
+            | RefBinding::CurrentPackage => None,
         }
+    }
+
+    /// The site names its target without spelling it (`__PACKAGE__` for
+    /// the package it is written in): references list it, rename leaves it.
+    pub fn spells_no_name(&self) -> bool {
+        matches!(self.binding, Some(RefBinding::CurrentPackage))
     }
 
     /// The method whose receiver a spelled-receiver ref (`$this`) reads.
@@ -2557,7 +2564,7 @@ impl Ref {
     /// the constant table. `None` for a ref that names no free name.
     pub fn free_name_table(&self) -> Option<super::NameTable> {
         match self.kind {
-            RefKind::FunctionCall | RefKind::ImportedName => Some(super::NameTable::Function),
+            RefKind::FunctionCall | RefKind::ImportedName | RefKind::Bareword => Some(super::NameTable::Function),
             RefKind::Constant => Some(super::NameTable::Constant),
             _ => None,
         }
@@ -2704,9 +2711,10 @@ impl Ref {
             RefKind::FieldAccess { .. } => 7,
             RefKind::ImportedName => 8,
             RefKind::Constant => 9,
+            RefKind::Bareword => 10,
         };
         let (qual_kind, qual): (u8, Option<String>) = match &self.kind {
-            RefKind::FunctionCall | RefKind::ImportedName | RefKind::Constant => {
+            RefKind::FunctionCall | RefKind::ImportedName | RefKind::Constant | RefKind::Bareword => {
                 (1, self.resolved_package().map(str::to_string))
             }
             RefKind::MethodCall { .. } | RefKind::FieldAccess { .. } => (
@@ -3141,6 +3149,11 @@ pub enum RefBinding {
     /// query time (`FileAnalysis::deferred_hash_key_owner`). Kept at the
     /// END for bincode variant-index stability.
     ElementValueKey { element: crate::model::witnesses::RefIdx },
+    /// `PackageRef` written as `__PACKAGE__`: it names the package it is
+    /// written in without spelling it. Goto-def and references reach the
+    /// package; rename leaves the token (`SiteRewrite::Skip`). Kept at the
+    /// END for bincode variant-index stability.
+    CurrentPackage,
 }
 
 /// What kind of entity is being renamed — determines single-file vs cross-file scope.
@@ -3293,6 +3306,16 @@ pub enum RefKind {
     /// variable declaration answers it. Kept at the END for bincode
     /// variant-index stability.
     Constant,
+    /// A bare word in value position (`throw_io;`, `MAX_RETRIES`,
+    /// `Pkg::NAME`, `STDERR`), with no call syntax, pinned through
+    /// `Ref::binding` as `throw_io()` would be. Whether it calls anything
+    /// is resolution's answer: a word that calls nothing is a filehandle,
+    /// a class name or a string. A reader that wants calls asks
+    /// `FileAnalysis::resolved_kind`, which reads a calling word as the
+    /// `FunctionCall` it is; one that matches `FunctionCall` on the raw
+    /// kind never sees a word. Kept at the END for bincode variant-index
+    /// stability.
+    Bareword,
 }
 
 /// The receiver half of a member access, whatever the member's kind — the
