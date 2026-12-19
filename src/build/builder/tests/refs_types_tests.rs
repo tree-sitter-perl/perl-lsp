@@ -1302,6 +1302,22 @@ fn test_builtin_return_type_propagates() {
 }
 
 #[test]
+fn builtins_that_can_fail_return_maybe() {
+    // perlfunc: readlink fails, substr runs past the end, readline hits EOF,
+    // readdir runs out, pos has no match.
+    let maybe = |t| Some(InferredType::Optional(Box::new(t)));
+    for (src, want) in [
+        ("my $v = readlink('/x');\n$v;", maybe(InferredType::String)),
+        ("my $v = substr('ab', 5, 1);\n$v;", maybe(InferredType::String)),
+        ("my $v = readline(STDIN);\n$v;", maybe(InferredType::String)),
+        ("my $v = pos($s);\n$v;", maybe(InferredType::Numeric)),
+    ] {
+        let fa = build_fa(src);
+        assert_eq!(fa.inferred_type_via_bag("$v", Point::new(1, 0)), want, "{src}");
+    }
+}
+
+#[test]
 fn test_builtin_join_return_type() {
     let fa = build_fa("my $s = join(',', @arr);\n$s;");
     let ty = fa.inferred_type_via_bag("$s", Point::new(1, 0));
