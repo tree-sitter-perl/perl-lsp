@@ -4548,3 +4548,52 @@ fn a_constructed_value_is_each_arms_new_object() {
     let t = fa.sub_return_type_at_arity("t", None).expect("typed");
     assert_eq!(crate::model::file_analysis::format_type_shape(&t), "A|B");
 }
+
+/// `ref $x` of a value a loop writes, read inside the loop: the string
+/// spells the class the loop's value is once it is solved, not the class
+/// of whatever the loop held when the string was asked.
+#[test]
+fn a_ref_of_a_loop_value_spells_its_class() {
+    let fa = build_fa_from_source(
+        "package A;\nsub new { my $c = shift; bless {}, $c }\nsub walk {\n    my $x = A->new;\n    while (@_) {\n        my $class = ref $x;\n        $x = $class->new;\n    }\n    return $x;\n}\n1;\n",
+    );
+    let t = fa.inferred_type_via_bag("$class", Point::new(6, 8)).expect("typed");
+    match t {
+        InferredType::RefTagOf { names: Some(c), .. } => assert_eq!(c.class_name(), Some("A")),
+        other => panic!("not a tag naming A: {other:?}"),
+    }
+}
+
+/// A bare sigil completes Perl's own variables too (`perlvar`), in the forms
+/// that sigil takes them, as the built-in tier below the file's own: `$`
+/// offers `$_`, `$ENV{` and `$ARGV[`; `@` offers `@ARGV` and the slice
+/// `@ENV{`; a braced caret name keeps its braces. English.pm's aliases need
+/// `use English` and are not offered. A variable the file declares itself
+/// (`our @ISA`) is offered once, as the file's.
+#[test]
+fn bare_sigil_completes_runtime_variables_below_the_files_own() {
+    let fa = build_fa_from_source("package Kid;\nour @ISA = ('Base');\nmy $x = 1;\n");
+    let point = Point::new(2, 11);
+    let scalar = {
+        let declared = fa.complete_variables(point, '$');
+        let runtime = fa.complete_runtime_variables('$', &declared);
+        (declared, runtime)
+    };
+    let labels = |c: &[CompletionCandidate]| c.iter().map(|c| c.label.clone()).collect::<Vec<_>>();
+    let runtime = labels(&scalar.1);
+    for want in ["$_", "$0", "$1", "$!", "$@", "$ENV{}", "$ARGV[]", "$ARGV", "$+[]", "$+{}", "${^MATCH}", "$^W"] {
+        assert!(runtime.iter().any(|l| l == want), "{want} offered after $; got {runtime:?}");
+    }
+    assert!(!runtime.iter().any(|l| l == "$ERRNO"), "English aliases need use English; got {runtime:?}");
+    assert!(!runtime.iter().any(|l| l == "$ISA[]"), "the file's own @ISA is not offered twice; got {runtime:?}");
+    assert!(labels(&scalar.0).iter().any(|l| l == "$ISA[]"), "@ISA stays offered as the file's own");
+    assert!(scalar.1.iter().all(|c| c.sort_priority >= PRIORITY_BUILTIN), "runtime variables rank at the built-in tier");
+    let own = scalar.0.iter().find(|c| c.label == "$x").expect("$x offered");
+    assert!(own.sort_priority < PRIORITY_BUILTIN, "the file's own outrank Perl's");
+
+    let array = labels(&fa.complete_runtime_variables('@', &[]));
+    for want in ["@ARGV", "@_", "@INC", "@ENV{}"] {
+        assert!(array.iter().any(|l| l == want), "{want} offered after @; got {array:?}");
+    }
+    assert!(!array.iter().any(|l| l == "@0" || l == "@!"), "no scalar after @; got {array:?}");
+}
