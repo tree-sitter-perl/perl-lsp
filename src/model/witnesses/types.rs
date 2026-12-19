@@ -1670,6 +1670,12 @@ pub enum ProjectionStep {
         site: crate::model::file_analysis::Span,
         subject: Option<String>,
     },
+    /// A list operator over the base (`grep`, `sort`, `keys`, `x N`, ...,
+    /// [`InferredType::list_op`]); for `map` the base is the pair
+    /// `[list, pass]`. The term for a list op over a value the solver holds
+    /// by name. Kept at the END for bincode variant-index stability (bump
+    /// `EXTRACT_VERSION`).
+    List(crate::model::file_analysis::ListOp),
 }
 
 /// What a use needs of a value it treats as a reference
@@ -1728,7 +1734,7 @@ impl ProjectionStep {
     pub(super) fn reads_a_part(&self) -> bool {
         !matches!(
             self,
-            ProjectionStep::Defined | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::RefTag { .. }
+            ProjectionStep::Defined | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::RefTag { .. } | ProjectionStep::List(_)
         )
     }
 

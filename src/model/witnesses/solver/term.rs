@@ -700,6 +700,9 @@ fn proj_step(v: &Value) -> PStep {
     if let Some(r) = v.get("Reference") {
         return PStep::Reference(r.get("hash").and_then(|h| h.as_bool()).unwrap_or(false));
     }
+    if let Some(op) = v.get("List").and_then(|o| serde_json::from_value(o.clone()).ok()) {
+        return PStep::List(op);
+    }
     if v.get("RefTag").is_some() {
         return PStep::RefTag(v.to_string());
     }
