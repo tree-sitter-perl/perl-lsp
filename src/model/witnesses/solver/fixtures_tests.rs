@@ -374,3 +374,37 @@ fn a_ref_tag_spells_the_class_of_a_held_value() {
     );
     assert!(matches!(two.ref_tag(RefTagFn::Ref, site, None), InferredType::RefTagOf { names: None, .. }));
 }
+
+/// `my $n = { a => $v }; $n->{tail} = $n`: the value is the container the
+/// write lands in, which exists as its base does, so the write is laid at
+/// once and the slot reads the container exactly (`μ`), not no value.
+#[test]
+fn a_self_store_through_a_held_value_is_a_recursion() {
+    for label in ["aux1", "frame1"] {
+        let doc = serde_json::json!({
+            "ir_version": 2,
+            "path": "self-store",
+            "unknowns": [
+                { "id": 0, "scc": 0, "label": "aux0", "engine_known": false, "engine": null },
+                { "id": 1, "scc": 0, "label": label, "engine_known": false, "engine": null },
+            ],
+            "sccs": [{ "id": 0, "unknowns": [0, 1], "canonical_order": [0, 1], "heads": [] }],
+            "equations": [
+                { "x": 0, "term": { "extend": {
+                    "base": { "ty": { "HashWithKeys": { "form": 0, "keys": { "Def": [["a", "Numeric"]] }, "rest": null } } },
+                    "hops": [{ "Hash": "tail" }],
+                    "replaces": true,
+                    "value": { "x": 1 },
+                } } },
+                { "x": 1, "term": { "x": 0 } },
+            ],
+            "asks": [{ "key": "aux0", "x": 0, "engine": null }],
+        });
+        let o = ir::run(&doc, None).unwrap();
+        let got = o.answers.iter().find(|(k, _)| k == "aux0").and_then(|(_, t)| t.clone()).map(|t| t.to_json());
+        let got = got.expect("a value");
+        let tail = &got["HashWithKeys"]["keys"]["Def"][1];
+        assert_eq!(tail[0], "tail", "{label}: {got}");
+        assert!(tail[1].to_string().contains("RecVar") && !tail[1].to_string().contains("\"Open\""), "{label}: the slot is the container, exactly: {got}");
+    }
+}
