@@ -252,14 +252,14 @@
       "col": 0,
       "expect": {
         "all": [
-          "\"name\":\"content\",\"package\":\"Mojo::Message\",\"return_type\":\"Mojo::Content::Single\""
+          "\"name\":\"content\",\"package\":\"Mojo::Message\",\"return_type\":\"Mojo::Content::MultiPart|Mojo::Content::Single|…\""
         ],
         "none": [
           "\"name\":\"content\",\"package\":\"Mojo::Message\",\"params\":[\"$val\"]"
         ]
       },
       "status": "gold",
-      "note": "each Mojo `has` accessor appears ONCE in the outline (getter); the same-named fluent writer is hidden (hide_in_outline) but its arity-1 return witness survives."
+      "note": "each Mojo `has` accessor appears ONCE in the outline (getter); the same-named fluent writer is hidden (hide_in_outline) but its arity-1 return witness survives. The getter reads the slot: the default (Single), what the setter calls write (`$self->content($self->content->parse(..))` gives MultiPart), and `…` since any caller may set it."
     }
   ]
 }
