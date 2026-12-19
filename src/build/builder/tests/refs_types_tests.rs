@@ -502,6 +502,18 @@ fn an_escape_in_an_elsif_arm_comes_out_of_the_chain() {
     assert!(format_type_shape(&t).contains("HashRef"), "{}", format_type_shape(&t));
 }
 
+/// An `elsif` test reads the value entering the chain: a branch closing the
+/// arm before it (a modifier whose test uses the variable) holds its joins
+/// inside that arm.
+#[test]
+fn an_elsif_test_never_reads_the_arm_before_it() {
+    let src = "sub t { my ($i) = @_; my ($f, $b); if (ref($i)) { $f = $i->[0]; $b = 0 if ($i->[2]); } elsif (defined($i)) { $f = $i } return $f }\n";
+    let fa = build_fa(src);
+    let at = src.find("defined($i)").unwrap() + 8;
+    let i = fa.inferred_type_via_bag("$i", Point::new(0, at));
+    assert!(!i.as_ref().is_some_and(|t| crate::model::file_analysis::format_type_shape(t).contains("ArrayRef")), "{i:?}");
+}
+
 /// A builtin's other arguments run before its edit: `push @{$m->{a}},
 /// $m->{c}` reads `$m` as it was, not through the push it feeds.
 #[test]
