@@ -318,3 +318,24 @@ fn test_multibyte_pod_over_cap_does_not_panic() {
         assert!(md.starts_with("### NAME"), "pad={}: got: {}", pad, md);
     }
 }
+
+/// A section runs to the next heading of its level or higher, takes its
+/// subsections, skips index entries after the title, and is found even
+/// past a construct the POD grammar cannot read (`perlop`'s `C<<<EOF>`).
+#[test]
+fn extract_heading_section_reads_one_section_by_its_title() {
+    let pod = "=head1 DESCRIPTION\n\n\
+               C<<<EOF> breaks the grammar here.\n\n\
+               =head2 Compound Statements\nX<statement, compound> X<block>\n\n\
+               Intro text.\n\n\
+               =head3 Loops\n\nLoop text.\n\n\
+               =head2 Statement Modifiers\n\nModifier text.\n\n\
+               =head1 SEE ALSO\n\nElsewhere.\n";
+    let compound = extract_heading_section("Compound Statements", pod).expect("found");
+    assert!(compound.contains("Intro text.") && compound.contains("Loop text."), "{compound}");
+    assert!(!compound.contains("statement, compound") && !compound.contains("Modifier text."), "{compound}");
+    let modifiers = extract_heading_section("Statement Modifiers", pod).expect("found");
+    assert!(modifiers.contains("Modifier text.") && !modifiers.contains("Elsewhere."), "{modifiers}");
+    assert_eq!(extract_heading_section("Loop", pod), None, "a title matches whole");
+    assert_eq!(extract_heading_section("Missing", pod), None);
+}
