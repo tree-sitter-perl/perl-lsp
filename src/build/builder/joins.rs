@@ -393,12 +393,14 @@ impl<'a> Builder<'a> {
     /// language says does not come back (`die`, `exit`), whose call states
     /// how it ends on itself.
     fn gate_callee(&self, local: &HashMap<String, Vec<(SymbolId, Option<String>)>>, node: Node<'a>) -> bool {
-        if node.is(Kind::MethodCallExpression) {
+        // An indirect-object site may be a method call, which gates like
+        // one written with an arrow.
+        if node.is(Kind::MethodCallExpression) || self.indirect_reading(node).is_some() {
             return true;
         }
         let name = match node.kind_of() {
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
-                if !self.is_bless_call(node) && self.indirect_method_call(node).is_none() =>
+                if !self.is_bless_call(node) =>
             {
                 self.forward_callee_name(node)
             }

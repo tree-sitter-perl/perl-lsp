@@ -1825,3 +1825,41 @@ sub k {
 "#;
     assert!(deref_shape_diags(src).is_empty(), "{:?}", deref_shape_diags(src));
 }
+
+/// `new Form::Thing(1)` inside a class with its own `new`, under a bare
+/// `use`: Perl reads a method call where `Form::Thing` is a package, which
+/// only the index knows, and the call `new(Form::Thing(1))` where a `use`
+/// exported a sub named like the class.
+#[test]
+fn an_indirect_site_only_the_index_reads_takes_the_reading_it_decides() {
+    let src = r#"
+package Page;
+use Lib;
+sub new {
+    my $form = new Form::Thing(1);
+    $form->set_input(2);
+    my $gadget = new Gizmo(3);
+    $gadget->set_input(4);
+    return bless {}, shift;
+}
+1;
+"#;
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.insert_cache("Form::Thing", Some(cached_class("Form::Thing", &["new", "set_input"])));
+    idx.insert_cache(
+        "Lib",
+        Some(std::sync::Arc::new(crate::index::module_index::CachedModule::new(
+            crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from("/fake/Lib.pm")),
+            std::sync::Arc::new(parse_analysis(
+                "package Lib;\nuse Exporter 'import';\nour @EXPORT = qw(Gizmo);\nsub Gizmo { 1 }\n1;\n",
+            )),
+        ))),
+    );
+    let opts = DiagnosticOptions { unresolved_method_cross_file: true, ..Default::default() };
+    let lines: Vec<u32> = collect_diagnostics(&parse_analysis(src), &idx, opts)
+        .into_iter()
+        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unresolved-method"))
+        .map(|d| d.range.start.line)
+        .collect();
+    assert_eq!(lines, [7], "only `$gadget`, which `new(Gizmo(3))` makes a Page: {lines:?}");
+}
