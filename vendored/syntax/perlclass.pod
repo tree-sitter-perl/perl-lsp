@@ -1,0 +1,196 @@
+=pod
+
+=head2 class
+
+    class NAME BLOCK
+
+    class NAME VERSION BLOCK
+
+    class NAME VERSION : ATTRIBUTES... BLOCK
+
+    class NAME;
+
+    class NAME VERSION;
+
+    class NAME VERSION : ATTRIBUTES...;
+
+The C<class> keyword declares a new package (see L<perlmod/Packages>) that is
+intended to be a class. All other keywords from the C<class> feature should be
+used within the scope of this declaration.
+
+    class WithVersion 1.000 {
+        # class definition goes here
+    }
+
+Classes can be declared in either block or statement syntax. If a block is
+used, the body of the block contains the implementation of the class. If the
+statement form is used, the remainder of the current scope or file is used up
+until the next C<class> or C<package> statement.
+
+A C<class> declaration can optionally have a version number, similar to the
+C<package> keyword. It can also optionally have attributes. If both are
+specified, the version number must come first, before the attributes.
+
+C<class> and C<package> declarations are similar, but classes automatically get
+a constructor named C<new> - you don't have to (and should not) write one.
+Additionally, in the class BLOCK you are allowed to declare fields and methods.
+
+
+=head2 field
+
+    field VARIABLE_NAME;
+
+    field VARIABLE_NAME = EXPR;
+
+    field VARIABLE_NAME : ATTRIBUTES;
+
+    field VARIABLE_NAME : ATTRIBUTES = EXPR;
+
+Fields are variables that are visible in the scope of the class - more
+specifically within L</method> and L<ADJUST|/Adjustment> blocks. Each class
+instance gets its own storage of fields, independent of other instances.
+
+A field behaves like a normal lexically scoped variable. It has a sigil and is
+private to the class (though creation of an accessor method will make it
+accessible from the outside). The main difference is that different instances
+access different values in the same scope.
+
+    class WithFields {
+        field $scalar = 42;
+        field @array  = qw(this is just an array);
+        field %hash   = (species => 'Martian', planet => 'Mars');
+    }
+
+Fields may optionally have initializing expressions. If present, the expression
+will be evaluated within the constructor of each object instance. During each
+evaluation, the expression can use the value of any previously-set field, as
+well as any other variables in scope.
+
+    class WithACounter {
+        my $next_count = 1;
+        field $count = $next_count++;
+    }
+
+When combined with the C<:param> field attribute, the defaulting expression can
+use any of the C<=>, C<//=> or C<||=> operators. Expressions using C<=> will
+apply whenever the caller did not pass the corresponding parameter to the
+constructor at all. Expressions using C<//=> will also apply if the caller did
+pass the parameter but the value was undefined, and expressions using C<||=>
+will apply if the value was false.
+
+During a field initializing expression, the instance is not yet constructed
+and so the C<$self> lexical is not available.  However, the special
+C<__CLASS__> token may be used to obtain the name of the class being
+constructed, for example in order to invoke class methods on it to help in
+constructing values for fields.
+
+    class WithCustomField {
+        use constant DEFAULT_X => 10;
+        field $x = __CLASS__->DEFAULT_X;
+    }
+
+This allows subclasses to override the method with different behaviour.
+
+    class DifferentCustomField :isa(WithCustomField) {
+        sub DEFAULT_X { rand > 0.5 ? 20 : 30 }
+    }
+
+When an instance of C<DifferentCustomField> is constructed, the C<__CLASS__>
+expression in the base will yield the correct class name, and so invoke this
+overridden method instead.
+
+
+=head2 method
+
+    method METHOD_NAME SIGNATURE BLOCK
+
+    method METHOD_NAME BLOCK
+
+    method SIGNATURE BLOCK
+
+    method BLOCK
+
+Methods are subroutines intended to be called in the context of class objects.
+
+A variable named C<$self> populated with the current object instance will
+automatically be created in the lexical scope of C<method>.
+
+Methods always act as if C<use feature 'signatures'> is in effect, but C<$self>
+will not appear in the arguments list as far as the signature is concerned.
+
+    class WithMethods {
+        field $greetings;
+
+        ADJUST {
+            $greetings = "Hello";
+        }
+
+        method greet($name = "someone") {
+            say "$greetings, $name";
+        }
+    }
+
+Just like regular subroutines, methods I<can> be anonymous:
+
+    class AnonMethodFactory {
+
+        method get_anon_method {
+            return method {
+                return 'this is an anonymous method';
+            };
+        }
+    }
+
+Methods can also be declared as lexical subroutines, using the C<my> prefix.
+This creates a subroutine that is lexically visible within the current scope,
+but does not appear in the symbol table.  The effect is that of a I<private>
+method; one that can be called from within the class's own code, but not from
+outside.
+
+To invoke these lexical subroutines as methods, it is best to use the
+C<< ->& >> operator.  This bypasses method lookup by name, and directly
+invokes a lexical subroutine as if it was a method.
+
+    class LexicalMethod {
+        my method abc ($x, $y) {
+            say "Internal method abc invoked with x=$x y=$y";
+        }
+
+        method xyz {
+            $self->&abc("x", "y");
+        }
+    }
+
+    # The `abc` method is not visible from here
+
+
+=head2 Adjustment
+
+Object adjustment is a way to run arbitrary user-defined code during object
+construction. This is done by placing code in C<ADJUST> blocks. Every time an
+object is constructed, its C<ADJUST> blocks are executed (in the order in which
+they are declared).
+
+    class WellAdjusted {
+        field $x :param;
+        ADJUST {
+            say "Hello!";
+        }
+        ADJUST {
+            say "x = $x";
+        }
+    }
+
+    my $object = WellAdjusted->new(x => 42);
+    # Output:
+    #   Hello!
+    #   x = 42
+
+C<ADJUST> blocks are syntactically similar to L<C<BEGIN> or C<INIT>
+blocks|perlmod/BEGIN, UNITCHECK, CHECK, INIT and END>, which only run once.
+However, C<ADJUST> blocks, like methods, have access to C<$self> (a lexical
+variable holding the object being constructed) as well as all object fields
+created up to that point.
+
+
+=cut

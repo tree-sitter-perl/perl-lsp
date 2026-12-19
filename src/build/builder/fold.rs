@@ -1190,8 +1190,10 @@ impl<'a> Builder<'a> {
             // keyword whose names a plugin places is the installing module's
             // callable (`has x => (is => 'ro')` passes Moo's `has` its `is`).
             let at = self.import_scope_at(self.refs[call].span.start);
-            let keyword = self.imports.keyword_import(at, &name);
-            let granted = keyword.filter(|k| pinned.is_none() && k.names_at.is_some()).and_then(|k| Some((k.module.clone()?, k.names_at)));
+            let keyword = self.imports.keyword(at, &name);
+            let granted = keyword
+                .filter(|(_, k)| pinned.is_none() && k.names_at.is_some())
+                .map(|(module, k)| (module.to_string(), k.names_at));
             let stated = granted.as_ref().and_then(|(_, at)| *at);
             let package = pinned.or_else(|| granted.map(|(module, _)| module)).or(here);
             let framework = crate::model::builtins::is_builtin(&name)
