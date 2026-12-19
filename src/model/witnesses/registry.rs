@@ -4436,10 +4436,8 @@ impl ReducerRegistry {
             }
         }
         if let Some(ladder) = &ladder {
-            if let Some(found) = self.class_fallback(bag, q, state, ladder) {
-                return found;
-            }
-            // THE presence check. Nothing up the walk typed the member, but
+            // THE presence check, what this frame answers when the ladder
+            // answers nothing. Nothing up the walk typed the member, but
             // this class holds it (a declaration, a write): it exists, so the
             // answer is `Unknown`, not the silence that would read as absent.
             // A read site stops at the namespace that answers
@@ -4451,12 +4449,32 @@ impl ReducerRegistry {
             // that cycle, which the frame it started from folds.
             // A write filed by key whose object is this class's is held
             // here too (`owned_slot_writes`).
-            let held = !bag.for_attachment(q.attachment).is_empty() || !self.owned_slot_writes(bag, q, state).is_empty();
-            if !ladder.untyped_settles && held {
-                let complete = state.low_cut >= pos;
-                // What the local fold knew of it stands (`X | …`).
-                let open = matches!(v, ReducedValue::Type(InferredType::Open(_)));
-                return if complete && !open { ReducedValue::Type(InferredType::Unknown) } else { v };
+            let presence = |state: &mut QueryState, v: &ReducedValue| {
+                let held = !bag.for_attachment(q.attachment).is_empty() || !self.owned_slot_writes(bag, q, state).is_empty();
+                (!ladder.untyped_settles && held).then(|| {
+                    let complete = state.low_cut >= pos;
+                    // What the local fold knew of it stands (`X | …`).
+                    let open = matches!(v, ReducedValue::Type(InferredType::Open(_)));
+                    if complete && !open { ReducedValue::Type(InferredType::Unknown) } else { v.clone() }
+                })
+            };
+            // A residual run leaves the ladder to the reader: what this frame
+            // answers when the ladder answers nothing goes with the exit, as
+            // reading the file would keep it. The run walks no rung, so what
+            // the check reads of the path is what it reads after the walk.
+            let residual = q.context.is_some_and(|c| c.index.answering().is_none() && c.index.holds_exits()) && ladder.cross_file;
+            let otherwise = residual
+                .then(|| presence(state, &v))
+                .flatten()
+                .and_then(|r| match r {
+                    ReducedValue::Type(t) => Some(t),
+                    ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                });
+            if let Some(found) = self.class_fallback(bag, q, state, ladder, otherwise) {
+                return found;
+            }
+            if let Some(answer) = presence(state, &v) {
+                return answer;
             }
         }
 
@@ -4668,6 +4686,7 @@ impl ReducerRegistry {
         q: &ReducerQuery,
         state: &mut QueryState,
         ladder: &ClassLadder,
+        otherwise: Option<InferredType>,
     ) -> Option<ReducedValue> {
         let ctx = q.context?;
         let mut rungs = RungAnswers::default();
@@ -4692,7 +4711,7 @@ impl ReducerRegistry {
                         att => super::solver::engine::Question::Read(att.clone()),
                     };
                     let demand = super::reducers::Handed { demand: q.keyed().demand, forwarded: true };
-                    return Some(ReducedValue::Type(hold_exit(question, q.receiver().clone(), q.args().passed_values(), demand)));
+                    return Some(ReducedValue::Type(hold_exit(question, q.receiver().clone(), q.args().passed_values(), demand, otherwise)));
                 }
                 // Index-less (a Surface projection, a hand-built FA): the
                 // candidates are an exit of the chase, nameable iff a key
@@ -5902,7 +5921,7 @@ impl ReducerRegistry {
             });
             match self.reduce_materialized(&materialized, &base_q) {
                 ReducedValue::None => ClassLadder::of(q.attachment)
-                    .and_then(|ladder| state.in_opaque_frame(|state| self.class_fallback(bag, &base_q, state, &ladder))),
+                    .and_then(|ladder| state.in_opaque_frame(|state| self.class_fallback(bag, &base_q, state, &ladder, None))),
                 v => Some(v),
             }
         });
@@ -7392,7 +7411,7 @@ impl ReducerRegistry {
             if exit {
                 super::solver::engine::forget_aux(&[*pass]);
                 let question = super::solver::engine::Question::Call(callee.clone());
-                return Some(hold_exit(question, recv, arg_types, demand));
+                return Some(hold_exit(question, recv, arg_types, demand, None));
             }
         }
         let found = match callee {
@@ -7497,7 +7516,7 @@ impl ReducerRegistry {
                 let question = super::solver::engine::Question::Call(super::Callee::Function {
                     name: name.to_string(), local: None, member_of: None, constructs: None, fallback: fallback.map(Into::into),
                 });
-                return Some(hold_exit(question, receiver, args.clone(), demand));
+                return Some(hold_exit(question, receiver, args.clone(), demand, None));
             }
             state.note_exit(super::Exit::Free {
                 name: name.to_string(),
@@ -8656,7 +8675,7 @@ impl ReducerRegistry {
                             Err(_) => continue,
                         }
                     }
-                    eng::AuxOp::Ask(ask) if ask.args.iter().all(|a| a.passes_named().is_empty()) => {
+                    eng::AuxOp::Ask(ask) if ask.args.iter().chain(&ask.otherwise).all(|a| a.passes_named().is_empty()) => {
                         let recv = ask.on_receiver.then(|| a.base.clone());
                         let answer = match &ask.question {
                             eng::Question::Call(callee) => self.dispatch_invoke(bag, q, state, Point::new(0, 0), callee, recv, ask.args.clone(), ask.exact, ask.demand),
@@ -8675,7 +8694,9 @@ impl ReducerRegistry {
                                 }
                             }
                         };
-                        match answer {
+                        // The index answering nothing leaves the file's own
+                        // value of the key (`AskCall::otherwise`).
+                        match answer.or_else(|| ask.otherwise.clone()) {
                             Some(v) => v,
                             None => {
                                 none_now.push(k);
@@ -9049,8 +9070,14 @@ impl ReducerRegistry {
 /// An exit of a chase whose index holds its exits (`IndexReads::residual`):
 /// the question, held as an unknown of the answer's system, with the
 /// receiver it carries as the unknown's base.
-fn hold_exit(question: super::solver::engine::Question, receiver: Option<InferredType>, args: super::reducers::PassedArgs, demand: super::reducers::Handed) -> InferredType {
-    let call = super::solver::engine::AskCall { question, args, exact: true, demand, on_receiver: receiver.is_some(), answer: None };
+fn hold_exit(
+    question: super::solver::engine::Question,
+    receiver: Option<InferredType>,
+    args: super::reducers::PassedArgs,
+    demand: super::reducers::Handed,
+    otherwise: Option<InferredType>,
+) -> InferredType {
+    let call = super::solver::engine::AskCall { question, args, exact: true, demand, on_receiver: receiver.is_some(), answer: None, otherwise };
     super::solver::engine::mint_aux(receiver.unwrap_or(InferredType::Unknown), super::solver::engine::AuxOp::Ask(Box::new(call)))
 }
 

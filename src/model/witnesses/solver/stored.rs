@@ -41,7 +41,7 @@ pub enum StoredOp {
     Relay { writes: Vec<(Vec<WriteKey>, Option<InferredType>)> },
     Project(ProjectionStep),
     Reference { hash: bool },
-    Ask { question: StoredQuestion, args: StoredArgs, exact: bool, demand: StoredDemand, on_receiver: bool },
+    Ask { question: StoredQuestion, args: StoredArgs, exact: bool, demand: StoredDemand, on_receiver: bool, otherwise: Option<InferredType> },
     /// A frame whose system reads the receiver or an argument: its body
     /// (the equation's `base`), solved once they are bound.
     Frame,
@@ -230,7 +230,14 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
                     Question::Stated(re) if re.stands_alone() => StoredQuestion::Stated(re),
                     Question::Stated(_) => return Err(Unstorable::Stated),
                 };
-                StoredOp::Ask { question, args: args(&ask.args)?, exact: ask.exact, demand: demand_of(ask.demand), on_receiver: ask.on_receiver }
+                StoredOp::Ask {
+                    question,
+                    args: args(&ask.args)?,
+                    exact: ask.exact,
+                    demand: demand_of(ask.demand),
+                    on_receiver: ask.on_receiver,
+                    otherwise: ask.otherwise.as_ref().map(&to_local).transpose()?,
+                }
             }
         };
         eqs.push(StoredEq { base: to_local(&base)?, op });
@@ -265,7 +272,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
             StoredOp::Relay { writes } => AuxOp::Relay { writes: writes.iter().map(|(hops, v)| (hops.clone(), v.as_ref().map(read))).collect() },
             StoredOp::Project(step) => AuxOp::Project(step.clone()),
             StoredOp::Reference { hash } => AuxOp::Reference { hash: *hash },
-            StoredOp::Ask { question, args: a, exact, demand, on_receiver } => AuxOp::Ask(Box::new(AskCall {
+            StoredOp::Ask { question, args: a, exact, demand, on_receiver, otherwise } => AuxOp::Ask(Box::new(AskCall {
                 question: match question {
                     StoredQuestion::Call(c) => Question::Call(c.clone()),
                     StoredQuestion::Read(att) => Question::Read(att.clone()),
@@ -276,6 +283,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
                 demand: handed(*demand),
                 on_receiver: *on_receiver,
                 answer: None,
+                otherwise: otherwise.as_ref().map(read),
             })),
         };
         engine::set_aux(*name, Aux { base: read(&eq.base), op });

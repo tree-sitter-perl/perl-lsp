@@ -1889,6 +1889,7 @@ impl WitnessReducer for ReturnExprReducer {
                 demand: Handed { demand: q.keyed().demand, forwarded: false },
                 on_receiver: q.receiver().is_some(),
                 answer: None,
+                otherwise: None,
             };
             let base = q.receiver().clone().unwrap_or(InferredType::Unknown);
             return ReducedValue::Type(super::solver::engine::mint_aux(base, super::solver::engine::AuxOp::Ask(Box::new(call))));

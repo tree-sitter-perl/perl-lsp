@@ -3458,6 +3458,31 @@ fn a_self_store_after_loop_writes_answers_with_rows_on() {
     }
 }
 
+/// A slot another file's sub writes from its parameter (`set_child`'s
+/// `$s->{child} = $v`) reads open at a reader of the slot, through a stored
+/// row as through the file: the class written elsewhere stays beside it.
+#[test]
+fn a_slot_written_from_a_parameter_reads_open_with_rows_on() {
+    let xb = parse_source_to_cached(
+        "package XB;\nsub new { my ($c, %a) = @_; return bless { %a }, $c }\nsub init_obj { my ($self) = @_; $self->{child} = XB->new; return $self }\nsub set_child { my ($s, $v) = @_; $s->{child} = $v; return $s }\n1;\n",
+        "XB",
+    );
+    for rows in [false, true] {
+        let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
+        let idx = if rows { index_keeping_rows_in(Arc::clone(&kept)) } else { ModuleIndex::new_for_test() };
+        idx.register_workspace_module(xb.path.to_path_buf(), Arc::clone(&xb.analysis));
+        let src = "use XB;\nmy $o = XB->new; XB::init_obj($o); my $p = $o->{child};\n1;\n";
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let fa = crate::build::builder::build(&tree, src.as_bytes());
+        for _ in 0..2 {
+            let t = fa.inferred_type_via_bag_ctx("$p", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
+            assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName("XB".into())))), "rows {rows}");
+        }
+    }
+}
+
 /// A plugin's contract over the receiver (dbic.rhai: `all` in list demand
 /// is `ListOf(RowOf(Receiver))`) is kept in the row as the contract, never
 /// applied to the free receiver, and the reader applies it to the receiver

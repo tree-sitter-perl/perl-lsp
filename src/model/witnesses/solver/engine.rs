@@ -93,6 +93,11 @@ pub struct AskCall {
     /// Whether the question carries a receiver (the aux's base).
     pub on_receiver: bool,
     pub answer: Option<InferredType>,
+    /// What the asking frame answers when the reader's index answers the
+    /// question nothing: the file's own value of the key, which the reader's
+    /// answer stands in for when it has one, as the class ladder's answer
+    /// stands in for the local one when the file is read.
+    pub otherwise: Option<InferredType>,
 }
 
 /// What an exit asks: a call the index dispatches, or an attachment it reads.
@@ -371,6 +376,7 @@ fn aux_names(a: &Aux) -> Vec<u32> {
         AuxOp::Ask(ask) => {
             n.extend(ask.args.iter().flat_map(InferredType::passes_named));
             n.extend(ask.answer.iter().flat_map(InferredType::passes_named));
+            n.extend(ask.otherwise.iter().flat_map(InferredType::passes_named));
         }
         AuxOp::Relay { writes } => n.extend(writes.iter().filter_map(|(_, v)| v.as_ref()).flat_map(InferredType::passes_named)),
         AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
@@ -476,6 +482,7 @@ pub fn rewrite_system(t: &InferredType, post: &dyn Fn(&InferredType) -> Option<I
                     AuxOp::Ask(ask) => {
                         ask.args.iter_mut().for_each(|v| *v = read(v));
                         ask.answer.iter_mut().for_each(|v| *v = read(v));
+                        ask.otherwise.iter_mut().for_each(|v| *v = read(v));
                     }
                     AuxOp::Relay { writes } => writes.iter_mut().filter_map(|(_, v)| v.as_mut()).for_each(|v| *v = read(v)),
                     AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
@@ -555,6 +562,7 @@ pub fn system_sends(name: u32, body: &InferredType) -> (Vec<(u32, SendCall)>, Re
                 AuxOp::Ask(ask) => {
                     ask.args.iter().for_each(|t| receivers_in(t, &mut receivers));
                     ask.answer.iter().for_each(|t| receivers_in(t, &mut receivers));
+                    ask.otherwise.iter().for_each(|t| receivers_in(t, &mut receivers));
                 }
                 AuxOp::Relay { writes } => writes.iter().filter_map(|(_, v)| v.as_ref()).for_each(|v| receivers_in(v, &mut receivers)),
                 AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
@@ -642,9 +650,10 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
                     terms.extend(cases.iter_mut().filter_map(|(_, t)| t.as_mut()));
                 }
                 AuxOp::Ask(ask) => {
-                    let AskCall { args, answer, .. } = &mut **ask;
+                    let AskCall { args, answer, otherwise, .. } = &mut **ask;
                     terms.extend(args.iter_mut());
                     terms.extend(answer.iter_mut());
+                    terms.extend(otherwise.iter_mut());
                 }
                 AuxOp::Relay { writes } => terms.extend(writes.iter_mut().filter_map(|(_, v)| v.as_mut())),
                 AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
