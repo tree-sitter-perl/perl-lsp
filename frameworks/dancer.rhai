@@ -7,8 +7,8 @@
 //
 // Strategy mirrors mojo-lite's `on_use` pattern:
 //
-//   * Every keyword gets a `FrameworkImport` so the diagnostic filter
-//     drops FunctionCall refs that match.
+//   * Every keyword lands as an `Import` row of keywords for the `use`d
+//     module, so a call of it binds like any imported name.
 //
 //   * High-value keywords that return typed objects get a synthesized
 //     `Symbol` with `return_type` so chain calls resolve:
@@ -180,12 +180,20 @@ fn on_use(ctx) {
 
     let out = [];
 
-    // Suppress unresolved-function diagnostics for every DSL keyword.
-    // This is the primary deliverable — without these, every `get`,
-    // `param`, `debug`, etc. fires a noise diagnostic.
+    // Every DSL keyword binds as an import of the `use`d module, with no
+    // producer sub behind it. This is the primary deliverable — without
+    // these, every `get`, `param`, `debug`, etc. fires a noise diagnostic.
+    let keywords = [];
     for kw in all_keywords() {
-        out += #{ FrameworkImport: #{ keyword: kw } };
+        keywords += #{ local_name: kw, keyword: true };
     }
+    out += #{
+        Import: #{
+            module_name: m,
+            imported_symbols: keywords,
+            span: ctx.span,
+        }
+    };
 
     // For high-value keywords, synthesize a Sub symbol with a declared
     // return type so `request->...`, `app->...`, `session->...` chains
