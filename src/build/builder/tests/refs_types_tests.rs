@@ -1203,11 +1203,15 @@ fn test_string_comparison_infers_string() {
     );
 }
 
+/// An increment writes its scalar: past it the scalar holds the number the
+/// operator makes, whatever it held.
 #[test]
 fn test_increment_infers_numeric() {
     let fa = build_fa("my $x = f();\n$x++;\nmy $z;");
     let ty = fa.inferred_type_via_bag("$x", Point::new(2, 0));
-    assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::Numeric))));
+    assert_eq!(ty, Some(InferredType::Numeric));
+    let fa = build_fa("my $x;\n$x++;\nmy $z;");
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(2, 0)), Some(InferredType::Numeric));
 }
 
 #[test]
@@ -1221,7 +1225,7 @@ fn test_regex_match_infers_string() {
 fn test_preinc_infers_numeric() {
     let fa = build_fa("my $x = f();\n++$x;\nmy $z;");
     let ty = fa.inferred_type_via_bag("$x", Point::new(2, 0));
-    assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::Numeric))));
+    assert_eq!(ty, Some(InferredType::Numeric));
 }
 
 #[test]
@@ -1295,6 +1299,22 @@ fn test_builtin_return_type_propagates() {
         Some(InferredType::Numeric),
         "time() should return Numeric"
     );
+}
+
+#[test]
+fn builtins_that_can_fail_return_maybe() {
+    // perlfunc: readlink fails, substr runs past the end, readline hits EOF,
+    // readdir runs out, pos has no match.
+    let maybe = |t| Some(InferredType::Optional(Box::new(t)));
+    for (src, want) in [
+        ("my $v = readlink('/x');\n$v;", maybe(InferredType::String)),
+        ("my $v = substr('ab', 5, 1);\n$v;", maybe(InferredType::String)),
+        ("my $v = readline(STDIN);\n$v;", maybe(InferredType::String)),
+        ("my $v = pos($s);\n$v;", maybe(InferredType::Numeric)),
+    ] {
+        let fa = build_fa(src);
+        assert_eq!(fa.inferred_type_via_bag("$v", Point::new(1, 0)), want, "{src}");
+    }
 }
 
 #[test]
