@@ -584,6 +584,8 @@ fn build_pass(
         tag_narrowings: Vec::new(),
         ref_tag_sites: Vec::new(),
         pending_narrowings: Vec::new(),
+        walk_clock: 0,
+        narrowing_at: None,
         partition_guards: Vec::new(),
         place_disturbances: None,
         untaken_proofs: Vec::new(),

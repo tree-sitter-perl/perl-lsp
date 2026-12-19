@@ -454,6 +454,18 @@ pub(crate) fn scalar_edit_target(node: Node) -> Option<Node> {
     node.field(Field::Operand).filter(|o| o.is(Kind::Scalar))
 }
 
+/// The one scalar an assignment stores (`$x = …`, `my $x = …`, `$h{k} = …`),
+/// whose new value is the assignment's own value. `None` for any other
+/// node and for a list assignment (`my ($x) = …`, `($a, $b) = …`).
+pub(crate) fn scalar_assign_target(node: Node) -> Option<Node> {
+    if !node.is(Kind::AssignmentExpression) {
+        return None;
+    }
+    let left = node.field(Field::Left)?;
+    let target = if left.is(Kind::VariableDeclaration) { left.field(Field::Variable)? } else { left };
+    matches!(target.kind_of(), Kind::Scalar | Kind::HashElementExpression | Kind::ArrayElementExpression).then_some(target)
+}
+
 /// The operator of an `assignment_expression`. `None` for any other kind, or
 /// an operator this table doesn't know.
 pub(crate) fn assign_op(node: Node) -> Option<AssignOp> {

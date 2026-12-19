@@ -687,6 +687,34 @@ sub use_it {
 }
 
 #[test]
+fn an_assignment_tested_for_truth_narrows_what_it_wrote() {
+    // The test reads the value the assignment stored: where it held, the
+    // scalar it wrote is defined, a `my` declared in the test included.
+    let src = r#"
+package Foo;
+sub new { return rand() ? bless({}, shift) : undef }
+sub name { "foo" }
+package P;
+sub use_it {
+    my $l = Foo->new or die;
+    $l->name;
+    my $m;
+    $m = Foo->new or die;
+    $m->name;
+    (my $n = Foo->new) || die;
+    $n->name;
+    if (my $p = Foo->new) { $p->name }
+    my $q = Foo->new;
+    $q->name;
+}
+1;
+"#;
+    let diags = optional_deref_diags(src);
+    let messages: Vec<&String> = diags.iter().map(|d| &d.message).collect();
+    assert!(messages.len() == 1 && messages[0].contains("'$q'"), "only the untested `$q` warns: {messages:?}");
+}
+
+#[test]
 fn d2_quick_fix_inserts_defined_guard() {
     let analysis = parse_analysis(OPTIONAL_SRC);
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
