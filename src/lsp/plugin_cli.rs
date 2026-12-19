@@ -223,7 +223,7 @@ fn diff_emissions(baseline: &FileAnalysis, with_plugin: &FileAnalysis, plugin_id
 
     // framework keywords — set of strings, simple diff.
     let keywords = |fa: &FileAnalysis| -> std::collections::BTreeSet<String> {
-        fa.imports.keywords_as_written().iter().map(|k| k.keyword.clone()).collect()
+        fa.imports.keyword_names_as_written().map(str::to_string).collect()
     };
     let baseline_keywords = keywords(baseline);
     let keywords_added: Vec<String> =

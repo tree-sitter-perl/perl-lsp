@@ -47,9 +47,10 @@ fn triggers() {
 //     Sub symbols — `app` typed as Mojolicious so the `app->routes` chain
 //     starts with intelligence; `group` bare.
 //
-//   * Every verb also emits `FrameworkImport` so the unresolved-function
-//     diagnostic skips them regardless of whether the real source module
-//     is resolved cross-file yet.
+//   * Every verb is also a keyword of Mojolicious::Lite's `use`: the
+//     framework reads its arguments, and it binds whether or not the real
+//     source module is resolved cross-file yet. That row goes LAST, so the
+//     forwarding rows above answer hover and gd first.
 
 // The lite topic-route DSL: file-level verbs whose `->to('#action')`
 // partials inherit the controller the nearest `under(...)->to('ctrl#…')`
@@ -95,7 +96,6 @@ fn on_use(ctx) {
     // `app` — no real sub to link to; monkey-patched `sub { $app }`.
     // Typed Sub is the one acknowledged stub; downstream chain flow
     // (`app->routes->get->to`) depends on this return type.
-    out += #{ FrameworkImport: #{ keyword: "app" } };
     out += #{
         Symbol: #{
             name: "app",
@@ -116,7 +116,6 @@ fn on_use(ctx) {
     };
 
     // `group` — control-flow block. No corresponding method.
-    out += #{ FrameworkImport: #{ keyword: "group" } };
     out += #{
         Symbol: #{
             name: "group",
@@ -141,13 +140,14 @@ fn on_use(ctx) {
         "get", "post", "put", "patch", "options", "any",
         "under", "websocket",
     ];
+    let keywords = [#{ local_name: "app", keyword: true }, #{ local_name: "group", keyword: true }];
     let route_imports = [];
     for v in route_same_name_verbs {
-        out += #{ FrameworkImport: #{ keyword: v } };
+        keywords += #{ local_name: v, keyword: true };
         route_imports += #{ local_name: v };
     }
     // `del` is the rename: local `del` → remote `delete` on Route.
-    out += #{ FrameworkImport: #{ keyword: "del" } };
+    keywords += #{ local_name: "del", keyword: true };
     route_imports += #{ local_name: "del", remote_name: "delete" };
 
     out += #{
@@ -163,13 +163,21 @@ fn on_use(ctx) {
     let mojo_verbs = ["helper", "hook", "plugin"];
     let mojo_imports = [];
     for v in mojo_verbs {
-        out += #{ FrameworkImport: #{ keyword: v } };
+        keywords += #{ local_name: v, keyword: true };
         mojo_imports += #{ local_name: v };
     }
     out += #{
         Import: #{
             module_name: "Mojolicious",
             imported_symbols: mojo_imports,
+            span: ctx.span,
+        }
+    };
+
+    out += #{
+        Import: #{
+            module_name: ctx.module_name,
+            imported_symbols: keywords,
             span: ctx.span,
         }
     };
