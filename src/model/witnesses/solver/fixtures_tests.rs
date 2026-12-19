@@ -243,6 +243,9 @@ fn engine_types_round_trip_through_the_solver() {
         r#"{"Open":{"Sequence":{"form":0,"layout":[1,0],"slots":{"Def":["Numeric","String"]}}}}"#,
         r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Numeric"}]]},"rest":{"key":"String","value":"String"}}}"#,
         r#"{"Union":["Numeric",{"ClassName":"Foo"}]}"#,
+        // a class and a key named like the solver's top keep their names
+        r#"{"ClassName":"Top"}"#,
+        r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["Top","Numeric"]]},"rest":null}}"#,
     ] {
         let t: InferredType = serde_json::from_str(j).unwrap();
         let back = ty::Ty::of_inferred(&t).and_then(|x| x.to_inferred());
@@ -436,6 +439,42 @@ fn a_self_store_through_later_writes_is_a_recursion() {
                 "replaces": true,
                 "value": { "x": 0 },
             } } },
+        ],
+        "asks": [{ "key": "frame0", "x": 0, "engine": null }],
+    });
+    let o = ir::run(&doc, None).unwrap();
+    let got = o.answers.iter().find(|(k, _)| k == "frame0").and_then(|(_, t)| t.clone()).map(|t| t.to_json());
+    let got = got.expect("a value");
+    assert!(got.to_string().contains("twig") && got.to_string().contains("RecVar"), "{got}");
+}
+
+/// XML::Twig's `new` as its stored row spells it: the value stored is the
+/// frame's answer, a join of guard steps (`Admits`) over the container and
+/// a later write onto it. A narrowing of the container is still the
+/// container, so the store is laid and reads μ.
+#[test]
+fn a_self_store_through_a_guard_step_is_a_recursion() {
+    let admits = |x: u32| serde_json::json!({ "project": { "base": { "x": x }, "step": { "Admits": { "rep": "Hash", "strings": false, "undef": "Vivifies", "objects": true } } } });
+    let doc = serde_json::json!({
+        "ir_version": 2,
+        "path": "self-store-guard",
+        "unknowns": [
+            { "id": 0, "scc": 0, "label": "frame0", "engine_known": false, "engine": null },
+            { "id": 1, "scc": 0, "label": "aux1", "engine_known": false, "engine": null },
+            { "id": 2, "scc": 0, "label": "aux2", "engine_known": false, "engine": null },
+            { "id": 3, "scc": 0, "label": "aux3", "engine_known": false, "engine": null },
+        ],
+        "sccs": [{ "id": 0, "unknowns": [0, 1, 2, 3], "canonical_order": [0, 1, 2, 3], "heads": [] }],
+        "equations": [
+            { "x": 0, "term": { "join": [admits(1), admits(3)] } },
+            { "x": 1, "term": { "extend": { "base": { "x": 3 }, "hops": ["Unknown"], "replaces": false, "value": null } } },
+            { "x": 3, "term": { "extend": {
+                "base": { "ty": { "HashWithKeys": { "form": 0, "keys": { "Def": [["h", "Numeric"]] }, "rest": null } } },
+                "hops": [{ "Hash": "twig" }],
+                "replaces": true,
+                "value": { "x": 0 },
+            } } },
+            { "x": 2, "term": { "x": 3 } },
         ],
         "asks": [{ "key": "frame0", "x": 0, "engine": null }],
     });
