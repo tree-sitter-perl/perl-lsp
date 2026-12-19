@@ -74,7 +74,7 @@ mod synthetic_use {
     /// observable downstream state as a literal `use Moo`:
     ///
     ///   * `package_framework` carries `Moo` for the package.
-    ///   * `framework_imports` covers Moo's keyword set.
+    ///   * the keyword rows cover Moo's keyword set.
     ///   * `has 'name'` synthesizes the accessor Method.
     ///
     /// Anything that depends on those — has-synthesis, accessor symbols,
@@ -109,11 +109,11 @@ has 'name' => (is => 'ro');
             kit.packages,
         );
 
-        // Both should have Moo's keyword set in framework_imports.
+        // Both should have Moo's keyword set in its keyword rows.
         for kw in &["has", "with", "extends", "around", "before", "after"] {
             assert!(
                 kit.imports.keyword_names().contains(*kw),
-                "SyntheticUse \"Moo\" must populate framework_imports[{kw}]; got {:?}",
+                "SyntheticUse \"Moo\" must install keyword {kw}; got {:?}",
                 kit.imports.keyword_names(),
             );
         }
@@ -217,14 +217,14 @@ has 'name' => (is => 'ro');
             co_base_uses, 1,
             "package_uses-equivalent (Module symbol count) should match Import count"
         );
-        // `framework_imports` for `use Co::Base` (not a built-in framework
+        // No keyword rows for `use Co::Base` (not a built-in framework
         // module): the bundled plugins shouldn't touch it. Cycle should
         // leave this empty whether it loops once or a thousand times.
         assert!(
             fa.imports.keyword_names().is_empty()
                 || fa.imports.keyword_names().iter().all(|s| !s.starts_with("co_base_")),
             "cycle on a non-framework module should not leak Co::Base-tagged keywords \
-             into framework_imports; got {:?}",
+             into its keyword rows; got {:?}",
             fa.imports.keyword_names(),
         );
     }
