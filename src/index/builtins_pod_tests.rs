@@ -79,3 +79,95 @@ fn push_body_describes_array_append() {
         "push body should mention `array`, got: {push}"
     );
 }
+
+/// `model::builtins::PERL_VARIABLES` against the vendored `perlvar.pod`:
+/// every variable perlvar documents outside its deprecated and removed
+/// section is a row, unless it is an English.pm alias (an alphabetic name
+/// that shares its `=item` group with a punctuation one: `$ARG` with `$_`);
+/// every row is one perlvar documents (the captures `$1`..`$9` under its
+/// `$<digits>` item); and each row's home is what `is_forced_into_main`
+/// answers, whose identifiers are perlvar's own list.
+#[test]
+fn perlvar_variables_are_the_builtin_tables() {
+    use crate::model::builtins::{is_forced_into_main, VariableHome, FORCED_INTO_MAIN, PERL_VARIABLES};
+    const PERLVAR: &str = include_str!("../../vendored/perlvar.pod");
+    let live = &PERLVAR[..PERLVAR.find("=head2 Deprecated and removed variables").expect("perlvar has the section")];
+
+    // `=item` groups: consecutive items with no text between them.
+    let mut groups: Vec<Vec<&str>> = Vec::new();
+    let mut open = false;
+    for line in live.lines() {
+        if let Some(item) = line.strip_prefix("=item ") {
+            let name = item.split_whitespace().next().unwrap_or("");
+            if !open {
+                groups.push(Vec::new());
+            }
+            groups.last_mut().unwrap().push(name);
+            open = true;
+        } else if !line.trim().is_empty() && !line.starts_with("X<") {
+            open = false;
+        }
+    }
+    let is_variable = |n: &str| n.chars().next().is_some_and(|c| matches!(c, '$' | '@' | '%')) && n.len() > 1;
+    let alphabetic = |n: &str| n[1..].chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+    let rows: Vec<&str> = PERL_VARIABLES.iter().map(|(n, _)| *n).collect();
+
+    let mut missing = Vec::new();
+    let mut documented = std::collections::HashSet::new();
+    for group in &groups {
+        let has_punctuation = group.iter().any(|n| is_variable(n) && !alphabetic(n));
+        for &name in group.iter().filter(|n| is_variable(n)) {
+            documented.insert(name);
+            if alphabetic(name) && has_punctuation {
+                continue; // an English.pm alias
+            }
+            if name != "$<I<digits>>" && !rows.contains(&name) {
+                missing.push(name);
+            }
+        }
+    }
+    assert!(missing.is_empty(), "perlvar variables missing from PERL_VARIABLES: {missing:?}");
+
+    let captures = ["$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9"];
+    let undocumented: Vec<&str> =
+        rows.iter().copied().filter(|n| !documented.contains(n) && !captures.contains(n)).collect();
+    assert!(undocumented.is_empty(), "PERL_VARIABLES rows perlvar does not document: {undocumented:?}");
+
+    let misplaced: Vec<&str> = PERL_VARIABLES
+        .iter()
+        .filter(|(n, home)| is_forced_into_main(n) != (*home == VariableHome::Main))
+        .map(|(n, _)| *n)
+        .collect();
+    assert!(misplaced.is_empty(), "rows whose home disagrees with is_forced_into_main: {misplaced:?}");
+
+    // perlvar lists the identifiers besides punctuation and digits in one
+    // verbatim block after "exempt in these ways:".
+    let note = &PERLVAR[PERLVAR.find("exempt in these ways:").expect("perlvar's note")..];
+    let block = &note[note.find("\n\n").unwrap() + 2..];
+    let block = &block[..block.find("\n\n").unwrap()];
+    let mut listed: Vec<&str> = block.split_whitespace().collect();
+    let mut ours = FORCED_INTO_MAIN.to_vec();
+    listed.sort_unstable();
+    ours.sort_unstable();
+    assert_eq!(ours, listed, "FORCED_INTO_MAIN is perlvar's list");
+}
+
+/// `model::builtins::BUILTIN_NAMESPACE_FUNCTIONS` against the vendored
+/// `builtin.pod` (perl5's `lib/builtin.pm`): one `=head2` per function under
+/// its `=head1 FUNCTIONS`, in the order it documents them.
+#[test]
+fn builtin_pod_functions_are_the_builtin_namespace() {
+    const BUILTIN: &str = include_str!("../../vendored/builtin.pod");
+    let functions = &BUILTIN[BUILTIN.find("\n=head1 FUNCTIONS\n").expect("builtin.pod has FUNCTIONS")..];
+    let functions = &functions[..functions[1..].find("\n=head1 ").map_or(functions.len(), |end| end + 1)];
+    let documented: Vec<&str> = functions
+        .lines()
+        .filter_map(|line| line.strip_prefix("=head2 "))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        crate::model::builtins::BUILTIN_NAMESPACE_FUNCTIONS,
+        documented.as_slice(),
+        "BUILTIN_NAMESPACE_FUNCTIONS is builtin.pod's function list",
+    );
+}

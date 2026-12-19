@@ -112,12 +112,11 @@ fn heatmap_symbol_row(
         let _t = crate::util::ghost_stats::ScopedNs::start("heatmap.fanout");
         let mut callees: HashSet<&str> = HashSet::new();
         for r in analysis.refs() {
-            if matches!(
-                r.kind,
-                RefKind::FunctionCall { .. }
-                    | RefKind::MethodCall { .. }
-                    | RefKind::DispatchCall { .. }
-            ) && within(&sym.span, &r.span)
+            if within(&sym.span, &r.span)
+                && matches!(
+                    analysis.resolved_kind(r, Some(routing_idx)),
+                    RefKind::FunctionCall | RefKind::MethodCall { .. } | RefKind::DispatchCall { .. }
+                )
             {
                 callees.insert(r.unqualified_target_name(analysis.names()));
             }
