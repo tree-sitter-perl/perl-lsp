@@ -223,11 +223,13 @@ thread_local! {
 pub struct Scope(());
 
 impl Scope {
-    /// Forget every unknown this scope minted: a run whose answer was
-    /// copied out (a stored system) owns no name another query reads.
+    /// Forget every unknown this scope minted, its aux and the frames it
+    /// set aside: a run whose answer was copied out (a stored system) owns
+    /// no name another query reads.
     pub fn forget_minted(&self) {
-        let Some(first) = FRAMES.with(|f| f.borrow().last().map(|(_, first, _)| *first)) else { return };
-        let mine: Vec<u32> = AUX.with(|a| a.borrow().keys().copied().filter(|k| *k >= first).collect());
+        let Some((first, deferred)) = FRAMES.with(|f| f.borrow().last().map(|(_, first, deferred)| (*first, deferred.clone()))) else { return };
+        let mut mine: Vec<u32> = AUX.with(|a| a.borrow().keys().copied().filter(|k| *k >= first).collect());
+        mine.extend(deferred);
         forget_aux(&mine);
     }
 
