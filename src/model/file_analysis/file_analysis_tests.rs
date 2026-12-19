@@ -4236,3 +4236,37 @@ fn where_a_list_is_a_map_a_list_joins_a_keyed_shape() {
     // Elsewhere a list and a map stay two arms.
     assert!(matches!(join(&list, &map, &Unordered), InferredType::Union(_)));
 }
+
+/// A bare sigil completes Perl's own variables too (`perlvar`), in the forms
+/// that sigil takes them, as the built-in tier below the file's own: `$`
+/// offers `$_`, `$ENV{` and `$ARGV[`; `@` offers `@ARGV` and the slice
+/// `@ENV{`; a braced caret name keeps its braces. English.pm's aliases need
+/// `use English` and are not offered. A variable the file declares itself
+/// (`our @ISA`) is offered once, as the file's.
+#[test]
+fn bare_sigil_completes_runtime_variables_below_the_files_own() {
+    let fa = build_fa_from_source("package Kid;\nour @ISA = ('Base');\nmy $x = 1;\n");
+    let point = Point::new(2, 11);
+    let scalar = {
+        let declared = fa.complete_variables(point, '$');
+        let runtime = fa.complete_runtime_variables('$', &declared);
+        (declared, runtime)
+    };
+    let labels = |c: &[CompletionCandidate]| c.iter().map(|c| c.label.clone()).collect::<Vec<_>>();
+    let runtime = labels(&scalar.1);
+    for want in ["$_", "$0", "$1", "$!", "$@", "$ENV{}", "$ARGV[]", "$ARGV", "$+[]", "$+{}", "${^MATCH}", "$^W"] {
+        assert!(runtime.iter().any(|l| l == want), "{want} offered after $; got {runtime:?}");
+    }
+    assert!(!runtime.iter().any(|l| l == "$ERRNO"), "English aliases need use English; got {runtime:?}");
+    assert!(!runtime.iter().any(|l| l == "$ISA[]"), "the file's own @ISA is not offered twice; got {runtime:?}");
+    assert!(labels(&scalar.0).iter().any(|l| l == "$ISA[]"), "@ISA stays offered as the file's own");
+    assert!(scalar.1.iter().all(|c| c.sort_priority >= PRIORITY_BUILTIN), "runtime variables rank at the built-in tier");
+    let own = scalar.0.iter().find(|c| c.label == "$x").expect("$x offered");
+    assert!(own.sort_priority < PRIORITY_BUILTIN, "the file's own outrank Perl's");
+
+    let array = labels(&fa.complete_runtime_variables('@', &[]));
+    for want in ["@ARGV", "@_", "@INC", "@ENV{}"] {
+        assert!(array.iter().any(|l| l == want), "{want} offered after @; got {array:?}");
+    }
+    assert!(!array.iter().any(|l| l == "@0" || l == "@!"), "no scalar after @; got {array:?}");
+}
