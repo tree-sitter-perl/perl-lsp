@@ -100,6 +100,9 @@ pub struct AskCall {
 pub enum Question {
     Call(crate::model::witnesses::Callee),
     Read(crate::model::witnesses::WitnessAttachment),
+    /// What the file states at the attachment (a plugin's contract),
+    /// read with a value the asker fills in: only the file can read it.
+    Stated(crate::model::witnesses::WitnessAttachment),
 }
 
 /// A call whose receiver the solver holds by name. Its cases are filled

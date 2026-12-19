@@ -8629,6 +8629,8 @@ impl ReducerRegistry {
                         let recv = ask.on_receiver.then(|| a.base.clone());
                         let answer = match &ask.question {
                             eng::Question::Call(callee) => self.dispatch_invoke(bag, q, state, Point::new(0, 0), callee, recv, ask.args.clone(), ask.exact, ask.demand),
+                            // Never stored (`Unstorable::Stated`).
+                            eng::Question::Stated(_) => None,
                             eng::Question::Read(att) => {
                                 let rq = q.derive(att).at(None).with_receiver(recv).with_args(CallArgs::passed_args(ask.args.clone(), None));
                                 match &*self.query_rec(bag, &rq, state) {

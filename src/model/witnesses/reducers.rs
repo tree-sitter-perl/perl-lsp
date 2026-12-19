@@ -1876,10 +1876,48 @@ impl WitnessReducer for ReturnExprReducer {
         let WitnessPayload::ReturnExpr(re) = &w.payload else {
             return ReducedValue::None;
         };
+        // A stated contract that reads the shape of a stored system's free
+        // receiver or argument (`RowOf(Receiver)` on the resultset a reader
+        // will fill in) has no answer yet: it is the file's own statement
+        // applied to that value, which only the file can read, so the row
+        // is refused and the reader decodes.
+        if projects_free_value(re, q) {
+            let call = super::solver::engine::AskCall {
+                question: super::solver::engine::Question::Stated(w.attachment.clone()),
+                args: q.args().passed_values(),
+                exact: true,
+                demand: Handed { demand: q.keyed().demand, forwarded: false },
+                on_receiver: q.receiver().is_some(),
+                answer: None,
+            };
+            let base = q.receiver().clone().unwrap_or(InferredType::Unknown);
+            return ReducedValue::Type(super::solver::engine::mint_aux(base, super::solver::engine::AuxOp::Ask(Box::new(call))));
+        }
         match eval_return_expr(re, q) {
             Some(t) => ReducedValue::Type(t),
             None => ReducedValue::None,
         }
+    }
+}
+
+/// Whether `re` projects a part of a value a stored system holds free (an
+/// operator over the receiver or an argument a reader fills in), which
+/// `eval_return_expr` cannot see into.
+fn projects_free_value(re: &ReturnExpr, q: &ReducerQuery) -> bool {
+    let free = |inner: &ReturnExpr| {
+        matches!(eval_return_expr(inner, q), Some(InferredType::Pending { pass, .. }) if super::solver::engine::is_free(pass))
+    };
+    match re {
+        ReturnExpr::Operator(ParametricOp::RowOf(inner) | ParametricOp::ParamOf { of: inner, .. }) | ReturnExpr::New(inner) => {
+            free(inner) || projects_free_value(inner, q)
+        }
+        ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().any(|a| projects_free_value(a, q)),
+        ReturnExpr::Operator(ParametricOp::MonikerRows { schema, .. }) => free(schema) || projects_free_value(schema, q),
+        ReturnExpr::Operator(ParametricOp::ListOf(inner)) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) | ReturnExpr::Called(inner) => {
+            projects_free_value(inner, q)
+        }
+        ReturnExpr::UnionOnArgs { branches } => branches.iter().any(|(_, sub)| projects_free_value(sub, q)),
+        ReturnExpr::Concrete(_) | ReturnExpr::Receiver | ReturnExpr::ReceiverOr(_) | ReturnExpr::Arg(_) | ReturnExpr::Of(_) | ReturnExpr::Passed { .. } => false,
     }
 }
 

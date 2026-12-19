@@ -86,6 +86,9 @@ pub enum Unstorable {
     /// every receiver the system reaches, a solve the reader does not run
     /// without the file's bag (`fill_sends`), so a read of it never answers.
     Send,
+    /// A contract the file states, read with a value the reader fills in
+    /// (`RowOf(Receiver)` on the receiver): its statement is in the file.
+    Stated,
 }
 
 /// What a reader passes for one key: the key, and the shape of its receiver
@@ -129,6 +132,7 @@ impl Unstorable {
             Unstorable::Filled => "stored.refused.filled",
             Unstorable::Spent => "stored.refused.spent",
             Unstorable::Send => "stored.refused.send",
+            Unstorable::Stated => "stored.refused.stated",
         }
     }
 }
@@ -218,6 +222,7 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
                     Question::Call(_) => return Err(Unstorable::LocalCallee),
                     Question::Read(att) if ConclusionKey::from_attachment(&att).is_some() => StoredQuestion::Read(att),
                     Question::Read(_) => return Err(Unstorable::LocalRead),
+                    Question::Stated(_) => return Err(Unstorable::Stated),
                 };
                 StoredOp::Ask { question, args: args(&ask.args)?, exact: ask.exact, demand: demand_of(ask.demand), on_receiver: ask.on_receiver }
             }
