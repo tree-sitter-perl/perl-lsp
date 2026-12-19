@@ -766,13 +766,19 @@ impl InferredType {
     /// The list a list operator or view makes of this value, where this is
     /// what it is given; `None` where this says nothing of what it holds.
     pub fn list_op(&self, op: ListOp, pass: Option<&InferredType>, order: &dyn TypeOrder) -> Option<InferredType> {
-        // `T|…` is `T ⊔ Unknown`: the operator applies to what is known of
-        // it, and the list it makes stays open beside it.
+        // `T|…` is `T ⊔ Unknown`: the operator applies to each, and what it
+        // makes of the unknown is a list too.
         if let InferredType::Open(known) = self.without_hope() {
             let made = known.list_op(op, pass, order)?;
-            return Some(join(&made, &InferredType::Unknown, order));
+            let of_unknown = InferredType::Unknown.list_op(op, pass, order)?;
+            return Some(join(&made, &of_unknown, order));
         }
-        let values = || self.without_hope().spread(order);
+        // A list op makes a list whatever it is given: of a value that says
+        // nothing of what it holds, a list of any length of unknowns.
+        let values = || match self.without_hope() {
+            InferredType::Unknown => Some(Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], Vec::new(), ListForm::Values)),
+            other => other.spread(order),
+        };
         let seq = match op {
             ListOp::Map => {
                 let pass = pass?;
@@ -786,7 +792,7 @@ impl InferredType {
             // leaves untyped may be a list of any length, so it says nothing.
             ListOp::Repeat(times) => match values() {
                 Some(seq) => seq,
-                None if matches!(self, InferredType::Unknown) || self.is_open() => return None,
+                None if self.is_open() => return None,
                 None => Seq::tuple(SharedSeq::new(vec![Held::new(self.clone())]), ListForm::Values),
             }
             .repeated(times, order),
@@ -798,6 +804,20 @@ impl InferredType {
             }
         };
         Some(InferredType::Sequence(seq))
+    }
+
+    /// [`ProjectionStep::List`](crate::model::witnesses::ProjectionStep::List)
+    /// on this value: the list op, where `map`'s base is the pair
+    /// `[list, pass]`.
+    pub fn list_step(&self, op: ListOp, order: &dyn TypeOrder) -> Option<InferredType> {
+        match op {
+            ListOp::Map => {
+                let InferredType::Sequence(pair) = self.without_hope() else { return InferredType::Unknown.list_op(op, Some(&InferredType::Unknown), order) };
+                let [list, pass] = &pair.slots()[..] else { return InferredType::Unknown.list_op(op, Some(&InferredType::Unknown), order) };
+                present(list).list_op(op, Some(&present(pass)), order)
+            }
+            _ => self.list_op(op, None, order),
+        }
     }
 
     /// `keys` / `values` of a container read whole (`keys %h`, `values
@@ -815,6 +835,7 @@ impl InferredType {
                 let one = if keys { Some(InferredType::Numeric) } else { seq.any_element(order) };
                 (seq.is_exact().then(|| seq.slots().len()), one)
             }
+            InferredType::Unknown => (None, None),
             _ => return None,
         };
         let one = Held::new(one.unwrap_or(InferredType::Unknown));
@@ -826,7 +847,7 @@ impl InferredType {
 }
 
 /// A list operator or view: what `Composite::Transform` applies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum ListOp {
     Map,
     Grep,
