@@ -1068,6 +1068,9 @@ impl FileAnalysis {
                     // The genuine "maybe undef" (or a slot not proven
                     // present) — the guard is doing its job.
                     InferredType::Optional(_) | InferredType::Hopefully(_) => continue,
+                    // An open value's `…` may be undef: its known arms
+                    // (a string use's `String|…`) are possibilities, no proof.
+                    InferredType::Open(_) => continue,
                     // Any other concrete type is definitely defined.
                     _ => (true, false),
                 },
