@@ -1460,7 +1460,7 @@ impl LanguageServer for Backend {
                         covered.insert(p);
                     }
                 }
-                for sym in analysis.symbols().iter().chain(gated) {
+                for sym in analysis.listed_symbols().chain(gated) {
                     if sym.name.to_lowercase().contains(&query) {
                         if let Some(info) = symbols::symbol_to_workspace_info(sym, uri.clone()) {
                             let bodiless = sym.flags.contains(crate::model::file_analysis::SymbolFlags::BODILESS);
@@ -1511,7 +1511,7 @@ impl LanguageServer for Backend {
                 }
             }
 
-            symbols::prefer_definitions(&mut results, symbols::workspace_callable);
+            crate::model::file_analysis::prefer_definitions(&mut results, symbols::workspace_callable);
             let mut results: Vec<SymbolInformation> = results.into_iter().map(|(info, _)| info).collect();
             symbols::dedup_workspace_symbols(&mut results);
             (!results.is_empty()).then_some(results)

@@ -42,9 +42,15 @@ fn run(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-/// `file:line` of a positional `--definition`, the file relative to `dir`.
+/// `file:line` of a positional `--definition` in `script.pl`, the file
+/// relative to `dir`.
 fn definition(dir: &Path, line: u32, col: u32) -> String {
-    let out = run(dir, &["--definition", ".", "script.pl", &line.to_string(), &col.to_string()]);
+    definition_in(dir, "script.pl", line, col)
+}
+
+/// `file:line` of the first `--definition` landing from `file`.
+fn definition_in(dir: &Path, file: &str, line: u32, col: u32) -> String {
+    let out = run(dir, &["--definition", ".", file, &line.to_string(), &col.to_string()]);
     let first = out.lines().next().unwrap_or_default();
     let rel = first.strip_prefix(&format!("{}/", dir.display())).unwrap_or(first);
     rel.rsplit_once(':').map_or(rel, |(head, _col)| head).to_string()
@@ -76,6 +82,8 @@ fn a_bodied_definition_anywhere_beats_a_declaration() {
         assert_eq!(definition(&dir, 1, 3), "lib/Z.pm:1", "{pass}: Q::foo()");
         assert_eq!(definition(&dir, 3, 4), "lib/Z.pm:1", "{pass}: $q->foo");
         assert_eq!(definition(&dir, 4, 3), "lib/B.pm:1", "{pass}: R::baz()");
+        assert_eq!(definition_in(&dir, "lib/A.pm", 1, 4), "lib/Z.pm:1", "{pass}: from `sub foo;`");
+        assert_eq!(definition_in(&dir, "lib/Y.pm", 1, 4), "lib/B.pm:1", "{pass}: from `sub baz;`");
         assert_eq!(workspace_symbol(&dir, "foo"), vec![("lib/Z.pm".to_string(), 1)], "{pass}");
         assert_eq!(workspace_symbol(&dir, "baz"), vec![("lib/B.pm".to_string(), 1)], "{pass}");
     }

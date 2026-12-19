@@ -381,8 +381,7 @@ impl FileAnalysis {
         // untyped `$x->` call site. Native entries stay — those are
         // always valid candidates regardless of receiver.
         let mut seen = HashSet::<String>::new();
-        self.symbols
-            .iter()
+        self.listed_symbols()
             .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
             // An anonymous sub (name `(anon)`) has no callable name — never a
             // method candidate. Gate on callability, not the `(anon)` spelling.
@@ -391,7 +390,6 @@ impl FileAnalysis {
             // (`complete_lexical_methods_at`) is their one member source.
             .filter(|s| !matches!(&s.detail, SymbolDetail::Sub { lexical: true, .. }))
             .filter(|s| !s.namespace.is_framework())
-            .filter(|s| !self.declaration_defined_here(s))
             .filter(|s| seen.insert(s.name.clone()))
             .map(|s| CompletionCandidate {
                 label: s.name.clone(),
@@ -693,10 +691,9 @@ impl FileAnalysis {
         }
 
         // Subs
-        for sym in &self.symbols {
+        for sym in self.listed_symbols() {
             if matches!(sym.kind, SymKind::Sub | SymKind::Method)
                 && crate::model::conventions::is_callable_sub_name(&sym.name, self.names())
-                && !self.declaration_defined_here(sym)
             {
                 // A lexical sub (`my sub helper`) is callable only inside
                 // its declaring block, from its declaration down — offering

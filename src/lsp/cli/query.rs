@@ -782,7 +782,7 @@ fn run_one(
                 if !analysis.symbols_are_evicted() {
                     covered.insert(path.to_path_buf());
                 }
-                for sym in analysis.symbols().iter().chain(&idx.shown_gated_symbols(cached, &q)) {
+                for sym in analysis.listed_symbols().chain(&idx.shown_gated_symbols(cached, &q)) {
                     if sym.hidden_in_outline() {
                         continue;
                     }
@@ -806,7 +806,7 @@ fn run_one(
                 let bodiless = hit.flags & file_analysis::SymRowSeed::FLAG_BODILESS != 0;
                 push(&hit.name, &kind, hit.path.clone(), span, hit.container.as_deref(), bodiless);
             }
-            symbols::prefer_definitions(&mut results, |(_, callable): &(serde_json::Value, Option<(Option<String>, String)>)| {
+            file_analysis::prefer_definitions(&mut results, |(_, callable): &(serde_json::Value, Option<(Option<String>, String)>)| {
                 callable.as_ref().map(|(p, n)| (p.as_deref(), n.as_str()))
             });
             let results: Vec<serde_json::Value> = results.into_iter().map(|((hit, _), _)| hit).collect();

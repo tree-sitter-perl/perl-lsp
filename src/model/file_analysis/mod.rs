@@ -58,6 +58,7 @@ mod type_hints;
 pub use type_hints::ReturnRelation;
 pub(crate) use hover::{callable_hover_tail, formal_line, markdown_prose};
 mod sym_index;
+pub use sym_index::prefer_definitions;
 mod completion;
 mod callee;
 pub use callee::*;

@@ -38,11 +38,16 @@ definition exists elsewhere is resolution's to answer, so the rule lives
 on the lookups: a file's name index lists bodied symbols first, and
 `FileAnalysis::callable_rank` orders candidate files the same way (a body
 anywhere beats a declaration anywhere), so a declaration answers only for
-a name nothing defines. The listing views (outline, completion,
-workspace/symbol's `prefer_definitions`) drop a declaration a definition
-covers. cpp's bodiless prototypes do not mint it yet: its decl→def
-ranking (`preferred_definitions`) asks whether a callable has a body
-scope.
+a name nothing defines. The rule has one home in the model, in two
+halves: `FileAnalysis::definition_of_declaration` (in-file) and
+`prefer_definitions` (across a set of hits). Listings read
+`listed_symbols()` — outline, both completion lanes, workspace/symbol's
+resident sweep — and workspace/symbol runs `prefer_definitions` over the
+gathered hits. Goto-def from the declaration itself goes through the
+CandidateSet's decl→def step (`preferred_definitions`), whose Perl arm
+lands on the definition a call lands on, the declaration kept second.
+cpp's bodiless prototypes do not mint `BODILESS` yet: that step's pack arm
+asks whether a callable has a body scope.
 
 A `@mark` also states a declared attribute whose modifiers come in any
 order, which one def pattern cannot list (php's `private` / `protected`

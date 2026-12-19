@@ -10,16 +10,31 @@ impl FileAnalysis {
         self.symbols.named(name)
     }
 
-    /// Whether `sym` is a bodiless declaration of a callable this file
-    /// also defines with a body, in the same package: a listing shows the
-    /// definition alone.
-    pub fn declaration_defined_here(&self, sym: &Symbol) -> bool {
-        sym.flags.contains(SymbolFlags::BODILESS)
-            && self.symbols_named(&sym.name).iter().map(|&sid| self.symbol(sid)).any(|d| {
-                !d.flags.contains(SymbolFlags::BODILESS)
-                    && matches!(d.kind, SymKind::Sub | SymKind::Method)
-                    && d.package == sym.package
-            })
+    /// The bodied callable this file defines for `sym`, a bodiless
+    /// declaration (`sub NAME;`), in the same package. `None` when `sym`
+    /// is no declaration or nothing here defines it. The in-file half of
+    /// the declaration rule; `prefer_definitions` is the half across hits.
+    pub fn definition_of_declaration(&self, sym: &Symbol) -> Option<&Symbol> {
+        if !sym.flags.contains(SymbolFlags::BODILESS) {
+            return None;
+        }
+        self.bodied_callable(&sym.name, sym.package.as_deref())
+    }
+
+    /// The callable `name` this file defines with a body in `package`.
+    pub fn bodied_callable(&self, name: &str, package: Option<&str>) -> Option<&Symbol> {
+        self.symbols_named(name).iter().map(|&sid| self.symbol(sid)).find(|d| {
+            !d.flags.contains(SymbolFlags::BODILESS)
+                && matches!(d.kind, SymKind::Sub | SymKind::Method)
+                && d.package.as_deref() == package
+        })
+    }
+
+    /// The symbols a listing (outline, completion, workspace/symbol) shows:
+    /// every symbol, in source order, except a declaration this file also
+    /// defines.
+    pub fn listed_symbols(&self) -> impl Iterator<Item = &Symbol> {
+        self.symbols.iter().filter(|s| self.definition_of_declaration(s).is_none())
     }
 
     /// The local callable a package-scoped `FunctionCall` targets: the
@@ -143,4 +158,24 @@ impl FileAnalysis {
             .collect()
     }
 
+}
+
+/// The declaration rule across a set of hits (`definition_of_declaration`
+/// is the in-file half). A bodiless declaration (`sub NAME;`) is dropped
+/// when another hit defines the same callable with a body, and kept when
+/// nothing does. `hits` pairs each hit with whether it is bodiless;
+/// `callable` names a callable hit by `(package, name)`, `None` for any
+/// other kind.
+pub fn prefer_definitions<T>(hits: &mut Vec<(T, bool)>, callable: impl Fn(&T) -> Option<(Option<&str>, &str)>) {
+    let defined: std::collections::HashSet<(Option<String>, String)> = hits
+        .iter()
+        .filter(|(_, bodiless)| !bodiless)
+        .filter_map(|(h, _)| callable(h).map(|(p, n)| (p.map(str::to_string), n.to_string())))
+        .collect();
+    if defined.is_empty() {
+        return;
+    }
+    hits.retain(|(h, bodiless)| {
+        !bodiless || callable(h).is_none_or(|(p, n)| !defined.contains(&(p.map(str::to_string), n.to_string())))
+    });
 }

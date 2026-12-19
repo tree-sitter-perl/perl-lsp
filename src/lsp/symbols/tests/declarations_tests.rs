@@ -66,6 +66,21 @@ fn goto_def_prefers_the_bodied_definition() {
 }
 
 #[test]
+fn goto_def_from_a_declaration_lands_on_its_definition() {
+    let (_, fa) = parsed(SRC);
+    let idx = ModuleIndex::new_for_test();
+    let lands = |needle: &str| -> Vec<u32> {
+        match find_definition(&crate::index::open_docs::OpenDocs::new(), &fa, pos_of(SRC, needle, 4), &uri(), &idx) {
+            Some(GotoDefinitionResponse::Scalar(loc)) => vec![loc.range.start.line],
+            Some(GotoDefinitionResponse::Array(locs)) => locs.iter().map(|l| l.range.start.line).collect(),
+            other => panic!("expected a landing for {needle}, got {other:?}"),
+        }
+    };
+    assert_eq!(lands("sub foo;")[0], 2, "the definition first");
+    assert_eq!(lands("sub fwd("), vec![3], "a declaration nothing defines answers alone");
+}
+
+#[test]
 fn hover_presents_the_definition() {
     let (_, fa) = parsed(SRC);
     let idx = ModuleIndex::new_for_test();
