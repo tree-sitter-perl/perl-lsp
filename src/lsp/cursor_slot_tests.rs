@@ -65,25 +65,6 @@ fn expected_type_returns_carried_domain() {
     assert_eq!(slot.expected_type(&analysis, Point::new(0, 0), None), Some(dom));
 }
 
-/// `Slot::sigil` decodes the bare-sigil-trigger fact back out of an
-/// `Identifier` slot — the reconstruction `detect_slot`'s Perl fold
-/// relies on to stay byte-identical with the `CursorContext::Variable`
-/// branch it folds from.
-#[test]
-fn sigil_decodes_bare_trigger_only() {
-    assert_eq!(Slot::Identifier { prefix: "$".into() }.sigil(), Some('$'));
-    assert_eq!(Slot::Identifier { prefix: "@".into() }.sigil(), Some('@'));
-    assert_eq!(Slot::Identifier { prefix: "%".into() }.sigil(), Some('%'));
-    assert_eq!(Slot::Identifier { prefix: "".into() }.sigil(), None);
-    assert_eq!(Slot::Identifier { prefix: "foo".into() }.sigil(), None);
-    assert_eq!(Slot::Identifier { prefix: "$x".into() }.sigil(), None);
-    assert_eq!(
-        Slot::Key { owner: OwnerCtx { owner_type: None, var_text: String::new(), source_sub: None, held: Default::default() } }
-            .sigil(),
-        None
-    );
-}
-
 /// `detect_slot` on Perl reproduces the exact `CursorContext` verdicts:
 /// method position after `->`.
 #[test]
@@ -119,6 +100,47 @@ fn detect_slot_string_arg_of_method_call_is_not_member() {
         "cursor inside a string call-arg must not be a Member slot, got {:?}",
         slot
     );
+}
+
+/// A bare word typed at statement start (`flo|`) is an `Identifier` slot
+/// that carries what was typed: the over-cap cut narrows by it, so a long
+/// import list (`use POSIX;`, ~590 names) still reaches `floor` instead of
+/// shipping the first 200 labels by sort order.
+#[test]
+fn detect_slot_perl_bare_word_keeps_typed_prefix() {
+    let src = "use POSIX;\nflo";
+    let (tree, analysis) = build(src);
+    let point = Point::new(1, 3);
+    let detected = detect_slot(&analysis, &tree, src, point, "perl", None, None, None);
+    match detected.slot {
+        Slot::Identifier { prefix } => assert_eq!(prefix, "flo"),
+        other => panic!("expected Identifier slot, got {:?}", other),
+    }
+}
+
+/// A word typed after a sigil is a variable slot carrying the sigil and
+/// the name typed so far (`$va|`), as a lone sigil is with an empty name:
+/// the variable arm answers both, and `values` (which the bare word `va`
+/// would keep) is not a candidate. A bare word stays an identifier.
+#[test]
+fn detect_slot_perl_word_after_a_sigil_is_a_variable_slot() {
+    for (src, col, sigil, want) in [
+        ("my $value;\n$va", 3, '$', "va"),
+        ("my @values;\n@va", 3, '@', "va"),
+        ("my %vals;\n%va", 3, '%', "va"),
+        ("my $value;\n$", 1, '$', ""),
+    ] {
+        let (tree, analysis) = build(src);
+        let detected = detect_slot(&analysis, &tree, src, Point::new(1, col), "perl", None, None, None);
+        match detected.slot {
+            Slot::Variable { sigil: s, prefix, .. } => assert_eq!((s, prefix.as_str()), (sigil, want), "{src:?}"),
+            other => panic!("expected a Variable slot for {src:?}, got {:?}", other),
+        }
+        assert_eq!(detected.arm, DetectorArm::Variable);
+    }
+    let (tree, analysis) = build("vals");
+    let detected = detect_slot(&analysis, &tree, "vals", Point::new(0, 2), "perl", None, None, None);
+    assert!(matches!(detected.slot, Slot::Identifier { ref prefix } if prefix == "va"), "{:?}", detected.slot);
 }
 
 /// `use |` (typing the module name) is a `ModulePath` slot on the
@@ -236,4 +258,81 @@ fn a_python_import_path_is_a_module_path() {
     assert_eq!(module_prefix("python", "from a.b| import C\n"), Some("a.b".into()));
     assert_eq!(module_prefix("python", "from a.b import C|\n"), None, "the member of a named module");
     assert_eq!(module_prefix("python", "from .m| import x\n"), None, "a relative import is the package's");
+}
+
+/// `${|` opens a braced variable name (`${name}`), so it is the bare-sigil
+/// trigger, with or without the closing brace and inside a string; a hash
+/// subscript (`$h{|`) is not.
+#[test]
+fn detect_slot_perl_braced_sigil_is_the_sigil_trigger() {
+    for (src, col, sigil) in [
+        ("my $x;\n${", 2, '$'),
+        ("my $x;\n${};", 2, '$'),
+        ("my $x;\n@{};", 2, '@'),
+        ("my $x;\nprint \"${}\";", 9, '$'),
+    ] {
+        let (tree, analysis) = build(src);
+        let detected = detect_slot(&analysis, &tree, src, Point::new(1, col), "perl", None, None, None);
+        match detected.slot {
+            Slot::Variable { sigil: s, prefix, .. } => assert_eq!((s, prefix.as_str()), (sigil, ""), "{src:?}"),
+            other => panic!("expected a Variable slot for {src:?}, got {:?}", other),
+        }
+    }
+    let src = "my %h;\n$h{";
+    let (tree, analysis) = build(src);
+    let detected = detect_slot(&analysis, &tree, src, Point::new(1, 3), "perl", None, None, None);
+    assert!(!matches!(detected.slot, Slot::Variable { .. }), "a hash subscript: {:?}", detected.slot);
+}
+
+/// The cursor tier names the core POD section that documents Perl's own
+/// syntax under the cursor, from `queries/perl/syntax-docs.scm`: a keyword
+/// by the construct it opens (a compound statement or a modifier), a
+/// special literal, the I/O operator, `isa`, the class keywords, the phase
+/// blocks and the subs Perl calls itself.
+#[test]
+fn syntax_doc_at_names_the_section_of_the_construct_under_the_cursor() {
+    const COMPOUND: (&str, &str) = ("perlsyn", "Compound Statements");
+    const MODIFIER: (&str, &str) = ("perlsyn", "Statement Modifiers");
+    const LITERAL: (&str, &str) = ("perldata", "Special Literals");
+    let cases: &[(&str, (usize, usize), Option<(&str, &str)>)] = &[
+        ("if ($a) { } elsif ($b) { } else { }\n", (0, 1), Some(COMPOUND)),
+        ("if ($a) { } elsif ($b) { } else { }\n", (0, 13), Some(COMPOUND)),
+        ("if ($a) { } elsif ($b) { } else { }\n", (0, 28), Some(COMPOUND)),
+        ("unless ($a) { }\n", (0, 2), Some(COMPOUND)),
+        ("until ($a) { }\n", (0, 2), Some(COMPOUND)),
+        ("while (1) { }\n", (0, 0), Some(COMPOUND)),
+        ("foreach my $v (@a) { }\n", (0, 2), Some(COMPOUND)),
+        ("for ($i = 0; $i < 1; $i++) { }\n", (0, 1), Some(COMPOUND)),
+        ("say 1 if $a;\n", (0, 7), Some(MODIFIER)),
+        ("say 1 unless $a;\n", (0, 7), Some(MODIFIER)),
+        ("say 1 while $a;\n", (0, 8), Some(MODIFIER)),
+        ("say 1 foreach @a;\n", (0, 8), Some(MODIFIER)),
+        ("say __FILE__;\n", (0, 5), Some(LITERAL)),
+        ("say __PACKAGE__;\n", (0, 5), Some(LITERAL)),
+        ("say 1;\n__DATA__\nx\n", (1, 3), Some(LITERAL)),
+        ("say 1;\n__END__\nx\n", (1, 3), Some(LITERAL)),
+        ("@l = <>;\n", (0, 6), Some(("perlop", "I/O Operators"))),
+        ("$l = <STDIN>;\n", (0, 7), Some(("perlop", "I/O Operators"))),
+        ("$a isa Foo;\n", (0, 4), Some(("perlop", "Class Instance Operator"))),
+        ("class Foo { field $x; ADJUST { } method m { } }\n", (0, 1), Some(("perlclass", "class"))),
+        ("class Foo { field $x; ADJUST { } method m { } }\n", (0, 13), Some(("perlclass", "field"))),
+        ("class Foo { field $x; ADJUST { } method m { } }\n", (0, 23), Some(("perlclass", "Adjustment"))),
+        ("class Foo { field $x; ADJUST { } method m { } }\n", (0, 34), Some(("perlclass", "method"))),
+        ("BEGIN { }\n", (0, 2), Some(("perlmod", "BEGIN, UNITCHECK, CHECK, INIT and END"))),
+        ("END { }\n", (0, 1), Some(("perlmod", "BEGIN, UNITCHECK, CHECK, INIT and END"))),
+        ("sub DESTROY { }\n", (0, 6), Some(("perlobj", "Destructors"))),
+        ("AUTOLOAD {\n}\n", (0, 2), Some(("perlsub", "Autoloading"))),
+        // Not Perl's syntax, or not a keyword of it.
+        ("if ($a) { }\n", (0, 3), None),
+        ("if ($a) { }\n", (0, 5), None),
+        ("my $x;\n", (0, 1), None),
+        ("sub foo { }\n", (0, 5), None),
+        ("say time;\n", (0, 5), None),
+        ("use Future::AsyncAwait;\nasync method x { }\n", (1, 2), None),
+    ];
+    for (src, (row, col), want) in cases {
+        let (tree, _) = build(src);
+        let got = syntax_doc_at(&tree, src, Point::new(*row, *col), "perl").map(|d| (d.page, d.heading));
+        assert_eq!(got, *want, "{src:?} at {row}:{col}");
+    }
 }

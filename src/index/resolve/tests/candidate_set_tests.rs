@@ -495,3 +495,34 @@ fn goto_def_agrees_with_references_on_template_method() {
         "goto-def must land on the same child decl references already names: {defs:?}",
     );
 }
+
+/// `CORE::` and `CORE::GLOBAL::` drill into Perl's built-in functions, and
+/// `builtin::` into the `builtin` namespace's: functions the interpreter
+/// defines, which no file declares.
+#[test]
+fn complete_qualified_path_offers_perls_own_functions() {
+    let fa = parse("CORE::\n");
+    let store = OpenDocs::new();
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let cs = resolve(
+        &store,
+        &fa,
+        FileKey::Path(crate::util::canonical_path::CanonicalPath::fixture(PathBuf::from("/fake/core.pl"))),
+        tree_sitter::Point { row: 0, column: 6 },
+        None,
+        OverrideScope::default(),
+    );
+    let labels = |pkg: &str| -> Vec<String> { cs.complete_qualified_path(&idx, pkg).into_iter().map(|c| c.label).collect() };
+    for pkg in ["CORE", "CORE::GLOBAL"] {
+        let got = labels(pkg);
+        for want in ["say", "push", "die", "sprintf"] {
+            assert!(got.iter().any(|l| l == want), "{pkg}:: misses {want}: {got:?}");
+        }
+    }
+    let got = labels("builtin");
+    for want in ["true", "blessed", "trim", "indexed"] {
+        assert!(got.iter().any(|l| l == want), "builtin:: misses {want}: {got:?}");
+    }
+    assert!(!got.iter().any(|l| l == "say"), "builtin:: is not CORE: {got:?}");
+    assert!(labels("COREX").is_empty(), "only CORE itself");
+}
