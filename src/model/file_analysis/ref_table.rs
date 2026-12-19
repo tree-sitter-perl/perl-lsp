@@ -328,7 +328,7 @@ impl RefTable {
             }
             // A construction's ref sits on its class token, whose value is
             // the class: the constructed value is the `new` expression's.
-            if matches!(r.kind, RefKind::MethodCall { .. } | RefKind::FunctionCall { .. }) && !r.constructs() {
+            if matches!(r.kind, RefKind::MethodCall { .. } | RefKind::FunctionCall | RefKind::Bareword) && !r.constructs() {
                 self.calls_by_span.push(i);
             }
             if member_hop_key(r).is_some() {
@@ -369,7 +369,7 @@ impl RefTable {
         let mut grew = false;
         for i in base..self.refs.len() {
             let r = &self.refs[i];
-            if matches!(r.kind, RefKind::MethodCall { .. } | RefKind::FunctionCall { .. }) && !r.constructs() {
+            if matches!(r.kind, RefKind::MethodCall { .. } | RefKind::FunctionCall | RefKind::Bareword) && !r.constructs() {
                 self.calls_by_span.push(i);
                 grew = true;
             }
