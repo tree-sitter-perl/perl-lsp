@@ -29,11 +29,15 @@ impl<'a> Builder<'a> {
         // (a call handed `my $buf`, bound before its name is in scope).
         let assignments: Vec<(Node<'a>, String, Option<Binding>)> = self
             .syntax
-            .file_nodes_of_kind(&[Kind::AssignmentExpression])
+            .file_nodes_of_kind(&[Kind::AssignmentExpression, Kind::PostincExpression, Kind::PreincExpression])
             .into_iter()
             .map(|n| n.ts())
             .flat_map(|n| {
-                let left = n.field(Field::Left).filter(|l| !l.is(Kind::VariableDeclaration));
+                // An increment rebinds the scalar it edits in place.
+                let left = n
+                    .field(Field::Left)
+                    .or_else(|| crate::cst::scalar_edit_target(n))
+                    .filter(|l| !l.is(Kind::VariableDeclaration));
                 // A list assignment rebinds each variable it lists
                 // (`($c, $x) = f()`), as one assignment to each.
                 let vars: Vec<String> = match left {
