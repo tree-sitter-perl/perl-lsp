@@ -394,7 +394,7 @@ impl<'a> CandidateSet<'a> {
             // `site` is the span a client highlights (the name token, not the
             // whole chain expression); `token` is where the forward
             // resolution anchors.
-            let (token, site) = match &r.kind {
+            let (token, site) = match self.origin.resolved_kind(r, self.idx()) {
                 RefKind::FunctionCall => (r.span.start, r.span),
                 RefKind::MethodCall { method_name_span, .. } => {
                     (method_name_span.start, *method_name_span)
