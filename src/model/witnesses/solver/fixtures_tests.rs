@@ -412,3 +412,35 @@ fn a_self_store_through_a_held_value_is_a_recursion() {
         assert!(tail[1].to_string().contains("RecVar") && !tail[1].to_string().contains("\"Open\""), "{label}: the slot is the container, exactly: {got}");
     }
 }
+
+/// `for (@tags) { $self->{d}{$_} = 1 } $self->{twig} = $self; return $self`:
+/// the value stored is the container after later writes onto it, which is
+/// still the same container, so the store is laid and reads μ.
+#[test]
+fn a_self_store_through_later_writes_is_a_recursion() {
+    let doc = serde_json::json!({
+        "ir_version": 2,
+        "path": "self-store-later",
+        "unknowns": [
+            { "id": 0, "scc": 0, "label": "frame0", "engine_known": false, "engine": null },
+            { "id": 1, "scc": 0, "label": "aux1", "engine_known": false, "engine": null },
+            { "id": 2, "scc": 0, "label": "aux2", "engine_known": false, "engine": null },
+        ],
+        "sccs": [{ "id": 0, "unknowns": [0, 1, 2], "canonical_order": [0, 1, 2], "heads": [] }],
+        "equations": [
+            { "x": 0, "term": { "x": 1 } },
+            { "x": 1, "term": { "extend": { "base": { "x": 2 }, "hops": ["Unknown"], "replaces": false, "value": null } } },
+            { "x": 2, "term": { "extend": {
+                "base": { "ty": { "HashWithKeys": { "form": 0, "keys": { "Def": [["d", "HashRef"]] }, "rest": null } } },
+                "hops": [{ "Hash": "twig" }],
+                "replaces": true,
+                "value": { "x": 0 },
+            } } },
+        ],
+        "asks": [{ "key": "frame0", "x": 0, "engine": null }],
+    });
+    let o = ir::run(&doc, None).unwrap();
+    let got = o.answers.iter().find(|(k, _)| k == "frame0").and_then(|(_, t)| t.clone()).map(|t| t.to_json());
+    let got = got.expect("a value");
+    assert!(got.to_string().contains("twig") && got.to_string().contains("RecVar"), "{got}");
+}
