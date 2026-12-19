@@ -582,6 +582,17 @@ pub struct BagContext<'a> {
     pub iteration: &'a crate::model::conventions::IterationProtocol,
 }
 
+/// A deferred question is decided by the same isa graph and index a join
+/// reads, so a read through the index records what decided it.
+impl crate::model::file_analysis::DecideFacts for BagContext<'_> {
+    fn parents(&self) -> &dyn crate::model::file_analysis::LocalParents {
+        self.package_parents
+    }
+    fn index(&self) -> Option<&dyn crate::model::file_analysis::CrossFileLookup> {
+        self.index.lookup()
+    }
+}
+
 /// A bag's context is the order its joins read: its isa graph (local
 /// parents plus the cross-file graph) and its language's rules. Read in
 /// place, so a join asks it without building anything.
@@ -603,7 +614,7 @@ impl crate::model::file_analysis::TypeOrder for BagContext<'_> {
         use crate::model::file_analysis::SymKind;
         let declared = |c: &str| {
             self.symbols.iter().any(|s| matches!(s.kind, SymKind::Class | SymKind::Package) && s.name == c)
-                || self.index.lookup().is_some_and(|idx| idx.get_cached(c).is_some() || !idx.def_candidates(c).is_empty())
+                || self.index.lookup().is_some_and(|idx| idx.holds_class(c))
         };
         crate::model::file_analysis::ancestry_closed(class, self.package_parents, self.index.lookup(), &declared)
     }

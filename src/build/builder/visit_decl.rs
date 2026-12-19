@@ -1333,7 +1333,7 @@ impl<'a> Builder<'a> {
     /// Apply plugin `param_types()` rules to a sub declaration: for every rule
     /// whose `method` matches (or is `None` = any method) and whose named param
     /// is present, assert the param's type in the bag, holding only where the
-    /// enclosing package isa the rule's `in_role` (`WitnessPayload::WhereIsa`).
+    /// enclosing package isa the rule's `in_role` (`WitnessPayload::Where`).
     /// The builder cannot check that gate (the ancestor may be reachable only
     /// cross-file), so each query opens it with the ancestry its reader sees.
     /// Called inside the sub scope (like `detect_first_param_type`).
@@ -1393,10 +1393,10 @@ impl<'a> Builder<'a> {
             self.push_witness(crate::model::witnesses::Witness {
                 attachment: crate::model::witnesses::WitnessAttachment::Variable { name: variable, scope },
                 source: crate::model::witnesses::WitnessSource::Builder("param_types".into()),
-                payload: crate::model::witnesses::WitnessPayload::WhereIsa {
-                    class: package,
-                    ancestor: in_role,
-                    arm: Box::new(crate::model::witnesses::WitnessPayload::InferredType(InferredType::ClassName(class))),
+                payload: crate::model::witnesses::WitnessPayload::Where {
+                    question: Box::new(crate::model::file_analysis::Question::Isa { class: package, ancestor: in_role }),
+                    then: Box::new(crate::model::witnesses::WitnessPayload::InferredType(InferredType::ClassName(class))),
+                    otherwise: None,
                 },
                 span: Span { start: span.start, end: span.start },
             });

@@ -478,17 +478,17 @@ impl<'a> Builder<'a> {
             // variable to promote; the variable form is additionally
             // promoted via `visit_bless_call`'s TC. Honest-miss (fall
             // through) when the class isn't determinable.
-            // `new Foo(...)` read as `Foo->new(...)`: a constructor bakes
-            // like `Foo->new`; any other method is the call's `Invoke`.
-            Kind::AmbiguousFunctionCallExpression if self.indirect_method_call(node).is_some() => {
-                let io = self.indirect_method_call(node)?;
-                let method = io.method.utf8_text(self.source).ok()?;
-                if crate::model::conventions::is_constructor_name(method) {
-                    let class = io.class.utf8_text(self.source).ok()?;
-                    return Some(WitnessPayload::InferredType(InferredType::ClassName(class.to_string())));
+            // `new Foo(...)` read as `Foo->new(...)`; a site only the index
+            // decides holds the function reading too, once the callee it
+            // would call is in the symbol table.
+            Kind::AmbiguousFunctionCallExpression if self.indirect_reading(node).is_some() => {
+                match self.indirect_reading(node)? {
+                    super::visit_method::IndirectReading::Method(io) => self.indirect_method_payload(node, io),
+                    super::visit_method::IndirectReading::Held(io, site) => {
+                        let function = self.local_function_payload(node)?;
+                        self.held_indirect_payload(node, io, site, function)
+                    }
                 }
-                let &[idx] = self.call_refs.get(&node.id())?.as_slice() else { return None };
-                Some(WitnessPayload::Edge(WitnessAttachment::Expression(RefIdx(idx as u32))))
             }
 
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
@@ -532,24 +532,7 @@ impl<'a> Builder<'a> {
 
             Kind::FunctionCallExpression
             | Kind::AmbiguousFunctionCallExpression
-            | Kind::Bareword => {
-                let called = self.forward_callee_name(node)?;
-                // Type::Tiny constraint constructor (`InstanceOf['Foo']`): the
-                // call is a *value* of type `TypeConstraintOf(inner)` — you
-                // call `->check` on it, not Foo's methods. Its spelling is
-                // folded through the plugin's vocabulary (`fold_constraint`),
-                // which returns the whole constraint value: it is the half
-                // that knows whether a name it owns has an expressible inner.
-                if let Some(c) = self.fold_constraint(node, self.source, super::frameworks::Spelled::Written) {
-                    return Some(WitnessPayload::InferredType(c));
-                }
-                // A callee this file doesn't define yet answers None here, so
-                // the node queues for `resolve_forward_expr_witnesses`: a sub
-                // defined further down resolves locally there, and only what
-                // is still unresolved is looked up across files.
-                let sid = self.find_callee_symbol(&called)?;
-                Some(self.call_invoke(node, called, Some(sid)))
-            }
+            | Kind::Bareword => self.local_function_payload(node),
 
             // `$arr[N]` projects off `@arr` at the read's own point, so
             // `$_[N]` reads `@_`'s argument window as the shifts before it
@@ -1408,6 +1391,77 @@ impl<'a> Builder<'a> {
 
     /// A free call's `Invoke`: the callee as written, the local sub it
     /// resolved to (`None` = look it up across files), and its arguments.
+    /// A free call's value where the callee is a sub of this file: its
+    /// `Invoke`. A callee this file doesn't define yet answers None, so the
+    /// node queues for `resolve_forward_expr_witnesses`: a sub defined
+    /// further down resolves locally there, and only what is still
+    /// unresolved is looked up across files.
+    fn local_function_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+        let called = self.forward_callee_name(node)?;
+        // Type::Tiny constraint constructor (`InstanceOf['Foo']`): the
+        // call is a *value* of type `TypeConstraintOf(inner)` — you
+        // call `->check` on it, not Foo's methods. Its spelling is
+        // folded through the plugin's vocabulary (`fold_constraint`),
+        // which returns the whole constraint value: it is the half
+        // that knows whether a name it owns has an expressible inner.
+        if let Some(c) = self.fold_constraint(node, self.source, super::frameworks::Spelled::Written) {
+            return Some(crate::model::witnesses::WitnessPayload::InferredType(c));
+        }
+        let sid = self.find_callee_symbol(&called)?;
+        Some(self.call_invoke(node, called, Some(sid)))
+    }
+
+    /// `meth Class(ARGS)` read as `Class->meth(ARGS)`: a constructor bakes
+    /// like `Class->new`; any other method is the `Invoke` of `meth` on
+    /// `Class`, the call's own `MethodCall` ref's where the refs took the
+    /// method reading.
+    fn indirect_method_payload(
+        &mut self,
+        node: Node<'a>,
+        io: crate::cst::IndirectObjectCall<'a>,
+    ) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::{Callee, Lookup, WitnessAttachment, WitnessPayload};
+        let method = io.method.utf8_text(self.source).ok()?.to_string();
+        let class = io.class.utf8_text(self.source).ok()?.to_string();
+        if crate::model::conventions::is_constructor_name(&method) {
+            return Some(WitnessPayload::InferredType(InferredType::ClassName(class)));
+        }
+        let method_ref = self.call_refs.get(&node.id()).and_then(|refs| {
+            refs.iter().copied().find(|&i| matches!(self.refs[i].kind, RefKind::MethodCall { .. }))
+        });
+        if let Some(idx) = method_ref {
+            return Some(WitnessPayload::Edge(WitnessAttachment::Expression(RefIdx(idx as u32))));
+        }
+        let args: Vec<Node<'a>> = match io.arguments {
+            Some(a) if crate::cst::is_list_literal(a) => crate::cst::NodeExt::elements(&a).collect(),
+            Some(a) => vec![a],
+            None => Vec::new(),
+        };
+        Some(WitnessPayload::Invoke {
+            callee: Callee::Method { name: method, lookup: Lookup::Named(class), constructs: false },
+            receiver: None,
+            args: Some(self.call_operands(&args)),
+            demand: self.call_demand(node),
+        })
+    }
+
+    /// A site only the index reads (`Question::IndirectCall`): the method
+    /// reading where the question holds, else `function`.
+    fn held_indirect_payload(
+        &mut self,
+        node: Node<'a>,
+        io: crate::cst::IndirectObjectCall<'a>,
+        site: crate::model::file_analysis::IndirectSite,
+        function: crate::model::witnesses::WitnessPayload,
+    ) -> Option<crate::model::witnesses::WitnessPayload> {
+        let method = self.indirect_method_payload(node, io)?;
+        Some(crate::model::witnesses::WitnessPayload::Where {
+            question: Box::new(crate::model::file_analysis::Question::IndirectCall(Box::new(site))),
+            then: Box::new(method),
+            otherwise: Some(Box::new(function)),
+        })
+    }
+
     fn call_invoke(
         &mut self,
         node: Node<'a>,
@@ -1431,10 +1485,21 @@ impl<'a> Builder<'a> {
     fn imported_call_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         if !matches!(node.kind_of(), Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression)
             || self.is_bless_call(node)
-            || self.indirect_method_call(node).is_some()
         {
             return None;
         }
+        match self.indirect_reading(node) {
+            Some(super::visit_method::IndirectReading::Method(_)) => None,
+            Some(super::visit_method::IndirectReading::Held(io, site)) => {
+                let function = self.imported_function_payload(node)?;
+                self.held_indirect_payload(node, io, site, function)
+            }
+            None => self.imported_function_payload(node),
+        }
+    }
+
+    /// A free call's value where the callee is no sub of this file.
+    fn imported_function_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         let called = self.forward_callee_name(node)?;
         let (qualifier, leaf) =
             crate::model::file_analysis::split_qualified(&called, &crate::model::conventions::PERL_SPELLINGS);

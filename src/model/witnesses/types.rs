@@ -589,7 +589,8 @@ impl WitnessPayload {
             | WitnessPayload::Receives { .. }
             | WitnessPayload::MayBe(_) => false,
             WitnessPayload::Gated { arm, .. } => arm.as_ref().is_some_and(|a| a.is_windowed()),
-            WitnessPayload::WhereIsa { arm, .. } | WitnessPayload::ArgWritten { arm, .. } | WitnessPayload::KeyedArm { arm, .. } => arm.is_windowed(),
+            WitnessPayload::Where { then, otherwise, .. } => then.is_windowed() || otherwise.as_ref().is_some_and(|a| a.is_windowed()),
+            WitnessPayload::ArgWritten { arm, .. } | WitnessPayload::KeyedArm { arm, .. } => arm.is_windowed(),
             WitnessPayload::Demanded(d) => d.arm.is_windowed(),
             WitnessPayload::ScalarOf { .. } => true,
         }
@@ -646,7 +647,12 @@ impl WitnessPayload {
                     a.for_each_attachment_mut(f);
                 }
             }
-            WitnessPayload::WhereIsa { arm, .. } => arm.for_each_attachment_mut(f),
+            WitnessPayload::Where { then, otherwise, .. } => {
+                then.for_each_attachment_mut(f);
+                if let Some(a) = otherwise {
+                    a.for_each_attachment_mut(f);
+                }
+            }
             WitnessPayload::ArgWritten { call: key, arm } | WitnessPayload::KeyedArm { key, arm } => {
                 f(key);
                 arm.for_each_attachment_mut(f);
@@ -705,7 +711,13 @@ impl WitnessPayload {
                     arm.for_each_span_mut(f)
                 }
             }
-            WitnessPayload::WhereIsa { arm, .. } | WitnessPayload::ArgWritten { arm, .. } | WitnessPayload::KeyedArm { arm, .. } => arm.for_each_span_mut(f),
+            WitnessPayload::Where { then, otherwise, .. } => {
+                then.for_each_span_mut(f);
+                if let Some(a) = otherwise {
+                    a.for_each_span_mut(f);
+                }
+            }
+            WitnessPayload::ArgWritten { arm, .. } | WitnessPayload::KeyedArm { arm, .. } => arm.for_each_span_mut(f),
             WitnessPayload::Demanded(d) => {
                 if let ScalarReads::Of(s) = &mut d.reads {
                     f(s);
@@ -998,14 +1010,17 @@ pub enum WitnessPayload {
     /// (`docs/adr/cfg-tier.md` §Unbinding). Kept at the END for bincode
     /// variant-index stability.
     Unbind,
-    /// `arm`, holding only where `class` isa `ancestor` as the reader's
-    /// context sees it: a plugin's role-contract param type
-    /// (`register($self, $app)` types `$app` only in a Mojolicious::Plugin),
-    /// whose ancestry may run through files the builder cannot see. The
-    /// registry opens it per query, so an index reader and an index-free
-    /// one each get their own verdict. Kept at the END for bincode
-    /// variant-index stability.
-    WhereIsa { class: String, ancestor: String, arm: Box<WitnessPayload> },
+    /// `then` where `question` holds as the reader's context decides it,
+    /// else `otherwise` (no witness when there is none): a fact whose
+    /// meaning turns on files the builder cannot see (a role contract's
+    /// ancestry, an indirect-object site's reading). The registry opens it
+    /// per query, so an index reader and an index-free one each get their
+    /// own verdict. Kept at the END for bincode variant-index stability.
+    Where {
+        question: Box<crate::model::file_analysis::Question>,
+        then: Box<WitnessPayload>,
+        otherwise: Option<Box<WitnessPayload>>,
+    },
     /// The plugin `ns`'s marks the value at `from` carries, laid over this
     /// attachment's value when it is an `on_class` instance: the value
     /// inherits them as a `BrandOverlay` would set them. An edge for marks
