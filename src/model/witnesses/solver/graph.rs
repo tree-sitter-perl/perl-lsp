@@ -1635,8 +1635,9 @@ impl Core {
         }
     }
 
-    /// Whether the value `v` in the write cell `w` is `w`'s own
-    /// result (that name, through aliases and joins), by the equations
+    /// Whether the value `v` in the write cell `w` is `w`'s own result (that
+    /// name, through aliases, joins and later writes onto the same
+    /// container), by the equations
     /// (never by values, so it is a constant of the system). `$n->{tail} =
     /// $n` stores the container that already exists: the write is laid at
     /// once and the slot is the container (μ).
@@ -1658,11 +1659,14 @@ impl Core {
                 found = true;
                 break;
             }
-            // the value IS the container (the name, or a join that holds
-            // it), not a part read off it or a value built from it
+            // the value IS the container (the name, a join that holds it,
+            // or a later write onto it, which leaves the same container),
+            // not a part read off it or a value built from it
             if seen.insert(n) {
                 match &self.ops[n as usize] {
                     Op::Join(set) => stack.extend(set.iter().copied()),
+                    Op::Extend(b, _, _) => stack.push(*b),
+                    Op::Below(site) => stack.push(self.sites[&site.e].0),
                     Op::Hole => unbuilt = true,
                     _ => {}
                 }
