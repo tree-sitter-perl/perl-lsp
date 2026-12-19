@@ -2013,7 +2013,8 @@ impl QueryState {
         }
         let framed = self.frame(q, |s| &mut s.fan_outs, &key, |s, pos| {
             let v = walk(s, pos);
-            match (s.frame_names.remove(&pos), &returns) {
+            let named = s.frame_names.get(&pos).copied();
+            let v = match (named, &returns) {
                 (Some(name), Some(closing)) => {
                     use super::solver::engine as eng;
                     // A fan-out recurring on itself is a frame like any
@@ -2025,6 +2026,8 @@ impl QueryState {
                         (Some(r @ ReducedValue::Type(_)), Some((reg, bag, q))) => {
                             let r = s.solve_frame_system(reg, bag, name, r, q, false, fan_out_name(&key)).unwrap_or_else(|v| v);
                             if eng::is_deferred(name) {
+                                s.frame_names.remove(&pos);
+                                eng::frame_closes(name);
                                 return Some(r);
                             }
                             Some(r)
@@ -2039,7 +2042,11 @@ impl QueryState {
                     s.close_pass_over(name, body, closing, fan_out_name(&key)).map(ReducedValue::Type)
                 }
                 (_, _) => v,
+            };
+            if let Some(name) = s.frame_names.remove(&pos) {
+                super::solver::engine::frame_closes(name);
             }
+            v
         });
         let Framed { value: v, effect, taint, cut, .. } = match framed {
             Ok(framed) => framed,
@@ -2369,6 +2376,13 @@ impl QueryState {
         if !rounds && holding.is_empty() && eng::aux_reached(t).is_empty() {
             return Err(result);
         }
+        // A system holding a frame still open above is one of that frame's
+        // systems, whatever else it is: set aside, solved with it (or given
+        // up with it), never solved nor given up alone.
+        if eng::holds_frame_open_above(name, t) {
+            eng::defer_frame(name, t.clone());
+            return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+        }
         let opaque = self.first_rounds.get(&name).map_or(Some("no_log"), |round| crate::model::file_analysis::round_opaque(name, *round));
         let gap = match opaque {
             Some(why) => Some(why.to_string()),
@@ -2501,6 +2515,15 @@ impl QueryState {
                     }
                     let ret = reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), call.args.clone(), call.exact, call.demand);
                     if ret.as_ref().is_some_and(|t| eng::holds_frame_open_above(name, t)) {
+                        // The case is one of the call's terms as it stands:
+                        // its equation then names the frame open above, and
+                        // that frame's system takes the call (and the frames
+                        // holding it) in with it. Dropped, nothing would
+                        // tie them to any system still to be solved.
+                        cases[i].insert(key, ret);
+                        for ((k, _), cases) in sends.iter().zip(cases) {
+                            eng::set_send_cases(*k, cases.into_iter().collect());
+                        }
                         return Err(SendGap::Open);
                     }
                     // the frames a case set aside for this system are of it
@@ -2617,28 +2640,52 @@ impl QueryState {
         self.settle_holders(&held, now, closing, &outer);
     }
 
-    /// Solve each frame set aside whose equation, once the names just
-    /// closed were read into it, names nothing but itself: its value is its
-    /// body, or the body's μ where it names itself.
+    /// Solve each unknown set aside (a deferred frame, an aux) whose system,
+    /// once the names just closed were read into it, holds nothing outside
+    /// it: the system closes as one, by the solver; a system it can't take
+    /// is given up as one (`bail_group`).
     fn close_deferred_closed(&mut self, closing: &Closing) {
         use super::solver::engine as eng;
-        let closed = eng::deferred_closed();
-        if closed.is_empty() {
-            return;
+        while let Some((k, body, inside)) = eng::set_aside_closed() {
+            let names = |n: u32| self.unknown_names.get(&n).cloned();
+            let mut system = inside.clone();
+            if body.is_some() {
+                system.insert(0, k);
+            }
+            // A call with a receiver it has no case for would be dispatched
+            // first; here no query is open to dispatch it in.
+            let solved = eng::sends_filled(&system).then(|| eng::solve_set_aside(&system, &names).ok()).flatten();
+            match solved {
+                Some(values) => {
+                    let canonical = |v: InferredType| crate::model::file_analysis::close_passes(&[], &[&v], &Default::default(), closing.order).pop().flatten().unwrap_or(v);
+                    let values: Vec<(u32, Option<InferredType>)> = values
+                        .into_iter()
+                        .map(|(n, v)| {
+                            let v = match eng::is_aux(n) {
+                                true => v,
+                                // a frame naming only itself is its μ, as every recursion is spelled
+                                false => v.map(|v| match v.passes_named().iter().all(|p| *p == n) && !v.passes_named().is_empty() {
+                                    true => crate::model::file_analysis::close_pass(n, Some(&v), &[], &Default::default(), closing.order).value.unwrap_or(v),
+                                    false => canonical(v),
+                                }),
+                            };
+                            (n, v)
+                        })
+                        .collect();
+                    let solved: Vec<u32> = values.iter().map(|(n, _)| *n).collect();
+                    eng::forget_aux(&solved);
+                    self.close_aux_over(values, closing);
+                }
+                None => {
+                    let t = body.unwrap_or_else(|| InferredType::pending(k, None));
+                    let top = self.bail_group(k, &t, closing);
+                    if eng::is_deferred(k) {
+                        eng::forget_aux(&[k]);
+                        self.close_aux_over(vec![(k, Some(top))], closing);
+                    }
+                }
+            }
         }
-        let names: Vec<u32> = closed.iter().map(|(k, _)| *k).collect();
-        eng::forget_aux(&names);
-        let values: Vec<(u32, Option<InferredType>)> = closed
-            .into_iter()
-            .map(|(k, body)| {
-                let v = match body.passes_named().is_empty() {
-                    true => Some(body),
-                    false => crate::model::file_analysis::close_pass(k, Some(&body), &[], &Default::default(), closing.order).value,
-                };
-                (k, v)
-            })
-            .collect();
-        self.close_aux_over(values, closing);
     }
 
     fn close_pass_over(
@@ -4141,10 +4188,14 @@ impl ReducerRegistry {
             // cycle, a join's arms chased round it) closes over the name:
             // each hold is a back-reference to the answer.
             let result = state.read_settled(result, q);
-            let name = state.frame_names.remove(&pos);
+            // The frame keeps its name while its system is solved: a call
+            // the solve dispatches that reaches this frame again names it,
+            // a term of its own system, not a frame open above.
+            let name = state.frame_names.get(&pos).copied();
             let result = match name {
                 Some(name) => {
                     let result = state.solve_frame_system(self, bag, name, result, q, false, frame_name(bag, q)).unwrap_or_else(|v| v);
+                    state.frame_names.remove(&pos);
                     super::solver::engine::frame_closes(name);
                     state.end_rounds(name);
                     // A frame set aside for an outer system answers its own
@@ -4862,6 +4913,13 @@ impl ReducerRegistry {
                 std::sync::Arc::new(bridging)
             }
         };
+        // What the asker hands another file (its receiver, its arguments)
+        // leaves no term behind, as an answer leaving a bag leaves none.
+        let handed_receiver = q.receiver().clone().map(|t| self.force_all(bag, q.context, state, t));
+        let handed_args = {
+            let mut force = |t: &InferredType| self.force_all(bag, q.context, state, t.clone());
+            q.args().map_types(&mut force)
+        };
         for cached in candidates.iter() {
             state.set_open_reads_aside(q, held);
             // What this candidate's answer costs, from here to where it is
@@ -4898,6 +4956,7 @@ impl ReducerRegistry {
                         ladder.keep_arity(q.derive(q.attachment))
                             .at(None)
                             .with_context(Some(&cached_ctx))
+                            .with_values_handed(handed_receiver.clone(), handed_args.clone())
                     };
                     // A value leaving its bag leaves no term behind.
                     match (*self.query_rec(&full.witnesses, &sub_q, state)).clone() {
@@ -7405,7 +7464,7 @@ impl ReducerRegistry {
                 }
                 WitnessPayload::FreeValue { table, name, fallback } => {
                     let ask = FreeAsk::Holds(*table);
-                    if let Some(t) = self.free_name(q, state, name, fallback.as_deref(), &ask, None, super::reducers::Handed { demand: None, forwarded: false }, None, &[]) {
+                    if let Some(t) = self.free_name(bag, q, state, name, fallback.as_deref(), &ask, None, super::reducers::Handed { demand: None, forwarded: false }, None, &[]) {
                         out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
@@ -7928,7 +7987,7 @@ impl ReducerRegistry {
             Callee::Function { name, local: None, constructs, fallback, .. } => {
                 let arity = exact.then_some(arg_types.len() as u32);
                 let ask = FreeAsk::Returns { constructs: constructs.clone() };
-                return self.free_name(q, state, name, fallback.as_deref(), &ask, arity, demand, recv, &arg_types);
+                return self.free_name(bag, q, state, name, fallback.as_deref(), &ask, arity, demand, recv, &arg_types);
             }
             Callee::Function { local: Some(sid), .. } => vec![WitnessAttachment::Symbol(*sid)],
             Callee::Package { package, name } => vec![WitnessAttachment::returns_of(package.clone(), name.clone())],
@@ -8052,6 +8111,7 @@ impl ReducerRegistry {
     #[allow(clippy::too_many_arguments)]
     fn free_name(
         &self,
+        bag: &WitnessBag,
         q: &ReducerQuery,
         state: &mut QueryState,
         name: &str,
@@ -8076,7 +8136,10 @@ impl ReducerRegistry {
         if demand.forwarded {
             q.demand();
         }
-        self.free_name_cross_file(ctx, &names, ask, arity_hint, demand, receiver, args, state)
+        // What the asker hands another file leaves no term behind.
+        let receiver = receiver.map(|t| self.force_all(bag, q.context, state, t));
+        let args: Vec<InferredType> = args.iter().map(|t| self.force_all(bag, q.context, state, t.clone())).collect();
+        self.free_name_cross_file(ctx, &names, ask, arity_hint, demand, receiver, &args, state)
     }
 
     /// The free name `names` names as the files `ctx` can see it: a module
