@@ -41,7 +41,7 @@ Every entry has the same bullets, in the same order.
 ### Typed CST view
 
 - **Decides:** how a Perl node is read: field text, spans, pair walks, call args, variable identity.
-- **Owner:** `src/cst.rs` (`NodeExt`, `pair_items` / `pair_nodes`, `call_args`, `list_elements`, `nth_element`).
+- **Owner:** `src/cst.rs` (`NodeExt`, `pair_items` / `pairs`, `call_args`, `list_elements`, `nth_element`).
 - **Tripwires:** `positional_reads_skip_grammar_extras`, `kind_comparisons_name_real_grammar_kinds`, `perl_pair_walks_go_through_pair_items` (with #367).
 - **Nets:** `cargo test`, gold (all Perl fixtures), L1.
 - **Second-copy signature:** `child_by_field_name(..).utf8_text(..)` chains in a visitor; raw `named_child(i)` for a position; `i += 2` over list elements; a `kind() == "fat_comma"` gate on a pair walk.

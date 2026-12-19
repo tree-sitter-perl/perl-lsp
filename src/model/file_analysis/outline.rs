@@ -478,7 +478,7 @@ impl FileAnalysis {
             if matches!(r.access, AccessKind::Declaration) {
                 continue;
             }
-            match &r.kind {
+            match self.resolved_kind(r, module_index) {
                 RefKind::Variable | RefKind::ContainerAccess => {
                     let sigil = r.target_name.chars().next().unwrap_or('$');
                     let is_self = r
@@ -499,7 +499,7 @@ impl FileAnalysis {
                     let scope = self.import_scope_at(r.span.start);
                     let token_type = if is_const {
                         TOK_ENUM_MEMBER
-                    } else if self.imports.keyword(scope, &r.target_name) {
+                    } else if self.imports.keyword(scope, &r.target_name).is_some() {
                         TOK_MACRO
                     } else {
                         TOK_FUNCTION
@@ -535,6 +535,8 @@ impl FileAnalysis {
                     // same visual weight as other named members of a class.
                     tokens.push(PerlSemanticToken { span: r.span, token_type: TOK_PROPERTY, modifiers: 0 });
                 }
+                // A bare word that calls nothing: a filehandle, a class, a string.
+                RefKind::Bareword => {}
             }
         }
 

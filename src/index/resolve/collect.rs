@@ -532,7 +532,7 @@ pub(super) fn span_is_folded_name(
 ) -> bool {
     analysis.refs().iter().any(|r| {
         (matches!(r.kind, RefKind::Variable | RefKind::ContainerAccess)
-            || (include_calls && matches!(r.kind, RefKind::FunctionCall | RefKind::ImportedName)))
+            || (include_calls && matches!(r.kind, RefKind::FunctionCall | RefKind::ImportedName | RefKind::Bareword)))
             && r.span == span
             && r.target_name != literal_name
     })
@@ -1075,7 +1075,7 @@ pub(super) fn collect_from_analysis(
         // invariant. Filter is a single scope comparison.
         let mut also_on: Vec<String> = Vec::new();
         let mut key_sources: Vec<KeySource> = Vec::new();
-        let matches_kind = alias_matched || match (&target.kind, &r.kind) {
+        let matches_kind = alias_matched || match (&target.kind, analysis.resolved_kind(r, module_index)) {
             (TargetKind::Method { class }, RefKind::FunctionCall) if call_constructs.is_some() => {
                 call_constructs.as_deref().is_some_and(|cn| reaches_target(cn, MemberKey::Constructor, class))
             }
@@ -1352,6 +1352,8 @@ pub(super) fn collect_from_analysis(
                 SiteRewrite::Shared { also_on: std::mem::take(&mut also_on) }
             } else if !key_sources.is_empty() {
                 SiteRewrite::KeyShared { sources: std::mem::take(&mut key_sources) }
+            } else if r.spells_no_name() {
+                SiteRewrite::Skip
             } else {
                 SiteRewrite::literal_if(rewritable_at(span))
             };

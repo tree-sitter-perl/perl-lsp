@@ -2230,6 +2230,22 @@ impl InferredType {
     /// class to make it in (`bless {}, ref $self`): a class name string or
     /// an object stands for its class ([`Self::into_invocant`]); any other
     /// string names a class nothing here knows, so builds no value named.
+    /// The string `ref` / `reftype` / `blessed` makes of this value at
+    /// `site`: it spells the class where the defined part is exactly one
+    /// class (its marks ride along, so `(ref $self)->new` builds on the
+    /// class the call was made on), else it is a bare tag. An operand with
+    /// no value makes none.
+    pub fn ref_tag(&self, via: RefTagFn, site: Span, subject: Option<String>) -> InferredType {
+        if matches!(self, InferredType::Never) {
+            return self.clone();
+        }
+        let names = match self.so_far().receiver_arms() {
+            [one] => one.class_name().map(|c| Box::new(InferredType::branded(InferredType::ClassName(c.to_string()), one.class_marks()))),
+            _ => None,
+        };
+        InferredType::RefTagOf { subject, site, via, of: None, names }
+    }
+
     pub fn new_object(self) -> Option<InferredType> {
         Some(self.into_invocant()).filter(|t| !t.is_string()).and_then(InferredType::constructed)
     }
