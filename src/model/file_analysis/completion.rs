@@ -326,6 +326,28 @@ impl FileAnalysis {
         candidates
     }
 
+    /// The variables this language's runtime defines (`$_`, `@ARGV`,
+    /// `%ENV`), in the forms a bare `sigil` takes them, as a built-in tier
+    /// below every declared variable. A form `declared` already offers —
+    /// the file's own `our @ISA` — is left to it.
+    pub fn complete_runtime_variables(&self, sigil: char, declared: &[CompletionCandidate]) -> Vec<CompletionCandidate> {
+        let mut candidates = Vec::new();
+        for (name, _) in crate::model::conventions::conventions_of(&self.language).runtime_variables() {
+            let mut chars = name.chars();
+            let Some(decl_sigil) = chars.next() else { continue };
+            generate_cross_sigil_candidates(
+                chars.as_str(),
+                decl_sigil,
+                sigil,
+                Some("built-in".to_string()),
+                PRIORITY_BUILTIN,
+                &mut candidates,
+            );
+        }
+        candidates.retain(|c| !declared.iter().any(|d| d.label == c.label));
+        candidates
+    }
+
     /// Complete methods for an invocant (variable or class name) at a point.
     pub fn complete_methods(
         &self,

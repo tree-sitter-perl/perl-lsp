@@ -265,6 +265,27 @@ impl<'a> CandidateSet<'a> {
             });
         }
 
+        // A namespace the runtime owns (`CORE::`, `builtin::`) holds
+        // functions no file declares.
+        let conventions = crate::model::conventions::conventions_of(&self.origin.language);
+        for name in conventions.runtime_functions(package) {
+            if !seen.insert(name.to_string()) {
+                continue;
+            }
+            out.push(CompletionCandidate {
+                label: name.to_string(),
+                is_static: false,
+                kind: SymKind::Sub,
+                detail: Some("perl builtin".to_string()),
+                insert_text: Some(name.to_string()),
+                sort_priority: 10,
+                additional_edits: vec![],
+                import_fact: None,
+                display_override: None,
+                member_rank: None,
+            });
+        }
+
         let prefix = format!("{}::", package);
         let mut subpaths: Vec<(String, &'static str)> = Vec::new();
         for (name, role) in self.complete_modules(&prefix) {

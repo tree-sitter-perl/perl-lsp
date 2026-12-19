@@ -1070,7 +1070,8 @@ require v5.36;
 /// defined sub over the class-name reading), so value-position
 /// barewords get the full function treatment: a FunctionCall ref per
 /// site — hover/goto-def/references/rename ride it. The declaration
-/// name slot and unresolvable barewords stay untouched.
+/// name slot gets none, and a bareword nothing declares is recorded
+/// but calls nothing.
 #[test]
 fn bareword_promotes_to_function_ref() {
     let src = "\
@@ -1084,19 +1085,45 @@ my $f = UNRESOLVED_BAREWORD_FH;
     let call_refs: Vec<_> = fa
         .refs()
         .iter()
-        .filter(|r| {
-            r.target_name == "get_config" && matches!(r.kind, RefKind::FunctionCall { .. })
-        })
+        .filter(|r| r.target_name == "get_config" && fa.is_function_call(r, None))
         .collect();
     assert_eq!(
         call_refs.len(),
         3,
         "three value-position barewords promote; the decl name does not",
     );
+    assert!(call_refs.iter().all(|r| r.kind == RefKind::Bareword), "each is a word");
+    let unresolved: Vec<_> = fa.refs().iter().filter(|r| r.target_name == "UNRESOLVED_BAREWORD_FH").collect();
     assert!(
-        !fa.refs().iter().any(|r| r.target_name == "UNRESOLVED_BAREWORD_FH"),
-        "unresolvable barewords stay untouched",
+        !unresolved.is_empty() && unresolved.iter().all(|r| r.kind == RefKind::Bareword && !fa.is_function_call(r, None)),
+        "an unresolvable bareword is recorded and calls nothing: {unresolved:?}",
     );
+}
+
+/// Perl decides a bare word as it compiles it: a sub this file declares
+/// counts only once its declaration is complete. Under `strict` the first
+/// `later` and the `f` in its own body are "Bareword not allowed".
+#[test]
+fn bareword_sees_only_subs_declared_before_it() {
+    let src = "\
+use strict;
+my $x = later;
+sub later { 1 }
+my $y = later;
+sub f { my $z = f; 1 }
+";
+    let fa = build_fa(src);
+    let calls = |name: &str| -> Vec<(usize, bool)> {
+        fa.refs()
+            .iter()
+            .filter(|r| r.target_name == name && r.kind == RefKind::Bareword)
+            .map(|r| (r.span.start.row, fa.is_function_call(r, None)))
+            .collect()
+    };
+    assert_eq!(calls("later"), vec![(1, false), (3, true)]);
+    assert_eq!(calls("f"), vec![(4, false)]);
+    assert!(fa.find_definition(tree_sitter::Point::new(1, 9), None).is_none(), "the word before `sub later` names nothing");
+    assert!(fa.find_definition(tree_sitter::Point::new(3, 9), None).is_some());
 }
 
 /// Mojolicious::Lite topic routes: `under(...)->to('ctrl#…')` sets the
@@ -1355,7 +1382,7 @@ fn test_plugin_declared_framework_mode_maker_grants_has_semantics() {
     );
     assert!(
         fa.imports.keyword_names().contains("has") && fa.imports.keyword_names().contains("with"),
-        "the maker's declared keyword surface lands in framework_imports",
+        "the maker's declared keyword surface lands as keyword rows",
     );
 }
 
