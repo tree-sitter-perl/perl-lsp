@@ -11,7 +11,7 @@
 //! read. Each refusal says which (`Unstorable`), so the reader decodes that
 //! key and the count says what a richer form would buy.
 
-use super::engine::{self, AskCall, Aux, AuxOp, Question, SendCall};
+use super::engine::{self, AskCall, Aux, AuxOp, Question};
 use crate::model::file_analysis::{InferredType, WriteKey};
 use crate::model::witnesses::reducers::{Handed, PassedArgs};
 use crate::model::witnesses::{CallDemand, Callee, ConclusionKey, ProjectionStep, WitnessAttachment};
@@ -40,7 +40,6 @@ pub enum StoredOp {
     /// A slot's writes laid over its base until they add nothing.
     Relay { writes: Vec<(Vec<WriteKey>, Option<InferredType>)> },
     Project(ProjectionStep),
-    Send { callee: Callee, args: StoredArgs, exact: bool, demand: StoredDemand },
     Reference { hash: bool },
     Ask { question: StoredQuestion, args: StoredArgs, exact: bool, demand: StoredDemand, on_receiver: bool },
     /// A frame whose system reads the receiver or an argument: its body
@@ -83,6 +82,10 @@ pub enum Unstorable {
     Filled,
     /// The query's budget ran out, so its rewrites stopped short.
     Spent,
+    /// A call on a value the system holds: its cases are dispatched over
+    /// every receiver the system reaches, a solve the reader does not run
+    /// without the file's bag (`fill_sends`), so a read of it never answers.
+    Send,
 }
 
 /// What a reader passes for one key: the key, and the shape of its receiver
@@ -125,6 +128,7 @@ impl Unstorable {
             Unstorable::LocalRead => "stored.refused.local_read",
             Unstorable::Filled => "stored.refused.filled",
             Unstorable::Spent => "stored.refused.spent",
+            Unstorable::Send => "stored.refused.send",
         }
     }
 }
@@ -204,15 +208,7 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
             },
             AuxOp::Project(step) => StoredOp::Project(step),
             AuxOp::Reference { hash } => StoredOp::Reference { hash },
-            AuxOp::Send(call) => {
-                if !call.cases.is_empty() {
-                    return Err(Unstorable::Filled);
-                }
-                if !call.callee.is_portable() {
-                    return Err(Unstorable::LocalCallee);
-                }
-                StoredOp::Send { args: args(&call.args)?, callee: call.callee, exact: call.exact, demand: demand_of(call.demand) }
-            }
+            AuxOp::Send(_) => return Err(Unstorable::Send),
             AuxOp::Ask(ask) => {
                 if ask.answer.is_some() {
                     return Err(Unstorable::Filled);
@@ -258,15 +254,6 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
             StoredOp::Relay { writes } => AuxOp::Relay { writes: writes.iter().map(|(hops, v)| (hops.clone(), v.as_ref().map(read))).collect() },
             StoredOp::Project(step) => AuxOp::Project(step.clone()),
             StoredOp::Reference { hash } => AuxOp::Reference { hash: *hash },
-            StoredOp::Send { callee, args: a, exact, demand } => AuxOp::Send(Box::new(SendCall {
-                site: Default::default(),
-                callee: callee.clone(),
-                args: args(a),
-                exact: *exact,
-                demand: handed(*demand),
-                bag: 0,
-                cases: Vec::new(),
-            })),
             StoredOp::Ask { question, args: a, exact, demand, on_receiver } => AuxOp::Ask(Box::new(AskCall {
                 question: match question {
                     StoredQuestion::Call(c) => Question::Call(c.clone()),

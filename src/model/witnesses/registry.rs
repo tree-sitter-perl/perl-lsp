@@ -5835,20 +5835,21 @@ impl ReducerRegistry {
         out
     }
 
-    /// `raw` with its deltas dropped and the grown shapes after every other
-    /// witness, in source order — borrowed, so the witnesses a read takes as
-    /// they are are never copied.
+    /// `raw` with its deltas dropped and the grown shapes in, all in source
+    /// order — borrowed, so the witnesses a read takes as they are are never
+    /// copied.
     ///
-    /// Source order, not the deltas' bag order: the fold takes the latest of
-    /// two shapes in list order, and a bag's order is not its source's (an
-    /// enrichment-time delta lands after the build's, whatever its line), so
-    /// in bag order an older closed shape could outrank the newer one a later
-    /// write opened. After the rest, because a grown shape is derived from
-    /// the witnesses standing before its write.
+    /// The fold takes the latest of two values in list order, and a bag's
+    /// order is not its source's: the build pushes a join or a delta after
+    /// the walk's facts whatever its line, and an enrichment-time delta after
+    /// the build's. In bag order an older value could outrank a newer one
+    /// (`bless $o, $class` past a write to `$o` or a join of it). At one site
+    /// a grown shape comes last, being made from what stands there.
     fn splice_grown<'w>(raw: &[&'w Witness], grown: &'w [(usize, Witness)]) -> Vec<&'w Witness> {
         let mut out: Vec<&Witness> =
             raw.iter().copied().filter(|w| !matches!(w.payload, WitnessPayload::Extend(_))).collect();
         out.extend(grown.iter().map(|(_, w)| w));
+        out.sort_by_key(|w| w.span.start);
         out
     }
 
