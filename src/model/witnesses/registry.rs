@@ -8577,7 +8577,10 @@ impl ReducerRegistry {
                 }
                 let v = match &a.op {
                     eng::AuxOp::Project(step) => self.read_step(bag, q, state, a.base.clone(), step).unwrap_or(InferredType::Unknown),
-                    eng::AuxOp::Extend { hops, value, replaces } if value.as_ref().is_none_or(|v| v.passes_named().is_empty()) => {
+                    // The registry's write, as a read that saw the base
+                    // closed lays it: a value still held goes in by its
+                    // name (`extend_in_place` mints the aux it needs).
+                    eng::AuxOp::Extend { hops, value, replaces } => {
                         let mut shape = a.base.clone();
                         if super::mutation_extension::takes_writes(&shape) {
                             super::mutation_extension::extend_in_place(&mut shape, hops, value.as_ref(), *replaces, class_order(q));

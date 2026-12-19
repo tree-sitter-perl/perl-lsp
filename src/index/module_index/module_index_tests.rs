@@ -3303,6 +3303,23 @@ fn a_returned_class_lands_when_a_read_reaches_it() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// An index whose stored rows live in memory, as the cache keeps them on disk.
+fn index_keeping_rows_in_memory() -> ModuleIndex {
+    let idx = ModuleIndex::new_for_test();
+    type Rows = std::collections::HashMap<(PathBuf, Vec<u8>), (u64, crate::model::witnesses::solver::stored::StoredRow)>;
+    let rows: Arc<std::sync::Mutex<Rows>> = Default::default();
+    let saved = Arc::clone(&rows);
+    idx.set_stored_rows(Arc::new(crate::index::stored_rows::StoredRows::new(
+        move |path, key| rows.lock().unwrap().get(&(path.to_path_buf(), crate::index::module_cache::stored_key_bytes(key)?)).cloned(),
+        move |path, key, stamp, row| {
+            let Some(k) = crate::index::module_cache::stored_key_bytes(key) else { return false };
+            saved.lock().unwrap().insert((path.to_path_buf(), k), (stamp, row.clone()));
+            true
+        },
+    )));
+    idx
+}
+
 /// A system recorded for another file's ask can hold a frame it set aside
 /// (the method's body names the free receiver): the row copies it out, and
 /// the recording run forgets it with its own unknowns, so the asker's
@@ -3319,19 +3336,7 @@ fn a_recorded_system_holding_a_set_aside_frame_leaves_none_behind() {
          sub round_cents { my ($n) = @_; return sprintf('%.2f', $n) + 0 }\n1;\n",
         "Cart",
     );
-    let idx = ModuleIndex::new_for_test();
-    // A store of rows kept in memory, as the cache keeps them on disk.
-    type Rows = std::collections::HashMap<(PathBuf, Vec<u8>), (u64, crate::model::witnesses::solver::stored::StoredRow)>;
-    let rows: Arc<std::sync::Mutex<Rows>> = Default::default();
-    let saved = Arc::clone(&rows);
-    idx.set_stored_rows(Arc::new(crate::index::stored_rows::StoredRows::new(
-        move |path, key| rows.lock().unwrap().get(&(path.to_path_buf(), crate::index::module_cache::stored_key_bytes(key)?)).cloned(),
-        move |path, key, stamp, row| {
-            let Some(k) = crate::index::module_cache::stored_key_bytes(key) else { return false };
-            saved.lock().unwrap().insert((path.to_path_buf(), k), (stamp, row.clone()));
-            true
-        },
-    )));
+    let idx = index_keeping_rows_in_memory();
     idx.register_workspace_module(cart.path.to_path_buf(), Arc::clone(&cart.analysis));
     let src = "use Cart;\nmy $t = Cart->new(currency => 'EUR')->totals;\n1;\n";
     let mut parser = tree_sitter::Parser::new();
@@ -3342,5 +3347,27 @@ fn a_recorded_system_holding_a_set_aside_frame_leaves_none_behind() {
     for _ in 0..2 {
         let t = fa.inferred_type_via_bag_ctx("$t", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
         assert!(matches!(t, Some(InferredType::HashWithKeys { .. })), "totals answers its hash: {t:?}");
+    }
+}
+
+/// A write recorded on the free receiver lands, once the reader closes the
+/// receiver, as the registry lays it there: an object takes the write and
+/// stays the object, even when the value written is the object itself.
+#[test]
+fn a_stored_self_store_on_the_receiver_reads_the_object() {
+    let tw = parse_source_to_cached(
+        "package Tw;\nsub new { my ($class) = @_; my $self = bless {}, $class; $self->{twig} = $self; return $self }\n1;\n",
+        "Tw",
+    );
+    let idx = index_keeping_rows_in_memory();
+    idx.register_workspace_module(tw.path.to_path_buf(), Arc::clone(&tw.analysis));
+    let src = "use Tw;\nmy $t = Tw->new;\n1;\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    for _ in 0..2 {
+        let t = fa.inferred_type_via_bag_ctx("$t", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
+        assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("Tw"), "Tw->new reads the object: {t:?}");
     }
 }
