@@ -725,19 +725,22 @@ pub fn write_closed(
         crate::util::ghost_stats::count("extend.native_too_big");
         return None;
     }
-    let wire = |t: &InferredType| serde_json::to_value(t).ok();
-    let bw = wire(base)?;
-    let vw = match value {
-        Some(v) => Some(wire(v)?),
-        None => None,
-    };
-    let hw = serde_json::to_value(hops).ok()?;
     let bool_into_numeric = order.holds(crate::model::file_analysis::Subsumption::BoolIntoNumeric);
     // A write is a function of its four inputs and the language's rule, and
     // a value written once is written again at every read that lays it: the
-    // solve memo keeps the answer by the inputs' text.
-    let key = serde_json::json!(["write", &bw, &vw, &hw, replaces, bool_into_numeric]);
-    solve_memo::written(&key, || lay_closed(&bw, vw.as_ref(), &hw, replaces, bool_into_numeric))
+    // solve memo keeps the answer by the inputs themselves, so a write laid
+    // before costs a hash of them, never the wire.
+    let key = solve_memo::WriteInputs { base, hops, value, replaces, bool_into_numeric };
+    solve_memo::written(&key, size, || {
+        let wire = |t: &InferredType| serde_json::to_value(t).ok();
+        let bw = wire(base)?;
+        let vw = match value {
+            Some(v) => Some(wire(v)?),
+            None => None,
+        };
+        let hw = serde_json::to_value(hops).ok()?;
+        lay_closed(&bw, vw.as_ref(), &hw, replaces, bool_into_numeric)
+    })
 }
 
 /// `write_closed` on the wire: the base, the value and the hops as JSON.
@@ -872,7 +875,7 @@ mod solve_memo {
     #[derive(Default)]
     struct Memo {
         solved: HashMap<String, Every>,
-        written: HashMap<String, Option<InferredType>>,
+        written: HashMap<u64, Vec<(OwnedWrite, Option<InferredType>)>>,
         bytes: usize,
     }
 
@@ -905,24 +908,65 @@ mod solve_memo {
         Ok(e)
     }
 
-    /// A closed write's answer (`write_closed`), by its inputs' text. Every
-    /// write is kept: one write is laid at each read past it, so nearly
-    /// every write is one laid before.
-    pub(super) fn written(key: &Value, lay: impl FnOnce() -> Option<InferredType>) -> Option<InferredType> {
+    /// A closed write's inputs (`write_closed`).
+    #[derive(Hash)]
+    pub(super) struct WriteInputs<'a> {
+        pub base: &'a InferredType,
+        pub hops: &'a [crate::model::file_analysis::WriteKey],
+        pub value: Option<&'a InferredType>,
+        pub replaces: bool,
+        pub bool_into_numeric: bool,
+    }
+
+    struct OwnedWrite {
+        base: InferredType,
+        hops: Vec<crate::model::file_analysis::WriteKey>,
+        value: Option<InferredType>,
+        replaces: bool,
+        bool_into_numeric: bool,
+    }
+
+    impl OwnedWrite {
+        fn is(&self, k: &WriteInputs<'_>) -> bool {
+            self.replaces == k.replaces
+                && self.bool_into_numeric == k.bool_into_numeric
+                && self.hops == k.hops
+                && self.value.as_ref() == k.value
+                && &self.base == k.base
+        }
+    }
+
+    /// A closed write's answer (`write_closed`), by its inputs. Every write
+    /// is kept: one write is laid at each read past it, so nearly every
+    /// write is one laid before. `size` is the inputs' type nodes, what the
+    /// entry holds.
+    pub(super) fn written(key: &WriteInputs<'_>, size: u64, lay: impl FnOnce() -> Option<InferredType>) -> Option<InferredType> {
+        use std::hash::{Hash, Hasher};
         let Some(m) = memo() else { return lay() };
-        let k = key.to_string();
-        if let Some(t) = m.lock().unwrap_or_else(|e| e.into_inner()).written.get(&k) {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut h);
+        let h = h.finish();
+        if let Some(t) = m.lock().unwrap_or_else(|e| e.into_inner()).written.get(&h).and_then(|es| es.iter().find(|(w, _)| w.is(key))) {
             crate::util::ghost_stats::count("solver.memo.write_hit");
-            return t.clone();
+            return t.1.clone();
         }
         crate::util::ghost_stats::count("solver.memo.write_miss");
         let t = lay();
+        // A type node held in a key: about a key string and a slot.
+        let bytes = (size as usize).saturating_mul(48);
         let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
-        if g.bytes + k.len() > MAX_KEY_BYTES {
+        if g.bytes + bytes > MAX_KEY_BYTES {
             *g = Memo::default();
         }
-        g.bytes += k.len();
-        g.written.insert(k, t.clone());
+        g.bytes += bytes;
+        let owned = OwnedWrite {
+            base: key.base.clone(),
+            hops: key.hops.to_vec(),
+            value: key.value.cloned(),
+            replaces: key.replaces,
+            bool_into_numeric: key.bool_into_numeric,
+        };
+        g.written.entry(h).or_default().push((owned, t.clone()));
         t
     }
 }
