@@ -594,6 +594,66 @@ Foo->bar();\n";
     );
 }
 
+/// Goto-def line from the cursor `at` bytes into the first `needle` of `source`.
+fn goto_def_line(source: &str, needle: &str, at: usize) -> Option<u32> {
+    let analysis = parse_analysis(source);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let byte = source.find(needle).expect("needle present") + at;
+    let prefix = &source[..byte];
+    let pos = Position {
+        line: prefix.matches('\n').count() as u32,
+        character: (byte - prefix.rfind('\n').map(|i| i + 1).unwrap_or(0)) as u32,
+    };
+    let uri = Url::parse("file:///test.pl").unwrap();
+    match find_definition(&crate::index::open_docs::OpenDocs::new(), &analysis, pos, &uri, &idx) {
+        Some(GotoDefinitionResponse::Scalar(loc)) => Some(loc.range.start.line),
+        Some(GotoDefinitionResponse::Array(locs)) => locs.first().map(|l| l.range.start.line),
+        _ => None,
+    }
+}
+
+/// A package is named by more than a class invocant: the qualifier of a
+/// qualified sub, variable or code ref, `Foo::Bar::->`, and `__PACKAGE__`
+/// all reach the `package` statement; the name after the qualifier still
+/// reaches its own declaration.
+#[test]
+fn package_spellings_goto_def_reach_package_decl() {
+    let source = "package Foo::Bar;\n\
+our $V = 1;\n\
+sub baz { 1 }\n\
+sub me { __PACKAGE__->baz }\n\
+package main;\n\
+Foo::Bar::baz();\n\
+print $Foo::Bar::V;\n\
+my $f = \\&Foo::Bar::baz;\n\
+Foo::Bar::->baz;\n";
+    assert_eq!(goto_def_line(source, "__PACKAGE__", 3), Some(0), "__PACKAGE__");
+    assert_eq!(goto_def_line(source, "Foo::Bar::baz()", 5), Some(0), "qualifier of a call");
+    assert_eq!(goto_def_line(source, "Foo::Bar::baz()", 11), Some(2), "the called sub");
+    assert_eq!(goto_def_line(source, "$Foo::Bar::V", 2), Some(0), "qualifier of a variable");
+    assert_eq!(goto_def_line(source, "$Foo::Bar::V", 11), Some(1), "the variable");
+    assert_eq!(goto_def_line(source, "\\&Foo::Bar::baz", 3), Some(0), "qualifier of a code ref");
+    assert_eq!(goto_def_line(source, "Foo::Bar::->", 1), Some(0), "class with a trailing ::");
+}
+
+/// Perl's pseudo-packages name no `package` statement: no reference.
+/// `SUPER` is the keyword only as the WHOLE qualifier, as `MethodToken`
+/// reads it: `Foo::SUPER::m` names the package `Foo::SUPER`.
+#[test]
+fn pseudo_package_qualifiers_mint_no_package_ref() {
+    let analysis = parse_analysis(
+        "package Foo;\nsub new { my $s = shift; $s->SUPER::new; CORE::say 1; CORE::GLOBAL::die(1); Foo::SUPER::m() }\n",
+    );
+    let names: Vec<_> = analysis
+        .refs()
+        .iter()
+        .filter(|r| matches!(r.kind, RefKind::PackageRef))
+        .map(|r| r.target_name.as_str())
+        .collect();
+    assert!(names.iter().all(|n| !n.starts_with("CORE") && *n != "SUPER"), "{names:?}");
+    assert!(names.contains(&"Foo::SUPER"), "Foo::SUPER is an ordinary package: {names:?}");
+}
+
 // ---- Consumer import-binding evaluator (ExportSurface / imported_names) ----
 //
 // One bound set, every consumer reads it: the unresolved-function diagnostic
@@ -655,6 +715,26 @@ fn bare_use_binds_export_default_no_fp_and_gd_resolves() {
     let src = "use ModX;\nalways_here();\n";
     assert!(!flags_fn(src, "always_here", &idx), "bare use binds @EXPORT — no FP");
     assert!(gd_resolves(src, "always_here", &idx), "goto-def resolves @EXPORT name");
+}
+
+/// A bare word is a call only where its name resolves: one a bare `use`
+/// exports colors as a function and binds; one nothing declares (a
+/// filehandle, a stray word) is neither an unresolved call nor a function.
+#[test]
+fn bare_word_is_never_an_unresolved_call() {
+    let idx = modx_index();
+    let src = "use ModX;\nmy $x = always_here;\nopen(FH, '<', 'f');\nmy $y = STRAY;\n";
+    for name in ["always_here", "FH", "STRAY"] {
+        assert!(!flags_fn(src, name, &idx), "{name} is not an unresolved call");
+    }
+    let analysis = parse_analysis(src);
+    let tokens = analysis.semantic_tokens(Some(&idx));
+    let colored = |name: &str| {
+        let r = analysis.refs().iter().find(|r| r.target_name == name).expect(name);
+        tokens.iter().any(|t| t.span == r.span)
+    };
+    assert!(colored("always_here"), "an exported sub's bare word is a function");
+    assert!(!colored("STRAY") && !colored("FH"), "a word that calls nothing gets no token");
 }
 
 /// JSON::PP's exact export header: `use Exporter ()` + BEGIN-block @ISA +
@@ -1501,8 +1581,8 @@ fn framework_keywords_bind_in_the_package_that_used_the_framework() {
     let source = "package A;\nuse Moo;\nhas x => (is => 'ro');\npackage B;\nhas(1);\n";
     let analysis = parse_analysis(source);
     let at = |row| analysis.import_scope_at(tree_sitter::Point::new(row, 0));
-    assert!(analysis.imports.keyword(at(2), "has"));
-    assert!(!analysis.imports.keyword(at(4), "has"), "B never used Moo");
+    assert!(analysis.imports.keyword(at(2), "has").is_some());
+    assert!(analysis.imports.keyword(at(4), "has").is_none(), "B never used Moo");
 }
 
 #[test]

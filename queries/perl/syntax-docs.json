@@ -1,0 +1,14 @@
+{
+  "compound":        ["perlsyn",   "Compound Statements"],
+  "modifier":        ["perlsyn",   "Statement Modifiers"],
+  "special-literal": ["perldata",  "Special Literals"],
+  "io":              ["perlop",    "I/O Operators"],
+  "isa":             ["perlop",    "Class Instance Operator"],
+  "class":           ["perlclass", "class"],
+  "field":           ["perlclass", "field"],
+  "method":          ["perlclass", "method"],
+  "adjust":          ["perlclass", "Adjustment"],
+  "phase":           ["perlmod",   "BEGIN, UNITCHECK, CHECK, INIT and END"],
+  "destructor":      ["perlobj",   "Destructors"],
+  "autoload":        ["perlsub",   "Autoloading"]
+}
