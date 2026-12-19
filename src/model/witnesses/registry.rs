@@ -5009,7 +5009,9 @@ impl ReducerRegistry {
                 None => None,
             };
             if let Some(row) = row {
-                if let Some(v) = crate::util::ghost_stats::timed("consult.stored", || self.answer_stored(q, ladder, state, &row)) {
+                let read = stored_key.as_ref().and_then(|(sk, _)| stored::RowRead::enter(&cached.path, sk, q));
+                let answered = read.and_then(|_read| crate::util::ghost_stats::timed("consult.stored", || self.answer_stored(q, ladder, state, &row)));
+                if let Some(v) = answered {
                     crate::util::ghost_stats::count("consult.stored_answer");
                     let read = state.open_reads_since_aside(q, keyed);
                     state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)))), &v, read, None);
@@ -9044,6 +9046,39 @@ mod stored {
             arity: if callable { q.arity_hint() } else { None },
             demand: if callable { q.keyed().demand } else { None },
         })
+    }
+
+    thread_local! {
+        static READING: std::cell::RefCell<Vec<(std::path::PathBuf, StoredKey, Option<String>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// A row being answered on this thread, until dropped. Each reader
+    /// answers out of a bag of its own, which the chase's cycle guard
+    /// (keyed by bag) cannot see across, so a row whose answer asks the
+    /// same row again with the same receiver (`stash` through the app
+    /// surface) is met here: the inner read gets no row and reads the
+    /// file, where the guard sees the cycle.
+    pub(super) struct RowRead;
+
+    impl RowRead {
+        pub(super) fn enter(path: &std::path::Path, key: &StoredKey, q: &ReducerQuery) -> Option<RowRead> {
+            let entry = (path.to_path_buf(), key.clone(), super::receiver_key(q.keyed().receiver));
+            READING.with(|r| {
+                let mut r = r.borrow_mut();
+                if r.contains(&entry) {
+                    crate::util::ghost_stats::count("consult.stored_reentered");
+                    return None;
+                }
+                r.push(entry);
+                Some(RowRead)
+            })
+        }
+    }
+
+    impl Drop for RowRead {
+        fn drop(&mut self) {
+            READING.with(|r| r.borrow_mut().pop());
+        }
     }
 
     thread_local! {
