@@ -40,10 +40,13 @@ pub enum BuiltinKind {
 use BuiltinKind as K;
 
 // Column shorthands for the table below.
-const N: Option<InferredType> = Some(InferredType::Numeric);
-const S: Option<InferredType> = Some(InferredType::String);
-const B: Option<InferredType> = Some(InferredType::Bool);
-const X: Option<InferredType> = None;
+const N: Option<OneValueKind> = Some(OneValueKind::Numeric);
+const S: Option<OneValueKind> = Some(OneValueKind::String);
+const B: Option<OneValueKind> = Some(OneValueKind::Bool);
+// perlfunc's "returns undef if …": the value may be undef on every input.
+const MN: Option<OneValueKind> = Some(OneValueKind::NumericOrUndef);
+const MS: Option<OneValueKind> = Some(OneValueKind::StringOrUndef);
+const X: Option<OneValueKind> = None;
 // What passing a value as the first argument reveals about it.
 const NU: Option<TypeObservation> = Some(TypeObservation::NumericUse);
 const SU: Option<TypeObservation> = Some(TypeObservation::StringUse);
@@ -63,6 +66,8 @@ const XH: Option<Handles> = None;
 const CT: Option<ScalarReads> = Some(ScalarReads::Count);
 const GN: Option<ScalarReads> = Some(ScalarReads::Gives(OneValueKind::Numeric));
 const GS: Option<ScalarReads> = Some(ScalarReads::Gives(OneValueKind::String));
+const GMN: Option<ScalarReads> = Some(ScalarReads::Gives(OneValueKind::NumericOrUndef));
+const GMS: Option<ScalarReads> = Some(ScalarReads::Gives(OneValueKind::StringOrUndef));
 const GB: Option<ScalarReads> = Some(ScalarReads::Gives(OneValueKind::Bool));
 const UK: Option<ScalarReads> = Some(ScalarReads::Unknown);
 const XS: Option<ScalarReads> = None;
@@ -93,7 +98,7 @@ pub enum Handles {
 /// come from perlfunc.pod (see the module doc's tripwire). Type columns
 /// carry only stable scalar contracts.
 #[rustfmt::skip]
-static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservation>, Option<Ends>, Option<Handles>, Option<ScalarReads>)] = &[
+static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<TypeObservation>, Option<Ends>, Option<Handles>, Option<ScalarReads>)] = &[
     ("ARGV", K::BarewordFilehandle, X, XU, XE, XH, XS),
     ("ARGVOUT", K::BarewordFilehandle, X, XU, XE, XH, XS),
     ("DATA", K::BarewordFilehandle, X, XU, XE, XH, XS),
@@ -109,7 +114,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservat
     ("binmode", K::Function, X, XU, XE, XH, XS),
     ("bless", K::Function, X, XU, XE, XH, XS),
     ("break", K::Keyword, X, XU, XE, XH, XS),
-    ("caller", K::Function, X, XU, XE, XH, GS),
+    ("caller", K::Function, X, XU, XE, XH, GMS),
     ("catch", K::Keyword, X, XU, XE, XH, XS),
     ("chdir", K::Function, X, XU, XE, XH, XS),
     ("chmod", K::Function, X, XU, XE, XH, XS),
@@ -155,7 +160,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservat
     ("fc", K::Function, X, XU, XE, XH, XS),
     ("fcntl", K::Function, X, XU, XE, Some(Handles::Assigns(&[2])), XS),
     ("field", K::Keyword, X, XU, XE, XH, XS),
-    ("fileno", K::Function, N, XU, XE, XH, XS),
+    ("fileno", K::Function, MN, XU, XE, XH, XS),
     ("finally", K::Keyword, X, XU, XE, XH, XS),
     ("flock", K::Function, X, XU, XE, XH, XS),
     ("for", K::Keyword, X, XU, XE, XH, XS),
@@ -165,33 +170,33 @@ static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservat
     ("formline", K::Function, X, XU, XE, XH, XS),
     ("ge", K::Keyword, X, XU, XE, XH, XS),
     ("getc", K::Function, X, XU, XE, XH, XS),
-    ("getgrent", K::Function, X, XU, XE, XH, GS),
-    ("getgrgid", K::Function, X, XU, XE, XH, GS),
-    ("getgrnam", K::Function, X, XU, XE, XH, GN),
-    ("gethostbyaddr", K::Function, X, XU, XE, XH, GS),
-    ("gethostbyname", K::Function, X, XU, XE, XH, GS),
-    ("gethostent", K::Function, X, XU, XE, XH, GS),
+    ("getgrent", K::Function, X, XU, XE, XH, GMS),
+    ("getgrgid", K::Function, X, XU, XE, XH, GMS),
+    ("getgrnam", K::Function, X, XU, XE, XH, GMN),
+    ("gethostbyaddr", K::Function, X, XU, XE, XH, GMS),
+    ("gethostbyname", K::Function, X, XU, XE, XH, GMS),
+    ("gethostent", K::Function, X, XU, XE, XH, GMS),
     ("getlogin", K::Function, X, XU, XE, XH, XS),
-    ("getnetbyaddr", K::Function, X, XU, XE, XH, GS),
-    ("getnetbyname", K::Function, X, XU, XE, XH, GN),
-    ("getnetent", K::Function, X, XU, XE, XH, GS),
+    ("getnetbyaddr", K::Function, X, XU, XE, XH, GMS),
+    ("getnetbyname", K::Function, X, XU, XE, XH, GMN),
+    ("getnetent", K::Function, X, XU, XE, XH, GMS),
     ("getpeername", K::Function, X, XU, XE, XH, XS),
     ("getpgrp", K::Function, X, XU, XE, XH, XS),
     ("getppid", K::Function, X, XU, XE, XH, XS),
     ("getpriority", K::Function, X, XU, XE, XH, XS),
-    ("getprotobyname", K::Function, X, XU, XE, XH, GN),
-    ("getprotobynumber", K::Function, X, XU, XE, XH, GS),
-    ("getprotoent", K::Function, X, XU, XE, XH, GS),
-    ("getpwent", K::Function, X, XU, XE, XH, GS),
-    ("getpwnam", K::Function, X, XU, XE, XH, GN),
-    ("getpwuid", K::Function, X, XU, XE, XH, GS),
-    ("getservbyname", K::Function, X, XU, XE, XH, GN),
-    ("getservbyport", K::Function, X, XU, XE, XH, GS),
-    ("getservent", K::Function, X, XU, XE, XH, GS),
+    ("getprotobyname", K::Function, X, XU, XE, XH, GMN),
+    ("getprotobynumber", K::Function, X, XU, XE, XH, GMS),
+    ("getprotoent", K::Function, X, XU, XE, XH, GMS),
+    ("getpwent", K::Function, X, XU, XE, XH, GMS),
+    ("getpwnam", K::Function, X, XU, XE, XH, GMN),
+    ("getpwuid", K::Function, X, XU, XE, XH, GMS),
+    ("getservbyname", K::Function, X, XU, XE, XH, GMN),
+    ("getservbyport", K::Function, X, XU, XE, XH, GMS),
+    ("getservent", K::Function, X, XU, XE, XH, GMS),
     ("getsockname", K::Function, X, XU, XE, XH, XS),
     ("getsockopt", K::Function, X, XU, XE, XH, XS),
     ("given", K::Keyword, X, XU, XE, XH, XS),
-    ("glob", K::Function, X, XU, XE, XH, GS),
+    ("glob", K::Function, X, XU, XE, XH, GMS),
     ("gmtime", K::Function, X, XU, XE, XH, GS),
     ("goto", K::Keyword, X, XU, XE, XH, XS),
     ("grep", K::Function, X, XU, XE, XH, CT),
@@ -242,7 +247,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservat
     ("package", K::Keyword, X, XU, XE, XH, XS),
     ("pipe", K::Function, X, XU, XE, Some(Handles::Assigns(&[0, 1])), XS),
     ("pop", K::Function, X, XU, XE, Some(Handles::Edits(WriteKey::Pop)), XS),
-    ("pos", K::Function, N, XU, XE, XH, XS),
+    ("pos", K::Function, MN, XU, XE, XH, XS),
     ("print", K::Function, X, XU, XE, XH, XS),
     ("printf", K::Function, X, XU, XE, XH, XS),
     ("prototype", K::Function, X, XU, XE, XH, XS),
@@ -250,10 +255,10 @@ static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservat
     ("quotemeta", K::Function, S, SU, XE, XH, XS),
     ("rand", K::Function, N, XU, XE, XH, XS),
     ("read", K::Function, X, XU, XE, Some(Handles::Assigns(&[1])), XS),
-    ("readdir", K::Function, X, XU, XE, XH, GS),
-    ("readline", K::Function, S, XU, XE, XH, GS),
-    ("readlink", K::Function, S, XU, XE, XH, XS),
-    ("readpipe", K::Function, X, XU, XE, XH, GS),
+    ("readdir", K::Function, X, XU, XE, XH, GMS),
+    ("readline", K::Function, MS, XU, XE, XH, GMS),
+    ("readlink", K::Function, MS, XU, XE, XH, XS),
+    ("readpipe", K::Function, X, XU, XE, XH, GMS),
     ("recv", K::Function, X, XU, XE, Some(Handles::Assigns(&[1])), XS),
     ("redo", K::Keyword, X, XU, XE, XH, XS),
     ("ref", K::Function, S, XU, XE, XH, XS),
@@ -304,7 +309,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservat
     ("state", K::Keyword, X, XU, XE, XH, XS),
     ("study", K::Function, X, XU, XE, XH, XS),
     ("sub", K::Keyword, X, XU, XE, XH, XS),
-    ("substr", K::Function, S, SU, XE, XH, XS),
+    ("substr", K::Function, MS, SU, XE, XH, XS),
     ("symlink", K::Function, X, XU, XE, XH, XS),
     ("syscall", K::Function, X, XU, XE, XH, XS),
     ("sysopen", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
@@ -347,7 +352,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservat
     ("y", K::Keyword, X, XU, XE, XH, XS),
 ];
 
-type Row = (&'static str, BuiltinKind, Option<InferredType>, Option<TypeObservation>, Option<Ends>, Option<Handles>, Option<ScalarReads>);
+type Row = (&'static str, BuiltinKind, Option<OneValueKind>, Option<TypeObservation>, Option<Ends>, Option<Handles>, Option<ScalarReads>);
 
 fn row(name: &str) -> Option<&'static Row> {
     BUILTINS
@@ -558,7 +563,7 @@ pub fn builtin_scalar_reads(name: &str) -> Option<ScalarReads> {
 }
 
 pub fn builtin_return_type(name: &str) -> Option<InferredType> {
-    row(name).and_then(|r| r.2.clone())
+    row(name).and_then(|r| r.2).map(OneValueKind::ty)
 }
 
 /// What a Perl builtin's use of its first argument reveals about it.
