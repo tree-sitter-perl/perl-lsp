@@ -29,12 +29,26 @@ pub struct ImportedSymbol {
     /// everywhere.
     #[serde(default)]
     pub remote_name: Option<String>,
+    /// A keyword the `use` installs with no producer sub behind it (Moo's
+    /// `has`, Dancer2's `get`): the name binds, and nothing the module
+    /// declares answers for it.
+    #[serde(default)]
+    pub keyword: bool,
+    /// Where a keyword's names begin among a call's values, when a plugin's
+    /// `input_keys()` states it (`has name => (is => 'ro')`: after one).
+    #[serde(default)]
+    pub names_at: Option<u32>,
 }
 
 impl ImportedSymbol {
     /// Same-name import — the overwhelmingly common case.
     pub fn same(name: impl Into<String>) -> Self {
-        Self { local_name: name.into(), remote_name: None }
+        Self { local_name: name.into(), remote_name: None, keyword: false, names_at: None }
+    }
+
+    /// A keyword the `use` installs, taking its names from `names_at`.
+    pub fn keyword(name: impl Into<String>, names_at: Option<u32>) -> Self {
+        Self { keyword: true, names_at, ..Self::same(name) }
     }
     /// Renaming import — local name differs from the real sub's name
     /// (a glob alias, or a plugin's `#{ local_name, remote_name }` map).
@@ -44,9 +58,9 @@ impl ImportedSymbol {
         // Collapse `remote == local` to the same-name shape so downstream
         // code doesn't need to handle both representations.
         if remote == local {
-            Self { local_name: local, remote_name: None }
+            Self::same(local)
         } else {
-            Self { local_name: local, remote_name: Some(remote) }
+            Self { remote_name: Some(remote), ..Self::same(local) }
         }
     }
     /// Real name in the source module — used for cross-file sub_info lookup.
@@ -188,28 +202,12 @@ impl<'a> ScopedImport<'a> {
     }
 }
 
-/// A keyword a framework installs into a package at its `use` (`has`,
-/// `extends`, Mojolicious::Lite's `get`). It has no producer sub to resolve
-/// to, so it answers `ImportTable::keyword`, never `binding`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct KeywordImport {
-    pub package: String,
-    pub keyword: String,
-    /// The module whose `use` installed it, when a `use` did.
-    #[serde(default)]
-    pub module: Option<String>,
-    /// Where the keyword's names begin among a call's values, when a
-    /// plugin states it (`has name => (is => 'ro')`: after one).
-    #[serde(default)]
-    pub names_at: Option<u32>,
-}
-
-/// Perl's import lane: every `use` / `require` statement and every framework
-/// keyword, each bound in the package it was minted in.
+/// Perl's import lane: every `use` / `require` statement, and every row a
+/// `use` lands as (`use Moose;` also binds `has`, `extends`, … as keywords),
+/// each bound in the package it was minted in.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ImportTable {
     rows: Vec<Import>,
-    keywords: Vec<KeywordImport>,
 }
 
 impl ImportTable {
@@ -217,15 +215,15 @@ impl ImportTable {
         self.rows.push(import);
     }
 
-    pub fn push_keyword(&mut self, package: &str, keyword: String, module: Option<&str>, names_at: Option<u32>) {
-        if !self.keyword(ImportScope::in_package(package), &keyword) {
-            self.keywords.push(KeywordImport { package: package.to_string(), keyword, module: module.map(str::to_string), names_at });
-        }
-    }
-
-    /// The keyword `keyword` a framework installed into `scope`'s package.
-    pub fn keyword_import(&self, scope: ImportScope<'_>, keyword: &str) -> Option<&KeywordImport> {
-        self.keywords.iter().find(|k| k.package == scope.package && k.keyword == keyword)
+    /// The keyword a `use` installed into `scope`'s package as `name`, with
+    /// the module whose `use` installed it: the first one. A framework's
+    /// `use` lists the keywords it brings along (MooX::Options lists Moo's
+    /// `has`); where one is already installed, its installer still answers.
+    /// A plugin may also bind the name to the method the keyword forwards
+    /// to (Mojolicious::Lite's `get`): [`Self::binding`] answers that.
+    pub fn keyword<'s>(&'s self, scope: ImportScope<'s>, name: &str) -> Option<(&'s str, &'s ImportedSymbol)> {
+        self.in_scope(scope)
+            .find_map(|i| i.explicit(name).filter(|s| s.keyword).map(|s| (i.module_name(), s)))
     }
 
     /// Every statement in source order. The statement, not its names: a
@@ -257,15 +255,17 @@ impl ImportTable {
         self.rows.iter().map(ScopedImport)
     }
 
-    /// What `local` binds to by name in `scope`: the latest statement naming
-    /// it and its binding (local + remote). A bare or `:tag` `use` needs the
-    /// producer's surface — `imported_names` over `in_scope` answers those.
+    /// The producer `local` binds to by name in `scope`: the latest statement
+    /// naming it and its binding (local + remote). A bare or `:tag` `use`
+    /// needs the producer's surface — `imported_names` over `in_scope`
+    /// answers those. A keyword binds no producer: [`Self::keyword`] answers
+    /// it.
     pub fn binding<'s>(
         &'s self,
         scope: ImportScope<'s>,
         local: &str,
     ) -> Option<(ScopedImport<'s>, &'s ImportedSymbol)> {
-        self.in_scope(scope).rev().find_map(|i| i.explicit(local).map(|s| (i, s)))
+        self.in_scope(scope).rev().find_map(|i| i.explicit(local).filter(|s| !s.keyword).map(|s| (i, s)))
     }
 
     /// The modules `use`d in `scope`.
@@ -273,20 +273,18 @@ impl ImportTable {
         self.in_scope(scope).map(|i| i.0.module_name.as_str())
     }
 
-    /// Whether a framework installed `keyword` into `scope`'s package.
-    pub fn keyword(&self, scope: ImportScope<'_>, keyword: &str) -> bool {
-        self.keyword_import(scope, keyword).is_some()
+    /// Every keyword name the file's `use`s installed, in any package, in
+    /// the order they were installed: for a dump that diffs two analyses.
+    pub fn keyword_names_as_written(&self) -> impl Iterator<Item = &str> {
+        self.rows
+            .iter()
+            .flat_map(|i| i.imported_symbols.iter().filter(|s| s.keyword).map(|s| s.local_name.as_str()))
     }
 
-    /// Every keyword name the file's frameworks installed, in any package.
+    /// Every keyword name the file's `use`s installed, in any package.
     #[cfg(test)]
     pub fn keyword_names(&self) -> std::collections::BTreeSet<&str> {
-        self.keywords.iter().map(|k| k.keyword.as_str()).collect()
-    }
-
-    /// Every keyword row, for a dump that diffs two analyses.
-    pub fn keywords_as_written(&self) -> &[KeywordImport] {
-        &self.keywords
+        self.keyword_names_as_written().collect()
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
@@ -295,8 +293,6 @@ impl ImportTable {
                 i.module_name.capacity() + i.package.capacity()
                     + i.imported_symbols.capacity() * std::mem::size_of::<ImportedSymbol>()
             }).sum::<usize>()
-            + self.keywords.capacity() * std::mem::size_of::<KeywordImport>()
-            + self.keywords.iter().map(|k| k.package.capacity() + k.keyword.capacity()).sum::<usize>()
     }
 }
 

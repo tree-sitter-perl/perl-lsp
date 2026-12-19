@@ -328,6 +328,63 @@ pub fn builtin_kind(name: &str) -> Option<BuiltinKind> {
     row(name).map(|r| r.1)
 }
 
+/// Where Perl keeps one of its own variables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VariableHome {
+    /// Forced into `main` from every package (`is_forced_into_main`).
+    Main,
+    /// The current package's: `sort`'s `$a` / `$b`, a class's `@ISA`,
+    /// autosplit's `@F`.
+    Package,
+}
+
+use VariableHome::{Main as M, Package as P};
+
+/// The variables `perlvar` documents, sigil-led and spelled as source
+/// writes them: a one-letter caret name bare (`$^W`), a longer one braced
+/// (`${^MATCH}`), with where each lives. English.pm's aliases (`$ERRNO`)
+/// are not rows: they exist only after `use English`. Of the captures,
+/// `$1` to `$9`; perlvar's deprecated and removed variables are left out.
+///
+/// Anti-drift tripwire: `builtins_pod_tests.rs` checks the rows against
+/// the vendored `perlvar.pod`, and each row's home against
+/// `is_forced_into_main`.
+pub const PERL_VARIABLES: &[(&str, VariableHome)] = &[
+    ("$_", M), ("@_", M), ("$0", M), ("$1", M), ("$2", M), ("$3", M), ("$4", M), ("$5", M), ("$6", M),
+    ("$7", M), ("$8", M), ("$9", M), ("$&", M), ("$`", M), ("$'", M), ("$+", M), ("$^N", M), ("@+", M),
+    ("@-", M), ("%+", M), ("%-", M), ("$.", M), ("$/", M), ("$|", M), ("$,", M), ("$\\", M), ("$\"", M),
+    ("$;", M), ("$!", M), ("%!", M), ("$^E", M), ("$@", M), ("$$", M), ("$<", M), ("$>", M), ("$(", M),
+    ("$)", M), ("$]", M), ("$^V", M), ("$^O", M), ("$^T", M), ("$^X", M), ("$^W", M), ("$^H", M),
+    ("%^H", M), ("$^C", M), ("$^D", M), ("$^F", M), ("$^I", M), ("$^L", M), ("$^M", M), ("$^P", M),
+    ("$^R", M), ("$^S", M), ("$^A", M), ("$%", M), ("$=", M), ("$-", M), ("$~", M), ("$^", M), ("$:", M),
+    ("$?", M), ("$a", P), ("$b", P), ("$ARGV", M), ("@ARGV", M), ("%ENV", M), ("@INC", M), ("%INC", M),
+    ("$INC", M), ("%SIG", M), ("@F", P), ("@ISA", P), ("${^CHILD_ERROR_NATIVE}", M),
+    ("${^GLOBAL_PHASE}", M), ("${^LAST_FH}", M), ("${^LAST_SUCCESSFUL_PATTERN}", M), ("${^MATCH}", M),
+    ("${^PREMATCH}", M), ("${^POSTMATCH}", M), ("${^MAX_NESTED_EVAL_BEGIN_BLOCKS}", M), ("${^OPEN}", M),
+    ("${^RE_COMPILE_RECURSION_LIMIT}", M), ("${^RE_DEBUG_FLAGS}", M), ("${^RE_TRIE_MAXBUF}", M),
+    ("${^SAFE_LOCALES}", M), ("${^TAINT}", M), ("${^UNICODE}", M), ("${^UTF8CACHE}", M),
+    ("${^UTF8LOCALE}", M), ("${^WARNING_BITS}", M), ("@{^CAPTURE}", M), ("%{^CAPTURE}", M),
+    ("%{^CAPTURE_ALL}", M), ("%{^HOOK}", M),
+];
+
+/// The identifiers besides `_` that Perl forces into `main` under any
+/// sigil (perlvar, "The Syntax of Variable Names").
+pub const FORCED_INTO_MAIN: &[&str] = &["ENV", "INC", "ARGV", "ARGVOUT", "SIG", "STDIN", "STDOUT", "STDERR"];
+
+/// Whether Perl forces the variable `name` (sigil-led) into `main` from
+/// every package: a name starting with a digit or punctuation (`$_`, `$@`,
+/// `$0`, `${^W}`), `_`, or one of `FORCED_INTO_MAIN`. Such a name never
+/// needs a declaration and never names user state.
+pub fn is_forced_into_main(name: &str) -> bool {
+    let base = name.get(1..).unwrap_or("");
+    let base = base.strip_prefix('{').and_then(|b| b.strip_suffix('}')).unwrap_or(base);
+    match base.chars().next() {
+        None => true,
+        Some(c) if !(c.is_alphabetic() || c == '_') => true,
+        _ => base == "_" || FORCED_INTO_MAIN.contains(&base),
+    }
+}
+
 /// Any-kind membership: "the Perl language owns this name". The
 /// diagnostics-suppression surface.
 pub fn is_builtin(name: &str) -> bool {
@@ -358,6 +415,17 @@ pub fn list_end_edit(name: &str) -> Option<crate::model::file_analysis::WriteKey
 pub fn removes_its_element_argument(name: &str) -> bool {
     name == "delete"
 }
+
+/// The functions of Perl's `builtin` namespace (`perldoc builtin`, perl
+/// 5.36 on), in the order `builtin.pm` documents them. The interpreter
+/// defines them, so `builtin.pm` declares none of them as a sub and the
+/// module index has nothing to offer after `builtin::`. Checked against the
+/// vendored `builtin.pod` (`builtins_pod_tests.rs`).
+pub const BUILTIN_NAMESPACE_FUNCTIONS: &[&str] = &[
+    "true", "false", "is_bool", "inf", "nan", "weaken", "unweaken", "is_weak", "blessed", "refaddr", "reftype",
+    "created_as_string", "created_as_number", "stringify", "ceil", "floor", "indexed", "trim", "is_tainted",
+    "export_lexically", "load_module",
+];
 
 /// The BUILTIN resolution tier's completion source: callable builtins only
 /// (keywords would be noise in an identifier slot; filehandles are
