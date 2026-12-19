@@ -1963,6 +1963,7 @@ fn the_chase_reads_the_index_through_its_handle() {
         ("model/witnesses/session.rs", 19, "resolution sessions keyed by the index's identity, and the \
           sweep's receiver memo keyed by its identity and epoch; the consult passes the handle's `lookup()`"),
         ("model/witnesses/closedness.rs", 5, "certificates built and checked by the consult, from the handle"),
+        ("model/witnesses/reducers.rs", 1, "the facts a deferred question is decided by: the handle's own `lookup()`"),
     ];
     let drift = allowlist_drift("raw index in the witnesses module", &seen, allow);
     assert!(drift.is_empty(), "{}", drift.join("\n"));

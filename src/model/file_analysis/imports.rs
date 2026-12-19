@@ -75,7 +75,7 @@ impl ImportedSymbol {
 /// the one way to ask what a name binds to is through an [`ImportScope`]
 /// (`ImportTable::binding` / `in_scope`). A whole-file walk sees the
 /// statement — module, span, package — and never the names.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Import {
     /// Module name, e.g. "List::Util".
     pub module_name: String,
@@ -134,6 +134,19 @@ impl Import {
     /// question asks `ImportTable::binding`, which knows the package.
     pub fn names_as_written(&self) -> impl Iterator<Item = &str> {
         self.imported_symbols.iter().map(|s| s.local_name.as_str())
+    }
+
+    /// The name the module declares that this statement binds `local` to,
+    /// read off the module's export surface through the index. The
+    /// statement is read from inside its own scope: the caller chose it.
+    pub(crate) fn binds_through(&self, local: &str, index: &dyn CrossFileLookup) -> Option<String> {
+        index.visible_def_candidates(&self.module_name).iter().find_map(|cached| {
+            let surface = cached.analysis.export_surface_with_index(&self.module_name, index);
+            imported_names(ScopedImport(self), &surface)
+                .into_iter()
+                .find(|(bound, _)| bound == local)
+                .map(|(_, remote)| remote)
+        })
     }
 
     #[cfg(test)]
