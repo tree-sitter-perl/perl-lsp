@@ -759,9 +759,11 @@ impl CrossFileLookup for ModuleIndex {
     }
 
     fn def_candidates(&self, name: &str) -> Vec<Arc<CachedModule>> {
-        match self.core.all_defs.get(name) {
-            Some(cands) if !cands.is_empty() => {
-                let mut cands = cands.to_vec();
+        // Copied out before the fallback: a guard held into `get_cached`
+        // would block the landing it may wait for.
+        let held = self.core.all_defs.get(name).map(|cands| cands.to_vec());
+        match held {
+            Some(mut cands) if !cands.is_empty() => {
                 cands.retain(|c| self.core.placed_now(&c.path, name));
                 cands
             }
@@ -800,8 +802,10 @@ impl CrossFileLookup for ModuleIndex {
         // The path home holds every file once, whatever its role — a file
         // that lost every name tie or declares nothing registrable included,
         // which the name-keyed views cannot reach.
-        for entry in self.core.all_files.iter() {
-            f(entry.value());
+        // A snapshot, as `for_each_registered_file`'s.
+        let files: Vec<Arc<CachedModule>> = self.core.all_files.iter().map(|e| Arc::clone(e.value())).collect();
+        for file in &files {
+            f(file);
         }
     }
 

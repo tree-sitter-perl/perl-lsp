@@ -13,6 +13,7 @@ use crate::index::module_index::{FrontDoor, Outcome};
 /// protocol (memoization, persistence, strip, `insert_resolved`) has a
 /// single spelling and cannot drift between the two spawn fronts.
 pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>) {
+    crate::index::module_index::ON_RESOLVER.with(|r| r.set(true));
     // Wait for workspace root from initialize() for per-project cache path.
     let ws_root = wait_for_workspace_root(&core.workspace_root);
     let root_path = ws_root.as_ref().map(|r| r.dir().to_path_buf());
@@ -332,7 +333,7 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
 /// what exports and inheritance a session may walk before anyone asks.
 /// `returned`: under `PERL_LSP_EAGER_DEPS`, the classes the providers'
 /// callables return (`inc.rs::returned_classes`); otherwise empty, and a
-/// read that reaches a returned class asks it (`ModuleIndex::settled`).
+/// read that reaches a returned class asks it (`ModuleIndex::get_cached`).
 fn descent(providers: &[Arc<CachedModule>], returned: Vec<String>, prefetch: bool) -> Vec<Ask> {
     use crate::model::file_analysis::InferredType;
     let mut asks: Vec<String> = returned;

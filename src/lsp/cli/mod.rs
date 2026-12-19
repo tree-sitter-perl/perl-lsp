@@ -376,6 +376,9 @@ fn cli_full_startup(root: &str) -> (open_docs::OpenDocs, module_index::ModuleInd
     module_index.for_each_registered_file(&mut |cached| module_index.request_demand_of(&cached.analysis));
     module_index.wait_idle();
     drop(_resolve_phase);
+    // From here a read that reaches a name nobody holds (a class a
+    // dependency returns) asks for it and waits for it to land.
+    module_index.reads_wait_for_landings();
     let (landed, missed) = module_index.asked_counts();
     eprintln!("Modules: {} landed, {} missed", landed, missed);
     if crate::util::ghost_stats::enabled() {

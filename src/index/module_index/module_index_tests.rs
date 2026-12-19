@@ -3256,8 +3256,8 @@ fn a_gather_names_what_it_read_before_it_landed() {
 }
 
 /// A class a dependency's sub returns lands when a read reaches it, not when
-/// the dependency lands: `settled` re-runs the read once the resolver answers
-/// the names it missed.
+/// the dependency lands: a read that waits asks for it and blocks until it
+/// lands.
 #[test]
 fn a_returned_class_lands_when_a_read_reaches_it() {
     use crate::util::canonical_path::CanonicalPath;
@@ -3293,14 +3293,11 @@ fn a_returned_class_lands_when_a_read_reaches_it() {
         "landing Maker descends into the class its sub returns only under PERL_LSP_EAGER_DEPS"
     );
 
-    let read = || fa.inferred_type_via_bag_ctx("$n", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
-    if !eager {
-        let (first, pending) = idx.collect_pending(read);
-        assert_eq!(first, None, "before Made lands the read has no answer");
-        assert_eq!(pending, vec!["Made".to_string()], "and it names what it missed");
-    }
-    let answer = idx.settled(read);
-    assert_eq!(answer, Some(InferredType::ClassName("Made".into())), "the read asked for Made and re-ran once it landed");
+    // A one-shot run's reads wait in place: the read that reaches Made asks
+    // for it, waits for the landing, and answers whole on its one pass.
+    idx.reads_wait_for_landings();
+    let answer = fa.inferred_type_via_bag_ctx("$n", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
+    assert_eq!(answer, Some(InferredType::ClassName("Made".into())), "the read asked for Made and waited for it");
     assert!(idx.get_cached("Made").is_some());
 
     let _ = std::fs::remove_dir_all(&base);

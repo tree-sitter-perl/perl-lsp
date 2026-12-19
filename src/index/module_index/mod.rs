@@ -209,7 +209,7 @@ mod parts;
 pub use parts::*;
 
 mod index_core;
-pub(crate) use index_core::{FrontDoor, IndexCore, Outcome, Surfaces};
+pub(crate) use index_core::{FrontDoor, IndexCore, Outcome, Surfaces, ON_RESOLVER};
 #[cfg(test)]
 pub(crate) use index_core::{load_kept_map, read_and_keep};
 #[cfg(test)]
@@ -220,7 +220,7 @@ pub(crate) use file_records::{FileRecords, PlacedAs};
 mod gated_views;
 mod lookup;
 mod queries;
-pub(crate) use queries::SETTLE_MAX_ROUNDS;
+pub(crate) use queries::held_only;
 mod registration;
 use registration::EnrichedEntry;
 pub use registration::{SweepAnswerGuard, SweepMemoGuard, SweepProbeGuard, SweepProviderGuard};

@@ -1878,11 +1878,16 @@ impl ModuleIndex {
     /// iterator the project-wide sweeps (diagnostics, heatmap, symbol rows,
     /// the include-closure consumer scan) share, so a file of another role
     /// in the path home is left out in one place.
+    ///
+    /// The callback runs on a snapshot, never under a shard guard: a read
+    /// inside it may wait for a landing that writes the path home.
     pub fn for_each_registered_file(&self, f: &mut dyn FnMut(&Arc<CachedModule>)) {
-        for entry in self.core.all_files.iter() {
-            if self.core.records.role_of(entry.key()) == Some(crate::model::file_analysis::FileRole::Workspace) {
-                f(entry.value());
-            }
+        let files: Vec<Arc<CachedModule>> = self.core.all_files.iter()
+            .filter(|entry| self.core.records.role_of(entry.key()) == Some(crate::model::file_analysis::FileRole::Workspace))
+            .map(|entry| Arc::clone(entry.value()))
+            .collect();
+        for file in &files {
+            f(file);
         }
     }
 

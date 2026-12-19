@@ -148,7 +148,7 @@ impl Prepared {
             self.started.insert(job.path.clone());
             self.shared.state.lock().unwrap().running += 1;
             let (shared, source) = (Arc::clone(&self.shared), source.clone());
-            rayon::spawn(move || {
+            parse_pool().spawn(move || {
                 let done = crate::util::ghost_stats::timed("resolver.prepare", || source.parse(&job));
                 let bytes = done.as_ref().map_or(0, |m| m.analysis.heap_estimate().total());
                 let mut st = shared.state.lock().unwrap();
@@ -210,6 +210,19 @@ fn release_freed_heap() {
     }
 }
 
+/// The parse-ahead's own threads. Readers of a one-shot run wait for
+/// landings on the global pool's workers (`ModuleIndex::get_cached`); a
+/// parse queued behind them there would never run.
+fn parse_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .thread_name(|i| format!("parse-ahead-{i}"))
+            .build()
+            .expect("failed to build the parse-ahead pool")
+    })
+}
+
 /// Start the parse-ahead for every file the batch's unsettled asks would
 /// land that the tier does not hold yet. A held file is left to its
 /// landing (a restamp, or a re-parse if it changed), and a batch of one
@@ -254,7 +267,7 @@ pub(crate) fn prepare_batch(
         return Prepared::new();
     }
     crate::util::ghost_stats::count_by("resolver.prepared", queue.len() as u64);
-    let workers = rayon::current_num_threads();
+    let workers = parse_pool().current_num_threads();
     let source_bytes: u64 = queue.iter().filter_map(|j| std::fs::metadata(&j.path).ok()).map(|m| m.len()).sum();
     let mut prepared = Prepared::new();
     prepared.order = queue.iter().enumerate().map(|(i, j)| (j.path.clone(), i)).collect();
