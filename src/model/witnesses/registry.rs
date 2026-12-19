@@ -8644,11 +8644,23 @@ impl ReducerRegistry {
         }
         if !eng::aux_reached(&t).is_empty() {
             const INST: u32 = (1 << 29) - 1;
-            state.fill_sends(self, bag, INST, &t, q).map_err(|e| match e {
-                SendGap::Open => "fill_open",
-                SendGap::Why(w) => w,
+            // A system holding a frame open above it is one of that frame's,
+            // as a body holding it is: its unknowns stay live, and that
+            // frame's system solves them when it closes.
+            let open_above = match state.fill_sends(self, bag, INST, &t, q) {
+                Ok(()) => eng::holds_frame_open_above(INST, &t),
+                Err(SendGap::Open) => true,
+                Err(SendGap::Why(w)) => return Err(w),
+            };
+            if open_above {
+                crate::util::ghost_stats::count("stored.answer_held_open");
+                return Ok(Some(settle_invocant(t, &receiver, q.context)));
+            }
+            let (_, auxes) = eng::solve_frame(INST, &t, &|_| None).map_err(|e| match e {
+                eng::Unspelled::Copy => "solve_copy",
+                eng::Unspelled::Foreign(_) => "solve_foreign",
+                eng::Unspelled::Refused(_) => "solve_refused",
             })?;
-            let (_, auxes) = eng::solve_frame(INST, &t, &|_| None).map_err(|_| "solve")?;
             eng::forget_aux(&auxes.iter().map(|(n, _)| *n).collect::<Vec<_>>());
             let by: std::collections::HashMap<u32, Option<InferredType>> = auxes.into_iter().collect();
             let mut sub = |n: &InferredType| match n {
