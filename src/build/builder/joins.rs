@@ -236,9 +236,6 @@ impl<'a> Builder<'a> {
                     ControlKind::Try { .. } => plan.try_joins(c, None, writes),
                     ControlKind::Block { .. } => plan.block_joins(c, None, writes),
                 };
-                // Held to the scope around the construct, so a sibling arm
-                // never sees them.
-                let scope = reach.joins_scope(&self.scopes, c.span, &joins);
                 if matches!(c.kind, ControlKind::Loop { .. }) {
                     if let Some(h) = joins.iter().find(|j| j.role == JoinRole::Head) {
                         if !heads.iter().any(|(of, p, _)| *of == c.span && *p == place) {
@@ -246,7 +243,14 @@ impl<'a> Builder<'a> {
                         }
                     }
                 }
-                self.mint(&var, scope, &place, joins, &proofs, &mut minted, &mut witnesses);
+                // Each join held to the scope around its own construct, so a
+                // sibling arm never sees it: a branch closing one of `c`'s
+                // arms lands inside that arm, and held to `c`'s scope its
+                // landing would stand for the next arm's test.
+                for join in joins {
+                    let scope = reach.joins_scope(&self.scopes, join.of, std::slice::from_ref(&join));
+                    self.mint(&var, scope, &place, vec![join], &proofs, &mut minted, &mut witnesses);
+                }
             }
 
             // A write in a callable to a variable outside it reaches the
