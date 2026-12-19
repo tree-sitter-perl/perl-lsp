@@ -959,7 +959,7 @@ fn overridden_attr_renames_whole_family_symmetrically() {
 
 /// A multi-key condition hashref links EVERY column key, not just the first.
 /// Perl right-nests the tail pairs of `{ a => 1, b => 2, c => 3 }`; walking only
-/// the top-level children would see only `a`. (`cst::pair_nodes` flattens it.)
+/// the top-level children would see only `a`. (`cst::pairs` flattens it.)
 #[test]
 fn dbic_multi_key_hashref_links_all_columns() {
     let store = OpenDocs::new();
