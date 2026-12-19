@@ -445,7 +445,7 @@ fn cost_key<T: std::hash::Hash + ?Sized>(question: &T) -> u64 {
 /// key alone when its answer is `Taint::CLEAN`, so a memo hit replays it
 /// (`QueryState::replay`) and a chase served from a memo records exactly what
 /// recomputing would.
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct ChaseTrace {
     rungs: Vec<super::ConclusionKey>,
     poison: bool,
@@ -457,11 +457,21 @@ pub(super) struct ChaseTrace {
     /// these are not a ladder: they say what the answer depends on, not how
     /// to compute it.
     exits: Vec<super::Exit>,
+    /// `exits` as a set, for the membership test of a long trace; rebuilt
+    /// from `exits` whenever the two disagree in size (a trace built whole).
+    exits_seen: std::collections::HashSet<super::Exit>,
     /// The binders of this subtree's own question that it read.
     reads: super::Binders,
     /// The open frames above this subtree a cycle beneath it closed at
     /// ([`CutRead`]). Empty on an answer no frame above shaped.
     cuts: Vec<CutRead>,
+}
+
+/// Equal by what the trace says; `exits_seen` is an index of `exits`.
+impl PartialEq for ChaseTrace {
+    fn eq(&self, other: &Self) -> bool {
+        self.rungs == other.rungs && self.poison == other.poison && self.through_invocant == other.through_invocant && self.exits == other.exits && self.reads == other.reads && self.cuts == other.cuts
+    }
 }
 
 /// A cycle beneath a subtree closed at a frame above it, so the subtree's
@@ -521,7 +531,10 @@ impl ChaseTrace {
     }
 
     fn add_exit(&mut self, e: &super::Exit) {
-        if !self.exits.contains(e) {
+        if self.exits_seen.len() != self.exits.len() {
+            self.exits_seen = self.exits.iter().cloned().collect();
+        }
+        if self.exits_seen.insert(e.clone()) {
             self.exits.push(e.clone());
         }
     }

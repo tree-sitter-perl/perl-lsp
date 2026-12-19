@@ -121,8 +121,88 @@ pub struct SendCall {
 /// Aux names live above every frame name a query hands out.
 pub const AUX_BASE: u32 = 1 << 30;
 
+/// The live aux equations, with what each names and a hash of what it is,
+/// kept in step with every write: a system is found by the names its
+/// equations hold, and a mint finds its twin by what it is, without
+/// walking every equation of the query.
+#[derive(Default)]
+struct AuxTable {
+    map: HashMap<u32, Aux>,
+    names: HashMap<u32, Vec<u32>>,
+    by_shape: HashMap<u64, Vec<u32>>,
+}
+
+fn shape_hash(a: &Aux) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    a.base.hash(&mut h);
+    format!("{:?}", a.op).hash(&mut h);
+    h.finish()
+}
+
+impl AuxTable {
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    fn get(&self, k: &u32) -> Option<&Aux> {
+        self.map.get(k)
+    }
+
+    fn unindex(&mut self, k: u32) {
+        if let Some(old) = self.map.get(&k) {
+            let h = shape_hash(old);
+            if let Some(v) = self.by_shape.get_mut(&h) {
+                v.retain(|n| *n != k);
+                if v.is_empty() {
+                    self.by_shape.remove(&h);
+                }
+            }
+        }
+        self.names.remove(&k);
+    }
+
+    fn index(&mut self, k: u32) {
+        let Some(a) = self.map.get(&k) else { return };
+        self.names.insert(k, aux_names(a));
+        self.by_shape.entry(shape_hash(a)).or_default().push(k);
+    }
+
+    fn insert(&mut self, k: u32, a: Aux) {
+        self.unindex(k);
+        self.map.insert(k, a);
+        self.index(k);
+    }
+
+    fn remove(&mut self, k: &u32) -> Option<Aux> {
+        self.unindex(*k);
+        self.map.remove(k)
+    }
+
+    /// Change the equation of `k` in place, its index after it.
+    fn edit(&mut self, k: u32, f: impl FnOnce(&mut Aux)) {
+        if !self.map.contains_key(&k) {
+            return;
+        }
+        self.unindex(k);
+        if let Some(a) = self.map.get_mut(&k) {
+            f(a);
+        }
+        self.index(k);
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &u32> {
+        self.map.keys()
+    }
+
+    /// The live aux whose equation is `a`, if one is.
+    fn find(&self, same: impl Fn(&Aux) -> bool, h: u64) -> Option<u32> {
+        self.by_shape.get(&h)?.iter().copied().find(|k| self.map.get(k).is_some_and(&same))
+    }
+}
+
 thread_local! {
-    static AUX: std::cell::RefCell<HashMap<u32, Aux>> = Default::default();
+    static AUX: std::cell::RefCell<AuxTable> = Default::default();
     /// Frames whose body holds a frame still open above them: their
     /// equation joins the system of the outermost frame they hold, and
     /// their answer is their own name until that system is solved.
@@ -182,9 +262,11 @@ impl Drop for Scope {
         let last = AUX_NEXT.with(|n| n.get());
         AUX.with(|a| {
             let mut a = a.borrow_mut();
-            let before = a.len();
-            a.retain(|k, _| !(*k >= first && *k < last));
-            if a.len() != before {
+            let mine: Vec<u32> = a.keys().copied().filter(|k| *k >= first && *k < last).collect();
+            for k in &mine {
+                a.remove(k);
+            }
+            if !mine.is_empty() {
                 if cfg!(any(test, debug_assertions)) && !std::thread::panicking() {
                     panic!("a question ended with an aux unknown unsolved");
                 }
@@ -264,7 +346,7 @@ fn is_unknown(name: u32) -> bool {
 /// The live unknowns set aside (aux and deferred frames), each with the
 /// names its equation holds other than its own.
 fn live_unknowns() -> Vec<(u32, Vec<u32>)> {
-    let mut v: Vec<(u32, Vec<u32>)> = AUX.with(|a| a.borrow().iter().map(|(k, x)| (*k, aux_names(x))).collect());
+    let mut v: Vec<(u32, Vec<u32>)> = AUX.with(|a| a.borrow().names.iter().map(|(k, ns)| (*k, ns.clone())).collect());
     DEFERRED.with(|d| v.extend(d.borrow().iter().map(|(k, b)| (*k, b.passes_named().into_iter().filter(|n| n != k).collect()))));
     v.sort_by_key(|(k, _)| *k);
     v
@@ -316,7 +398,8 @@ pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
             return base;
         }
     }
-    if let Some(name) = AUX.with(|a| a.borrow().iter().find(|(_, a)| same(a)).map(|(k, _)| *k)) {
+    let h = shape_hash(&Aux { base: base.clone(), op: op.clone() });
+    if let Some(name) = AUX.with(|a| a.borrow().find(&same, h)) {
         return InferredType::pending(name, None);
     }
     let name = AUX_NEXT.with(|n| {
@@ -376,7 +459,7 @@ pub fn rewrite_system(t: &InferredType, post: &dyn Fn(&InferredType) -> Option<I
     let mut read = |x: &InferredType| x.rewrite(&mut |_| None, &mut sub).unwrap_or_else(|| x.clone());
     for k in aux_reached(t) {
         AUX.with(|a| {
-            if let Some(aux) = a.borrow_mut().get_mut(&k) {
+            a.borrow_mut().edit(k, |aux| {
                 aux.base = read(&aux.base);
                 match &mut aux.op {
                     AuxOp::Extend { value: Some(v), .. } => *v = read(v),
@@ -391,7 +474,7 @@ pub fn rewrite_system(t: &InferredType, post: &dyn Fn(&InferredType) -> Option<I
                     AuxOp::Relay { writes } => writes.iter_mut().filter_map(|(_, v)| v.as_mut()).for_each(|v| *v = read(v)),
                     AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
                 }
-            }
+            });
         });
         DEFERRED.with(|d| {
             if let Some(b) = d.borrow_mut().get_mut(&k) {
@@ -506,9 +589,11 @@ pub fn receivers_in(t: &InferredType, out: &mut Receivers) {
 /// Fill the cases of the call `name`.
 pub fn set_send_cases(name: u32, cases: Vec<(String, Option<InferredType>)>) {
     AUX.with(|a| {
-        if let Some(Aux { op: AuxOp::Send(call), .. }) = a.borrow_mut().get_mut(&name) {
-            call.cases = cases;
-        }
+        a.borrow_mut().edit(name, |aux| {
+            if let AuxOp::Send(call) = &mut aux.op {
+                call.cases = cases;
+            }
+        })
     });
 }
 
@@ -534,7 +619,13 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
         }
     });
     AUX.with(|a| {
-        for aux in a.borrow_mut().values_mut() {
+        let mut a = a.borrow_mut();
+        let keys: Vec<u32> = a.keys().copied().collect();
+        for k in keys {
+            if !a.names.get(&k).is_some_and(|ns| ns.iter().any(|n| passes.iter().any(|(q, _)| q == n))) {
+                continue;
+            }
+            a.edit(k, |aux| {
             let Aux { base, op } = aux;
             let mut terms: Vec<&mut InferredType> = vec![base];
             match op {
@@ -553,6 +644,7 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
                 AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
             }
             read(&mut terms);
+            });
         }
     });
 }
@@ -582,11 +674,12 @@ pub fn system(name: u32, body: &InferredType) -> Vec<u32> {
     // that name each other (a call's case holding an operation on the
     // call) come in together; of those, the ones that hold the system.
     let mut inside: Vec<u32> = aux_reached(body);
-    let mut cand: Vec<&(u32, Vec<u32>)> = live.iter().filter(|(k, ns)| !ns.is_empty() && !inside.contains(k)).collect();
+    let mut in_set: std::collections::HashSet<u32> = inside.iter().copied().collect();
+    let mut cand: Vec<&(u32, Vec<u32>)> = live.iter().filter(|(k, ns)| !ns.is_empty() && !in_set.contains(k)).collect();
     loop {
         let before = cand.len();
-        let keys: Vec<u32> = cand.iter().map(|(k, _)| *k).collect();
-        cand.retain(|(_, ns)| ns.iter().all(|n| *n == name || inside.contains(n) || keys.contains(n)));
+        let keys: std::collections::HashSet<u32> = cand.iter().map(|(k, _)| *k).collect();
+        cand.retain(|(_, ns)| ns.iter().all(|n| *n == name || in_set.contains(n) || keys.contains(n)));
         if cand.len() == before {
             break;
         }
@@ -594,8 +687,9 @@ pub fn system(name: u32, body: &InferredType) -> Vec<u32> {
     loop {
         let before = inside.len();
         for (k, ns) in &cand {
-            if !inside.contains(k) && ns.iter().any(|n| *n == name || inside.contains(n)) {
+            if !in_set.contains(k) && ns.iter().any(|n| *n == name || in_set.contains(n)) {
                 inside.push(*k);
+                in_set.insert(*k);
             }
         }
         if inside.len() == before {
