@@ -42,16 +42,9 @@ pub fn parse_perlfunc() -> Option<ParsedBuiltins> {
 }
 
 fn parse_runtime_perlfunc() -> Option<ParsedBuiltins> {
-    let perl_version = run_perl(&["-e", r#"printf "%vd", $^V"#])?;
-    let priv_lib = run_perl(&["-MConfig", "-e", "print $Config{privlibexp}"])?;
-    if perl_version.is_empty() || priv_lib.is_empty() {
-        return None;
-    }
-    let pod = ["pods", "pod"].iter().find_map(|dir| {
-        let path = std::path::PathBuf::from(&priv_lib).join(dir).join("perlfunc.pod");
-        std::fs::read_to_string(&path).ok()
-    })?;
-    let tag = format!("{} (runtime)", perl_version);
+    let runtime = crate::build::core_pods::runtime()?;
+    let pod = std::fs::read_to_string(runtime.dir.join("perlfunc.pod")).ok()?;
+    let tag = format!("{} (runtime)", runtime.version);
     Some(ParsedBuiltins {
         entries: render_entries(&pod, &tag),
         perl_version: tag,
@@ -65,18 +58,6 @@ fn parse_bundled_perlfunc() -> Option<ParsedBuiltins> {
         entries: render_entries(BUNDLED_POD, &tag),
         perl_version: tag,
     })
-}
-
-fn run_perl(args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("perl")
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// Walk perlfunc.pod via the shared POD parser and decorate each
