@@ -8912,6 +8912,12 @@ impl ReducerRegistry {
         // term, and the top inside a value.
         let mut nothing: Vec<u32> = Vec::new();
         loop {
+            // A close the dispatch below ran may have solved and forgotten
+            // unknowns `t` still names.
+            t = match state.read_settled(ReducedValue::Type(t), q) {
+                ReducedValue::Type(t) => t,
+                ReducedValue::None | ReducedValue::FactMap(_) | ReducedValue::Effects(_) => return Ok(None),
+            };
             let mut closed: Vec<(u32, InferredType)> = Vec::new();
             let mut none_now: Vec<u32> = Vec::new();
             for k in eng::aux_reached(&t) {
@@ -9047,6 +9053,10 @@ impl ReducerRegistry {
                 Ok(()) => eng::holds_frame_open_above(inst, &t),
                 Err(SendGap::Open) => true,
                 Err(SendGap::Why(w)) => return Err(w),
+            };
+            t = match state.read_settled(ReducedValue::Type(t), q) {
+                ReducedValue::Type(t) => t,
+                ReducedValue::None | ReducedValue::FactMap(_) | ReducedValue::Effects(_) => return Ok(None),
             };
             if open_above {
                 crate::util::ghost_stats::count("stored.answer_held_open");
