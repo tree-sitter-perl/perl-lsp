@@ -579,6 +579,7 @@ fn build_pass(
         name_writes: Vec::new(),
         element_aliases: Vec::new(),
         references: Vec::new(),
+        escapes: Vec::new(),
         topic_rebinds: Vec::new(),
         method_call_args: std::collections::HashMap::new(),
         method_call_demand: std::collections::HashMap::new(),
@@ -747,6 +748,7 @@ fn build_pass(
     b.lay_conditional_target_writes();
     b.lay_reference_writes();
     b.lay_call_argument_part_writes();
+    b.lay_untraced_writes();
     b.lay_element_alias_writes();
     bphase!("narrowing_cutoffs", b.apply_narrowing_cutoffs());
 

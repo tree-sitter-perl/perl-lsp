@@ -414,6 +414,11 @@ impl<'a> Builder<'a> {
         // the argument ends (`chomp $x`) never reads its own write.
         self.lay_weak_write(binding.clone(), call, node.start_position(), span.end, &written);
         self.call_writes.push((call, var_text.to_string(), binding));
+        // TODO(kept-arguments): a sub that keeps a reference to what it
+        // was handed (`push @kept, \$_[0]`) lets every later untraced write
+        // reach the caller's scalar. Rule: such a body states it on its
+        // effect lane, and the call is an escape (`lay_untraced_writes`)
+        // gated on it, laid where a read asks, not per call at build.
     }
 
     /// A string eval (`eval '$x = f()'`, `eval $code`, a bare `eval`) runs
