@@ -4047,8 +4047,9 @@ fn a_members_value_is_its_own_namespaces() {
     assert_eq!(ty("b"), Some(T::ClassName("Widget".into())), "the property");
     assert_eq!(ty("c"), Some(T::ClassName("Gizmo".into())), "the method's return");
     assert_eq!(ty("a"), Some(T::Numeric), "the constant holds what it is declared with");
-    assert_eq!(ty("d"), Some(T::ClassName("Gadget".into())), "the static property");
-    assert_eq!(ty("e"), Some(T::ClassName("Gadget".into())), "the static property, reached illegally");
+    // A static property is the class's, set past whatever ran before.
+    assert_eq!(ty("d"), Some(T::Open(Box::new(T::ClassName("Gadget".into())))), "the static property");
+    assert_eq!(ty("e"), Some(T::Open(Box::new(T::ClassName("Gadget".into())))), "the static property, reached illegally");
 }
 
 const UNTYPED_LEGAL: &str = "<?php
@@ -6317,9 +6318,28 @@ class F {
     let closed: Vec<String> = ["x", "o", "fr", "d"].iter().map(|v| shown(v)).collect();
     assert_eq!(closed, ["array{string, string}"; 4]);
     // A property is written by code this file need not hold, and its open
-    // tuple ends as an open shape does.
+    // tuple ends as an open shape does; a static one is the class's, set
+    // past whatever ran before, so the whole value is open too.
     let open: Vec<String> = ["s", "b", "m"].iter().map(|v| shown(v)).collect();
-    assert_eq!(open, ["array{string|…, string|…, …}", "array{string|…, string|…, …}", "array{k: Hopefully<int|float|…>, …}"]);
+    assert_eq!(open, ["array{string|…, string|…, …}|…", "array{string|…, string|…, …}", "array{k: Hopefully<int|float|…>, …}"]);
+}
+
+/// A static property, a global and a function's static local are places
+/// code this call does not follow sets: a function reads each as it was or
+/// anything past its entry and each call, until it writes it itself.
+#[cfg(feature = "php")]
+#[test]
+fn php_stored_variables_open_past_entry_and_each_call() {
+    let ret = |src: &str| php(src).sub_return_type_at_arity("f", Some(0));
+    let bar = || crate::model::file_analysis::InferredType::ClassName("Bar".into());
+    let unknown = Some(crate::model::file_analysis::InferredType::Unknown);
+    assert_eq!(ret("<?php\nclass C { static $g = null; function f() { return self::$g; } }\n"), unknown, "a static property");
+    assert_eq!(ret("<?php\n$g = null;\nfunction f() { global $g; return $g; }\n"), unknown, "a global");
+    assert_eq!(ret("<?php\nfunction f() { static $n = null; return $n; }\n"), unknown, "a static local keeps the last call's value");
+    let written = "<?php\nclass Bar {}\n$g = null;\nfunction f() { global $g; $g = new Bar(); return $g; }\n";
+    assert_eq!(ret(written), Some(bar()), "a write the body follows replaces what came before");
+    let called = "<?php\nclass Bar {}\n$g = null;\nfunction f() { global $g; $g = new Bar(); hi(); return $g; }\n";
+    assert_eq!(ret(called), Some(crate::model::file_analysis::InferredType::Open(Box::new(bar()))), "a call may set it");
 }
 
 /// A list is a map keyed by position (`Subsumption::ListIntoMap`): a key
