@@ -1893,6 +1893,44 @@ fn an_exhausted_consult_budget_degrades_instead_of_running_forever() {
     );
 }
 
+/// An answer a walk out of budget made short of a consult is that walk's
+/// alone: the next walk, with budget, asks again in place of reading it from
+/// the memo the two share. An answer that asked no other file is whole
+/// whatever the budget, and is filed.
+#[test]
+fn an_answer_refused_a_consult_is_not_remembered_past_its_walk() {
+    use crate::model::witnesses::{FoldMemoScope, ResolutionSession};
+    let provider = parse_source_to_cached(
+        "package Prov;\nsub make { return bless {}, 'Res' }\n1;\n",
+        "Prov",
+    );
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(provider.path.to_path_buf(), Arc::clone(&provider.analysis));
+    let caller = parse_source_to_cached(
+        "package Caller;\nuse Prov;\nsub wrap { return Prov->make }\nsub here { return bless {}, 'Here' }\n1;\n",
+        "Caller",
+    );
+    let lookup: &dyn crate::model::file_analysis::CrossFileLookup = &idx;
+    let _memo = FoldMemoScope::for_pass(&caller.analysis.witnesses, Some(lookup));
+    let ask = || {
+        caller
+            .analysis
+            .find_method_return_type("Caller", "wrap", Some(lookup), None)
+            .and_then(|t| t.class_name().map(str::to_string))
+    };
+    {
+        let _s = ResolutionSession::enter_with_budget(Some(lookup), 0);
+        assert_eq!(ask(), None, "no budget: no cross-file answer");
+        let wrap = crate::model::witnesses::WitnessAttachment::returns_of("Caller", "wrap");
+        let local = crate::model::witnesses::WitnessAttachment::returns_of("Caller", "here");
+        let _ = caller.analysis.find_method_return_type("Caller", "here", Some(lookup), None);
+        assert_eq!(crate::model::witnesses::fold_memo_entries(&wrap), 0, "an answer short of a consult is not filed");
+        assert_eq!(crate::model::witnesses::fold_memo_entries(&local), 1, "one that asked no other file is, budget or none");
+    }
+    let _s = ResolutionSession::enter(Some(lookup));
+    assert_eq!(ask().as_deref(), Some("Res"), "a walk with budget asks again");
+}
+
 /// The ladder, proved over EVERY inhabitant of the type.
 ///
 /// The hazard this replaces was `evict_axes(strip_bag, strip_rows)`: four

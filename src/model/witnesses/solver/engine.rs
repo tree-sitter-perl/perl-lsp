@@ -522,9 +522,10 @@ pub fn aux_of(name: u32) -> Option<Aux> {
 /// order met.
 pub fn aux_reached(t: &InferredType) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new();
+    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
     let mut stack: Vec<u32> = t.passes_named().into_iter().filter(|n| is_unknown(*n)).collect();
     while let Some(n) = stack.pop() {
-        if out.contains(&n) {
+        if !seen.insert(n) {
             continue;
         }
         out.push(n);
@@ -643,6 +644,8 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
         }
         true
     };
+    // Every set-aside equation is visited per close: charged as the walk it is.
+    crate::util::query_budget::charge_work((DEFERRED.with(|d| d.borrow().len()) + AUX.with(|a| a.borrow().len())) as u64);
     DEFERRED.with(|d| {
         for body in d.borrow_mut().values_mut() {
             let _ = read(&mut [body]);
@@ -701,6 +704,11 @@ pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
     REREAD.with(|r| keys.extend(r.borrow().iter().filter(|k| live.contains_key(k))));
     keys.sort_unstable();
     keys.dedup();
+    // The walk below is work like any chase's: charged, so the query's
+    // budget sees a run of closes that rescans a large live table.
+    crate::util::query_budget::charge_work((table.len() + table.iter().map(|(_, ns)| ns.len()).sum::<usize>()) as u64);
+    let blocked = held_open(&table, &live);
+    keys.retain(|k| !blocked.contains(k));
     keys.into_iter().find_map(|k| {
         let body = deferred_body(k);
         let inside = system_in(k, body.as_ref().unwrap_or(&InferredType::pending(k, None)), &table);
@@ -709,6 +717,34 @@ pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
             .all(|m| live.get(m).is_none_or(|ns| ns.iter().all(|n| *n == k || inside.binary_search(n).is_ok())));
         holds_only_itself.then_some((k, body, inside))
     })
+}
+
+/// The live unknowns that reach, through the names they hold, a name that
+/// is no live unknown: a frame still open above, so no system holding them
+/// can close yet (`set_aside_closed`'s check fails on that holder). One
+/// backward pass from the holders of such names, where testing each key
+/// with `system_in` rescanned the whole table per key, per close.
+fn held_open(table: &[(u32, Vec<u32>)], live: &HashMap<u32, Vec<u32>>) -> std::collections::HashSet<u32> {
+    let mut holders: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut stack: Vec<u32> = Vec::new();
+    for (k, ns) in table {
+        for n in ns {
+            // An aux name no longer live is read where it stands, as
+            // `aux_reached` takes it: only a frame name is held open.
+            if is_aux(*n) || live.contains_key(n) {
+                holders.entry(*n).or_default().push(*k);
+            } else if n != k {
+                stack.push(*k);
+            }
+        }
+    }
+    let mut out: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    while let Some(k) = stack.pop() {
+        if out.insert(k) {
+            stack.extend(holders.get(&k).into_iter().flatten().copied());
+        }
+    }
+    out
 }
 
 /// Whether every call among the unknowns `inside` has a case for each
@@ -1167,6 +1203,9 @@ pub fn solve_frames_named(eqs: &[Equation<'_>], names: &dyn Fn(u32) -> Option<De
         crate::util::ghost_stats::count_distinct("solver.systems_distinct", &std::hash::Hasher::finish(&h).to_string());
         crate::util::ghost_stats::count_by("solver.system_equations", eqs.len() as u64);
     }
+    // Charged whether or not the memo holds the answer: a hit costs what
+    // the solve it stands for did, as every shared answer charges.
+    crate::util::query_budget::charge_work(eqs.len() as u64);
     let every = solve_memo::solved(eqs.len(), &doc, || {
         crate::util::ghost_stats::timed("solver.run", || ir::run_metered(&doc, query_meter())).map(|o| o.every).map_err(|r| match r {
             ir::Refusal::Refused(m) => Unspelled::Refused(m),
