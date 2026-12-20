@@ -139,7 +139,7 @@ pub fn query_place_type(
     point: ReadPoint,
     reads: Reads,
 ) -> Option<InferredType> {
-    query_place_value(bag, ctx, place, point, reads).map(|t| super::registry::settle_invocant(t, &None, Some(ctx)))
+    query_place_value(bag, ctx, place, point, reads).map(|t| super::registry::settle_invocant(t, &None))
 }
 
 /// `query_place_type` with each method invocant it holds left as the
@@ -163,17 +163,6 @@ pub fn query_place_value(
         ReducedValue::Type(t) => Some(t),
         ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
     }
-}
-
-/// What the variable `place` holds at `point`.
-pub fn query_variable_place(
-    bag: &WitnessBag,
-    ctx: &BagContext,
-    place: &crate::model::file_analysis::Place,
-    point: ReadPoint,
-    reads: Reads,
-) -> Option<InferredType> {
-    query_variable_place_value(bag, ctx, place, point, reads).map(|t| super::registry::settle_invocant(t, &None, Some(ctx)))
 }
 
 fn query_variable_place_value(
@@ -213,5 +202,5 @@ pub fn query_variable_type(
     state
         .answer_type(t, &crate::model::file_analysis::Unordered, "Variable")
         .map(|t| reg.force_all(bag, Some(ctx), &mut state, t))
-        .map(|t| super::registry::settle_invocant(state.leaving(t), &None, Some(ctx)))
+        .map(|t| super::registry::settle_invocant(state.leaving(t), &None))
 }

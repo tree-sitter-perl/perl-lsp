@@ -897,10 +897,13 @@ impl HoldsMark for (String, Option<Held>) {
     }
 }
 
-impl<T: HoldsMark> Shared<T> {
+impl<T> Shared<T> {
     /// Whether any node below this list is of mark `m`, found once per
     /// allocation.
-    pub(crate) fn holds_mark(&self, m: NodeMark) -> bool {
+    pub(crate) fn holds_mark(&self, m: NodeMark) -> bool
+    where
+        T: HoldsMark,
+    {
         self.0.fact(m, |items| items.iter().any(|t| t.holds_mark_below(m)))
     }
 }
@@ -2809,9 +2812,6 @@ fn refines(value: &InferredType, bound: &InferredType, order: &dyn TypeOrder) ->
 /// `--dump-package` re-derives it on demand instead of the blob carrying it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Widening {
-    /// Too many arms; their class arms collapsed to the one class all of
-    /// them are instances of.
-    CommonClass { members: Vec<InferredType>, to: String },
     /// Too many arms and no single common class: the join is `Unknown`.
     Top { members: Vec<InferredType> },
     /// Too many arms; the sequences among them merged into one.
@@ -3764,7 +3764,6 @@ impl InferredType {
     }
 
     fn rewrite_node(&self, rw: &mut Rewrite) -> Option<InferredType> {
-        use InferredType as T;
         // A rewrite of one large value is where a single join can run on
         // without end: a spent query rewrites nothing further.
         if crate::util::query_budget::spent().is_some() {
