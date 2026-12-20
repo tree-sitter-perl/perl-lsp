@@ -1319,9 +1319,10 @@ impl<'a> Builder<'a> {
                 path: Vec::new(),
                 scope,
                 span,
-                rhs_span: v.map(node_to_span),
+                rhs: v.map(|v| crate::model::witnesses::WitnessAttachment::Expr(node_to_span(v))),
                 rhs_slot: None,
                 replaces: false,
+                written_by: None,
             });
         }
         self.part_writes.push((call, var_text.to_string()));
