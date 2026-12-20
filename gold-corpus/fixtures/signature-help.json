@@ -106,8 +106,9 @@
       "col": 38,
       "expect": {
         "all": [
-          "create(%args)",
-          "active param: 0 (%args)"
+          "create(%args: { ",
+          "parts: Hopefully<ArrayRef[unknown]",
+          "active param: 0 (%args: "
         ],
         "none": []
       },

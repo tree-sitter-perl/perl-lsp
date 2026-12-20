@@ -88,6 +88,7 @@ impl<'a> Builder<'a> {
                 );
             }
         }
+        self.references.push(node);
         // Still descend: `\@array`, `\%hash`, `\$scalar` children may carry
         // variable refs that the walk needs to see.
         self.queue_children(node);

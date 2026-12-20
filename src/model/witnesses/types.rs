@@ -1485,6 +1485,13 @@ pub struct KeyExtension {
     /// `build/builder/aliases.rs`): the place keeps what it had, joined.
     #[serde(default)]
     pub weak: bool,
+    /// The call that writes through an alias of the place its callee is
+    /// handed (`f($h{k})`, `$_[0] = …` in `f`): the write lands only where
+    /// that callee may write the arguments it is handed
+    /// (`Ends::WRITES_ARGS`), as a scalar's `ArgWritten` arm does.
+    /// Boxed: a witness carries this inline (`row_types_keep_their_size`).
+    #[serde(default)]
+    pub written_by: Option<Box<WitnessAttachment>>,
 }
 
 /// The value a write stores: the right-hand side, or one element of it for
@@ -1531,6 +1538,9 @@ impl KeyExtension {
     fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         if let Some(v) = &mut self.value {
             f(&mut v.expr);
+        }
+        if let Some(call) = &mut self.written_by {
+            f(&mut **call);
         }
     }
 }

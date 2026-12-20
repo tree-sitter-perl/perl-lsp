@@ -5617,6 +5617,13 @@ impl ReducerRegistry {
         let mut slot_writes: Vec<(&super::KeyExtension, Option<InferredType>)> = Vec::new();
         for (i, d) in deltas {
             let WitnessPayload::Extend(x) = &d.payload else { unreachable!("filtered above") };
+            // A call's write through an alias is no write where its callee
+            // writes no argument it is handed.
+            if let Some(call) = &x.written_by {
+                if self.expr_ends(bag, q, state, call, EndsAsk::ArgWrites).is_some_and(|e| !e.contains(super::types::Ends::WRITES_ARGS)) {
+                    continue;
+                }
+            }
             let mut at = d.span.start;
             // An escape opens what the place holds where it is read, and
             // never keeps a kind its site gave it: past a region holding at
@@ -5695,9 +5702,12 @@ impl ReducerRegistry {
                 // Only while the segment holds the head's value as it was
                 // read: past another edit it holds another list.
                 match x.weak {
+                    // What the write leaves, joined with what stood: a
+                    // write that replaces with a value nothing names leaves
+                    // the top beside the old value.
                     true => {
                         let mut next = base.clone();
-                        super::extend_in_place(&mut next, &x.hops, value.as_ref(), false, class_order(q)) && {
+                        super::extend_in_place(&mut next, &x.hops, value.as_ref(), x.replaces, class_order(q)) && {
                             *base = crate::model::file_analysis::join(base, &next, class_order(q));
                             true
                         }
