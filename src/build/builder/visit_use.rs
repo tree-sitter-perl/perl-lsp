@@ -6,6 +6,21 @@ use crate::cst::LiteralShape;
 
 impl<'a> Builder<'a> {
     pub(super) fn visit_use(&mut self, node: Node<'a>) {
+        self.visit_use_line(node);
+        // The list is `Module->import(LIST)`'s arguments, evaluated like any
+        // call's: what it names, references and aliases is read here. Queued
+        // last, so both walks see the line's own facts first.
+        // TODO(begin-order): the import runs at compile time, before every
+        // runtime statement of the file, but its effects sit at the line's
+        // position, so file-level code above it reads the place as the
+        // declaration left it. Rule: a use line's and a BEGIN block's effects
+        // reach every runtime read in the file. Owner: solver thread.
+        if let Some(args) = crate::cst::argument_list(node) {
+            self.queue_node(args);
+        }
+    }
+
+    fn visit_use_line(&mut self, node: Node<'a>) {
         // Thin shim: pull the value triple off the CST node and hand it
         // to the value-taking worker. `process_use` runs the actual
         // framework-detection, package_uses tracking, import emission,
@@ -87,7 +102,6 @@ impl<'a> Builder<'a> {
         if module_name == "Class::Tiny" {
             self.visit_class_tiny_use(node);
         }
-        // Don't recurse — use statements don't contain interesting sub-nodes
     }
 
     /// `use Class::Tiny` synthesizes a rw accessor per attribute name plus the

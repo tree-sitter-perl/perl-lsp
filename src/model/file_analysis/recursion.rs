@@ -1501,7 +1501,7 @@ impl<'o, 't> Graph<'o, 't> {
                 }
             }
         }
-        let mut node = |p: u32, g: &mut Self| {
+        let node = |p: u32, g: &mut Self| {
             let mut of = Vec::new();
             members(p, pairs, g, &mut of);
             NODE | g.join_node(of) as u32

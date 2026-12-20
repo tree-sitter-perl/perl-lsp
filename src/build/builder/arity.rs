@@ -208,10 +208,6 @@ pub(super) fn raw_mid_op(node: tree_sitter::Node, source: &[u8]) -> String {
         .to_string()
 }
 
-pub(super) fn point_lt(a: tree_sitter::Point, b: tree_sitter::Point) -> bool {
-    (a.row, a.column) < (b.row, b.column)
-}
-
 
 /// Strip a `Pkg::Sub::` prefix from a sub-name identifier, returning the bare
 /// trailing component. `"Foo::Bar::baz"` → `"baz"`; `"baz"` → `"baz"`. Pure

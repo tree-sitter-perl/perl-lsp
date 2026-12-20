@@ -94,6 +94,19 @@ fn both_budgets_unbounded_are_the_layer_off() {
     assert_eq!(a, b);
 }
 
+/// The solver's store charges every cell it makes to the bytes lane, so a
+/// byte budget stops a query inside a solve as anywhere else: wherever it
+/// runs out, the answer is open.
+#[test]
+fn a_byte_budget_stops_a_query_at_any_point_open() {
+    let fa = analyze(RECURSIVE);
+    let (_, _, cost) = ask(&fa, Budgets::UNBOUNDED);
+    for k in 1..20 {
+        let (cut, effect, _) = ask(&fa, bytes(cost.bytes * k / 20));
+        assert!(effect.cut && is_open(&cut), "{k}/20 of {} bytes: {cut:?} {effect:?}", cost.bytes);
+    }
+}
+
 /// A frame its query's budget stopped holds that query's path: a later
 /// question of the same key computes it whole, as it would cold.
 #[test]

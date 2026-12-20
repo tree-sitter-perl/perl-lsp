@@ -654,6 +654,8 @@ pub struct Stats {
     pub i1_violations: u64,
     pub widened_top: u64,
     pub guard_unknown: u64,
+    /// The store's meter ran out (`Store::spent`).
+    pub spent: bool,
     /// Rounds over every settle, each settle's stable round included.
     pub rounds: u64,
     /// Every round's made cells and committed values, hashed in sequence.
@@ -682,6 +684,9 @@ pub struct Stats {
 /// values as `&[Val]`, so it cannot write them or see the round's own.
 pub struct Core {
     ops: Vec<Op>,
+    meter: Option<CellMeter>,
+    /// The meter refused a cell: nothing settled since is a fixed point.
+    spent: bool,
     /// Values of the cells made since the store last committed: a constant's
     /// own, bottom for every other (its value in the round that made it).
     fresh: Vec<Val>,
@@ -770,6 +775,12 @@ impl std::ops::DerefMut for Store {
 
 pub const UNION_WIDTH_CAP: usize = 4;
 
+/// What each cell a store makes costs its asker, in bytes: answers `false`
+/// once the asker's budget is spent. The solver names no budget; whoever
+/// builds the store hands it one (`Store::metered`). A spent store stops
+/// settling, and its answers are no answers (`Store::spent`).
+pub type CellMeter = Box<dyn FnMut(u64) -> bool>;
+
 /// How a solve runs. `Default` is the production solve; every other setting
 /// exists for tests and checks that compare a solve with a variant of itself
 /// (a schedule, a full-rounds run, an unwidened iterate), never for tuning.
@@ -785,9 +796,6 @@ pub struct SolveConfig {
     pub full_rounds: bool,
     /// Compare each cell's evaluation with its last (`Stats::mono_violations`).
     pub check_mono: bool,
-    /// Cells one store may make before it refuses (a bound, never reached on
-    /// any measured input).
-    pub max_cells: usize,
     /// Nodes an answer prints before its slots print as the top they stand
     /// under (`Stats::cut_roots`).
     pub print_budget: usize,
@@ -803,7 +811,6 @@ impl Default for SolveConfig {
             chaos: None,
             full_rounds: false,
             check_mono: false,
-            max_cells: 20_000_000,
             print_budget: PRINT_BUDGET,
             bool_into_numeric: true,
         }
@@ -860,6 +867,18 @@ impl Store {
 
     pub fn new() -> Store {
         Store::with_config(SolveConfig::default())
+    }
+
+    /// This store with each cell it makes charged to `meter`.
+    pub fn metered(mut self, meter: CellMeter) -> Store {
+        self.core.meter = Some(meter);
+        self
+    }
+
+    /// Whether the meter ran out: the rounds stopped short of the fixed
+    /// point, so no value in the store is an answer.
+    pub fn spent(&self) -> bool {
+        self.core.spent
     }
 
     pub fn with_config(cfg: SolveConfig) -> Store {
@@ -1005,6 +1024,9 @@ impl Store {
             let mut pending: Vec<(N, Val)> = vec![];
             let mut i = 0;
             loop {
+                if self.core.spent {
+                    break;
+                }
                 let c = if i < order.len() {
                     order[i]
                 } else {
@@ -1053,6 +1075,10 @@ impl Store {
                 if &acc != self.core.get(&self.vals, c) {
                     pending.push((c, acc));
                 }
+            }
+            if self.core.spent {
+                self.core.stats.rounds += rounds;
+                return rounds;
             }
             // a cell made this round is evaluated in it, and is the SCC's from now on
             for m in made..self.core.ops.len() {
@@ -1219,6 +1245,9 @@ impl Store {
         let mut rd = Readers::default();
         let mut passes = 0u64;
         loop {
+            if self.core.spent {
+                return passes;
+            }
             passes += 1;
             let mut order = cells.clone();
             rng.shuffle(&mut order);
@@ -1436,6 +1465,8 @@ impl Core {
     fn new() -> Core {
         let mut s = Core {
             ops: vec![],
+            meter: None,
+            spent: false,
             fresh: vec![],
             read_log: None,
             key_log: None,
@@ -1504,13 +1535,14 @@ impl Core {
     }
 
     fn push(&mut self, op: Op, v: Val, frozen: bool) -> N {
-        if self.ops.len() == self.cfg.max_cells {
-            let mut h: std::collections::BTreeMap<String, usize> = Default::default();
-            for o in &self.ops[self.ops.len() - 100_000..] {
-                let k: String = format!("{o:?}").chars().take_while(|c| c.is_alphanumeric()).collect();
-                *h.entry(k).or_default() += 1;
+        if !self.spent {
+            if let Some(meter) = self.meter.as_mut() {
+                let bytes = std::mem::size_of::<Op>() + std::mem::size_of::<Val>() + v.arms.capacity() * std::mem::size_of::<Arm>() + 5;
+                if !meter(bytes as u64) {
+                    self.spent = true;
+                    self.stats.spent = true;
+                }
             }
-            panic!("store past {} cells: last op {op:?}; last 100k {h:?}", self.cfg.max_cells);
         }
         self.ops.push(op);
         self.cell_evals.push(0);

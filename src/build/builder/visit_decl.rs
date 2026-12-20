@@ -1484,8 +1484,11 @@ impl<'a> Builder<'a> {
     }
 
     /// Type `invocant` (and the head of `@_`'s window) as the class the sub
-    /// at `span` is called on.
+    /// at `span` is called on. Nothing states it, so it is also an assumed
+    /// bound on the parameter: a guard there tests what a caller passed,
+    /// never the guess (docs/adr/declared-bounds.md §Assumed bounds).
     pub(super) fn push_invocant_type(&mut self, invocant: &ParamInfo, pkg: String, scope: ScopeId, span: Span) {
+        use crate::model::witnesses::{BoundType, Evidence, Extent, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let head = InferredType::FirstParam { package: pkg };
         // Anchored at the invocant's binding token: the declaration's
         // own write marker retires only what lies strictly before it.
@@ -1498,6 +1501,12 @@ impl<'a> Builder<'a> {
             scope,
             constraint_span: at,
             inferred_type: head.clone(),
+        });
+        self.push_witness(Witness {
+            attachment: WitnessAttachment::Variable { name: invocant.name.clone(), scope },
+            source: WitnessSource::Builder("assumed_invocant".into()),
+            payload: WitnessPayload::Bound { ty: BoundType::Type(head.clone()), evidence: Evidence::Assumed, extent: Extent::Entry },
+            span: Span { start: at.start, end: at.start },
         });
         // `@_`'s argument window for this scope, headed by the same
         // invocant, laid after the walk with the scopes that have none.

@@ -258,6 +258,24 @@ sub f {
     assert!(diags[0].message.contains("$x"), "{}", diags[0].message);
 }
 
+/// A `use` line's list is `Module->import(LIST)`'s arguments: what it
+/// references or aliases may come back written, as through any call
+/// (Test2::API's `my $INST; use Test2::API::Instance(\$INST);`).
+#[test]
+fn a_use_line_hands_its_list_to_import() {
+    for (handed, label) in [
+        ("use Some::Mod(\\$x);", "reference"),
+        ("use Some::Mod { into => \\$x };", "reference in a hash"),
+        ("use Some::Mod $x;", "aliased scalar"),
+    ] {
+        let src = format!("package P;\nmy $x;\nsub peek {{ $x->name }}\n{handed}\nmy $n = $x->name;\n1;\n");
+        assert_eq!(diag_codes(&undef_deref_diags(&src)), Vec::<String>::new(), "{label}: {src}");
+    }
+    // Nothing handed: the deref past the use line still reads undef.
+    let src = "package P;\nmy $x;\nuse Some::Mod qw(a);\nmy $n = $x->name;\n1;\n";
+    assert_eq!(undef_deref_diags(src).len(), 1, "{src}");
+}
+
 /// A list a constructor leaves empty and another method pushes onto is
 /// not the empty list where a third reads it, whatever is pushed.
 #[test]
@@ -836,6 +854,55 @@ sub new { bless {}, shift }
 "#;
     let diags = guard_diags(src);
     assert!(diags.is_empty(), "a guessed invocant proves nothing: {:?}", diags);
+}
+
+/// The `never-runs` warnings a file raises, by 0-based line.
+fn never_runs_lines(source: &str) -> Vec<u32> {
+    let analysis = parse_analysis(source);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    collect_diagnostics(&analysis, &idx, Default::default())
+        .into_iter()
+        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "never-runs"))
+        .map(|d| d.range.start.line)
+        .collect()
+}
+
+#[test]
+fn a_guard_on_a_guessed_invocant_tests_what_was_passed() {
+    // CPAN::Meta::Converter: a sub of a class package, used only as a code
+    // ref, so the package's guess calls `$element` the invocant. The guard
+    // tests what a caller passed, which the guess does not say.
+    let src = r#"
+package T;
+sub new { my ($c) = @_; return bless {}, $c }
+sub downgrade {
+    my ($element) = @_;
+    if (ref $element eq 'ARRAY') {
+        if (@$element > 1) { return 'many' }
+        elsif (@$element == 1) { return $element->[0] }
+    }
+    return 'none';
+}
+sub by_name { my ($self) = @_; if (ref $self eq 'HASH') { return $self->{a} } 0 }
+sub shifted { my $self = shift; if (ref $self eq 'ARRAY') { return $self->[0] } 0 }
+my %table = (license => \&downgrade);
+1;
+"#;
+    assert_eq!(never_runs_lines(src), Vec::<u32>::new());
+}
+
+#[test]
+fn a_guard_under_a_methods_own_receiver_still_meets_it() {
+    // `method` supplies its receiver: an object of the class, so a test for
+    // an unblessed array can never pass.
+    let src = r#"
+use v5.38;
+use experimental 'class';
+class T {
+    method f { if (ref $self eq 'ARRAY') { return $self->[0] } 0 }
+}
+"#;
+    assert_eq!(never_runs_lines(src), vec![4]);
 }
 
 #[test]

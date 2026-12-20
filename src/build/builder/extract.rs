@@ -362,18 +362,11 @@ impl<'a> Builder<'a> {
             other => (other, 0),
         };
         let held = |args: Node<'a>| args == arg || crate::cst::is_list_literal(args) && self.syntax.parent(arg).is_some_and(|l| l == args);
-        let name = match call.kind_of() {
-            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
-                call.field(Field::Function).and_then(|f| f.utf8_text(self.source).ok())
-            }
-            Kind::Func1opCallExpression => call.child(0).and_then(|k| k.utf8_text(self.source).ok()),
-            Kind::MethodCallExpression | Kind::CoderefCallExpression => None,
-            _ => return None,
-        };
-        let args = match call.kind_of() {
-            Kind::Func1opCallExpression => crate::cst::nth_element(call, 0)?,
-            _ => call.field(Field::Arguments)?,
-        };
+        if !crate::cst::ARGUMENT_TAKERS.contains(&call.kind_of()) {
+            return None;
+        }
+        let name = crate::cst::callee_word(call, self.source);
+        let args = crate::cst::argument_list(call)?;
         held(args).then_some((call, pos, name, by_ref))
     }
 
@@ -618,8 +611,7 @@ impl<'a> Builder<'a> {
             }
         }
         match self.builtin_editing(n) {
-            // `shift`, `pop`, `scalar @_`, `wantarray`-style counts copy.
-            Some(name) => !matches!(name, "shift" | "pop" | "scalar" | "defined") && crate::model::builtins::hands_on_operand_values(name) && crate::model::builtins::list_end_edit(name).is_none(),
+            Some(name) => crate::model::builtins::hands_on_operand_values(name) && crate::model::builtins::list_end_edit(name).is_none(),
             None => !matches!(
                 self.call_demand(n),
                 Some(crate::model::witnesses::SiteDemand::Is(crate::model::witnesses::CallDemand::Scalar | crate::model::witnesses::CallDemand::Void))
@@ -1190,26 +1182,6 @@ impl<'a> Builder<'a> {
     pub(super) fn canonicalize_container(&self, node: Node<'a>, text: &str) -> String {
         crate::cst::canonical_container_name(self.syntax, node, self.source)
             .unwrap_or_else(|| text.to_string())
-    }
-
-    /// The scalar variable names in a paren-list LHS (`my ($a, $b)` /
-    /// `($a, $b) = ...`) — the list-context binding sites. Empty for a
-    /// scalar LHS (`my $x`) or a non-declaration. Arrays/hashes in the list
-    /// are skipped (they slurp, not bind a single row).
-    pub(super) fn paren_list_scalars(&self, lhs: Node<'a>) -> Vec<String> {
-        // `my ($a, $b)` is a `variable_declaration` with one `variables`
-        // FIELD PER scalar (not a single list node); a bare `($a, $b)` LHS is
-        // a grouping container whose scalars `list_elements` splices out.
-        let elems: Vec<Node<'a>> = match (crate::cst::literal_shape(lhs), lhs.kind_of()) {
-            (None, Kind::VariableDeclaration) => lhs.fields(Field::Variables),
-            (Some(LiteralShape::List), _) => crate::cst::list_elements(lhs),
-            _ => Vec::new(),
-        };
-        elems
-            .into_iter()
-            .filter(|c| c.is(Kind::Scalar))
-            .filter_map(|c| c.utf8_text(self.source).ok().map(str::to_string))
-            .collect()
     }
 
     pub(super) fn get_var_text_from_lhs(&self, lhs: Node<'a>) -> Option<String> {
