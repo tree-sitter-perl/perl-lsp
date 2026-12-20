@@ -1780,3 +1780,54 @@ fn held_lite_handler_completes_controller_members() {
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
     assert!(labels.contains(&"current_user"), "the helper is a controller member; got {labels:?}");
 }
+
+// ---- keys of a level a literal holds under a key ----
+
+/// The key labels completion offers with the cursor at the end of the last
+/// line of `src`.
+fn key_labels_at_end(src: &str) -> Vec<String> {
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let idx = ModuleIndex::new_for_test();
+    let last = src.trim_end_matches('\n').lines().count() - 1;
+    let col = src.trim_end_matches('\n').lines().last().unwrap().len();
+    let pos = Position { line: last as u32, character: col as u32 };
+    let mut labels: Vec<String> = completion_items_for_test(&analysis, &tree, src, pos, &idx, None)
+        .into_iter()
+        .filter(|i| i.kind == Some(tower_lsp::lsp_types::CompletionItemKind::PROPERTY) || i.detail.as_deref().is_some_and(|d| d.contains('{')))
+        .map(|i| i.label)
+        .collect();
+    labels.sort();
+    labels.dedup();
+    labels
+}
+
+#[test]
+fn completion_offers_the_keys_of_the_level_a_literal_holds() {
+    // A hash variable's literal, one and two levels down.
+    let order = "my %order = ( options => { wrap => 1, card => { text => 1 } }, total => 3 );\n";
+    assert_eq!(key_labels_at_end(&format!("{order}$order{{")), ["options", "total"]);
+    assert_eq!(key_labels_at_end(&format!("{order}$order{{options}}{{")), ["card", "wrap"]);
+    assert_eq!(key_labels_at_end(&format!("{order}$order{{options}}{{card}}{{")), ["text"]);
+    // A hashref, with and without the arrow between subscripts.
+    let h = "my $h = { options => { wrap => 1, tag => 2 }, size => 3 };\n";
+    assert_eq!(key_labels_at_end(&format!("{h}$h->{{options}}{{")), ["tag", "wrap"]);
+    assert_eq!(key_labels_at_end(&format!("{h}$h->{{options}}->{{")), ["tag", "wrap"]);
+    // A variable holding an element's value reads that level.
+    assert_eq!(key_labels_at_end("my $cfg = { db => { host => 1 } };\nmy $db = $cfg->{db};\n$db->{"), ["host"]);
+    // A literal stored under a key by an element write, and a key written
+    // one level down.
+    assert_eq!(key_labels_at_end("my $x = {};\n$x->{opts} = { a => 1 };\n$x->{opts}{b} = 2;\n$x->{opts}{"), ["a", "b"]);
+    // A level no literal states offers nothing, never the outer keys.
+    assert_eq!(key_labels_at_end("my %h = ( a => 1 );\nmy $v = $h{a}{"), Vec::<String>::new());
+}
+
+#[test]
+fn completion_reads_a_level_through_an_alias() {
+    let src = "my %order = ( options => { wrap => 1 } );\nmy $gift = $order{options};\n$gift->{note} = 'x';\n";
+    assert_eq!(key_labels_at_end(&format!("{src}$gift->{{")), ["note", "wrap"]);
+    assert_eq!(key_labels_at_end(&format!("{src}$order{{options}}{{")), ["note", "wrap"]);
+}
+

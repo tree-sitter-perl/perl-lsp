@@ -235,6 +235,7 @@ impl TargetRef {
                 | TargetKind::HashKeyOfSub { .. }
                 | TargetKind::HashKeyOfInput { .. }
                 | TargetKind::HashKeyOfHandler { .. }
+                | TargetKind::HashKeyOfHeld(_)
                 | TargetKind::Handler { .. }
                 | TargetKind::PackageVar { .. }
                 | TargetKind::FileScopeValue
@@ -403,6 +404,10 @@ pub enum TargetKind {
     HashKeyOfHandler { owner: HandlerOwner, name: String, slot: InputSlot },
     /// A hash key owned by a class (Moo `has` slots, DBIC columns on a Result class).
     HashKeyOfBridged(String),
+    /// A key of the hash held under a key of an owner another file can
+    /// reach (`return { db => { host => 1 } }`'s `host`). Carries the whole
+    /// `HashKeyOwner::Held`, matched by `found_by`.
+    HashKeyOfHeld(crate::model::file_analysis::HashKeyOwner),
     /// An attr's internal hash slot (`$self->{attr}` — or any
     /// `$obj->{attr}` poke; Perl culture is promiscuous about reaching
     /// into the hashref). STRICT `HashKeyOwner::Class` matching, never

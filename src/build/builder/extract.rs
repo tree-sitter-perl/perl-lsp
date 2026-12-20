@@ -1305,6 +1305,11 @@ impl<'a> Builder<'a> {
     pub(super) fn detect_anon_hash_owner(&self, anon_hash: Node<'a>) -> Option<HashKeyOwner> {
         let mut ancestor = self.syntax.parent(anon_hash)?;
         for _ in 0..5 {
+            // A literal held in another is that literal's level
+            // (`collect_pair_keys`), never the keys of what holds the outer.
+            if ancestor.is(Kind::AnonymousHashExpression) {
+                return None;
+            }
             // Check if this is inside a bless call
             if self.is_bless_call(ancestor) {
                 let pkg = self.current_package.clone()
@@ -1429,10 +1434,11 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn emit_lexical_hash_literal_keys(&mut self, hash_name: &str, rhs: Node<'a>) {
-        for (key_elem, value) in crate::cst::pairs(rhs, self.source) {
+        for (key_elem, value_elem) in crate::cst::pairs(rhs, self.source) {
             let Some((key, span)) = self.literal_key(&key_elem) else { continue };
-            let value = self.element_value_span(&value);
+            let value = self.element_value_span(&value_elem);
             self.note_key_value(span, value);
+            self.hold_literal(Some(&value_elem), super::HoldingKey::Ref(self.refs.len()));
             self.refs.push(Ref {
                 kind: RefKind::HashKeyAccess { var_text: hash_name.to_string(), dies_on_undef: false, literal: true },
                 span,
@@ -1444,6 +1450,60 @@ impl<'a> Builder<'a> {
                 arg_count: None,
                 evaluated_before: self.evaluated_before(key_elem.node()),
             });
+        }
+    }
+
+    /// Note `value` as a hash literal stored under `key`, when it is one.
+    pub(super) fn hold_literal(&mut self, value: Option<&crate::cst::Element<'a>>, key: super::HoldingKey) {
+        let Some(node) = value.and_then(|v| v.as_node()).map(crate::cst::peel_groups) else { return };
+        if node.is(Kind::AnonymousHashExpression) {
+            self.held_literals.push((node, key));
+        }
+    }
+
+    /// The keys of each hash literal stored as a key's value: written keys
+    /// of the level under that key, bound to the key that holds them
+    /// (`RefBinding::ElementValueKey`), so whose level it is is read at
+    /// query time from the holding key's owners. A literal nested in one
+    /// of them is held by its own key, and so on down.
+    pub(super) fn emit_held_literal_keys(&mut self) {
+        let mut pending = std::mem::take(&mut self.held_literals);
+        while let Some((literal, key)) = pending.pop() {
+            let holder = match key {
+                super::HoldingKey::Ref(i) => i,
+                super::HoldingKey::Element(id) => match self.element_key_refs.get(&id) {
+                    Some(&i) => i,
+                    None => continue,
+                },
+            };
+            // The holding key is written with the literal, whichever
+            // producer minted it.
+            let at = self.refs[holder].span;
+            if !self.bag.iter_attachment(&crate::model::witnesses::WitnessAttachment::KeyValue(at)).any(|_| true) {
+                self.note_key_value(at, node_to_span(literal));
+            }
+            for (key_elem, value_elem) in crate::cst::pairs(literal, self.source) {
+                let Some((name, span)) = self.literal_key(&key_elem) else { continue };
+                let value = self.element_value_span(&value_elem);
+                self.note_key_value(span, value);
+                if let Some(node) = value_elem.as_node().map(crate::cst::peel_groups).filter(|n| n.is(Kind::AnonymousHashExpression)) {
+                    pending.push((node, super::HoldingKey::Ref(self.refs.len())));
+                }
+                let node = key_elem.node();
+                self.refs.push(Ref {
+                    kind: RefKind::HashKeyAccess { var_text: String::new(), dies_on_undef: false, literal: true },
+                    span,
+                    scope: self.scope_of(node),
+                    target_name: name,
+                    access: AccessKind::Write,
+                    binding: Some(crate::model::file_analysis::RefBinding::ElementValueKey {
+                        element: crate::model::witnesses::RefIdx(holder as u32),
+                    }),
+                    folded_from: None,
+                    arg_count: None,
+                    evaluated_before: self.evaluated_before(node),
+                });
+            }
         }
     }
 
@@ -1487,8 +1547,8 @@ impl<'a> Builder<'a> {
                     (Gate::StrictOrDefer(o, c), Some(ps)) => Gate::StrictOrDefer(o.clone().with_slot(slot_at_place(ps, receiver, place)), *c),
                     _ => gate.clone(),
                 };
-                let keys = crate::cst::pairs(*el, self.source).into_iter().map(|(k, _)| k).collect();
-                self.emit_arg_keys(keys, &gate, Some(place));
+                let pairs = crate::cst::pairs(*el, self.source).into_iter().map(|(k, v)| (k, Some(v))).collect();
+                self.emit_arg_keys(pairs, &gate, Some(place));
             }
         }
         // A callee that takes places before its names (`my ($x, %o) = @_`)
@@ -1504,7 +1564,7 @@ impl<'a> Builder<'a> {
             _ => None,
         };
         if let Some(call) = deferred_call {
-            for (el, place) in elements.iter().zip(places) {
+            for (i, (el, place)) in elements.iter().zip(places).enumerate() {
                 // A key has a value after it, and is no argument a framework reads.
                 if place.from_end == Some(0)
                     || (place.from_start.is_none() && place.from_end.is_none())
@@ -1513,7 +1573,10 @@ impl<'a> Builder<'a> {
                     continue;
                 }
                 let binding = crate::model::file_analysis::RefBinding::CallArgKey { call, place: None, arg: Some(place) };
-                self.emit_arg_key(&crate::cst::Element::Node(*el), binding);
+                if let Some(minted) = self.emit_arg_key(&crate::cst::Element::Node(*el), binding) {
+                    let value = elements.get(i + 1).map(|v| crate::cst::Element::Node(*v));
+                    self.hold_literal(value.as_ref(), super::HoldingKey::Ref(minted));
+                }
             }
             return;
         }
@@ -1522,9 +1585,10 @@ impl<'a> Builder<'a> {
             Some(Some(Some(k))) => k as u32,
             _ => stated.unwrap_or(0),
         };
-        for (el, place) in elements.iter().zip(places) {
+        for (i, (el, place)) in elements.iter().zip(places).enumerate() {
             if place.from_end != Some(0) && place.is_key(names_at) && !self.framework_read.contains(&el.id()) {
-                self.emit_arg_keys(vec![crate::cst::Element::Node(*el)], gate, None);
+                let value = elements.get(i + 1).map(|v| crate::cst::Element::Node(*v));
+                self.emit_arg_keys(vec![(crate::cst::Element::Node(*el), value)], gate, None);
             }
         }
     }
@@ -1553,15 +1617,20 @@ impl<'a> Builder<'a> {
 
     /// The keys of a pair walk, each bound as `gate` says; `place` is the
     /// written argument whose hash literal they sit in.
-    pub(super) fn emit_arg_keys(&mut self, keys: Vec<crate::cst::Element<'a>>, gate: &Gate, place: Option<u32>) {
+    pub(super) fn emit_arg_keys(
+        &mut self,
+        pairs: Vec<(crate::cst::Element<'a>, Option<crate::cst::Element<'a>>)>,
+        gate: &Gate,
+        place: Option<u32>,
+    ) {
         use crate::model::file_analysis::RefBinding;
-        for child in &keys {
+        for (child, value) in &pairs {
             // Gate decides whether to emit + what owner to record.
             // Strict checks the local symbol table for a matching
             // HashKeyDef (prevents `Foo::bar(name=>1)` from latching
             // onto unrelated `Sub{Foo,new}` keys). A key whose owner needs
             // other files binds to its call instead (`RefBinding::CallArgKey`).
-            self.emit_arg_key_with(child, |b, key| {
+            let minted = self.emit_arg_key_with(child, |b, key| {
                 let owned = |owner: &HashKeyOwner| RefBinding::HashKey { owner: owner.clone(), sym: None };
                 match gate {
                     Gate::Strict(owner) => b.has_hash_key_def(key, owner).then(|| owned(owner)),
@@ -1573,23 +1642,26 @@ impl<'a> Builder<'a> {
                     Gate::Deferred(call) | Gate::Region(call) => Some(RefBinding::CallArgKey { call: *call, place, arg: None }),
                 }
             });
+            if let Some(minted) = minted {
+                self.hold_literal(value.as_ref(), super::HoldingKey::Ref(minted));
+            }
         }
     }
 
-    /// A key-shaped argument's ref, bound as given.
-    fn emit_arg_key(&mut self, child: &crate::cst::Element<'a>, binding: crate::model::file_analysis::RefBinding) {
-        self.emit_arg_key_with(child, |_, _| Some(binding));
+    /// A key-shaped argument's ref, bound as given; the ref's index.
+    fn emit_arg_key(&mut self, child: &crate::cst::Element<'a>, binding: crate::model::file_analysis::RefBinding) -> Option<usize> {
+        self.emit_arg_key_with(child, |_, _| Some(binding))
     }
 
-    /// A key-shaped argument's ref, bound as `bind` says for its key text;
-    /// `None` emits nothing.
+    /// A key-shaped argument's ref, bound as `bind` says for its key text,
+    /// and its index; `None` emits nothing.
     fn emit_arg_key_with(
         &mut self,
         child: &crate::cst::Element<'a>,
         bind: impl FnOnce(&Self, &str) -> Option<crate::model::file_analysis::RefBinding>,
-    ) {
-        let Some((key, span)) = self.literal_key(child) else { return };
-        let Some(binding) = bind(self, &key) else { return };
+    ) -> Option<usize> {
+        let (key, span) = self.literal_key(child)?;
+        let binding = bind(self, &key)?;
         // A `qw` word is read where its list is.
         let node = child.node();
         let access = self.determine_access(node);
@@ -1614,6 +1686,7 @@ impl<'a> Builder<'a> {
             arg_count: None,
             evaluated_before: self.evaluated_before(node),
         });
+        Some(self.refs.len() - 1)
     }
 
     /// The keys a dispatch call passes its handler, from the region the
@@ -1674,12 +1747,17 @@ impl<'a> Builder<'a> {
     /// of the flat pair sequence — `{ a => 1, 'b', 2 }` is `{ 'a', 1, 'b', 2 }`,
     /// so the separator (`,` vs `=>`) is irrelevant; we pair positionally via
     /// the shared walk and take each key, a `qw` word included.
+    /// A literal stored as a key's value declares the keys of the level
+    /// under that key (`HashKeyOwner::Held`), and so on down.
     pub(super) fn collect_pair_keys(&mut self, node: Node<'a>, owner: &HashKeyOwner) -> Vec<String> {
         let mut defs: Vec<(String, Span)> = Vec::new();
         for (key, val) in crate::cst::pairs(node, self.source) {
             let Some((key, span)) = self.defined_key(&key) else { continue };
-            let val = self.element_value_span(&val);
-            self.note_key_value(span, val);
+            let value = self.element_value_span(&val);
+            self.note_key_value(span, value);
+            if let Some(held) = val.as_node().map(crate::cst::peel_groups).filter(|n| n.is(Kind::AnonymousHashExpression)) {
+                self.collect_pair_keys(held, &owner.held(&key));
+            }
             defs.push((key, span));
         }
         let keys: Vec<String> = defs.iter().map(|(k, _)| k.clone()).collect();

@@ -432,6 +432,7 @@ impl FileAnalysis {
             HashKeyOwner::Input { name, .. } => format!("{}({} => …)", name, key),
             HashKeyOwner::AnonInput { callable, .. } => format!("{}({} => …)", self.symbol(*callable).name, key),
             HashKeyOwner::Handler { name, .. } => format!("{}({} => …)", name, key),
+            HashKeyOwner::Held { .. } => format!("{}{{{}}}", owner.display_name(), key),
         };
         let mut seen = HashSet::new();
         let mut candidates = Vec::new();

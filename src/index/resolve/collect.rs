@@ -641,6 +641,10 @@ pub(super) fn symbol_defines_target(
             SymbolDetail::HashKeyDef { owner: HashKeyOwner::Handler { owner: oo, name: on, slot: os }, .. }
                 if **oo == *owner && **on == **name && os == slot
         ),
+        TargetKind::HashKeyOfHeld(wanted) => matches!(
+            &sym.detail,
+            SymbolDetail::HashKeyDef { owner, .. } if owner.found_by(wanted)
+        ),
         TargetKind::HashKeyOfBridged(wanted) => matches!(
             &sym.detail,
             SymbolDetail::HashKeyDef { owner: HashKeyOwner::Bridged { class: n }, .. } if n == wanted
@@ -1309,6 +1313,9 @@ pub(super) fn collect_from_analysis(
                 let wanted = HashKeyOwner::Handler { owner: Box::new(owner.clone()), name: name.as_str().into(), slot: *slot };
                 key_site_matches(&analysis.key_owner(r, module_index), |o| *o == wanted, key, &mut key_sources)
             }
+            (TargetKind::HashKeyOfHeld(wanted), RefKind::HashKeyAccess { .. }) => {
+                key_site_matches(&analysis.key_owner(r, module_index), |o| o.found_by(wanted), key, &mut key_sources)
+            }
             (TargetKind::HashKeyOfBridged(wanted), RefKind::HashKeyAccess { .. }) => {
                 // A DBIC/Class::Accessor column. Its key uses are the
                 // condition args (`$rs->search({ col => … })`), owned by the
@@ -1406,7 +1413,7 @@ fn key_site_matches(
         .filter(|(o, _)| !matches(o))
         .map(|(o, home)| KeySource {
             owner: o.clone(),
-            home: match o {
+            home: match o.root() {
                 HashKeyOwner::Variable { .. } | HashKeyOwner::AnonInput { .. } => home.or(site.canonical_path()).cloned(),
                 _ => None,
             },
