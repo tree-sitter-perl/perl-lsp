@@ -1397,11 +1397,11 @@ impl LitKind {
 }
 
 impl ObsKind {
-    pub fn observation(self) -> crate::model::witnesses::TypeObservation {
-        use crate::model::witnesses::TypeObservation;
+    pub fn observation(self) -> crate::model::witnesses::ScalarUse {
+        use crate::model::witnesses::ScalarUse;
         match self {
-            ObsKind::Numeric => TypeObservation::NumericUse,
-            ObsKind::String => TypeObservation::StringUse,
+            ObsKind::Numeric => ScalarUse::Numeric,
+            ObsKind::String => ScalarUse::String,
         }
     }
 }

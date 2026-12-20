@@ -788,17 +788,15 @@ pub trait WitnessReducer: Send + Sync {
 
 // ---- Built-in: framework-aware type-fold reducer ----
 
-/// Folds class / rep / scalar observations into a type:
+/// Folds a value's writes and class assertions into a type:
 ///
 /// 1. `ClassName(Foo)` dominates.
-/// 2. `FirstParam { package }` (the invocant) is NOT dethroned by rep
-///    observations: it answers the call's receiver, or stays the invocant
-///    when the question supplies none.
-/// 3. `BlessTarget(Rep)` pins the rep axis.
-/// 4. Rep observations with no class evidence project to flat
-///    `HashRef` / `ArrayRef` / `CodeRef`.
-/// 5. `NumericUse` / `StringUse` / `RegexpUse` project to their types,
-///    left open: a reference takes each of those uses too.
+/// 2. `FirstParam { package }` (the invocant) answers the call's receiver,
+///    or stays the invocant when the question supplies none.
+/// 3. Otherwise the latest write live at the read.
+///
+/// What a use says of the value (a deref, a scalar context) is no witness
+/// here: the read meets it after the fold (`registry::meet_uses`).
 pub struct FrameworkAwareTypeFold;
 
 /// The class-identity axis of `FrameworkAwareTypeFold`: the standing
@@ -895,10 +893,7 @@ impl WitnessReducer for FrameworkAwareTypeFold {
             WitnessAttachment::Variable { .. } | WitnessAttachment::Place(_) | WitnessAttachment::Expression(_)
         ) && matches!(
             w.payload,
-            WitnessPayload::InferredType(_)
-                | WitnessPayload::Observation(_)
-                | WitnessPayload::Reset
-                | WitnessPayload::Bound { .. }
+            WitnessPayload::InferredType(_) | WitnessPayload::Reset | WitnessPayload::Bound { .. }
         )
     }
 
@@ -966,18 +961,8 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                     crate::model::file_analysis::join_all(&types, class_order(q)).map(|t| (t, arms[0]))
                 }
             };
-            if let Some((t, w)) = narrowed {
-                // An untyped region yields to a use inside it, as an
-                // untyped write does (the full fold below).
-                let used_inside = !t.is_known()
-                    && ws.iter().any(|o| {
-                        matches!(o.payload, WitnessPayload::Observation(_))
-                            && window.admits(o)
-                            && o.span.start >= w.span.start
-                    });
-                if !used_inside {
-                    return ReducedValue::Type(t);
-                }
+            if let Some((t, _)) = narrowed {
+                return ReducedValue::Type(t);
             }
         }
 
@@ -991,15 +976,8 @@ impl WitnessReducer for FrameworkAwareTypeFold {
         // dominates a bare `ClassName` of the same class (the walk's own
         // typing of the assignment) instead of losing its marks to it.
         let mut branded: Option<InferredType> = None;
-        let mut bless_rep: Option<Rep> = None;
-        let mut num = false;
-        let mut str_ = false;
-        let mut re = false;
         let mut plain_type: Option<InferredType> = None;
         let mut plain_type_at: Option<Point> = None;
-        // Where a rep / scalar-context observation last landed: evidence
-        // after a reset revives the variable through those axes.
-        let mut last_observation_at: Option<Point> = None;
 
         // A write (`WitnessPayload::Reset`, zero-width at the write's site —
         // a declaration or a plain assignment) is a temporal RESET: at the
@@ -1027,8 +1005,7 @@ impl WitnessReducer for FrameworkAwareTypeFold {
             // Skip region witnesses that don't contain the query point —
             // a narrowing or a use's observation for a different slice of
             // the variable's lifetime (past the arm it was made in).
-            if let (Some(point), WitnessPayload::InferredType(_) | WitnessPayload::Observation(_)) =
-                (narrow_point, &w.payload)
+            if let (Some(point), WitnessPayload::InferredType(_)) = (narrow_point, &w.payload)
             {
                 if !span_is_zero(&w.span) && !span_contains(&w.span, point) {
                     continue;
@@ -1073,62 +1050,9 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                         plain_type_at = Some(w.span.start);
                     }
                 }
-                WitnessPayload::Observation(obs) => {
-                    match obs {
-                        TypeObservation::BlessTarget(r) => bless_rep = Some(*r),
-                        TypeObservation::NumericUse => num = true,
-                        TypeObservation::StringUse => str_ = true,
-                        TypeObservation::RegexpUse => re = true,
-                    }
-                    last_observation_at = last_observation_at.max(Some(w.span.start));
-                }
                 _ => {}
             }
         }
-        // An `Unknown` on the plain axis (a reset the RHS never typed, a
-        // join approximation), or an open one whose `…` it could name, yields
-        // to scalar-context evidence that lands at or after it: `$n = f(); $n
-        // + 1` reads a number, and a loop's test reads the value its head
-        // join lands right where the test starts. A write lands past its RHS,
-        // so no use in the RHS ties it. A use as a reference is no evidence
-        // here: it is a guard (`ProjectionStep::Admits`).
-        // What the uses say the value is: a bless target's rep, else what a
-        // scalar context makes of it.
-        let used_as = bless_rep
-            .map(|r| match r {
-                Rep::Hash => InferredType::HashRef,
-                Rep::Array => InferredType::ArrayRef,
-                Rep::Code => InferredType::CodeRef { return_edge: None },
-                Rep::Scalar => InferredType::String,
-            })
-            .or_else(|| {
-                // Any reference stringifies, numifies and matches without
-                // complaint (an object may overload each), so a scalar use
-                // never says the value is no reference: what it makes of
-                // the value stays open.
-                (re.then_some(InferredType::Regexp))
-                    .or_else(|| num.then_some(InferredType::Numeric))
-                    .or_else(|| str_.then_some(InferredType::String))
-                    .map(|t| InferredType::Open(Box::new(t)))
-            });
-        // Only the `…` yields: the arms an open value names stay standing
-        // beside what the use makes of the rest (a bless target's rep; a
-        // scalar use's answer is open itself). An object stays open: a use says what it is
-        // made of, never which class blessed it (`C|…` read as a hash, where
-        // C's unseen parent made it, is still `C|…`).
-        if last_observation_at.is_some() && last_observation_at >= plain_type_at {
-            match &plain_type {
-                Some(InferredType::Unknown) => plain_type = None,
-                Some(InferredType::Open(known)) if **known == InferredType::Unknown => plain_type = None,
-                Some(open @ InferredType::Open(known)) => {
-                    let object = known.receiver_arms().iter().any(|a| a.class_name().is_some());
-                    let rest = if object { open } else { &**known };
-                    plain_type = used_as.as_ref().map(|u| crate::model::file_analysis::join(rest, u, class_order(q)));
-                }
-                _ => {}
-            }
-        }
-
         if let Some(b) = branded {
             if class_assertion.name.as_deref().is_none_or(|c| b.class_name() == Some(c)) {
                 return ReducedValue::Type(b);
@@ -1171,11 +1095,6 @@ impl WitnessReducer for FrameworkAwareTypeFold {
         // overrides an earlier `$x->{k}` inference because reassignment
         // breaks the binding. Latest by iteration order (source order).
         if let Some(t) = plain_type {
-            return ReducedValue::Type(t);
-        }
-
-        // No class evidence, no plain type — project the uses.
-        if let Some(t) = used_as {
             return ReducedValue::Type(t);
         }
 

@@ -1148,7 +1148,11 @@ impl FileAnalysis {
         let mut held = Vec::with_capacity(facts.len());
         for mut w in facts {
             bind_variable_witness(&mut w, &self.scopes, |n, at, sc| self.variable_binding_of(n, at, sc));
-            let cut = match &w.attachment {
+            let place = match &w.attachment {
+                WitnessAttachment::Uses(of) => &**of,
+                a => a,
+            };
+            let cut = match place {
                 WitnessAttachment::Place(p) => rebinds.earliest_in(p, w.span),
                 _ => None,
             };

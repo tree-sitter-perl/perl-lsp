@@ -75,7 +75,7 @@ pub struct WitnessBag {
     /// and a bag with none of a kind costs one probe of an empty map.
     #[serde(skip)]
     lanes: [BagMap<WitnessAttachment, Vec<usize>>; Lane::COUNT],
-    /// Each place's uses (`PlaceUses`), one entry per kind, so a read finds
+    /// Each attachment's uses (`Uses`), one entry per kind, so a read finds
     /// the kinds whose region holds it without walking every use.
     #[serde(skip)]
     uses: BagMap<WitnessAttachment, Vec<UseKind>>,
@@ -176,7 +176,7 @@ const SPAN_ORDER_MIN: usize = 16;
 /// search. A use spanning nothing holds nowhere and is not kept.
 #[derive(Debug, Clone)]
 struct UseKind {
-    needs: UseNeeds,
+    needs: Use,
     regions: Vec<(Point, Point)>,
     reach: Vec<Point>,
 }
@@ -225,18 +225,12 @@ struct SpanOrder {
     by_start: Vec<usize>,
     /// The write markers (`Reset`, `Unbind`) by the same order.
     markers: Vec<usize>,
-    /// The windowed witnesses (repeated uses too) that span more than a
+    /// The windowed witnesses that span more than a
     /// point, by the same order: the ones a floor may leave standing
     /// behind it (`WitnessBag::floor_window`).
     regions: Vec<usize>,
-    /// Windowed witnesses by `(span.start, bag index)`, but for the
-    /// repeated uses below.
+    /// Windowed witnesses by `(span.start, bag index)`.
     windowed: Vec<usize>,
-    /// Uses of the value (`WitnessPayload::repeated_use`), one `Uses` per
-    /// distinct use. The fold reads a use only as "one holds here" and where
-    /// the latest such stands, so a read takes one member per kind: a
-    /// variable used N times costs a read the number of kinds, not N.
-    repeats: Vec<Uses>,
     /// The write markers, by the same order. A write made in a block nested
     /// in the variable's own is a region to the block's end, so which marker
     /// a read meets is the latest that still holds there.
@@ -299,12 +293,7 @@ impl SpanOrder {
         if matches!(w.payload, WitnessPayload::Reset) {
             self.resets.members.push(idx);
         }
-        if let Some(obs) = w.payload.repeated_use() {
-            match self.repeats.iter_mut().find(|u| u.obs == *obs) {
-                Some(u) => u.chain.members.push(idx),
-                None => self.repeats.push(Uses { obs: obs.clone(), chain: Reaching { members: vec![idx], up: Vec::new() } }),
-            }
-        } else if w.payload.is_windowed() {
+        if w.payload.is_windowed() {
             self.windowed.push(idx);
         } else {
             self.kept.push(idx);
@@ -316,9 +305,8 @@ impl SpanOrder {
     fn file(&mut self, ws: &[Witness], idx: usize) {
         self.note(&ws[idx], idx);
         let at = ws[idx].span.start;
-        let chains = std::iter::once(&mut self.resets).chain(self.repeats.iter_mut().map(|u| &mut u.chain));
         let plain = [&mut self.by_start, &mut self.markers, &mut self.regions, &mut self.windowed];
-        for v in plain.into_iter().chain(chains.map(|c| &mut c.members)) {
+        for v in plain.into_iter().chain([&mut self.resets.members]) {
             if v.last() != Some(&idx) {
                 continue;
             }
@@ -328,14 +316,9 @@ impl SpanOrder {
                 i -= 1;
             }
         }
-        let w = &ws[idx].payload;
-        let chain = match w.repeated_use() {
-            Some(obs) => Some(&mut self.repeats.iter_mut().find(|u| u.obs == *obs).expect("`note` filed it").chain),
-            None => None,
-        };
-        for c in chain.into_iter().chain(matches!(w, WitnessPayload::Reset).then_some(&mut self.resets)) {
-            let k = c.members.iter().rposition(|&i| i == idx).expect("`note` filed it");
-            c.relink_from(ws, k);
+        if matches!(ws[idx].payload, WitnessPayload::Reset) {
+            let k = self.resets.members.iter().rposition(|&i| i == idx).expect("`note` filed it");
+            self.resets.relink_from(ws, k);
         }
     }
 
@@ -348,10 +331,8 @@ impl SpanOrder {
         for v in [&mut order.by_start, &mut order.markers, &mut order.regions, &mut order.windowed] {
             v.sort_by_key(|&i| (ws[i].span.start, i));
         }
-        for c in std::iter::once(&mut order.resets).chain(order.repeats.iter_mut().map(|u| &mut u.chain)) {
-            c.members.sort_by_key(|&i| (ws[i].span.start, i));
-            c.relink_from(ws, 0);
-        }
+        order.resets.members.sort_by_key(|&i| (ws[i].span.start, i));
+        order.resets.relink_from(ws, 0);
         order
     }
 
@@ -391,9 +372,6 @@ impl SpanOrder {
         };
         let hi = self.windowed.partition_point(|&i| start(i) <= point);
         let mut picked: Vec<usize> = self.windowed[lo..hi].to_vec();
-        for u in &self.repeats {
-            picked.extend(u.chain.latest_reaching(ws, point).filter(|&i| floor.is_none_or(|f| start(i) >= f.latest)));
-        }
         picked.extend(floor.map(|f| f.before));
         picked.extend(self.kept.iter().copied());
         picked.retain(|&i| reaches(&ws[i], point));
@@ -402,18 +380,9 @@ impl SpanOrder {
     }
 
     fn heap_bytes(&self) -> usize {
-        let chains = std::iter::once(&self.resets).chain(self.repeats.iter().map(|u| &u.chain));
-        let chained: usize = chains.map(|c| c.members.capacity() + c.up.capacity()).sum();
+        let chained = self.resets.members.capacity() + self.resets.up.capacity();
         (self.by_start.capacity() + self.markers.capacity() + self.regions.capacity() + self.windowed.capacity() + self.kept.capacity() + chained) * std::mem::size_of::<usize>()
-            + self.repeats.capacity() * std::mem::size_of::<Uses>()
     }
-}
-
-/// One kind of use of a value, in `SpanOrder`'s order.
-#[derive(Debug, Clone)]
-struct Uses {
-    obs: TypeObservation,
-    chain: Reaching,
 }
 
 /// Witnesses of one kind on an attachment, each a point fact or a region,
@@ -845,11 +814,19 @@ impl WitnessBag {
         found
     }
 
-    /// The kinds of use on `uses` (a `PlaceUses` attachment) one of whose
+    /// Whether any attachment in the bag holds a use.
+    pub(crate) fn has_uses(&self) -> bool {
+        !self.uses.is_empty()
+    }
+
+    /// The kinds of use on `uses` (a `Uses` attachment) one of whose
     /// regions holds at `at`, each once, in the order each kind first
     /// appeared. A use is a meet with a constant, so one region of a kind
     /// says all its regions do (Lean, 2026-12-16).
-    pub(crate) fn uses_holding(&self, uses: &WitnessAttachment, at: Point) -> Vec<UseNeeds> {
+    pub(crate) fn uses_holding(&self, uses: &WitnessAttachment, at: Point) -> Vec<Use> {
+        if self.uses.is_empty() {
+            return Vec::new();
+        }
         self.uses.get(uses).map_or_else(Vec::new, |kinds| kinds.iter().filter(|k| k.holds(at)).map(|k| k.needs).collect())
     }
 

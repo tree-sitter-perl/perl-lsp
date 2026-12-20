@@ -10,7 +10,7 @@ use tree_sitter::{Node, Point, Tree};
 pub(super) use crate::cst::{Field, Kind, NodeExt};
 use crate::cst::{fq_tail_span, node_to_span};
 use crate::model::file_analysis::*;
-use crate::model::witnesses::{RefIdx, TypeObservation};
+use crate::model::witnesses::{RefIdx, ScalarUse};
 
 /// A ready-to-parse tree-sitter Parser for the Perl grammar — the one
 /// constructor every parse site (resolver, document, CLI, the s///e

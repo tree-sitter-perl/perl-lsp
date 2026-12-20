@@ -20,7 +20,7 @@
 //! every `Function` row has a perlfunc doc entry.
 
 use super::file_analysis::{InferredType, ListOp, WriteKey};
-use super::witnesses::{Ends, OneValueKind, ScalarReads, TypeObservation};
+use super::witnesses::{Ends, OneValueKind, ScalarReads, ScalarUse};
 
 /// What kind of name the Perl language owns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,9 +48,9 @@ const MN: Option<OneValueKind> = Some(OneValueKind::NumericOrUndef);
 const MS: Option<OneValueKind> = Some(OneValueKind::StringOrUndef);
 const X: Option<OneValueKind> = None;
 // What passing a value as the first argument reveals about it.
-const NU: Option<TypeObservation> = Some(TypeObservation::NumericUse);
-const SU: Option<TypeObservation> = Some(TypeObservation::StringUse);
-const XU: Option<TypeObservation> = None;
+const NU: Option<ScalarUse> = Some(ScalarUse::Numeric);
+const SU: Option<ScalarUse> = Some(ScalarUse::String);
+const XU: Option<ScalarUse> = None;
 // How a call to it ends, where the language fixes it; `None` is no
 // evidence, the top. `dump` aborts the process, so it comes back to
 // nothing a handler could catch; `exec` replaces it, or returns false
@@ -98,7 +98,7 @@ pub enum Handles {
 /// come from perlfunc.pod (see the module doc's tripwire). Type columns
 /// carry only stable scalar contracts.
 #[rustfmt::skip]
-static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<TypeObservation>, Option<Ends>, Option<Handles>, Option<ScalarReads>)] = &[
+static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, Option<Ends>, Option<Handles>, Option<ScalarReads>)] = &[
     ("ARGV", K::BarewordFilehandle, X, XU, XE, XH, XS),
     ("ARGVOUT", K::BarewordFilehandle, X, XU, XE, XH, XS),
     ("DATA", K::BarewordFilehandle, X, XU, XE, XH, XS),
@@ -352,7 +352,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<TypeObservat
     ("y", K::Keyword, X, XU, XE, XH, XS),
 ];
 
-type Row = (&'static str, BuiltinKind, Option<OneValueKind>, Option<TypeObservation>, Option<Ends>, Option<Handles>, Option<ScalarReads>);
+type Row = (&'static str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, Option<Ends>, Option<Handles>, Option<ScalarReads>);
 
 fn row(name: &str) -> Option<&'static Row> {
     BUILTINS
@@ -582,7 +582,7 @@ pub fn builtin_return_type(name: &str) -> Option<InferredType> {
 }
 
 /// What a Perl builtin's use of its first argument reveals about it.
-pub fn builtin_first_arg_use(name: &str) -> Option<TypeObservation> {
+pub fn builtin_first_arg_use(name: &str) -> Option<ScalarUse> {
     row(name).and_then(|r| r.3.clone())
 }
 
@@ -629,7 +629,7 @@ mod tests {
         }
         // exp is the typed-slot instance of the drift: its first-arg
         // constraint existed while the old allowlist missed the name.
-        assert_eq!(builtin_first_arg_use("exp"), Some(TypeObservation::NumericUse));
+        assert_eq!(builtin_first_arg_use("exp"), Some(ScalarUse::Numeric));
     }
 
     /// A typed column on a non-callable row is a table bug: the type slots

@@ -26,9 +26,9 @@ impl Lcg {
     }
 }
 
-/// One variable's life: writes, point facts, regions, uses, a deferred
-/// bless, edges that resolve and one that doesn't, pushed out of source
-/// order the way later passes land them.
+/// One variable's life: writes, point facts, regions, edges that resolve
+/// and one that doesn't, pushed out of source order the way later passes
+/// land them.
 fn random_bag(seed: u64) -> WitnessBag {
     let mut g = Lcg(seed);
     let mut bag = WitnessBag::new();
@@ -50,14 +50,14 @@ fn random_bag(seed: u64) -> WitnessBag {
             }
             2 => point(WitnessPayload::InferredType(class(g.next(4)))),
             3 => (WitnessPayload::InferredType(class(g.next(4))), start, region_end),
-            4 => point(WitnessPayload::Observation(TypeObservation::StringUse)),
-            5 => (WitnessPayload::Observation(TypeObservation::NumericUse), start, region_end),
+            4 => point(WitnessPayload::InferredType(InferredType::String)),
+            5 => (WitnessPayload::InferredType(InferredType::Numeric), start, region_end),
             6 => point(WitnessPayload::ReturnExpr(ReturnExpr::Concrete(class(9)))),
-            // Uses repeat, and two can disagree.
-            9 => point(WitnessPayload::Observation(TypeObservation::RegexpUse)),
+            // Regions overlap, and two can disagree.
+            9 => point(WitnessPayload::InferredType(InferredType::Regexp)),
             10 => {
-                let obs = if g.next(2) == 0 { TypeObservation::StringUse } else { TypeObservation::NumericUse };
-                (WitnessPayload::Observation(obs), start, at(row + g.next(6), 2))
+                let t = if g.next(2) == 0 { InferredType::String } else { InferredType::Numeric };
+                (WitnessPayload::InferredType(t), start, at(row + g.next(6), 2))
             }
             7 => {
                 let rhs = Span { start: at(row, 5), end: at(row, 9) };
@@ -113,7 +113,6 @@ fn only_the_windowed_fold_claims_windowed_payloads() {
         for payload in [
             WitnessPayload::Reset,
             WitnessPayload::InferredType(InferredType::HashRef),
-            WitnessPayload::Observation(TypeObservation::NumericUse),
             WitnessPayload::Edge(WitnessAttachment::Expr(Span { start: here, end: here })),
         ] {
             assert!(payload.is_windowed());

@@ -221,7 +221,7 @@ impl<'a> Builder<'a> {
             Kind::PostincExpression | Kind::PreincExpression => {
                 // $x++ / $x-- / ++$x / --$x → Numeric
                 if let Some(operand) = node.named_child(0) {
-                    self.observe(operand, node, TypeObservation::NumericUse);
+                    self.observe(operand, node, ScalarUse::Numeric);
                 }
                 self.queue_children(node);
             }

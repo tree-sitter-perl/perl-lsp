@@ -184,7 +184,7 @@ impl NarrowOp {
             }),
             NarrowOp::Admits { read, needs } => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Expr(read),
-                step: ProjectionStep::Admits(needs),
+                step: ProjectionStep::Admits(crate::model::witnesses::Use::Ref(needs)),
             }),
             NarrowOp::TagEq(_) => None,
         }
@@ -232,14 +232,15 @@ pub(super) struct TagNarrowing {
 /// use ranks below a value and a class.
 pub(super) enum RegionFact {
     Guard(NarrowOp),
-    Observe(crate::model::witnesses::TypeObservation),
-    /// A use as a reference: past it, the subject holds only what the use
-    /// takes. A meet on the subject's stated value, not a guard read of the
-    /// operand, so writes between the use and the read still land.
+    /// A use: past it, the subject holds what the use admits (as a
+    /// reference, only the arms it takes; in a scalar context, its untyped
+    /// part named by the context). A meet on the subject's stated value, not
+    /// a guard read of the operand, so writes between the use and the read
+    /// still land, and a value the solver holds by name meets as a term.
     /// `from` is where the use reads its subject: a rebind between it and
     /// the region (`$x = $x->{next}`, `$i = {..} if ..` reading `$i->[0]`)
     /// leaves a value the use never took.
-    Use { needs: crate::model::witnesses::UseNeeds, from: Point },
+    Use { needs: crate::model::witnesses::Use, from: Point },
 }
 
 /// A recognized narrowing whose region cutoff is computed AFTER the walk
@@ -1008,7 +1009,7 @@ impl<'a> Builder<'a> {
         let end = extent.end_position();
         let regions = after.within.into_iter().chain([Span { start: after.past, end }]);
         for region in regions.map(|r| Span { start: r.start, end: r.end.min(end) }).filter(|r| r.start < r.end) {
-            self.emit_region_fact(&subject, RegionFact::Use { needs, from: context.start_position() }, region);
+            self.emit_region_fact(&subject, RegionFact::Use { needs: crate::model::witnesses::Use::Ref(needs), from: context.start_position() }, region);
         }
     }
 
@@ -1033,7 +1034,7 @@ impl<'a> Builder<'a> {
         &mut self,
         operand: Node<'a>,
         context: Node<'a>,
-        obs: crate::model::witnesses::TypeObservation,
+        obs: crate::model::witnesses::ScalarUse,
     ) {
         let operand = crate::cst::peel_groups(operand);
         if !is_subject_node_kind(operand.kind_of()) {
@@ -1044,7 +1045,8 @@ impl<'a> Builder<'a> {
             .or_else(|| crate::cst::enclosing_block(self.syntax, context));
         let Some(extent) = extent else { return };
         let region = Span { start: context.start_position(), end: extent.end_position() };
-        self.emit_region_fact(&subject, RegionFact::Observe(obs), region);
+        let from = region.start;
+        self.emit_region_fact(&subject, RegionFact::Use { needs: crate::model::witnesses::Use::Scalar(obs), from }, region);
     }
 
     /// Emit a guard's narrowing into `region`. `op` is the polarity-
@@ -1176,7 +1178,7 @@ impl<'a> Builder<'a> {
         // A use's meet is idempotent: one inside a region a like use of the
         // same subject already holds adds nothing, and a run of uses would
         // otherwise chain each read through every use before it.
-        let mut uses: Vec<(Place, crate::model::witnesses::UseNeeds, Span)> = Vec::new();
+        let mut uses: Vec<(Place, crate::model::witnesses::Use, Span)> = Vec::new();
         for pn in pending {
             if let (NarrowSubject::TagOf(var), RegionFact::Guard(NarrowOp::TagEq(lit))) = (&pn.subject, &pn.fact) {
                 // The guard reads the tag once, at the region's start; what
@@ -1193,7 +1195,7 @@ impl<'a> Builder<'a> {
             // A use's subject must not be rebound from where the use read it.
             let rebind_span = match &pn.fact {
                 RegionFact::Use { from, .. } => Span { start: *from, end: pn.region.end },
-                RegionFact::Guard(_) | RegionFact::Observe(_) => pn.region,
+                RegionFact::Guard(_) => pn.region,
             };
             let rebound = |var: &str| {
                 let var = Place::variable(self.binding_of(var, pn.region.start, pn.scope).0);
@@ -1216,7 +1218,7 @@ impl<'a> Builder<'a> {
                 self.partition_guards.push((subject.clone(), region));
             }
             if let RegionFact::Use { needs, .. } = &pn.fact {
-                let held = |(p, n, r): &(Place, crate::model::witnesses::UseNeeds, Span)| {
+                let held = |(p, n, r): &(Place, crate::model::witnesses::Use, Span)| {
                     *p == subject && n == needs && r.start <= region.start && region.end <= r.end
                 };
                 if uses.iter().any(held) {
@@ -1241,17 +1243,9 @@ impl<'a> Builder<'a> {
                 }
                 RegionFact::Use { needs, from } => {
                     facts.push(Witness {
-                        attachment: crate::model::witnesses::WitnessAttachment::PlaceUses(Box::new(subject.clone())),
+                        attachment: crate::model::witnesses::WitnessAttachment::Uses(Box::new(crate::model::witnesses::WitnessAttachment::Place(Box::new(subject.clone())))),
                         source: WitnessSource::Builder("use".into()),
                         payload: WitnessPayload::Used { needs, operand: Span { start: from, end: pn.region.start } },
-                        span: region,
-                    });
-                }
-                RegionFact::Observe(obs) => {
-                    facts.push(Witness {
-                        attachment: crate::model::witnesses::WitnessAttachment::Place(Box::new(subject.clone())),
-                        source: WitnessSource::Builder("usage_observation".into()),
-                        payload: WitnessPayload::Observation(obs),
                         span: region,
                     });
                 }

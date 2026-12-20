@@ -1790,7 +1790,7 @@ impl<'a> Builder<'a> {
             Some("+" | "-" | "*" | "/" | "%" | "**") => {
                 for i in 0..node.named_child_count() {
                     if let Some(child) = node.named_child(i) {
-                        self.observe(child, node, TypeObservation::NumericUse);
+                        self.observe(child, node, ScalarUse::Numeric);
                     }
                 }
             }
@@ -1798,17 +1798,17 @@ impl<'a> Builder<'a> {
             Some("." | "x") => {
                 for i in 0..node.named_child_count() {
                     if let Some(child) = node.named_child(i) {
-                        self.observe(child, node, TypeObservation::StringUse);
+                        self.observe(child, node, ScalarUse::String);
                     }
                 }
             }
             // Regex match: LHS is String, RHS is Regexp
             Some("=~" | "!~") => {
                 if let Some(lhs) = crate::cst::nth_element(node, 0) {
-                    self.observe(lhs, node, TypeObservation::StringUse);
+                    self.observe(lhs, node, ScalarUse::String);
                 }
                 if let Some(rhs) = crate::cst::nth_element(node, 1) {
-                    self.observe(rhs, node, TypeObservation::RegexpUse);
+                    self.observe(rhs, node, ScalarUse::Regexp);
                 }
             }
             _ => {}
@@ -1819,8 +1819,8 @@ impl<'a> Builder<'a> {
     pub(super) fn infer_comparison_type(&mut self, node: Node<'a>) {
         let op = self.get_operator_text(node);
         let observed = match op.as_deref() {
-            Some("==" | "!=" | "<=>" | "<" | ">" | "<=" | ">=") => Some(TypeObservation::NumericUse),
-            Some("eq" | "ne" | "lt" | "gt" | "le" | "ge" | "cmp") => Some(TypeObservation::StringUse),
+            Some("==" | "!=" | "<=>" | "<" | ">" | "<=" | ">=") => Some(ScalarUse::Numeric),
+            Some("eq" | "ne" | "lt" | "gt" | "le" | "ge" | "cmp") => Some(ScalarUse::String),
             _ => None,
         };
         if let Some(obs) = observed {

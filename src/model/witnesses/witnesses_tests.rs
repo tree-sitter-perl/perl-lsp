@@ -37,16 +37,8 @@ fn witness_bag_stores_and_retrieves_by_attachment() {
             package: "Foo".into(),
         }),
     ));
-    bag.push(wvar(
-        "$self",
-        0,
-        WitnessPayload::Observation(TypeObservation::StringUse),
-    ));
-    bag.push(wvar(
-        "$other",
-        0,
-        WitnessPayload::Observation(TypeObservation::NumericUse),
-    ));
+    bag.push(wvar("$self", 0, WitnessPayload::Reset));
+    bag.push(wvar("$other", 0, WitnessPayload::InferredType(InferredType::Numeric)));
 
     let att = WitnessAttachment::Variable {
         name: "$self".into(),
@@ -71,6 +63,19 @@ fn a_hash_use_keeps_the_class_it_reaches_through() {
 }
 
 #[test]
+fn a_scalar_use_names_the_untyped_part_under_an_absence_mark() {
+    // `my $v = $h{n}; if ($v eq 'x') { $v }`: the slot may be absent, and
+    // the use names what nothing types under the mark, as the solver's
+    // `PStep::Scalar` does (it keeps absence beside the arms).
+    let string = Use::Scalar(ScalarUse::String);
+    let hoped = InferredType::Hopefully(Box::new(InferredType::Unknown));
+    let got = hoped.used(string, &Unordered);
+    assert_eq!(got, InferredType::Hopefully(Box::new(InferredType::Open(Box::new(InferredType::String)))));
+    let class = InferredType::Hopefully(Box::new(InferredType::ClassName("Foo".into())));
+    assert_eq!(class.used(string, &Unordered), class, "a closed value stands");
+}
+
+#[test]
 fn a_hash_use_of_what_nothing_types_is_a_hash() {
     assert_eq!(InferredType::Unknown.admitted(hash_use(), &Unordered), InferredType::HashRef);
 }
@@ -92,34 +97,6 @@ fn a_hash_use_drops_the_arms_it_dies_on() {
 }
 
 // ---- Arrayref-backed class via bless target ----
-
-#[test]
-fn bless_target_array_with_class_assertion_keeps_class() {
-    // `bless [], $c` in scope + `$x = Foo->new` → $x is ClassName,
-    // rep is Array. Access as `$x->[0]` matches rep; class wins.
-    let mut bag = WitnessBag::new();
-    bag.push(wvar(
-        "$x",
-        2,
-        WitnessPayload::InferredType(InferredType::ClassName("Arr::Foo".into())),
-    ));
-    bag.push(wvar(
-        "$x",
-        2,
-        WitnessPayload::Observation(TypeObservation::BlessTarget(Rep::Array)),
-    ));
-
-    let reg = ReducerRegistry::with_defaults();
-    let att = WitnessAttachment::Variable {
-        name: "$x".into(),
-        scope: ScopeId(2),
-    };
-    let q = ReducerQuery::new(&att, None);
-    assert_eq!(
-        reg.query(&bag, &q),
-        ReducedValue::Type(InferredType::ClassName("Arr::Foo".into()))
-    );
-}
 
 // ---- Context observations ----
 
@@ -277,9 +254,8 @@ fn narrowed_span_wins_over_outer_witness_at_inside_point() {
 
 // ---- BranchArm reduction (ternary + explicit if/else) ----
 //
-// Branch arms are now plain `InferredType` witnesses with source
-// `Builder("branch_arm")` (no longer a dedicated TypeObservation
-// variant). For variable arms the walker pushes `Edge(Variable{...})`
+// Branch arms are plain `InferredType` witnesses with source
+// `Builder("branch_arm")`. For variable arms the walker pushes `Edge(Variable{...})`
 // instead and the registry materializes through to the resolved
 // type before BranchArmFold sees it. These tests pin the agreement
 // rule on direct types.
@@ -433,24 +409,29 @@ fn arity_zero_returns_string_default_returns_self() {
     assert_eq!(reg.query(&bag, &qn), ReducedValue::Type(receiver));
 }
 
+/// A scalar use names what nothing types, open; of two holding at a read
+/// the one that says more names it, and a value written stands.
 #[test]
-fn numeric_then_string_prefers_numeric_noop_when_class_set() {
-    let mut bag = WitnessBag::new();
-    bag.push(wvar(
-        "$n",
-        0,
-        WitnessPayload::Observation(TypeObservation::NumericUse),
-    ));
-    let reg = ReducerRegistry::with_defaults();
-    let att = WitnessAttachment::Variable {
-        name: "$n".into(),
-        scope: ScopeId(0),
+fn a_scalar_use_names_the_untyped_part() {
+    let att = WitnessAttachment::Variable { name: "$n".into(), scope: ScopeId(0) };
+    let region = |row: usize| Span { start: Point::new(row, 0), end: Point::new(9, 0) };
+    let used = |by: ScalarUse, row: usize| Witness {
+        attachment: WitnessAttachment::Uses(Box::new(att.clone())),
+        source: WitnessSource::Builder("test".into()),
+        payload: WitnessPayload::Used { needs: Use::Scalar(by), operand: Span { start: Point::new(row, 0), end: Point::new(row, 0) } },
+        span: region(row),
     };
-    let q = ReducerQuery::new(&att, None);
-    assert_eq!(
-        reg.query(&bag, &q),
-        ReducedValue::Type(InferredType::Open(Box::new(InferredType::Numeric)))
-    );
+    let mut bag = WitnessBag::new();
+    bag.push(used(ScalarUse::String, 1));
+    bag.push(used(ScalarUse::Numeric, 3));
+    let reg = ReducerRegistry::with_defaults();
+    let read = |bag: &WitnessBag, row: usize| reg.query(bag, &ReducerQuery::new(&att, None).at(Some(ReadPoint::position(Point::new(row, 1)))));
+    let open = |t: InferredType| ReducedValue::Type(InferredType::Open(Box::new(t)));
+    assert_eq!(read(&bag, 0), ReducedValue::None, "before any use");
+    assert_eq!(read(&bag, 2), open(InferredType::String));
+    assert_eq!(read(&bag, 4), open(InferredType::Numeric), "the greater use names it");
+    bag.push(wvar("$n", 0, WitnessPayload::InferredType(InferredType::ClassName("Foo".into()))));
+    assert_eq!(read(&bag, 4), ReducedValue::Type(InferredType::ClassName("Foo".into())), "a typed value stands");
 }
 
 // ---- Plugin override priority short-circuit -----------------------
