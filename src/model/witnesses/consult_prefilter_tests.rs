@@ -5,6 +5,7 @@
 //! parents, dynamic parents, the app-surface edge, the unrowed residue —
 //! fails OPEN over a store that swears the candidate is silent.
 
+use crate::model::file_analysis::Acquire;
 use super::sweep_candidate_may_answer;
 use crate::model::file_analysis::{CachedModule, CrossFileLookup, FileAnalysis};
 use std::path::PathBuf;
@@ -72,7 +73,7 @@ impl CrossFileLookup for RowsSay {
         visible_defs_with_prefix,
         defs_with_prefix,
     );
-    fn get_cached(&self, _m: &str) -> Option<Arc<CachedModule>> {
+    fn get_cached(&self, _m: &str, _acquire: Acquire) -> Option<Arc<CachedModule>> {
         None
     }
     fn modules_with_symbol(&self, _n: &str) -> Vec<String> {

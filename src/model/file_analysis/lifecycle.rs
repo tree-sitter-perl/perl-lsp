@@ -544,7 +544,7 @@ impl FileAnalysis {
         let declares = |cls: &str| {
             declares_here(cls)
                 || module_index
-                    .visible_def_candidates(cls)
+                    .visible_def_candidates(cls, Acquire::Land)
                     .iter()
                     .any(|c| module_index.symbols_present(c).has_sub_in_package(IMPORT_SUB, cls))
         };
@@ -555,7 +555,7 @@ impl FileAnalysis {
             if declares_here(cls) || self.find_type_decl(cls).is_some() {
                 return listing(self);
             }
-            module_index.visible_def_candidates(cls).iter().find_map(|c| listing(&c.analysis))
+            module_index.visible_def_candidates(cls, Acquire::Land).iter().find_map(|c| listing(&c.analysis))
         };
         use crate::model::graph::{EdgeKindMask, GraphView, Node, WalkControl};
         let graph = GraphView::new(self, Some(module_index));

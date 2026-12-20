@@ -1,3 +1,4 @@
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 /// H9-2 deferral coordinator: while the initial pack index is in flight,
@@ -198,7 +199,7 @@ fn a_refused_reparse_counts_as_a_deletion() {
         pack.for_each_registered_file(&mut |cm| found |= cm.path.as_path() == p);
         found
     };
-    let box_home = || pack.get_cached("Box").map(|c| c.path.to_path_buf());
+    let box_home = || pack.get_cached("Box", Acquire::Land).map(|c| c.path.to_path_buf());
     assert_eq!(box_home(), Some(canon_hdr.clone()));
     let tu_before = arc_of(&pack, &canon_tu);
 

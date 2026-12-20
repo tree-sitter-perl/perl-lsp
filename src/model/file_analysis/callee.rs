@@ -127,7 +127,7 @@ impl Callee {
             _ => vec![None],
         };
         if let (Some(idx), HashKeyOwner::Input { package: Some(p), .. }) = (index, &self.input) {
-            for c in idx.visible_def_candidates(p) {
+            for c in idx.visible_def_candidates(p, Acquire::Land) {
                 if !homes.iter().flatten().any(|h| h.path == c.path) {
                     homes.push(Some(c));
                 }
@@ -280,7 +280,7 @@ impl FileAnalysis {
         }
         let there = index.and_then(|idx| {
             idx.modules_with_symbol(name).into_iter().find_map(|module| {
-                idx.visible_def_candidates(&module).into_iter().find_map(|cached| {
+                idx.visible_def_candidates(&module, Acquire::Land).into_iter().find_map(|cached| {
                     let there = idx.symbols_present(&cached);
                     let found = there.symbols().iter().find(|s| handler_answers_in(idx, &cached, &there, s, key)).map(|s| (s.selection_span, runs(s)))?;
                     Some((cached, found))

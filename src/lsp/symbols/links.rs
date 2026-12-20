@@ -12,6 +12,7 @@
 //! @INC resolve. An unresolvable target yields NO link (a link to the
 //! wrong file is worse than no link, because the user clicks it).
 
+use crate::model::file_analysis::Acquire;
 use super::*;
 use std::path::{Path, PathBuf};
 
@@ -148,7 +149,7 @@ fn registered_module_path(
     if let Some(p) = idx.module_path_cached(module) {
         return Some(p.into_path_buf());
     }
-    idx.visible_def_candidates(module)
+    idx.visible_def_candidates(module, Acquire::Land)
         .into_iter()
         .next()
         .map(|c| c.path.to_path_buf())

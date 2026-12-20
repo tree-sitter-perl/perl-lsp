@@ -1,3 +1,4 @@
+use crate::model::file_analysis::Acquire;
 use super::*;
 use crate::build::dependency_map::Ask;
 use crate::build::inc::{discover_inc_paths, map_over};
@@ -336,7 +337,7 @@ fn a_name_keeps_every_provider_not_just_the_last_inserted() {
         idx.insert_cache("Twin", Some(Arc::clone(m)));
     }
 
-    let cands = idx.def_candidates("Twin");
+    let cands = idx.def_candidates("Twin", Acquire::Land);
     assert_eq!(
         cands.len(),
         2,
@@ -389,12 +390,12 @@ fn a_workspace_file_still_shadows_an_inc_provider_of_the_same_name() {
     idx.register_workspace_module(ws_pm.clone(), ws_fa);
 
     assert_eq!(
-        idx.get_cached("Shadowed").map(|c| c.path.to_path_buf()),
+        idx.get_cached("Shadowed", Acquire::Land).map(|c| c.path.to_path_buf()),
         Some(std::fs::canonicalize(&ws_pm).unwrap_or(ws_pm.clone())),
         "the workspace file must hold the name slot",
     );
     // Both remain candidates — shadowing decides the winner, not membership.
-    assert_eq!(idx.def_candidates("Shadowed").len(), 2);
+    assert_eq!(idx.def_candidates("Shadowed", Acquire::Land).len(), 2);
 }
 
 #[test]
@@ -463,7 +464,7 @@ fn two_askers_with_different_use_lib_see_different_providers() {
 
     let resolved_by = |fa: &crate::model::file_analysis::FileAnalysis| {
         let scoped = ScopedLookup::for_origin(&idx, fa, None, crate::model::file_analysis::PackVisibility::Host);
-        scoped.get_cached("Twin").map(|c| c.path.to_path_buf())
+        scoped.get_cached("Twin", Acquire::Land).map(|c| c.path.to_path_buf())
     };
 
     assert_eq!(
@@ -771,7 +772,7 @@ fn the_tier_does_not_land_a_project_file() {
     let canon = crate::util::canonical_path::CanonicalPath::resolve(path);
     let copy = Arc::new(CachedModule::new(canon.clone(), analysis));
     idx.insert_cache("Mine::Alias", Some(copy));
-    assert!(idx.get_cached("Mine::Alias").is_none(), "the walk's file is not landed again");
+    assert!(idx.get_cached("Mine::Alias", Acquire::Land).is_none(), "the walk's file is not landed again");
     assert_eq!(idx.file_role(&canon), Some(crate::model::file_analysis::FileRole::Workspace));
 }
 
@@ -845,7 +846,7 @@ fn a_vendor_class_lands_through_the_pack_door_from_composer_s_map() {
     assert!(stored.is_some(), "Acme\\Base lands");
     let base = canon("vendor/acme/base/src/Base.php");
     assert_eq!(idx.file_role(&base), Some(FileRole::Dependency));
-    assert_eq!(idx.get_cached("Acme\\Base").map(|m| m.path.clone()), Some(base));
+    assert_eq!(idx.get_cached("Acme\\Base", Acquire::Land).map(|m| m.path.clone()), Some(base));
     assert!(
         idx.direct_children_of("Acme\\Root").iter().any(|(child, _)| child == "Acme\\Base"),
         "a landed class's parent edge is published"
@@ -901,7 +902,7 @@ fn a_composer_files_entry_lands_under_every_name_it_declares() {
     assert_eq!(idx.file_role(&helpers), Some(FileRole::Dependency));
     for name in ["env", "Acme\\tap"] {
         assert_eq!(
-            idx.def_candidates(name).iter().map(|m| m.path.clone()).collect::<Vec<_>>(),
+            idx.def_candidates(name, Acquire::Land).iter().map(|m| m.path.clone()).collect::<Vec<_>>(),
             [helpers.clone()],
             "{name} answers from the files entry"
         );
@@ -943,7 +944,7 @@ fn a_php_import_path_completes_to_classes_not_what_they_declare() {
     assert!(idx.land_pack_module(&map, "Acme\\Base", php).1.is_some(), "Acme\\Base lands");
     let helpers = crate::util::canonical_path::CanonicalPath::resolve(dir.join("vendor/acme/base/helpers.php"));
     assert!(idx.land_pack_file(&map, &helpers, php).1.is_some(), "the files entry lands");
-    assert!(!idx.def_candidates("Acme\\tap").is_empty(), "the function is held, by name");
+    assert!(!idx.def_candidates("Acme\\tap", Acquire::Land).is_empty(), "the function is held, by name");
 
     let mut indexed: Vec<String> = idx.complete_module_names("").into_iter().filter(|(_, role)| role.is_some()).map(|(n, _)| n).collect();
     indexed.sort();
@@ -980,7 +981,7 @@ fn a_python_import_path_completes_to_modules_not_their_members() {
     index_pack_language(python, &dir, None, &idx, None, 0);
     let map = idx.dependency_map().expect("the walk read python's map");
     assert!(idx.land_pack_module(&map, "acme.models", python).1.is_some(), "acme.models lands");
-    assert!(!idx.def_candidates("acme.models.Base").is_empty(), "its class is placed with it");
+    assert!(!idx.def_candidates("acme.models.Base", Acquire::Land).is_empty(), "its class is placed with it");
 
     let mut indexed: Vec<String> = idx.complete_module_names("").into_iter().filter(|(_, role)| role.is_some()).map(|(n, _)| n).collect();
     indexed.sort();
@@ -1067,11 +1068,11 @@ fn a_site_packages_module_lands_named_from_its_search_root() {
     // names (`acme.models.Base`, a parent) is declared by something indexed
     let models = canon(&format!("{SITE}/acme/models.py"));
     for class in ["acme.models.Base", "acme.models.Root"] {
-        assert_eq!(idx.def_candidates(class).iter().map(|m| m.path.clone()).collect::<Vec<_>>(), [models.clone()], "{class}");
-        assert_eq!(idx.get_cached(class).map(|m| m.path.clone()), Some(models.clone()), "{class}");
+        assert_eq!(idx.def_candidates(class, Acquire::Land).iter().map(|m| m.path.clone()).collect::<Vec<_>>(), [models.clone()], "{class}");
+        assert_eq!(idx.get_cached(class, Acquire::Land).map(|m| m.path.clone()), Some(models.clone()), "{class}");
     }
     assert_eq!(module_of("six").as_deref(), Some("six"), "named from site-packages, not the workspace root");
-    assert_eq!(idx.get_cached("six").map(|m| m.path.clone()), Some(canon(&format!("{SITE}/six.py"))));
+    assert_eq!(idx.get_cached("six", Acquire::Land).map(|m| m.path.clone()), Some(canon(&format!("{SITE}/six.py"))));
     assert!(idx.land_pack_module(&map, "app.user", python).1.is_none(), "the project's own module is the walk's");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -377,7 +377,7 @@ impl FileAnalysis {
                     // ANY overrides DBIC's verb; the column may be minted by any.
                     let mut files: Vec<std::sync::Arc<FileAnalysis>> = Vec::new();
                     if let Some(idx) = module_index {
-                        files.extend(idx.visible_def_candidates(&class).iter().map(|c| idx.whole_present(c)));
+                        files.extend(idx.visible_def_candidates(&class, Acquire::Land).iter().map(|c| idx.whole_present(c)));
                     }
                     let here = std::iter::once(self).chain(files.iter().map(|f| &**f));
                     let shadows = here.clone().any(|fa| {
@@ -739,7 +739,7 @@ impl FileAnalysis {
                 HashKeyOwner::Sub { package: Some(package), name } => {
                     idx.defining_module_cached(package, name).or_else(|| idx.candidate_defining_sub(package, name)).into_iter().collect()
                 }
-                HashKeyOwner::Class(class) => idx.visible_def_candidates(class),
+                HashKeyOwner::Class(class) => idx.visible_def_candidates(class, Acquire::Land),
                 _ => Vec::new(),
             };
             let mut out = KeyOwners::none();

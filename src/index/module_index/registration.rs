@@ -1,6 +1,7 @@
 //! Registration front doors: cache/workspace/pack registration, surface
 //! freshness, the enrichment overlay, residency/rehydration, and eviction.
 
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 thread_local! {
@@ -1067,7 +1068,7 @@ impl ModuleIndex {
         bridge_members.sort_unstable();
         for m in &bridge_members {
             m.hash(h);
-            for cm in crate::model::file_analysis::CrossFileLookup::def_candidates(self, m) {
+            for cm in crate::model::file_analysis::CrossFileLookup::def_candidates(self, m, Acquire::Held) {
                 self.registration_gen_of(&cm.path).hash(h);
             }
         }
@@ -1129,7 +1130,11 @@ impl ModuleIndex {
                 // EVERY candidate file of the dep rides the key — a losing
                 // file's re-registration must move consumers' keys too
                 // (over-invalidation, never staleness).
-                let cands = crate::model::file_analysis::CrossFileLookup::def_candidates(self, &dep);
+                // Held: the key describes the index as it stands. A name
+                // that lands later moves the key (absent hashes apart from
+                // any candidate), so the overlay re-enriches then; acquiring
+                // here would land every dependency's dependencies.
+                let cands = crate::model::file_analysis::CrossFileLookup::def_candidates(self, &dep, Acquire::Held);
                 if cands.is_empty() {
                     0u8.hash(&mut h);
                 }

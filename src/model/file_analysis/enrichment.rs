@@ -473,7 +473,7 @@ impl FileAnalysis {
                 crate::util::ghost_stats::count_distinct(
                     "chase.import", &import.module_name);
                 // A split exporter's subs live across its candidate files.
-                for cached in idx.visible_def_candidates(&import.module_name) {
+                for cached in idx.visible_def_candidates(&import.module_name, Acquire::Land) {
                     crate::util::ghost_stats::count("chase.candidate");
                     crate::util::ghost_stats::count_distinct(
                         "chase.candidate", &cached.path.display().to_string());
@@ -616,7 +616,7 @@ impl FileAnalysis {
                         continue;
                     }
                     // The parent's methods may span its candidate files.
-                    for cached in idx.visible_def_candidates(parent) {
+                    for cached in idx.visible_def_candidates(parent, Acquire::Land) {
                     let whole = idx.whole_present(&cached);
                     for sym in &whole.symbols {
                         if sym.package.as_deref() != Some(parent.as_str()) {

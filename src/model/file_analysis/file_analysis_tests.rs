@@ -1,3 +1,4 @@
+use crate::model::file_analysis::Acquire;
 use super::*;
 use tree_sitter::Point;
 
@@ -4192,7 +4193,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         fn complete_module_names(&self, _prefix: &str) -> Vec<(String, Option<FileRole>)> {
             vec![("Shop::Cart".into(), Some(FileRole::Dependency))]
         }
-        fn get_cached(&self, _m: &str) -> Option<Arc<CachedModule>> {
+        fn get_cached(&self, _m: &str, _acquire: Acquire) -> Option<Arc<CachedModule>> {
             None
         }
         fn modules_with_symbol(&self, _n: &str) -> Vec<String> {
