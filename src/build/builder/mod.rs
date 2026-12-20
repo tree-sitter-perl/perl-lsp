@@ -674,6 +674,9 @@ struct Builder<'a> {
     /// Each `\EXPR` met, laid once the walk has declared every name it
     /// can reach (`\my $v` declares the name it refers to).
     references: Vec<Node<'a>>,
+    /// Second names the file stops following: every later write the file
+    /// cannot trace may land through one (`lay_untraced_writes`).
+    escapes: Vec<aliases::Escape<'a>>,
 
     /// Each construct that binds a topic (`$_` in a `map`/`grep` pass or a
     /// loop with no variable, `$a`/`$b` in a `sort` block), with where its
