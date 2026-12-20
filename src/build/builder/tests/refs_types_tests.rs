@@ -725,9 +725,12 @@ fn conditional_deref_types_its_arm_only() {
     // arm ends too; inside the statement a later read still runs after the
     // use (`(@$a, $a)` reads left before right).
     assert_eq!(at("$a", 2, 14), Some(InferredType::ArrayRef), "later in the modified statement");
-    for v in ["$a", "$b", "$c"] {
+    for v in ["$a", "$c"] {
         assert_eq!(at(v, 6, 0), Some(InferredType::Unknown), "{v} past its arm");
     }
+    // An element read vivifies its operand, a write that holds past the arm
+    // on the path that ran it: `$b` may be the array it made.
+    assert_eq!(at("$b", 6, 0), Some(InferredType::Open(Box::new(InferredType::ArrayRef))), "$b past its arm");
     assert_eq!(at("$d", 6, 0), Some(InferredType::ArrayRef));
 }
 

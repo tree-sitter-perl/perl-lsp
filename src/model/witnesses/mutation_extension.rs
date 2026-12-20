@@ -338,6 +338,12 @@ fn extend_on_stack(
     // A value naming a pass the solver does not hold bare (one solved
     // inside another, a part of one) keeps the rules below.
     crate::util::ghost_stats::count("extend.native_pending");
+    if let [WriteKey::Admits(needs)] = hops {
+        let t = shape.admitted(*needs, order);
+        let changed = t != *shape;
+        *shape = t;
+        return changed;
+    }
     // What a write that may land on `old` leaves there.
     let any = |old: &InferredType| match vtype {
         Some(v) => join(old, v, order),
@@ -619,7 +625,8 @@ fn extend_on_stack(
                     extend_in_place(shape, hops, vtype, replaces, order);
                     true
                 }
-                WriteKey::Merge | WriteKey::Default(_) => false,
+                // Laid on the place itself, above.
+                WriteKey::Merge | WriteKey::Default(_) | WriteKey::Admits(_) => false,
                 WriteKey::Append => {
                     let v = vtype.cloned().unwrap_or(InferredType::Unknown);
                     *seq = if seq.is_exact() {
@@ -1042,6 +1049,9 @@ pub(super) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
         )),
         // A shift, pop or clear of nothing makes the list it edits, empty.
         WriteKey::Shift | WriteKey::Pop | WriteKey::Clear => Some(InferredType::Sequence(Seq::tuple(Vec::<InferredType>::new().into(), ListForm::Ref))),
+        // Nothing there is what the use makes of undef.
+        WriteKey::Admits(needs) if rest.is_empty() => Some(InferredType::Undef.admitted(*needs, &crate::model::file_analysis::Unordered)).filter(|t| !t.is_never()),
+        WriteKey::Admits(_) => None,
         // A computed subscript names no kind of container, and an edit of
         // a list or map that is not there makes nothing.
         WriteKey::Index(_)

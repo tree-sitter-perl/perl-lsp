@@ -576,6 +576,7 @@ fn build_pass(
         reassigning_refs: Vec::new(),
         key_writes: Vec::new(),
         part_writes: Vec::new(),
+        vivified: Default::default(),
         escape_writes: Default::default(),
         call_writes: Vec::new(),
         name_writes: Vec::new(),

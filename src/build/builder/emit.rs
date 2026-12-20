@@ -1726,6 +1726,11 @@ impl<'a> Builder<'a> {
     pub(super) fn infer_deref_type(&mut self, node: Node<'a>, rep: crate::model::witnesses::RefRep) {
         if let Some(operand) = node.named_child(0) {
             self.use_as_reference(operand, node, rep);
+            // A postfix whole deref (`$r->@*`) vivifies as `@{$r}` does; an
+            // element access lays its own (`record_read_vivify`).
+            if matches!(node.kind_of(), Kind::ArrayDerefExpression | Kind::HashDerefExpression) && self.deref_vivifies(node) {
+                self.lay_vivify(operand, rep, node);
+            }
         }
     }
 

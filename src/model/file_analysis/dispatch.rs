@@ -1066,6 +1066,11 @@ pub enum WriteKey {
     Reorder,
     /// A key given a value only where it has none (`d.setdefault(k, v)`).
     Default(String),
+    /// The place itself, last on a path: it becomes what a use of it as a
+    /// reference admits (`ProjectionStep::Admits`). A read through a level
+    /// vivifies it (`exists $h{n}{m}` leaves `n` a hash): a container of
+    /// the kind stays as it is, undef or nothing there becomes an empty one.
+    Admits(crate::model::witnesses::UseNeeds),
 }
 
 impl KeyWrite {
