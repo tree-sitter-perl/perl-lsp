@@ -1001,8 +1001,11 @@ pub struct KeyWrite {
     /// value it stores (`Builder::record_key_write_through`): its temporal
     /// anchor and per-var ordering.
     pub span: Span,
-    /// RHS expression span — types the extended key's value.
-    pub rhs_span: Option<Span>,
+    /// What types the value written: the right-hand side's expression, or
+    /// the arms a second name of the place may have stored
+    /// (`Builder::lay_second_name_write`). `None`: the write stores nothing
+    /// a type names.
+    pub rhs: Option<crate::model::witnesses::WitnessAttachment>,
     /// A list-assignment slot (`($v->{k}, $x) = f()`): the value is element
     /// N of the RHS, not the RHS itself.
     #[serde(default)]
@@ -1013,6 +1016,10 @@ pub struct KeyWrite {
     /// for a write that changes the value it finds (`$h{k}++`, `\$h{k}`).
     #[serde(default)]
     pub replaces: bool,
+    /// The call that writes through an alias of the place
+    /// (`KeyExtension::written_by`); `None` for a write the source states.
+    #[serde(default)]
+    pub written_by: Option<crate::model::witnesses::WitnessAttachment>,
 }
 
 /// What a `KeyWrite` lands on.
