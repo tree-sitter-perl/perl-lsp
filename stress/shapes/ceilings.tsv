@@ -24,8 +24,10 @@ guarded-hash-16	--check	1200
 guarded-hash-64	--check	4300
 guarded-scalar-16	--check	630
 guarded-scalar-64	--check	2300
-merge-2	--check	1400	solver.system_equations
-merge-4	--check	1700	solver.system_equations
+# A callable's frame on a call cycle is its own equation (`name = body`), +108
+# on each merge curve, the same at every size.
+merge-2	--check	1800	solver.system_equations
+merge-4	--check	2200	solver.system_equations
 merge-8	--check	2400	solver.system_equations
 mutator-1	--check	23000
 mutator-3	--check	91000
