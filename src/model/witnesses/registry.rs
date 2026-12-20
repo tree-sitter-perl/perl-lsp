@@ -3774,7 +3774,9 @@ fn opened(q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
 /// one below it (`$v2 = { a => $v1 }`, N deep) is then charged N nodes in
 /// all, not N²/2: the meter counts what the query keeps, not each answer's
 /// tree. The count reads only the frame's own answers, so a memo hit that
-/// replays the frame's cost replays this.
+/// replays the frame's cost replays this. It stays an upper bound: two
+/// sibling answers sharing a node neither was handed by the other still
+/// charge it twice.
 fn answer_bytes(v: &ReducedValue, beneath: &[std::sync::Arc<ReducedValue>]) -> u64 {
     const NODE: u64 = 64;
     const ENTRY: u64 = (std::mem::size_of::<PathMemoKey>() + std::mem::size_of::<MemoEntry>()) as u64;
@@ -4248,6 +4250,9 @@ impl ReducerRegistry {
             // unknown of the outer system, rather than inlining its body into
             // every call that reaches it (a ring of N subs each calling the
             // next C times otherwise unions ~N·C pending arms per call).
+            // Only a callable's frame: a variable's or place's frame named
+            // here splits a recursion entered with other binders into two
+            // (`loop_in_recursion` answers two μs, the inner one lossy).
             let name = state.frame_names.get(&pos).copied().or_else(|| match &result {
                 ReducedValue::Type(t) => (q.attachment.answers_a_return() && super::solver::engine::holds_frame_open_above(u32::MAX, t))
                     .then(|| state.frame_name(pos)),
