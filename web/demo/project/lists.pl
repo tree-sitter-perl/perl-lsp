@@ -1,6 +1,7 @@
 #!/usr/bin/env perl
 use strict;
 use warnings;
+no warnings 'experimental::for_list';
 use lib 'lib';
 
 use Shop::Item;
@@ -37,3 +38,26 @@ my @receipt = ( 'Order 42', Shop::Item->new( name => 'Pot', price => 20 ) );
 my $heading = shift @receipt;
 my $pot     = pop @receipt;
 print $heading, ': ', $pot->name, "\n";
+
+# What the caller asks for decides what comes back.
+sub stock {
+    my @all = ( Shop::Item->new( name => 'Tea', price => 4.5 ) );
+    return wantarray ? @all : scalar @all;
+}
+my ($tea) = stock();
+my $in_stock = stock();
+
+# sort's $a and $b are elements of the list it sorts.
+my @by_price = sort { $a->price <=> $b->price } stock();
+
+# A key and its value per turn of the loop.
+my %shelf = ( tea => Shop::Item->new( name => 'Tea', price => 4.5 ) );
+for my ( $sku, $on_shelf ) (%shelf) {
+    print $sku, ': ', $on_shelf->name, "\n";
+}
+
+# Either branch builds a string, then an item: the join keeps that layout.
+my @pick = $in_stock
+  ? ( 'in stock', $tea )
+  : ( 'sold out', Shop::Item->new( name => 'Air', price => 0 ) );
+my $picked = $pick[1];
