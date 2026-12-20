@@ -36,7 +36,7 @@ pub(crate) fn emit_mutation_extension_witnesses(
     debug_assert_eq!(bindings.len(), key_writes.len());
     for (w, (binding, home)) in key_writes.iter().zip(bindings) {
         let place = crate::model::file_analysis::Place::variable(binding.clone());
-        let value = w.rhs_span.map(|s| WrittenValue { expr: WitnessAttachment::Expr(s), slot: w.rhs_slot });
+        let value = w.rhs.clone().map(|expr| WrittenValue { expr, slot: w.rhs_slot });
         let source = WitnessSource::Builder("mutation_extension".into());
         // Zero-width at the write: invisible to reads before it.
         // TODO(escape-own-read): an escape stands at the start of the read
@@ -49,7 +49,7 @@ pub(crate) fn emit_mutation_extension_witnesses(
         // Owner: the array-types stack.
         let span = Span { start: w.span.start, end: w.span.start };
         if let (WriteKey::Hash(slot), false) = (&w.key, w.path.is_empty()) {
-            let ext = KeyExtension { hops: w.path.clone(), value: value.clone(), replaces: w.replaces, weak };
+            let ext = KeyExtension { hops: w.path.clone(), value: value.clone(), replaces: w.replaces, weak, written_by: w.written_by.clone().map(Box::new) };
             bag.push(Witness {
                 attachment: WitnessAttachment::SlotWrites { space: values, name: slot.clone() },
                 source: source.clone(),
@@ -77,7 +77,7 @@ pub(crate) fn emit_mutation_extension_witnesses(
         bag.push(Witness {
             attachment: WitnessAttachment::PlaceWrites(Box::new(place)),
             source,
-            payload: WitnessPayload::Extend(KeyExtension { hops, value, replaces: w.replaces, weak }),
+            payload: WitnessPayload::Extend(KeyExtension { hops, value, replaces: w.replaces, weak, written_by: w.written_by.clone().map(Box::new) }),
             span: held,
         });
     }

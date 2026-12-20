@@ -1675,7 +1675,27 @@ impl<'a> Builder<'a> {
         // `@$h{…}`) land several keys at once: a write of any key of
         // a hash, so a closed shape can't claim the slice-written keys
         // as misses, and an undef container vivifies to a hash.
-        if matches!(left.kind_of(), Kind::SliceExpression | Kind::KeyvalExpression) {
+        // An array slice or a length write (`@a[0, 1] = …`, `$#a = 0`)
+        // rewrites positions and the length: what the list was is open.
+        let rewritten_list = match left.kind_of() {
+            Kind::SliceExpression | Kind::KeyvalExpression => left
+                .field(Field::Array)
+                .map(|c| (c, crate::cst::varname_inner_scalar_text(c, self.source).or_else(|| crate::cst::canonical_container_name(self.syntax, c, self.source))))
+                .or_else(|| left.field(Field::Arrayref).filter(|c| c.is(Kind::Scalar)).map(|c| (c, c.utf8_text(self.source).ok().map(str::to_string)))),
+            Kind::Arraylen => Some((
+                left,
+                match crate::cst::deref_operand_expr(left).filter(|o| o.is(Kind::Scalar)) {
+                    Some(o) => o.utf8_text(self.source).ok().map(str::to_string),
+                    None => crate::cst::canonical_container_name(self.syntax, left, self.source),
+                },
+            )),
+            _ => None,
+        };
+        if let Some((container, Some(var_text))) = rewritten_list {
+            if self.first_escape_of(self.binding_key_here(&var_text, container.start_position()), container) {
+                self.record_escape_write(var_text, container);
+            }
+        } else if matches!(left.kind_of(), Kind::SliceExpression | Kind::KeyvalExpression) {
             {
                 // Three container spellings: sigil (`@h{…}` →
                 // canonical `%h`), sigil-deref (`@$h{…}` — the
@@ -1711,9 +1731,10 @@ impl<'a> Builder<'a> {
                             .copied()
                             .unwrap_or(crate::model::file_analysis::ScopeId(0)),
                         span,
-                        rhs_span: None,
+                        rhs: None,
                         rhs_slot: None,
                         replaces: false,
+                        written_by: None,
                     });
                 }
             }

@@ -1269,7 +1269,7 @@ impl<'a> Builder<'a> {
             let (binding, _) = self.binding_of(&fe.target_name, fe.target_at, fe.target_scope);
             idx.add(fe.target_at, Access::Write, Place::variable(binding));
         }
-        for (call, _, binding) in &self.call_writes {
+        for (call, _, binding) in self.call_writes.iter().chain(&self.name_writes) {
             idx.add(call.end_position(), Access::Write, Place::variable(binding.clone()));
         }
         for (construct, start, names) in &self.topic_rebinds {

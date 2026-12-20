@@ -86,6 +86,9 @@ impl<'a> Builder<'a> {
                 };
                 if let Some(pass) = node.field(Field::Callback) {
                     self.topic_rebinds.push((node, pass.start_position(), names));
+                    if let (Kind::MapGrepExpression, Some(list)) = (node.kind_of(), node.field(Field::List)) {
+                        self.element_aliases.push(super::aliases::ElementAlias { name: crate::model::conventions::TOPIC_VARIABLE.to_string(), list, region: pass });
+                    }
                 }
                 self.queue_children(node);
             }
@@ -1797,6 +1800,7 @@ impl<'a> Builder<'a> {
                     // list is read outside it.
                     self.write_iteration(&var_name, body.start_position(), values);
                     self.bind_element(&var_name, list_node, body.start_position());
+                    self.element_aliases.push(super::aliases::ElementAlias { name: var_name.clone(), list: list_node, region: body });
                 }
 
                 self.queue_children_then(node, |b| { b.pop_scope(); });
@@ -1810,6 +1814,7 @@ impl<'a> Builder<'a> {
             self.topic_rebinds.push((node, body.start_position(), &[crate::model::conventions::TOPIC_VARIABLE]));
             self.push_scope(ScopeKind::ForLoop { var: topic.to_string() }, node_to_span(body), None);
             self.bind_element(topic, list_node, body.start_position());
+            self.element_aliases.push(super::aliases::ElementAlias { name: topic.to_string(), list: list_node, region: body });
             self.queue_children_then(node, |b| { b.pop_scope(); });
             return;
         }
@@ -1905,6 +1910,9 @@ impl<'a> Builder<'a> {
             self.with_topic(node, topic_values);
         }
         self.topic_rebinds.push((node, node.start_position(), &[crate::model::conventions::TOPIC_VARIABLE]));
+        if let (Some(region), Some(list)) = (crate::cst::nth_element(node, 0), crate::cst::nth_element(node, 1)) {
+            self.element_aliases.push(super::aliases::ElementAlias { name: crate::model::conventions::TOPIC_VARIABLE.to_string(), list, region });
+        }
         self.queue_children(node);
     }
 

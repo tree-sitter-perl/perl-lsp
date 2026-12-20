@@ -241,9 +241,10 @@ impl<'a> Builder<'a> {
             path,
             scope: self.escape_scope(node),
             span: Span { start: at, end: at },
-            rhs_span: None,
+            rhs: None,
             rhs_slot: None,
             replaces: false,
+            written_by: None,
         });
         self.escape_joins(node, var_text);
     }
@@ -341,7 +342,7 @@ impl<'a> Builder<'a> {
     /// the arguments as written and the builtin it may name. Reached
     /// through the declaration (`read($fh, my $buf, 10)`) or the reference
     /// (`f(\$x)`, `true` here) wrapping the variable.
-    fn argument_of(&self, node: Node<'a>) -> Option<(Node<'a>, usize, Option<&'a str>, bool)> {
+    pub(super) fn argument_of(&self, node: Node<'a>) -> Option<(Node<'a>, usize, Option<&'a str>, bool)> {
         let mut arg = node;
         if let Some(p) = self.syntax.parent(arg).filter(|p| p.is(Kind::VariableDeclaration)) {
             arg = p;
@@ -366,7 +367,7 @@ impl<'a> Builder<'a> {
                 call.field(Field::Function).and_then(|f| f.utf8_text(self.source).ok())
             }
             Kind::Func1opCallExpression => call.child(0).and_then(|k| k.utf8_text(self.source).ok()),
-            Kind::MethodCallExpression => None,
+            Kind::MethodCallExpression | Kind::CoderefCallExpression => None,
             _ => return None,
         };
         let args = match call.kind_of() {
@@ -382,19 +383,16 @@ impl<'a> Builder<'a> {
     /// The call is a write of the variable: past it the variable holds what
     /// it held or anything, the `Writes` join of the two, until the next
     /// write.
-    // TODO(call-arg-writes): an element or a flattened container handed to
-    // a call is aliased too (`f($h{k})`, `f(@a)`): a write through `$_[0]`
-    // lands in it. Rule: the call writes each such part with nothing typing
-    // it, as an untyped part write. Owner: the alias stack's call-summary
-    // layer, which also wins back the callees that write nothing.
     pub(super) fn record_call_out_write(&mut self, var_text: &str, node: Node<'a>, binding: impl FnOnce(&Self) -> crate::model::file_analysis::Binding) {
         use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
         if !var_text.starts_with('$') {
             return;
         }
-        let Some((call, pos, name, by_ref)) = self.argument_of(node) else { return };
+        // A reference handed on is a second name the reference took
+        // (`visit_refgen`), wherever it goes.
+        let Some((call, pos, name, false)) = self.argument_of(node) else { return };
         let builtin = name.is_some_and(crate::model::builtins::is_builtin);
-        if if by_ref { builtin } else { !crate::model::builtins::assigns_argument(name, pos) } {
+        if !crate::model::builtins::assigns_argument(name, pos) {
             return;
         }
         // A callee whose contract a library declares (a type check, a
@@ -405,12 +403,9 @@ impl<'a> Builder<'a> {
         let binding = binding(self);
         let span = node_to_span(call);
         // A builtin writes what its row says; a sub handed the variable
-        // itself, what its body states (`record_argument_aliases`). A sub
-        // handed a reference writes through it wherever the reference goes
-        // (`_decode(\my $value, ..)` storing `$$valueref = ..`), which no
-        // flag on its own arguments states: the top.
+        // itself, what its body states (`record_argument_aliases`).
         let written = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
-        let written = match builtin || by_ref {
+        let written = match builtin {
             true => written,
             false => WitnessPayload::ArgWritten { call: WitnessAttachment::Expr(span), arm: Box::new(written) },
         };
@@ -505,7 +500,7 @@ impl<'a> Builder<'a> {
     /// The write stands as an assignment's does, to the end of the scope it
     /// runs in when the variable lives further out, so the arm around it
     /// bounds it and the branch joins carry it on.
-    fn lay_weak_write(
+    pub(super) fn lay_weak_write(
         &mut self,
         binding: crate::model::file_analysis::Binding,
         of: Span,
@@ -625,9 +620,10 @@ impl<'a> Builder<'a> {
             path: Vec::new(),
             scope: self.escape_scope(node),
             span,
-            rhs_span: None,
+            rhs: None,
             rhs_slot: None,
             replaces: false,
+            written_by: None,
         });
         self.escape_joins(node, var_text);
     }
@@ -674,15 +670,52 @@ impl<'a> Builder<'a> {
         match self.element_write_kind(elem) {
             Some(ElementWrite::InPlace) => self.record_in_place_write(elem),
             Some(ElementWrite::Escaped) => self.record_place_escape(elem),
+            // `delete $a[i]` may shorten the list: what it was is open.
+            Some(ElementWrite::Reset) if elem.is(Kind::ArrayElementExpression) && self.deleted(elem) => self.record_container_escape(elem),
             // Stores no value, as `$h{k} = undef` stores none a type names.
             Some(ElementWrite::Reset) => self.record_key_write(elem, None, None, true, self.current_scope()),
             Some(ElementWrite::Plain | ElementWrite::Compound) => return false,
             None => {
+                // A level a deeper access goes through is vivified, read or
+                // not (`exists $h{n}{m}` makes `n`): an untyped write, which
+                // fills the slot only while it holds nothing.
+                if crate::cst::is_element_access_base(self.syntax, elem) && !self.on_write_path(elem) {
+                    self.record_key_write(elem, None, None, false, self.current_scope());
+                }
                 self.record_element_copy_out(elem);
                 return false;
             }
         }
         true
+    }
+
+    /// Whether `elem` is what a `delete` removes.
+    fn deleted(&self, elem: Node<'a>) -> bool {
+        self.syntax
+            .parent(elem)
+            .is_some_and(|p| p.is(Kind::Func1opCallExpression) && p.child(0).and_then(|k| k.utf8_text(self.source).ok()) == Some("delete"))
+    }
+
+    /// The container an element lies in escapes: anything may now stand at
+    /// any of its positions.
+    fn record_container_escape(&mut self, elem: Node<'a>) {
+        let ElementPlace::Variable { var_text, key, path, .. } = self.element_place(elem) else { return };
+        let mut hops: Vec<crate::model::file_analysis::WriteKey> = std::iter::once(key).chain(path).collect();
+        hops.pop();
+        hops.push(crate::model::file_analysis::WriteKey::Unknown);
+        let key = hops.remove(0);
+        self.key_writes.push(crate::model::file_analysis::KeyWrite {
+            var_text: var_text.clone(),
+            key,
+            path: hops,
+            scope: self.escape_scope(elem),
+            span: node_to_span(elem),
+            rhs: None,
+            rhs_slot: None,
+            replaces: false,
+            written_by: None,
+        });
+        self.escape_joins(elem, var_text);
     }
 
     /// A reference to the element is taken (`\$opt{help}`, `\$v->{k}`):
@@ -759,9 +792,10 @@ impl<'a> Builder<'a> {
             path,
             scope,
             span: lands,
-            rhs_span: if typed { rhs.map(node_to_span) } else { None },
+            rhs: if typed { rhs.map(|r| crate::model::witnesses::WitnessAttachment::Expr(node_to_span(r))) } else { None },
             rhs_slot,
             replaces: replaces && typed,
+            written_by: None,
         });
         // The CFG joins past every construct holding the write: the
         // assignment that makes it, or the element expression itself.
@@ -941,7 +975,7 @@ impl<'a> Builder<'a> {
             expr: crate::model::witnesses::WitnessAttachment::Expr(node_to_span(v)),
             slot: rhs_slot,
         });
-        let ext = crate::model::witnesses::KeyExtension { hops: std::mem::take(&mut root.hops), value, replaces, weak: false };
+        let ext = crate::model::witnesses::KeyExtension { hops: std::mem::take(&mut root.hops), value, replaces, weak: false, written_by: None };
         self.stored_writes.push(super::StoredWrite { root, ext, span });
     }
 
