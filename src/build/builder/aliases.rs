@@ -744,31 +744,25 @@ impl<'a> Builder<'a> {
         for (i, callable) in reads {
             let (binding, var_text, named) = places[i].clone();
             let written = writes.get(&(i, callable)).cloned().unwrap_or_default();
-            // The last site laid, and the scope it holds over: a site it
-            // dominates with no traced write between adds nothing.
-            let mut last: Option<(Point, Span)> = None;
-            if let Some(body) = callable.and_then(|c| self.owner_scope.get(&c)).and_then(|(_, decl)| decl.field(Field::Body)) {
-                // Read before the brace, landed past it: a read where the
-                // write lands would read the write itself.
-                let at = body.start_position();
-                let lands = body.child(0).map_or(at, |brace| brace.end_position());
-                self.lay_weak_write(binding.clone(), body, at, lands, &top);
-                self.name_writes.push((body, var_text.clone(), binding.clone()));
-                last = Some((at, crate::cst::node_to_span(body)));
-            }
-            for &(u, c) in &sites {
-                if c != callable || replaced(&binding, u) {
-                    continue;
-                }
-                let at = u.start_position();
-                if let Some((prev, held)) = last {
-                    let covered = held.start <= at && u.end_position() <= held.end;
-                    if covered && !written.iter().any(|w| prev < *w && *w < at) {
-                        continue;
+            let body = callable.and_then(|c| self.owner_scope.get(&c)).and_then(|(_, decl)| decl.field(Field::Body));
+            let own: Vec<Node<'a>> = sites.iter().filter(|&&(u, c)| c == callable && !replaced(&binding, u)).map(|&(u, _)| u).collect();
+            let spans: Vec<(Span, Span)> =
+                own.iter().map(|&u| (crate::cst::node_to_span(u), self.scopes[self.scope_at_point(u.start_position()).0 as usize].span)).collect();
+            for at in crate::model::file_analysis::untraced_points(body.map(crate::cst::node_to_span), &spans, &written) {
+                match at {
+                    crate::model::file_analysis::UntracedAt::Entry => {
+                        let body = body.expect("an entry is laid only for a body");
+                        // Read before the brace, landed past it: a read where
+                        // the write lands would read the write itself.
+                        let at = body.start_position();
+                        let lands = body.child(0).map_or(at, |brace| brace.end_position());
+                        self.lay_weak_write(binding.clone(), body, at, lands, &top);
+                        self.name_writes.push((body, var_text.clone(), binding.clone()));
+                    }
+                    crate::model::file_analysis::UntracedAt::Site(k) => {
+                        self.lay_second_name_write(NamedPlace::Whole(var_text.clone(), named), own[k], &top, None);
                     }
                 }
-                self.lay_second_name_write(NamedPlace::Whole(var_text.clone(), named), u, &top, None);
-                last = Some((at, self.scopes[self.scope_at_point(at).0 as usize].span));
             }
         }
     }
