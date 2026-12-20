@@ -621,12 +621,15 @@ impl<'a> Builder<'a> {
     /// these laid past it opens the place again.
     pub(super) fn lay_untraced_writes(&mut self) {
         use crate::model::witnesses::WitnessPayload;
+        let sites = self.untraced_write_sites();
+        let rights = self.assigned_rights();
+        let replaced = |binding: &Binding, u: Node<'a>| rights.get(binding).is_some_and(|r| r.iter().any(|&(s, e)| s <= u.start_byte() && u.end_byte() <= e));
+        self.lay_package_untraced_writes(&sites, &replaced);
         let mut escapes = std::mem::take(&mut self.escapes);
         if escapes.is_empty() {
             return;
         }
         escapes.sort_by_key(|e| e.site.start_byte());
-        let sites = self.untraced_write_sites();
         let loops: Vec<Node<'a>> = self
             .syntax
             .file_nodes_of_kind(&[
@@ -645,14 +648,14 @@ impl<'a> Builder<'a> {
         let mut laid: std::collections::HashSet<(NamedPlace, usize, usize)> = std::collections::HashSet::new();
         for escape in escapes {
             for place in self.named_places(escape.operand) {
-                let (home, named) = match &place {
+                let (home, named, whole) = match &place {
                     NamedPlace::Whole(var_text, named) => {
                         let binding = self.binding_key_in(var_text, *named, self.scope_at_point(*named));
-                        (self.home_of(&binding, self.scope_at_point(*named)), *named)
+                        (self.home_of(&binding, self.scope_at_point(*named)), *named, Some(binding))
                     }
                     NamedPlace::Part { var_text, .. } => {
                         let at = escape.site.start_position();
-                        (self.binding_of(var_text, at, self.scope_at_point(at)).1, at)
+                        (self.binding_of(var_text, at, self.scope_at_point(at)).1, at, None)
                     }
                 };
                 let home_span = self.scopes[home.0 as usize].span;
@@ -661,11 +664,111 @@ impl<'a> Builder<'a> {
                 for &u in &sites {
                     let later = u.end_byte() > escape.site.end_byte() || in_loop(u);
                     let reaches = home_span.start <= u.start_position() && u.end_position() <= home_span.end && self.enclosing_callable(u.start_position()) == callable;
-                    if !later || !reaches || !laid.insert((place.clone(), u.start_byte(), u.end_byte())) {
+                    let stored_over = whole.as_ref().is_some_and(|b| replaced(b, u));
+                    if !later || !reaches || stored_over || !laid.insert((place.clone(), u.start_byte(), u.end_byte())) {
                         continue;
                     }
                     self.lay_second_name_write(place.clone(), u, &top, None);
                 }
+            }
+        }
+    }
+
+    /// Each whole place an assignment stores, with the right sides that
+    /// store it. A call inside a right side runs before the store lands, so
+    /// the store replaces whatever the call did to the place.
+    fn assigned_rights(&self) -> std::collections::HashMap<Binding, Vec<(usize, usize)>> {
+        let mut out: std::collections::HashMap<Binding, Vec<(usize, usize)>> = std::collections::HashMap::new();
+        for n in self.syntax.file_nodes_of_kind(&[Kind::AssignmentExpression]) {
+            let n = n.ts();
+            let (Some(left), Some(right)) = (n.field(Field::Left), n.field(Field::Right)) else { continue };
+            for place in self.named_places(left) {
+                if let NamedPlace::Whole(var_text, named) = place {
+                    let binding = self.binding_key_in(&var_text, named, self.scope_at_point(named));
+                    out.entry(binding).or_default().push((right.start_byte(), right.end_byte()));
+                }
+            }
+        }
+        out
+    }
+
+    /// A package variable is a place every file names: escaped from the
+    /// start, so in each callable that reads it the value holds what it held
+    /// or anything past the callable's entry (whatever ran before it) and
+    /// past each untraced write (`lay_untraced_writes`'s sites). A write the
+    /// body follows still replaces what came before, so a read between it
+    /// and the next such site sees what was written. File-level code has no
+    /// entry: it runs once, from the top, before anything that loads it
+    /// can reach in.
+    // TODO(closed-stored-reads): a package variable stays closed past these
+    // points once the whole program vouches for every file naming it.
+    // Owner: the whole-program epic.
+    fn lay_package_untraced_writes(&mut self, sites: &[Node<'a>], replaced: &dyn Fn(&Binding, Node<'a>) -> bool) {
+        use crate::model::file_analysis::{AccessKind, RefKind, Span};
+        use tree_sitter::Point;
+        use std::collections::{HashMap, HashSet};
+        let top = crate::model::witnesses::WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        // Each package place: a spelling that names it, and per callable
+        // that reads it, where the callable writes it.
+        let mut places: Vec<(Binding, String, Point)> = Vec::new();
+        let mut index: HashMap<Binding, usize> = HashMap::new();
+        let mut reads: HashSet<(usize, Option<SymbolId>)> = HashSet::new();
+        let mut writes: HashMap<(usize, Option<SymbolId>), Vec<Point>> = HashMap::new();
+        for r in self.refs.iter() {
+            if !matches!(r.kind, RefKind::Variable | RefKind::ContainerAccess) {
+                continue;
+            }
+            let binding = self.binding_key_in(&r.target_name, r.span.start, r.scope);
+            if !matches!(binding, Binding::Package(..)) {
+                continue;
+            }
+            let i = *index.entry(binding.clone()).or_insert_with(|| {
+                places.push((binding, r.target_name.clone(), r.span.start));
+                places.len() - 1
+            });
+            let callable = self.enclosing_callable(r.span.start);
+            match r.access {
+                AccessKind::Read => {
+                    reads.insert((i, callable));
+                }
+                _ => writes.entry((i, callable)).or_default().push(r.span.start),
+            }
+        }
+        if reads.is_empty() {
+            return;
+        }
+        let mut sites: Vec<(Node<'a>, Option<SymbolId>)> = sites.iter().map(|u| (*u, self.enclosing_callable(u.start_position()))).collect();
+        sites.sort_by_key(|(u, _)| u.start_byte());
+        let mut reads: Vec<(usize, Option<SymbolId>)> = reads.into_iter().collect();
+        reads.sort_by_key(|(i, c)| (*i, c.map(|s| s.0)));
+        for (i, callable) in reads {
+            let (binding, var_text, named) = places[i].clone();
+            let written = writes.get(&(i, callable)).cloned().unwrap_or_default();
+            // The last site laid, and the scope it holds over: a site it
+            // dominates with no traced write between adds nothing.
+            let mut last: Option<(Point, Span)> = None;
+            if let Some(body) = callable.and_then(|c| self.owner_scope.get(&c)).and_then(|(_, decl)| decl.field(Field::Body)) {
+                // Read before the brace, landed past it: a read where the
+                // write lands would read the write itself.
+                let at = body.start_position();
+                let lands = body.child(0).map_or(at, |brace| brace.end_position());
+                self.lay_weak_write(binding.clone(), body, at, lands, &top);
+                self.name_writes.push((body, var_text.clone(), binding.clone()));
+                last = Some((at, crate::cst::node_to_span(body)));
+            }
+            for &(u, c) in &sites {
+                if c != callable || replaced(&binding, u) {
+                    continue;
+                }
+                let at = u.start_position();
+                if let Some((prev, held)) = last {
+                    let covered = held.start <= at && u.end_position() <= held.end;
+                    if covered && !written.iter().any(|w| prev < *w && *w < at) {
+                        continue;
+                    }
+                }
+                self.lay_second_name_write(NamedPlace::Whole(var_text.clone(), named), u, &top, None);
+                last = Some((at, self.scopes[self.scope_at_point(at).0 as usize].span));
             }
         }
     }
