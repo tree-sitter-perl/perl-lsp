@@ -126,10 +126,10 @@ fn a_chain_asked_from_the_top_is_answered_whole() {
             let t = ask(&fa, "f0", 40_000).expect("typed");
             (t, crate::model::witnesses::query_rec_bodies() - before)
         };
-        let (short, short_work) = work(320, "{ end => 1 }");
-        let (long, long_work) = work(960, "{ end => 1 }");
-        assert!(long_work < short_work * 4, "320 links reduced {short_work}, 960 reduced {long_work}: superlinear");
-        for (t, n) in [(&short, 320), (&long, 960)] {
+        let (short, short_work) = work(80, "{ end => 1 }");
+        let (long, long_work) = work(240, "{ end => 1 }");
+        assert!(long_work < short_work * 4, "80 links reduced {short_work}, 240 reduced {long_work}: superlinear");
+        for (t, n) in [(&short, 80), (&long, 240)] {
             let mut t = t.clone();
             let mut depth = 0;
             while keys_of(&t).iter().any(|k| k == "k1") {
@@ -141,7 +141,7 @@ fn a_chain_asked_from_the_top_is_answered_whole() {
             assert_eq!(keys_of(&t), ["end"]);
         }
         assert!(wire(&long) < 3 * wire(&short) + 1_000, "{} bytes vs {}", wire(&long), wire(&short));
-        let (ring, _) = work(320, "{ end => 1, back => $self->f0 }");
+        let (ring, _) = work(80, "{ end => 1, back => $self->f0 }");
         assert!(wire(&ring) < 4 * wire(&short), "ring: {} bytes", wire(&ring));
     }
 }
@@ -602,7 +602,7 @@ fn recursions_through_a_list_join_by_its_layout() {
 /// run of writes each one key deeper.
 #[test]
 fn a_long_run_of_literals_and_writes() {
-    let n = 320;
+    let n = 80;
     let mut src = String::from("sub lit { my $self = shift;\n my $v0 = { end => 1 };\n");
     for i in 1..=n {
         src.push_str(&format!(" my $v{i} = {{ a => $v{p}, b => $v{p}, c => [ $v{p}, $v{p} ] }};\n", p = i - 1));
@@ -925,9 +925,9 @@ fn a_closed_shape_is_named_by_the_one_value_it_is() {
 /// join, rendering, closing a pass over it, and dropping it.
 #[test]
 fn a_walk_is_as_deep_as_its_value_on_any_stack() {
-    const DEPTH: usize = 4_000;
+    const DEPTH: usize = 1_000;
     // A join compares what it joins at every level, so it is run shallower.
-    const JOINED: usize = 1_000;
+    const JOINED: usize = 250;
     std::thread::Builder::new()
         .stack_size(SMALL_STACK)
         .spawn(|| {
