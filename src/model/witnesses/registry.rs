@@ -2525,7 +2525,7 @@ impl QueryState {
         };
         let why = match gap {
             Some(why) => why,
-            None => match eng::solve_frame(name, t, &|k| self.unknown_names.get(&k).cloned()) {
+            None => match eng::solve_frame(name, t, eng::lang_rules(super::reducers::class_order(q)), &|k| self.unknown_names.get(&k).cloned()) {
                 Ok((frame, auxes)) => {
                     count("solved");
                     let closing = Closing::of(q);
@@ -2788,7 +2788,7 @@ impl QueryState {
             }
             // A call with a receiver it has no case for would be dispatched
             // first; here no query is open to dispatch it in.
-            let solved = eng::sends_filled(&system).then(|| eng::solve_set_aside(&system, &names).ok()).flatten();
+            let solved = eng::sends_filled(&system).then(|| eng::solve_set_aside(&system, eng::lang_rules(closing.order), &names).ok()).flatten();
             match solved {
                 Some(values) => {
                     let canonical = |v: InferredType| crate::model::file_analysis::close_passes(&[], &[&v], &Default::default(), closing.order).pop().flatten().unwrap_or(v);
@@ -8955,7 +8955,7 @@ impl ReducerRegistry {
                         if state.fill_sends(self, bag, one, &me, q).is_err() {
                             continue;
                         }
-                        match eng::solve_frame(one, &me, &|_| None) {
+                        match eng::solve_frame(one, &me, eng::lang_rules(super::reducers::class_order(q)), &|_| None) {
                             // The solver's no value is the bottom.
                             Ok((_, auxes)) => match auxes.into_iter().find(|(n, _)| *n == k) {
                                 Some((_, v)) => v.unwrap_or(InferredType::Never),
@@ -9049,7 +9049,7 @@ impl ReducerRegistry {
                 crate::util::ghost_stats::count("stored.answer_held_open");
                 return Ok(Some(settle_invocant(t, &receiver)));
             }
-            let (_, auxes) = eng::solve_frame(inst, &t, &|_| None).map_err(|e| match e {
+            let (_, auxes) = eng::solve_frame(inst, &t, eng::lang_rules(super::reducers::class_order(q)), &|_| None).map_err(|e| match e {
                 eng::Unspelled::Copy => "solve_copy",
                 eng::Unspelled::Foreign(_) => "solve_foreign",
                 eng::Unspelled::Refused(_) => "solve_refused",

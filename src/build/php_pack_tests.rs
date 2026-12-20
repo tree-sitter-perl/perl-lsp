@@ -6277,15 +6277,17 @@ function f() {
     unset($b['n']['m']);
     $c = ['k' => 1];
     unset($c['n']['m']);
+    $d = [1, 2, 3];
+    unset($d[0]);
     $z = 0;
 }
 ";
     let fa = php(src);
     let shown = |v: &str| {
-        fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
+        fa.inferred_type_via_bag(v, tree_sitter::Point { row: 10, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
-    let got: Vec<String> = ["a", "b", "c"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["array{k: int|float}", "array{k: int|float, n: array}", "array{k: int|float}"]);
+    let got: Vec<String> = ["a", "b", "c", "d"].iter().map(|v| shown(v)).collect();
+    assert_eq!(got, ["array{k: int|float}", "array{k: int|float, n: array}", "array{k: int|float}", "list<int|float|null>"]);
 }
 
 #[cfg(feature = "php")]
@@ -6318,4 +6320,40 @@ class F {
     // tuple ends as an open shape does.
     let open: Vec<String> = ["s", "b", "m"].iter().map(|v| shown(v)).collect();
     assert_eq!(open, ["array{string|…, string|…, …}", "array{string|…, string|…, …}", "array{k: Hopefully<int|float|…>, …}"]);
+}
+
+/// A list is a map keyed by position (`Subsumption::ListIntoMap`): a key
+/// write names a position or makes the map, and a list write on a map
+/// lands on some key, as the solver's write lays it.
+#[cfg(feature = "php")]
+#[test]
+fn a_key_write_on_a_list_lands_where_a_list_is_a_map() {
+    let src = "<?php
+function f($c, $i) {
+    $x = [1, 2, 3];
+    $x[0] = 's';
+    $w = [1, 2, 3];
+    $w['k'] = 's';
+    $n = [[1], [2]];
+    $n[0]['k'] = 's';
+    $h = ['a' => 1];
+    $h[] = 's';
+    $m = ['a' => 1];
+    array_pop($m);
+    $z = 0;
+}
+";
+    let fa = php(src);
+    let shown = |v: &str| fa.inferred_type_via_bag(v, tree_sitter::Point { row: 12, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default();
+    let got: Vec<String> = ["x", "w", "n", "h", "m"].iter().map(|v| shown(v)).collect();
+    assert_eq!(
+        got,
+        [
+            "array{string, int|float, int|float}",
+            "array{0: int|float, 1: int|float, 2: int|float, k: string}",
+            "array{array{0: int|float, k: string}, array{int|float}}",
+            "array{a: int|float|string, …}",
+            "array{a: int|float, …}",
+        ]
+    );
 }

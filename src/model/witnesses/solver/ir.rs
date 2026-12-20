@@ -159,9 +159,11 @@ fn run_in(doc: &Value, seed: Option<u64>, every: bool, meter: Option<CellMeter>)
         d
     });
     let doc: &Value = owned.as_ref().unwrap_or(doc);
+    // the asker's language rules, which the document carries
+    let cfg = super::graph::SolveConfig { rules: super::graph::LangRules::from_json(doc.get("rules")), ..Default::default() };
     let mut store = match meter {
-        Some(m) => Store::new().metered(m),
-        None => Store::new(),
+        Some(m) => Store::with_config(cfg).metered(m),
+        None => Store::with_config(cfg),
     };
     let mut constants = HashMap::new();
     for c in doc.get("constants").and_then(|c| c.as_array()).into_iter().flatten() {
