@@ -258,6 +258,24 @@ sub f {
     assert!(diags[0].message.contains("$x"), "{}", diags[0].message);
 }
 
+/// A `use` line's list is `Module->import(LIST)`'s arguments: what it
+/// references or aliases may come back written, as through any call
+/// (Test2::API's `my $INST; use Test2::API::Instance(\$INST);`).
+#[test]
+fn a_use_line_hands_its_list_to_import() {
+    for (handed, label) in [
+        ("use Some::Mod(\\$x);", "reference"),
+        ("use Some::Mod { into => \\$x };", "reference in a hash"),
+        ("use Some::Mod $x;", "aliased scalar"),
+    ] {
+        let src = format!("package P;\nmy $x;\nsub peek {{ $x->name }}\n{handed}\nmy $n = $x->name;\n1;\n");
+        assert_eq!(diag_codes(&undef_deref_diags(&src)), Vec::<String>::new(), "{label}: {src}");
+    }
+    // Nothing handed: the deref past the use line still reads undef.
+    let src = "package P;\nmy $x;\nuse Some::Mod qw(a);\nmy $n = $x->name;\n1;\n";
+    assert_eq!(undef_deref_diags(src).len(), 1, "{src}");
+}
+
 /// A list a constructor leaves empty and another method pushes onto is
 /// not the empty list where a third reads it, whatever is pushed.
 #[test]

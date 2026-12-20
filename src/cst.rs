@@ -552,11 +552,47 @@ pub(crate) fn is_list_literal(node: Node) -> bool {
     literal_shape(node) == Some(LiteralShape::List)
 }
 
-/// A call expression's arguments as a flat positional sequence. The
-/// `arguments` field may be a bare single node or a `list_expression` /
-/// `parenthesized_expression` wrapper — callers never see the difference.
+/// Every kind that hands an argument list to code: the call kinds, and a
+/// `use`/`no` line, which is `Module->import(LIST)` (or `unimport`) run at
+/// compile time.
+pub(crate) const ARGUMENT_TAKERS: [Kind; 6] = [
+    Kind::FunctionCallExpression,
+    Kind::AmbiguousFunctionCallExpression,
+    Kind::MethodCallExpression,
+    Kind::CoderefCallExpression,
+    Kind::Func1opCallExpression,
+    Kind::UseStatement,
+];
+
+/// The node holding a call's arguments ([`ARGUMENT_TAKERS`]): the
+/// `arguments` field, a named unary's operand, a use line's `LIST`.
+pub(crate) fn argument_list<'a>(call: Node<'a>) -> Option<Node<'a>> {
+    match call.kind_of() {
+        Kind::Func1opCallExpression => nth_element(call, 0),
+        Kind::UseStatement => {
+            let named = [call.field_raw(Field::Module), call.field_raw(Field::Version)];
+            call.elements().find(|e| !named.contains(&Some(*e)))
+        }
+        _ => call.field(Field::Arguments),
+    }
+}
+
+/// The word a call names its callee by (`f(..)`, `f ..`, a named unary);
+/// `None` for a method, a coderef call or a use line, whose callee is a
+/// value or a class's `import`.
+pub(crate) fn callee_word<'a>(call: Node<'a>, src: &'a [u8]) -> Option<&'a str> {
+    match call.kind_of() {
+        Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => call.field_text(Field::Function, src),
+        Kind::Func1opCallExpression => call.child(0)?.utf8_text(src).ok(),
+        _ => None,
+    }
+}
+
+/// A call's arguments ([`argument_list`]) as a flat positional sequence:
+/// a bare single node or a `list_expression` / `parenthesized_expression`
+/// wrapper — callers never see the difference.
 pub(crate) fn call_args<'a>(call_node: Node<'a>) -> Vec<Node<'a>> {
-    let Some(args) = call_node.field(Field::Arguments) else {
+    let Some(args) = argument_list(call_node) else {
         return Vec::new();
     };
     if is_list_literal(args) {

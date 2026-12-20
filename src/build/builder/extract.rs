@@ -362,18 +362,11 @@ impl<'a> Builder<'a> {
             other => (other, 0),
         };
         let held = |args: Node<'a>| args == arg || crate::cst::is_list_literal(args) && self.syntax.parent(arg).is_some_and(|l| l == args);
-        let name = match call.kind_of() {
-            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
-                call.field(Field::Function).and_then(|f| f.utf8_text(self.source).ok())
-            }
-            Kind::Func1opCallExpression => call.child(0).and_then(|k| k.utf8_text(self.source).ok()),
-            Kind::MethodCallExpression | Kind::CoderefCallExpression => None,
-            _ => return None,
-        };
-        let args = match call.kind_of() {
-            Kind::Func1opCallExpression => crate::cst::nth_element(call, 0)?,
-            _ => call.field(Field::Arguments)?,
-        };
+        if !crate::cst::ARGUMENT_TAKERS.contains(&call.kind_of()) {
+            return None;
+        }
+        let name = crate::cst::callee_word(call, self.source);
+        let args = crate::cst::argument_list(call)?;
         held(args).then_some((call, pos, name, by_ref))
     }
 
