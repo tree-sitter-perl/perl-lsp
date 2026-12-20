@@ -137,19 +137,29 @@ impl<'a> Builder<'a> {
     // the write mints a `Passed { from: None }` at its site, as a `shift`
     // that may not have run does.
     fn push_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<InferredType>, from: Option<u32>) {
-        use crate::model::witnesses::{ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        use crate::model::witnesses::{BoundType, Evidence, Extent, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        // The head the sub states, then whatever else a call passes: the
+        // window's length is not known.
+        let stated = InferredType::Sequence(crate::model::file_analysis::Seq::new(
+            window.iter().cloned().map(crate::model::file_analysis::Held::new).collect(),
+            vec![crate::model::file_analysis::Held::new(InferredType::Unknown)],
+            Vec::new(),
+            crate::model::file_analysis::ListForm::Values,
+        ));
         self.push_type_constraint(TypeConstraint {
             variable: "@_".into(),
             scope,
             constraint_span: span,
-            // The head the sub states, then whatever else a call passes:
-            // the window's length is not known.
-            inferred_type: InferredType::Sequence(crate::model::file_analysis::Seq::new(
-                window.iter().cloned().map(crate::model::file_analysis::Held::new).collect(),
-                vec![crate::model::file_analysis::Held::new(InferredType::Unknown)],
-                Vec::new(),
-                crate::model::file_analysis::ListForm::Values,
-            )),
+            inferred_type: stated.clone(),
+        });
+        // No caller passed what the sub states, so it is also an assumed
+        // bound: a guard on `$_[0]` tests what a caller passed, never the
+        // guess (docs/adr/declared-bounds.md §Assumed bounds).
+        self.push_witness(Witness {
+            attachment: WitnessAttachment::Variable { name: "@_".into(), scope },
+            source: WitnessSource::Builder("assumed_invocant".into()),
+            payload: WitnessPayload::Bound { ty: BoundType::Type(stated), evidence: Evidence::Assumed, extent: Extent::Entry },
+            span: Span { start: span.start, end: span.start },
         });
         self.push_witness(Witness {
             attachment: WitnessAttachment::Variable { name: "@_".into(), scope },
