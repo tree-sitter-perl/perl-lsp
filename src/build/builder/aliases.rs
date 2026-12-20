@@ -495,11 +495,13 @@ impl<'a> Builder<'a> {
     }
 
     /// Each loop and `map`/`grep` pass whose alias is written lays that
-    /// write on every place its list hands on. A write the file cannot
-    /// follow (an alias's reference taken, handed to a call) is the top.
+    /// write on every place its list hands on: the place holds what the
+    /// alias holds once written. A write the file cannot follow (an
+    /// alias's reference taken, handed to a call) leaves the alias open,
+    /// and so the place.
     pub(super) fn lay_element_alias_writes(&mut self) {
-        use crate::model::file_analysis::InferredType;
-        use crate::model::witnesses::WitnessPayload;
+        use crate::model::file_analysis::Place;
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
         let aliases = std::mem::take(&mut self.element_aliases);
         if aliases.is_empty() {
             return;
@@ -514,7 +516,6 @@ impl<'a> Builder<'a> {
             sites.entry(binding.clone()).or_default().push(*node);
         }
         let topic_edits = self.topic_edit_sites();
-        let top = WitnessPayload::InferredType(InferredType::Unknown);
         for alias in aliases {
             let at = alias.region.start_position();
             let binding = self.binding_key_in(&alias.name, at, self.scope_at_point(at));
@@ -526,9 +527,12 @@ impl<'a> Builder<'a> {
             if written.is_empty() {
                 continue;
             }
+            // What the alias holds once the write is done is what each place
+            // it names now holds, however it was written.
+            let held = WitnessPayload::Edge(WitnessAttachment::Place(Box::new(Place::variable(binding.clone()))));
             for site in written {
                 for place in self.named_places(alias.list) {
-                    self.lay_second_name_write(place, site, &top, None);
+                    self.lay_second_name_write(place, site, &held, None);
                 }
             }
         }
