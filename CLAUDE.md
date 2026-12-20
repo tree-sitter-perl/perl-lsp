@@ -6,7 +6,9 @@ A Perl LSP server built on ts-parser-perl (crates.io) and tower-lsp.
 
 ```
 cargo build --release
-cargo test                              # unit tests; CI runs them --features cpp,php,python
+cargo nextest run                       # unit tests, each under its budget (.config/nextest.toml);
+                                        # CI runs them --features cpp,php,python. Fuzzes (`fuzz_*`)
+                                        # run nightly: --profile nightly
 ./e2e/run.sh                            # e2e tests (needs nvim + release build)
 gold-corpus/run.pl                      # gold harness (needs release build + installed substrate)
                                         # BUILD IT `--features cpp`: a plain release build

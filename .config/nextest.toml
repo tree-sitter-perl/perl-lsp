@@ -1,0 +1,17 @@
+# Every test has a budget: one that runs past it is killed and fails, so a
+# change that makes a test slow is found on the PR that made it, not weeks
+# later as a CI run that takes half an hour. Fix the slow test's cause;
+# never raise the budget for one test.
+#
+# Fuzzes (random values or whole-corpus sweeps, named `fuzz_*`) hope to
+# find a case rather than assert one, so they run nightly, unbudgeted
+# (`.github/workflows/nightly.yml`). A case one finds becomes a named
+# regression test in the default run.
+[profile.default]
+slow-timeout = { period = "10s", terminate-after = 2 }
+fail-fast = false
+default-filter = "not test(/::fuzz_/)"
+
+[profile.nightly]
+default-filter = "all()"
+slow-timeout = { period = "60s" }
