@@ -4765,6 +4765,22 @@ impl ReducerRegistry {
     }
 
     /// The type a bound states, its alias edge chased.
+    /// A guard's operand `base_t`, as the guard tests it: where the bound on
+    /// the guarded attachment only stands in for a value nothing supplied
+    /// (`Evidence::stands_in_only`) and the operand holds just that, the
+    /// guard tests no value, never the assumption.
+    fn bound_stood_in(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, base_t: Option<InferredType>) -> Option<InferredType> {
+        let t = base_t?;
+        let Some((_, ty, evidence, _)) = bound_in_force(bag, q) else { return Some(t) };
+        if !evidence.stands_in_only() {
+            return Some(t);
+        }
+        match self.bound_type(bag, q, state, ty) {
+            Some(b) if b == t => None,
+            _ => Some(t),
+        }
+    }
+
     fn bound_type(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, ty: &BoundType) -> Option<InferredType> {
         match ty {
             BoundType::Type(t) => Some(t.clone()),
@@ -6815,9 +6831,9 @@ impl ReducerRegistry {
                     });
                     // A use stands past itself whatever its read answers:
                     // a value nothing types is still one the use took.
-                    let base_t = match step {
-                        ProjectionStep::Admits(_) => base_t.or(Some(crate::model::file_analysis::InferredType::Unknown)),
-                        _ => base_t,
+                    let base_t = match self.bound_stood_in(bag, q, state, base_t) {
+                        None if matches!(step, ProjectionStep::Admits(_)) => Some(crate::model::file_analysis::InferredType::Unknown),
+                        base_t => base_t,
                     };
                     let answered = base_t.and_then(|base_raw| self.read_step(bag, q, state, base_raw, step));
                     // An arm of a join is a way in, as an edge arm is: one
