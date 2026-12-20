@@ -4203,7 +4203,16 @@ impl ReducerRegistry {
             // The frame keeps its name while its system is solved: a call
             // the solve dispatches that reaches this frame again names it,
             // a term of its own system, not a frame open above.
-            let name = state.frame_names.get(&pos).copied();
+            // A callable's frame whose value holds a frame open above is a
+            // call on that frame's cycle: it answers its own name, an
+            // unknown of the outer system, rather than inlining its body into
+            // every call that reaches it (a ring of N subs each calling the
+            // next C times otherwise unions ~N·C pending arms per call).
+            let name = state.frame_names.get(&pos).copied().or_else(|| match &result {
+                ReducedValue::Type(t) => (q.attachment.answers_a_return() && super::solver::engine::holds_frame_open_above(u32::MAX, t))
+                    .then(|| state.frame_name(pos)),
+                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            });
             let result = match name {
                 Some(name) => {
                     let result = state.solve_frame_system(self, bag, name, result, q, false, frame_name(bag, q)).unwrap_or_else(|v| v);
