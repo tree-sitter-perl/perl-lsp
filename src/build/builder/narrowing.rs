@@ -112,12 +112,6 @@ impl crate::cst::PlaceBinder for SurveyBinder<'_, '_> {
 }
 
 /// What a guard does to the subject's type where it holds.
-///
-/// TODO(perl-guard-proofs): the regions these mint carry no
-/// `WitnessPayload::Proof`, which only a bound reads and Perl declares none.
-/// The first Perl bound (docs/adr/declared-bounds.md) needs them minted
-/// beside each region, as the pack narrowing does, or a guard under it
-/// reads by the write rule.
 #[derive(Clone)]
 pub(super) enum NarrowOp {
     /// `isa` / `ref…eq` prove a concrete type.
@@ -1223,13 +1217,17 @@ impl<'a> Builder<'a> {
             }
             match pn.fact {
                 RegionFact::Guard(op) => {
-                    if let Some(payload) = op.payload() {
-                        facts.push(Witness {
-                            attachment: crate::model::witnesses::WitnessAttachment::Place(Box::new(subject.clone())),
-                            source: WitnessSource::Builder("narrowing".into()),
-                            payload,
-                            span: region,
-                        });
+                    if let Some(refined) = op.payload() {
+                        // The proof marks the region as a guard's, which a
+                        // bound on the subject reads (declared-bounds.md).
+                        for payload in [refined, WitnessPayload::Proof] {
+                            facts.push(Witness {
+                                attachment: crate::model::witnesses::WitnessAttachment::Place(Box::new(subject.clone())),
+                                source: WitnessSource::Builder("narrowing".into()),
+                                payload,
+                                span: region,
+                            });
+                        }
                     }
                 }
                 RegionFact::Use { needs, from } => {
