@@ -225,6 +225,9 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
     let mut solved: HashMap<u32, T> = HashMap::new();
     s.stats.unknowns += sys.unknowns.len() as u64;
     for comp in comps.iter_mut() {
+        if s.store.spent() {
+            break;
+        }
         s.stats.sccs += 1;
         let cyclic = comp.len() > 1 || sys.eqs.get(&comp[0]).is_some_and(|t| s.fv.of(t).contains(&comp[0]));
         if cyclic {

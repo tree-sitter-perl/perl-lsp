@@ -454,6 +454,9 @@ pub enum Hop {
     Clear,
     /// a WriteKey the lab does not lay (counted): the write says nothing new
     Other(String),
+    /// `WriteKey::Admits`: the place becomes what a use of it admits (last
+    /// on the path)
+    Admits(Needs),
     /// `replaces: true` (an assignment, delete, undef): last on the path
     Replaces,
     /// `X = B | X ++ v` solved: `B ++ v*` (`append_on_head`)
@@ -651,6 +654,8 @@ pub struct Stats {
     pub i1_violations: u64,
     pub widened_top: u64,
     pub guard_unknown: u64,
+    /// The store's meter ran out (`Store::spent`).
+    pub spent: bool,
     /// Rounds over every settle, each settle's stable round included.
     pub rounds: u64,
     /// Every round's made cells and committed values, hashed in sequence.
@@ -679,6 +684,9 @@ pub struct Stats {
 /// values as `&[Val]`, so it cannot write them or see the round's own.
 pub struct Core {
     ops: Vec<Op>,
+    meter: Option<CellMeter>,
+    /// The meter refused a cell: nothing settled since is a fixed point.
+    spent: bool,
     /// Values of the cells made since the store last committed: a constant's
     /// own, bottom for every other (its value in the round that made it).
     fresh: Vec<Val>,
@@ -705,6 +713,10 @@ pub struct Core {
     atom_memo: HashMap<String, N>,
     /// Every constant by its value (`done_keyed`).
     const_memo: HashMap<Val, N>,
+    /// Each recursive group's holes by its defs and the binders around it:
+    /// one group is one set of cells however often a type spells it, so
+    /// joins over its copies are joins over the same cells.
+    rec_memo: HashMap<(Vec<super::ty::Ty>, Vec<N>), Vec<N>>,
     class_memo: HashMap<String, N>,
     /// Every static write by its cell: what a `Below` of it lays.
     sites: HashMap<N, (N, Vec<Step>, N)>,
@@ -763,6 +775,12 @@ impl std::ops::DerefMut for Store {
 
 pub const UNION_WIDTH_CAP: usize = 4;
 
+/// What each cell a store makes costs its asker, in bytes: answers `false`
+/// once the asker's budget is spent. The solver names no budget; whoever
+/// builds the store hands it one (`Store::metered`). A spent store stops
+/// settling, and its answers are no answers (`Store::spent`).
+pub type CellMeter = Box<dyn FnMut(u64) -> bool>;
+
 /// How a solve runs. `Default` is the production solve; every other setting
 /// exists for tests and checks that compare a solve with a variant of itself
 /// (a schedule, a full-rounds run, an unwidened iterate), never for tuning.
@@ -778,9 +796,6 @@ pub struct SolveConfig {
     pub full_rounds: bool,
     /// Compare each cell's evaluation with its last (`Stats::mono_violations`).
     pub check_mono: bool,
-    /// Cells one store may make before it refuses (a bound, never reached on
-    /// any measured input).
-    pub max_cells: usize,
     /// Nodes an answer prints before its slots print as the top they stand
     /// under (`Stats::cut_roots`).
     pub print_budget: usize,
@@ -796,7 +811,6 @@ impl Default for SolveConfig {
             chaos: None,
             full_rounds: false,
             check_mono: false,
-            max_cells: 20_000_000,
             print_budget: PRINT_BUDGET,
             bool_into_numeric: true,
         }
@@ -853,6 +867,18 @@ impl Store {
 
     pub fn new() -> Store {
         Store::with_config(SolveConfig::default())
+    }
+
+    /// This store with each cell it makes charged to `meter`.
+    pub fn metered(mut self, meter: CellMeter) -> Store {
+        self.core.meter = Some(meter);
+        self
+    }
+
+    /// Whether the meter ran out: the rounds stopped short of the fixed
+    /// point, so no value in the store is an answer.
+    pub fn spent(&self) -> bool {
+        self.core.spent
     }
 
     pub fn with_config(cfg: SolveConfig) -> Store {
@@ -998,6 +1024,9 @@ impl Store {
             let mut pending: Vec<(N, Val)> = vec![];
             let mut i = 0;
             loop {
+                if self.core.spent {
+                    break;
+                }
                 let c = if i < order.len() {
                     order[i]
                 } else {
@@ -1046,6 +1075,10 @@ impl Store {
                 if &acc != self.core.get(&self.vals, c) {
                     pending.push((c, acc));
                 }
+            }
+            if self.core.spent {
+                self.core.stats.rounds += rounds;
+                return rounds;
             }
             // a cell made this round is evaluated in it, and is the SCC's from now on
             for m in made..self.core.ops.len() {
@@ -1212,6 +1245,9 @@ impl Store {
         let mut rd = Readers::default();
         let mut passes = 0u64;
         loop {
+            if self.core.spent {
+                return passes;
+            }
             passes += 1;
             let mut order = cells.clone();
             rng.shuffle(&mut order);
@@ -1429,6 +1465,8 @@ impl Core {
     fn new() -> Core {
         let mut s = Core {
             ops: vec![],
+            meter: None,
+            spent: false,
             fresh: vec![],
             read_log: None,
             key_log: None,
@@ -1443,6 +1481,7 @@ impl Core {
             when_memo: HashMap::default(),
             atom_memo: HashMap::default(),
             const_memo: HashMap::default(),
+            rec_memo: HashMap::default(),
             class_memo: HashMap::default(),
             sites: HashMap::default(),
             below_memo: HashMap::default(),
@@ -1496,13 +1535,14 @@ impl Core {
     }
 
     fn push(&mut self, op: Op, v: Val, frozen: bool) -> N {
-        if self.ops.len() == self.cfg.max_cells {
-            let mut h: std::collections::BTreeMap<String, usize> = Default::default();
-            for o in &self.ops[self.ops.len() - 100_000..] {
-                let k: String = format!("{o:?}").chars().take_while(|c| c.is_alphanumeric()).collect();
-                *h.entry(k).or_default() += 1;
+        if !self.spent {
+            if let Some(meter) = self.meter.as_mut() {
+                let bytes = std::mem::size_of::<Op>() + std::mem::size_of::<Val>() + v.arms.capacity() * std::mem::size_of::<Arm>() + 5;
+                if !meter(bytes as u64) {
+                    self.spent = true;
+                    self.stats.spent = true;
+                }
             }
-            panic!("store past {} cells: last op {op:?}; last 100k {h:?}", self.cfg.max_cells);
         }
         self.ops.push(op);
         self.cell_evals.push(0);
@@ -3397,6 +3437,11 @@ impl Core {
                 let v = vt.unwrap_or(self.unknown);
                 one(Self::seq_arm(0, vec![Self::lslot(v)], 1, 0))
             }
+            // nothing there is what the use makes of undef
+            Hop::Admits(n) if rest.is_empty() => {
+                let made = self.admitted(&Val { abs: Abs::MaybeUndef, ..Val::default() }, *n);
+                (!made.arms.is_empty()).then_some(made)
+            }
             _ => None,
         }
     }
@@ -3410,6 +3455,11 @@ impl Core {
 
     fn write_val(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Val {
         let v = &*v.lazy_opened();
+        // the place is what a use of it as a reference leaves: what stands
+        // when it is that container, the empty one where nothing does
+        if let [Hop::Admits(n)] = hops {
+            return self.admitted(v, *n);
+        }
         if let (Some(x), [h @ (Hop::Append | Hop::Prepend | Hop::AppendStar | Hop::PrependStar | Hop::Insert)]) = (vt, hops) {
             return self.write_spliced(vals, v, h, x, replaces, site);
         }
@@ -3684,7 +3734,8 @@ impl Core {
                     Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Shift | Hop::Pop | Hop::Insert | Hop::AppendStar | Hop::PrependStar | Hop::ShiftStar | Hop::PopStar => return vec![a.clone()],
                     // anything else (a clear with hops below, a hop the lab does
                     // not lay) may change every key
-                    Hop::Clear | Hop::Replaces | Hop::Other(_) => {
+                    // `write_val` lays an `Admits` before it reaches an arm
+                    Hop::Clear | Hop::Replaces | Hop::Other(_) | Hop::Admits(_) => {
                         for (_, s) in keys.iter_mut() {
                             let h = self.hope;
                             *s = Slot { n: self.join(&[s.n, unk, h]) };
@@ -3728,7 +3779,7 @@ impl Core {
                         // arm goes on as it was, as a hash arm under a list write
                         Hop::Hash(_) | Hop::AnyKey => return vec![a.clone()],
                         // anything else with hops below may change any position
-                        Hop::Unknown | Hop::Other(_) | Hop::Shift | Hop::Pop | Hop::Insert | Hop::Clear | Hop::Replaces | Hop::AppendStar | Hop::PrependStar | Hop::ShiftStar | Hop::PopStar => {
+                        Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Shift | Hop::Pop | Hop::Insert | Hop::Clear | Hop::Replaces | Hop::AppendStar | Hop::PrependStar | Hop::ShiftStar | Hop::PopStar => {
                             return vec![self.join_unknown_positions(slots, r, sf, unk, true, form)];
                         }
                     };
@@ -3952,7 +4003,7 @@ impl Core {
                     Hop::AnyIndex => vec![self.join_unknown_positions(slots, r, sf, v, true, form)],
                     // a write nothing names may change any position, or
                     // land past the end (as on a hash: every key may change)
-                    Hop::Unknown | Hop::Other(_) | Hop::Replaces => vec![self.join_unknown_positions(slots, r, sf, unk, true, form)],
+                    Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Replaces => vec![self.join_unknown_positions(slots, r, sf, unk, true, form)],
                     // a key write on a list dies: the arm goes on as it was
                     Hop::Hash(_) | Hop::AnyKey => vec![a.clone()],
                 }
@@ -4043,13 +4094,21 @@ impl Core {
                 self.join(&ns)
             }
             Ty::Rec { defs, root, .. } => {
-                let start = self.ops.len() as N;
-                let holes: Vec<N> = defs.iter().map(|_| self.hole()).collect();
-                for (i, d) in defs.iter().enumerate() {
-                    let n = self.from_ty_in(d, &holes);
-                    self.fill_hole(holes[i], n);
-                }
-                self.seal(start);
+                let key = (defs.clone(), env.to_vec());
+                let holes = match self.rec_memo.get(&key) {
+                    Some(holes) => holes.clone(),
+                    None => {
+                        let start = self.ops.len() as N;
+                        let holes: Vec<N> = defs.iter().map(|_| self.hole()).collect();
+                        for (i, d) in defs.iter().enumerate() {
+                            let n = self.from_ty_in(d, &holes);
+                            self.fill_hole(holes[i], n);
+                        }
+                        self.seal(start);
+                        self.rec_memo.insert(key, holes.clone());
+                        holes
+                    }
+                };
                 holes.get(*root as usize).map(|&h| self.resolve(h)).unwrap_or(self.bottom)
             }
             Ty::Back(i) => env.get(*i as usize).copied().unwrap_or(self.unknown),

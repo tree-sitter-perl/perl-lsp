@@ -32,6 +32,7 @@ pub struct Budgets {
 }
 
 impl Budgets {
+    #[cfg(test)]
     pub const UNBOUNDED: Budgets = Budgets { work: UNBOUNDED, bytes: UNBOUNDED };
 
     /// How a budget reads in a cache key and on the command line.
@@ -266,6 +267,7 @@ pub fn affords(c: Cost) -> bool {
 
 /// Run `f` with this thread's queries under `b`: the seam tests use to
 /// tune a budget without moving the process's.
+#[cfg(test)]
 pub fn with_budgets<R>(b: Budgets, f: impl FnOnce() -> R) -> R {
     struct Restore(Option<Budgets>);
     impl Drop for Restore {

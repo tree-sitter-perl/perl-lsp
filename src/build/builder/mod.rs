@@ -656,6 +656,8 @@ struct Builder<'a> {
     /// `assemble_joins` plans a join past every construct holding one, as
     /// for a rebind.
     part_writes: Vec<(Node<'a>, String)>,
+    /// The vivifies laid so far, by place (`lay_vivify`).
+    vivified: std::collections::HashMap<(String, crate::model::file_analysis::WriteKey, Vec<crate::model::file_analysis::WriteKey>), extract::VivifyMark>,
     /// The part writes that are escapes: they open what the variable holds
     /// and never what it is, so no test of the variable sees them.
     escape_writes: std::collections::HashSet<usize>,
@@ -674,6 +676,9 @@ struct Builder<'a> {
     /// Each `\EXPR` met, laid once the walk has declared every name it
     /// can reach (`\my $v` declares the name it refers to).
     references: Vec<Node<'a>>,
+    /// Second names the file stops following: every later write the file
+    /// cannot trace may land through one (`lay_untraced_writes`).
+    escapes: Vec<aliases::Escape<'a>>,
 
     /// Each construct that binds a topic (`$_` in a `map`/`grep` pass or a
     /// loop with no variable, `$a`/`$b` in a `sort` block), with where its

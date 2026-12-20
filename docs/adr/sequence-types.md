@@ -86,8 +86,9 @@ name (`{id} | {id, name}` reads `{ id: Int, name: Hopefully<Str> }`, joined
 with the other side's rest value when it has one), and the reads that go
 past what a length proves. It dispatches, completes and hovers as `T`
 (`class_name`, `receiver_arms`), a `defined` guard strips it
-(`defined_part`), and joined with `T` it stays `Hopefully<T>`; joined with
-undef it is `Optional<T>`, which says more. It is never a setting's doing:
+(`defined_part`), and joined with anything it stays `Hopefully<…>`: absence
+is a fact beside the value, so neither undef, `…` nor the width cap's
+`Unknown` swallows it (`order-free-solver.md` §The lattice). It is never a setting's doing:
 the strict reading is the opt-in lints `unchecked-index` /
 `unchecked-key`, which read the mark, and the type is the same with the
 lints on or off. An optional shape key (`array{a?: int}`, `NotRequired`) is

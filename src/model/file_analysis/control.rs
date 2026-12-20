@@ -714,8 +714,8 @@ impl<'v> JoinPlan<'v> {
     /// `for`) lands it at the body too, where that write is then hidden.
     ///
     /// A loop that `localizes` the place (binds it for its passes, as a
-    /// `foreach` binds `$_`) leaves it, by every way out, holding what it
-    /// held entering the loop.
+    /// `foreach` binds `$_`) joins nothing at its head and leaves it, by
+    /// every way out, holding what it held entering the loop.
     pub fn loop_joins(&self, c: &'v Construct, bound_from: Option<Point>, writes: Writes<'_>, localizes: bool) -> Vec<BranchJoin> {
         use crate::model::witnesses::JoinRole;
         let Some(parts) = self.loop_parts(c) else { return Vec::new() };
@@ -740,7 +740,13 @@ impl<'v> JoinPlan<'v> {
                 head.extend(continues);
             }
         }
-        out.push((JoinRole::Head, heads, head));
+        // A pass that binds the place afresh carries nothing of the last
+        // pass or of the value entering into it: no head to join there.
+        if localizes {
+            out.clear();
+        } else {
+            out.push((JoinRole::Head, heads, head));
+        }
         let exits = if localizes { vec![read(before(first))] } else { self.exit_points(c, writes) };
         out.push((JoinRole::Exit, vec![past(c.span)], exits));
 

@@ -576,11 +576,13 @@ fn build_pass(
         reassigning_refs: Vec::new(),
         key_writes: Vec::new(),
         part_writes: Vec::new(),
+        vivified: Default::default(),
         escape_writes: Default::default(),
         call_writes: Vec::new(),
         name_writes: Vec::new(),
         element_aliases: Vec::new(),
         references: Vec::new(),
+        escapes: Vec::new(),
         topic_rebinds: Vec::new(),
         method_call_args: std::collections::HashMap::new(),
         method_call_demand: std::collections::HashMap::new(),
@@ -749,6 +751,7 @@ fn build_pass(
     b.lay_conditional_target_writes();
     b.lay_reference_writes();
     b.lay_call_argument_part_writes();
+    b.lay_untraced_writes();
     b.lay_element_alias_writes();
     bphase!("narrowing_cutoffs", b.apply_narrowing_cutoffs());
 
@@ -1013,7 +1016,6 @@ impl<'a> Builder<'a> {
     /// What `name`, written at `at` in `scope`, binds to, and the scope
     /// that binding lives in.
     pub(crate) fn binding_of(&self, name: &str, at: Point, scope: ScopeId) -> (crate::model::file_analysis::Binding, ScopeId) {
-        use crate::model::file_analysis::Binding;
         let binding = self.binding_key_in(name, at, scope);
         let home = self.home_of(&binding, scope);
         (binding, home)

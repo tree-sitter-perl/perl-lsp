@@ -423,9 +423,11 @@ fn subs_that_hold_each_other_round_a_loop() {
         // argument counts as a list of unknown length and `$lhs` may be the
         // `0` after it (the inner `Numeric` arms). A read that meets an open
         // frame should read the frame's name. Owner: the term-algebra thread.
+        // `$params->{type}` vivifies `$params`: past it `item`'s params are
+        // a hash, the `Numeric` the cycle read there gone.
         (
             "tree",
-            "{ lhs: Hopefully<{ lhs: Hopefully<μT1. { lhs: Hopefully<T1>, params: Hopefully<μT2. Numeric|{ lhs: Hopefully<μT3. Numeric|{ lhs: Hopefully<T3>, rhs: Hopefully<μT4. Numeric|{ lhs: Hopefully<T3>, params: Hopefully<T2>, rhs: Hopefully<T4>, … }|…>, … }|…>, list: Hopefully<Sequence<Hopefully<T3>>>, rhs: Hopefully<T4>, type: Hopefully<String> }|…>, rhs: Hopefully<T1>, … }|…>, params: Hopefully<T2>, rhs: Hopefully<T1>, … }>, params: Hopefully<T2>, rhs: Hopefully<μT5. { lhs: Hopefully<T5>, params: Hopefully<Numeric|{ lhs: unknown, list: unknown, rhs: unknown, type: unknown }|…>, rhs: unknown, … }|…> }",
+            "{ lhs: Hopefully<{ lhs: Hopefully<μT1. { lhs: Hopefully<T1>, params: Hopefully<μT2. HashRef|{ lhs: Hopefully<μT3. Numeric|{ lhs: Hopefully<T3>, rhs: Hopefully<μT4. Numeric|{ lhs: Hopefully<T3>, params: Hopefully<T2>, rhs: Hopefully<T4>, … }|…>, … }|…>, list: Hopefully<Sequence<Hopefully<T3>>>, rhs: Hopefully<T4>, type: Hopefully<String> }|…>, rhs: Hopefully<T1>, … }|…>, params: Hopefully<T2>, rhs: Hopefully<T1>, … }>, params: Hopefully<HashRef|{ lhs: Hopefully<T3>, list: Hopefully<Sequence<Hopefully<μT5. Numeric|{ lhs: Hopefully<T5>, rhs: unknown, … }|…>>>, rhs: unknown, type: unknown }>, rhs: unknown }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
@@ -776,7 +778,8 @@ sub match {{
             let _scope = scoped.then(crate::model::witnesses::FoldMemoScope::enter);
             // Both reads of the node in `match`'s loop are of one value, the
             // second past the first's use as a hash: what the first read
-            // saw, met with what that use takes.
+            // saw, met with what that use takes, its `children` vivified by
+            // the first read's `{$part}`.
             let reads: Vec<Option<InferredType>> = fa
                 .witnesses
                 .all()
@@ -797,7 +800,13 @@ sub match {{
                 undef: crate::model::witnesses::UndefAtUse::Vivifies,
                 objects: true,
             };
-            assert_eq!(reads[0].as_ref().map(|t| t.admitted(hash_use, &Unordered)), reads[1], "tail {tail:?}, one memo {scoped}");
+            let met = reads[0].as_ref().map(|t| {
+                let mut t = t.admitted(hash_use, &Unordered);
+                let hops = [WriteKey::Hash("children".into()), WriteKey::Admits(hash_use)];
+                crate::model::witnesses::extend_in_place(&mut t, &hops, None, false, &Unordered);
+                t
+            });
+            assert_eq!(met, reads[1], "tail {tail:?}, one memo {scoped}");
             let typos: Vec<String> = fa.projected_key_typos(None).into_iter().map(|t| t.key).collect();
             assert!(typos.is_empty(), "tail {tail:?}, one memo {scoped}: reads {typos:?} as misspelt");
             let got = ask(&fa, "match", 2_000).expect("the entering node is known");

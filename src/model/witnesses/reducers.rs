@@ -1155,7 +1155,7 @@ impl WitnessReducer for FrameworkAwareTypeFold {
             // state the method's class as if every caller passed exactly it.
             let invocant = match q.supplied_receiver() {
                 None => InferredType::FirstParam { package },
-                Some(r) => super::registry::fresh_dispatch_receiver(&Some(r.clone()), &package, q.context)
+                Some(r) => super::registry::fresh_dispatch_receiver(&Some(r.clone()), &package)
                     .unwrap_or(InferredType::ClassName(package)),
             };
             // As on the class axis: an undef beside it is absence, not a rep.

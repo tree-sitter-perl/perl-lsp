@@ -4550,3 +4550,65 @@ fn bare_sigil_completes_runtime_variables_below_the_files_own() {
     }
     assert!(!array.iter().any(|l| l == "@0" || l == "@!"), "no scalar after @; got {array:?}");
 }
+
+/// A read through a level vivifies it, as perl does (each row's last column
+/// is what `Data::Dumper` printed of `%h` after the line under perl 5, run
+/// offline): the level becomes the container the access takes, a container
+/// already there stays, and an rvalue read of a whole deref (`join`,
+/// `reverse`) dies instead, leaving the hash as it was.
+#[test]
+fn a_read_through_a_level_vivifies_it() {
+    let rows: &[(&str, &str, &str)] = &[
+        ("my $t = exists $h{n}{m}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("my $t = $h{n}{m}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("if ($h{n}{m}) {}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("my $t = defined $h{n}{m}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("my $x = $h{n}{a}{b}", "{ k: Numeric, n: { a: {  } } }", "{k=>1,n=>{a=>{}}}"),
+        ("my $r = $h{n}->[0]", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
+        ("my $e = exists $h{n}->[0]", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
+        ("for (@{$h{n}}) {}", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
+        ("my @a = map { $_ } @{$h{n}}", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
+        ("my @k = keys %{$h{n}}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("my @k = keys $h{n}->%*", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("my $c = $#{$h{n}}", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
+        ("my @s = @{$h{n}}[0,1]", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
+        ("my @s = @{$h{n}}{qw(a)}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("my @s = $h{n}->@{qw(a b)}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("f(@{$h{n}})", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
+        ("chomp(@{$h{n}})", "{ k: Numeric, n: ArrayRef }", "{k=>1,n=>[]}"),
+        ("@{$h{n}} = ()", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
+        ("my $t = $h{n}", "{ k: Numeric }", "{k=>1}"),
+        ("my $t = join ',', @{$h{n}}", "{ k: Numeric }", "dies: Can't use an undefined value as an ARRAY reference"),
+        ("my @x = reverse @{$h{n}}", "{ k: Numeric }", "dies: Can't use an undefined value as an ARRAY reference"),
+    ];
+    let mut wrong = Vec::new();
+    for (line, want, _perl) in rows {
+        let src = format!("sub f {{}}\nsub t {{\n    my %h = (k => 1);\n    {line};\n    my $p = %h;\n}}\n");
+        let fa = build_fa_from_source(&src);
+        let t = fa.inferred_type_via_bag_ctx("%h", crate::model::witnesses::ReadPoint::position(Point { row: 4, column: 13 }), None);
+        let got = t.as_ref().map(format_type_shape).unwrap_or_default();
+        if got != *want {
+            wrong.push(format!("{line}: {got}, want {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `no autovivification` leaves a read through a level reading nothing.
+#[test]
+fn no_autovivification_keeps_a_read_from_vivifying() {
+    let src = "sub t {\n    no autovivification;\n    my %h = (k => 1);\n    my $t = exists $h{n}{m};\n    my $p = %h;\n}\n";
+    let fa = build_fa_from_source(src);
+    let t = fa.inferred_type_via_bag_ctx("%h", crate::model::witnesses::ReadPoint::position(Point { row: 4, column: 13 }), None);
+    assert_eq!(t.as_ref().map(format_type_shape).as_deref(), Some("{ k: Numeric }"));
+}
+
+/// A scalar a read goes through is vivified for good: past the block that
+/// held the read it is the container, not the undef it was declared as.
+#[test]
+fn a_vivified_scalar_stays_a_container_past_its_block() {
+    let src = "sub t {\n    my $x;\n    { my $t = $x->{a}; }\n    my $p = $x;\n}\n";
+    let fa = build_fa_from_source(src);
+    let t = fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point { row: 3, column: 13 }), None);
+    assert_eq!(t.as_ref().map(format_type_shape).as_deref(), Some("{  }"));
+}

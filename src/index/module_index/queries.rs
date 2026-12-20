@@ -151,14 +151,14 @@ impl ModuleIndex {
             .and_then(|guard| guard.as_ref().and_then(|opt| opt.clone()))
     }
 
-    /// Ask the dependency tier for `ask`. Non-blocking: the resolver thread
-    /// acquires it, and an ask already answered at the current map
-    /// generation is not queued again. Every asker comes through here.
+    /// Ask the dependency tier for `ask`: the test seam for one ask, where
+    /// production askers come through `request_demand_of`.
+    #[cfg(test)]
     pub fn request(&self, ask: crate::build::dependency_map::Ask) {
         self.core.ask([ask]);
     }
 
-    /// `request` for everything one file names across files
+    /// Ask the dependency tier for everything one file names across files
     /// (`FileAnalysis::used_identities`) — an opened, edited or saved
     /// document, a one-shot run's project file, or a query's file.
     pub fn request_demand_of(&self, fa: &FileAnalysis) {

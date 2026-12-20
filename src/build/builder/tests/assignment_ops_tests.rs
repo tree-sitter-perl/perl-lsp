@@ -368,3 +368,56 @@ fn a_write_through_a_loop_alias_lands_what_it_wrote() {
     let topic = "my $x = Bar->new; $_ = Baz->new for $x; return $x;";
     assert_eq!(returns(topic), Some(either("Bar", "Baz")), "{topic}");
 }
+
+#[test]
+fn a_place_whose_second_name_escapes_opens_at_each_later_untraced_write() {
+    let open = |src: &str| matches!(returns(src), Some(InferredType::Open(_)));
+    let pre = "my @stash; sub keep { push @stash, $_[0]; return } sub poke { ${ $stash[0] } = Bar->new; return } sub hi { return 1 }";
+    // A write through a reference may be the second name.
+    let deref = format!("{pre} my $x; my $r = \\$x; $x = 1; $$r = Bar->new; return $x;");
+    assert!(open(&deref), "{deref}");
+    // A call may run whatever holds it.
+    let call = format!("{pre} my $x; keep(\\$x); $x = 1; poke(); return $x;");
+    assert!(open(&call), "{call}");
+    // A loop runs a call written before the escape after it.
+    let looped = format!("{pre} my $x = 1; while (hi()) {{ hi(); keep(\\$x); $x = 2; }} return $x;");
+    assert!(open(&looped), "{looped}");
+    // A write the file follows, with nothing untraced past it, closes it.
+    let followed = format!("{pre} my $x; keep(\\$x); $x = 1; my $y = $x + 1; return $x;");
+    assert!(!open(&followed), "{followed}");
+    // Nothing escaped: a call writes nothing it was not handed.
+    let kept = format!("{pre} my $x = 1; hi(); return $x;");
+    assert!(!open(&kept), "{kept}");
+}
+
+#[test]
+fn a_package_variable_opens_past_entry_and_each_untraced_write() {
+    // Open swallows undef: `undef|…` reads as `unknown`.
+    let open = |src: &str| matches!(returns(src), Some(InferredType::Open(_) | InferredType::Unknown));
+    let pre = "sub hi { return 1 }";
+    // Whatever ran before the sub may have set it.
+    let entry = format!("{pre} our $G; return $G;");
+    assert!(open(&entry), "{entry}");
+    // A call may set it: the review's `$G = undef; setg(); $G->name`.
+    let call = format!("{pre} our $G = undef; hi(); return $G;");
+    let unset = format!("{pre} our $G = undef; return $G;");
+    assert_eq!(returns(&unset), Some(InferredType::Undef), "{unset}");
+    assert!(open(&call), "{call}");
+    // A write the body follows, with no call past it, is what it holds.
+    let followed = format!("{pre} our $G = Bar->new; return $G;");
+    assert_eq!(class(returns(&followed)).as_deref(), Some("Bar"), "{followed}");
+    // A topic a loop binds is the element until a call runs.
+    let topic = format!("{pre} my @l = (Bar->new); for (@l) {{ return $_ }} return;");
+    assert!(!open(&topic), "{topic}");
+}
+
+#[test]
+fn a_call_on_the_right_side_runs_before_its_store() {
+    let pre = "my @stash; sub keep { push @stash, $_[0]; return }";
+    // The store lands after the call it stores, in a nested block as well.
+    let nested = format!("{pre} my $x; if (1) {{ keep(\\$x); $x = 1; keep(1); $x = Bar->new; return $x; }} return;");
+    // `Bar` or the bare `return`'s undef, with no `…`.
+    assert_eq!(returns(&nested), Some(InferredType::Optional(Box::new(InferredType::ClassName("Bar".into())))), "{nested}");
+    let package = format!("{pre} our $G; keep(1); $G = Bar->new; return $G;");
+    assert_eq!(returns(&package), Some(InferredType::ClassName("Bar".into())), "{package}");
+}

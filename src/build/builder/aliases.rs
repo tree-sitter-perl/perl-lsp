@@ -354,11 +354,19 @@ impl<'a> Builder<'a> {
 
 /// A place a second name reaches: a scalar itself, or a part below a
 /// variable (an element, every element of an array, every value of a hash).
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum NamedPlace {
     /// The scalar as written, and where: a name declared in place
     /// (`\my $v`) binds from its own token on.
     Whole(String, tree_sitter::Point),
     Part { var_text: String, key: WriteKey, path: Vec<WriteKey> },
+}
+
+/// A second name of the places `operand` hands on that the file stops
+/// following at `site`: a reference taken (`\$x`).
+pub(super) struct Escape<'a> {
+    pub(super) operand: Node<'a>,
+    pub(super) site: Node<'a>,
 }
 
 /// A loop or a `map`/`grep` pass whose variable or topic `name` is, in
@@ -506,33 +514,41 @@ impl<'a> Builder<'a> {
         if aliases.is_empty() {
             return;
         }
-        let mut sites: std::collections::HashMap<Binding, Vec<Node<'a>>> = std::collections::HashMap::new();
+        // Each write of a name, and whether the file follows what it wrote:
+        // an assignment does; a call or a second name handed it writes
+        // what it held or anything.
+        let mut sites: std::collections::HashMap<Binding, Vec<(Node<'a>, bool)>> = std::collections::HashMap::new();
         for (node, var) in self.variable_write_sites() {
             let at = crate::cst::assignment_write_point(node);
             let binding = self.binding_key_in(&var, at, self.scope_at_point(node.start_position()));
-            sites.entry(binding).or_default().push(node);
+            sites.entry(binding).or_default().push((node, true));
         }
         for (node, _, binding) in self.call_writes.iter().chain(self.name_writes.iter()) {
-            sites.entry(binding.clone()).or_default().push(*node);
+            sites.entry(binding.clone()).or_default().push((*node, false));
         }
         let topic_edits = self.topic_edit_sites();
+        let top = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
         for alias in aliases {
             let at = alias.region.start_position();
             let binding = self.binding_key_in(&alias.name, at, self.scope_at_point(at));
             let within = |n: &Node<'a>| alias.region.start_byte() <= n.start_byte() && n.end_byte() <= alias.region.end_byte();
-            let mut written: Vec<Node<'a>> = sites.get(&binding).into_iter().flatten().copied().filter(within).collect();
+            let mut written: Vec<(Node<'a>, bool)> = sites.get(&binding).into_iter().flatten().copied().filter(|(n, _)| within(n)).collect();
             if alias.name == crate::model::conventions::TOPIC_VARIABLE {
-                written.extend(topic_edits.iter().copied().filter(within));
+                written.extend(topic_edits.iter().copied().filter(within).map(|n| (n, false)));
             }
             if written.is_empty() {
                 continue;
             }
-            // What the alias holds once the write is done is what each place
-            // it names now holds, however it was written.
+            // A followed write leaves each place the alias names holding
+            // what the alias holds once written. An untraced one leaves the
+            // alias holding the element or anything, which is the top laid
+            // weakly over the place: the same answer without a read of the
+            // alias at every such site.
             let held = WitnessPayload::Edge(WitnessAttachment::Place(Box::new(Place::variable(binding.clone()))));
-            for site in written {
+            for (site, followed) in written {
+                let value = if followed { &held } else { &top };
                 for place in self.named_places(alias.list) {
-                    self.lay_second_name_write(place, site, &held, None);
+                    self.lay_second_name_write(place, site, value, None);
                 }
             }
         }
@@ -546,19 +562,9 @@ impl<'a> Builder<'a> {
     pub(super) fn lay_call_argument_part_writes(&mut self) {
         use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
         let top = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
-        let calls = self.syntax.file_nodes_of_kind(&[
-            Kind::FunctionCallExpression,
-            Kind::AmbiguousFunctionCallExpression,
-            Kind::MethodCallExpression,
-            Kind::CoderefCallExpression,
-            Kind::Func1opCallExpression,
-        ]);
-        for call in calls {
+        for call in self.syntax.file_nodes_of_kind(&crate::cst::ARGUMENT_TAKERS) {
             let call = call.ts();
-            let args = match call.kind_of() {
-                Kind::Func1opCallExpression => crate::cst::nth_element(call, 0).into_iter().collect(),
-                _ => crate::cst::call_args(call),
-            };
+            let args = crate::cst::call_args(call);
             if args.is_empty() || super::narrowing::recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some() {
                 continue;
             }
@@ -601,7 +607,200 @@ impl<'a> Builder<'a> {
             for place in self.named_places(operand) {
                 self.lay_second_name_write(place, node, &top, None);
             }
+            self.escapes.push(Escape { operand, site: node });
         }
+    }
+
+    /// A place whose second name the file stops following holds what it
+    /// held or anything past each later write the file cannot trace: a
+    /// call into code (a sub may run whatever holds the name) and a write
+    /// through a reference (`$$r = …`, which may be that name). Later is
+    /// past the escape in the place's own callable, or anywhere in a loop
+    /// that holds both, where the next pass runs it after. A write the
+    /// file follows (`$x = 1`) still replaces what came before; one of
+    /// these laid past it opens the place again.
+    pub(super) fn lay_untraced_writes(&mut self) {
+        use crate::model::witnesses::WitnessPayload;
+        let sites = self.untraced_write_sites();
+        let rights = self.assigned_rights();
+        let replaced = |binding: &Binding, u: Node<'a>| rights.get(binding).is_some_and(|r| r.iter().any(|&(s, e)| s <= u.start_byte() && u.end_byte() <= e));
+        self.lay_package_untraced_writes(&sites, &replaced);
+        let mut escapes = std::mem::take(&mut self.escapes);
+        if escapes.is_empty() {
+            return;
+        }
+        escapes.sort_by_key(|e| e.site.start_byte());
+        let loops: Vec<Node<'a>> = self
+            .syntax
+            .file_nodes_of_kind(&[
+                Kind::ForStatement,
+                Kind::CstyleForStatement,
+                Kind::LoopStatement,
+                Kind::PostfixForExpression,
+                Kind::PostfixLoopExpression,
+                Kind::MapGrepExpression,
+            ])
+            .into_iter()
+            .map(|n| n.ts())
+            .collect();
+        let holds = |outer: Node<'a>, inner: Node<'a>| outer.start_byte() <= inner.start_byte() && inner.end_byte() <= outer.end_byte();
+        let top = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        let mut laid: std::collections::HashSet<(NamedPlace, usize, usize)> = std::collections::HashSet::new();
+        for escape in escapes {
+            for place in self.named_places(escape.operand) {
+                let (home, named, whole) = match &place {
+                    NamedPlace::Whole(var_text, named) => {
+                        let binding = self.binding_key_in(var_text, *named, self.scope_at_point(*named));
+                        (self.home_of(&binding, self.scope_at_point(*named)), *named, Some(binding))
+                    }
+                    NamedPlace::Part { var_text, .. } => {
+                        let at = escape.site.start_position();
+                        (self.binding_of(var_text, at, self.scope_at_point(at)).1, at, None)
+                    }
+                };
+                let home_span = self.scopes[home.0 as usize].span;
+                let callable = self.enclosing_callable(named);
+                let in_loop = |u: Node<'a>| loops.iter().any(|l| holds(*l, u) && holds(*l, escape.site) && home_span.start <= l.start_position() && l.end_position() <= home_span.end);
+                for &u in &sites {
+                    let later = u.end_byte() > escape.site.end_byte() || in_loop(u);
+                    let reaches = home_span.start <= u.start_position() && u.end_position() <= home_span.end && self.enclosing_callable(u.start_position()) == callable;
+                    let stored_over = whole.as_ref().is_some_and(|b| replaced(b, u));
+                    if !later || !reaches || stored_over || !laid.insert((place.clone(), u.start_byte(), u.end_byte())) {
+                        continue;
+                    }
+                    self.lay_second_name_write(place.clone(), u, &top, None);
+                }
+            }
+        }
+    }
+
+    /// Each whole place an assignment stores, with the right sides that
+    /// store it. A call inside a right side runs before the store lands, so
+    /// the store replaces whatever the call did to the place.
+    fn assigned_rights(&self) -> std::collections::HashMap<Binding, Vec<(usize, usize)>> {
+        let mut out: std::collections::HashMap<Binding, Vec<(usize, usize)>> = std::collections::HashMap::new();
+        for n in self.syntax.file_nodes_of_kind(&[Kind::AssignmentExpression]) {
+            let n = n.ts();
+            let (Some(left), Some(right)) = (n.field(Field::Left), n.field(Field::Right)) else { continue };
+            for place in self.named_places(left) {
+                if let NamedPlace::Whole(var_text, named) = place {
+                    let binding = self.binding_key_in(&var_text, named, self.scope_at_point(named));
+                    out.entry(binding).or_default().push((right.start_byte(), right.end_byte()));
+                }
+            }
+        }
+        out
+    }
+
+    /// A package variable is a place every file names: escaped from the
+    /// start, so in each callable that reads it the value holds what it held
+    /// or anything past the callable's entry (whatever ran before it) and
+    /// past each untraced write (`lay_untraced_writes`'s sites). A write the
+    /// body follows still replaces what came before, so a read between it
+    /// and the next such site sees what was written. File-level code has no
+    /// entry: it runs once, from the top, before anything that loads it
+    /// can reach in.
+    // TODO(closed-stored-reads): a package variable stays closed past these
+    // points once the whole program vouches for every file naming it.
+    // Owner: the whole-program epic.
+    fn lay_package_untraced_writes(&mut self, sites: &[Node<'a>], replaced: &dyn Fn(&Binding, Node<'a>) -> bool) {
+        use crate::model::file_analysis::{AccessKind, RefKind, Span};
+        use tree_sitter::Point;
+        use std::collections::{HashMap, HashSet};
+        let top = crate::model::witnesses::WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        // Each package place: a spelling that names it, and per callable
+        // that reads it, where the callable writes it.
+        let mut places: Vec<(Binding, String, Point)> = Vec::new();
+        let mut index: HashMap<Binding, usize> = HashMap::new();
+        let mut reads: HashSet<(usize, Option<SymbolId>)> = HashSet::new();
+        let mut writes: HashMap<(usize, Option<SymbolId>), Vec<Point>> = HashMap::new();
+        for r in self.refs.iter() {
+            if !matches!(r.kind, RefKind::Variable | RefKind::ContainerAccess) {
+                continue;
+            }
+            let binding = self.binding_key_in(&r.target_name, r.span.start, r.scope);
+            if !matches!(binding, Binding::Package(..)) {
+                continue;
+            }
+            let i = *index.entry(binding.clone()).or_insert_with(|| {
+                places.push((binding, r.target_name.clone(), r.span.start));
+                places.len() - 1
+            });
+            let callable = self.enclosing_callable(r.span.start);
+            match r.access {
+                AccessKind::Read => {
+                    reads.insert((i, callable));
+                }
+                _ => writes.entry((i, callable)).or_default().push(r.span.start),
+            }
+        }
+        if reads.is_empty() {
+            return;
+        }
+        let mut sites: Vec<(Node<'a>, Option<SymbolId>)> = sites.iter().map(|u| (*u, self.enclosing_callable(u.start_position()))).collect();
+        sites.sort_by_key(|(u, _)| u.start_byte());
+        let mut reads: Vec<(usize, Option<SymbolId>)> = reads.into_iter().collect();
+        reads.sort_by_key(|(i, c)| (*i, c.map(|s| s.0)));
+        for (i, callable) in reads {
+            let (binding, var_text, named) = places[i].clone();
+            let written = writes.get(&(i, callable)).cloned().unwrap_or_default();
+            // The last site laid, and the scope it holds over: a site it
+            // dominates with no traced write between adds nothing.
+            let mut last: Option<(Point, Span)> = None;
+            if let Some(body) = callable.and_then(|c| self.owner_scope.get(&c)).and_then(|(_, decl)| decl.field(Field::Body)) {
+                // Read before the brace, landed past it: a read where the
+                // write lands would read the write itself.
+                let at = body.start_position();
+                let lands = body.child(0).map_or(at, |brace| brace.end_position());
+                self.lay_weak_write(binding.clone(), body, at, lands, &top);
+                self.name_writes.push((body, var_text.clone(), binding.clone()));
+                last = Some((at, crate::cst::node_to_span(body)));
+            }
+            for &(u, c) in &sites {
+                if c != callable || replaced(&binding, u) {
+                    continue;
+                }
+                let at = u.start_position();
+                if let Some((prev, held)) = last {
+                    let covered = held.start <= at && u.end_position() <= held.end;
+                    if covered && !written.iter().any(|w| prev < *w && *w < at) {
+                        continue;
+                    }
+                }
+                self.lay_second_name_write(NamedPlace::Whole(var_text.clone(), named), u, &top, None);
+                last = Some((at, self.scopes[self.scope_at_point(at).0 as usize].span));
+            }
+        }
+    }
+
+    /// Every write the file cannot trace to a place: a call into code that
+    /// is not a builtin's, and a write through a scalar reference.
+    fn untraced_write_sites(&self) -> Vec<Node<'a>> {
+        let mut out = Vec::new();
+        for call in self.syntax.file_nodes_of_kind(&crate::cst::ARGUMENT_TAKERS) {
+            let call = call.ts();
+            let builtin = crate::cst::callee_word(call, self.source).is_some_and(crate::model::builtins::is_builtin);
+            // A callee whose contract a library declares writes nothing.
+            if builtin || super::narrowing::recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some() {
+                continue;
+            }
+            out.push(call);
+        }
+        let through_reference = |n: Node<'a>| n.is(Kind::ScalarDerefExpression) || n.is(Kind::Scalar) && crate::cst::deref_operand_expr(n).is_some();
+        for write in self.syntax.file_nodes_of_kind(&[Kind::AssignmentExpression, Kind::PostincExpression, Kind::PreincExpression]) {
+            let write = write.ts();
+            let Some(target) = write.field(Field::Left).or_else(|| crate::cst::scalar_edit_target(write)) else { continue };
+            let mut stack = vec![target];
+            while let Some(t) = stack.pop() {
+                if crate::cst::is_list_literal(t) {
+                    stack.extend(crate::cst::list_elements(t));
+                } else if through_reference(t) {
+                    out.push(write);
+                    break;
+                }
+            }
+        }
+        out
     }
 
     /// `(c ? $x : $o) = v`: each arm the write may land in holds what it

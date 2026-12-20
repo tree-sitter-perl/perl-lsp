@@ -1,9 +1,8 @@
 //! The engine's own join (`file_analysis::join`) against the solver's, on
 //! random closed values: an operation the engine evaluates natively on a
 //! solved operand must give what the solver's term gives (the switch's
-//! condition, docs/adr/order-free-solver.md). The census groups every
-//! disagreement by the arms involved; it is information until the engine's
-//! join follows the lattice.
+//! condition, docs/adr/order-free-solver.md). Any disagreement fails, shown
+//! grouped by the arms involved.
 
 use super::graph::{Slot, Store, N};
 use super::solve::Rng;
@@ -125,13 +124,19 @@ fn census(count: u64, seed: u64) -> ([u64; 5], BTreeMap<String, (u64, String)>) 
 }
 
 #[test]
-#[ignore = "census: run with --ignored --nocapture"]
-fn engine_join_against_the_solver() {
+fn engine_join_agrees_with_the_solver() {
     let (tally, classes) = census(20000, 7);
-    eprintln!("agree {} engine wider {} engine narrower {} apart {} unspelled {}", tally[0], tally[1], tally[2], tally[3], tally[4]);
     let mut by: Vec<_> = classes.into_iter().collect();
     by.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
-    for (k, (n, ex)) in by.iter().take(25) {
-        eprintln!("{n:5}  {k}\n    {ex}");
-    }
+    let shown: Vec<String> = by.iter().take(10).map(|(k, (n, ex))| format!("{n:5}  {k}\n    {ex}")).collect();
+    assert!(
+        tally[1..].iter().all(|&n| n == 0),
+        "agree {} engine wider {} engine narrower {} apart {} unspelled {}\n{}",
+        tally[0],
+        tally[1],
+        tally[2],
+        tally[3],
+        tally[4],
+        shown.join("\n")
+    );
 }

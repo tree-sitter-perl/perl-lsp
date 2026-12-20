@@ -524,6 +524,16 @@ pub fn assigns_a_flattened_argument(name: &str, pos: usize) -> bool {
     }
 }
 
+/// Whether a builtin takes the container a deref hands it at `pos` as an
+/// lvalue, making the reference where there is none (`chomp(@{$h{n}})`,
+/// `keys %{$h{n}}`): it may assign the values flattened there, or walks the
+/// container's own iterator. A list op over the values (`reverse`,
+/// `join`) reads them as an rvalue, which dies on undef.
+pub fn takes_its_container(name: &str, pos: usize) -> bool {
+    use super::file_analysis::ListOp;
+    assigns_a_flattened_argument(name, pos) || matches!(handles(name), Some(Handles::Views(ListOp::Keys | ListOp::Values | ListOp::Each)))
+}
+
 /// The builtins that take the element they are handed out of its container
 /// (`delete $h{k}`), leaving the slot without a value.
 pub fn removes_its_element_argument(name: &str) -> bool {

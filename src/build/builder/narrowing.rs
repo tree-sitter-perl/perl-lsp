@@ -112,12 +112,6 @@ impl crate::cst::PlaceBinder for SurveyBinder<'_, '_> {
 }
 
 /// What a guard does to the subject's type where it holds.
-///
-/// TODO(perl-guard-proofs): the regions these mint carry no
-/// `WitnessPayload::Proof`, which only a bound reads and Perl declares none.
-/// The first Perl bound (docs/adr/declared-bounds.md) needs them minted
-/// beside each region, as the pack narrowing does, or a guard under it
-/// reads by the write rule.
 #[derive(Clone)]
 pub(super) enum NarrowOp {
     /// `isa` / `ref…eq` prove a concrete type.
@@ -972,6 +966,9 @@ impl<'a> Builder<'a> {
             Sigil::Scalar | Sigil::Glob => return,
         };
         self.use_as_reference(operand, node, rep);
+        if rep != RefRep::Code && self.deref_vivifies(node) {
+            self.lay_vivify(operand, rep, node);
+        }
     }
 
     /// `operand` is used as a `rep` reference by `context`: a guard over
@@ -983,7 +980,7 @@ impl<'a> Builder<'a> {
     /// a container, unless `no autovivification` leaves it be, and a call
     /// dies on it.
     pub(super) fn use_as_reference(&mut self, operand: Node<'a>, context: Node<'a>, rep: crate::model::witnesses::RefRep) {
-        use crate::model::file_analysis::{hint_in, LexicalHint, VivifyAccess};
+        use crate::model::file_analysis::{hint_in, LexicalHint};
         use crate::model::witnesses::{RefRep, UndefAtUse, UseNeeds};
         let operand = crate::cst::peel_groups(operand);
         if !is_subject_node_kind(operand.kind_of()) {
@@ -998,10 +995,7 @@ impl<'a> Builder<'a> {
         let undef = match rep {
             RefRep::Code => UndefAtUse::Fails,
             RefRep::Hash | RefRep::Array => {
-                let kept = [VivifyAccess::Fetch, VivifyAccess::Store, VivifyAccess::Exists, VivifyAccess::Delete]
-                    .into_iter()
-                    .any(|a| hint_in(&self.scopes, scope, at, LexicalHint::NoVivify(a)));
-                if kept { UndefAtUse::Stays } else { UndefAtUse::Vivifies }
+                if self.vivify_off_at(scope, at) { UndefAtUse::Stays } else { UndefAtUse::Vivifies }
             }
         };
         let needs = UseNeeds {
@@ -1016,6 +1010,15 @@ impl<'a> Builder<'a> {
         for region in regions.map(|r| Span { start: r.start, end: r.end.min(end) }).filter(|r| r.start < r.end) {
             self.emit_region_fact(&subject, RegionFact::Use { needs, from: context.start_position() }, region);
         }
+    }
+
+    /// Whether `no autovivification` turns any category off at `at`: a
+    /// use there may leave an undef receiver as it is.
+    pub(super) fn vivify_off_at(&self, scope: ScopeId, at: Point) -> bool {
+        use crate::model::file_analysis::{hint_in, LexicalHint, VivifyAccess};
+        [VivifyAccess::Fetch, VivifyAccess::Store, VivifyAccess::Exists, VivifyAccess::Delete]
+            .into_iter()
+            .any(|a| hint_in(&self.scopes, scope, at, LexicalHint::NoVivify(a)))
     }
 
     /// Record what `operand`'s use at `context` reveals about it. A use
@@ -1223,13 +1226,17 @@ impl<'a> Builder<'a> {
             }
             match pn.fact {
                 RegionFact::Guard(op) => {
-                    if let Some(payload) = op.payload() {
-                        facts.push(Witness {
-                            attachment: crate::model::witnesses::WitnessAttachment::Place(Box::new(subject.clone())),
-                            source: WitnessSource::Builder("narrowing".into()),
-                            payload,
-                            span: region,
-                        });
+                    if let Some(refined) = op.payload() {
+                        // The proof marks the region as a guard's, which a
+                        // bound on the subject reads (declared-bounds.md).
+                        for payload in [refined, WitnessPayload::Proof] {
+                            facts.push(Witness {
+                                attachment: crate::model::witnesses::WitnessAttachment::Place(Box::new(subject.clone())),
+                                source: WitnessSource::Builder("narrowing".into()),
+                                payload,
+                                span: region,
+                            });
+                        }
                     }
                 }
                 RegionFact::Use { needs, from } => {

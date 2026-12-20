@@ -1368,6 +1368,11 @@ impl BoundType {
 pub enum Evidence {
     /// The source declares it, enforced as the declaration says.
     Declared(Enforcement),
+    /// Nothing states it: a convention stands in for what no caller has
+    /// passed (a method's invocant). It fills only an absent value; a
+    /// write or a guard reads as itself, and nothing may call a value that
+    /// does not fit it a mistake.
+    Assumed,
 }
 
 /// What enforces a declared type.
@@ -1424,6 +1429,17 @@ pub enum BoundRead {
 }
 
 impl Evidence {
+    /// The bound only stands in for a value nothing supplied, so a guard
+    /// testing the value tests what was passed: its operand reads as no
+    /// value where it holds only the bound. A declaration states what the
+    /// value is meant to be, and a guard under it tests that.
+    pub fn stands_in_only(&self) -> bool {
+        match self {
+            Evidence::Assumed => true,
+            Evidence::Declared(_) => false,
+        }
+    }
+
     /// How a known value written under the bound reads, given how it fits
     /// (asked only when the rule reads it). Nothing enforces an advisory
     /// declaration, so the value stands. A checked one rejects a value that
@@ -1433,7 +1449,7 @@ impl Evidence {
     pub fn read_written(&self, fit: impl FnOnce() -> crate::model::file_analysis::Fit) -> BoundRead {
         use crate::model::file_analysis::Fit;
         match self {
-            Evidence::Declared(Enforcement::Advisory) => BoundRead::Value,
+            Evidence::Declared(Enforcement::Advisory) | Evidence::Assumed => BoundRead::Value,
             Evidence::Declared(Enforcement::Converted) => BoundRead::Bound,
             Evidence::Declared(Enforcement::Checked) => match fit() {
                 Fit::Yes | Fit::Undecided => BoundRead::Value,
@@ -1452,7 +1468,7 @@ impl Evidence {
     pub fn read_proven(&self, fit: impl FnOnce() -> crate::model::file_analysis::Fit) -> BoundRead {
         use crate::model::file_analysis::Fit;
         match self {
-            Evidence::Declared(Enforcement::Advisory) => BoundRead::Value,
+            Evidence::Declared(Enforcement::Advisory) | Evidence::Assumed => BoundRead::Value,
             Evidence::Declared(Enforcement::Checked) => match fit() {
                 Fit::Yes | Fit::Undecided => BoundRead::Value,
                 Fit::No => BoundRead::Both,
