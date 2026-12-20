@@ -680,7 +680,10 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
 /// system it holds. The unknown, a deferred frame's body, and the system's
 /// unknowns (an aux's own name among them).
 pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
-    let live: HashMap<u32, Vec<u32>> = live_unknowns().into_iter().collect();
+    // Read once for every key tried: the table does not change while they
+    // are.
+    let table = live_unknowns();
+    let live: HashMap<u32, Vec<u32>> = table.iter().cloned().collect();
     // Frames set aside, and the aux a closing name was read into: an aux
     // still being built (no name of it closed yet) is its frame's to solve.
     let mut keys: Vec<u32> = DEFERRED.with(|d| d.borrow().keys().copied().collect());
@@ -689,10 +692,10 @@ pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
     keys.dedup();
     keys.into_iter().find_map(|k| {
         let body = deferred_body(k);
-        let inside = system(k, body.as_ref().unwrap_or(&InferredType::pending(k, None)));
+        let inside = system_in(k, body.as_ref().unwrap_or(&InferredType::pending(k, None)), &table);
         let holds_only_itself = std::iter::once(&k)
             .chain(&inside)
-            .all(|m| live.get(m).is_none_or(|ns| ns.iter().all(|n| *n == k || inside.contains(n))));
+            .all(|m| live.get(m).is_none_or(|ns| ns.iter().all(|n| *n == k || inside.binary_search(n).is_ok())));
         holds_only_itself.then_some((k, body, inside))
     })
 }
@@ -743,19 +746,22 @@ pub fn deferred_body(name: u32) -> Option<InferredType> {
 
 /// The unknowns of the system of frame `name`.
 pub fn system(name: u32, body: &InferredType) -> Vec<u32> {
-    let live = live_unknowns();
+    system_in(name, body, &live_unknowns())
+}
+
+/// `system` over the live table `live` (`live_unknowns`).
+fn system_in(name: u32, body: &InferredType, live: &[(u32, Vec<u32>)]) -> Vec<u32> {
     // The unknowns of this system: reached from the body, and the largest
     // set of live ones whose names all lie in the system (a remembered
     // answer may hold one the body no longer reaches). Largest, so two
     // that name each other (a call's case holding an operation on the
     // call) come in together; of those, the ones that hold the system.
-    let mut inside: Vec<u32> = aux_reached(body);
-    let mut in_set: std::collections::HashSet<u32> = inside.iter().copied().collect();
-    let mut cand: Vec<&(u32, Vec<u32>)> = live.iter().filter(|(k, ns)| !ns.is_empty() && !in_set.contains(k)).collect();
+    let mut inside: std::collections::HashSet<u32> = aux_reached(body).into_iter().collect();
+    let mut cand: Vec<&(u32, Vec<u32>)> = live.iter().filter(|(k, ns)| !ns.is_empty() && !inside.contains(k)).collect();
     loop {
         let before = cand.len();
         let keys: std::collections::HashSet<u32> = cand.iter().map(|(k, _)| *k).collect();
-        cand.retain(|(_, ns)| ns.iter().all(|n| *n == name || in_set.contains(n) || keys.contains(n)));
+        cand.retain(|(_, ns)| ns.iter().all(|n| *n == name || inside.contains(n) || keys.contains(n)));
         if cand.len() == before {
             break;
         }
@@ -763,15 +769,15 @@ pub fn system(name: u32, body: &InferredType) -> Vec<u32> {
     loop {
         let before = inside.len();
         for (k, ns) in &cand {
-            if !in_set.contains(k) && ns.iter().any(|n| *n == name || in_set.contains(n)) {
-                inside.push(*k);
-                in_set.insert(*k);
+            if !inside.contains(k) && ns.iter().any(|n| *n == name || inside.contains(n)) {
+                inside.insert(*k);
             }
         }
         if inside.len() == before {
             break;
         }
     }
+    let mut inside: Vec<u32> = inside.into_iter().collect();
     inside.sort_unstable();
     inside
 }

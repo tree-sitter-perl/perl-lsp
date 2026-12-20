@@ -280,3 +280,18 @@ fn a_glob_installed_sub_ends_as_the_sub_it_names() {
     let alias = fa.symbols().iter().find(|s| s.name == "croak" && s.package.as_deref() == Some("warnings")).unwrap().id;
     assert!(!fa.local_ends(alias).completes(), "this file alone decides it");
 }
+
+/// A sub writes the scalars it is handed through every spelling of their
+/// alias, not only `$_[n] = …`: a slice of `@_` assigned, a reference to
+/// the element `shift` or `pop` takes off; copies write nothing back.
+#[test]
+fn every_alias_of_the_arguments_lets_a_sub_write_them() {
+    let fa = build_fa(
+        "sub swap { @_[0, 1] = @_[1, 0]; return }\nsub fill { my $r = \\shift; $$r = 1; return }\nsub fill2 { my $r = \\pop @_; $$r = 1; return }\n\
+         sub copy { my @c = @_[0, 1]; my $x = shift; return }\n",
+    );
+    for name in ["swap", "fill", "fill2"] {
+        assert!(fa.symbol_ends(sub_id(&fa, name)).contains(Ends::WRITES_ARGS), "{name}");
+    }
+    assert!(!fa.symbol_ends(sub_id(&fa, "copy")).contains(Ends::WRITES_ARGS), "copy");
+}
