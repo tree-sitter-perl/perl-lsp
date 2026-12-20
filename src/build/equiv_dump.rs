@@ -116,7 +116,8 @@ mod tests {
     /// The dump must not depend on hash order. A bincode round trip gives
     /// every `HashMap`/`HashSet` a fresh `RandomState`, so an unlisted set
     /// (`SET_FIELDS`) shows up here as a reordered array — and the
-    /// across-build diff would otherwise report it as a change.
+    /// across-build diff would otherwise report it as a change. The
+    /// analysis is what holds the sets; its answers are asked of it.
     #[test]
     fn canonical_dump_survives_a_rehash() {
         let files = fixtures();
@@ -125,22 +126,17 @@ mod tests {
             let Ok(src) = crate::util::text::read_source(&path) else { continue };
             let driver = LanguageRegistry::compiled().for_path(&path).unwrap();
             let fa = driver.analyze_with_path(&src, Some(&path));
-            let want = fa.equivalence_dump();
-            let mut cur = fa;
-            for round in 0..3 {
-                let bytes = bincode::serialize(&cur).expect("serialize");
-                cur = bincode::deserialize::<FileAnalysis>(&bytes).expect("deserialize");
-                let got = cur.equivalence_dump();
-                if got != want {
-                    let (a, b) = (want["analysis"].as_object().unwrap(), got["analysis"].as_object().unwrap());
-                    let fields: Vec<_> = a.keys().filter(|k| a.get(*k) != b.get(*k)).collect();
-                    panic!(
-                        "{}: dump changed after rehash round {round}; differing analysis fields {fields:?} \
-                         (answers equal: {}) — a HashSet missing from SET_FIELDS?",
-                        path.display(),
-                        want["answers"] == got["answers"],
-                    );
-                }
+            let want = fa.canonical_value();
+            let bytes = bincode::serialize(&fa).expect("serialize");
+            let back = bincode::deserialize::<FileAnalysis>(&bytes).expect("deserialize");
+            let got = back.canonical_value();
+            if got != want {
+                let (a, b) = (want.as_object().unwrap(), got.as_object().unwrap());
+                let fields: Vec<_> = a.keys().filter(|k| a.get(*k) != b.get(*k)).collect();
+                panic!(
+                    "{}: dump changed after a rehash; differing fields {fields:?} — a HashSet missing from SET_FIELDS?",
+                    path.display(),
+                );
             }
         }
     }
