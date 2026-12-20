@@ -2547,6 +2547,7 @@ impl QueryState {
                 Err(eng::Unspelled::Foreign(p)) => format!("foreign.{}", eng::foreign_kind(p)),
                 Err(eng::Unspelled::Copy) => "copy".into(),
                 Err(eng::Unspelled::Refused(_)) => "refused".into(),
+                Err(eng::Unspelled::Spent) => "spent".into(),
             },
         };
         count(&format!("fallback.{why}"));
@@ -2569,7 +2570,14 @@ impl QueryState {
             InferredType::Pending { pass, .. } if in_group(*pass) => Some(InferredType::Unknown),
             _ => None,
         };
-        let read_top = |t: InferredType| t.rewrite(&mut |_| None, &mut |n| top(n)).unwrap_or(t);
+        // A spent query rewrites nothing (`rewrite_node`), so it cannot read
+        // the group's names as the top inside a value: it reads each whole
+        // value as the top, which is above that, as `close_pass` does.
+        let spent = crate::util::query_budget::spent().is_some();
+        let read_top = |t: InferredType| match spent {
+            true => InferredType::Unknown,
+            false => t.rewrite(&mut |_| None, &mut |n| top(n)).unwrap_or(t),
+        };
         let values: Vec<(u32, Option<InferredType>)> = group
             .iter()
             .map(|&k| (k, Some(eng::deferred_body(k).map_or(InferredType::Unknown, read_top))))
@@ -9025,6 +9033,7 @@ impl ReducerRegistry {
                 eng::Unspelled::Copy => "solve_copy",
                 eng::Unspelled::Foreign(_) => "solve_foreign",
                 eng::Unspelled::Refused(_) => "solve_refused",
+                eng::Unspelled::Spent => "solve_spent",
             })?;
             eng::forget_aux(&auxes.iter().map(|(n, _)| *n).collect::<Vec<_>>());
             let by: std::collections::HashMap<u32, Option<InferredType>> = auxes.into_iter().collect();

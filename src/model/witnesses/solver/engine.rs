@@ -23,6 +23,17 @@ pub enum Unspelled {
     Foreign(u32),
     /// The solver refused the system (its message).
     Refused(String),
+    /// The query's budget ran out while the system settled.
+    Spent,
+}
+
+/// A store's meter over the asker's query budget: each cell charges the
+/// bytes lane, and the store stops once the query is spent.
+fn query_meter() -> super::graph::CellMeter {
+    Box::new(|bytes| {
+        crate::util::query_budget::charge_bytes(bytes);
+        crate::util::query_budget::spent().is_none()
+    })
 }
 
 /// One unknown's equation: a frame's name and its body's answer, or an aux
@@ -1082,7 +1093,7 @@ fn lay_closed(bw: &Value, vw: Option<&Value>, hw: &Value, replaces: bool, bool_i
     // write stays the registry's.
     let budget = b.size() + v.as_ref().map_or(0, Ty::size) + path.len() + super::graph::PRINT_BUDGET;
     let cfg = super::graph::SolveConfig { width_cap: usize::MAX, print_budget: budget, bool_into_numeric, ..Default::default() };
-    let mut store = super::graph::Store::with_config(cfg);
+    let mut store = super::graph::Store::with_config(cfg).metered(query_meter());
     let bn = store.from_ty(&b);
     let vn = match &v {
         Some(v) => store.from_ty(v),
@@ -1090,6 +1101,10 @@ fn lay_closed(bw: &Value, vw: Option<&Value>, hw: &Value, replaces: bool, bool_i
     };
     let n = store.extend(bn, path, vn);
     store.settle();
+    if store.spent() {
+        crate::util::ghost_stats::count("extend.native_spent");
+        return None;
+    }
     let out = store.finalize_tagged(&[n], &[None]).pop().flatten();
     if store.stats.print_cut > 0 {
         crate::util::ghost_stats::count("extend.native_print_cut");
@@ -1153,7 +1168,13 @@ pub fn solve_frames_named(eqs: &[Equation<'_>], names: &dyn Fn(u32) -> Option<De
         crate::util::ghost_stats::count_by("solver.system_equations", eqs.len() as u64);
     }
     let every = solve_memo::solved(eqs.len(), &doc, || {
-        crate::util::ghost_stats::timed("solver.run", || ir::run(&doc, None)).map(|o| o.every).map_err(Unspelled::Refused)
+        crate::util::ghost_stats::timed("solver.run", || ir::run_metered(&doc, query_meter())).map(|o| o.every).map_err(|r| match r {
+            ir::Refusal::Refused(m) => Unspelled::Refused(m),
+            ir::Refusal::Spent => {
+                crate::util::ghost_stats::count("solver.spent");
+                Unspelled::Spent
+            }
+        })
     })?;
     let by_id: HashMap<u32, Option<Ty>> = every.iter().cloned().collect();
     Ok(eqs
@@ -1182,11 +1203,35 @@ mod solve_memo {
 
     type Every = Arc<Vec<(u32, Option<Ty>)>>;
 
+    /// Bytes a solve charged its query's meter (`query_meter`): a hit
+    /// charges them again, so where a query is cut never turns on whether
+    /// another query solved the system first.
+    type Charged = u64;
+
     #[derive(Default)]
     struct Memo {
-        solved: HashMap<String, Every>,
-        written: HashMap<u64, Vec<(OwnedWrite, Option<InferredType>)>>,
+        solved: HashMap<String, (Every, Charged)>,
+        written: HashMap<u64, Vec<(OwnedWrite, Option<InferredType>, Charged)>>,
         bytes: usize,
+    }
+
+    /// `f`'s answer and the bytes it charged the meter.
+    fn charged<R>(f: impl FnOnce() -> R) -> (R, Charged) {
+        let before = crate::util::query_budget::used().bytes;
+        let r = f();
+        (r, crate::util::query_budget::used().bytes.saturating_sub(before))
+    }
+
+    /// A hit's charge, replayed where the query can pay it; where it cannot,
+    /// the hit is no hit and the solve runs, stopping where a cold one does
+    /// (`query_budget::affords`).
+    fn replay(bytes: Charged) -> bool {
+        let c = crate::util::query_budget::Cost { work: 0, bytes };
+        if !crate::util::query_budget::affords(c) {
+            return false;
+        }
+        crate::util::query_budget::charge(c);
+        true
     }
 
     fn memo() -> Option<&'static Mutex<Memo>> {
@@ -1203,18 +1248,24 @@ mod solve_memo {
     pub(super) fn solved(equations: usize, doc: &Value, solve: impl FnOnce() -> Result<Vec<(u32, Option<Ty>)>, Unspelled>) -> Result<Every, Unspelled> {
         let Some(m) = memo().filter(|_| equations >= MIN_EQUATIONS) else { return solve().map(Arc::new) };
         let k = key(doc);
-        if let Some(e) = m.lock().unwrap_or_else(|e| e.into_inner()).solved.get(&k) {
+        let hit = m.lock().unwrap_or_else(|e| e.into_inner()).solved.get(&k).cloned();
+        if let Some((e, _)) = hit.filter(|(_, bytes)| replay(*bytes)) {
             crate::util::ghost_stats::count("solver.memo.hit");
-            return Ok(Arc::clone(e));
+            return Ok(e);
         }
         crate::util::ghost_stats::count("solver.memo.miss");
-        let e = Arc::new(solve()?);
+        let (e, bytes) = charged(solve);
+        let e = Arc::new(e?);
+        // Outside a query nothing is charged, so the charge a hit replays is unknown.
+        if !crate::util::query_budget::metering() {
+            return Ok(e);
+        }
         let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
         if g.bytes + k.len() > MAX_KEY_BYTES {
             *g = Memo::default();
         }
         g.bytes += k.len();
-        g.solved.insert(k, Arc::clone(&e));
+        g.solved.insert(k, (Arc::clone(&e), bytes));
         Ok(e)
     }
 
@@ -1256,12 +1307,18 @@ mod solve_memo {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         key.hash(&mut h);
         let h = h.finish();
-        if let Some(t) = m.lock().unwrap_or_else(|e| e.into_inner()).written.get(&h).and_then(|es| es.iter().find(|(w, _)| w.is(key))) {
+        let hit = m.lock().unwrap_or_else(|e| e.into_inner()).written.get(&h).and_then(|es| es.iter().find(|(w, ..)| w.is(key)).map(|(_, t, b)| (t.clone(), *b)));
+        if let Some((t, _)) = hit.filter(|(_, bytes)| replay(*bytes)) {
             crate::util::ghost_stats::count("solver.memo.write_hit");
-            return t.1.clone();
+            return t;
         }
         crate::util::ghost_stats::count("solver.memo.write_miss");
-        let t = lay();
+        let (t, charged_bytes) = charged(lay);
+        // A write the budget stopped is this query's, not the write's; outside
+        // a query nothing is charged, so the charge a hit replays is unknown.
+        if crate::util::query_budget::spent().is_some() || !crate::util::query_budget::metering() {
+            return t;
+        }
         // A type node held in a key: about a key string and a slot.
         let bytes = (size as usize).saturating_mul(48);
         let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
@@ -1276,7 +1333,7 @@ mod solve_memo {
             replaces: key.replaces,
             bool_into_numeric: key.bool_into_numeric,
         };
-        g.written.entry(h).or_default().push((owned, t.clone()));
+        g.written.entry(h).or_default().push((owned, t.clone(), charged_bytes));
         t
     }
 }
