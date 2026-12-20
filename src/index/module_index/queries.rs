@@ -735,8 +735,7 @@ impl ModuleIndex {
     /// Mark this process LONG-LIVED (the server): the witness seams'
     /// enriched retries turn on (the overlay amortizes them; one-shot CLI
     /// modes never recoup the deep-copies — bisected at 2x warm-harness
-    /// wall), and the resolver strips warm-loaded @INC copies (their
-    /// rehydration cost amortizes the same way). Both are Perl's: a pack
+    /// wall). It is Perl's: a pack
     /// language's index never served the overlay (its wiring is
     /// `prompt-unify-semantic-tiers.md` Step 3c), so a pack process stays
     /// short-lived here rather than start deep-copying its analyses.
@@ -750,7 +749,7 @@ impl ModuleIndex {
 
     /// `PERL_LSP_LONG_LIVED=1` forces the long-lived behaviors in one-shot
     /// CLI processes — the harness lane that keeps the server-only paths
-    /// (enriched retries, warm @INC strip) under a regression net.
+    /// (enriched retries) under a regression net.
     pub fn is_long_lived(&self) -> bool {
         self.core.long_lived.load(std::sync::atomic::Ordering::Relaxed)
     }
