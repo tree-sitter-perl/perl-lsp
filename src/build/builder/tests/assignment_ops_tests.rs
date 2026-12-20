@@ -368,3 +368,24 @@ fn a_write_through_a_loop_alias_lands_what_it_wrote() {
     let topic = "my $x = Bar->new; $_ = Baz->new for $x; return $x;";
     assert_eq!(returns(topic), Some(either("Bar", "Baz")), "{topic}");
 }
+
+#[test]
+fn a_place_whose_second_name_escapes_opens_at_each_later_untraced_write() {
+    let open = |src: &str| matches!(returns(src), Some(InferredType::Open(_)));
+    let pre = "my @stash; sub keep { push @stash, $_[0]; return } sub poke { ${ $stash[0] } = Bar->new; return } sub hi { return 1 }";
+    // A write through a reference may be the second name.
+    let deref = format!("{pre} my $x; my $r = \\$x; $x = 1; $$r = Bar->new; return $x;");
+    assert!(open(&deref), "{deref}");
+    // A call may run whatever holds it.
+    let call = format!("{pre} my $x; keep(\\$x); $x = 1; poke(); return $x;");
+    assert!(open(&call), "{call}");
+    // A loop runs a call written before the escape after it.
+    let looped = format!("{pre} my $x = 1; while (hi()) {{ hi(); keep(\\$x); $x = 2; }} return $x;");
+    assert!(open(&looped), "{looped}");
+    // A write the file follows, with nothing untraced past it, closes it.
+    let followed = format!("{pre} my $x; keep(\\$x); $x = 1; my $y = $x + 1; return $x;");
+    assert!(!open(&followed), "{followed}");
+    // Nothing escaped: a call writes nothing it was not handed.
+    let kept = format!("{pre} my $x = 1; hi(); return $x;");
+    assert!(!open(&kept), "{kept}");
+}
