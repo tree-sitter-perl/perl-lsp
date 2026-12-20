@@ -1009,7 +1009,7 @@ impl FileAnalysis {
     /// this analysis under `module_index` — the receiver stamp, a file's
     /// lints. A pass asks one query per site, and a site whose value flows
     /// through earlier ones (`$x = $x->add()`, N times) re-walks every one of
-    /// them: quadratic, and past the registry's depth cap the late sites
+    /// them: quadratic, and past the query's work budget the late sites
     /// answer nothing. Holds `self` immutable for its life.
     pub(crate) fn query_pass<'a>(
         &'a self,

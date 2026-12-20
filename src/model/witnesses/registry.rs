@@ -1173,13 +1173,13 @@ thread_local! {
 /// build-time queries run with no module index, so nothing outside the file
 /// can move them. Any write to either moves its generation and empties the
 /// memo, and only answers no frame above them shaped are stored: a subtree
-/// cut short by the depth cap, or by a cycle that closed above it, depends on
-/// the path it was reached from.
+/// cut short by the work budget, or by a cycle that closed above it, depends
+/// on the path it was reached from.
 ///
 /// A pass (the receiver stamp) asks one query per member access, and a flow
 /// chain (`$x = $x->add()` N times) makes each one re-walk every link before
-/// it: quadratic, and past `QUERY_REC_DEPTH_CAP` the late links answer
-/// nothing. Sharing settled links makes each one answered once.
+/// it: quadratic, and past the work budget the late links answer nothing.
+/// Sharing settled links makes each one answered once.
 pub(crate) struct FoldMemoScope<'a> {
     outer: Option<FoldMemo>,
     /// `!Send`: the scope swaps this thread's memo and must restore it here.
@@ -1893,6 +1893,11 @@ pub(super) struct QueryState {
     /// The name a frame's value is held by beneath it, by its path
     /// position: what its own cycle answers, and its passes' seeds carry.
     frame_names: std::collections::HashMap<u32, u32, super::FixedState>,
+    /// The answers given to each open frame's own questions, innermost
+    /// last: what its answer holds that was charged beneath it
+    /// (`answer_bytes`). Held, not addressed, so no list they name is freed
+    /// and its address reused before the frame is charged.
+    beneath: Vec<Vec<std::sync::Arc<ReducedValue>>>,
     /// What each frame name a system solved is the value of, where known:
     /// a recursion the solver closes is named by it (`solve_frame`).
     unknown_names: std::collections::HashMap<u32, crate::model::file_analysis::DefName, super::FixedState>,
@@ -2330,6 +2335,13 @@ impl QueryState {
             n.set(if v + 1 >= super::solver::engine::FREE_BASE { 1 } else { v + 1 });
             v
         })
+    }
+
+    /// `v` answered a question the innermost open frame asked.
+    fn answered_beneath(&mut self, v: &std::sync::Arc<ReducedValue>) {
+        if let Some(open) = self.beneath.last_mut() {
+            open.push(std::sync::Arc::clone(v));
+        }
     }
 
     /// The name of the frame at `pos` (`frame_names`), given one on first
@@ -3075,6 +3087,7 @@ impl QueryState {
             recurs_at: Default::default(),
             frame_seeds: Default::default(),
             frame_names: Default::default(),
+            beneath: Vec::new(),
             unknown_names: Default::default(),
             forced: Default::default(),
             first_rounds: Default::default(),
@@ -3712,49 +3725,6 @@ fn is_subclass_of(child: &str, ancestor: &str, ctx: &BagContext) -> bool {
     false
 }
 
-/// Depth backstop for `query_rec`. The `(bag, attachment)` visited set is
-/// the primary cycle guard; this cap bounds the WORK a new, unaccounted-for
-/// recursion shape can do (the stack itself grows, see below). On hit, warn once
-/// per process and return `None` (give up cleanly rather than abort).
-///
-/// **It fires in production** (Tier 2 of the scale hitlist, seen again in
-/// the row-#3 probe), so treat it as a live degradation path, not a
-/// should-never-happen. Every hit is counted as `query_rec.depth_cap`
-/// under `PERL_LSP_GHOST_STATS` — the one-shot warning says it happened,
-/// the counter says how often, and only the second one can tell a rare
-/// pathological file from a systematic truncation.
-///
-/// Known interaction, unfixed and now MEASURED rather than guessed at: a
-/// subtree truncated here still gets MEMOIZED by the caller. `VisitedKey` is
-/// `(bag, attachment, receiver, arity)` — depth is not in it — so a node
-/// first reached near the cap caches its truncated answer and a later,
-/// shallower consult reads that instead of re-deriving the full one. Which
-/// nodes lose depends on traversal order.
-///
-/// Two facts bound how much this matters, both worth knowing before anyone
-/// "fixes" it:
-///
-/// 1. **It cannot outlive one top-level query.** `QueryState` — memo included
-///    — is minted in `query` and dropped when it returns. So this is not a
-///    cache that poisons a session; the window is a single query's traversal.
-/// 2. **Guarding it is expensive and, so far, buys nothing observable.** A
-///    prototype tagged each entry with the depth that produced it and refused
-///    to serve a truncated entry to a shallower consult. On a synthetic
-///    diamond (a 400-hop branch and a 2-hop branch meeting at a node whose
-///    own tail crosses the cap) it rejected 80,200 entries and re-derived
-///    them — 5.6x the wall time, 7s to 39s — and the top-level answer was
-///    IDENTICAL with and without it. The mechanism fires constantly; a shape
-///    where it changes what a user sees was not found.
-///
-/// So the cost is confirmed real and the benefit is still unevidenced. A fix
-/// wants a corpus case where the served answer actually differs — not a
-/// reproduction of the mechanism, which is easy and proves nothing.
-///
-/// **A budget, not a stack guard.** `query_rec` grows its stack through
-/// [`with_stack_headroom`], so how deep a chase can go does not depend on the
-/// thread's stack size or the build profile — one value serves both.
-const QUERY_REC_DEPTH_CAP: u32 = 512;
-
 /// File a candidate's verdict in the sweep tier, unless a spent budget may
 /// have stopped some frame of it: that is its query's path, no file's.
 fn remember_sweep(
@@ -3798,13 +3768,31 @@ fn opened(q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
 
 /// The bytes a fresh reduction charges: its answer, one node per node of
 /// the type it carries, and the per-query memo entry it is filed under.
-fn answer_bytes(v: &ReducedValue) -> u64 {
+/// What a frame's answer `v` adds to what the query holds: its nodes, less
+/// the shared lists an answer `beneath` it (one the frame asked for, which
+/// was charged where it was made) already holds. An answer that holds the
+/// one below it (`$v2 = { a => $v1 }`, N deep) is then charged N nodes in
+/// all, not N²/2: the meter counts what the query keeps, not each answer's
+/// tree. The count reads only the frame's own answers, so a memo hit that
+/// replays the frame's cost replays this. It stays an upper bound: two
+/// sibling answers sharing a node neither was handed by the other still
+/// charge it twice.
+fn answer_bytes(v: &ReducedValue, beneath: &[std::sync::Arc<ReducedValue>]) -> u64 {
     const NODE: u64 = 64;
     const ENTRY: u64 = (std::mem::size_of::<PathMemoKey>() + std::mem::size_of::<MemoEntry>()) as u64;
+    let mut seen: std::collections::HashSet<usize, super::FixedState> = Default::default();
+    for b in beneath {
+        match &**b {
+            ReducedValue::Type(t) => {
+                t.any_node_beyond(&mut seen, &mut |_| false);
+            }
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
+        }
+    }
     let nodes = match v {
         ReducedValue::Type(t) => {
             let mut n = 0u64;
-            t.any_node(&mut |_| {
+            t.any_node_beyond(&mut seen, &mut |_| {
                 n += 1;
                 false
             });
@@ -3841,21 +3829,12 @@ thread_local! {
     static TOUCHED_EXPR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-thread_local! {
-    static QUERY_REC_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    /// One-shot so we don't flood stderr while a deep walk unwinds.
-    static QUERY_REC_DEPTH_WARNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// How many times the cap has fired on this thread. Read as a DIFFERENCE
-    /// across a region — an absolute count would be sticky for the rest of the
-    /// process once any chase anywhere truncated.
-    static QUERY_REC_TRUNCATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
 
-/// How many times `QUERY_REC_DEPTH_CAP` has fired on this thread. Read as a
-/// difference across a region: a rise means an answer computed inside it
-/// depended on how deep the region was entered.
+/// How many times a query's work budget has cut a chase on this thread. Read
+/// as a difference across a region: a rise means an answer computed inside
+/// it is the budget's, not the bag's.
 pub(crate) fn query_rec_truncations() -> u64 {
-    QUERY_REC_TRUNCATIONS.with(|c| c.get()) + crate::util::query_budget::cuts()
+    crate::util::query_budget::cuts()
 }
 
 #[cfg(test)]
@@ -3990,18 +3969,17 @@ impl ReducerRegistry {
         bag: &WitnessBag,
         q: &ReducerQuery,
     ) -> (ReducedValue, Option<Vec<super::ConclusionKey>>, ChaseEffect) {
-        let depth_cuts_before = QUERY_REC_TRUNCATIONS.with(|c| c.get());
         let budget_cuts_before = crate::util::query_budget::cuts();
         let outermost = !crate::util::query_budget::metering();
         let (out, effect) = self.query_effect(bag, q, Reads::Whole);
         let budget_cut = crate::util::query_budget::cuts() != budget_cuts_before;
         // A cut nested in another query stopped one frame of that query's,
-        // which no consumer may keep, as it may keep no depth-capped one.
+        // which no consumer may keep.
         let chase = ChaseEffect {
             exits: effect.exits,
             reads: effect.reads,
             through_invocant: effect.through_invocant,
-            truncated: QUERY_REC_TRUNCATIONS.with(|c| c.get()) != depth_cuts_before || (budget_cut && !outermost),
+            truncated: budget_cut && !outermost,
             cut: budget_cut && outermost,
         };
         if effect.poison || effect.rungs.is_empty() {
@@ -4131,10 +4109,13 @@ impl ReducerRegistry {
                 state.push_effect(Some(q));
                 let v = crate::model::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, &entered, state));
                 state.pop_effect(Some(q));
+                state.answered_beneath(&v);
                 return v;
             }
         }
-        crate::model::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, q, state))
+        let v = crate::model::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, q, state));
+        state.answered_beneath(&v);
+        v
     }
 
     fn query_rec_on_stack(
@@ -4197,47 +4178,6 @@ impl ReducerRegistry {
                 }
             }
         }
-        let depth = QUERY_REC_DEPTH.with(|c| {
-            let d = c.get();
-            c.set(d + 1);
-            d
-        });
-        if depth >= QUERY_REC_DEPTH_CAP {
-            // Counted on EVERY hit: the one-shot warning below says the cap
-            // fired, but only a count distinguishes one pathological file
-            // from a systematic truncation across the corpus.
-            crate::util::ghost_stats::count("query_rec.depth_cap");
-            // A truncated chase answers `None` for a reason no key names. Any
-            // `Link` minted around it would claim the ladder ended where the
-            // budget ran out, not where the answer was. `truncated` is the
-            // separate, non-poison record of the same event: a LIVE chase that
-            // truncates is not wrong, it is incomplete, so comparing a
-            // conclusion against it proves nothing either way.
-            state.poison();
-            state.settle_pending_reads(q);
-            state.low_cut = Taint::TRUNCATED;
-            // The LIVE counterpart of the poison above, and it has to be
-            // thread-local rather than a `QueryState` field: the cap counts
-            // frames across the whole THREAD, so it fires inside nested
-            // top-level queries (`symbol_return_type_stated`, the enrichment
-            // overlay) that carry a `QueryState` of their own. A per-state flag
-            // reads false for exactly the chases truncated deepest.
-            QUERY_REC_TRUNCATIONS.with(|c| c.set(c.get() + 1));
-            QUERY_REC_DEPTH_WARNED.with(|w| {
-                if !w.get() {
-                    w.set(true);
-                    log::warn!(
-                        "query_rec depth cap ({}) hit on attachment {:?} — returning \
-                         None, so this answer is silently incomplete. Further hits are \
-                         counted as `query_rec.depth_cap` (PERL_LSP_GHOST_STATS).",
-                        QUERY_REC_DEPTH_CAP,
-                        q.attachment,
-                    );
-                }
-            });
-            QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
-            return std::sync::Arc::new(no_answer(q));
-        }
         // The query's budget ran out: every frame still open answers what
         // it has, and no frame opens. Marked as the depth cap marks, so no
         // frame above is remembered past the query; the query's own answer
@@ -4246,7 +4186,6 @@ impl ReducerRegistry {
             state.poison();
             state.settle_pending_reads(q);
             state.low_cut = Taint::TRUNCATED;
-            QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
             return std::sync::Arc::new(no_answer(q));
         }
         let key = visited_key(bag, q);
@@ -4261,25 +4200,24 @@ impl ReducerRegistry {
             if state.short_keys.contains(&memo_key) {
                 state.short = true;
             }
-            QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
             return cached;
         }
         let fold_key = match fold_memo_probe(bag, q, &key, state) {
             Ok(cached) => {
-                QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
                 return cached;
             }
             Err(fold_key) => fold_key,
         };
         let cost_frame = crate::util::query_budget::open_frame();
         let cuts_before = crate::util::query_budget::cuts();
-        let depth_cuts_before = QUERY_REC_TRUNCATIONS.with(|c| c.get());
         crate::util::query_budget::charge_work(frame_window(bag, q).map_or_else(|| bag.witness_count(&q.attachment), |live| live.len()) as u64);
         // A cut closing at an open join is a loop's recurrence on itself
         // (`docs/adr/cfg-tier.md` §Loops).
         let joined = matches!(q.attachment, WitnessAttachment::Join { .. });
         let solved_mark = state.solved_inside.len();
         let framed = state.frame(Some(q), |s| &mut s.visited, &cycle_key(&key), |state, pos| {
+            let beneath_mark = state.beneath.len();
+            state.beneath.push(Vec::new());
             state.solved_marks.insert(pos, solved_mark);
             if joined {
                 state.open_joins.push(pos);
@@ -4307,7 +4245,19 @@ impl ReducerRegistry {
             // The frame keeps its name while its system is solved: a call
             // the solve dispatches that reaches this frame again names it,
             // a term of its own system, not a frame open above.
-            let name = state.frame_names.get(&pos).copied();
+            // A callable's frame whose value holds a frame open above is a
+            // call on that frame's cycle: it answers its own name, an
+            // unknown of the outer system, rather than inlining its body into
+            // every call that reaches it (a ring of N subs each calling the
+            // next C times otherwise unions ~N·C pending arms per call).
+            // Only a callable's frame: a variable's or place's frame named
+            // here splits a recursion entered with other binders into two
+            // (`loop_in_recursion` answers two μs, the inner one lossy).
+            let name = state.frame_names.get(&pos).copied().or_else(|| match &result {
+                ReducedValue::Type(t) => (q.attachment.answers_a_return() && super::solver::engine::holds_frame_open_above(u32::MAX, t))
+                    .then(|| state.frame_name(pos)),
+                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            });
             let result = match name {
                 Some(name) => {
                     let result = state.solve_frame_system(self, bag, name, result, q, false, frame_name(bag, q)).unwrap_or_else(|v| v);
@@ -4333,7 +4283,9 @@ impl ReducerRegistry {
                 v => v,
             };
             state.settle_invocant_read(q, &result);
-            crate::util::query_budget::charge_bytes(answer_bytes(&result));
+            state.beneath.truncate(beneath_mark + 1);
+            let beneath = state.beneath.pop().unwrap_or_default();
+            crate::util::query_budget::charge_bytes(answer_bytes(&result, &beneath));
             if joined {
                 state.open_joins.pop();
             }
@@ -4343,7 +4295,6 @@ impl ReducerRegistry {
         let Framed { value: result, effect, taint, cut, short } = match framed {
             Ok(framed) => framed,
             Err(at) => {
-                QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
                 // The question is its own recurrence here: no answer of
                 // its own to score the audited one against.
                 if fold_key.as_ref().is_some_and(|pending| pending.audited.is_some()) {
@@ -4386,8 +4337,7 @@ impl ReducerRegistry {
         let own_cut = state.whole_query
             && state.meter_root
             && state.path_len == 1
-            && crate::util::query_budget::cuts() != cuts_before
-            && QUERY_REC_TRUNCATIONS.with(|c| c.get()) == depth_cuts_before;
+            && crate::util::query_budget::cuts() != cuts_before;
         let result = match own_cut {
             true => std::sync::Arc::new(opened(q, (*result).clone())),
             false => result,
@@ -4421,7 +4371,6 @@ impl ReducerRegistry {
         state.note_holder(&result, || Holder::Answer(memo_key.clone()), || frame_name(bag, q));
         let stored = state.remembered_taint(taint, cut, CutEntry::Memo(memo_key.clone()));
         state.memo.insert(memo_key, (std::sync::Arc::clone(&result), effect, stored, node));
-        QUERY_REC_DEPTH.with(|c| c.set(c.get() - 1));
         result
     }
 
@@ -8098,10 +8047,12 @@ impl ReducerRegistry {
     /// nodes collapse onto (a C macro expansion) edges to itself.
     fn ends_walk(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, att: &WitnessAttachment, ask: EndsAsk) -> EndsWalk {
         let key = (bag as *const WitnessBag as usize, att.clone());
-        if state.ends_path.len() as u32 >= QUERY_REC_DEPTH_CAP {
-            crate::util::ghost_stats::count("expr_ends.depth_cap");
+        // The query's work budget bounds the walk, as it bounds `query_rec`.
+        if crate::util::query_budget::spent().is_some() {
+            crate::util::ghost_stats::count("expr_ends.budget_cut");
             return EndsWalk::Top;
         }
+        crate::util::query_budget::charge_work(1);
         // Reached again through a callee's own chase, which cuts its cycles
         // on the callee: no evidence here.
         if !state.ends_path.insert(key.clone()) {

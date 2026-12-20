@@ -111,11 +111,10 @@ fn a_cycle_with_a_base_case_comes_back() {
     }
 }
 
-/// Merge condition (3): a chase cut by the depth cap, and a call whose
-/// callee is an open set, both answer the top: they come back, whatever
-/// the cut-off end of the chain does.
+/// Merge condition (3): a chain of calls however long ends as its far end
+/// does, and a call whose callee is an open set answers the top.
 #[test]
-fn a_depth_cap_and_an_open_set_answer_the_top() {
+fn a_long_chain_ends_as_its_end_and_an_open_set_answers_the_top() {
     let mut src = String::new();
     for i in 0..600 {
         src.push_str(&format!("sub s{i} {{ s{}() }}\n", i + 1));
@@ -123,7 +122,7 @@ fn a_depth_cap_and_an_open_set_answer_the_top() {
     src.push_str("sub s600 { die 'x' }\nsub f {\nmy ($k, $o) = @_;\nmy $x = 1;\nif ($k) { $x = 'a'; s0() }\n$o->m();\nreturn $x;\n}\n");
     let fa = build_fa(&src);
     assert_eq!(ends_of(&fa, "s600"), Ends::UNWINDS);
-    assert!(ends_of(&fa, "s0").contains(Ends::COMPLETES), "a cap hit is no evidence, never no way of ending");
+    assert_eq!(ends_of(&fa, "s0"), Ends::UNWINDS, "600 calls deep, the chain still dies where its end does");
     let call = fa.refs().iter().find(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "m").expect("$o->m");
     let span = fa.witnesses.all().iter().find(|w| w.span.start == Point::new(604, 0) && matches!(w.attachment, WitnessAttachment::Expr(_)));
     let at = span.map(|w| w.attachment.clone()).unwrap_or(WitnessAttachment::Expr(call.span));
@@ -132,7 +131,7 @@ fn a_depth_cap_and_an_open_set_answer_the_top() {
 }
 
 /// Merge condition (4): an effect question always gets an effect answer:
-/// nothing stated, a cycle member and a capped chase alike.
+/// nothing stated and a cycle member alike.
 #[test]
 fn no_effect_question_answers_nothing() {
     let fa = build_fa("sub quiet { 1 + }\nsub a { b() }\nsub b { a() }\nsub f {\nmy ($k) = @_;\nmy $x = 1;\nif ($k) { $x = 'a'; a() }\nreturn $x;\n}\n");

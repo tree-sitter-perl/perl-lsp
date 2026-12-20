@@ -174,7 +174,7 @@ cannot be closed gets its residual named.
 Each of these is OPEN and small; take them or decline them with a
 reason, but do not leave them unlabelled:
 
-- `query_rec` 512-depth cap — seen again during the Phase-A probe.
+- `query_rec` 512-depth cap — retired: the query's work and bytes budgets bound a chase.
 - Merge the two index families (Tier 3, structural — likely its own
   arc, and Epic 11's ADR is asked to note the same debt from the
   closure side).

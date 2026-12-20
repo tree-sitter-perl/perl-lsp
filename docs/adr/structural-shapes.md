@@ -394,10 +394,11 @@ Three rules keep it one value however it was reached
   whichever it reaches first: a remembered answer that is the part is a
   holder, closed over before the pass.
 
-There is no size or depth bound on an answer. What bounds one chase is the
-depth of the chase itself (`QUERY_REC_DEPTH_CAP`): a chain of subs longer
-than it, asked from the top with nothing remembered, is answered as far as
-the chase went. `stress/shapes/` and `shape_stress_tests.rs` hold the
+There is no size or depth bound on an answer, and none on the depth of a
+chase: the stack grows (`with_stack_headroom`) and the query's work and
+bytes budgets (`docs/adr/answer-memo.md` §Query budgets) are what bound one
+chase. A chain of subs of any length, asked from the top with nothing
+remembered, is answered whole. `stress/shapes/` and `shape_stress_tests.rs` hold the
 adversarial cases (chains, diamonds, rings, growing loops, recursion through
 the index) to a wall, a work and a size bound.
 
