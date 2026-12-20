@@ -483,3 +483,8 @@ fn a_self_store_through_a_guard_step_is_a_recursion() {
     let got = got.expect("a value");
     assert!(got.to_string().contains("twig") && got.to_string().contains("RecVar"), "{got}");
 }
+
+#[test]
+fn an_escape_over_a_recursive_hash_settles() {
+    check("escape-over-mu", 0)
+}
