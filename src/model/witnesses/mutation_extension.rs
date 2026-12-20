@@ -368,6 +368,17 @@ fn extend_on_stack(
                     });
                     return true;
                 }
+                // Any key may be the one taken out.
+                WriteKey::AnyKey | WriteKey::AnyEntry if rest == [WriteKey::Remove] => {
+                    let mut changed = false;
+                    for (_, v) in keys.to_mut().iter_mut() {
+                        if let Some(held) = v.as_mut().filter(|h| !h.is_hoped()) {
+                            *held = held.clone().hoped(true);
+                            changed = true;
+                        }
+                    }
+                    return changed;
+                }
                 WriteKey::Clear if rest.is_empty() => {
                     let changed = !keys.is_empty() || key_rest.is_some();
                     *keys = crate::model::file_analysis::SharedKeys::new(Vec::new());
@@ -507,9 +518,20 @@ fn extend_on_stack(
                     open_rest(key_rest, order);
                     return true;
                 }
+                // Nothing names a place to take out.
+                WriteKey::Remove => return false,
                 _ => return open_shape(key_rest),
             };
+            if rest == [WriteKey::Remove] {
+                let Some(i) = keys.iter().position(|(name, _)| name == k) else { return false };
+                keys.to_mut().remove(i);
+                return true;
+            }
             let Some(i) = keys.iter().position(|(name, _)| name == k) else {
+                // A removal makes no level.
+                if WriteKey::removes(rest) {
+                    return false;
+                }
                 // An escape makes no key: what the rest may hold under it is
                 // what it may open.
                 if escapes(rest, vtype) {
@@ -551,6 +573,11 @@ fn extend_on_stack(
                     }
                 };
             }
+            // A slot taken out leaves the others at positions and a length
+            // no longer known, and undef where one was (the solver's rule).
+            if rest == [WriteKey::Remove] && matches!(first, WriteKey::Index(_) | WriteKey::AnyIndex | WriteKey::AnyEntry) {
+                return extend_in_place(shape, &[WriteKey::Insert], Some(&InferredType::Undef), false, order);
+            }
             if !rest.is_empty() {
                 // A position nothing names, with hops below: every slot may
                 // be the one written below, or the write lands past the end
@@ -572,7 +599,7 @@ fn extend_on_stack(
                 let (p, exact) = (seq.prefix().len(), seq.is_exact());
                 let at = match usize::try_from(*i) {
                     Ok(i) if i < p => i,
-                    Ok(_) if escapes(rest, vtype) => return false,
+                    Ok(_) if escapes(rest, vtype) || WriteKey::removes(rest) => return false,
                     Ok(i) if exact && i == p => {
                         seq.slots_mut().to_mut().push(Held::new(vivify(rest, vtype, false).unwrap_or(InferredType::Unknown)));
                         return true;
@@ -626,7 +653,7 @@ fn extend_on_stack(
                     true
                 }
                 // Laid on the place itself, above.
-                WriteKey::Merge | WriteKey::Default(_) | WriteKey::Admits(_) => false,
+                WriteKey::Merge | WriteKey::Default(_) | WriteKey::Admits(_) | WriteKey::Remove => false,
                 WriteKey::Append => {
                     let v = vtype.cloned().unwrap_or(InferredType::Unknown);
                     *seq = if seq.is_exact() {
@@ -1010,7 +1037,7 @@ fn open_shape(rest: &mut Option<KeyRest>) -> bool {
 /// lattice has one.
 pub(super) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool) -> Option<InferredType> {
     use crate::model::file_analysis::SharedKeys;
-    if escapes(hops, vtype) {
+    if escapes(hops, vtype) || WriteKey::removes(hops) {
         return None;
     }
     let Some((first, rest)) = hops.split_first() else { return vtype.cloned() };
@@ -1061,7 +1088,8 @@ pub(super) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
         | WriteKey::Insert
         | WriteKey::Merge
         | WriteKey::Reorder
-        | WriteKey::Default(_) => None,
+        | WriteKey::Default(_)
+        | WriteKey::Remove => None,
     }
 }
 

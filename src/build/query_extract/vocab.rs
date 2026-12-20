@@ -269,6 +269,10 @@ spelled! {
         /// the write initialises it, never overwrites it. The place's own
         /// `Place` capture makes it a write.
         Init = "init",
+        /// A place its write takes out of its container (php
+        /// `unset($a['k'])`, python `del d['k']`): its own `Place` capture
+        /// makes it a write, and this makes the write a `WriteKey::Remove`.
+        Remove = "remove",
         /// A name a write leaves bound to nothing (Python's `del x`): a
         /// read past it raises. It unbinds at its own token, or at the end
         /// of its match's `Lasts` node.
@@ -771,7 +775,8 @@ spelled! {
     /// at an end, `shift` / `pop` one off, `extend` by a list's values,
     /// `insert` at a computed position (with or without a value), `clear`
     /// every entry, `merge` a map's keys, `reorder` the values, `default`
-    /// the literal `key` to the value where the key is missing.
+    /// the literal `key` to the value where the key is missing, `remove`
+    /// the literal `key` (python's `d.pop('k')`).
     pub enum EditCap {
         Append = "append",
         Prepend = "prepend",
@@ -783,6 +788,7 @@ spelled! {
         Merge = "merge",
         Reorder = "reorder",
         Default = "default",
+        Remove = "remove",
         List = "list",
         Value = "value",
         Key = "key",
