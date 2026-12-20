@@ -360,3 +360,11 @@ fn a_key_handed_to_a_sub_is_written_only_by_a_sub_that_writes_its_arguments() {
     let puts = "sub put { $_[0] = 1; return } my %h; $h{k} = Bar->new; put($h{k}); return $h{k};";
     assert_eq!(returns(puts), Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))), "{puts}");
 }
+
+#[test]
+fn a_write_through_a_loop_alias_lands_what_it_wrote() {
+    let src = "my $x = Bar->new; for my $a ($x) { $a = Baz->new } return $x;";
+    assert_eq!(returns(src), Some(either("Bar", "Baz")), "{src}");
+    let topic = "my $x = Bar->new; $_ = Baz->new for $x; return $x;";
+    assert_eq!(returns(topic), Some(either("Bar", "Baz")), "{topic}");
+}
