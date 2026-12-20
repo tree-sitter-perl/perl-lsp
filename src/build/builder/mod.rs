@@ -664,6 +664,17 @@ struct Builder<'a> {
     /// and what it binds to: `assemble_joins` joins it as it joins a rebind.
     call_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Binding)>,
 
+    /// Each write a second name makes of a scalar (a reference taken to it,
+    /// a loop or `map`/`grep` alias of it written, a ternary target arm),
+    /// with the variable and what it binds to: joined as a call's write.
+    name_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Binding)>,
+    /// Each loop and `map`/`grep` pass whose alias is each element of its
+    /// list (`aliases.rs`).
+    element_aliases: Vec<aliases::ElementAlias<'a>>,
+    /// Each `\EXPR` met, laid once the walk has declared every name it
+    /// can reach (`\my $v` declares the name it refers to).
+    references: Vec<Node<'a>>,
+
     /// Each construct that binds a topic (`$_` in a `map`/`grep` pass or a
     /// loop with no variable, `$a`/`$b` in a `sort` block), with where its
     /// pass starts: the topic is rebound there and restored where the
