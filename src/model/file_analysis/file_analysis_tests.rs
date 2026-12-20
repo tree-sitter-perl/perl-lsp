@@ -4612,3 +4612,15 @@ fn a_vivified_scalar_stays_a_container_past_its_block() {
     let t = fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point { row: 3, column: 13 }), None);
     assert_eq!(t.as_ref().map(format_type_shape).as_deref(), Some("{  }"));
 }
+
+/// Closing a name group and then a place group drops each one's own copy
+/// escape and no other write: the push below once vanished because the
+/// second group's escape was found by a position the first group's
+/// removal had shifted. Perl 5 (run offline) leaves `%h` as `{k=>1,n=>[1]}`.
+#[test]
+fn closing_alias_groups_drops_only_their_own_escapes() {
+    let src = "sub t {\n    my $x; my $q = $x;\n    my %y; my $u = $y{a};\n    my %h = (k => 1);\n    push @{$h{n}}, 1;\n    my $p = %h;\n}\n";
+    let fa = build_fa_from_source(src);
+    let t = fa.inferred_type_via_bag_ctx("%h", crate::model::witnesses::ReadPoint::position(Point { row: 5, column: 13 }), None);
+    assert_eq!(t.as_ref().map(format_type_shape).unwrap_or_default(), "{ k: Numeric, n: Sequence<Numeric> }");
+}
