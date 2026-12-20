@@ -1340,6 +1340,42 @@ fn bodies_around(
     out
 }
 
+/// Where a stored place (one code this run does not follow may set: a
+/// package variable, a module's global, a static) may change under one
+/// callable that reads it: on entry, when it has one (whatever ran before
+/// it), and at each untraced site (`sites`: the callable's own, sorted by
+/// start, each with the span of the innermost scope holding it). A site
+/// the last point laid holds over adds nothing unless a write the callable
+/// traces (`written`) lands between the two.
+pub fn untraced_points(entry: Option<Span>, sites: &[(Span, Span)], written: &[Point]) -> Vec<UntracedAt> {
+    let mut out = Vec::new();
+    let mut last: Option<(Point, Span)> = None;
+    if let Some(body) = entry {
+        out.push(UntracedAt::Entry);
+        last = Some((body.start, body));
+    }
+    for (i, &(site, holds)) in sites.iter().enumerate() {
+        let at = site.start;
+        if let Some((prev, held)) = last {
+            let covered = held.start <= at && site.end <= held.end;
+            if covered && !written.iter().any(|w| prev < *w && *w < at) {
+                continue;
+            }
+        }
+        out.push(UntracedAt::Site(i));
+        last = Some((at, holds));
+    }
+    out
+}
+
+/// A point `untraced_points` lays a write at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UntracedAt {
+    Entry,
+    /// The index of the site in the slice handed in.
+    Site(usize),
+}
+
 /// What later-running bodies make of the variables of the code around them
 /// (`docs/adr/cfg-tier.md` §Later-running bodies).
 ///
@@ -1640,6 +1676,7 @@ impl super::FileAnalysis {
         place_cut: Option<&super::PlaceDisturbanceIndex>,
         stores: Vec<MemberStore>,
         parts: &[PartWrite],
+        untraced: &[UntracedWrite],
     ) {
         use super::{Binding, Place};
         use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
@@ -1688,7 +1725,7 @@ impl super::FileAnalysis {
         // arm's value is the place at its end, its deltas laid over what
         // came in. An arm ending where the write lands (`x = a if c else b`'s
         // `b`) is part of the value written, not around the write.
-        let rows: Vec<PartWrite> = self
+        let mut rows: Vec<PartWrite> = self
             .flow_edges
             .iter()
             .map(|fe| PartWrite {
@@ -1714,6 +1751,10 @@ impl super::FileAnalysis {
             })
             .collect();
         debug_assert!(whole <= rows.len());
+        // A write laid on a stored variable joins it past the constructs
+        // holding it, as a rebind does; it is no body's write to the
+        // variable, so later-running bodies take none of it.
+        rows.extend(untraced.iter().filter_map(|w| Some(PartWrite { name: w.name.clone()?, scope: w.scope, at: w.lands, token: w.of })));
         // The Perl builder makes these regions as it lowers them.
         self.witnesses.confine_writes(&confined_writes(&self.scopes, self.symbols(), &view.bodies, &writes));
         for w in body_joins(&self.scopes, self.symbols(), &view.bodies, self.refs(), &writes) {
@@ -1790,7 +1831,7 @@ impl super::FileAnalysis {
         for (of, place, payload) in &guards.untaken {
             proofs.entry(*of).or_default().push((place, payload));
         }
-        let rebinds = self.rebind_index();
+        let rebinds = self.rebind_index_with(untraced);
         let mut regions: Vec<Witness> = Vec::new();
         let mut seen: HashSet<(Span, &Place)> = HashSet::new();
         for (of, place, scope) in &guards.seeds {
@@ -2086,7 +2127,147 @@ struct WriteSite<'p> {
     writes: Writes<'p>,
 }
 
+/// A write `FileAnalysis::lay_untraced_writes` laid on a stored variable.
+#[derive(Debug, Clone)]
+pub struct UntracedWrite {
+    pub place: super::Place,
+    /// The name the write joins under, for a variable a name binds; a
+    /// static member is named through its class.
+    pub name: Option<String>,
+    pub scope: super::ScopeId,
+    /// What the write stands for: the callable's body, or the call.
+    pub of: Span,
+    pub lands: Point,
+}
+
 impl super::FileAnalysis {
+    /// A stored variable (`Symbol::is_stored`) holds what it held or
+    /// anything past the entry of each callable that reads it and past each
+    /// call there (`untraced_points`); a write the callable follows still
+    /// replaces what came before. Each write is laid as a weak one: a
+    /// `Writes` join of the value as it stood and the top. A pack has no
+    /// list of calls known to write nothing, so every call is untraced; the
+    /// file's top level, which runs once from the top before anything that
+    /// loads the file can reach in, keeps what it writes past its calls
+    /// (every `c()` and `print()` would open it otherwise).
+    // TODO(pack-pure-calls): once a pack states which calls write nothing,
+    // the top level opens past the rest, as Perl's does. Owner: this rule's
+    // follow-up on the stack.
+    // TODO(closed-stored-reads): a stored variable stays closed past these
+    // points once the whole program vouches for every file naming it.
+    // Owner: the whole-program epic.
+    pub(crate) fn lay_untraced_writes(&mut self, bodies: &[CallableBody]) -> Vec<UntracedWrite> {
+        use super::{Binding, Place};
+        use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment as WA, WitnessPayload as WP, WitnessSource};
+        let stored: HashSet<super::SymbolId> = self.symbols().iter().filter(|s| self.is_stored(s)).map(|s| s.id).collect();
+        if stored.is_empty() {
+            return Vec::new();
+        }
+        let readable: Vec<Span> = bodies.iter().filter(|b| b.readable).map(|b| b.span).collect();
+        let body_of = |s: Span| readable.iter().copied().filter(|b| contains(*b, s)).min_by_key(|b| (std::cmp::Reverse(b.start), b.end));
+        let key = |s: Span| ((s.start.row, s.start.column), (s.end.row, s.end.column));
+        let mut reads: std::collections::BTreeSet<(super::SymbolId, ((usize, usize), (usize, usize)))> = Default::default();
+        let mut calls: Vec<(Span, Span)> = Vec::new();
+        let top = WP::InferredType(super::InferredType::Unknown);
+        let source = || WitnessSource::Builder("untraced_write".into());
+        let mut minted: Vec<Witness> = Vec::new();
+        for w in self.witnesses.all() {
+            // A static member is read through its class, as a member, from
+            // any code that names the class: past whatever ran before.
+            if let (WA::Member { .. }, WP::Edge(WA::Place(p))) = (&w.attachment, &w.payload) {
+                if matches!(p.root, Binding::Lexical(sid) if stored.contains(&sid)) && p.path.is_empty() {
+                    minted.push(Witness { attachment: w.attachment.clone(), source: source(), payload: top.clone(), span: w.span });
+                }
+                continue;
+            }
+            if let (WA::Expr(at), WP::Invoke { .. }) = (&w.attachment, &w.payload) {
+                if let Some(body) = body_of(*at) {
+                    calls.push((*at, body));
+                }
+            }
+        }
+        for r in self.refs().iter() {
+            if !matches!(r.kind, super::RefKind::Variable | super::RefKind::ContainerAccess) || !matches!(r.access, super::AccessKind::Read) {
+                continue;
+            }
+            if let (Some(sid), Some(body)) = (r.resolved_symbol(), body_of(r.span)) {
+                if stored.contains(&sid) {
+                    reads.insert((sid, key(body)));
+                }
+            }
+        }
+        calls.sort_by_key(|(c, _)| key(*c));
+        calls.dedup();
+        // The traced writes to each stored variable, with the right side
+        // each stores: a call there runs before the store lands, so the
+        // store replaces whatever the call did.
+        let mut traced: HashMap<super::SymbolId, Vec<(Point, Span)>> = HashMap::new();
+        for fe in &self.flow_edges {
+            if let (Binding::Lexical(sid), _) = self.variable_binding_of(&fe.target_name, fe.target_at, fe.target_scope) {
+                if stored.contains(&sid) {
+                    traced.entry(sid).or_default().push((fe.target_at, fe.source));
+                }
+            }
+        }
+        let mut laid: Vec<UntracedWrite> = Vec::new();
+        for (sid, (bs, be)) in reads {
+            let body = Span { start: Point::new(bs.0, bs.1), end: Point::new(be.0, be.1) };
+            let sym = &self.symbols[sid.0 as usize];
+            let written: Vec<Point> =
+                traced.get(&sid).into_iter().flatten().map(|(at, _)| *at).filter(|at| contains(body, Span { start: *at, end: *at })).collect();
+            let own: Vec<(Span, Span)> = calls
+                .iter()
+                .filter(|&&(c, b)| b == body && !traced.get(&sid).is_some_and(|ws| ws.iter().any(|(_, right)| contains(*right, c))))
+                .map(|&(c, _)| (c, self.scope_at(c.start).map_or(body, |s| self.scopes[s.0 as usize].span)))
+                .collect();
+            // The entry is read where the callable is named, ahead of its
+            // body: a read where the write lands would read the write itself.
+            let named = self.callable_named_at(body);
+            // A write in the body the variable is bound in (a static local)
+            // stands where it lands, as any write there does; one in a body
+            // the variable is bound outside holds over the rest of it.
+            let ranged = !contains(body, sym.span);
+            let place = Place::variable(Binding::Lexical(sid));
+            let whole = WA::Place(Box::new(place.clone()));
+            for at in untraced_points(named.map(|_| body), &own, &written) {
+                // The entry's join is named by an empty span where the body
+                // starts: the body's own span names the join of its writes.
+                let (of, read, lands) = match at {
+                    UntracedAt::Entry => (Span { start: body.start, end: body.start }, named.unwrap_or(body.start), body.start),
+                    UntracedAt::Site(k) => (own[k].0, own[k].0.start, own[k].0.end),
+                };
+                if read >= lands {
+                    continue;
+                }
+                let join = WA::Join { place: Box::new(place.clone()), of, role: JoinRole::Writes };
+                let point = |p: Point| Span { start: p, end: p };
+                let stands = Span { start: lands, end: if ranged { body.end } else { lands } };
+                for (attachment, payload, span) in [
+                    (join.clone(), WP::Edge(whole.clone()), point(read)),
+                    (join.clone(), top.clone(), point(lands)),
+                    (whole.clone(), WP::Reset, stands),
+                    (whole.clone(), WP::Edge(join), stands),
+                ] {
+                    minted.push(Witness { attachment, source: source(), payload, span });
+                }
+                let scope = self.scope_at(lands).unwrap_or(sym.scope);
+                let name = (sym.kind == super::SymKind::Variable).then(|| sym.name.clone());
+                laid.push(UntracedWrite { place: place.clone(), name, scope, of, lands });
+            }
+        }
+        for w in minted {
+            self.witnesses.push(w);
+        }
+        laid
+    }
+
+    /// Where the callable whose body is `body` is named: ahead of the body.
+    fn callable_named_at(&self, body: Span) -> Option<Point> {
+        let sid = self.callable_of_body(body)?;
+        let at = self.symbols[sid.0 as usize].span.start;
+        (at < body.start).then_some(at)
+    }
+
     /// The callable whose body `body` is: the narrowest callable scope
     /// holding it that names its owner.
     fn callable_of_body(&self, body: Span) -> Option<super::SymbolId> {
