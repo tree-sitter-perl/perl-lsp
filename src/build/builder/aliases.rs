@@ -354,11 +354,19 @@ impl<'a> Builder<'a> {
 
 /// A place a second name reaches: a scalar itself, or a part below a
 /// variable (an element, every element of an array, every value of a hash).
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum NamedPlace {
     /// The scalar as written, and where: a name declared in place
     /// (`\my $v`) binds from its own token on.
     Whole(String, tree_sitter::Point),
     Part { var_text: String, key: WriteKey, path: Vec<WriteKey> },
+}
+
+/// A second name of the places `operand` hands on that the file stops
+/// following at `site`: a reference taken (`\$x`).
+pub(super) struct Escape<'a> {
+    pub(super) operand: Node<'a>,
+    pub(super) site: Node<'a>,
 }
 
 /// A loop or a `map`/`grep` pass whose variable or topic `name` is, in
@@ -609,7 +617,108 @@ impl<'a> Builder<'a> {
             for place in self.named_places(operand) {
                 self.lay_second_name_write(place, node, &top, None);
             }
+            self.escapes.push(Escape { operand, site: node });
         }
+    }
+
+    /// A place whose second name the file stops following holds what it
+    /// held or anything past each later write the file cannot trace: a
+    /// call into code (a sub may run whatever holds the name) and a write
+    /// through a reference (`$$r = …`, which may be that name). Later is
+    /// past the escape in the place's own callable, or anywhere in a loop
+    /// that holds both, where the next pass runs it after. A write the
+    /// file follows (`$x = 1`) still replaces what came before; one of
+    /// these laid past it opens the place again.
+    pub(super) fn lay_untraced_writes(&mut self) {
+        use crate::model::witnesses::WitnessPayload;
+        let mut escapes = std::mem::take(&mut self.escapes);
+        if escapes.is_empty() {
+            return;
+        }
+        escapes.sort_by_key(|e| e.site.start_byte());
+        let sites = self.untraced_write_sites();
+        let loops: Vec<Node<'a>> = self
+            .syntax
+            .file_nodes_of_kind(&[
+                Kind::ForStatement,
+                Kind::CstyleForStatement,
+                Kind::LoopStatement,
+                Kind::PostfixForExpression,
+                Kind::PostfixLoopExpression,
+                Kind::MapGrepExpression,
+            ])
+            .into_iter()
+            .map(|n| n.ts())
+            .collect();
+        let holds = |outer: Node<'a>, inner: Node<'a>| outer.start_byte() <= inner.start_byte() && inner.end_byte() <= outer.end_byte();
+        let top = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        let mut laid: std::collections::HashSet<(NamedPlace, usize, usize)> = std::collections::HashSet::new();
+        for escape in escapes {
+            for place in self.named_places(escape.operand) {
+                let (home, named) = match &place {
+                    NamedPlace::Whole(var_text, named) => {
+                        let binding = self.binding_key_in(var_text, *named, self.scope_at_point(*named));
+                        (self.home_of(&binding, self.scope_at_point(*named)), *named)
+                    }
+                    NamedPlace::Part { var_text, .. } => {
+                        let at = escape.site.start_position();
+                        (self.binding_of(var_text, at, self.scope_at_point(at)).1, at)
+                    }
+                };
+                let home_span = self.scopes[home.0 as usize].span;
+                let callable = self.enclosing_callable(named);
+                let in_loop = |u: Node<'a>| loops.iter().any(|l| holds(*l, u) && holds(*l, escape.site) && home_span.start <= l.start_position() && l.end_position() <= home_span.end);
+                for &u in &sites {
+                    let later = u.end_byte() > escape.site.end_byte() || in_loop(u);
+                    let reaches = home_span.start <= u.start_position() && u.end_position() <= home_span.end && self.enclosing_callable(u.start_position()) == callable;
+                    if !later || !reaches || !laid.insert((place.clone(), u.start_byte(), u.end_byte())) {
+                        continue;
+                    }
+                    self.lay_second_name_write(place.clone(), u, &top, None);
+                }
+            }
+        }
+    }
+
+    /// Every write the file cannot trace to a place: a call into code that
+    /// is not a builtin's, and a write through a scalar reference.
+    fn untraced_write_sites(&self) -> Vec<Node<'a>> {
+        let mut out = Vec::new();
+        for call in self.syntax.file_nodes_of_kind(&[
+            Kind::FunctionCallExpression,
+            Kind::AmbiguousFunctionCallExpression,
+            Kind::MethodCallExpression,
+            Kind::CoderefCallExpression,
+        ]) {
+            let call = call.ts();
+            let builtin = match call.kind_of() {
+                Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => call
+                    .field(Field::Function)
+                    .and_then(|f| f.utf8_text(self.source).ok())
+                    .is_some_and(crate::model::builtins::is_builtin),
+                _ => false,
+            };
+            // A callee whose contract a library declares writes nothing.
+            if builtin || super::narrowing::recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some() {
+                continue;
+            }
+            out.push(call);
+        }
+        let through_reference = |n: Node<'a>| n.is(Kind::ScalarDerefExpression) || n.is(Kind::Scalar) && crate::cst::deref_operand_expr(n).is_some();
+        for write in self.syntax.file_nodes_of_kind(&[Kind::AssignmentExpression, Kind::PostincExpression, Kind::PreincExpression]) {
+            let write = write.ts();
+            let Some(target) = write.field(Field::Left).or_else(|| crate::cst::scalar_edit_target(write)) else { continue };
+            let mut stack = vec![target];
+            while let Some(t) = stack.pop() {
+                if crate::cst::is_list_literal(t) {
+                    stack.extend(crate::cst::list_elements(t));
+                } else if through_reference(t) {
+                    out.push(write);
+                    break;
+                }
+            }
+        }
+        out
     }
 
     /// `(c ? $x : $o) = v`: each arm the write may land in holds what it
