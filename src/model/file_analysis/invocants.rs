@@ -477,7 +477,7 @@ impl FileAnalysis {
     /// Resolve every member access before `r` in source order inside one memo
     /// pass, so each link of a long chain is one hop past an answer the pass
     /// holds; asked cold, a late link chases the whole chain and stops at the
-    /// registry's depth cap. The returned scopes keep that pass open while
+    /// query's work budget. The returned scopes keep that pass open while
     /// the caller asks `r` again.
     /// TODO(chain-depth-cap): the solver answering a chain at any depth makes
     /// this warm-up unnecessary (owner: solver thread).
