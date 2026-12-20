@@ -506,33 +506,41 @@ impl<'a> Builder<'a> {
         if aliases.is_empty() {
             return;
         }
-        let mut sites: std::collections::HashMap<Binding, Vec<Node<'a>>> = std::collections::HashMap::new();
+        // Each write of a name, and whether the file follows what it wrote:
+        // an assignment does; a call or a second name handed it writes
+        // what it held or anything.
+        let mut sites: std::collections::HashMap<Binding, Vec<(Node<'a>, bool)>> = std::collections::HashMap::new();
         for (node, var) in self.variable_write_sites() {
             let at = crate::cst::assignment_write_point(node);
             let binding = self.binding_key_in(&var, at, self.scope_at_point(node.start_position()));
-            sites.entry(binding).or_default().push(node);
+            sites.entry(binding).or_default().push((node, true));
         }
         for (node, _, binding) in self.call_writes.iter().chain(self.name_writes.iter()) {
-            sites.entry(binding.clone()).or_default().push(*node);
+            sites.entry(binding.clone()).or_default().push((*node, false));
         }
         let topic_edits = self.topic_edit_sites();
+        let top = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
         for alias in aliases {
             let at = alias.region.start_position();
             let binding = self.binding_key_in(&alias.name, at, self.scope_at_point(at));
             let within = |n: &Node<'a>| alias.region.start_byte() <= n.start_byte() && n.end_byte() <= alias.region.end_byte();
-            let mut written: Vec<Node<'a>> = sites.get(&binding).into_iter().flatten().copied().filter(within).collect();
+            let mut written: Vec<(Node<'a>, bool)> = sites.get(&binding).into_iter().flatten().copied().filter(|(n, _)| within(n)).collect();
             if alias.name == crate::model::conventions::TOPIC_VARIABLE {
-                written.extend(topic_edits.iter().copied().filter(within));
+                written.extend(topic_edits.iter().copied().filter(within).map(|n| (n, false)));
             }
             if written.is_empty() {
                 continue;
             }
-            // What the alias holds once the write is done is what each place
-            // it names now holds, however it was written.
+            // A followed write leaves each place the alias names holding
+            // what the alias holds once written. An untraced one leaves the
+            // alias holding the element or anything, which is the top laid
+            // weakly over the place: the same answer without a read of the
+            // alias at every such site.
             let held = WitnessPayload::Edge(WitnessAttachment::Place(Box::new(Place::variable(binding.clone()))));
-            for site in written {
+            for (site, followed) in written {
+                let value = if followed { &held } else { &top };
                 for place in self.named_places(alias.list) {
-                    self.lay_second_name_write(place, site, &held, None);
+                    self.lay_second_name_write(place, site, value, None);
                 }
             }
         }
