@@ -70,7 +70,8 @@ run_case() {
         local rc=$?
         local secs=$(echo "$(date +%s.%N) - $start" | bc)
         local leaks=$(grep -c 'lattice.pass_name_outlived_pass' "$work/err")
-        local capped=$(grep -c 'query_rec.depth_cap' "$work/err")
+        # Chases the work budget cut short.
+        local cuts=$(work_in "$work/ghost.json" budget.cut. | cut -d' ' -f1)
         # Work under the counter, then frame/join recurrence passes; empty when the run died.
         local hops= passes=- base=
         read -r hops passes < <(work_in "$work/ghost.json" "$counter")
@@ -87,8 +88,8 @@ run_case() {
         elif [ "$rc" -ge 2 ] || [ "$leaks" != 0 ]; then ok=FAIL; fail=1
         elif [ -n "$max" ] && { [ "$net" = - ] || [ "$net" -gt "$max" ]; }; then ok=OVER; fail=1
         fi
-        printf '%-12s %-12s %6.2fs rc=%s leaks=%s depth-cap=%s work=%s max=%s passes=%s %s\n' \
-            "$name" "$verb" "$secs" "$rc" "$leaks" "$capped" "$net" "${max:--}" "$passes" "$ok"
+        printf '%-12s %-12s %6.2fs rc=%s leaks=%s cuts=%s work=%s max=%s passes=%s %s\n' \
+            "$name" "$verb" "$secs" "$rc" "$leaks" "${cuts:--}" "$net" "${max:--}" "$passes" "$ok"
     done
 }
 

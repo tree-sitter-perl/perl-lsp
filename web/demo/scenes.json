@@ -19,7 +19,9 @@
       {"id":"flow-redundant","title":"A guard that cannot fail","note":"new() always returns a cart, so `defined $cart` is flagged as redundant.","file":"flow.pl","on":"defined $cart","offset":9,"action":"hover","expect":{"text":"this guard is redundant"}},
       {"id":"flow-closure","title":"A closure runs later","note":"$item is set to undef after the closure is made, so inside it the guard is not taken as proof: it may be undef by the time the closure runs.","file":"flow.pl","on":"{ $item->name }","offset":3,"action":"hover","expect":{"text":"type: Maybe<Shop::Item>"}},
       {"id":"flow-try","title":"try / catch","note":"Assigned in try, untouched in catch, where it is still the undef it was declared with: the two ways out are joined.","file":"flow.pl","on":"return $item;","nth":1,"offset":8,"action":"hover","expect":{"text":"type: Maybe<Shop::Item>"}},
-      {"id":"flow-deref","title":"The wrong kind of reference","note":"ref() proved an array; a hash deref on the next line would die at runtime.","file":"flow.pl","on":"$input->{count}","offset":9,"action":"hover","expect":{"text":"hash deref dies at runtime"}}
+      {"id":"flow-deref","title":"The wrong kind of reference","note":"ref() proved an array; a hash deref on the next line would die at runtime.","file":"flow.pl","on":"$input->{count}","offset":9,"action":"hover","expect":{"text":"hash deref dies at runtime"}},
+      {"id":"flow-cond-assign","title":"Assigning in the test","note":"parse() may give undef, but inside `if (my $parsed = ...)` the assignment was true, so $parsed is an item.","file":"flow.pl","on":"$parsed->name","action":"hover","expect":{"text":"type: Shop::Item"}},
+      {"id":"flow-eval","title":"eval","note":"If the block dies, eval gives undef: $made may be undef even though new() always returns an item.","file":"flow.pl","on":"$made = ","action":"hover","expect":{"text":"type: Maybe<Shop::Item>"}}
     ] },
     { "group": "Unions, shapes and named arguments", "scenes": [
       {"id":"union","title":"One of two classes","note":"pick_discount() returns a Percent on one path and a Fixed on the other.","file":"shapes.pl","on":"$discount = ","action":"hover","expect":{"text":"Shop::Discount::Fixed|Shop::Discount::Percent"}},
@@ -35,7 +37,12 @@
       {"id":"tuple-sub","title":"The list as a type","note":"The sub itself returns a sequence of a number and a string.","file":"shapes.pl","on":"->quote","offset":3,"action":"hover","expect":{"text":"returns: Sequence"}},
       {"id":"rec-shape","title":"A shape that holds itself","note":"entry() puts the next entry under next, so the list's type names itself: next holds what entry() returns.","file":"lib/Shop/Backlog.pm","on":"$head = ","action":"hover","expect":{"text":"next: entry()"}},
       {"id":"rec-complete","title":"Keys, one entry along","note":"Past ->{next} the value is an entry again, and its keys complete.","file":"lib/Shop/Backlog.pm","on":"{attempts}++","action":"complete","expect":{"text":"order"}},
-      {"id":"rec-def","title":"A key, two entries along","note":"order is read two entries down the list and still goes to the key entry() wrote.","file":"lib/Shop/Backlog.pm","on":"{order};","action":"definition","expect":{"lands":["lib/Shop/Backlog.pm","order    => $self"]}}
+      {"id":"rec-def","title":"A key, two entries along","note":"order is read two entries down the list and still goes to the key entry() wrote.","file":"lib/Shop/Backlog.pm","on":"{order};","action":"definition","expect":{"lands":["lib/Shop/Backlog.pm","order    => $self"]}},
+      {"id":"alias","title":"Two names, one hash","note":"$gift is the hash under options, so the note written through it is in %order too.","file":"shapes.pl","on":"$order{options}{wrap}","action":"hover","expect":{"text":"note: Hopefully<String>"}},
+      {"id":"escape","title":"A hash handed away","note":"A callback nobody can see got a reference to %seen, so its keys may have changed: tea may be gone, and there may be others.","file":"shapes.pl","on":"$seen{tea}, ","action":"hover","expect":{"text":"{ tea: Hopefully<Numeric|…>, … }"}},
+      {"id":"mutual","title":"Two subs that call each other","note":"ping() and pong() only ever end in ping's Fixed; the two are solved together.","file":"shapes.pl","on":"$bounced = ","action":"hover","expect":{"text":"type: Shop::Discount::Fixed"}},
+      {"id":"clone","title":"Returns its own class","note":"clone() builds ref($self)->new: whatever class it is called on, not just Shop::Discount.","file":"lib/Shop/Discount.pm","on":"sub clone","offset":4,"action":"hover","expect":{"text":"the receiver's class (Self)"}},
+      {"id":"clone-call","title":"…so a Percent's copy is a Percent","note":"Called on a Percent, clone() gives a Percent.","file":"shapes.pl","on":"$twin = ","action":"hover","expect":{"text":"type: Shop::Discount::Percent"}}
     ] },
     { "group": "Lists", "scenes": [
       {"id":"list-push","title":"A list push fills","note":"Each push adds an item, so @basket is a list of Shop::Item.","file":"lists.pl","on":"@basket) {","action":"hover","expect":{"text":"Shop::Item"}},
@@ -45,6 +52,12 @@
       {"id":"list-shift","title":"shift takes the first one","note":"shift gives the element it takes off the front.","file":"lists.pl","on":"$next = ","action":"hover","expect":{"text":"type: Shop::Item"}},
       {"id":"list-count","title":"A list as one value","note":"Read where one value is asked, a list is how many it holds.","file":"lists.pl","on":"$left = ","action":"hover","expect":{"text":"type: Numeric"}},
       {"id":"list-tuple","title":"Each in its place","note":"@receipt holds a string, then an item. shift takes the string and pop the item.","file":"lists.pl","on":"$pot ","action":"hover","expect":{"text":"type: Shop::Item"}},
+      {"id":"list-want","title":"Asked for a list or one value","note":"stock() checks wantarray: a list of items for a list, their count for one value.","file":"lists.pl","on":"sub stock","offset":4,"action":"hover","expect":{"text":"returns: Numeric|Sequence<Shop::Item>"}},
+      {"id":"list-want-list","title":"Called for a list","note":"my ($tea) = asks for a list, so $tea is the first item.","file":"lists.pl","on":"$tea) = ","action":"hover","expect":{"text":"type: Shop::Item"}},
+      {"id":"list-want-scalar","title":"Called for one value","note":"The same call, asked for one value: the count.","file":"lists.pl","on":"$in_stock = ","action":"hover","expect":{"text":"type: Numeric"}},
+      {"id":"list-sort","title":"sort's $a and $b","note":"They are elements of the list being sorted, so price() resolves.","file":"lists.pl","on":"$a->price","action":"hover","expect":{"text":"type: Shop::Item"}},
+      {"id":"list-pairs","title":"A key and its value","note":"for my ($sku, $on_shelf) walks the hash two at a time; the value is an item.","file":"lists.pl","on":"$on_shelf->name","action":"hover","expect":{"text":"type: Shop::Item"}},
+      {"id":"list-layout","title":"Two lists, one layout","note":"Both branches build a string, then an item, so the join keeps each in its place and $pick[1] is an item.","file":"lists.pl","on":"@pick = ","action":"hover","expect":{"text":"type: Sequence<String, Shop::Item>"}},
       {"id":"list-dbic","title":"Every row of a relationship","note":"all() returns the reviews, so the loop variable is a review row.","file":"catalog.pl","on":"$review->body","action":"hover","expect":{"text":"type: Shop::Schema::Result::Review"}}
     ] },
     { "group": "Navigation", "scenes": [
