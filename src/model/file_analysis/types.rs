@@ -234,6 +234,10 @@ impl<T> Drop for Shared<T> {
 }
 
 pub type SharedKeys = Shared<(String, Option<Held>)>;
+
+/// What [`InferredType::holds_never_part`] found of each shared list it
+/// walked, by the list and the layout it was read through.
+type NeverParts = std::collections::HashMap<(usize, u32, u32), bool, crate::model::witnesses::FixedState>;
 pub type SharedSeq = Shared<Held>;
 
 /// Whether a container is its values spread into a list (`@a`, `%h`,
@@ -1964,38 +1968,39 @@ impl InferredType {
     /// it as it drops `Never`. A slot that may be missing, a key past the
     /// named ones and a repeated group may hold nothing.
     pub fn holds_never_part(&self) -> bool {
-        self.never_part().is_some()
+        self.never_part_in(&mut Default::default())
     }
 
-    /// The `Never` a container that holds a never part holds
-    /// ([`Self::holds_never_part`]). As deep as the value, so each level
-    /// grows the stack it needs.
-    fn never_part(&self) -> Option<&InferredType> {
-        with_stack_headroom(|| self.never_part_here())
-    }
-
-    fn never_part_here(&self) -> Option<&InferredType> {
-        fn strict(h: &Held) -> Option<&InferredType> {
-            if h.is_hoped() {
-                return None;
-            }
-            match h.term() {
-                t if t.is_never() => Some(t),
-                t => t.never_part(),
-            }
+    /// [`Self::holds_never_part`], each shared list's answer found once per
+    /// walk: a shape that holds one list under two keys would otherwise be
+    /// walked once per path, twice per level. A list is its slots under a
+    /// layout, so a list's answer is kept under the layout it was read
+    /// through.
+    fn never_part_in(&self, seen: &mut NeverParts) -> bool {
+        fn strict(h: &Held, seen: &mut NeverParts) -> bool {
+            !h.is_hoped() && (h.term().is_never() || h.term().never_part_in(seen))
         }
-        match self {
-            InferredType::HashWithKeys { keys, .. } => keys.iter().find_map(|(_, v)| v.as_ref().and_then(strict)),
-            InferredType::Sequence(s) => s.prefix().iter().chain(s.suffix()).find_map(strict),
-            InferredType::Union(arms) => {
-                let mut never = None;
-                for a in arms.iter() {
-                    never = Some(a.never_part()?);
-                }
-                never
+        fn once(nests: bool, list: (usize, u32, u32), seen: &mut NeverParts, find: impl FnOnce(&mut NeverParts) -> bool) -> bool {
+            if !nests {
+                return find(seen);
             }
-            _ => None,
+            if let Some(&known) = seen.get(&list) {
+                return known;
+            }
+            let found = find(seen);
+            seen.insert(list, found);
+            found
         }
+        with_stack_headroom(|| match self {
+            InferredType::HashWithKeys { keys, .. } => once(keys.nests(), (keys.addr(), 0, 0), seen, |seen| {
+                keys.iter().any(|(_, v)| v.as_ref().is_some_and(|v| strict(v, seen)))
+            }),
+            InferredType::Sequence(s) => once(s.slots().nests(), (s.slots().addr(), s.rest, s.suffix), seen, |seen| {
+                s.prefix().iter().chain(s.suffix()).any(|v| strict(v, seen))
+            }),
+            InferredType::Union(arms) => arms.iter().all(|a| a.never_part_in(seen)),
+            _ => false,
+        })
     }
 
     /// This container with each part it needs that holds `Never` marked as
@@ -2854,11 +2859,11 @@ fn join_exact(
     trace: &mut dyn FnMut(&dyn Fn() -> Widening),
 ) -> InferredType {
     // A container holding a never part is never (`holds_never_part`).
-    match (a.never_part(), b.never_part()) {
-        (Some(never), Some(_)) => return never.clone(),
-        (Some(_), None) => return b.clone(),
-        (None, Some(_)) => return a.clone(),
-        (None, None) => {}
+    match (a.holds_never_part(), b.holds_never_part()) {
+        (true, true) => return InferredType::Never,
+        (true, false) => return b.clone(),
+        (false, true) => return a.clone(),
+        (false, false) => {}
     }
     if a == b {
         return a.clone();
