@@ -36,6 +36,22 @@ impl FileAnalysis {
         method_fallback
     }
 
+    /// A variable whose value outlives one run of the code that reads it,
+    /// so code this run does not follow may set it: one another file names
+    /// (`is_linkage_visible`: a module's global, a file-scope variable) or
+    /// a static one (a class's static property, a function's static
+    /// local). A constant is set once, where it is declared.
+    pub fn is_stored(&self, sym: &Symbol) -> bool {
+        if sym.flags.intersects(SymbolFlags::CONSTANT | SymbolFlags::MACRO) {
+            return false;
+        }
+        match sym.kind {
+            SymKind::Variable => sym.flags.contains(SymbolFlags::STATIC) || self.is_linkage_visible(sym),
+            SymKind::Field => sym.flags.contains(SymbolFlags::STATIC),
+            _ => false,
+        }
+    }
+
     /// The C-linkage "everything exported" test: is `sym` part of this
     /// file's cross-file surface? Types (class/struct/typedef), functions,
     /// and FILE-SCOPE values (globals, object-like macros, enum constants).
