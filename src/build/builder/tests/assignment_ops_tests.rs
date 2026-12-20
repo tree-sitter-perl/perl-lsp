@@ -337,10 +337,11 @@ fn a_reset_operator_writes_what_assigning_undef_writes() {
             assert_eq!(class(returns(&body)), None, "{body}");
         }
     }
-    // A write that does not store a value keeps the key's type.
+    // A reference to the key is a second name for it: whatever it may write
+    // nobody follows, so the key is what it held, or a value nothing names.
     assert_eq!(
-        class(returns("my $h = {}; $h->{k} = Bar->new; my $r = \\$h->{k}; return $h->{k};")).as_deref(),
-        Some("Bar"),
+        returns("my $h = {}; $h->{k} = Bar->new; my $r = \\$h->{k}; return $h->{k};"),
+        Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))),
     );
     // A reset in a branch may not run, so the key is what it held, or a
     // value nothing names.
@@ -348,4 +349,14 @@ fn a_reset_operator_writes_what_assigning_undef_writes() {
         returns("my $h = {}; $h->{k} = Bar->new; delete $h->{k} if $_[0]; return $h->{k};"),
         Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))),
     );
+}
+
+// A key handed to a sub is aliased to its `$_[0]`: the call writes it
+// only where the sub may write the arguments it is handed.
+#[test]
+fn a_key_handed_to_a_sub_is_written_only_by_a_sub_that_writes_its_arguments() {
+    let keeps = "sub keep { my ($v) = @_; return 1 } my %h; $h{k} = Bar->new; keep($h{k}); return $h{k};";
+    assert_eq!(returns(keeps), Some(InferredType::ClassName("Bar".into())), "{keeps}");
+    let puts = "sub put { $_[0] = 1; return } my %h; $h{k} = Bar->new; put($h{k}); return $h{k};";
+    assert_eq!(returns(puts), Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))), "{puts}");
 }
