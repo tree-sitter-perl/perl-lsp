@@ -22,6 +22,8 @@ use rusqlite::OptionalExtension;
 struct InternMemo {
     generation: i64,
     map: std::collections::HashMap<String, i64>,
+    /// [`INTERN_MEMO_CAP`]; a test crosses a smaller one.
+    cap: usize,
 }
 
 /// Entry cap. The redundancy this memo removes is concentrated in a few
@@ -44,7 +46,7 @@ impl InternMemo {
     fn remember(&mut self, s: &str, id: i64) {
         // Clear-on-overflow rather than an LRU: the hot set re-warms within a
         // few files, and eviction bookkeeping would cost more than the misses.
-        if self.map.len() >= INTERN_MEMO_CAP {
+        if self.map.len() >= self.cap {
             self.map.clear();
         }
         self.map.insert(s.to_string(), id);
@@ -56,7 +58,17 @@ thread_local! {
         // No real generation is negative, so the first shred always resets.
         generation: -1,
         map: std::collections::HashMap::new(),
+        cap: INTERN_MEMO_CAP,
     });
+}
+
+/// `f` with this thread's intern memo capped at `cap` entries.
+#[cfg(test)]
+pub(crate) fn with_intern_memo_cap<R>(cap: usize, f: impl FnOnce() -> R) -> R {
+    let was = INTERN_MEMO.with(|m| std::mem::replace(&mut m.borrow_mut().cap, cap));
+    let out = f();
+    INTERN_MEMO.with(|m| m.borrow_mut().cap = was);
+    out
 }
 
 /// Replace one file's derived rows — refs AND symbols — in the relational

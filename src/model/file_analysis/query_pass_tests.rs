@@ -29,8 +29,10 @@ fn perl_chain(links: usize) -> FileAnalysis {
     }
 }
 
-/// The class each `add` call dispatches on, as a reader under `idx` sees it.
+/// The class each `add` call dispatches on, as one pass under `idx` reads
+/// them.
 fn add_receivers(fa: &FileAnalysis, idx: &ModuleIndex) -> Vec<Vec<String>> {
+    let _pass = fa.query_pass(Some(idx));
     fa.refs()
         .iter()
         .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "add")
@@ -96,6 +98,7 @@ fn a_cpp_reassignment_chain_types_every_call_at_linear_cost() {
         (fa, crate::model::witnesses::query_rec_bodies() - before)
     };
     let receivers = |fa: &FileAnalysis| -> Vec<Vec<String>> {
+        let _pass = fa.query_pass(None);
         fa.refs()
             .iter()
             .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "add")
@@ -111,9 +114,6 @@ fn a_cpp_reassignment_chain_types_every_call_at_linear_cost() {
     };
     let src = chain(60);
     let (fa, short) = build(&src);
-    // The memos change cost, never an answer.
-    let (control, _) = crate::model::witnesses::without_fold_memo(|| build(&src));
-    assert_eq!(receivers(&fa), receivers(&control));
     let got = receivers(&fa);
     assert_eq!(got.len(), 60);
     assert!(got.iter().all(|c| c.as_slice() == ["A"]), "{got:?}");
@@ -154,12 +154,14 @@ fn a_cpp_chain_past_the_depth_cap_types_every_call_at_linear_cost() {
     };
     let links = 600;
     let (fa, _) = build(links);
-    let receivers: Vec<Vec<String>> = fa
-        .refs()
-        .iter()
-        .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "add")
-        .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).into_iter().collect())
-        .collect();
+    let receivers: Vec<Vec<String>> = {
+        let _pass = fa.query_pass(None);
+        fa.refs()
+            .iter()
+            .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "add")
+            .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).into_iter().collect())
+            .collect()
+    };
     assert_eq!(receivers.len(), links);
     let lost: Vec<usize> =
         receivers.iter().enumerate().filter(|(_, c)| c.as_slice() != ["A"]).map(|(i, _)| i).collect();

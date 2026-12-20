@@ -1470,28 +1470,30 @@ fn the_intern_memo_stays_bounded_and_correct_past_its_cap() {
     // Far more distinct names than the cap, spread over several files so the
     // memo carries across shred calls the way it does in the writer.
     let mut all_names: Vec<String> = Vec::new();
-    for f in 0..4 {
-        let mut src = format!("package Cap{f};\n");
-        for i in 0..12_000 {
-            let n = format!("nm_{f}_{i}");
-            src.push_str(&format!("sub {n} {{ 1 }}\n"));
-            all_names.push(n);
+    crate::index::module_cache::rows::with_intern_memo_cap(64, || {
+        for f in 0..4 {
+            let mut src = format!("package Cap{f};\n");
+            for i in 0..48 {
+                let n = format!("nm_{f}_{i}");
+                src.push_str(&format!("sub {n} {{ 1 }}\n"));
+                all_names.push(n);
+            }
+            src.push_str("1;\n");
+            let p = dir.join(format!("cap_probe_{f}.pm"));
+            std::fs::write(&p, &src).unwrap();
+            let path_str = p.to_string_lossy().to_string();
+            let cached = parse_source_to_cached(&src, &p);
+            shred_rows(
+                &conn,
+                &path_str,
+                "workspace",
+                &cached.analysis.ref_row_seeds(),
+                &cached.analysis.sym_row_seeds(),
+            )
+            .unwrap();
         }
-        src.push_str("1;\n");
-        let p = dir.join(format!("cap_probe_{f}.pm"));
-        std::fs::write(&p, &src).unwrap();
-        let path_str = p.to_string_lossy().to_string();
-        let cached = parse_source_to_cached(&src, &p);
-        shred_rows(
-            &conn,
-            &path_str,
-            "workspace",
-            &cached.analysis.ref_row_seeds(),
-            &cached.analysis.sym_row_seeds(),
-        )
-        .unwrap();
-    }
-    // 48k distinct names went through a 32k-entry memo; every one must still
+    });
+    // 192 distinct names went through a 64-entry memo; every one must still
     // have interned to a real row that retrieval can join to.
     for probe in [&all_names[0], &all_names[all_names.len() / 2], all_names.last().unwrap()] {
         assert!(
