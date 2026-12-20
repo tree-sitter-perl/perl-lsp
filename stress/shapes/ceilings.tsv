@@ -51,7 +51,9 @@ slot-relay-2	--check	9	solver.system_equations
 slot-relay-8	--check	17	solver.system_equations
 slot-relay-32	--check	47	solver.system_equations
 # The unguarded-writes curve gates the writes laid (memo hits and misses
-# alike): each read lays every write before it, N²/2 for N write-read pairs.
-unguarded-writes-16	--check	210	solver.memo.write
-unguarded-writes-64	--check	2800	solver.memo.write
-unguarded-writes-256	--check	42000	solver.memo.write
+# alike): each read lays only the writes its last read did not, 3N for N
+# write-read pairs as measured. N²/2 is a read laying
+# every write before it again.
+unguarded-writes-16	--check	60	solver.memo.write
+unguarded-writes-64	--check	240	solver.memo.write
+unguarded-writes-256	--check	960	solver.memo.write

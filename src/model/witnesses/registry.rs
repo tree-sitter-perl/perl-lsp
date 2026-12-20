@@ -794,6 +794,7 @@ enum MemoAnswer {
     Reduced(std::sync::Arc<ReducedValue>),
     SlotOwners(std::sync::Arc<SlotOwnerIndex>),
     KeyOwners(std::sync::Arc<crate::model::file_analysis::KeyOwnersEntry>),
+    WriteFold(std::sync::Arc<WriteFold>),
 }
 
 /// What an entry is filed under: a registry query, or a key-owner question,
@@ -803,6 +804,9 @@ enum MemoAnswer {
 enum MemoKey {
     Fold(FoldMemoKey),
     KeyOwners(crate::model::file_analysis::KeyOwnersQuestion),
+    /// A place's write fold as far as its last read took it: the query's
+    /// own key with no read point.
+    WriteFold(FoldMemoKey),
 }
 
 type MemoEntryShared = (MemoAnswer, std::sync::Arc<ChaseTrace>, Paid);
@@ -1093,9 +1097,10 @@ fn fold_memo_entry_bytes(key: &MemoKey, answer: &MemoAnswer, effect: &ChaseTrace
         MemoAnswer::Reduced(_) => VALUE,
         MemoAnswer::SlotOwners(index) => index.by_class.values().map(|ws| VALUE * (ws.len() + 1)).sum(),
         MemoAnswer::KeyOwners(entry) => VALUE * (entry.weight() + 1),
+        MemoAnswer::WriteFold(fold) => VALUE * (fold.laid.len() + fold.grown.len() + 1) + std::mem::size_of::<usize>() * fold.seen.len(),
     };
     let args = match key {
-        MemoKey::Fold(fk) => fk.1.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes),
+        MemoKey::Fold(fk) | MemoKey::WriteFold(fk) => fk.1.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes),
         MemoKey::KeyOwners(_) => 0,
     };
     SLOT + value + args + effect.rungs.len() * RUNG + paid.node.as_deref().map_or(0, crate::util::query_budget::CostNode::heap_bytes)
@@ -1525,6 +1530,65 @@ fn fold_memo_insert(stamp: &FoldMemoStamp, fk: MemoKey, answer: MemoAnswer, effe
             memo.store(fk, (answer, std::sync::Arc::clone(effect), paid));
         }
     });
+}
+
+/// A place's write fold (`lower_extensions`) as far as its latest read took
+/// it: the deltas it laid, the witnesses a read at their sites could see,
+/// and the fold's state after the last of them. Witnesses are named by
+/// address, which the stamp's bag generation pins. A later read whose
+/// deltas begin with these, over the same witnesses up to the last one's
+/// site, continues from here: what laying a delta reads stands at and
+/// before its own site, so the reads that follow lay only their own.
+struct WriteFold {
+    laid: Vec<usize>,
+    /// Every witness reaching some site up to the last laid delta's: the
+    /// zero-width ones and those starting no later than it.
+    seen: Vec<usize>,
+    /// The shapes grown so far, by the delta each stands at.
+    grown: Vec<(usize, InferredType)>,
+    current: Option<InferredType>,
+    last_effective: Option<usize>,
+    prev: Option<Point>,
+}
+
+/// A `WriteFold` a read takes up, its witnesses named by this read's indices.
+struct ResumedWriteFold {
+    fold: std::sync::Arc<WriteFold>,
+    effect: std::sync::Arc<ChaseTrace>,
+    grown: Vec<(usize, InferredType)>,
+    last_effective: Option<usize>,
+}
+
+/// `PERL_LSP_NO_WRITE_FOLD=1`: every read lays all its writes again. The A/B
+/// control for `WriteFold`.
+fn write_fold_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PERL_LSP_NO_WRITE_FOLD").is_none_or(|v| v.is_empty()))
+}
+
+fn witness_addr(w: &Witness) -> usize {
+    w as *const Witness as usize
+}
+
+/// The witnesses of `raw` a read at a site up to `last` can see, by address.
+fn write_fold_seen(raw: &[&Witness], last: Point) -> Vec<usize> {
+    raw.iter().filter(|w| w.span.start == w.span.end || w.span.start <= last).map(|w| witness_addr(w)).collect()
+}
+
+/// Where `q`'s place keeps its write fold, when an open memo may share it.
+fn write_fold_key(bag: &WitnessBag, q: &ReducerQuery) -> Option<(FoldMemoStamp, FoldMemoKey)> {
+    let stamp = fold_memo_stamp(bag, q)?;
+    let mut key = visited_key(bag, q);
+    key.4 = None;
+    Some((stamp, fold_memo_key(key, q)))
+}
+
+fn write_fold_lookup(stamp: &FoldMemoStamp, fk: &FoldMemoKey) -> Option<(std::sync::Arc<WriteFold>, std::sync::Arc<ChaseTrace>, Paid)> {
+    with_current_memo(stamp, |memo| match memo.get(&MemoKey::WriteFold(fk.clone())) {
+        Some((MemoAnswer::WriteFold(fold), effect, paid)) => Some((std::sync::Arc::clone(fold), std::sync::Arc::clone(effect), paid.clone())),
+        _ => None,
+    })
+    .flatten()
 }
 
 /// One `SlotWrites` bucket's writes, grouped by the class each write's
@@ -5947,7 +6011,37 @@ impl ReducerRegistry {
         // The segment grows the whole value a loop head holds so far.
         let mut on_head = false;
         let mut slot_writes: Vec<(&super::KeyExtension, Option<InferredType>)> = Vec::new();
-        for (i, d) in deltas {
+        // A read of the place after an earlier one lays only the writes that
+        // one did not (`WriteFold`). Only a top-level read keeps its fold:
+        // laying a write under an open loop head reads the head's passes.
+        let shared = (temporal && write_fold_on() && point.is_some_and(|p| p.skips.is_none()) && state.open_joins.is_empty())
+            .then(|| write_fold_key(bag, q))
+            .flatten();
+        let laid: Vec<usize> = match shared {
+            Some(_) => deltas.iter().map(|(_, w)| witness_addr(w)).collect(),
+            None => Vec::new(),
+        };
+        let (low_before, truncations_before) = (state.low_cut, query_rec_truncations());
+        let cost_frame = shared.as_ref().map(|_| crate::util::query_budget::open_frame());
+        if shared.is_some() {
+            state.push_effect(Some(q));
+        }
+        // Something laid here reads where this read stands: a fold that
+        // holds it is this read's alone.
+        let mut own_read = false;
+        let mut start = 0;
+        if let Some((stamp, fk)) = &shared {
+            if let Some(prior) = write_fold_lookup(stamp, fk).and_then(|(fold, effect, paid)| self.resume_write_fold(raw, &laid, &delta_sites, fold, effect, paid)) {
+                crate::util::ghost_stats::count("write_fold.resumed");
+                state.replay_hit(Some(q), &prior.effect, Taint::CLEAN);
+                start = prior.fold.laid.len();
+                grown = prior.grown;
+                current = prior.fold.current.clone();
+                last_effective = prior.last_effective;
+                prev = prior.fold.prev;
+            }
+        }
+        for (i, d) in deltas.into_iter().skip(start) {
             let WitnessPayload::Extend(x) = &d.payload else { unreachable!("filtered above") };
             // A call's write through an alias is no write where its callee
             // writes no argument it is handed.
@@ -5963,6 +6057,7 @@ impl ReducerRegistry {
             // what stands there instead, read without it. Only where no other
             // write lands in between, whose order it would change.
             let mut skip = None;
+            own_read |= d.span.start != d.span.end && super::escapes(&x.hops, x.value.as_ref());
             if let Some(p) = point.filter(|p| p.skips.is_none() && d.span.start != d.span.end && super::escapes(&x.hops, x.value.as_ref())) {
                 if others.last_closed(at, p.at).is_some() && !delta_sites.iter().any(|&s| at < s && s <= p.at) {
                     let e = p.at;
@@ -5994,6 +6089,7 @@ impl ReducerRegistry {
                     }
                     // Untyped until the loop's passes say what stands here.
                     Err(LoopPass) => {
+                        own_read = true;
                         passes = None;
                         on_head = false;
                         last_effective = Some(i);
@@ -6008,6 +6104,8 @@ impl ReducerRegistry {
                 continue;
             }
             let value = x.value.as_ref().and_then(|v| self.laid_value(bag, q, state, &x.hops, current.as_ref(), v));
+            // A right side put off carries the read's point (`LazyRhs`).
+            own_read |= matches!(value, Some(InferredType::Lazy(_)));
             if !temporal {
                 // The slot's writes are a set (each may run any number of
                 // times), so a write already in it adds nothing: every copy
@@ -6096,10 +6194,63 @@ impl ReducerRegistry {
                 }
             }
         }
+        if let Some((stamp, fk)) = shared {
+            let effect = state.pop_effect(Some(q));
+            let node = cost_frame.and_then(|f| f.close(cost_key(&MemoKey::WriteFold(fk.clone()))));
+            let settled = !own_read
+                && passes.is_none()
+                && !on_head
+                && state.low_cut == low_before
+                && query_rec_truncations() == truncations_before
+                && effect.cuts.is_empty()
+                && laid.len() > start;
+            if let (true, Some(&last)) = (settled, delta_sites.last()) {
+                let fold = WriteFold {
+                    seen: write_fold_seen(raw, last),
+                    grown: grown.iter().map(|(j, t)| (witness_addr(raw[*j]), t.clone())).collect(),
+                    current: current.clone(),
+                    last_effective: last_effective.map(|j| witness_addr(raw[j])),
+                    prev,
+                    laid,
+                };
+                crate::util::ghost_stats::count("write_fold.stored");
+                fold_memo_insert(&stamp, MemoKey::WriteFold(fk), MemoAnswer::WriteFold(std::sync::Arc::new(fold)), &effect, Paid::of(node));
+            }
+        }
         if let (Some(t), Some(j)) = (current, last_effective) {
             grown.push((j, beside(t, &passes)));
         }
         grown
+    }
+
+    /// `fold` taken up by a read whose deltas are `laid` over `raw`: when
+    /// its deltas begin with the fold's, over the same witnesses up to the
+    /// last of them, and the asker's budget affords what laying them cost.
+    /// The grown shapes and the last effective write come back as indices
+    /// into this read's `raw`.
+    fn resume_write_fold(
+        &self,
+        raw: &[&Witness],
+        laid: &[usize],
+        sites: &[Point],
+        fold: std::sync::Arc<WriteFold>,
+        effect: std::sync::Arc<ChaseTrace>,
+        paid: Paid,
+    ) -> Option<ResumedWriteFold> {
+        let n = fold.laid.len();
+        if n == 0 || n > laid.len() || fold.laid[..] != laid[..n] || write_fold_seen(raw, sites[n - 1]) != fold.seen {
+            return None;
+        }
+        let index: std::collections::HashMap<usize, usize> = raw.iter().enumerate().map(|(i, w)| (witness_addr(w), i)).collect();
+        let grown = fold.grown.iter().map(|(a, t)| Some((*index.get(a)?, t.clone()))).collect::<Option<Vec<_>>>()?;
+        let last_effective = match fold.last_effective {
+            Some(a) => Some(*index.get(&a)?),
+            None => None,
+        };
+        if !paid.serve() {
+            return None;
+        }
+        Some(ResumedWriteFold { fold, effect, grown, last_effective })
     }
 
     /// The value a write stores, read where the write is folded. The
