@@ -3548,3 +3548,31 @@ fn a_contract_less_override_answers_from_its_body_with_rows_on() {
         }
     }
 }
+
+/// A list another file's sub pushes its arguments onto (`add_kid`'s
+/// `push @{ $s->{kids} }, @_`) reads the same through a stored row as
+/// through the file.
+#[test]
+fn a_slot_list_pushed_from_arguments_reads_the_same_with_rows_on() {
+    let xb = parse_source_to_cached(
+        "package XB;\nsub new { my ($c, %a) = @_; return bless { %a }, $c }\nsub kids { @{ $_[0]{kids} || [] } }\nsub add_kid { my $s = shift; push @{ $s->{kids} }, @_; return $s }\n1;\n",
+        "XB",
+    );
+    let mut answers = Vec::new();
+    for rows in [false, true] {
+        let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
+        let idx = if rows { index_keeping_rows_in(Arc::clone(&kept)) } else { ModuleIndex::new_for_test() };
+        idx.register_workspace_module(xb.path.to_path_buf(), Arc::clone(&xb.analysis));
+        let src = "use XB;\nmy $o = XB->new; $o->add_kid(XB->new, XB->new); my ($a, $p) = $o->kids;\n1;\n";
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let fa = crate::build::builder::build(&tree, src.as_bytes());
+        for _ in 0..2 {
+            let t = fa.inferred_type_via_bag_ctx("$p", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
+            answers.push(t);
+        }
+    }
+    assert!(answers.windows(2).all(|w| w[0] == w[1]), "rows on reads as rows off: {answers:?}");
+}
+

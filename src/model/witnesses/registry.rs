@@ -8727,6 +8727,12 @@ impl ReducerRegistry {
                     continue;
                 }
                 let v = match &a.op {
+                    // A `defined` term is the solver's: the value once
+                    // defined. The registry's step answers none on a
+                    // value never unset, as no evidence beside the
+                    // witnesses of the place it reads, which a term has
+                    // none of.
+                    eng::AuxOp::Project(ProjectionStep::Defined) => a.base.without_undef().unwrap_or(InferredType::Never),
                     eng::AuxOp::Project(step) => self.read_step(bag, q, state, a.base.clone(), step).unwrap_or(InferredType::Unknown),
                     // The registry's write, as a read that saw the base
                     // closed lays it: a value still held goes in by its
