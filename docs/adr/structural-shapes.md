@@ -514,16 +514,50 @@ key (`RefBinding::ElementValueKey`), and its owners are the owners of the
 keys of the values stored there (`FileAnalysis::held_keys_owner`): every
 write of a key — a literal's pair, an element assignment — states its
 value (`WitnessAttachment::KeyValue`), and the value names its owners by
-the rule above. A literal written in place carries its holder's own keys
-(a returned literal's nested keys are the sub's, as the builder mints
-them). A hash that holds itself therefore answers at any depth, and a
-value written only through the key being asked names none. A key read off
-a call's value (`pick(1)->{job}`, `$o->conf->{k}`) is bound to that call
+the rule above, then the level itself closes the set. A key read off a
+call's value (`pick(1)->{job}`, `$o->conf->{k}`) is bound to that call
 (`RefBinding::CallValueKey`).
 
 Not followed: a value reached through an array element
-(`$n->{items}[0]{id}`), and a key of a lexical's own group has references
-and no definition, as at the first drill.
+(`$n->{items}[0]{id}`, `$a[0]{`), which has no owner, and a key of a
+lexical's own group has references and no definition, as at the first
+drill.
+
+### A level is named by its path, not by the literal that made it
+
+The hash stored under `key` in an owner's hashes is a level of its own,
+`HashKeyOwner::Held { holder, key }`: `Held{Sub cfg, "db"}` is "the keys of
+whatever hash sits under `db` in `cfg`'s hashes", and it nests
+(`Held{Held{..}, "next"}`). A literal written in place under a key carries
+that level's keys, never its holder's, so `{ a => { id => 1 }, b => { id
+=> 2 } }` keeps the two `id`s apart and `$order{options}{` offers the
+options' keys. Every level of a nested literal mints its key refs, bound to
+the key that holds them (`RefBinding::ElementValueKey`), for lexicals,
+returns, call arguments and element writes alike.
+
+The alternative was one owner per literal (a shape id carried with the
+type, as TypeScript does, `design/nested-keys-prior-art.md`). The path
+wins on three counts:
+
+- **No position in the name.** A path is span-free, so an edit above a
+  literal never changes the Surface; a literal id is a span in disguise
+  and every consumer of a hash-returning sub would re-enrich on any edit.
+- **Joins need nothing.** Rows written under one key, both arms of a
+  ternary, a later reassignment: all are one level, so their keys are one
+  key. A literal id needs a union of ids at every join, which is where
+  TypeScript keeps one literal and a rename skips the rest.
+- **No key collision.** The key is a step, not a joined string, so
+  `$c{'sner.bler'}` and `$c{sner}{bler}` stay apart.
+
+The price is the same one the path pays everywhere: two different literals
+under one key share keys even when the program never mixes them.
+
+Matching broadens at the root only (`HashKeyOwner::found_by` recurses
+through the holder, the keys must be equal), so `Class(C)` never reaches
+the nested keys of C's subs. A held level is file-local or cross-file as
+its root is (`HashKeyOwner::root`), and the resolver names it
+`TargetKind::HashKeyOfHeld`. A class slot is a root like any other:
+`$self->{opts}{size}` is `Held{Class Foo, "opts"}`.
 
 ### Calibration is part of done
 
