@@ -124,10 +124,38 @@ pub struct SendCall {
     pub args: crate::model::witnesses::reducers::PassedArgs,
     pub exact: bool,
     pub demand: crate::model::witnesses::reducers::Handed,
-    /// The bag the call was met in (its address): only a system solved
-    /// over that bag can dispatch it.
-    pub bag: usize,
+    pub home: SendHome,
     pub cases: Vec<(Receiver, Option<InferredType>)>,
+}
+
+/// Which systems can fill a call's cases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendHome {
+    /// A callee only the bag the call was met in names (a code value, a sub
+    /// of the file's own): only a system solved over that bag (its address)
+    /// dispatches it.
+    Bag(usize),
+    /// A callee named the same in every file: any reader's index dispatches
+    /// it, so the call can be stored with its file's answer.
+    Index,
+}
+
+impl SendCall {
+    /// The home of a call to `callee` met in `bag`.
+    pub fn home_of(callee: &crate::model::witnesses::Callee, bag: &crate::model::witnesses::WitnessBag) -> SendHome {
+        match callee.is_portable() {
+            true => SendHome::Index,
+            false => SendHome::Bag(bag as *const _ as usize),
+        }
+    }
+
+    /// Whether a system solved over `bag` can fill this call's cases.
+    pub fn fills_in(&self, bag: &crate::model::witnesses::WitnessBag) -> bool {
+        match self.home {
+            SendHome::Index => true,
+            SendHome::Bag(at) => at == bag as *const _ as usize,
+        }
+    }
 }
 
 /// Aux names live above every frame name a query hands out.
@@ -1679,7 +1707,7 @@ mod tests {
             args: crate::model::witnesses::reducers::PassedArgs::from_places(args, None),
             exact: true,
             demand: crate::model::witnesses::reducers::Handed { demand: None, forwarded: false },
-            bag: 0,
+            home: SendHome::Index,
             cases: Vec::new(),
         };
         mint_aux(base, AuxOp::Send(Box::new(call)))

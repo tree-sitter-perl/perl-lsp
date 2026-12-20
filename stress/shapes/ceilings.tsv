@@ -59,3 +59,7 @@ slot-relay-32	--check	47	solver.system_equations
 unguarded-writes-16	--check	60	solver.memo.write
 unguarded-writes-64	--check	240	solver.memo.write
 unguarded-writes-256	--check	960	solver.memo.write
+# HeldCaller hands a dependency's methods lists it is still writing, and those
+# methods call methods on their own receiver: every row of theirs is kept
+# (the calls stored by name), so none is refused and decoded per call.
+HeldCaller	--check	0	stored.refused

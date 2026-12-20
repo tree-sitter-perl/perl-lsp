@@ -3463,6 +3463,54 @@ fn a_slot_written_from_a_parameter_reads_open_with_rows_on() {
     }
 }
 
+/// A call on the receiver inside a dependency's sub (`$c->box($v)`) is kept
+/// in the row as the call, and each reader dispatches it on the receiver it
+/// passes: a subclass in another file that overrides `box` answers through
+/// the parent's row with its own `box`, as decoding the file does.
+#[test]
+fn a_call_on_the_receiver_is_kept_in_the_row_and_dispatched_by_the_reader() {
+    use crate::model::witnesses::solver::stored::{StoredOp, StoredRow};
+    let lib = parse_source_to_cached(
+        "package Lib;\nsub mk { my ($c, $v) = @_; return $c->box($v) }\nsub box { my ($c, $v) = @_; return { v => $v } }\n1;\n",
+        "Lib",
+    );
+    let sub = parse_source_to_cached("package Sub;\nuse parent -norequire, 'Lib';\nsub box { my ($c, $v) = @_; return [$v] }\n1;\n", "Sub");
+    let mut answers = Vec::new();
+    for rows in [false, true] {
+        let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
+        let idx = if rows { index_keeping_rows_in(Arc::clone(&kept)) } else { ModuleIndex::new_for_test() };
+        for m in [&lib, &sub] {
+            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+        }
+        let src = "use Lib;\nuse Sub;\nmy $h = Lib->mk(1);\nmy $a = Sub->mk(1);\n1;\n";
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let fa = crate::build::builder::build(&tree, src.as_bytes());
+        for var in ["$h", "$a"] {
+            let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(4, 0)), Some(&idx));
+            answers.push((rows, var, t));
+        }
+        if rows {
+            let kept = kept.lock().unwrap();
+            let of_lib: Vec<&StoredRow> = kept.iter().filter(|((p, _), _)| p.as_path() == &*lib.path).map(|(_, (_, r))| r).collect();
+            let sends = |r: &&StoredRow| matches!(r, StoredRow::System(s) if s.eqs.iter().any(|e| matches!(&e.op, StoredOp::Send { .. })));
+            assert!(of_lib.iter().any(sends), "Lib's `mk` row keeps the call on its receiver: {of_lib:?}");
+        }
+    }
+    let hash = |t: &Option<InferredType>| t.as_ref().is_some_and(|t| t.receiver_arms().iter().any(|a| matches!(a, InferredType::HashWithKeys { .. })));
+    assert!(hash(&answers[0].2) && hash(&answers[2].2), "Lib->mk answers Lib's box: {answers:?}");
+    assert!(!hash(&answers[1].2) && !hash(&answers[3].2), "Sub->mk answers Sub's box alone: {answers:?}");
+    // A union's arms keep the order they were joined in, which differs
+    // between a decoded chase and a filled row; the value is the same.
+    let same = |a: &Option<InferredType>, b: &Option<InferredType>| match (a, b) {
+        (Some(a), Some(b)) => crate::model::witnesses::solver::engine::compare(a, b) == crate::model::witnesses::solver::engine::Compared::Same,
+        (a, b) => a == b,
+    };
+    assert!(same(&answers[0].2, &answers[2].2), "rows on reads as rows off: {answers:?}");
+    assert!(same(&answers[1].2, &answers[3].2), "rows on reads as rows off: {answers:?}");
+}
+
 /// A plugin's contract over the receiver (dbic.rhai: `all` in list demand
 /// is `ListOf(RowOf(Receiver))`) is kept in the row as the contract, never
 /// applied to the free receiver, and the reader applies it to the receiver
