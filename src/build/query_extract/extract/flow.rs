@@ -149,9 +149,10 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 path: Vec::new(),
                 scope: cur_scope,
                 span: Span { start: e.start, end: e.start },
-                rhs_span: None,
+                rhs: None,
                 rhs_slot: None,
                 replaces: false,
+                written_by: None,
             });
         }
         Capture::Receiver => {
@@ -879,9 +880,10 @@ pub(super) fn finish(st: &mut ExtractState) {
                     path,
                     scope: read.scope,
                     span: Span { start: lands, end: lands },
-                    rhs_span: value,
+                    rhs: value.map(WitnessAttachment::Expr),
                     rhs_slot: None,
                     replaces,
+                    written_by: None,
                 });
             }
             PartRoot::Member(receiver, member) => {
@@ -892,7 +894,7 @@ pub(super) fn finish(st: &mut ExtractState) {
                     "mutation_extension",
                     WitnessPayload::SlotWrite {
                         receiver: WitnessAttachment::Expr(receiver),
-                        value: crate::model::witnesses::SlotValue::Extends(crate::model::witnesses::KeyExtension { hops, value, replaces, weak: false }),
+                        value: crate::model::witnesses::SlotValue::Extends(crate::model::witnesses::KeyExtension { hops, value, replaces, weak: false, written_by: None }),
                     },
                     Span { start: lands, end: lands },
                 ));
