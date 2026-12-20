@@ -705,6 +705,10 @@ pub struct Core {
     atom_memo: HashMap<String, N>,
     /// Every constant by its value (`done_keyed`).
     const_memo: HashMap<Val, N>,
+    /// Each recursive group's holes by its defs and the binders around it:
+    /// one group is one set of cells however often a type spells it, so
+    /// joins over its copies are joins over the same cells.
+    rec_memo: HashMap<(Vec<super::ty::Ty>, Vec<N>), Vec<N>>,
     class_memo: HashMap<String, N>,
     /// Every static write by its cell: what a `Below` of it lays.
     sites: HashMap<N, (N, Vec<Step>, N)>,
@@ -1443,6 +1447,7 @@ impl Core {
             when_memo: HashMap::default(),
             atom_memo: HashMap::default(),
             const_memo: HashMap::default(),
+            rec_memo: HashMap::default(),
             class_memo: HashMap::default(),
             sites: HashMap::default(),
             below_memo: HashMap::default(),
@@ -4043,13 +4048,21 @@ impl Core {
                 self.join(&ns)
             }
             Ty::Rec { defs, root, .. } => {
-                let start = self.ops.len() as N;
-                let holes: Vec<N> = defs.iter().map(|_| self.hole()).collect();
-                for (i, d) in defs.iter().enumerate() {
-                    let n = self.from_ty_in(d, &holes);
-                    self.fill_hole(holes[i], n);
-                }
-                self.seal(start);
+                let key = (defs.clone(), env.to_vec());
+                let holes = match self.rec_memo.get(&key) {
+                    Some(holes) => holes.clone(),
+                    None => {
+                        let start = self.ops.len() as N;
+                        let holes: Vec<N> = defs.iter().map(|_| self.hole()).collect();
+                        for (i, d) in defs.iter().enumerate() {
+                            let n = self.from_ty_in(d, &holes);
+                            self.fill_hole(holes[i], n);
+                        }
+                        self.seal(start);
+                        self.rec_memo.insert(key, holes.clone());
+                        holes
+                    }
+                };
                 holes.get(*root as usize).map(|&h| self.resolve(h)).unwrap_or(self.bottom)
             }
             Ty::Back(i) => env.get(*i as usize).copied().unwrap_or(self.unknown),
