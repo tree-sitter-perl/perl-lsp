@@ -4534,7 +4534,7 @@ fn php_a_global_declaration_is_the_files_variable() {
     let writes = "<?php\n$g = 1;\nfunction b() { global $g; $g = 'x'; }\nb();\necho $g;\n";
     assert!(matches!(at(writes, "g", 4, 6), Some(T::Union(_))), "{:?}", at(writes, "g", 4, 6));
     let reads = "<?php\n$g = 1;\nfunction b() { global $g; return $g; }\n";
-    assert_eq!(at(reads, "g", 2, 34), Some(T::Numeric));
+    assert_eq!(at(reads, "g", 2, 34), Some(T::Open(Box::new(T::Numeric))), "past the function's entry");
 }
 
 /// python's `nonlocal` and `global` make a function's name the variable of
@@ -4550,7 +4550,7 @@ fn python_nonlocal_and_global_write_the_outer_variable() {
     let global = "g = 1\ndef b():\n    global g\n    g = 's'\nb()\nprint(g)\n";
     assert!(matches!(at(global, "g", 5, 6), Some(T::Union(_))), "{:?}", at(global, "g", 5, 6));
     let skips = "g = 1\ndef a():\n    g = 's'\n    def b():\n        global g\n        return g\n";
-    assert_eq!(at(skips, "g", 5, 15), Some(T::Numeric));
+    assert_eq!(at(skips, "g", 5, 15), Some(T::Open(Box::new(T::Numeric))), "past the function's entry");
 }
 
 /// A comprehension's loop variable is its own: the element reads it, not
