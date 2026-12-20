@@ -465,12 +465,17 @@ pub(super) struct ChaseTrace {
     /// The open frames above this subtree a cycle beneath it closed at
     /// ([`CutRead`]). Empty on an answer no frame above shaped.
     cuts: Vec<CutRead>,
+    /// Some walk beneath it was refused a cross-file consult (the session's
+    /// budget had run out), so the answer is short of what a fresh walk
+    /// with budget left computes: nothing outlives the query holding it. A
+    /// monotone flag, joined like `poison` wherever an effect is folded in.
+    refused: bool,
 }
 
 /// Equal by what the trace says; `exits_seen` is an index of `exits`.
 impl PartialEq for ChaseTrace {
     fn eq(&self, other: &Self) -> bool {
-        self.rungs == other.rungs && self.poison == other.poison && self.through_invocant == other.through_invocant && self.exits == other.exits && self.reads == other.reads && self.cuts == other.cuts
+        self.rungs == other.rungs && self.poison == other.poison && self.through_invocant == other.through_invocant && self.exits == other.exits && self.reads == other.reads && self.cuts == other.cuts && self.refused == other.refused
     }
 }
 
@@ -501,6 +506,7 @@ struct ClosedFrame {
     /// it recorded poisons there, as one beneath a combining frame does.
     poison: bool,
     cuts: Vec<CutRead>,
+    refused: bool,
 }
 
 type ClosedFrames = std::collections::HashMap<u32, ClosedFrame, super::FixedState>;
@@ -615,6 +621,7 @@ impl EffectFrame {
     /// rung recorded there directly is.
     fn absorb(&mut self, at: u32, e: &ChaseTrace, passed: super::Binders, closed: &ClosedFrames) {
         self.effect.through_invocant |= e.through_invocant;
+        self.effect.refused |= e.refused;
         self.effect.reads = self.effect.reads.union(e.reads.intersect(passed));
         for c in &e.cuts {
             self.absorb_cut(*c, passed, closed);
@@ -659,6 +666,7 @@ impl EffectFrame {
         };
         self.effect.through_invocant |= frame.through_invocant;
         self.effect.poison |= frame.poison;
+        self.effect.refused |= frame.refused;
         for x in &frame.exits {
             self.effect.add_exit(x);
         }
@@ -1503,10 +1511,12 @@ fn fold_memo_store(
     effect: &std::sync::Arc<ChaseTrace>,
     paid: Paid,
 ) {
-    // A walk out of consult budget answers from what it already had, which
-    // no cut records; the budget never comes back within a walk, so "still
-    // available now" means it was available for the whole subtree.
-    if q.context.and_then(|ctx| ctx.index.answering()).is_some_and(super::session::budget_spent) {
+    // A walk out of consult budget answers from what it already had: the
+    // refusal marks every answer that read it. A cut still owed names a
+    // frame not closed yet, whose refusals are not known: past the
+    // session's budget it may hold one.
+    if effect.refused || (!effect.cuts.is_empty() && q.context.and_then(|ctx| ctx.index.answering()).is_some_and(super::session::budget_spent)) {
+        crate::util::ghost_stats::count("fold_memo.refused_walk");
         return;
     }
     if effect.rungs.len() > FOLD_MEMO_MAX_RUNGS {
@@ -2370,6 +2380,12 @@ impl QueryState {
         read: super::Binders,
         effect: Option<std::sync::Arc<ChaseTrace>>,
     ) {
+        // A refusal anywhere in the walk open around it may be in it: kept
+        // for this query only.
+        if self.open_effect().effect.refused || effect.as_ref().is_some_and(|e| e.refused) {
+            crate::util::ghost_stats::count("session.memo_refused_walk");
+            return;
+        }
         let paid = Paid::of(node);
         let named = match value {
             ReducedValue::Type(t) if !self.frame_names.is_empty() => t.passes_named(),
@@ -3104,6 +3120,13 @@ impl QueryState {
         self.open_effect().effect.poison = true;
     }
 
+    /// The session refused this walk a cross-file consult: what it answers
+    /// is short of a fresh walk's, and every answer that reads it is too.
+    fn refuse_consult(&mut self) {
+        crate::util::ghost_stats::count("session.refused_walk");
+        self.open_effect().effect.refused = true;
+    }
+
     /// Settle what `q`'s own frame read of an invocant no caller supplied
     /// (`Binders::INVOCANT`), now its answer is in hand: an answer that
     /// names that invocant reads it by name, and one made from it without
@@ -3217,6 +3240,7 @@ impl QueryState {
                     exits: frame.effect.exits.clone(),
                     poison: frame.effect.poison || !frame.effect.rungs.is_empty(),
                     cuts: frame.effect.cuts.clone(),
+                    refused: frame.effect.refused,
                 },
             );
         }
@@ -4542,6 +4566,7 @@ impl ReducerRegistry {
         // placement.
         if let Some(idx) = q.context.and_then(|c| c.index.answering()) {
             if !super::session::budget_available(idx) {
+                state.refuse_consult();
                 return v;
             }
         }
@@ -5145,6 +5170,7 @@ impl ReducerRegistry {
                 }
             }
             if !super::session::spend_consult(idx) {
+                state.refuse_consult();
                 break;
             }
             crate::util::ghost_stats::count("moc.provider_fetched");
@@ -7834,6 +7860,7 @@ impl ReducerRegistry {
     ) -> Option<InferredType> {
         let idx = ctx.index.answering()?;
         if !super::session::budget_available(idx) {
+            state.refuse_consult();
             return None;
         }
         let key = (
@@ -7932,6 +7959,7 @@ impl ReducerRegistry {
             // split exporter's sub lives in whichever file defines it.
             for cached in idx.visible_def_candidates(&module_name) {
                 if !super::session::spend_consult(idx) {
+                    state.refuse_consult();
                     return Some(None);
                 }
                 let full = idx.bag_present(&cached);
@@ -7951,6 +7979,7 @@ impl ReducerRegistry {
                 break;
             }
             if !super::session::spend_consult(idx) {
+                state.refuse_consult();
                 return Some(None);
             }
             let full = idx.bag_present(&cached);
@@ -8002,6 +8031,7 @@ impl ReducerRegistry {
                 continue;
             }
             if !super::session::spend_consult(idx) {
+                state.refuse_consult();
                 return Some(None);
             }
             let full = idx.bag_present(&cached);
