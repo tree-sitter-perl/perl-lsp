@@ -7572,7 +7572,7 @@ impl ReducerRegistry {
                         })
                         .into_iter()
                         .collect(),
-                    _ => recv.as_ref().and_then(|t| t.dispatch_name()).map(str::to_string).into_iter().collect(),
+                    _ => recv.as_ref().and_then(|t| t.class_name()).map(str::to_string).into_iter().collect(),
                 },
                 Lookup::Super { writer } => match q.context {
                     Some(ctx) => crate::model::file_analysis::parents_of(

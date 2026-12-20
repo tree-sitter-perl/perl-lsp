@@ -2052,7 +2052,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                 }))
             }
             ParametricOp::MonikerRows { base, moniker, schema } => {
-                let schema = eval_return_expr(schema, q).and_then(|t| t.dispatch_name().map(str::to_string));
+                let schema = eval_return_expr(schema, q).and_then(|t| t.into_invocant().class_name().map(str::to_string));
                 Some(InferredType::Parametric(ParametricType::ResultSet {
                     base: base.clone(),
                     row: crate::model::file_analysis::RowSource::Moniker { moniker: moniker.clone(), schema },

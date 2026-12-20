@@ -198,6 +198,7 @@ impl FileAnalysis {
         t: &InferredType,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<(String, InferredType)> {
+        let t = t.clone().into_invocant();
         let Some(t) = t.defined_part() else { return Vec::new() };
         let mut out: Vec<(String, InferredType)> = Vec::new();
         // A source moniker names a class only through the index: the
@@ -226,7 +227,7 @@ impl FileAnalysis {
                 }
             }
         }
-        if let Some(cn) = t.dispatch_name() {
+        if let Some(cn) = t.class_name() {
             if !out.iter().any(|(c, _)| c == cn) {
                 out.push((cn.to_string(), t.clone()));
             }
@@ -568,6 +569,7 @@ impl FileAnalysis {
         t: &InferredType,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> ReceiverClasses {
+        let t = t.clone().into_invocant();
         let mut classes: ReceiverClasses =
             t.receiver_arms().iter().filter_map(|arm| self.dispatch_class_of(arm, module_index)).collect();
         if t.dispatches_open() {
@@ -782,8 +784,19 @@ impl FileAnalysis {
 
     /// `method_call_invocant_type`, setting `source` to `EnclosingClass`
     /// when the answer is the enclosing-class guess for an untyped receiver,
-    /// for a reader that reads `reads` of it.
+    /// for a reader that reads `reads` of it. The value as a receiver: a
+    /// string naming classes is those classes (`into_invocant`).
     fn invocant_type_sourced(
+        &self,
+        r: &Ref,
+        module_index: Option<&dyn CrossFileLookup>,
+        source: &mut ReceiverSource,
+        reads: crate::model::witnesses::Reads,
+    ) -> Option<InferredType> {
+        self.invocant_value_sourced(r, module_index, source, reads).map(InferredType::into_invocant)
+    }
+
+    fn invocant_value_sourced(
         &self,
         r: &Ref,
         module_index: Option<&dyn CrossFileLookup>,

@@ -334,8 +334,8 @@ fn constructed_builds_each_arms_object() {
 }
 
 /// `my $class = ref $self` over a value the solver holds: the tag spells
-/// the class where the value is one class, and building on it builds that
-/// class, round a cycle too; two classes spell none.
+/// the class of each arm, and building on it builds that class, round a
+/// cycle too; two classes spell both, an arm that is no object spells none.
 #[test]
 fn a_ref_tag_spells_the_class_of_a_held_value() {
     use crate::model::file_analysis::{InferredType, RefTagFn, Span};
@@ -379,7 +379,9 @@ fn a_ref_tag_spells_the_class_of_a_held_value() {
         &InferredType::ClassName("B".into()),
         &crate::model::file_analysis::Unordered,
     );
-    assert!(matches!(two.ref_tag(RefTagFn::Ref, site, None), InferredType::RefTagOf { names: None, .. }));
+    assert!(matches!(two.ref_tag(RefTagFn::Ref, site, None), InferredType::RefTagOf { names: Some(n), .. } if *n == two));
+    let unblessed = crate::model::file_analysis::join(&InferredType::ClassName("A".into()), &InferredType::HashRef, &crate::model::file_analysis::Unordered);
+    assert!(matches!(unblessed.ref_tag(RefTagFn::Ref, site, None), InferredType::RefTagOf { names: None, .. }));
 }
 
 /// `my $n = { a => $v }; $n->{tail} = $n`: the value is the container the
