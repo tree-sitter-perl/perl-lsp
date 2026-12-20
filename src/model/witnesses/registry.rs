@@ -1503,6 +1503,14 @@ impl FoldMemoStamp {
     }
 }
 
+/// `PERL_LSP_MEMO_REFUSE_SPENT=1`: the A/B control for the refusal mark.
+/// Once the session's consult budget is spent, nothing is filed, marked or
+/// not.
+fn refuse_all_when_spent() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("PERL_LSP_MEMO_REFUSE_SPENT").as_deref() == Ok("1"))
+}
+
 #[inline(never)]
 fn fold_memo_store(
     fk: Box<FoldPending>,
@@ -1515,7 +1523,8 @@ fn fold_memo_store(
     // refusal marks every answer that read it. A cut still owed names a
     // frame not closed yet, whose refusals are not known: past the
     // session's budget it may hold one.
-    if effect.refused || (!effect.cuts.is_empty() && q.context.and_then(|ctx| ctx.index.answering()).is_some_and(super::session::budget_spent)) {
+    let spent = || q.context.and_then(|ctx| ctx.index.answering()).is_some_and(super::session::budget_spent);
+    if effect.refused || (!effect.cuts.is_empty() && spent()) || (refuse_all_when_spent() && spent()) {
         crate::util::ghost_stats::count("fold_memo.refused_walk");
         return;
     }
