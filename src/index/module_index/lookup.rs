@@ -1,6 +1,7 @@
 //! Bridged-entity enumeration, descendant walks, blocking resolution, and the
 //! `CrossFileLookup` trait impl.
 
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 impl ModuleIndex {
@@ -127,7 +128,7 @@ impl ModuleIndex {
             for module_name in self.modules_with_parent(&current) {
                 // Every candidate file of the name — the parent edge may
                 // live in a losing candidate (packages lane, never evicted).
-                for cached in crate::model::file_analysis::CrossFileLookup::def_candidates(self, &module_name) {
+                for cached in crate::model::file_analysis::CrossFileLookup::def_candidates(self, &module_name, Acquire::Land) {
                 // A module can hold several packages; only the ones
                 // actually listing `current` as a parent are children.
                 for (pkg, parents) in cached.analysis.package_parent_edges() {
@@ -213,7 +214,7 @@ impl ModuleIndex {
         for mod_name in self.bridging_modules(keys) {
             // Every candidate file of the name — the bridging namespace may
             // live in a losing candidate.
-            for cached in CrossFileLookup::def_candidates(self, &mod_name) {
+            for cached in CrossFileLookup::def_candidates(self, &mod_name, Acquire::Land) {
             if let Some(name) = name_hint {
                 if !self.candidate_may_name(&cached, name) {
                     crate::util::ghost_stats::count("bridged.candidate_prefiltered");
@@ -454,16 +455,17 @@ impl CrossFileLookup for ModuleIndex {
         self.core.edges.member_ends(class, name)
     }
 
-    fn get_cached(&self, module_name: &str) -> Option<Arc<CachedModule>> {
-        self.get_cached(module_name)
+    fn get_cached(&self, module_name: &str, acquire: Acquire) -> Option<Arc<CachedModule>> {
+        self.get_cached(module_name, acquire)
     }
 
     fn get_cached_scoped(
         &self,
         module_name: &str,
         visible: &std::collections::HashSet<String>,
+        acquire: Acquire,
     ) -> Option<Arc<CachedModule>> {
-        self.get_cached_scoped(module_name, visible)
+        self.get_cached_scoped(module_name, visible, acquire)
     }
 
 
@@ -758,7 +760,7 @@ impl CrossFileLookup for ModuleIndex {
         self.for_each_cached(f)
     }
 
-    fn def_candidates(&self, name: &str) -> Vec<Arc<CachedModule>> {
+    fn def_candidates(&self, name: &str, acquire: Acquire) -> Vec<Arc<CachedModule>> {
         // Copied out before the fallback: a guard held into `get_cached`
         // would block the landing it may wait for.
         let held = self.core.all_defs.get(name).map(|cands| cands.to_vec());
@@ -772,7 +774,7 @@ impl CrossFileLookup for ModuleIndex {
             // construction (one resolve per name), not by Perl semantics:
             // @INC is per-entrypoint, so the honest shape there is the same
             // candidate relation scoped by the asker's @INC.
-            _ => self.get_cached(name).into_iter().collect(),
+            _ => self.get_cached(name, acquire).into_iter().collect(),
         }
     }
 
@@ -858,7 +860,7 @@ impl CrossFileLookup for ModuleIndex {
         let mut out = Vec::new();
         for module in self.modules_with_parent(class) {
             // The child edge may live in a losing candidate (packages lane).
-            for cached in CrossFileLookup::def_candidates(self, &module) {
+            for cached in CrossFileLookup::def_candidates(self, &module, Acquire::Land) {
                 for (pkg, parents) in cached.analysis.package_parent_edges() {
                     if parents.iter().any(|p| p == class) {
                         out.push((pkg.clone(), module.clone()));
@@ -903,7 +905,7 @@ impl CrossFileLookup for ModuleIndex {
         for module in modules {
             // The specialization edge may live in a losing candidate
             // (pack lane, never evicted).
-            for cached in CrossFileLookup::def_candidates(self, &module) {
+            for cached in CrossFileLookup::def_candidates(self, &module, Acquire::Land) {
                 for (spec, prim) in &cached.analysis.pack.specializes {
                     if prim == primary {
                         out.push((spec.clone(), module.clone()));

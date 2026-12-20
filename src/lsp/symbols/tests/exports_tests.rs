@@ -1,6 +1,7 @@
 //! Import/export surfaces: Types::Standard vocabulary, unresolved-method ancestry,
 //! %EXPORT_TAGS, import bindings, transitive re-exports, workspace-symbol gating.
 
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 // ---- Types::Standard / Types::Common import-scoped vocabulary ----
@@ -1013,7 +1014,7 @@ fn reexport_loop_push_dynamic_list_mints_no_edge() {
         "package M;\nour @EXPORT = ();\nfor my $m (@dynamic_runtime_list) {\n    push @EXPORT, @{\"${m}::EXPORT\"};\n}\n1;\n",
     );
     // Confirm no edge was minted on M.
-    let m = idx.get_cached("M").expect("M cached");
+    let m = idx.get_cached("M", Acquire::Land).expect("M cached");
     assert!(
         m.analysis.reexport_modules.is_empty(),
         "dynamic list must mint no re-export edge, got: {:?}",
@@ -1034,7 +1035,7 @@ fn reexport_declarative_also_binds() {
         "M",
         "package M;\nuse Moose::Exporter;\nMoose::Exporter->setup_import_methods( also => [ 'Base' ] );\n1;\n",
     );
-    let m = idx.get_cached("M").expect("M cached");
+    let m = idx.get_cached("M", Acquire::Land).expect("M cached");
     assert!(
         m.analysis.reexport_modules.contains(&"Base".to_string()),
         "also => ['Base'] mints a re-export edge, got: {:?}",
@@ -1076,7 +1077,7 @@ fn a_module_exporting_nothing_answers_with_its_parents_surface_at_query_time() {
     register_module(&idx, "Printer", "package Printer;\nsub import { }\nour @EXPORT = qw(p);\nsub p { 1 }\n1;\n");
     register_module(&idx, "Shortcut", "package Shortcut;\nour @ISA = ('Printer');\n1;\n");
     register_module(&idx, "Shortcut::Kid", "package Shortcut::Kid;\nour @ISA = ('Shortcut');\n1;\n");
-    let kid = idx.get_cached("Shortcut").expect("Shortcut cached");
+    let kid = idx.get_cached("Shortcut", Acquire::Land).expect("Shortcut cached");
     assert!(kid.analysis.export.is_empty(), "the child's own analysis exports nothing");
 
     let surface = kid.analysis.export_surface_with_index("Shortcut", &idx);
@@ -1102,7 +1103,7 @@ fn a_class_inheriting_exporters_import_exports_only_its_own_lists() {
         "package My::Base;\nuse Exporter 'import';\nour @EXPORT_OK = qw(helper);\nsub helper { 1 }\n1;\n",
     );
     register_module(&idx, "My::Child", "package My::Child;\nuse parent -norequire, 'My::Base';\n1;\n");
-    let kid = idx.get_cached("My::Child").expect("My::Child cached");
+    let kid = idx.get_cached("My::Child", Acquire::Land).expect("My::Child cached");
     let surface = kid.analysis.export_surface_with_index("My::Child", &idx);
     assert!(surface.optional_set().is_empty(), "lent: {:?}", surface.optional_set());
     assert_eq!(idx.find_exporters("helper"), ["My::Base"]);
@@ -1121,7 +1122,7 @@ fn reexport_imported_names_evaluator_unchanged() {
         "M",
         "package M;\nour @EXPORT = ('own_fn', @Base::EXPORT);\nsub own_fn { 2 }\n1;\n",
     );
-    let m = idx.get_cached("M").expect("M cached");
+    let m = idx.get_cached("M", Acquire::Land).expect("M cached");
 
     // A real bare `use M;` import, parsed from source (no Default on Import).
     let consumer = parse_analysis("use M;\n");

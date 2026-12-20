@@ -476,7 +476,7 @@ pub fn handler_registrations(idx: &dyn CrossFileLookup, key: super::HandlerKey<'
     let mut files: Vec<std::sync::Arc<CachedModule>> = idx
         .modules_with_symbol(name)
         .iter()
-        .flat_map(|module| idx.visible_def_candidates(module))
+        .flat_map(|module| idx.visible_def_candidates(module, Acquire::Land))
         .collect();
     files.extend(idx.ref_candidate_paths(&[name.to_string()]).iter().filter_map(|path| idx.cached_by_path(path)));
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -491,6 +491,19 @@ pub fn handler_registrations(idx: &dyn CrossFileLookup, key: super::HandlerKey<'
         }
     }
     out
+}
+
+/// What a lookup does about a name the index does not hold. Every caller
+/// states it, because the two readers want opposite things: a read that
+/// needs the module's content to answer (`Land`) asks the resolver, and
+/// waits for the landing where the reader waits (a one-shot run, a server's
+/// diagnostics); bookkeeping that only describes the index as it stands
+/// (`Held`: a cache key, a probe that takes any name) must land nothing, or
+/// describing the index grows it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Acquire {
+    Held,
+    Land,
 }
 
 /// What the index answers a cross-file read. No method has a default: an
@@ -550,7 +563,7 @@ pub trait CrossFileLookup {
     /// files that provide `class`. `Unknown` where nothing indexed provides
     /// it.
     fn member_ends(&self, _class: &str, _name: &str) -> MemberEnds;
-    fn get_cached(&self, module_name: &str) -> Option<std::sync::Arc<CachedModule>>;
+    fn get_cached(&self, module_name: &str, acquire: Acquire) -> Option<std::sync::Arc<CachedModule>>;
     /// `get_cached` scoped to a querying file's VISIBILITY set (its own path +
     /// its `#include` closure) — see `ModuleIndex::get_cached_scoped`. Default:
     /// ignore the scope (identical to `get_cached`), so non-index impls and
@@ -560,15 +573,16 @@ pub trait CrossFileLookup {
         &self,
         module_name: &str,
         _visible: &std::collections::HashSet<String>,
+        acquire: Acquire,
     ) -> Option<std::sync::Arc<CachedModule>>;
     /// EVERY cached file defining `name` (the pack index's full candidate
     /// table), not just the one-winner `get_cached` view — for consumers that
     /// must weigh candidates themselves (definition-over-prototype). Default:
     /// the winner alone.
-    fn def_candidates(&self, name: &str) -> Vec<std::sync::Arc<CachedModule>>;
+    fn def_candidates(&self, name: &str, acquire: Acquire) -> Vec<std::sync::Arc<CachedModule>>;
     /// Whether any file the index holds declares the class `name`.
-    fn holds_class(&self, name: &str) -> bool {
-        self.get_cached(name).is_some() || !self.def_candidates(name).is_empty()
+    fn holds_class(&self, name: &str, acquire: Acquire) -> bool {
+        self.get_cached(name, acquire).is_some() || !self.def_candidates(name, acquire).is_empty()
     }
     /// The files declaring a use-map class whose LEAF is `leaf`, under any
     /// namespace — the widening relation, read only where nothing indexed
@@ -590,7 +604,7 @@ pub trait CrossFileLookup {
     /// package relation is name → MANY files by design) passes the relation
     /// through — Perl's own visibility tier plugs into `CandidateSet::scoped`
     /// when it lands, never into a second mechanism here.
-    fn visible_def_candidates(&self, name: &str) -> Vec<std::sync::Arc<CachedModule>>;
+    fn visible_def_candidates(&self, name: &str, acquire: Acquire) -> Vec<std::sync::Arc<CachedModule>>;
     /// `visible_def_candidates` with its verdict: `Widened` when the name is
     /// an identity nothing indexed declares and the candidates are the
     /// same-leaf classes of other namespaces — the over-approximation dirty
@@ -601,6 +615,7 @@ pub trait CrossFileLookup {
     fn visible_def_candidates_widening(
         &self,
         name: &str,
+        acquire: Acquire,
     ) -> (Vec<std::sync::Arc<CachedModule>>, CandidateVerdict);
     /// Among the files declaring `pkg`, the one that DEFINES sub/method
     /// `member` — package-attributed first (a reopened package's sub lives
@@ -1003,13 +1018,14 @@ macro_rules! lookup_defaults {
             &self,
             module_name: &str,
             _visible: &std::collections::HashSet<String>,
+            acquire: $crate::model::file_analysis::Acquire,
         ) -> Option<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
-            self.get_cached(module_name)
+            self.get_cached(module_name, acquire)
         }
     };
     (@one def_candidates) => {
-        fn def_candidates(&self, name: &str) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
-            self.get_cached(name).into_iter().collect()
+        fn def_candidates(&self, name: &str, acquire: $crate::model::file_analysis::Acquire) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
+            self.get_cached(name, acquire).into_iter().collect()
         }
     };
     (@one leaf_def_candidates) => {
@@ -1023,16 +1039,17 @@ macro_rules! lookup_defaults {
         }
     };
     (@one visible_def_candidates) => {
-        fn visible_def_candidates(&self, name: &str) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
-            self.def_candidates(name)
+        fn visible_def_candidates(&self, name: &str, acquire: $crate::model::file_analysis::Acquire) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
+            self.def_candidates(name, acquire)
         }
     };
     (@one visible_def_candidates_widening) => {
         fn visible_def_candidates_widening(
             &self,
             name: &str,
+            acquire: $crate::model::file_analysis::Acquire,
         ) -> (Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>>, $crate::model::file_analysis::CandidateVerdict) {
-            (self.visible_def_candidates(name), $crate::model::file_analysis::CandidateVerdict::Exact)
+            (self.visible_def_candidates(name, acquire), $crate::model::file_analysis::CandidateVerdict::Exact)
         }
     };
     (@one candidate_defining_sub) => {
@@ -1051,7 +1068,7 @@ macro_rules! lookup_defaults {
             pkg: &str,
             member: &str,
         ) -> Option<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
-            let cands = self.visible_def_candidates(module_key);
+            let cands = self.visible_def_candidates(module_key, $crate::model::file_analysis::Acquire::Land);
             cands
                 .iter()
                 .find(|c| self.symbols_present(c).has_sub_in_package(member, pkg))
@@ -1178,7 +1195,7 @@ macro_rules! lookup_defaults {
         fn parents_cached(&self, module_name: &str) -> Vec<String> {
             let mut out: Vec<String> = Vec::new();
             // A module member's parents are those of the class it names.
-            let (cands, verdict) = self.visible_def_candidates_widening(module_name);
+            let (cands, verdict) = self.visible_def_candidates_widening(module_name, $crate::model::file_analysis::Acquire::Land);
             let declared = verdict.identity(module_name);
             for c in cands {
                 for p in c.analysis.declared_parents(declared) {
@@ -1592,9 +1609,10 @@ impl<'a> ScopedLookup<'a> {
         &self,
         pins: &UseMapPins,
         name: &str,
+        acquire: Acquire,
     ) -> (Vec<std::sync::Arc<CachedModule>>, CandidateVerdict) {
         if let (Some(ns), leaf) = split_qualified(name, &pins.names) {
-            let exact = self.inner.def_candidates(name);
+            let exact = self.inner.def_candidates(name, acquire);
             if !exact.is_empty() {
                 return (exact, CandidateVerdict::Exact);
             }
@@ -1609,13 +1627,13 @@ impl<'a> ScopedLookup<'a> {
             if !agree.is_empty() {
                 return (agree, CandidateVerdict::Exact);
             }
-            if let Some((target, cands)) = self.member_declarations(name) {
+            if let Some((target, cands)) = self.member_declarations(name, acquire) {
                 return (cands, CandidateVerdict::Member(target));
             }
             let verdict = if rest.is_empty() { CandidateVerdict::Exact } else { CandidateVerdict::Widened };
             return (rest, verdict);
         }
-        let cands = self.inner.def_candidates(name);
+        let cands = self.inner.def_candidates(name, acquire);
         // One candidate has nothing to disambiguate; the table read
         // below rehydrates symbols, so only a genuinely ambiguous
         // leaf pays it.
@@ -1663,7 +1681,7 @@ impl<'a> ScopedLookup<'a> {
     /// member's chain followed (`flask.Response` → `flask.wrappers.Response`,
     /// itself a class) to the first identity something indexed declares.
     /// A cycle or a chain past its cap names nothing.
-    fn member_declarations(&self, member: &str) -> Option<(String, Vec<std::sync::Arc<CachedModule>>)> {
+    fn member_declarations(&self, member: &str, acquire: Acquire) -> Option<(String, Vec<std::sync::Arc<CachedModule>>)> {
         const MAX_HOPS: usize = 8;
         let mut seen: Vec<String> = vec![member.to_string()];
         let mut at = member.to_string();
@@ -1672,7 +1690,7 @@ impl<'a> ScopedLookup<'a> {
             if seen.contains(&target) {
                 return None;
             }
-            let cands = self.inner.def_candidates(&target);
+            let cands = self.inner.def_candidates(&target, acquire);
             if !cands.is_empty() {
                 return Some((target, cands));
             }
@@ -1764,24 +1782,25 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     fn file_role(&self, path: &crate::util::canonical_path::CanonicalPath) -> Option<FileRole> {
         self.inner.file_role(path)
     }
-    fn get_cached(&self, module_name: &str) -> Option<std::sync::Arc<CachedModule>> {
+    fn get_cached(&self, module_name: &str, acquire: Acquire) -> Option<std::sync::Arc<CachedModule>> {
         // A search-path origin's winner is PER-ASKER: the same name means
         // whichever provider this file's own @INC reaches first. Falling
         // back to the global slot keeps a name with no ranked candidate
         // answering exactly as before.
         if matches!(self.axis, VisibilityAxis::SearchPath(_) | VisibilityAxis::UseMap(_)) {
-            if let Some(best) = self.visible_def_candidates(module_name).into_iter().next() {
+            if let Some(best) = self.visible_def_candidates(module_name, acquire).into_iter().next() {
                 return Some(best);
             }
         }
-        self.inner.get_cached_scoped(module_name, &self.visible)
+        self.inner.get_cached_scoped(module_name, &self.visible, acquire)
     }
     fn get_cached_scoped(
         &self,
         module_name: &str,
         _visible: &std::collections::HashSet<String>,
+        acquire: Acquire,
     ) -> Option<std::sync::Arc<CachedModule>> {
-        self.get_cached(module_name)
+        self.get_cached(module_name, acquire)
     }
     fn search_roots(&self) -> std::sync::Arc<Vec<std::path::PathBuf>> {
         self.inner.search_roots()
@@ -1789,11 +1808,11 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     fn workspace_root_path(&self) -> Option<std::path::PathBuf> {
         self.inner.workspace_root_path()
     }
-    fn def_candidates(&self, name: &str) -> Vec<std::sync::Arc<CachedModule>> {
+    fn def_candidates(&self, name: &str, acquire: Acquire) -> Vec<std::sync::Arc<CachedModule>> {
         // Unscoped by design: consumers of the full candidate table weigh
         // definition-ness themselves, and a definition legitimately lives
         // OUTSIDE the querying file's closure (a `.c` body nobody includes).
-        self.inner.def_candidates(name)
+        self.inner.def_candidates(name, acquire)
     }
     fn leaf_def_candidates(&self, leaf: &str) -> Vec<std::sync::Arc<CachedModule>> {
         self.inner.leaf_def_candidates(leaf)
@@ -1804,18 +1823,19 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     fn visible_def_candidates_widening(
         &self,
         name: &str,
+        acquire: Acquire,
     ) -> (Vec<std::sync::Arc<CachedModule>>, CandidateVerdict) {
         match &self.axis {
-            VisibilityAxis::UseMap(pins) => self.use_map_candidates(pins, name),
-            _ => (self.visible_def_candidates(name), CandidateVerdict::Exact),
+            VisibilityAxis::UseMap(pins) => self.use_map_candidates(pins, name, acquire),
+            _ => (self.visible_def_candidates(name, acquire), CandidateVerdict::Exact),
         }
     }
-    fn visible_def_candidates(&self, name: &str) -> Vec<std::sync::Arc<CachedModule>> {
+    fn visible_def_candidates(&self, name: &str, acquire: Acquire) -> Vec<std::sync::Arc<CachedModule>> {
         match &self.axis {
             VisibilityAxis::Transparent | VisibilityAxis::Flat => {
-                self.inner.def_candidates(name)
+                self.inner.def_candidates(name, acquire)
             }
-            VisibilityAxis::UseMap(pins) => self.use_map_candidates(pins, name).0,
+            VisibilityAxis::UseMap(pins) => self.use_map_candidates(pins, name, acquire).0,
             VisibilityAxis::IncludeClosure => {
                 // Flat linkage: keep candidates CONNECTED to the asker —
                 // visible in its include closure, or including the asker
@@ -1830,7 +1850,7 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
                     .map(|p| p.to_string_lossy().into_owned());
                 let mut out: Vec<std::sync::Arc<CachedModule>> = self
                     .inner
-                    .def_candidates(name)
+                    .def_candidates(name, acquire)
                     .into_iter()
                     .filter(|c| {
                         let p = c.path.to_string_lossy();
@@ -1841,7 +1861,7 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
                     })
                     .collect();
                 if out.is_empty() {
-                    out.extend(self.get_cached(name));
+                    out.extend(self.get_cached(name, acquire));
                 }
                 out
             }
@@ -1854,12 +1874,12 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
             VisibilityAxis::SearchPath(_) => {
                 let mut ranked: Vec<(usize, std::sync::Arc<CachedModule>)> = self
                     .inner
-                    .def_candidates(name)
+                    .def_candidates(name, acquire)
                     .into_iter()
                     .filter_map(|c| self.axis.rank(&c.path).map(|r| (r, c)))
                     .collect();
                 if ranked.is_empty() {
-                    return self.inner.def_candidates(name);
+                    return self.inner.def_candidates(name, acquire);
                 }
                 // Stable within a rank: `def_candidates` arrives path-ordered
                 // and every consumer's tie-break leans on that staying so.
@@ -1976,7 +1996,7 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         // scoped range splices two different files (wrong file at a
         // nonexistent position). Fall back to the raw path map only when no
         // analysis is cached at all.
-        self.get_cached(module_name).map(|c| c.path.clone())
+        self.get_cached(module_name, Acquire::Land).map(|c| c.path.clone())
             .or_else(|| self.inner.module_path_cached(module_name))
     }
     fn visibility_scope(
@@ -2105,7 +2125,7 @@ pub fn callee_declarations(
     };
     for identity in identities {
         let found: Vec<CalleeDecl> = index
-            .visible_def_candidates(identity)
+            .visible_def_candidates(identity, Acquire::Land)
             .into_iter()
             .filter_map(|c| {
                 declared_in(c, &|fa| fa.declared_free_name(table, identity).map(|s| (s.selection_span, identity.clone())))
@@ -2123,7 +2143,7 @@ pub fn callee_declarations(
     let widened: Vec<CalleeDecl> = index
         .leaf_def_candidates(&leaf)
         .into_iter()
-        .chain(index.def_candidates(&leaf))
+        .chain(index.def_candidates(&leaf, Acquire::Land))
         .filter(|c| seen.insert(c.path.to_path_buf()))
         .filter_map(|c| {
             declared_in(c, &|fa| {
@@ -2167,7 +2187,7 @@ pub fn widened_class_stand_ins(
     identity: &str,
     names: &NameSpellings,
 ) -> Vec<WidenedStandIn> {
-    let (cands, verdict) = index.visible_def_candidates_widening(identity);
+    let (cands, verdict) = index.visible_def_candidates_widening(identity, Acquire::Land);
     if !verdict.widened() {
         return Vec::new();
     }

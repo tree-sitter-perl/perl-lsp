@@ -1,3 +1,4 @@
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 // Test-only registration helpers live here, not in a production part, so the
@@ -249,7 +250,7 @@ fn test_resolver_thread_flow() {
         idx.wait_resolved("Carp", std::time::Duration::from_secs(10)),
         "Carp should be resolved via thread"
     );
-    let cached = idx.get_cached("Carp").unwrap();
+    let cached = idx.get_cached("Carp", Acquire::Land).unwrap();
     assert!(
         cached.analysis.export.contains(&"carp".to_string()),
         "Carp should export 'carp', got: {:?}",
@@ -487,12 +488,12 @@ fn get_cached_scoped_prefers_reachable_same_name_class() {
     let scope = |p: &str| -> HashSet<String> { [p.to_string()].into_iter().collect() };
 
     // Empty scope = global winner: smallest canonical path (a.cpp).
-    assert!(has(&idx.get_cached_scoped("Box", &HashSet::new()), "a_only"));
+    assert!(has(&idx.get_cached_scoped("Box", &HashSet::new(), Acquire::Land), "a_only"));
     // Scoped to each file → THAT file's Box.
-    assert!(has(&idx.get_cached_scoped("Box", &scope("/fake/b.cpp")), "b_only"));
-    assert!(has(&idx.get_cached_scoped("Box", &scope("/fake/a.cpp")), "a_only"));
+    assert!(has(&idx.get_cached_scoped("Box", &scope("/fake/b.cpp"), Acquire::Land), "b_only"));
+    assert!(has(&idx.get_cached_scoped("Box", &scope("/fake/a.cpp"), Acquire::Land), "a_only"));
     // Scope names an unrelated file → nothing reachable → global winner (a.cpp).
-    assert!(has(&idx.get_cached_scoped("Box", &scope("/fake/other.cpp")), "a_only"));
+    assert!(has(&idx.get_cached_scoped("Box", &scope("/fake/other.cpp"), Acquire::Land), "a_only"));
 }
 
 /// Completion GATHERING over the include closure: only names with a candidate
@@ -561,17 +562,17 @@ fn unregister_file_removes_defs_and_repicks_winner() {
             .is_some_and(|c| c.analysis.symbols().iter().any(|s| s.name == name))
     };
     // a.cpp holds the winner slot (smallest path).
-    assert!(has(&idx.get_cached("Box"), "a_only"));
+    assert!(has(&idx.get_cached("Box", Acquire::Land), "a_only"));
 
     idx.unregister_file(std::path::Path::new("/fake/a.cpp"));
     // The slot re-picks the surviving candidate...
-    assert!(has(&idx.get_cached("Box"), "b_only"));
+    assert!(has(&idx.get_cached("Box", Acquire::Land), "b_only"));
     // ...and the departed candidate is gone from the scoped view too.
     let scope: HashSet<String> = ["/fake/a.cpp".to_string()].into_iter().collect();
-    assert!(has(&idx.get_cached_scoped("Box", &scope), "b_only"));
+    assert!(has(&idx.get_cached_scoped("Box", &scope, Acquire::Land), "b_only"));
 
     idx.unregister_file(std::path::Path::new("/fake/b.cpp"));
-    assert!(idx.get_cached("Box").is_none(), "no survivors: slot removed");
+    assert!(idx.get_cached("Box", Acquire::Land).is_none(), "no survivors: slot removed");
 }
 
 /// A changed file re-registers via unregister-then-register (the
@@ -588,8 +589,8 @@ fn edit_swap_drops_names_the_new_version_lost() {
     ));
     let idx = ModuleIndex::new_for_test();
     idx.register_symbols(PathBuf::from("/fake/edit.h"), v1);
-    assert!(idx.get_cached("Box").is_some());
-    assert!(idx.get_cached("helper").is_some());
+    assert!(idx.get_cached("Box", Acquire::Land).is_some());
+    assert!(idx.get_cached("helper", Acquire::Land).is_some());
 
     let v2 = Arc::new(driver.analyze_with_path(
         "class Crate { public: int w; };\n",
@@ -597,9 +598,9 @@ fn edit_swap_drops_names_the_new_version_lost() {
     ));
     idx.unregister_file(std::path::Path::new("/fake/edit.h"));
     idx.register_symbols(PathBuf::from("/fake/edit.h"), v2);
-    assert!(idx.get_cached("Box").is_none(), "dropped class gone");
-    assert!(idx.get_cached("helper").is_none(), "dropped function gone");
-    assert!(idx.get_cached("Crate").is_some(), "new class registered");
+    assert!(idx.get_cached("Box", Acquire::Land).is_none(), "dropped class gone");
+    assert!(idx.get_cached("helper", Acquire::Land).is_none(), "dropped function gone");
+    assert!(idx.get_cached("Crate", Acquire::Land).is_some(), "new class registered");
 }
 
 /// Registration-owned strip: the name/edge feeds and the class-rank record
@@ -623,9 +624,9 @@ fn register_symbols_stripping_feeds_before_evict() {
     // Name lookups still resolve — the feed ran on the whole copy. (`make`
     // is a Sub — C-linkage-visible; a Perl Package symbol is not part of
     // the pack feed, so the sub name is the right probe here.)
-    let hit = idx.get_cached("make").expect("sub name registered pre-strip");
+    let hit = idx.get_cached("make", Acquire::Land).expect("sub name registered pre-strip");
     assert_eq!(hit.path, path);
-    assert!(!idx.def_candidates("make").is_empty(), "candidate table fed pre-strip");
+    assert!(!idx.def_candidates("make", Acquire::Land).is_empty(), "candidate table fed pre-strip");
 
     // whole_present rehydrates symbols through the LRU.
     let full_for_loader = full.analysis.clone();
@@ -639,8 +640,8 @@ fn register_symbols_stripping_feeds_before_evict() {
 
     // The unregister inverse walks the recorded names, not the evicted vec.
     idx.unregister_file(&path);
-    assert!(idx.get_cached("make").is_none(), "cache slot removed");
-    assert!(idx.def_candidates("make").is_empty(), "candidates removed");
+    assert!(idx.get_cached("make", Acquire::Land).is_none(), "cache slot removed");
+    assert!(idx.def_candidates("make", Acquire::Land).is_empty(), "candidates removed");
 }
 
 /// The enrichment overlay (R4): a snapshot is cached while its
@@ -900,7 +901,7 @@ fn enriched_present_default_is_the_raw_bag() {
             visible_defs_with_prefix,
             defs_with_prefix,
         );
-        fn get_cached(&self, _m: &str) -> Option<Arc<CachedModule>> {
+        fn get_cached(&self, _m: &str, _acquire: Acquire) -> Option<Arc<CachedModule>> {
             Some(Arc::clone(&self.0))
         }
         fn parents_cached(&self, _m: &str) -> Vec<String> {
@@ -1542,7 +1543,7 @@ fn second_package_in_file_is_reachable_by_name() {
     let path = PathBuf::from("/fake/pkgid/Alpha.pm");
     let _ = idx.register_workspace_resident(path.clone(), Arc::new(fa));
     for name in ["Alpha::First", "Alpha::Second"] {
-        let cm = idx.get_cached(name).unwrap_or_else(|| panic!("{name} unreachable"));
+        let cm = idx.get_cached(name, Acquire::Land).unwrap_or_else(|| panic!("{name} unreachable"));
         assert_eq!(cm.path, crate::util::canonical_path::CanonicalPath::resolve(&path));
         assert!(idx.is_workspace_module(name), "{name} not marked workspace");
     }
@@ -1566,11 +1567,11 @@ fn same_package_two_files_is_order_independent() {
         for (path, src) in order {
             let _ = idx.register_workspace_resident(path.clone(), Arc::new(build_fa(src)));
         }
-        let cands = idx.def_candidates("Shared::Thing");
+        let cands = idx.def_candidates("Shared::Thing", Acquire::Land);
         let mut paths: Vec<_> = cands.iter().map(|c| c.path.clone()).collect();
         paths.sort();
         assert_eq!(paths, vec![crate::util::canonical_path::CanonicalPath::resolve(&pa), crate::util::canonical_path::CanonicalPath::resolve(&pb)], "both files stay candidates");
-        winners.push(idx.get_cached("Shared::Thing").expect("winner").path.clone());
+        winners.push(idx.get_cached("Shared::Thing", Acquire::Land).expect("winner").path.clone());
     }
     assert_eq!(winners[0], winners[1], "winner must not depend on registration order");
     assert_eq!(winners[0], crate::util::canonical_path::CanonicalPath::resolve(&pa), "smallest-path tie-break");
@@ -1616,20 +1617,20 @@ fn package_reopened_in_three_files_unregisters_cleanly() {
         let src = format!("package Tri::Pod;\nsub sub{i} {{ {i} }}\n1;\n");
         let _ = idx.register_workspace_resident(p.clone(), Arc::new(build_fa(&src)));
     }
-    assert_eq!(idx.def_candidates("Tri::Pod").len(), 3);
-    assert_eq!(idx.get_cached("Tri::Pod").unwrap().path, crate::util::canonical_path::CanonicalPath::resolve(&paths[0]));
+    assert_eq!(idx.def_candidates("Tri::Pod", Acquire::Land).len(), 3);
+    assert_eq!(idx.get_cached("Tri::Pod", Acquire::Land).unwrap().path, crate::util::canonical_path::CanonicalPath::resolve(&paths[0]));
 
     // Removing the WINNER re-picks the next-smallest path.
     idx.unregister_workspace_path(&paths[0]);
-    assert_eq!(idx.def_candidates("Tri::Pod").len(), 2);
-    assert_eq!(idx.get_cached("Tri::Pod").unwrap().path, crate::util::canonical_path::CanonicalPath::resolve(&paths[1]));
+    assert_eq!(idx.def_candidates("Tri::Pod", Acquire::Land).len(), 2);
+    assert_eq!(idx.get_cached("Tri::Pod", Acquire::Land).unwrap().path, crate::util::canonical_path::CanonicalPath::resolve(&paths[1]));
     // The departed file's sub left the reverse index; survivors' stayed.
     assert!(idx.modules_with_symbol("sub0").is_empty());
     assert!(!idx.modules_with_symbol("sub2").is_empty());
 
     idx.unregister_workspace_path(&paths[1]);
     idx.unregister_workspace_path(&paths[2]);
-    assert!(idx.get_cached("Tri::Pod").is_none(), "no survivors: slot removed");
+    assert!(idx.get_cached("Tri::Pod", Acquire::Land).is_none(), "no survivors: slot removed");
     assert!(!idx.is_workspace_module("Tri::Pod"));
 }
 
@@ -1642,12 +1643,12 @@ fn reregister_sheds_dropped_package_names() {
     let path = PathBuf::from("/fake/pkgid/Edit.pm");
     let v1 = build_fa("package Keep::Me;\nsub k { 1 }\npackage Drop::Me;\nsub d { 2 }\n1;\n");
     let _ = idx.register_workspace_resident(path.clone(), Arc::new(v1));
-    assert!(idx.get_cached("Drop::Me").is_some());
+    assert!(idx.get_cached("Drop::Me", Acquire::Land).is_some());
     let v2 = build_fa("package Keep::Me;\nsub k { 1 }\n1;\n");
     let _ = idx.register_workspace_resident(path.clone(), Arc::new(v2));
-    assert!(idx.get_cached("Drop::Me").is_none(), "dropped package lingers");
+    assert!(idx.get_cached("Drop::Me", Acquire::Land).is_none(), "dropped package lingers");
     assert!(!idx.is_workspace_module("Drop::Me"));
-    assert!(idx.get_cached("Keep::Me").is_some());
+    assert!(idx.get_cached("Keep::Me", Acquire::Land).is_some());
 }
 
 // ---- Reverse-index bucket contracts ----
@@ -2320,7 +2321,7 @@ fn typeglob_fallback_still_answers_from_a_candidate_the_ancestor_walk_rejected()
         "fixture must give the class two providers, the non-answer sorting first"
     );
     assert_eq!(
-        idx.visible_def_candidates("Widget").len(),
+        idx.visible_def_candidates("Widget", Acquire::Land).len(),
         1,
         "fixture must put `Widget`'s own file in the walk's path — the overlap"
     );
@@ -2784,7 +2785,7 @@ fn a_landed_dependency_has_a_path_home() {
 
     assert_eq!(idx.file_role(&dep.path), Some(FileRole::Dependency));
     let held = idx.cached_by_path(&dep.path).expect("the path home holds the landing");
-    assert!(Arc::ptr_eq(&held, &idx.get_cached("Ext::Home").unwrap()), "one copy serves the slot and the path");
+    assert!(Arc::ptr_eq(&held, &idx.get_cached("Ext::Home", Acquire::Land).unwrap()), "one copy serves the slot and the path");
     let mut all = Vec::new();
     idx.for_each_cached_file(&mut |cm| all.push(cm.path.clone()));
     assert_eq!(all, vec![dep.path.clone()]);
@@ -2810,15 +2811,15 @@ fn a_dependency_slot_follows_the_map_order() {
     };
     let (first, second) = (mk("zz"), mk("aa"));
     idx.insert_cache_providers("Twin::Order", Some(vec![Arc::clone(&first), Arc::clone(&second)]));
-    assert_eq!(idx.get_cached("Twin::Order").unwrap().path, first.path, "the map's first file wins");
-    assert_eq!(idx.def_candidates("Twin::Order").len(), 2);
+    assert_eq!(idx.get_cached("Twin::Order", Acquire::Land).unwrap().path, first.path, "the map's first file wins");
+    assert_eq!(idx.def_candidates("Twin::Order", Acquire::Land).len(), 2);
 
     // The winner's path turns out to be the project's: it leaves the tier,
     // and the slot re-derives to the map's next file.
     let mine = Arc::clone(&first.analysis);
     idx.register_workspace_module(first.path.to_path_buf(), mine);
     idx.unregister_workspace_path(&first.path);
-    assert_eq!(idx.get_cached("Twin::Order").unwrap().path, second.path);
+    assert_eq!(idx.get_cached("Twin::Order", Acquire::Land).unwrap().path, second.path);
 }
 
 /// A dependency record lives exactly as long as its candidacy: the inverse
@@ -2835,8 +2836,8 @@ fn a_dependency_record_does_not_outlive_its_slot() {
     idx.unregister_workspace_path(&dep.path);
     assert_eq!(idx.file_role(&dep.path), None, "the record went with the landing");
     assert!(idx.cached_by_path(&dep.path).is_none(), "and the path home");
-    assert!(idx.get_cached("Ext::Gone").is_none(), "and the slot");
-    assert!(idx.def_candidates("Ext::Gone").is_empty(), "and the candidacy");
+    assert!(idx.get_cached("Ext::Gone", Acquire::Land).is_none(), "and the slot");
+    assert!(idx.def_candidates("Ext::Gone", Acquire::Land).is_empty(), "and the candidacy");
     assert!(idx.modules_with_symbol("f").is_empty(), "and the edge feed");
 }
 
@@ -2876,10 +2877,10 @@ fn a_map_move_restamps_what_it_still_places_and_sweeps_the_rest() {
     }
     idx.wait_idle();
     let gen1 = idx.core.map_generation();
-    let kept = idx.get_cached("Kept").expect("Kept lands from r1");
-    assert_eq!(idx.get_cached("Shadowed").unwrap().path, at(r1.join("Shadowed.pm")));
-    assert!(idx.get_cached("Gone").is_some(), "Gone lands from r2");
-    assert!(idx.get_cached("Late").is_none(), "nothing under the first map places Late");
+    let kept = idx.get_cached("Kept", Acquire::Land).expect("Kept lands from r1");
+    assert_eq!(idx.get_cached("Shadowed", Acquire::Land).unwrap().path, at(r1.join("Shadowed.pm")));
+    assert!(idx.get_cached("Gone", Acquire::Land).is_some(), "Gone lands from r2");
+    assert!(idx.get_cached("Late", Acquire::Land).is_none(), "nothing under the first map places Late");
     assert_eq!(idx.core.asked.get(&Ask::Name("Late".into())).map(|e| *e), Some((gen1, Outcome::Miss)));
 
     // The map moves: r2 leaves, r3 comes in ahead of r1.
@@ -2888,18 +2889,18 @@ fn a_map_move_restamps_what_it_still_places_and_sweeps_the_rest() {
     let gen2 = idx.core.map_generation();
     assert_eq!(gen2, gen1 + 1, "a move is one generation");
 
-    let kept_after = idx.get_cached("Kept").expect("the new map still places Kept");
+    let kept_after = idx.get_cached("Kept", Acquire::Land).expect("the new map still places Kept");
     assert!(Arc::ptr_eq(&kept, &kept_after), "a held, unchanged file is restamped, never parsed again");
 
-    let shadowed = idx.def_candidates("Shadowed");
-    assert_eq!(idx.get_cached("Shadowed").unwrap().path, at(r3.join("Shadowed.pm")), "the new first root wins");
+    let shadowed = idx.def_candidates("Shadowed", Acquire::Land);
+    assert_eq!(idx.get_cached("Shadowed", Acquire::Land).unwrap().path, at(r3.join("Shadowed.pm")), "the new first root wins");
     assert_eq!(shadowed.len(), 2, "the shadowed copy stays a candidate");
 
-    assert!(idx.get_cached("Late").is_some(), "a miss is asked again, and lands under the new map");
+    assert!(idx.get_cached("Late", Acquire::Land).is_some(), "a miss is asked again, and lands under the new map");
 
     let gone = at(r2.join("Gone.pm"));
-    assert!(idx.get_cached("Gone").is_none(), "the sweep clears the slot");
-    assert!(idx.def_candidates("Gone").is_empty(), "the sweep drops the candidate");
+    assert!(idx.get_cached("Gone", Acquire::Land).is_none(), "the sweep clears the slot");
+    assert!(idx.def_candidates("Gone", Acquire::Land).is_empty(), "the sweep drops the candidate");
     assert_eq!(idx.file_role(&gone), None, "the sweep retires the record");
     assert_eq!(idx.core.asked.get(&Ask::Name("Gone".into())).map(|e| *e), Some((gen2, Outcome::Miss)));
     assert!(
@@ -2942,7 +2943,7 @@ fn a_map_move_keeps_the_rows_and_answers_from_the_new_map() {
         conn.query_row("SELECT COUNT(*) FROM modules", [], |r| r.get(0)).unwrap()
     };
     let lent = |idx: &ModuleIndex| -> Vec<String> {
-        let c = idx.get_cached("Child").expect("Child is held");
+        let c = idx.get_cached("Child", Acquire::Land).expect("Child is held");
         c.analysis.export_surface_with_index("Child", idx).default_set().to_vec()
     };
     let land = |idx: &ModuleIndex, roots: &[std::path::PathBuf]| {
@@ -3108,14 +3109,14 @@ fn a_name_the_project_holds_is_answered_without_the_tier() {
     idx.request(Ask::Name("Twin".into()));
     idx.wait_idle();
     let installed = CanonicalPath::resolve(base.join("inc/Twin.pm"));
-    assert_eq!(idx.def_candidates("Twin").len(), 1, "only the project's file answers");
+    assert_eq!(idx.def_candidates("Twin", Acquire::Land).len(), 1, "only the project's file answers");
     assert_eq!(idx.file_role(&installed), None, "the installed twin is not landed");
     assert_eq!(idx.core.asked.get(&Ask::Name("Twin".into())).map(|e| e.1), Some(Outcome::Landed));
 
     idx.unregister_workspace_path(&mine);
     idx.request(Ask::Name("Twin".into()));
     idx.wait_idle();
-    assert_eq!(idx.get_cached("Twin").map(|c| c.path.clone()), Some(installed.clone()), "the reopened ask lands the installed copy");
+    assert_eq!(idx.get_cached("Twin", Acquire::Land).map(|c| c.path.clone()), Some(installed.clone()), "the reopened ask lands the installed copy");
     assert_eq!(idx.file_role(&installed), Some(FileRole::Dependency));
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -3229,7 +3230,7 @@ fn defining_module_skips_candidates_whose_rows_prove_absence() {
         (idx, rehydrated)
     };
     let (control_idx, control_decoded) = index(None);
-    assert_eq!(control_idx.def_candidates("main").len(), 2, "fixture: both files declare main");
+    assert_eq!(control_idx.def_candidates("main", Acquire::Land).len(), 2, "fixture: both files declare main");
     let control = answer(&control_idx);
     assert!(control.as_deref().is_some_and(|p| p.ends_with("B.pm")), "{control:?}");
     assert!(control_decoded.lock().unwrap().iter().any(|p| p.ends_with("A.pm")), "fixture: without rows A is read");
@@ -3278,15 +3279,15 @@ fn a_gather_names_what_it_read_before_it_landed() {
     idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
     idx.wait_idle();
 
-    let (found, pending) = idx.collect_pending(|| idx.get_cached("Parent").is_some());
+    let (found, pending) = idx.collect_pending(|| idx.get_cached("Parent", Acquire::Land).is_some());
     assert!(!found);
     assert_eq!(pending, vec!["Parent".to_string()], "the miss waits on the resolver");
     idx.wait_idle();
-    let (found, pending) = idx.collect_pending(|| idx.get_cached("Parent").is_some());
+    let (found, pending) = idx.collect_pending(|| idx.get_cached("Parent", Acquire::Land).is_some());
     assert!(found, "the gather asked for it, so it landed");
     assert!(pending.is_empty());
 
-    let (missing, pending) = idx.collect_pending(|| idx.get_cached("Not::Installed"));
+    let (missing, pending) = idx.collect_pending(|| idx.get_cached("Not::Installed", Acquire::Land));
     assert!(missing.is_none());
     assert!(pending.is_empty(), "a name the map places nowhere is missing, not partial");
 
@@ -3323,10 +3324,10 @@ fn a_returned_class_lands_when_a_read_reaches_it() {
     let fa = crate::build::builder::build(&tree, src.as_bytes());
     idx.request_demand_of(&fa);
     idx.wait_idle();
-    assert!(idx.get_cached("Maker").is_some());
+    assert!(idx.get_cached("Maker", Acquire::Land).is_some());
     let eager = crate::model::witnesses::eager_deps();
     assert_eq!(
-        idx.get_cached("Made").is_some(),
+        idx.get_cached("Made", Acquire::Land).is_some(),
         eager,
         "landing Maker descends into the class its sub returns only under PERL_LSP_EAGER_DEPS"
     );
@@ -3336,7 +3337,7 @@ fn a_returned_class_lands_when_a_read_reaches_it() {
     idx.reads_wait_for_landings();
     let answer = fa.inferred_type_via_bag_ctx("$n", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
     assert_eq!(answer, Some(InferredType::ClassName("Made".into())), "the read asked for Made and waited for it");
-    assert!(idx.get_cached("Made").is_some());
+    assert!(idx.get_cached("Made", Acquire::Land).is_some());
 
     let _ = std::fs::remove_dir_all(&base);
 }

@@ -58,7 +58,7 @@ impl IndirectSite {
         }
         // The program loads every package the index holds before the
         // statement compiles, as far as one file can tell.
-        if self.class_named || index.holds_class(&self.class) {
+        if self.class_named || index.holds_class(&self.class, Acquire::Land) {
             Verdict::Yes
         } else {
             Verdict::No
