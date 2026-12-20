@@ -7,7 +7,7 @@ use super::*;
 use crate::index::module_index::ModuleIndex;
 
 /// Under `PERL_LSP_FOLD_MEMO_EQUIV` the passes run with their memos off, and
-/// past the depth cap that twin truncates, so the two cannot agree on this
+/// past the work budget that twin truncates, so the two cannot agree on this
 /// input. The tests assert the receivers with the memos on.
 fn perl_chain(links: usize) -> FileAnalysis {
     let mut src = String::from(
@@ -40,7 +40,7 @@ fn add_receivers(fa: &FileAnalysis, idx: &ModuleIndex) -> Vec<Vec<String>> {
 
 /// Reading every receiver under an index, which the build's fold memo never
 /// admits: without the pass memo each call re-walked the chain from scratch
-/// and every call past the registry's depth cap lost its receiver.
+/// and every call past the query's work budget lost its receiver.
 #[test]
 fn every_call_on_a_long_chain_keeps_its_receiver_under_an_index() {
     let fa = perl_chain(300);
@@ -123,7 +123,7 @@ fn a_cpp_reassignment_chain_types_every_call_at_linear_cost() {
 
 /// `x = x.add()` writes x at the assignment's end, after its right side has
 /// read the x before it, so each call's receiver is the previous link's
-/// value, one hop back. A chain far past the registry's depth cap still
+/// value, one hop back. A chain far past what one chase can pay for still
 /// types every call, and reading every receiver reduces each link a bounded
 /// number of times.
 #[cfg(feature = "cpp")]

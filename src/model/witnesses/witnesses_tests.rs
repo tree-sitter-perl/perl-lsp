@@ -783,28 +783,16 @@ fn method_return_on_small_stack(hops: usize) -> Option<InferredType> {
         .expect("the chase must not overflow the stack")
 }
 
-/// A chase past `QUERY_REC_DEPTH_CAP` stops at the budget and answers `None`.
-/// A stack overflow is not a catchable panic, so reaching the assertion at all
-/// is half of what this pins.
+/// A chase thousands of hops deep resolves on a stack it would overflow
+/// without growing, in both build profiles: how deep a chase goes is bounded
+/// by its work budget alone. A stack overflow is not a catchable panic, so
+/// reaching the assertion at all is half of what this pins. Base-verify by
+/// calling `query_rec_on_stack` directly from `query_rec`: this aborts.
 #[test]
-fn a_chase_past_the_depth_cap_degrades_instead_of_aborting() {
-    const HOPS: usize = 600;
-    let answer = method_return_on_small_stack(HOPS);
+fn a_chase_deeper_than_the_stack_resolves() {
     assert!(
-        answer.is_none(),
-        "a {HOPS}-hop chase is past the cap, so a truncated answer is expected; \
-         got {answer:?}"
-    );
-}
-
-/// A chase just under the cap resolves, on a stack it would overflow without
-/// growing — in both build profiles. Base-verify by calling
-/// `query_rec_on_stack` directly from `query_rec`: this aborts.
-#[test]
-fn a_chase_deeper_than_the_stack_resolves_within_the_cap() {
-    assert!(
-        method_return_on_small_stack(480).is_some(),
-        "a 480-hop chain is within the cap and must resolve however small the stack"
+        method_return_on_small_stack(2_000).is_some(),
+        "a 2000-hop chain must resolve however small the stack"
     );
 }
 
@@ -1282,8 +1270,8 @@ fn value_flow_is_not_how_an_expression_ends() {
     assert_eq!(query_expr_ends(&bag, &WitnessAttachment::Expr(rhs), None), Ends::UNWINDS);
 }
 
-/// A chain of edges far longer than a small thread's stack holds degrades to
-/// the top past the depth budget instead of aborting the process.
+/// A chain of edges far longer than a small thread's stack holds is walked
+/// to its end on a stack that grows, instead of aborting the process.
 #[test]
 fn a_long_chain_of_calls_does_not_overflow_the_stack() {
     let answer = std::thread::Builder::new()
@@ -1300,7 +1288,7 @@ fn a_long_chain_of_calls_does_not_overflow_the_stack() {
         .expect("spawn")
         .join()
         .expect("the walk must not overflow the stack");
-    assert_eq!(answer, Ends::all(), "past the depth budget the answer is the top");
+    assert_eq!(answer, Ends::EXITS, "the chain ends as its far end does");
 }
 
 #[test]

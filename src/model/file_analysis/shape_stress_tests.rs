@@ -114,37 +114,35 @@ fn a_long_chain_is_as_big_as_its_links() {
     }
 }
 
-/// Asked from the top with nothing remembered, a chain past the depth of
-/// one chase (`QUERY_REC_DEPTH_CAP`) is answered as far as the chase went:
-/// the work does not grow with the chain, and each level it reached is the
-/// chain's.
+/// Asked from the top with nothing remembered, a chain is answered whole,
+/// down every link, at work linear in its length; the same chain closing on
+/// its first link is one recursion.
 #[test]
-fn a_chain_past_one_chase_costs_no_more_than_the_chase() {
+fn a_chain_asked_from_the_top_is_answered_whole() {
     for fan in [2usize, 3] {
         let work = |n: usize, last: &str| {
             let fa = pkg(&chain(n, fan, last));
             let before = crate::model::witnesses::query_rec_bodies();
-            let t = ask(&fa, "f0", 4_000).expect("typed");
+            let t = ask(&fa, "f0", 40_000).expect("typed");
             (t, crate::model::witnesses::query_rec_bodies() - before)
         };
         let (short, short_work) = work(320, "{ end => 1 }");
         let (long, long_work) = work(960, "{ end => 1 }");
-        assert_eq!(short_work, long_work);
-        assert_eq!(short, long);
-        // The same chains closing on their first link, which the chase
-        // never reaches.
-        let (ring, ring_work) = work(320, "{ end => 1, back => $self->f0 }");
-        assert_eq!(ring_work, short_work);
-        assert_eq!(ring, short);
-        let mut t = short;
-        let mut depth = 0;
-        while let Some(Some(next)) = t.key_value("k1") {
-            assert_eq!(keys_of(&t).len(), fan);
-            t = next;
-            depth += 1;
+        assert!(long_work < short_work * 4, "320 links reduced {short_work}, 960 reduced {long_work}: superlinear");
+        for (t, n) in [(&short, 320), (&long, 960)] {
+            let mut t = t.clone();
+            let mut depth = 0;
+            while keys_of(&t).iter().any(|k| k == "k1") {
+                assert_eq!(keys_of(&t).len(), fan, "n={n} depth {depth}");
+                t = t.key_value("k1").flatten().expect("k1 typed");
+                depth += 1;
+            }
+            assert_eq!(depth, n, "reached {depth} of {n} links");
+            assert_eq!(keys_of(&t), ["end"]);
         }
-        assert!(depth >= 64, "reached {depth} links");
-        assert!(wire(&long) < 16_000);
+        assert!(wire(&long) < 3 * wire(&short) + 1_000, "{} bytes vs {}", wire(&long), wire(&short));
+        let (ring, _) = work(320, "{ end => 1, back => $self->f0 }");
+        assert!(wire(&ring) < 4 * wire(&short), "ring: {} bytes", wire(&ring));
     }
 }
 
@@ -614,8 +612,8 @@ fn a_long_run_of_literals_and_writes() {
     }
     src.push_str(" return $h;\n}\n");
     let fa = pkg(&src);
-    // One chase reads as many of the literals as its depth allows
-    // (`QUERY_REC_DEPTH_CAP`); each it reached is whole.
+    // One chase reads every literal, each whole: the bytes the query holds
+    // grow with the run, not with each answer's tree.
     let top = ask(&fa, "lit", 4_000).expect("typed");
     let mut t = top.clone();
     let mut depth = 0;
@@ -627,9 +625,9 @@ fn a_long_run_of_literals_and_writes() {
         t = held(&next).clone();
         depth += 1;
     }
-    assert!(depth >= 64, "reached {depth} literals; stopped at {}", &format_type_shape(&t).chars().take(400).collect::<String>());
+    assert_eq!(depth, n, "reached {depth} literals; stopped at {}", &format_type_shape(&t).chars().take(400).collect::<String>());
     // Linear in the run: each level is held escaped (hoped, open, a rest).
-    assert!(wire(&top) < n * 320, "{} bytes", wire(&top));
+    assert!(wire(&top) < n * 640, "{} bytes", wire(&top));
 
     let top = ask(&fa, "written", 4_000).expect("typed");
     let mut t = top.clone();
