@@ -478,7 +478,8 @@ fn openness_travels_with_the_value_read_out() {
     assert_eq!(at(&fa, "$h", 13), "HashRef|{ a: Hopefully<Numeric|…>, db: Hopefully<{ x: Numeric }|…>, … }");
     // A part of an open value is opened where it is read.
     assert_eq!(at(&fa, "$db", 13), "Hopefully<{ x: Hopefully<Numeric|…>, … }|…>");
-    assert_eq!(at(&fa, "%G", 13), "{ a: Hopefully<Numeric|…>, … }");
+    // A package variable is open past the sub's entry, as well as inside.
+    assert_eq!(at(&fa, "%G", 13), "{ a: Hopefully<Numeric|…>, … }|…");
     // A getter returns what the slot holds, open as the slot is.
     assert_eq!(at(&fa, "$got", 13), "Sequence<(Numeric|String|…)…>");
     assert_eq!(at(&fa, "$got_past", 13), "unknown");
