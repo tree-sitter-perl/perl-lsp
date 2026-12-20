@@ -535,18 +535,41 @@ impl<'a> Builder<'a> {
     /// `ArgWritten` arm reads: a write through `$_[0]`, an alias of `@_`'s
     /// elements (`for (@_)`, `map`/`grep` over it, a reference to it), or
     /// `@_` handed on to a call (`f(@_)`, `&f;`, `goto &f`), whose callee
-    /// may write them. A copy writes nothing back: `my (...) = @_`,
-    /// `shift`, a count, an element read.
+    /// may write them, a slice of `@_` written (`@_[0, 1] = …`), a
+    /// reference to the element `shift`/`pop` takes off (`\shift`). A copy
+    /// writes nothing back: `my (...) = @_`, `shift`, a count, an element
+    /// read.
     pub(super) fn record_argument_aliases(&mut self) {
         use crate::model::witnesses::{Ends, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let mut writers: std::collections::BTreeSet<SymbolId> = std::collections::BTreeSet::new();
-        let nodes = self.syntax.file_nodes_of_kind(&[Kind::Array, Kind::ArrayElementExpression, Kind::FunctionCallExpression]);
+        let nodes = self.syntax.file_nodes_of_kind(&[
+            Kind::Array,
+            Kind::ArrayElementExpression,
+            Kind::SliceExpression,
+            Kind::Func1opCallExpression,
+            Kind::FunctionCallExpression,
+        ]);
         for n in nodes {
             let n = n.ts();
             let aliases = match n.kind_of() {
                 Kind::Array => n.utf8_text(self.source).ok() == Some("@_") && self.aliases_arguments(n),
                 Kind::ArrayElementExpression => {
                     n.field(Field::Array).and_then(|a| a.utf8_text(self.source).ok()) == Some("$_") && self.writes_element(n)
+                }
+                // `@_[0, 1] = …`: the slice is the elements themselves,
+                // written as `$_[n]` is or handed on as `@_` is.
+                Kind::SliceExpression => {
+                    n.field(Field::Array).and_then(|a| a.utf8_text(self.source).ok()) == Some("@_")
+                        && (crate::cst::is_assignment_target(self.syntax, n)
+                            || crate::cst::list_assignment_target_of(self.syntax, n).is_some()
+                            || self.aliases_arguments(n))
+                }
+                // `\shift`, `\pop @_`: the element taken off is the caller's
+                // value itself, and a reference to it writes it.
+                Kind::Func1opCallExpression => {
+                    matches!(n.child(0).and_then(|k| k.utf8_text(self.source).ok()), Some("shift" | "pop"))
+                        && crate::cst::nth_element(n, 0).is_none_or(|a| a.utf8_text(self.source).ok() == Some("@_"))
+                        && self.syntax.parent(n).is_some_and(|p| p.is(Kind::RefgenExpression))
                 }
                 // `&f;`: the call hands the caller's `@_` on as it is.
                 _ => n.field(Field::Arguments).is_none()
