@@ -302,6 +302,8 @@
 (property_declaration
   (static_modifier)
   (property_element name: (variable_name (name) @mark.static)))
+; A function's `static $x` keeps its value from one call to the next.
+(static_variable_declaration name: (variable_name (name) @mark.static))
 (method_declaration (abstract_modifier) name: (name) @mark.abstract)
 ; Every property a `readonly class` declares is readonly, promoted ones too.
 (class_declaration
