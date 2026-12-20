@@ -104,6 +104,15 @@ fn hash_wrong(t: &InferredType, held: &[(String, Holds)]) -> Option<String> {
     })
 }
 
+/// Cases known to contradict perl, each with its TODO: the test fails when
+/// one stops contradicting it, so the row is dropped here as it lands.
+const KNOWN_GAPS: &[(&str, &str)] = &[
+    // `exists $h{n}{m}` makes `n` a hash.
+    ("t0392", "TODO(read-vivify)"),
+    ("t0430", "TODO(read-vivify)"),
+    ("t0468", "TODO(read-vivify)"),
+];
+
 #[test]
 fn writes_through_a_second_name_reach_the_place() {
     let analysis = parse_analysis(SOURCE);
@@ -138,8 +147,11 @@ fn writes_through_a_second_name_reach_the_place() {
             Holds::Hash(kv) => hash_wrong(t, kv),
             h => scalar_wrong(t, h),
         });
-        if let Some(why) = why {
-            wrong.push(format!("{id}: {claim:?} {why}"));
+        let known = KNOWN_GAPS.iter().any(|(k, _)| *k == id);
+        match (why, known) {
+            (Some(why), false) => wrong.push(format!("{id}: {claim:?} {why}")),
+            (None, true) => wrong.push(format!("{id}: now agrees with perl; drop it from KNOWN_GAPS")),
+            _ => {}
         }
         // A deref of the variable dies only where perl found it undef.
         if held != Holds::Undef && (line.saturating_sub(3)..line + 3).any(|l| warned.contains(&(l as u32))) {

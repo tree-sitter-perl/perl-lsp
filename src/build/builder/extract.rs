@@ -676,12 +676,13 @@ impl<'a> Builder<'a> {
             Some(ElementWrite::Reset) => self.record_key_write(elem, None, None, true, self.current_scope()),
             Some(ElementWrite::Plain | ElementWrite::Compound) => return false,
             None => {
-                // A level a deeper access goes through is vivified, read or
-                // not (`exists $h{n}{m}` makes `n`): an untyped write, which
-                // fills the slot only while it holds nothing.
-                if crate::cst::is_element_access_base(self.syntax, elem) && !self.on_write_path(elem) {
-                    self.record_key_write(elem, None, None, false, self.current_scope());
-                }
+                // TODO(read-vivify): a read through a level vivifies it
+                // (`exists $h{n}{m}` makes `n` a hash). Rule: the read
+                // makes the level's container where nothing stands, as a
+                // write does. Laid as one untyped write per nested read it
+                // blew SharedLexical (stress/shapes) from 1.4 s past 60 s:
+                // every read of a shared lexical became a write every other
+                // sub's read folds. Owner: the solver thread.
                 self.record_element_copy_out(elem);
                 return false;
             }
