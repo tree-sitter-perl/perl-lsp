@@ -181,6 +181,7 @@ language up instead would be the per-language branch rule #10 forbids.
 | C++ | data member `T m;` / `T* m;`, member-block macro members | on the member's place | Slot | Converted / Checked |
 | Perl | `my $x` | none: Perl declares no type | — | — |
 | Perl | a sub's invocant (`my ($self) = @_`, the class convention, a modifier's or plugin's invocant position) | `FirstParam` of its package, on the parameter | Entry | Assumed |
+| Perl | `@_` at a sub's entry and after each `shift` | the window the sub states (the invocant, then anything), on `@_` | Entry | Assumed |
 
 A container spelling states its elements (`list[int]`, `dict[str, int]`,
 `tuple[int, str]`, `tuple[int, ...]`); PHP's `array` and `iterable` bound
@@ -194,9 +195,10 @@ write (`@flow.assign`): a `Lifetime` bound outlives its marker.
 ## Assumed bounds
 
 `Evidence::Assumed` is a bound nothing states: a convention standing in for
-a value no caller has supplied. Perl's guessed invocant is the one producer
-(`push_invocant_type`): a sub in a class package is called as a method, so
-its first parameter is the class. Every read rule is `Advisory`'s (a write
+a value no caller has supplied. Perl's guessed invocant is what it stands
+in for: a sub in a class package is called as a method, so its first
+parameter is the class. Every place that guess types carries it: the named
+parameter (`push_invocant_type`) and `@_`'s window (`push_arg_window`). Every read rule is `Advisory`'s (a write
 or a guard's proof reads as itself), and one more holds because the bound
 only stands in (`Evidence::stands_in_only`): a guard's operand that holds
 just the bound tests no value (`ReducerRegistry::bound_stood_in`). So
@@ -208,9 +210,10 @@ sub f { my ($e) = @_; if (ref $e eq 'ARRAY') { $e->[0] } }
 
 reads `$e` as `ArrayRef` in the branch, where a meet with the guessed `T`
 left nothing. A declared bound is what the value is meant to be, so a guard
-under one still meets it. The invocant's value itself still comes from `@_`'s
-window head, which `shift` and `$_[0]` read; the bound marks it on the
-named parameter, which is where the guards read.
+under one still meets it. A part of an assumed value is assumed: a guard on
+`$_[0]` reads the part of `@_`'s window bound its path names
+(`ReducerRegistry::part_stood_in`), so `if (ref $_[0] eq 'ARRAY')` tests
+what a caller passed too.
 
 ## What a parameter takes
 

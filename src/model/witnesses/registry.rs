@@ -4771,14 +4771,37 @@ impl ReducerRegistry {
     /// guard tests no value, never the assumption.
     fn bound_stood_in(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, base_t: Option<InferredType>) -> Option<InferredType> {
         let t = base_t?;
-        let Some((_, ty, evidence, _)) = bound_in_force(bag, q) else { return Some(t) };
-        if !evidence.stands_in_only() {
-            return Some(t);
-        }
-        match self.bound_type(bag, q, state, ty) {
+        let stood = match bound_in_force(bag, q) {
+            Some((_, ty, evidence, _)) => evidence.stands_in_only().then(|| self.bound_type(bag, q, state, ty)).flatten(),
+            None => self.part_stood_in(bag, q, state),
+        };
+        match stood {
             Some(b) if b == t => None,
             _ => Some(t),
         }
+    }
+
+    /// What stands in for a part of a variable (`$_[0]`): the part, read
+    /// off the stand-in bound on the variable itself. A part of an assumed
+    /// value is assumed; a step the bound's type cannot follow states none.
+    fn part_stood_in(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState) -> Option<InferredType> {
+        use crate::model::file_analysis::{PathStep, Place, Slot, Slots};
+        let WitnessAttachment::Place(place) = q.attachment else { return None };
+        if place.is_variable() {
+            return None;
+        }
+        let root = WitnessAttachment::Place(Box::new(Place::variable(place.root.clone())));
+        let root_q = q.derive(&root);
+        let (_, ty, evidence, _) = bound_in_force(bag, &root_q)?;
+        if !evidence.stands_in_only() {
+            return None;
+        }
+        let whole = self.bound_type(bag, &root_q, state, ty)?;
+        place.path.iter().try_fold(whole, |t, step| match step {
+            PathStep::Array(Slots::One(Slot::Const(i))) => t.element(i32::try_from(*i).ok()?, class_order(q)),
+            PathStep::Hash(Slots::One(Slot::Const(k))) => t.key_value(k).flatten(),
+            PathStep::Array(_) | PathStep::Hash(_) | PathStep::Deref | PathStep::Member(_) => None,
+        })
     }
 
     fn bound_type(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, ty: &BoundType) -> Option<InferredType> {
