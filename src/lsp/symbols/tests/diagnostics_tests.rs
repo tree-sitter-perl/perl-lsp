@@ -885,6 +885,7 @@ sub downgrade {
 }
 sub by_name { my ($self) = @_; if (ref $self eq 'HASH') { return $self->{a} } 0 }
 sub shifted { my $self = shift; if (ref $self eq 'ARRAY') { return $self->[0] } 0 }
+sub direct { if (ref $_[0] eq 'ARRAY') { return $_[0][0] } 0 }
 my %table = (license => \&downgrade);
 1;
 "#;
