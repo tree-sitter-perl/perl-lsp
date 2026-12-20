@@ -686,8 +686,8 @@ class Outer:
     // directly in the body, `x` is the class's own attribute
     assert_eq!(fa.inferred_type_via_bag("x", Point::new(6, 4)), Some(InferredType::ClassName("pkg.mod.Outer.Inner".into())));
     assert_eq!(fa.resolve_variable("x", Point::new(6, 5)).map(|s| s.span.start.row), Some(6));
-    // in the method, it is the module's
-    assert_eq!(fa.inferred_type_via_bag("x", Point::new(8, 15)), Some(InferredType::ClassName("pkg.mod.Inner".into())));
+    // in the method, it is the module's, as it may stand when the method runs
+    assert_eq!(fa.inferred_type_via_bag("x", Point::new(8, 15)), Some(InferredType::Open(Box::new(InferredType::ClassName("pkg.mod.Inner".into())))));
     assert_eq!(fa.resolve_variable("x", Point::new(8, 15)).map(|s| s.span.start.row), Some(2));
 }
 
@@ -3044,3 +3044,25 @@ fn a_names_spelling_marks_it_internal_or_a_hook() {
     assert_eq!(role("__mangled"), F::INTERNAL);
     assert_eq!(role("run"), F::empty());
 }
+
+/// A module's global is a place other modules set (`mod.G = …`): a
+/// function reads it as it was or anything past its entry and past each
+/// call, until it writes it itself. Module code runs once, from the top,
+/// and keeps what it writes.
+#[test]
+fn a_module_global_opens_past_entry_and_each_call() {
+    let ret = |src: &str| py_in(src, None).sub_return_type_at_arity("f", Some(0));
+    let bar = || InferredType::ClassName("Bar".into());
+    assert_eq!(ret("G = None\ndef f():\n    return G\n"), Some(InferredType::Unknown), "open past the entry swallows undef");
+    let written = "class Bar: pass\nG = None\ndef f():\n    global G\n    G = Bar()\n    return G\n";
+    assert_eq!(ret(written), Some(bar()), "a write the body follows replaces what came before");
+    let called = "class Bar: pass\nG = None\ndef f():\n    global G\n    G = Bar()\n    hi()\n    return G\n";
+    assert_eq!(ret(called), Some(InferredType::Open(Box::new(bar()))), "a call may set it");
+    let stored = "class Bar: pass\nG = None\ndef f():\n    global G\n    G = Bar(hi())\n    return G\n";
+    assert_eq!(ret(stored), Some(bar()), "a call in the stored right side runs before the store");
+    let looped = "class Bar: pass\nG = None\ndef f():\n    global G\n    G = Bar()\n    while c:\n        r = G\n        hi()\n    return r\n";
+    assert_eq!(ret(looped), Some(InferredType::Open(Box::new(bar()))), "a pass reads what the last pass's call left");
+    let fa = py_in("G = None\nhi()\nk = G\n", None);
+    assert_eq!(fa.inferred_type_via_bag("k", Point { row: 3, column: 0 }), Some(InferredType::Undef), "module code keeps what it writes");
+}
+

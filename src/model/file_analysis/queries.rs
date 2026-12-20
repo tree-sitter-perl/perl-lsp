@@ -1058,10 +1058,19 @@ impl FileAnalysis {
     /// Every FlowEdge target as a write of the whole variable it binds:
     /// what cuts a fact about that variable short.
     pub(crate) fn rebind_index(&self) -> PlaceDisturbanceIndex {
+        self.rebind_index_with(&[])
+    }
+
+    /// `rebind_index`, with the writes laid on stored variables
+    /// (`lay_untraced_writes`) among the rebinds.
+    pub(crate) fn rebind_index_with(&self, untraced: &[super::UntracedWrite]) -> PlaceDisturbanceIndex {
         let mut idx = PlaceDisturbanceIndex::default();
         for fe in &self.flow_edges {
             let (binding, _) = self.variable_binding_of(&fe.target_name, fe.target_at, fe.target_scope);
             idx.add(fe.target_at, Access::Write, Place::variable(binding));
+        }
+        for w in untraced {
+            idx.add(w.lands, Access::Write, w.place.clone());
         }
         idx.seal();
         idx
@@ -1139,12 +1148,12 @@ impl FileAnalysis {
     /// Bind facts that hold over a region to their places, each cut at the
     /// first rebind of its binding inside the region; one rebound before
     /// its region opens holds nowhere.
-    pub(crate) fn bind_variable_regions(&mut self, facts: Vec<crate::model::witnesses::Witness>) {
+    pub(crate) fn bind_variable_regions(&mut self, facts: Vec<crate::model::witnesses::Witness>, untraced: &[super::UntracedWrite]) {
         use crate::model::witnesses::WitnessAttachment;
         if facts.is_empty() {
             return;
         }
-        let rebinds = self.rebind_index();
+        let rebinds = self.rebind_index_with(untraced);
         let mut held = Vec::with_capacity(facts.len());
         for mut w in facts {
             bind_variable_witness(&mut w, &self.scopes, |n, at, sc| self.variable_binding_of(n, at, sc));

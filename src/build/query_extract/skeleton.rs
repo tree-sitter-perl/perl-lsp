@@ -2210,7 +2210,10 @@ impl SkeletonAnalysis {
         // The extractor keys a variable's facts to the scope they were made
         // in; the assembled analysis knows each name's binding.
         fa.bind_variable_witnesses();
-        fa.bind_variable_regions(std::mem::take(&mut self.variable_regions));
+        // A stored variable may change past a callable's entry and each
+        // call; those writes cut what a test proves of it, as a rebind does.
+        let untraced = fa.lay_untraced_writes(&self.control.bodies);
+        fa.bind_variable_regions(std::mem::take(&mut self.variable_regions), &untraced);
         // A write to a part of a variable is a delta on the place it binds,
         // and a construct holding it joins the variable past it.
         let key_writes = std::mem::take(&mut self.key_writes);
@@ -2229,7 +2232,7 @@ impl SkeletonAnalysis {
             .map(|w| crate::model::file_analysis::PartWrite { name: w.var_text.clone(), scope: w.scope, at: w.span.start, token: w.span })
             .collect();
         let guards = guard_facts(&fa, guards, guard_places, std::mem::take(&mut self.control_bounds));
-        fa.assemble_joins(&std::mem::take(&mut self.control), guards, disturbances.as_ref(), member_stores, &parts);
+        fa.assemble_joins(&std::mem::take(&mut self.control), guards, disturbances.as_ref(), member_stores, &parts, &untraced);
         // Seal base_*_count so a later enrich pass (the CLI/--batch path
         // runs it unconditionally) truncates to the FULL analysis, not to
         // zero — otherwise enrichment wipes every pack-language symbol.
