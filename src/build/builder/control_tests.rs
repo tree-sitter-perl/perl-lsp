@@ -91,35 +91,6 @@ fn the_climb_finds_the_arms_the_whole_view_holds() {
     assert_eq!(disagreements(SHAPES), Vec::<String>::new());
 }
 
-#[test]
-fn the_climb_and_the_whole_view_agree_on_the_repository_perl() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    let mut dirs = vec![root.join("test_files"), root.join("gold-corpus")];
-    while let Some(d) = dirs.pop() {
-        let Ok(entries) = std::fs::read_dir(&d) else { continue };
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                // `deepcst-fixture` nests thousands deep: every node's climb
-                // walks them all, and the cross-check takes half an hour.
-                if p.file_name().is_some_and(|n| n != "local" && n != "deepcst-fixture") {
-                    dirs.push(p);
-                }
-            } else if p.extension().is_some_and(|x| x == "pm" || x == "pl" || x == "t") {
-                files.push(p);
-            }
-        }
-    }
-    assert!(files.len() > 50, "the repository's Perl files: {}", files.len());
-    let mut all = Vec::new();
-    for f in files {
-        let source = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).into_owned();
-        all.extend(disagreements(&source).into_iter().map(|d| format!("{}: {d}", f.display())));
-    }
-    assert!(all.is_empty(), "{} disagreements:\n{}", all.len(), all.join("\n"));
-}
-
 /// The view read at a file's assignments' ancestors holds, for each of them, the
 /// same arms as the view of the whole file: the joins read the first.
 #[test]

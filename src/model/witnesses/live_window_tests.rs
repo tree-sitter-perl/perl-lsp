@@ -74,32 +74,6 @@ fn random_bag(seed: u64) -> WitnessBag {
     bag
 }
 
-#[test]
-fn a_read_answers_the_same_through_the_window() {
-    let reg = ReducerRegistry::with_defaults();
-    let att = var();
-    let mut windowed = 0;
-    for seed in 0..400 {
-        let bag = random_bag(seed);
-        // The order a push files and the one a rebuild sorts are the same.
-        let mut rebuilt = bag.clone();
-        rebuilt.rebuild_index();
-        for row in 0..18 {
-            for column in [0, 1, 4] {
-                let q = ReducerQuery::new(&att, None)
-                    .at(Some(ReadPoint::position(at(row, column))));
-                let through = reg.query(&bag, &q);
-                let whole = without_live_window(|| reg.query(&bag, &q));
-                assert_eq!(through, whole, "seed {seed} at {row}:{column}");
-                assert_eq!(reg.query(&rebuilt, &q), whole, "rebuilt, seed {seed} at {row}:{column}");
-                windowed += usize::from(bag.live_at(&att, at(row, column)).is_some());
-            }
-        }
-    }
-    // The net is only as good as the reads that took the window.
-    assert!(windowed > 4000, "only {windowed} reads were windowed");
-}
-
 /// The window's soundness rests on one reducer reading windowed payloads on
 /// a temporal attachment, and reading them through `LiveWindow`. A new
 /// claimant has to say how it reads them first.

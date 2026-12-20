@@ -177,24 +177,6 @@ fn receiver_of(tree: &Tree, cfg: &crate::build::query_extract::LangPack, patched
     })
 }
 
-/// Incremental variant: reuse a cached `old` tree of the unpatched
-/// buffer. The splice is a pure insertion at `cursor`, so the
-/// `InputEdit` is exact and tree-sitter re-parses only the damaged
-/// region around the cursor — the cost completion actually pays per
-/// keystroke once the document tree is already in hand (it always is:
-/// `document.rs` keeps it). Same recovery, a fraction of the work.
-#[cfg(test)]
-pub fn receiver_at_incremental(
-    parser: &mut Parser,
-    cfg: &crate::build::query_extract::LangPack,
-    src: &str,
-    old: &Tree,
-    cursor: usize,
-) -> Option<Receiver> {
-    let sp = sentinel_parse(parser, cfg, src, old, cursor)?;
-    receiver_of(&sp.tree, cfg, &sp.patched, cursor)
-}
-
 /// The buffer with the sentinel spliced in at `cursor`, re-parsed from the
 /// cached `written` tree. The splice is a pure insertion, so the edit is
 /// exact and only the region around the cursor re-parses. One per

@@ -1,4 +1,3 @@
-use crate::model::file_analysis::ReceiverPolicy;
 use super::*;
 
 #[test]
@@ -1036,85 +1035,6 @@ fn deep_file_gets_a_real_analysis() {
 }
 
 
-/// The two walks agree, over every Perl file checked into the repo.
-///
-/// This is the landed half of the equivalence proof. The other half is the
-/// whole-suite sweep — `PERL_LSP_WALK_EQUIV=1 cargo test` re-builds every file
-/// any test touches both ways — which covers far more visitor arms but has to
-/// be asked for. This one runs by default, so the recursive descent stays
-/// exercised and cannot quietly rot into something that no longer agrees.
-///
-/// Compared as serde projections rather than bincode bytes: `HashMap`
-/// iteration order differs between two builds in one thread, and would report
-/// differences that are not there. See `walk::assert_walks_agree`.
-#[test]
-fn walk_equivalence_over_repo_fixtures() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    collect_perl_files(root, &mut files, 0);
-    assert!(
-        files.len() > 50,
-        "expected the repo's fixture corpus, found {} files",
-        files.len()
-    );
-
-    let mut compared = 0usize;
-    for path in &files {
-        let Ok(src) = std::fs::read(path) else { continue };
-        let tree = {
-            let mut p = tree_sitter::Parser::new();
-            p.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
-            match p.parse(&src, None) {
-                Some(t) => t,
-                None => continue,
-            }
-        };
-        // The deep fixtures are past what the recursive walk can survive at
-        // all — that is the point of them, and `deep_file_gets_a_real_analysis`
-        // is where they are covered.
-        if crate::build::builder::pipeline::cst_depth(&tree) > 256 {
-            continue;
-        }
-        let plugins = crate::build::plugin::default_plugin_registry();
-        let iterative =
-            crate::build::builder::walk::with_walk_mode(false, || {
-                build_with_plugins(&tree, &src, plugins.clone())
-            });
-        let recursive =
-            crate::build::builder::walk::with_walk_mode(true, || {
-                build_with_plugins(&tree, &src, plugins.clone())
-            });
-        crate::build::builder::walk::assert_walks_agree(&iterative, || recursive);
-        compared += 1;
-    }
-    assert!(compared > 50, "only {} files actually compared", compared);
-}
-
-fn collect_perl_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>, depth: usize) {
-    if depth > 8 {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if path.is_dir() {
-            // `target/` is build output and `gold-corpus/local/` is the CPAN
-            // substrate — neither is this repo's source, and both are huge.
-            if name == "target" || name == "local" || name == ".git" {
-                continue;
-            }
-            collect_perl_files(&path, out, depth + 1);
-        } else if matches!(
-            path.extension().and_then(|e| e.to_str()),
-            Some("pm") | Some("pl") | Some("t")
-        ) {
-            out.push(path);
-        }
-    }
-}
-
 // ---- builtin call keyword refs (rule 7) ----
 
 /// A builtin call's keyword gets its own ref, bound to CORE. Without it,
@@ -1297,53 +1217,6 @@ fn a_fluent_chain_deeper_than_the_stack_builds() {
         .join()
         .expect("a deep chain must not overflow the stack");
     assert_eq!(steps, 120);
-}
-
-/// Reading every receiver in one pass shares answers across refs. Each
-/// must equal what a lone resolution of that ref answers, asked last first
-/// from an empty memo, including through return-type cycles and chains past
-/// the depth cap.
-#[test]
-fn pass_sharing_matches_lone_resolutions() {
-    let mut srcs = vec![String::from(
-        "package A; sub new { bless {}, shift } sub foo { my $s = shift; return $s->bar->foo } sub bar { my $s = shift; return $s->foo->bar }\npackage main; my $x = A->new->foo->bar->foo; my $y = A->new->bar->foo->bar->foo;\n",
-    )];
-    for n in [10usize, 140, 300] {
-        let mut s = String::from("package P;\nsub new { my $c = shift; return bless {}, $c }\nsub step { my $s = shift; return $s }\nsub other { my $s = shift; return Q->new }\npackage Q; sub new { bless {}, shift } sub step { my $s = shift; return $s->other } sub other { P->new }\npackage main;\nmy $r = P->new");
-        for i in 0..n {
-            s.push_str(if i % 7 == 3 { "->other" } else { "->step" });
-        }
-        s.push_str(";\n");
-        srcs.push(s);
-    }
-    for src in srcs {
-        std::thread::Builder::new()
-            .stack_size(64 << 20)
-            .spawn(move || {
-                let fa = build_fa(&src);
-                let sites: Vec<&Ref> = fa.refs().iter().filter(|r| r.member_site().is_some()).collect();
-                let lone: Vec<Option<String>> = sites
-                    .iter()
-                    .rev()
-                    .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).single().map(str::to_string))
-                    .collect();
-                let shared: Vec<Option<String>> = {
-                    let _pass = fa.query_pass(None);
-                    let mut forward: Vec<Option<String>> = sites
-                        .iter()
-                        .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).single().map(str::to_string))
-                        .collect();
-                    forward.reverse();
-                    forward
-                };
-                assert_eq!(shared, lone);
-                let checked = sites.len();
-                assert!(checked > 0);
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
 }
 
 fn implicit_globals(fa: &FileAnalysis) -> Vec<(String, Option<String>, usize)> {

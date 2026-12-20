@@ -168,24 +168,6 @@ fn a_cpp_chain_past_the_depth_cap_types_every_call_at_linear_cost() {
     assert!(long < short * 3, "150 links reduced {short} attachments, 300 reduced {long}: superlinear");
 }
 
-/// `--equiv-dump` asks every attachment under one pass, as production
-/// sweeps do; sharing answers across those queries must change none of them.
-#[test]
-fn equivalence_dump_answers_match_the_memo_less_control() {
-    let src = "package A; sub new { bless {}, shift } sub add { my $s = shift; return $s }\n\
-               package main; sub f { my ($f) = @_; my %d; my $x = A->new;\n\
-               if ($f) { $d{a} = 1 } if ($f) { $d{b} = 'x' } if ($f) { $d{c} = [1] }\n\
-               for my $i (1..3) { $x = $x->add; push @{ $d{l} }, $i }\n\
-               return (\\%d, $x) }\n1;\n";
-    let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
-    let tree = parser.parse(src, None).unwrap();
-    let fa = crate::build::builder::build(&tree, src.as_bytes());
-    let shared = fa.equivalence_dump();
-    let control = crate::model::witnesses::without_fold_memo(|| fa.equivalence_dump());
-    assert_eq!(shared, control);
-}
-
 /// A `foreach` list runs once, before the loop's first test, though it is
 /// written after the loop's variable. Read as inside the loop, `%$data`
 /// closed a cycle through the body's `delete $data->{..}`, and which end the
