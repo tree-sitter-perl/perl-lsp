@@ -205,7 +205,7 @@ impl<'a> Builder<'a> {
                 laid.push((mirror, Binding::Lexical(m)));
             }
         }
-        self.alias_writes = laid;
+        self.alias_writes.extend(laid);
         let mut parts = Vec::new();
         for (n, var) in &self.part_writes {
             let at = n.start_position();
@@ -215,7 +215,7 @@ impl<'a> Builder<'a> {
                 parts.push((*n, self.symbols[m.0 as usize].name.clone(), Binding::Lexical(m)));
             }
         }
-        self.alias_part_writes = parts;
+        self.alias_part_writes.extend(parts);
         self.alias_groups = closed;
     }
 
@@ -349,5 +349,306 @@ impl<'a> Builder<'a> {
         }
         self.alias_writes.extend(laid);
         self.alias_part_writes.extend(parts);
+    }
+}
+
+/// A place a second name reaches: a scalar itself, or a part below a
+/// variable (an element, every element of an array, every value of a hash).
+pub(super) enum NamedPlace {
+    /// The scalar as written, and where: a name declared in place
+    /// (`\my $v`) binds from its own token on.
+    Whole(String, tree_sitter::Point),
+    Part { var_text: String, key: WriteKey, path: Vec<WriteKey> },
+}
+
+/// A loop or a `map`/`grep` pass whose variable or topic `name` is, in
+/// `region`, each element of `list` itself: a write to it writes the
+/// element (`for my $y ($x) { $y = … }`, `$_ = … for @a`).
+pub(super) struct ElementAlias<'a> {
+    pub name: String,
+    pub list: Node<'a>,
+    pub region: Node<'a>,
+}
+
+impl<'a> Builder<'a> {
+    /// The places a list hands on by alias: each scalar, element and
+    /// container value it flattens to. A value a call or a literal makes is
+    /// nobody else's, and `@_` is the caller's (`record_argument_aliases`).
+    pub(super) fn named_places(&self, list: Node<'a>) -> Vec<NamedPlace> {
+        let mut out = Vec::new();
+        let mut stack = vec![list];
+        while let Some(n) = stack.pop() {
+            match n.kind_of() {
+                _ if crate::cst::is_list_literal(n) => stack.extend(crate::cst::list_elements(n)),
+                // `\my $x`, `\my ($a, $b)`.
+                Kind::VariableDeclaration => stack.extend(n.field(Field::Variable).into_iter().chain(n.fields(Field::Variables))),
+                Kind::HashElementExpression | Kind::ArrayElementExpression => {
+                    if let super::extract::ElementPlace::Variable { var_text, key, path, typed: true } = self.element_place(n) {
+                        out.push(NamedPlace::Part { var_text, key, path });
+                    }
+                }
+                Kind::Scalar | Kind::Array | Kind::Hash => {
+                    let every = |sigil| match sigil {
+                        crate::model::conventions::Sigil::Array => Some(WriteKey::AnyIndex),
+                        crate::model::conventions::Sigil::Hash => Some(WriteKey::AnyKey),
+                        _ => None,
+                    };
+                    match crate::cst::deref_operand_expr(n) {
+                        // `@$r`, `@{ $h->{l} }`: every element below the
+                        // reference.
+                        Some(operand) => {
+                            let Some(each) = crate::cst::deref_sigil(self.syntax, n).and_then(every) else { continue };
+                            match operand.kind_of() {
+                                Kind::Scalar => {
+                                    if let Ok(t) = operand.utf8_text(self.source) {
+                                        out.push(NamedPlace::Part { var_text: t.to_string(), key: each, path: Vec::new() });
+                                    }
+                                }
+                                Kind::HashElementExpression | Kind::ArrayElementExpression => {
+                                    if let super::extract::ElementPlace::Variable { var_text, key, mut path, typed: true } = self.element_place(operand) {
+                                        path.push(each);
+                                        out.push(NamedPlace::Part { var_text, key, path });
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        None => {
+                            let Ok(t) = n.utf8_text(self.source) else { continue };
+                            if crate::model::conventions::is_argument_array(t) {
+                                continue;
+                            }
+                            match crate::cst::deref_sigil(self.syntax, n).and_then(every) {
+                                Some(each) => out.push(NamedPlace::Part { var_text: t.to_string(), key: each, path: Vec::new() }),
+                                None => out.push(NamedPlace::Whole(t.to_string(), n.start_position())),
+                            }
+                        }
+                    }
+                }
+                // `values %h` hands on the values themselves.
+                Kind::Func1opCallExpression if n.child(0).and_then(|k| k.utf8_text(self.source).ok()) == Some("values") => {
+                    stack.extend(crate::cst::nth_element(n, 0));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// A second name of `place` written at `site`: past it the place holds
+    /// what it held or `written`, joined, as past a call handed it. A part
+    /// takes an untyped write, laid weakly beside the place's own.
+    /// `written_by`: the call whose callee writes through the name, which
+    /// writes only where that callee may write its arguments.
+    pub(super) fn lay_second_name_write(
+        &mut self,
+        place: NamedPlace,
+        site: Node<'a>,
+        written: &crate::model::witnesses::WitnessPayload,
+        written_by: Option<crate::model::witnesses::WitnessAttachment>,
+    ) {
+        let at = site.start_position();
+        let scope = self.scope_at_point(at);
+        match place {
+            NamedPlace::Whole(var_text, named) => {
+                let binding = self.binding_key_in(&var_text, named, self.scope_at_point(named));
+                let span = crate::cst::node_to_span(site);
+                let written = match written_by {
+                    Some(call) => crate::model::witnesses::WitnessPayload::ArgWritten { call, arm: Box::new(written.clone()) },
+                    None => written.clone(),
+                };
+                self.lay_weak_write(binding.clone(), site, at, span.end, &written);
+                self.name_writes.push((site, var_text, binding));
+            }
+            NamedPlace::Part { var_text, key, path } => {
+                use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessSource};
+                let (binding, _) = self.binding_of(&var_text, at, scope);
+                let lands = site.end_position();
+                let span = crate::model::file_analysis::Span { start: lands, end: lands };
+                // What the second name stored, read where the write folds.
+                let stored = WitnessAttachment::Join {
+                    place: Box::new(crate::model::file_analysis::Place::variable(binding.clone())),
+                    of: crate::cst::node_to_span(site),
+                    role: JoinRole::Writes,
+                };
+                self.push_witness(Witness {
+                    attachment: stored.clone(),
+                    source: WitnessSource::Builder("second_name_write".into()),
+                    payload: written.clone(),
+                    span,
+                });
+                let write = KeyWrite {
+                    var_text: var_text.clone(),
+                    key,
+                    path,
+                    scope,
+                    span,
+                    rhs: Some(stored),
+                    rhs_slot: None,
+                    replaces: true,
+                    written_by,
+                };
+                self.alias_writes.push((write, binding.clone()));
+                self.alias_part_writes.push((site, var_text, binding));
+            }
+        }
+    }
+
+    /// Each loop and `map`/`grep` pass whose alias is written lays that
+    /// write on every place its list hands on. A write the file cannot
+    /// follow (an alias's reference taken, handed to a call) is the top.
+    pub(super) fn lay_element_alias_writes(&mut self) {
+        use crate::model::file_analysis::InferredType;
+        use crate::model::witnesses::WitnessPayload;
+        let aliases = std::mem::take(&mut self.element_aliases);
+        if aliases.is_empty() {
+            return;
+        }
+        let mut sites: std::collections::HashMap<Binding, Vec<Node<'a>>> = std::collections::HashMap::new();
+        for (node, var) in self.variable_write_sites() {
+            let at = crate::cst::assignment_write_point(node);
+            let binding = self.binding_key_in(&var, at, self.scope_at_point(node.start_position()));
+            sites.entry(binding).or_default().push(node);
+        }
+        for (node, _, binding) in self.call_writes.iter().chain(self.name_writes.iter()) {
+            sites.entry(binding.clone()).or_default().push(*node);
+        }
+        let topic_edits = self.topic_edit_sites();
+        let top = WitnessPayload::InferredType(InferredType::Unknown);
+        for alias in aliases {
+            let at = alias.region.start_position();
+            let binding = self.binding_key_in(&alias.name, at, self.scope_at_point(at));
+            let within = |n: &Node<'a>| alias.region.start_byte() <= n.start_byte() && n.end_byte() <= alias.region.end_byte();
+            let mut written: Vec<Node<'a>> = sites.get(&binding).into_iter().flatten().copied().filter(within).collect();
+            if alias.name == crate::model::conventions::TOPIC_VARIABLE {
+                written.extend(topic_edits.iter().copied().filter(within));
+            }
+            if written.is_empty() {
+                continue;
+            }
+            for site in written {
+                for place in self.named_places(alias.list) {
+                    self.lay_second_name_write(place, site, &top, None);
+                }
+            }
+        }
+    }
+
+    /// An element or a flattened container handed to a call is aliased
+    /// (`f($h{k})`, `f(@a)`): a write through `$_[0]` lands in it. A
+    /// builtin writes what its row says; a sub, untyped, where its body may
+    /// write the arguments it is handed — the scalar's rule
+    /// (`record_call_out_write`). A reference is `lay_reference_writes`'.
+    pub(super) fn lay_call_argument_part_writes(&mut self) {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        let top = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        let calls = self.syntax.file_nodes_of_kind(&[
+            Kind::FunctionCallExpression,
+            Kind::AmbiguousFunctionCallExpression,
+            Kind::MethodCallExpression,
+            Kind::CoderefCallExpression,
+            Kind::Func1opCallExpression,
+        ]);
+        for call in calls {
+            let call = call.ts();
+            let args = match call.kind_of() {
+                Kind::Func1opCallExpression => crate::cst::nth_element(call, 0).into_iter().collect(),
+                _ => crate::cst::call_args(call),
+            };
+            if args.is_empty() || super::narrowing::recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some() {
+                continue;
+            }
+            for (pos, arg) in args.into_iter().enumerate() {
+                if arg.is(Kind::Scalar) && crate::cst::deref_operand_expr(arg).is_none() || arg.is(Kind::RefgenExpression) {
+                    continue;
+                }
+                let name = self.argument_of(arg).and_then(|(_, _, name, _)| name);
+                let flattened = matches!(arg.kind_of(), Kind::Array | Kind::Hash);
+                let written_by = match name.filter(|n| crate::model::builtins::is_builtin(n)) {
+                    Some(n) if flattened => match crate::model::builtins::assigns_a_flattened_argument(n, pos) {
+                        true => None,
+                        false => continue,
+                    },
+                    Some(n) => match crate::model::builtins::assigns_argument(Some(n), pos) {
+                        true => None,
+                        false => continue,
+                    },
+                    None => Some(WitnessAttachment::Expr(crate::cst::node_to_span(call))),
+                };
+                for place in self.named_places(arg) {
+                    if matches!(place, NamedPlace::Part { .. }) {
+                        self.lay_second_name_write(place, call, &top, written_by.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    /// A reference is a second name of each place it is taken to: past
+    /// it the place holds what it held or anything. A container's own
+    /// (`\@a`, `\%h`) opens what it holds instead.
+    pub(super) fn lay_reference_writes(&mut self) {
+        let top = crate::model::witnesses::WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        for node in std::mem::take(&mut self.references) {
+            let Some(operand) = node.elements().next() else { continue };
+            if matches!(operand.kind_of(), Kind::Array | Kind::Hash) && crate::cst::deref_operand_expr(operand).is_none() {
+                continue;
+            }
+            for place in self.named_places(operand) {
+                self.lay_second_name_write(place, node, &top, None);
+            }
+        }
+    }
+
+    /// `(c ? $x : $o) = v`: each arm the write may land in holds what it
+    /// held or `v`.
+    pub(super) fn lay_conditional_target_writes(&mut self) {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        for n in self.syntax.file_nodes_of_kind(&[Kind::AssignmentExpression]) {
+            let n = n.ts();
+            let (Some(left), Some(right)) = (n.field(Field::Left), n.field(Field::Right)) else { continue };
+            let mut target = left;
+            while target.is(Kind::ParenthesizedExpression) {
+                let mut inner = target.elements();
+                match (inner.next(), inner.next()) {
+                    (Some(only), None) => target = only,
+                    _ => break,
+                }
+            }
+            if !target.is(Kind::ConditionalExpression) {
+                continue;
+            }
+            let written = WitnessPayload::Edge(WitnessAttachment::Expr(crate::cst::node_to_span(right)));
+            let arms: Vec<Node<'a>> = [Field::Consequent, Field::Alternative].into_iter().filter_map(|f| target.field(f)).collect();
+            for arm in arms {
+                for place in self.named_places(arm) {
+                    self.lay_second_name_write(place, n, &written, None);
+                }
+            }
+        }
+    }
+
+    /// Edits of `$_` that name no variable: a bare `s///` or `tr///`, a
+    /// `chomp` or `chop` handed nothing.
+    fn topic_edit_sites(&self) -> Vec<Node<'a>> {
+        self.syntax
+            .file_nodes_of_kind(&[Kind::SubstitutionRegexp, Kind::TransliterationExpression, Kind::Func1opCallExpression, Kind::FunctionCallExpression])
+            .into_iter()
+            .map(|n| n.ts())
+            .filter(|n| match n.kind_of() {
+                Kind::SubstitutionRegexp | Kind::TransliterationExpression => {
+                    !self.syntax.parent(*n).is_some_and(|p| p.is(Kind::BinaryExpression) && p.field(Field::Right) == Some(*n))
+                }
+                _ => {
+                    let name = match n.kind_of() {
+                        Kind::Func1opCallExpression => n.child(0),
+                        _ => n.field(Field::Function),
+                    };
+                    matches!(name.and_then(|k| k.utf8_text(self.source).ok()), Some("chomp" | "chop"))
+                        && n.field(Field::Arguments).is_none()
+                        && crate::cst::nth_element(*n, 0).is_none()
+                }
+            })
+            .collect()
     }
 }

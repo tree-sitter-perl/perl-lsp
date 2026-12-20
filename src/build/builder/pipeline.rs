@@ -576,6 +576,9 @@ fn build_pass(
         part_writes: Vec::new(),
         escape_writes: Default::default(),
         call_writes: Vec::new(),
+        name_writes: Vec::new(),
+        element_aliases: Vec::new(),
+        references: Vec::new(),
         topic_rebinds: Vec::new(),
         method_call_args: std::collections::HashMap::new(),
         method_call_demand: std::collections::HashMap::new(),
@@ -739,6 +742,12 @@ fn build_pass(
     // Narrowing cutoffs: now that the FlowEdges exist, truncate each recognized
     // narrowed region at the first edge that rebinds its subject (the
     // edge-driven replacement for the `cst::rebinds_scalar` walk) and emit.
+    // A loop or pass alias written writes what its list hands on; its
+    // writes cut narrowings as any write does.
+    b.lay_conditional_target_writes();
+    b.lay_reference_writes();
+    b.lay_call_argument_part_writes();
+    b.lay_element_alias_writes();
     bphase!("narrowing_cutoffs", b.apply_narrowing_cutoffs());
 
     // Where paths rejoin, a rebound variable holds every path's value: the
@@ -1168,8 +1177,8 @@ impl<'a> Builder<'a> {
                 }
                 let Some(root) = self.stored_aliases.get(sym) else { continue };
                 let hops = root.hops.iter().cloned().chain(std::iter::once(w.key.clone())).chain(w.path.iter().cloned()).collect();
-                let value = w.rhs_span.map(|s| crate::model::witnesses::WrittenValue { expr: WitnessAttachment::Expr(s), slot: w.rhs_slot });
-                filed.push((root.clone(), KeyExtension { hops, value, replaces: w.replaces, weak: false }, w.span));
+                let value = w.rhs.clone().map(|expr| crate::model::witnesses::WrittenValue { expr, slot: w.rhs_slot });
+                filed.push((root.clone(), KeyExtension { hops, value, replaces: w.replaces, weak: false, written_by: w.written_by.clone().map(Box::new) }, w.span));
             }
         }
         for (root, ext, span) in filed {

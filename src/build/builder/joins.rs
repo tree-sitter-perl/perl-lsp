@@ -25,33 +25,18 @@ impl<'a> Builder<'a> {
         // A call's write lands in the variable as a weak arm at the call
         // (`record_call_out_write`) and joins as any rebind does.
         let call_writes = std::mem::take(&mut self.call_writes);
+        // A second name's write lands as a call's does, with no call to gate.
+        let name_writes = std::mem::take(&mut self.name_writes);
         // Each with the binding it writes where the write names it itself
         // (a call handed `my $buf`, bound before its name is in scope).
         let assignments: Vec<(Node<'a>, String, Option<Binding>)> = self
-            .syntax
-            .file_nodes_of_kind(&[Kind::AssignmentExpression, Kind::PostincExpression, Kind::PreincExpression])
+            .variable_write_sites()
             .into_iter()
-            .map(|n| n.ts())
-            .flat_map(|n| {
-                // An increment rebinds the scalar it edits in place.
-                let left = n
-                    .field(Field::Left)
-                    .or_else(|| crate::cst::scalar_edit_target(n))
-                    .filter(|l| !l.is(Kind::VariableDeclaration));
-                // A list assignment rebinds each variable it lists
-                // (`($c, $x) = f()`), as one assignment to each.
-                let vars: Vec<String> = match left {
-                    None => Vec::new(),
-                    Some(left) => match self.get_var_text_from_lhs(left) {
-                        Some(var) => vec![var],
-                        None => self.lhs_list_targets(left).into_iter().flatten().map(|(var, _)| var).collect(),
-                    },
-                };
-                vars.into_iter().map(move |var| (n, var, None))
-            })
+            .map(|(n, var)| (n, var, None))
             .chain(parts.iter().map(|(n, var)| (*n, var.clone(), None)))
             .chain(call_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()))))
             .chain(self.alias_part_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()))))
+            .chain(name_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()))))
             .collect();
         let seeds = std::mem::take(&mut self.guard_seeds);
         let main = self.syntax.main().root().ts();
@@ -140,7 +125,7 @@ impl<'a> Builder<'a> {
         // does.
         let writes: Vec<BoundWrite> = writes
             .into_iter()
-            .chain(call_writes.iter().filter_map(|(call, _, binding)| {
+            .chain(call_writes.iter().chain(name_writes.iter()).filter_map(|(call, _, binding)| {
                 let at = node_to_span(*call).end;
                 let scope = self.scope_of(*call);
                 match binding {
@@ -492,4 +477,31 @@ impl<'a> Builder<'a> {
 
 fn contains(outer: Span, inner: Span) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
+}
+
+impl<'a> Builder<'a> {
+    /// Every assignment and increment with each variable it rebinds: a list
+    /// assignment rebinds each variable it lists (`($c, $x) = f()`).
+    pub(super) fn variable_write_sites(&self) -> Vec<(Node<'a>, String)> {
+        self.syntax
+            .file_nodes_of_kind(&[Kind::AssignmentExpression, Kind::PostincExpression, Kind::PreincExpression])
+            .into_iter()
+            .map(|n| n.ts())
+            .flat_map(|n| {
+                // An increment rebinds the scalar it edits in place.
+                let left = n
+                    .field(Field::Left)
+                    .or_else(|| crate::cst::scalar_edit_target(n))
+                    .filter(|l| !l.is(Kind::VariableDeclaration));
+                let vars: Vec<String> = match left {
+                    None => Vec::new(),
+                    Some(left) => match self.get_var_text_from_lhs(left) {
+                        Some(var) => vec![var],
+                        None => self.lhs_list_targets(left).into_iter().flatten().map(|(var, _)| var).collect(),
+                    },
+                };
+                vars.into_iter().map(move |var| (n, var))
+            })
+            .collect()
+    }
 }
