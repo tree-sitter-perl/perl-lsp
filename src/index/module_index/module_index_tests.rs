@@ -3576,3 +3576,39 @@ fn a_slot_list_pushed_from_arguments_reads_the_same_with_rows_on() {
     assert!(answers.windows(2).all(|w| w[0] == w[1]), "rows on reads as rows off: {answers:?}");
 }
 
+
+/// An argument the caller is still solving (`$x`, written in the loop that
+/// passes it) goes into another file as `…`: the callee answers once for
+/// every call, with rows on as with rows off, and no unknown of the
+/// caller's system comes back with the answer.
+#[test]
+fn an_argument_still_being_solved_crosses_the_file_edge_as_the_top() {
+    let xb = parse_source_to_cached(
+        "package XB;\nsub new { bless {}, shift }\nsub wrap { my ($s, $v) = @_; return [$v] }\nsub wrap_fn { return [$_[0]] }\n1;\n",
+        "XB",
+    );
+    let mut answers = Vec::new();
+    for rows in [false, true] {
+        let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
+        let idx = if rows { index_keeping_rows_in(Arc::clone(&kept)) } else { ModuleIndex::new_for_test() };
+        idx.register_workspace_module(xb.path.to_path_buf(), Arc::clone(&xb.analysis));
+        let src = "use XB;\nmy $o = XB->new;\nmy $x = 0;\nmy $y = 0;\nfor my $i (1 .. 3) { $x = $o->wrap($x); $y = XB::wrap_fn($y) }\nmy $done = 1;\n";
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let fa = crate::build::builder::build(&tree, src.as_bytes());
+        for var in ["$x", "$y"] {
+            let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(5, 0)), Some(&idx));
+            assert!(t.as_ref().is_some_and(|t| !t.names_a_pass()), "rows {rows}: {var} comes back closed: {t:?}");
+            answers.push((rows, var, t));
+        }
+    }
+    // `wrap` saw `…` for `$v`, so the list it builds holds the top, never
+    // the caller's recursive `[[…]]`: the price of the cut.
+    let cut = |t: &Option<InferredType>| {
+        t.as_ref().is_some_and(|t| t.receiver_arms().iter().any(|a| matches!(a, InferredType::Sequence(s) if s.prefix().first().is_some_and(|h| *h.open() == InferredType::Unknown))))
+    };
+    assert!(answers.iter().all(|(_, _, t)| cut(t)), "the handed argument is the top: {answers:?}");
+    assert_eq!(answers[0].2, answers[2].2, "rows on reads as rows off: {answers:?}");
+    assert_eq!(answers[1].2, answers[3].2, "rows on reads as rows off: {answers:?}");
+}

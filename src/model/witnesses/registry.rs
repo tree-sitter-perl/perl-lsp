@@ -4916,17 +4916,6 @@ impl ReducerRegistry {
         held: &mut OpenReads,
     ) -> Option<ReducedValue> {
         let package = ladder.owner;
-        // The memo spelling of this query: point-free, because the answers
-        // below are computed point-free (cross-file sub-queries normalize the
-        // consumer's point out) and a point-carrying key made every call site
-        // a fresh memo miss.
-        let memo_q = ladder.keep_arity(q.derive(q.attachment))
-            .at(None)
-            .with_context(None);
-        // The sweep-tier spelling of the same key — shared across files and
-        // workers where a batch sweep opened the store (SweepAnswerGuard).
-        let verdict_key = super::ConsultVerdictKey::of(&memo_q);
-        let keyed = memo_q.passed().intersect(KEYED_BINDERS);
         let mut rungs = RungAnswers::default();
         // A bridged entity lives under the plugin's home package, so a
         // bridging file is found by the callable's name, and a file that both
@@ -4953,12 +4942,25 @@ impl ReducerRegistry {
             }
         };
         // What the asker hands another file (its receiver, its arguments)
-        // leaves no term behind, as an answer leaving a bag leaves none.
+        // leaves no term behind, as an answer leaving a bag leaves none:
+        // the memo, the stored row and the chase all take the handed values.
         let handed_receiver = q.receiver().clone().map(|t| self.force_all(bag, q.context, state, t));
         let handed_args = {
-            let mut force = |t: &InferredType| self.force_all(bag, q.context, state, t.clone());
-            q.args().map_types(&mut force)
+            let mut hand = |t: &InferredType| self.arg_leaving(bag, q.context, state, t.clone());
+            q.args().map_types(&mut hand)
         };
+        // The memo spelling of this query: point-free, because the answers
+        // below are computed point-free (cross-file sub-queries normalize the
+        // consumer's point out) and a point-carrying key made every call site
+        // a fresh memo miss.
+        let memo_q = ladder.keep_arity(q.derive(q.attachment))
+            .at(None)
+            .with_context(None)
+            .with_values_handed(q.receiver().clone(), handed_args.clone());
+        // The sweep-tier spelling of the same key — shared across files and
+        // workers where a batch sweep opened the store (SweepAnswerGuard).
+        let verdict_key = super::ConsultVerdictKey::of(&memo_q);
+        let keyed = memo_q.passed().intersect(KEYED_BINDERS);
         for cached in candidates.iter() {
             state.set_open_reads_aside(q, held);
             // What this candidate's answer costs, from here to where it is
@@ -5105,7 +5107,7 @@ impl ReducerRegistry {
             };
             if let Some(row) = row {
                 let read = stored_key.as_ref().and_then(|(sk, _)| stored::RowRead::enter(&cached.path, sk, q));
-                let answered = read.and_then(|_read| crate::util::ghost_stats::timed("consult.stored", || self.answer_stored(q, ladder, state, &row)));
+                let answered = read.and_then(|_read| crate::util::ghost_stats::timed("consult.stored", || self.answer_stored(q, ladder, state, &row, handed_receiver.clone(), handed_args.clone())));
                 if let Some(v) = answered {
                     crate::util::ghost_stats::count("consult.stored_answer");
                     let read = state.open_reads_since_aside(q, keyed);
@@ -5882,6 +5884,22 @@ impl ReducerRegistry {
             Reads::Whole => self.force_all(bag, ctx, state, t),
             Reads::Top => drop_slot_lazies(self.force_top(bag, ctx, state, t)),
         }
+    }
+
+    /// An argument as another file's chase takes it: no term of the
+    /// asker's bag leaves it. A lazy right side is typed (`force_all`); a
+    /// part the asker is still solving reads `…`, the top, so the callee's
+    /// answer is one per key, shared by every call, and never a system
+    /// over the asker's unknowns. Answers are monotone in their arguments,
+    /// so the cut answer is at least the solved one. The receiver is
+    /// handed as passed: it picks the callee.
+    pub(super) fn arg_leaving(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
+        let t = self.force_all(bag, ctx, state, t);
+        if t.passes_named().is_empty() {
+            return t;
+        }
+        crate::util::ghost_stats::count("handed.arg_cut");
+        t.rewrite(&mut |_| None, &mut |n| matches!(n, InferredType::Pending { .. }).then_some(InferredType::Unknown)).unwrap_or(t)
     }
 
     /// `t` with every lazy right side in it typed. A spent budget leaves
@@ -7614,7 +7632,7 @@ impl ReducerRegistry {
         }
         // What the asker hands another file leaves no term behind.
         let receiver = receiver.map(|t| self.force_all(bag, q.context, state, t));
-        let args = super::reducers::PassedArgs::from_places(args.iter().map(|t| self.force_all(bag, q.context, state, t.clone())).collect(), args.lists_from());
+        let args = super::reducers::PassedArgs::from_places(args.iter().map(|t| self.arg_leaving(bag, q.context, state, t.clone())).collect(), args.lists_from());
         self.free_name_cross_file(ctx, &names, ask, arity_hint, demand, receiver, &args, state)
     }
 
@@ -8649,7 +8667,9 @@ impl ReducerRegistry {
     /// A stored system answered for the asker: loaded under names of this
     /// query's own and answered with no bag of the file it came from, its
     /// facts read through the index alone. `None` when it could not be.
-    fn answer_stored(&self, q: &ReducerQuery, ladder: &ClassLadder, state: &mut QueryState, row: &super::solver::stored::StoredRow) -> Option<ReducedValue> {
+    /// `row` answering `q`, instantiated with the receiver and arguments
+    /// the asker hands another file (`arg_leaving`).
+    fn answer_stored(&self, q: &ReducerQuery, ladder: &ClassLadder, state: &mut QueryState, row: &super::solver::stored::StoredRow, receiver: Option<InferredType>, args: CallArgs) -> Option<ReducedValue> {
         use super::solver::stored::StoredRow;
         let sys = match row {
             StoredRow::Nothing => return Some(ReducedValue::None),
@@ -8672,7 +8692,7 @@ impl ReducerRegistry {
             member_spaces: ctx.member_spaces,
             iteration: ctx.iteration,
         };
-        let reader = ladder.keep_arity(q.derive(q.attachment)).with_context(Some(&bare));
+        let reader = ladder.keep_arity(q.derive(q.attachment)).with_context(Some(&bare)).with_values_handed(receiver, args);
         let loaded = super::solver::engine::aux_reached(&t);
         let r = self.answer_residual(&empty, &reader, state, &t);
         // The row's own unknowns are gone with its answer, those it no
