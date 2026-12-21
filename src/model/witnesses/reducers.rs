@@ -21,7 +21,6 @@ use super::*;
 pub struct ReducerQuery<'a> {
     pub attachment: &'a WitnessAttachment,
     point: Option<ReadPoint>,
-    pub framework: FrameworkFact,
     /// Arity hint for arity-dispatch reducers. `Some(N)` = caller passed
     /// N additional args; `None` = unknown (reducer returns the default
     /// branch).
@@ -42,10 +41,9 @@ pub struct ReducerQuery<'a> {
     /// edge chases like `receiver`, and bound to the callee the call
     /// reaches (`CallArgs::entering`).
     args: CallArgs,
-    /// Optional scope topology + per-package framework. Lets the
-    /// registry chase `Edge(Variable{...})` with `query_variable_type`
-    /// semantics (scope-chain walk + framework fold) instead of a flat
-    /// lookup. `None` for context-free queries (tests, self-contained
+    /// Optional scope topology. Lets the registry chase
+    /// `Edge(Variable{...})` with `query_variable_type` semantics (the
+    /// scope-chain walk) instead of a flat lookup. `None` for context-free queries (tests, self-contained
     /// targets).
     pub context: Option<&'a BagContext<'a>>,
     /// The binders this query took unchanged from the one it was derived
@@ -120,13 +118,11 @@ impl<'a> ReducerQuery<'a> {
     /// A question with no binders: no point, arity, receiver or arguments.
     pub fn new(
         attachment: &'a WitnessAttachment,
-        framework: FrameworkFact,
         context: Option<&'a BagContext<'a>>,
     ) -> Self {
         ReducerQuery {
             attachment,
             point: None,
-            framework,
             arity_hint: None,
             demand: None,
             receiver: None,
@@ -147,7 +143,6 @@ impl<'a> ReducerQuery<'a> {
         ReducerQuery {
             attachment,
             point: self.point,
-            framework: self.framework,
             arity_hint: self.arity_hint,
             demand: self.demand,
             receiver: self.receiver.clone(),
@@ -225,11 +220,6 @@ impl<'a> ReducerQuery<'a> {
     /// Whether only what the value is as a whole is asked.
     pub(super) fn identity(&self) -> bool {
         self.identity
-    }
-
-    pub fn with_framework(mut self, framework: FrameworkFact) -> Self {
-        self.framework = framework;
-        self
     }
 
     pub fn with_context<'b>(self, context: Option<&'b BagContext<'b>>) -> ReducerQuery<'b>
@@ -481,6 +471,8 @@ pub struct BagContext<'a> {
     /// The bag's file's symbols: a variable place's binding names its
     /// declaration. Empty for a copy whose symbols were evicted.
     pub symbols: &'a [crate::model::file_analysis::Symbol],
+    /// Each package's framework, by the package that owns it: the one
+    /// place a fold reads one from. No query carries its asker's.
     pub package_framework: &'a dyn crate::model::file_analysis::PackageFrameworks,
     /// The index, reachable only through a handle that records each
     /// question as an exit (`IndexReads`).

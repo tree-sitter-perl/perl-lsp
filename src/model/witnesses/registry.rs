@@ -450,12 +450,14 @@ impl Taint {
 }
 
 /// What a fold-memo answer depends on beyond the per-query key and the
-/// generations the memo holds: the framework and arguments the per-query memo
-/// holds fixed for one query, and which scope table the context reads. The
+/// generations the memo holds: the arguments the per-query memo holds fixed
+/// for one query, and which scope table the context reads. Nothing of the
+/// asker is in it: a package's framework is the package's fact, read from
+/// the context by owner, so one question has one entry whoever asks. The
 /// key's bag slot is blanked: the stamp's generation names the bag's content,
 /// and a bag moved or cloned keeps its generation, so the passes over one
 /// analysis share answers wherever its bag lives.
-type FoldMemoKey = (VisitedKey, FrameworkFact, Option<super::reducers::CallArgsKey>, usize);
+type FoldMemoKey = (VisitedKey, Option<super::reducers::CallArgsKey>, usize);
 
 /// A per-query memo entry filed under the frame that shaped it.
 enum CutEntry {
@@ -526,7 +528,7 @@ fn fold_memo_entry_bytes(key: &MemoKey, answer: &MemoAnswer, effect: &ChaseTrace
         MemoAnswer::KeyOwners(entry) => VALUE * (entry.weight() + 1),
     };
     let args = match key {
-        MemoKey::Fold(fk) => fk.2.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes),
+        MemoKey::Fold(fk) => fk.1.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes),
         MemoKey::KeyOwners(_) => 0,
     };
     SLOT + value + args + effect.rungs.len() * RUNG
@@ -789,7 +791,7 @@ fn fold_memo_stamp(bag: &WitnessBag, q: &ReducerQuery) -> Option<FoldMemoStamp> 
 
 fn fold_memo_key(key: VisitedKey, q: &ReducerQuery) -> FoldMemoKey {
     let scopes = q.context.map_or(0, |ctx| ctx.scopes.as_ptr() as usize);
-    (key, q.framework, q.keyed().args.key(), scopes)
+    (key, q.keyed().args.key(), scopes)
 }
 
 /// Run `f` on the open memo, first emptying it if `stamp` names generations
@@ -897,7 +899,7 @@ fn slot_owners_lookup(bag: &WitnessBag, q: &ReducerQuery, bucket: &WitnessAttach
     let Some(stamp) = fold_memo_stamp(bag, q) else {
         return SlotOwnersLookup::Unshared;
     };
-    let bucket_q = ReducerQuery::new(bucket, q.framework, q.context);
+    let bucket_q = ReducerQuery::new(bucket, q.context);
     let fk = fold_memo_key((0, bucket.clone(), None, None, None, false, None), &bucket_q);
     with_current_memo(&stamp, |memo| {
         if memo.in_flight.contains(&fk) {
@@ -1033,7 +1035,7 @@ enum EndsWalk {
 /// the node's resolution computed with that node off the path — exactly
 /// what any other off-path reentry would compute. The memo is dropped
 /// when the top-level query returns, so it never leaks state across
-/// queries whose context (scopes / module_index / framework) differs.
+/// queries whose context (scopes / module_index) differs.
 pub(super) struct QueryState {
     visited: VisitedSet,
     /// The cross-file fan-outs on the current path, and the answers of those
@@ -2318,6 +2320,17 @@ thread_local! {
     static QUERY_REC_BODIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// Entries the open memo holds for `att`, whatever binders each was asked
+/// under: one question asked from two places is one entry.
+#[cfg(test)]
+pub(crate) fn fold_memo_entries(att: &WitnessAttachment) -> usize {
+    FOLD_MEMO.with(|m| {
+        m.borrow().as_ref().map_or(0, |memo| {
+            memo.answers.keys().filter(|k| matches!(k, MemoKey::Fold(fk) if fk.0 .1 == *att)).count()
+        })
+    })
+}
+
 /// Attachments this thread actually reduced, memo hits excluded: the work a
 /// region did, deterministically, for the cost pins. Read as a difference.
 #[cfg(test)]
@@ -3333,7 +3346,7 @@ impl ReducerRegistry {
         match ty {
             BoundType::Type(t) => Some(t.clone()),
             BoundType::Edge(att) => {
-                let sub_q = ReducerQuery::new(att, q.framework, q.context);
+                let sub_q = ReducerQuery::new(att, q.context);
                 // Opaque: the answer combines the bound with this frame's
                 // own value, so no exit key names it.
                 match &*state.in_opaque_frame(|state| self.query_rec(bag, &sub_q, state)) {
@@ -3581,7 +3594,7 @@ impl ReducerRegistry {
                 };
             // This candidate's contribution, remembered ACROSS
             // top-level queries. `attempt` is a pure function of
-            // (candidate file, attachment, receiver, arity, framework) —
+            // (candidate file, attachment, receiver, arity, arguments) —
             // the whole key now that the point is normalized out — so one
             // walk derives it once instead of once per call site.
             if let Some(hit) =
@@ -4181,7 +4194,7 @@ impl ReducerRegistry {
     /// returned list is fresh-owned so reducers can borrow into it.
     ///
     /// `Edge(Variable{...})` targets are special-cased — variable
-    /// resolution needs a scope-chain walk + the scope's framework. With
+    /// resolution needs a scope-chain walk. With
     /// a `BagContext`, this delegates to `query_variable_with_visited` so
     /// the recursion shares the caller's cycle guard (calling the public
     /// `query_variable_type` would reset visited and reopen mutual
@@ -4323,7 +4336,7 @@ impl ReducerRegistry {
         bucket_att: &WitnessAttachment,
     ) -> (std::sync::Arc<SlotOwnerIndex>, std::sync::Arc<ChaseTrace>, bool) {
         // A write's object is asked for its classes alone.
-        let bucket_q = ReducerQuery::new(bucket_att, q.framework, q.context).for_identity();
+        let bucket_q = ReducerQuery::new(bucket_att, q.context).for_identity();
         let mut state = QueryState::new();
         let mut index = SlotOwnerIndex::default();
         let (pos, outer_low) = state.enter_frame();
@@ -4369,7 +4382,7 @@ impl ReducerRegistry {
         owner: &str,
     ) -> Vec<Witness> {
         // A write's object is asked for its classes alone.
-        let bucket_q = ReducerQuery::new(bucket_att, q.framework, q.context).for_identity();
+        let bucket_q = ReducerQuery::new(bucket_att, q.context).for_identity();
         bag.for_attachment(bucket_att)
             .into_iter()
             .filter_map(|w| {
@@ -6123,16 +6136,15 @@ impl ReducerRegistry {
 
                 iteration: &crate::model::conventions::conventions_of(&full.language).iteration,
             };
-            let (att, point, framework) = match free {
-                FreeAsk::Returns { .. } => (WitnessAttachment::Symbol(sym), None, FrameworkFact::Plain),
+            let (att, point) = match free {
+                FreeAsk::Returns { .. } => (WitnessAttachment::Symbol(sym), None),
                 FreeAsk::Holds(_) => {
                     let place = full.declared_place(sym);
                     let at = binding_scope_end(&cached_ctx, &place.root).map(ReadPoint::position);
-                    let framework = binding_framework(&cached_ctx, &place.root);
-                    (WitnessAttachment::Place(Box::new(place)), at, framework)
+                    (WitnessAttachment::Place(Box::new(place)), at)
                 }
             };
-            let q = ReducerQuery::new(&att, framework, Some(&cached_ctx))
+            let q = ReducerQuery::new(&att, Some(&cached_ctx))
                 .at(point)
                 .with_arity(arity_hint)
                 .handed(demand)
@@ -6549,12 +6561,6 @@ impl ReducerRegistry {
         from: Option<&ReducerQuery>,
         state: &mut QueryState,
     ) -> Option<InferredType> {
-        let chain = crate::model::file_analysis::variable_lookup_chain(ctx.scopes, scope, var);
-        let framework = chain
-            .scopes()
-            .find_map(|sid| ctx.scopes[sid.0 as usize].package.as_ref())
-            .and_then(|pkg| ctx.package_framework.framework_of(pkg))
-            .unwrap_or(FrameworkFact::Plain);
         let Some(binding) = variable_binding_scope(bag, ctx.scopes, var, scope, point) else {
             return None;
         };
@@ -6566,7 +6572,7 @@ impl ReducerRegistry {
             // SITE's class — the hop that makes an inherited
             // `$class->new; ...; return $object` ctor type to the
             // subclass it was called on.
-            asked_from(from, &att, framework, ctx).at(Some(point))
+            asked_from(from, &att, ctx).at(Some(point))
         };
         match &*self.query_rec(bag, &q, state) {
             ReducedValue::Type(t) => Some(t.clone()),
@@ -6582,19 +6588,17 @@ impl ReducerRegistry {
 fn asked_from<'q>(
     from: Option<&ReducerQuery<'q>>,
     att: &'q WitnessAttachment,
-    framework: FrameworkFact,
     ctx: &'q BagContext<'q>,
 ) -> ReducerQuery<'q> {
     let q = match from {
-        Some(from) => from.derive(att).with_arity(None).with_demand(None).with_framework(framework).whole_as(from),
-        None => ReducerQuery::new(att, framework, None),
+        Some(from) => from.derive(att).with_arity(None).with_demand(None).whole_as(from),
+        None => ReducerQuery::new(att, None),
     };
     q.with_context(Some(ctx))
 }
 
 impl ReducerRegistry {
-    /// What the variable `place` holds at `point`, under the framework of
-    /// the package its binding lives in.
+    /// What the variable `place` holds at `point`.
     pub(super) fn query_variable_place(
         &self,
         bag: &WitnessBag,
@@ -6609,7 +6613,7 @@ impl ReducerRegistry {
             // Threaded so a deferred `ReturnExpr::ReceiverOr` on the
             // variable (a statement-position `bless $obj, $class`)
             // substitutes the CALL SITE's class.
-            asked_from(from, &att, binding_framework(ctx, &place.root), ctx).at(point)
+            asked_from(from, &att, ctx).at(point)
         };
         let held = match &*self.query_rec(bag, &q, state) {
             ReducedValue::Type(t) => Some(t.clone()),
@@ -6729,25 +6733,6 @@ fn binding_scope_end(ctx: &BagContext, binding: &crate::model::file_analysis::Bi
         Binding::Arguments(callable) => *callable,
     };
     ctx.scopes.get(home.0 as usize).map(|s| s.span.end)
-}
-
-/// The framework of the package a binding lives in: a package variable's
-/// own package, else the package around the scope its declaration (or
-/// callable) sits in.
-fn binding_framework(ctx: &BagContext, binding: &crate::model::file_analysis::Binding) -> FrameworkFact {
-    use crate::model::file_analysis::Binding;
-    let home = match binding {
-        Binding::Package(pkg, _) => return ctx.package_framework.framework_of(pkg).unwrap_or(FrameworkFact::Plain),
-        Binding::Lexical(sid) | Binding::Receiver(sid) => ctx.symbols.get(sid.0 as usize).map(|s| s.scope),
-        Binding::Arguments(callable) => Some(*callable),
-    };
-    home.and_then(|home| {
-        crate::model::file_analysis::lookup_chain(ctx.scopes, home)
-            .scopes()
-            .find_map(|sid| ctx.scopes[sid.0 as usize].package.as_ref())
-            .and_then(|pkg| ctx.package_framework.framework_of(pkg))
-    })
-    .unwrap_or(FrameworkFact::Plain)
 }
 
 /// The binding a read of `var` from `scope` at `point` takes its value

@@ -124,7 +124,7 @@ fn error_text_recovery_does_not_duplicate_a_recovered_sub() {
 
 fn slot_type(fa: &FileAnalysis, class: &str, key: &str) -> Option<InferredType> {
     use crate::model::witnesses::{
-        BagContext, FrameworkFact, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment,
+        BagContext, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment,
     };
     let att = WitnessAttachment::holds_of(class.to_string(), crate::model::file_analysis::MemberSpaces::PER_FAMILY.values, key.to_string());
     let ctx = BagContext {
@@ -141,7 +141,7 @@ fn slot_type(fa: &FileAnalysis, class: &str, key: &str) -> Option<InferredType> 
 
         iteration: &crate::model::conventions::conventions_of(&fa.language).iteration,
     };
-    let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx));
+    let q = ReducerQuery::new(&att, Some(&ctx));
     let reg = ReducerRegistry::with_defaults();
     match reg.query(&fa.witnesses, &q) {
         ReducedValue::Type(t) => Some(t),

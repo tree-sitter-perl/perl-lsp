@@ -2942,15 +2942,21 @@ fn merged_layout(seqs: &[&Seq]) -> ((usize, usize, usize), bool) {
 /// Arms that are all lists of one form, merged structurally at once
 /// ([`merge_seqs`]): what a loop head holds, so a list a loop appends to
 /// settles in two passes instead of growing one union arm per pass
-/// (`docs/adr/sequence-types.md` §Writes). `None` when an arm is no list.
+/// (`docs/adr/sequence-types.md` §Writes). A union arm is each of its own
+/// arms: the join is associative, so a head entered holding two lists
+/// merges them with the pass's as it would three arms. `None` when an arm
+/// is no list.
 pub fn merge_list_arms(arms: &[InferredType], order: &dyn TypeOrder) -> Option<InferredType> {
-    let seqs: Vec<&Seq> = arms
-        .iter()
-        .map(|a| match a {
-            InferredType::Sequence(s) => Some(s),
-            _ => None,
-        })
-        .collect::<Option<_>>()?;
+    fn lists<'a>(arm: &'a InferredType, out: &mut Vec<&'a Seq>) -> Option<()> {
+        match arm {
+            InferredType::Sequence(s) => out.push(s),
+            InferredType::Union(inner) => inner.iter().try_for_each(|a| lists(a, out))?,
+            _ => return None,
+        }
+        Some(())
+    }
+    let mut seqs: Vec<&Seq> = Vec::with_capacity(arms.len());
+    arms.iter().try_for_each(|a| lists(a, &mut seqs))?;
     let form = seqs.first()?.form;
     if seqs.len() < 2 || seqs.iter().any(|s| s.form != form) {
         return None;

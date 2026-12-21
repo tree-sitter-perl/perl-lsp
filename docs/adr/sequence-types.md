@@ -242,7 +242,11 @@ writes after it grow from nothing; an escape opens it. Whether a write ran is th
 branch or loop holding it a join folds the arms. At a loop head, list
 arms merge structurally (`merge_list_arms`, pick 25) instead of staying
 union arms, so `my @q; for (…) { push @q, User->new }` settles on a list
-of `User` in two passes; a read under a write whose base is the head
+of `User` in two passes. An arm that is itself a union of lists is each of
+them (`my @u = $c ? (1) : (1, 2)` ahead of the loop): the join is
+associative, so the head merges what it was entered with and what each
+pass appends as it would those lists side by side, where taking the union
+whole would add an arm a pass until the cap widened it; a read under a write whose base is the head
 still being solved is untyped until the head's passes say what stands
 there (`LoopPass`). A member's slot has no order of writes: its methods run
 in any order, any number of times, so its writes are laid over the
