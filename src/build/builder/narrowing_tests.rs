@@ -1786,8 +1786,8 @@ fn a_truth_test_strips_undef_where_it_holds() {
     );
 }
 
-/// An open value's undef arm is ruled out like a closed one's, and the `…`
-/// stays: `Maybe<Foo>|…` past a `defined` guard or a `// die` is `Foo|…`.
+/// An open value carries no undef arm of its own (the `…` may be undef as
+/// much as anything), and a `defined` guard or a `// die` keeps the `…`.
 #[test]
 fn narrow_an_open_maybe_keeps_its_unknown_part() {
     let fa = build_fa(
@@ -1808,8 +1808,8 @@ fn narrow_an_open_maybe_keeps_its_unknown_part() {
     let open = |t: InferredType| Some(InferredType::Open(Box::new(t)));
     assert_eq!(
         fa.inferred_type_via_bag("$p", Point::new(9, 3)),
-        open(InferredType::Optional(Box::new(InferredType::ClassName("Foo".into())))),
-        "unguarded, the value may be undef",
+        open(InferredType::ClassName("Foo".into())),
+        "unguarded, what may be undef is the part nothing names",
     );
     assert_eq!(fa.inferred_type_via_bag("$p", Point::new(10, 6)), open(InferredType::ClassName("Foo".into())), "`defined` guard");
     assert_eq!(fa.inferred_type_via_bag("$q", Point::new(12, 6)), open(InferredType::ClassName("Foo".into())), "`// die`");

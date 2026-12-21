@@ -119,6 +119,14 @@ impl From<SeqWire> for Seq {
 }
 
 impl Seq {
+    /// Whether this is a reference to a list of any length of values
+    /// nothing names: what `ArrayRef` spells. A slot only hoped for is not
+    /// one: the mark is something known of it, and `ArrayRef` has no place
+    /// to keep it.
+    fn is_any_array(&self) -> bool {
+        self.form == ListForm::Ref && self.rest == 1 && self.slots.len() == 1 && untyped(&self.slots[0])
+    }
+
     /// An exact tuple of `slots`.
     pub fn tuple(slots: SharedSeq, form: ListForm) -> Seq {
         Seq { slots, rest: 0, suffix: 0, form }
@@ -346,6 +354,60 @@ impl<T> Shared<T> {
     /// The allocation's identity, what a walker memoizes by.
     pub fn addr(&self) -> usize {
         std::sync::Arc::as_ptr(&self.0) as usize
+    }
+}
+
+/// The one order a shape's keys are held in. The order keys were written
+/// in is no part of a shape, and two spellings of one shape are two values
+/// to every comparison: a literal met alone would differ from the same
+/// literal once a join had passed over it. An index sorts as the number it
+/// is, so a list read as a map keeps its positions in order.
+pub fn key_order(a: &str, b: &str) -> std::cmp::Ordering {
+    fn index(k: &str) -> Option<u64> {
+        (k == "0" || !k.starts_with('0')).then(|| k.parse().ok()).flatten()
+    }
+    match (index(a), index(b)) {
+        (Some(x), Some(y)) => x.cmp(&y),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.cmp(b),
+    }
+}
+
+impl SharedKeys {
+    /// `keys`, each named once, in [`key_order`]; a proven key holding a
+    /// value nothing names is a key nothing types, spelled the one way.
+    pub fn in_order(mut keys: Vec<(String, Option<Held>)>) -> SharedKeys {
+        crate::util::ghost_stats::count_by("shape.keys.in_order", keys.len() as u64);
+        if !keys.is_sorted_by(|x, y| key_order(&x.0, &y.0).is_lt()) {
+            crate::util::ghost_stats::count("shape.keys.reordered");
+            keys.sort_by(|x, y| key_order(&x.0, &y.0));
+        }
+        for (_, v) in &mut keys {
+            if v.as_ref().is_some_and(untyped) {
+                *v = None;
+            }
+        }
+        debug_assert!(keys.windows(2).all(|w| w[0].0 != w[1].0), "a key named twice");
+        SharedKeys::new(keys)
+    }
+
+    /// Where `key` is, or where it goes.
+    pub fn place(&self, key: &str) -> Result<usize, usize> {
+        self.binary_search_by(|(k, _)| key_order(k, key))
+    }
+
+    /// `key` holding `value`, in place of what it held.
+    pub fn put(&mut self, key: String, value: Option<Held>) {
+        let value = value.filter(|v| !untyped(v));
+        match self.place(&key) {
+            Ok(i) => self.to_mut()[i].1 = value,
+            Err(i) => self.to_mut().insert(i, (key, value)),
+        }
+    }
+
+    fn is_in_order(&self) -> bool {
+        self.windows(2).all(|w| key_order(&w[0].0, &w[1].0).is_lt())
     }
 }
 
@@ -2270,6 +2332,19 @@ pub fn join_traced(
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening),
 ) -> InferredType {
+    as_one_join(order, trace, |trace| join_exact(a, b, order, trace))
+}
+
+/// The join itself, never widened: a least upper bound, so it answers the
+/// same in whatever order and grouping values meet. Past
+/// [`UNION_WIDTH_CAP`] it only notes that some union ran wide
+/// ([`as_one_join`]).
+fn join_exact(
+    a: &InferredType,
+    b: &InferredType,
+    order: &dyn TypeOrder,
+    trace: &mut dyn FnMut(&dyn Fn() -> Widening),
+) -> InferredType {
     if a == b {
         return a.clone();
     }
@@ -2280,6 +2355,61 @@ pub fn join_traced(
         return a.clone();
     }
     join_arms(a, b, order, trace)
+}
+
+thread_local! {
+    /// How many joins deep this thread is, and whether a union made since
+    /// the outermost began is wider than the cap.
+    static ONE_JOIN: (std::cell::Cell<u32>, std::cell::Cell<bool>) = const { (std::cell::Cell::new(0), std::cell::Cell::new(false)) };
+}
+
+/// A join under way on this thread: every join begun while it stands is
+/// exact.
+pub(super) struct Exact;
+
+impl Exact {
+    pub(super) fn enter() -> Exact {
+        ONE_JOIN.with(|(depth, _)| depth.set(depth.get() + 1));
+        Exact
+    }
+}
+
+impl Drop for Exact {
+    fn drop(&mut self) {
+        ONE_JOIN.with(|(depth, wide)| {
+            depth.set(depth.get() - 1);
+            if depth.get() == 0 {
+                wide.set(false);
+            }
+        });
+    }
+}
+
+/// `f` as one join: every join it makes is exact, at every depth, and what
+/// it answers is widened once, when the outermost returns
+/// ([`InferredType::widened`]). The cap is no part of the join: a union
+/// cut to `Unknown` half way through a fold forgets arms a later value
+/// would have absorbed, so a join that capped as it went would answer by
+/// the order its values came in. Anything that joins more than two values
+/// to one answer (a fold over arms, a list's slots merged, a graph node's
+/// members) runs as one join for that reason.
+pub(super) fn as_one_join(
+    order: &dyn TypeOrder,
+    trace: &mut dyn FnMut(&dyn Fn() -> Widening),
+    f: impl FnOnce(&mut dyn FnMut(&dyn Fn() -> Widening)) -> InferredType,
+) -> InferredType {
+    let _exact = Exact::enter();
+    let joined = f(trace);
+    let (outermost, wide) = ONE_JOIN.with(|(depth, wide)| (depth.get() == 1, wide.get()));
+    if !outermost {
+        return joined;
+    }
+    crate::util::ghost_stats::count("join.outermost");
+    if !wide {
+        return joined;
+    }
+    crate::util::ghost_stats::count("join.widened");
+    joined.widened(order, trace)
 }
 
 /// [`join`] of two unlike values, neither `Never`.
@@ -2299,12 +2429,14 @@ fn join_arms(
         return from_arms(arms, absent, order, trace);
     }
     // An arm nothing names leaves the known arms standing as possibilities
-    // (`X | …`). With no value arm known there is nothing to keep: an undef
-    // arm beside it says the value may be absent, never what it is.
+    // (`X | …`), and may itself be undef or missing: what the known arms
+    // say of the value's presence says nothing of the whole, so an open
+    // value carries no such mark. Kept, the mark would be there or not by
+    // whether the unnamed arm met the undef one before any known arm did.
     if arms.is_empty() {
         return InferredType::Unknown;
     }
-    match from_arms(arms, absent, order, trace) {
+    match from_arms(arms, Absence::Proven, order, trace) {
         InferredType::Unknown => InferredType::Unknown,
         known => InferredType::Open(Box::new(known)),
     }
@@ -2413,6 +2545,30 @@ enum Absence {
     MaybeUndef,
 }
 
+/// `t` folded into `out`, arms no two of which join precisely: it joins
+/// each arm it joins precisely with ([`join_precise`]) until none is left.
+fn insert_arm(
+    out: &mut Vec<InferredType>,
+    mut t: InferredType,
+    order: &dyn TypeOrder,
+    trace: &mut dyn FnMut(&dyn Fn() -> Widening),
+) {
+    while let Some((i, joined)) =
+        out.iter().enumerate().find_map(|(i, u)| join_precise(u, &t, order, trace).map(|j| (i, j)))
+    {
+        out.swap_remove(i);
+        t = joined;
+    }
+    out.push(t);
+}
+
+/// How many arms count against [`UNION_WIDTH_CAP`]. An arm that is the
+/// value's own name (a pass's seed, a callable's cycle on itself) is no arm
+/// of its own once the pass closes: it adds no width.
+fn width(arms: &[InferredType]) -> usize {
+    arms.iter().filter(|t| !t.is_pending()).count()
+}
+
 /// The canonical type over `arms` (none a union, `Optional`, `Hopefully`,
 /// `Undef` or `Unknown`), `Optional` or `Hopefully` as `absent` says. Each arm folds into one it
 /// joins precisely with, until no two do; the result depends only on the
@@ -2424,55 +2580,12 @@ fn from_arms(
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening),
 ) -> InferredType {
-    fn insert(
-        out: &mut Vec<InferredType>,
-        mut t: InferredType,
-        order: &dyn TypeOrder,
-        trace: &mut dyn FnMut(&dyn Fn() -> Widening),
-    ) {
-        while let Some((i, joined)) =
-            out.iter().enumerate().find_map(|(i, u)| join_precise(u, &t, order, trace).map(|j| (i, j)))
-        {
-            out.swap_remove(i);
-            t = joined;
-        }
-        out.push(t);
-    }
     let mut out: Vec<InferredType> = Vec::new();
     for t in arms {
-        insert(&mut out, t, order, trace);
-    }
-    // An arm that is the value's own name (a pass's seed, a callable's
-    // cycle on itself) is no arm of its own once the pass closes: it adds no
-    // width.
-    let width = |out: &[InferredType]| {
-        out.iter().filter(|t| !t.is_pending()).count()
-    };
-    if width(&out) > UNION_WIDTH_CAP {
-        let classes: Vec<&str> = out.iter().filter_map(|t| t.class_name()).collect();
-        if let Some(common) = (classes.len() > 1).then(|| order.common_class(&classes)).flatten() {
-            trace(&|| {
-                let mut members = out.clone();
-                members.sort();
-                Widening::CommonClass { members, to: common.clone() }
-            });
-            out.retain(|t| t.class_name().is_none());
-            insert(&mut out, InferredType::ClassName(common), order, trace);
-        }
+        insert_arm(&mut out, t, order, trace);
     }
     if width(&out) > UNION_WIDTH_CAP {
-        merge_sequence_arms(&mut out, order, trace);
-        out = std::mem::take(&mut out)
-            .into_iter()
-            .fold(Vec::new(), |mut acc, t| {
-                insert(&mut acc, t, order, trace);
-                acc
-            });
-    }
-    if width(&out) > UNION_WIDTH_CAP {
-        out.sort();
-        trace(&|| Widening::Top { members: out.clone() });
-        return InferredType::Unknown;
+        ONE_JOIN.with(|(_, wide)| wide.set(true));
     }
     out.sort();
     let value = match out.len() {
@@ -2485,6 +2598,75 @@ fn from_arms(
         (Some(t), Absence::Unproven) => InferredType::Hopefully(Box::new(t)),
         (Some(t), Absence::Proven) => t,
         (None, _) => InferredType::Undef,
+    }
+}
+
+/// Arms past [`UNION_WIDTH_CAP`], widened: their classes to the one class
+/// above them all, then their lists merged, then `Unknown`.
+fn capped(
+    mut out: Vec<InferredType>,
+    order: &dyn TypeOrder,
+    trace: &mut dyn FnMut(&dyn Fn() -> Widening),
+) -> InferredType {
+    if width(&out) > UNION_WIDTH_CAP {
+        let classes: Vec<&str> = out.iter().filter_map(|t| t.class_name()).collect();
+        if let Some(common) = (classes.len() > 1).then(|| order.common_class(&classes)).flatten() {
+            trace(&|| {
+                let mut members = out.clone();
+                members.sort();
+                Widening::CommonClass { members, to: common.clone() }
+            });
+            out.retain(|t| t.class_name().is_none());
+            insert_arm(&mut out, InferredType::ClassName(common), order, trace);
+        }
+    }
+    if width(&out) > UNION_WIDTH_CAP {
+        merge_sequence_arms(&mut out, order, trace);
+        out = std::mem::take(&mut out)
+            .into_iter()
+            .fold(Vec::new(), |mut acc, t| {
+                insert_arm(&mut acc, t, order, trace);
+                acc
+            });
+    }
+    out.sort();
+    if width(&out) > UNION_WIDTH_CAP {
+        trace(&|| Widening::Top { members: out.clone() });
+        return InferredType::Unknown;
+    }
+    match out.len() {
+        1 => out.pop().expect("one arm"),
+        _ => InferredType::Union(UnionArms(out)),
+    }
+}
+
+impl InferredType {
+    /// This value with every union in it within [`UNION_WIDTH_CAP`]: the
+    /// widening a join's answer takes once, on the way out
+    /// ([`as_one_join`]). A function of the value alone, so it is the same
+    /// however the join reached the value.
+    fn widened(self, order: &dyn TypeOrder, trace: &mut dyn FnMut(&dyn Fn() -> Widening)) -> InferredType {
+        use InferredType as T;
+        let trace = std::cell::RefCell::new(trace);
+        let narrow = self.rewrite(&mut |_| None, &mut |t| match t {
+            T::Union(arms) if width(arms) > UNION_WIDTH_CAP => {
+                let capped = capped(arms.to_vec(), order, &mut **trace.borrow_mut());
+                // Lists merged here hold joins of their own.
+                Some(capped.widened(order, &mut **trace.borrow_mut()))
+            }
+            // Nothing names the value now, so nothing says it may be absent.
+            T::Optional(t) | T::Open(t) | T::Hopefully(t) if **t == T::Unknown => Some(T::Unknown),
+            // A list whose every slot was cut to `Unknown` is an array
+            // nothing is known of.
+            T::Sequence(seq) if seq.is_any_array() => Some(T::ArrayRef),
+            // A key whose value was cut to `Unknown` is a key nothing
+            // types, spelled the one way a join spells it.
+            T::HashWithKeys { keys, rest, form } if keys.iter().any(|(_, v)| v.as_ref().is_some_and(untyped)) => {
+                Some(T::HashWithKeys { keys: SharedKeys::in_order(keys.to_vec()), rest: rest.clone(), form: *form })
+            }
+            _ => None,
+        });
+        narrow.unwrap_or(self)
     }
 }
 
@@ -2537,8 +2719,7 @@ fn merge_sequence_arms(
 ///   [`Subsumption::ObjectAbsorbsHash`]
 /// - two keyed hashes → every key either holds, sorted by key so the join
 ///   is commutative and its bytes don't depend on arm order; each key's
-///   values [`join`]ed. Other hash shapes → `HashRef`; array shapes →
-///   `ArrayRef`
+///   values [`join`]ed. Other hash shapes → `HashRef`
 /// - `Bool` ⊔ `Numeric` → `Numeric`, where the language declares
 ///   [`Subsumption::BoolIntoNumeric`]
 fn join_precise(
@@ -2582,13 +2763,25 @@ fn join_precise(
         (None, None) => {}
     }
     if order.holds(Subsumption::ListIntoMap) {
-        match (a, b) {
-            (T::Sequence(seq), keyed @ T::HashWithKeys { form, .. }) | (keyed @ T::HashWithKeys { form, .. }, T::Sequence(seq))
-                if seq.form == *form =>
-            {
-                return join_precise(&seq.as_keyed(order), keyed, order, trace);
+        // Every list is a map there, the one nothing is known of as much
+        // as a measured one, and it meets every map as one: a list that
+        // joined some maps and stood beside others would land in whichever
+        // arm it met first.
+        let as_map = |t: &InferredType| match t {
+            T::Sequence(seq) => Some(seq.as_keyed(order)),
+            T::ArrayRef => Some(InferredType::map_of(T::Numeric, T::Unknown, ListForm::Ref)),
+            _ => None,
+        };
+        // A map nothing is known of takes in either form, as it does of
+        // a keyed shape.
+        let form = |t: &InferredType| match t {
+            T::HashWithKeys { form, .. } => *form,
+            _ => ListForm::Ref,
+        };
+        for (list, map) in [(a, b), (b, a)] {
+            if let Some(keyed) = as_map(list).filter(|keyed| *map == T::HashRef || (map.is_hash_shaped() && form(keyed) == form(map))) {
+                return join_precise(&keyed, map, order, trace);
             }
-            _ => {}
         }
     }
     match (a, b) {
@@ -2606,6 +2799,7 @@ fn join_precise(
                 keys: kb, rest: rb, ..
             },
         ) => {
+            debug_assert!(ka.is_in_order() && kb.is_in_order(), "a shape's keys are made in order (`SharedKeys::in_order`)");
             let rest = join_key_rests(ra.as_ref(), rb.as_ref(), order, trace);
             // Two shapes that each share their parts meet the same pair of
             // lists once per path to it: joined once, remembered for the
@@ -2634,27 +2828,38 @@ fn join_precise(
             })
         }
         _ if a.is_hash_shaped() && b.is_hash_shaped() => Some(T::HashRef),
-        // Sequences absorb, never merge eagerly: one whose layout admits
-        // the other's takes it in slot by slot, and two that don't stay
-        // arms with their lengths intact (`(A, B) | (A, B, C)`). Past the
-        // union cap [`from_arms`] merges them. By the layouts alone, never
-        // by what the slots hold: a recursion's join is made on the heads
-        // before any slot is solved (`recursion::Graph::join_skel`), so a
-        // head that waited on its slots would be one head there and
-        // another once they are known. Two lists of one layout lose which
-        // value went with which slot: `(Int, Str) | (Str, Int)` is
-        // `(Int|Str, Int|Str)`; no read tells them apart.
+        // Tuples of two lengths stay arms with their lengths intact
+        // (`(A, B) | (A, B, C)`); past the union cap [`from_arms`] merges
+        // them. A list of no known length takes in every list it meets,
+        // slot by slot. It cannot pick the ones whose layout sits inside
+        // its own: a list two others each admit would join whichever it
+        // met first, and the arms left would say the order. By the layouts
+        // alone, never by what the slots hold: a recursion's join is made
+        // on the heads before any slot is solved
+        // (`recursion::Graph::join_skels`), so a head that waited on its
+        // slots would be one head there and another once they are known.
+        // Two lists of one layout lose which value went with which slot:
+        // `(Int, Str) | (Str, Int)` is `(Int|Str, Int|Str)`; no read tells
+        // them apart.
         // TODO(tuple-arm-pairing): when a guard narrows on one slot's value
         // (`if ($t->[0] eq 'ok') { $t->[1] }`), same-layout arms must survive
         // the join: re-split them once the slots are solved, or give slots
         // literal types. Owner: the array-types design thread.
         (T::Sequence(sa), T::Sequence(sb)) => {
-            let (merged, _) = merged_layout(&[sa, sb]);
             // At a loop head, lists of one form merge at every depth.
-            ((order.merges_lists() && sa.form == sb.form) || merged == sa.layout() || merged == sb.layout())
-                .then(|| merge_seqs(&[sa, sb], order, trace))
+            let tuples_apart = sa.is_exact() && sb.is_exact() && sa.slots().len() != sb.slots().len();
+            (order.merges_lists() || !tuples_apart).then(|| merge_seqs(&[sa, sb], order, trace))
         }
-        _ if a.is_array_shaped() && b.is_array_shaped() => Some(T::ArrayRef),
+        // An array nothing is known of is a list of any length of values
+        // nothing names, and joins as that list does: what the other list
+        // holds stays as what a slot may hold (`X | …`). Taking the list
+        // in whole would drop those arms, or keep them, by whether the
+        // list met this array before or after a list that kept them. A
+        // list's values are no reference, so they stay an arm beside it.
+        (T::ArrayRef, T::Sequence(seq)) | (T::Sequence(seq), T::ArrayRef) => (seq.form == ListForm::Ref).then(|| {
+            let any = Seq::new(Vec::new(), vec![Held::raw(T::Unknown)], Vec::new(), ListForm::Ref);
+            merge_seqs(&[&any, seq], order, trace)
+        }),
         (T::Bool, T::Numeric) | (T::Numeric, T::Bool) if order.holds(Subsumption::BoolIntoNumeric) => {
             Some(T::Numeric)
         }
@@ -2665,10 +2870,15 @@ fn join_precise(
     }
 }
 
-/// Every key either shape names, sorted by key so the join is commutative
-/// and its bytes don't depend on arm order. A key both name joins its
-/// values; a key one names is not proven present after the join, so its
-/// value is `Hopefully`, joined with what the other side's rest holds.
+/// Every key either shape names. A key both name joins its values; a key
+/// one names is not proven present after the join, so its slot is hoped
+/// for, joined with what the other side's rest holds.
+///
+/// A key nothing types holds a value nothing names, and joins as one: the
+/// typed side stays as what the key may hold (`X | …`), the way an untyped
+/// arm leaves any join. Were it to add nothing instead, it could not carry
+/// the mark of a key one side lacks, and the mark would be there or not by
+/// the order the shapes met.
 fn join_keys(
     ka: &SharedKeys,
     ra: Option<&KeyRest>,
@@ -2677,36 +2887,39 @@ fn join_keys(
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening),
 ) -> SharedKeys {
+    let held = |v: &Option<Held>| v.clone().unwrap_or_else(|| Held::raw(InferredType::Unknown));
     // On the slot, so a placeholder of the graph settling a recursion
     // carries the mark too.
     let one_sided = |v: &Option<Held>,
                      other_rest: Option<&KeyRest>,
                      trace: &mut dyn FnMut(&dyn Fn() -> Widening)| {
-        let v = v.as_ref()?;
-        let v = match other_rest {
-            Some(r) => super::recursion::join_slots(v, &r.value, order, trace),
-            None => v.clone(),
-        };
-        Some(v.hoped(true))
+        let v = held(v);
+        match other_rest {
+            Some(r) => super::recursion::join_slots(&v, &r.value, order, trace),
+            None => v,
+        }
+        .hoped(true)
     };
     let mut keys: Vec<(String, Option<Held>)> = Vec::with_capacity(ka.len().max(kb.len()));
     for (k, va) in ka.iter() {
-        let joined = match kb.iter().find(|(have, _)| have == k) {
-            Some((_, vb)) => match (va, vb) {
-                (Some(x), Some(y)) => Some(super::recursion::join_slots(x, y, order, trace)),
-                (x, y) => x.clone().or_else(|| y.clone()),
-            },
-            None => one_sided(va, rb, trace),
+        let joined = match kb.place(k) {
+            Ok(i) => super::recursion::join_slots(&held(va), &held(&kb[i].1), order, trace),
+            Err(_) => one_sided(va, rb, trace),
         };
-        keys.push((k.clone(), joined));
+        keys.push((k.clone(), Some(joined)));
     }
     for (k, vb) in kb.iter() {
-        if !ka.iter().any(|(have, _)| have == k) {
-            keys.push((k.clone(), one_sided(vb, ra, trace)));
+        if ka.place(k).is_err() {
+            keys.push((k.clone(), Some(one_sided(vb, ra, trace))));
         }
     }
-    keys.sort_by(|x, y| x.0.cmp(&y.0));
-    SharedKeys::new(keys)
+    SharedKeys::in_order(keys)
+}
+
+/// A slot proven present that holds a value nothing names: what a key
+/// with no value says.
+fn untyped(slot: &Held) -> bool {
+    !slot.is_hoped() && *slot.term() == InferredType::Unknown
 }
 
 /// The layout [`merge_seqs`] gives `seqs` (prefix, rest group and suffix
@@ -2745,7 +2958,7 @@ pub fn merge_list_arms(arms: &[InferredType], order: &dyn TypeOrder) -> Option<I
     // The passes also nest what they copy (`push @a, [@a]`): each pass's
     // copy is a list one longer than the last, so the lists a slot may hold
     // merge the same way, at every depth, or they grow an arm per pass.
-    Some(merge_seqs(&seqs, &LoopHead(order), &mut |_| {}))
+    Some(as_one_join(order, &mut |_| {}, |trace| merge_seqs(&seqs, &LoopHead(order), trace)))
 }
 
 /// The order a loop head joins under: the language's, where lists merge
@@ -2841,15 +3054,11 @@ pub(super) fn merge_seqs(
         .collect();
     // `ArrayRef` is a reference to a list of anything; a list of values
     // read nowhere is still values, never a reference to them.
-    if form == ListForm::Ref
-        && prefix.is_empty()
-        && suffix.is_empty()
-        && rest.len() == 1
-        && *rest[0].open() == InferredType::Unknown
-    {
+    let merged = Seq::new(prefix, rest, suffix, form);
+    if merged.is_any_array() {
         return InferredType::ArrayRef;
     }
-    InferredType::Sequence(Seq::new(prefix, rest, suffix, form))
+    InferredType::Sequence(merged)
 }
 
 /// The rest of two keyed shapes joined: either side's when only one has
@@ -3069,20 +3278,26 @@ fn rewrite_all(ts: &[InferredType], rw: &mut Rewrite) -> Option<Vec<InferredType
     new.iter().any(Option::is_some).then(|| ts.iter().zip(new).map(|(t, n)| n.unwrap_or_else(|| t.clone())).collect())
 }
 
-/// `join` over every type in `types`; `None` for an empty list.
+/// `join` over every type in `types`, as one join ([`as_one_join`]): the
+/// same answer in whatever order they stand. `None` for an empty list.
 pub fn join_all(types: &[InferredType], order: &dyn TypeOrder) -> Option<InferredType> {
-    let (first, rest) = types.split_first()?;
-    Some(rest.iter().fold(first.clone(), |acc, t| join(&acc, t, order)))
+    join_all_traced_by(types, order, &mut |_| {})
 }
 
 /// [`join_all`], with every widening step it took.
 pub fn join_all_traced(types: &[InferredType], order: &dyn TypeOrder) -> Option<(InferredType, Vec<Widening>)> {
-    let (first, rest) = types.split_first()?;
     let mut steps = Vec::new();
-    let t = rest
-        .iter()
-        .fold(first.clone(), |acc, t| join_traced(&acc, t, order, &mut |w| steps.push(w())));
+    let t = join_all_traced_by(types, order, &mut |w| steps.push(w()))?;
     Some((t, steps))
+}
+
+pub(super) fn join_all_traced_by(
+    types: &[InferredType],
+    order: &dyn TypeOrder,
+    trace: &mut dyn FnMut(&dyn Fn() -> Widening),
+) -> Option<InferredType> {
+    let (first, rest) = types.split_first()?;
+    Some(as_one_join(order, trace, |trace| rest.iter().fold(first.clone(), |acc, t| join_exact(&acc, t, order, trace))))
 }
 
 /// Join return/branch arms where some arm may be `undef` (a bare
