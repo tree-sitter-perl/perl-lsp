@@ -371,7 +371,15 @@ impl<'s, K: Kinds> Lower<'s, K> {
                     None => self.store.bottom,
                 }
             }
-            I::RecVar(i) => env.get(i.get() as usize).copied().unwrap_or(self.store.unknown),
+            // a def's back-reference read outside its recursion names nothing
+            // the store holds: the value is not closed
+            I::RecVar(i) => match env.get(i.get() as usize) {
+                Some(&n) => n,
+                None => {
+                    self.refused = true;
+                    self.store.unknown
+                }
+            },
             t => match unit_name(t) {
                 Some(u) => self.store.atom(u),
                 None => match opaque_text(t) {
