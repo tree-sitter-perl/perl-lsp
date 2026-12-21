@@ -228,6 +228,7 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
         if s.store.spent() {
             break;
         }
+        let substituted = s.stats.substituted_nodes;
         s.stats.sccs += 1;
         let cyclic = comp.len() > 1 || sys.eqs.get(&comp[0]).is_some_and(|t| s.fv.of(t).contains(&comp[0]));
         if cyclic {
@@ -293,6 +294,10 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
         for &(hole, n) in &heads {
             s.store.fill_hole(hole, n);
         }
+        // each term node a substitution made: the cells built from them
+        // charge themselves (`Core::charge`)
+        let made = s.stats.substituted_nodes - substituted;
+        s.store.charge(made, made * std::mem::size_of::<Term>() as u64);
         s.store.seal(start);
         s.store.settle_closed(start);
         let r = s.store.settle();
@@ -458,13 +463,14 @@ impl Paths<'_> {
 
 /// Per unknown of `comp`: whether its value may be a list of values
 /// (`Reach::spread`), the least fixed point over the comp's equations.
-fn spreads(sys: &System, comp: &BTreeSet<u32>, store: &Store) -> HashMap<u32, bool> {
+fn spreads(sys: &System, comp: &BTreeSet<u32>, store: &mut Store) -> HashMap<u32, bool> {
     let mut spread: HashMap<u32, bool> = comp.iter().map(|u| (*u, false)).collect();
     loop {
+        store.charge(comp.len() as u64, 0);
         let mut moved = false;
         for u in comp {
             let Some(t) = sys.eqs.get(u) else { continue };
-            let sp = Reach { comp, spread: &spread, store }.spread(t);
+            let sp = Reach { comp, spread: &spread, store: &*store }.spread(t);
             moved |= spread.insert(*u, sp) != Some(sp);
         }
         if !moved {
