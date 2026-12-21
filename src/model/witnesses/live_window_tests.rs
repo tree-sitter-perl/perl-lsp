@@ -120,9 +120,6 @@ fn a_chain_build_reads_each_write_a_bounded_number_of_times() {
     // Under either equivalence net every build has a twin (window off, or
     // memo off) that pays the quadratic read this pins; the nets check
     // answers, not cost.
-    if live_window_equiv_enabled() || fold_memo_equiv_enabled() {
-        return;
-    }
     let cost = |links| {
         let src = perl_chain(links);
         let mut parser = tree_sitter::Parser::new();
@@ -152,9 +149,6 @@ fn perl_guarded(writes: usize, write: &str, read: &str) -> String {
 /// one write, so the chain is linear in the writes.
 #[test]
 fn a_read_past_guarded_writes_reads_each_write_a_bounded_number_of_times() {
-    if live_window_equiv_enabled() || fold_memo_equiv_enabled() {
-        return;
-    }
     for (write, read) in [("$s = 'N';", "$s"), ("$h{k{i}} = 'N';", "\\%h"), ("$h{k{i}} = 'N';", "$h{k0}")] {
         let cost = |writes| {
             let src = perl_guarded(writes, write, read);
@@ -186,9 +180,6 @@ fn perl_uses(uses: usize) -> String {
 /// of each kind keeps the witnesses read for every receiver linear in the uses.
 #[test]
 fn a_build_reads_each_use_a_bounded_number_of_times() {
-    if live_window_equiv_enabled() || fold_memo_equiv_enabled() {
-        return;
-    }
     let cost = |uses| {
         let src = perl_uses(uses);
         let mut parser = tree_sitter::Parser::new();

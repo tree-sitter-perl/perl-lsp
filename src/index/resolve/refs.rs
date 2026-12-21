@@ -465,39 +465,6 @@ fn site_refusal(name: &str, loc: &RefLocation) -> Option<String> {
     }
 }
 
-/// Per-process override for the relational retrieval switch — the parity
-/// harness toggles this between two projections of one set (an env write
-/// there would race other threads reading the env). 0 = defer to the env.
-static REF_ROWS_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-pub fn set_ref_rows_override(on: Option<bool>) {
-    REF_ROWS_OVERRIDE.store(
-        match on {
-            None => 0,
-            Some(true) => 1,
-            Some(false) => 2,
-        },
-        std::sync::atomic::Ordering::Relaxed,
-    );
-}
-
-/// The relational retrieval switch (`docs/adr/relational-ref-index.md`).
-/// ON by default — resident index copies are refs-evicted after persist, so
-/// the SQL retrieval IS the reference path for them. `PERL_LSP_REF_ROWS=0`
-/// forces the resident-only walk (pair it with PERL_LSP_NO_EVICT=1, or
-/// evicted-file sites vanish — the parity harness runs exactly that pairing).
-fn ref_rows_enabled() -> bool {
-    match REF_ROWS_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
-        1 => return true,
-        2 => return false,
-        _ => {}
-    }
-    match std::env::var("PERL_LSP_REF_ROWS") {
-        Ok(v) => v != "0",
-        Err(_) => true,
-    }
-}
-
 /// Sweep-wide memo over the relational retrieval — opened by a batch verb
 /// that mints one backward walk per declaration (`--heatmap`) and whose
 /// index is frozen for the run: every declaration of `new` probes the same
@@ -527,20 +494,17 @@ struct DepFiles {
 static RETRIEVAL_MEMO: std::sync::RwLock<Option<RetrievalMemo>> = std::sync::RwLock::new(None);
 
 /// Opens the retrieval memo for one batch sweep; closes (and drops) it on
-/// drop. `PERL_LSP_NO_RETRIEVAL_MEMO=1` leaves it closed — the A/B control.
+/// drop.
 pub struct RetrievalMemoGuard(());
 
 impl RetrievalMemoGuard {
     pub(in crate::index) fn open() -> Self {
-        let off = std::env::var("PERL_LSP_NO_RETRIEVAL_MEMO").as_deref() == Ok("1");
-        if !off {
-            if let Ok(mut slot) = RETRIEVAL_MEMO.write() {
-                *slot = Some(RetrievalMemo {
-                    candidates: dashmap::DashMap::new(),
-                    indexed: dashmap::DashMap::new(),
-                    dep_files: dashmap::DashMap::new(),
-                });
-            }
+        if let Ok(mut slot) = RETRIEVAL_MEMO.write() {
+            *slot = Some(RetrievalMemo {
+                candidates: dashmap::DashMap::new(),
+                indexed: dashmap::DashMap::new(),
+                dep_files: dashmap::DashMap::new(),
+            });
         }
         RetrievalMemoGuard(())
     }
@@ -794,20 +758,10 @@ fn walk_refs(
     // no matching ref/sym row, so — rows over-approximate references — it
     // provably matches nothing; the resident sweeps below skip rehydrating
     // it, leaving only rows-ABSENT files (persistence off, mid-index lag) to
-    // the whole-view fallback. Empty set (`PERL_LSP_REF_ROWS=0`, no opener,
-    // degraded) ⇒ every file is swept, exactly as before. This is what makes
+    // the whole-view fallback. Empty set (no opener, degraded) ⇒ every file
+    // is swept. This is what makes
     // the pack references path cost track candidate count, not tree size.
-    // Sweep-narrowing kill-switch (`PERL_LSP_REFS_NARROW=0`), the A/B lever
-    // for the row-narrowed backward walk. Answer-preservation verified:
-    // abseil narrowed vs swept byte-identical; curl identical either way
-    // (its server-warm under-answer PREDATES narrowing — the open-doc
-    // cached-only target-minting divergence, ledgered separately in
-    // docs/open-forks.md "Answer honesty under index/enrichment windows").
-    let narrow_enabled = std::env::var_os("PERL_LSP_REFS_NARROW")
-        .map(|v| v != "0")
-        .unwrap_or(true);
-    let rows_active =
-        ref_rows_enabled() && mask.intersects(RoleMask::WORKSPACE | RoleMask::DEPENDENCY);
+    let rows_active = mask.intersects(RoleMask::WORKSPACE | RoleMask::DEPENDENCY);
     // Armed by the relational block below. The sweep-skip is sound ONLY
     // for files that hold rows AND are NOT candidates (provably matchless).
     // A CANDIDATE must never be skipped by the sweeps even though it holds
@@ -865,16 +819,13 @@ fn walk_refs(
             crate::util::ghost_stats::add_n("refs.candidates", candidate_paths.len() as u64);
             if std::env::var_os("PERL_LSP_REFS_DEBUG").is_some() {
                 eprintln!(
-                    "[refs-debug] keys={:?} candidates={} narrow={}",
+                    "[refs-debug] keys={:?} candidates={}",
                     keys,
                     candidate_paths.len(),
-                    narrow_enabled
                 );
             }
-            if narrow_enabled {
-                rows_indexed = crate::util::ghost_stats::timed("refs.retrieval.indexed_paths", || retrieve_indexed(idx));
-                candidate_set = candidate_paths.iter().cloned().collect();
-            }
+            rows_indexed = crate::util::ghost_stats::timed("refs.retrieval.indexed_paths", || retrieve_indexed(idx));
+            candidate_set = candidate_paths.iter().cloned().collect();
             for path in candidate_paths.iter() {
                 if covered_paths.contains(path) {
                     continue;

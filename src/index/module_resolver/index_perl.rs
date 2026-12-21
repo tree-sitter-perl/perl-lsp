@@ -138,12 +138,10 @@ pub fn index_workspace_with_index(
             module_cache::derivation_fingerprint(),
         );
     }
-    // Persistence and eviction are independent: blobs + rows are written
-    // whenever a DB exists (the parity harness runs under PERL_LSP_NO_EVICT
-    // and still needs the relational side populated); only the resident
-    // STRIP obeys the eviction switch.
+    // A copy strips once its blob and rows can rehydrate it: whenever a DB
+    // exists.
     let persist = conn.is_some();
-    let strip = persist && eviction_enabled();
+    let strip = persist;
 
     // The walk's canonical membership set: warm rows are admitted only for
     // files the CURRENT walk still includes — a path newly gitignored (or
@@ -191,10 +189,7 @@ pub fn index_workspace_with_index(
                 // stripped arc is stored (feeds must never see an emptied
                 // `symbols`).
                 // The ladder that used to be `strip_rows = strip_bag && rows_ok`.
-                let level = crate::model::file_analysis::Residency::for_strip(
-                    eviction_enabled(),
-                    rows_ok,
-                );
+                let level = crate::model::file_analysis::Residency::for_strip(rows_ok);
                 idx.register_workspace_stripping(
                     path.clone(),
                     fa,
@@ -490,21 +485,12 @@ pub fn index_workspace_with_index(
     });
 
     // Workspace-tier residency tripwire, mirroring the pack indexer's:
-    // gated off under NO_EVICT (everything is deliberately whole there).
     // Timed alongside the drain: it sweeps every registered file, so it is a
     // second O(corpus) term between the walk and the readiness gate, and the
     // window is only the drain's if the other terms are measured too.
-    {
-        if eviction_enabled() {
-            crate::util::timings::phase("index.residency_tripwire", || {
-                residency_tripwire(
-                    "workspace",
-                    idx.count_fully_resident(),
-                    expected_whole.load(Ordering::Relaxed),
-                );
-            });
-        }
-    }
+    crate::util::timings::phase("index.residency_tripwire", || {
+        residency_tripwire("workspace", idx.count_fully_resident(), expected_whole.load(Ordering::Relaxed));
+    });
 
     count.load(Ordering::Relaxed)
 }

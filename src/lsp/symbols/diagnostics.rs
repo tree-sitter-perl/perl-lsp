@@ -231,11 +231,6 @@ pub fn collect_diagnostics(
     options: DiagnosticOptions,
 ) -> Vec<Diagnostic> {
     let diagnostics = collect_diagnostics_once(analysis, module_index, options);
-    if crate::model::witnesses::fold_memo_equiv_enabled() {
-        crate::model::witnesses::check_pass_equiv("diagnostics", &diagnostics, || {
-            collect_diagnostics_once(analysis, module_index, options)
-        });
-    }
     in_readable_text(analysis, diagnostics)
 }
 

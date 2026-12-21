@@ -101,12 +101,6 @@ async fn main() {
             cli_heatmap(&args[2], &args[3..]);
             return;
         }
-        Some("--refs-parity") if args.len() >= 3 => {
-            let sample = args.get(3).and_then(|a| a.strip_prefix("--sample="))
-                .and_then(|n| n.parse::<usize>().ok());
-            cli_refs_parity(&args[2], sample);
-            return;
-        }
         Some("--batch") if args.len() >= 3 => {
             cli_batch(&args[2]);
             return;

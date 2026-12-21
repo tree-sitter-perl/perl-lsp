@@ -21,11 +21,11 @@ use crate::index::module_index::CachedModule;
 pub const DEPENDENCY_SOURCE: &str = "dependency";
 
 /// How much a row of `source` solves where it is written: a dependency's
-/// row keeps its equations (`SurfaceDepth::of_dependency`), every other
+/// row keeps its equations (`SurfaceDepth::Equations`), every other
 /// tier's is solved.
 pub fn surface_depth_of_source(source: &str) -> crate::model::surface::SurfaceDepth {
     match source {
-        DEPENDENCY_SOURCE => crate::model::surface::SurfaceDepth::of_dependency(),
+        DEPENDENCY_SOURCE => crate::model::surface::SurfaceDepth::Equations,
         _ => crate::model::surface::SurfaceDepth::Solved,
     }
 }

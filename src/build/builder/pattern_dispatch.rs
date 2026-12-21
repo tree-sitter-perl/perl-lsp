@@ -310,15 +310,6 @@ fn union_span(caps: &[(u32, Node<'_>)]) -> Span {
 // `general_predicates(pattern_index)` on the same pair.
 // ---------------------------------------------------------------------------
 
-/// `PERL_LSP_PD_NO_COMBINE=1` forces the per-spec traversals. The permanent
-/// escape hatch: if a future pattern turns out not to compose, this restores
-/// the old behaviour without a revert, and it is what the equivalence harness
-/// runs as its control arm.
-fn combine_disabled() -> bool {
-    static OFF: OnceLock<bool> = OnceLock::new();
-    *OFF.get_or_init(|| std::env::var("PERL_LSP_PD_NO_COMBINE").as_deref() == Ok("1"))
-}
-
 /// Eligible walk-phase specs, in registry order, paired with their compiled
 /// query. A spec whose own query fails to compile is DROPPED here and logged —
 /// exactly what the per-spec loop did with it, so exclusion changes nothing.
@@ -422,35 +413,6 @@ impl CombinedWalk<'_> {
     }
 }
 
-thread_local! {
-    /// Combine mode pinned for the current build, overriding the env gate.
-    /// Mirrors `walk::with_walk_mode` — it is what lets an equivalence check
-    /// build the same file both ways inside one process.
-    static COMBINE_FORCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
-pub(crate) fn combine_forced() -> Option<bool> {
-    COMBINE_FORCED.with(|c| c.get())
-}
-
-/// Run `f` with combine mode pinned. Restores the previous setting after.
-#[cfg(test)]
-pub(crate) fn with_combine<R>(combined: bool, f: impl FnOnce() -> R) -> R {
-    let prev = COMBINE_FORCED.with(|c| c.replace(Some(combined)));
-    let out = f();
-    COMBINE_FORCED.with(|c| c.set(prev));
-    out
-}
-
-/// `PERL_LSP_PD_EQUIV=1` — check both collection paths agree on every round of
-/// every file. Unlike the whole-analysis net this one runs in release builds,
-/// because the bar is equivalence over the CORPUS and the corpus is only
-/// reachable from the CLI.
-pub(crate) fn collection_equiv_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("PERL_LSP_PD_EQUIV").as_deref() == Ok("1"))
-}
-
 /// The registry's combined query, derived once and cached ON the registry.
 ///
 /// Deriving it means joining every spec source and hashing the result to look
@@ -462,9 +424,6 @@ pub(crate) fn collection_equiv_enabled() -> bool {
 ///
 /// `None` = use the per-spec path.
 fn combined_walk<'r>(registry: &'r crate::build::plugin::PluginRegistry, walk: &[WalkQuery]) -> Option<CombinedWalk<'r>> {
-    if !combine_forced().unwrap_or(!combine_disabled()) {
-        return None;
-    }
     // Owned, so the derivation can run on another thread: the source text
     // plus each spec's pattern count is everything the concatenation needs.
     let parts: Vec<(String, usize)> = walk.iter().map(|w| (w.source.to_string(), w.query.pattern_count())).collect();
@@ -510,7 +469,6 @@ fn flow_matches_of<'t>(
 /// `@flow` document, which rides the same traversal (always last, so the
 /// plugin specs keep their ordinals).
 struct WalkQuery<'p> {
-    name: &'p str,
     source: &'p str,
     query: &'static Query,
 }
@@ -520,8 +478,8 @@ fn walk_queries<'p>(specs: &[(&dyn plugin::FrameworkPlugin, &'p PatternSpec, &'s
     let (flow, _) = super::flow_query();
     specs
         .iter()
-        .map(|(_, spec, q)| WalkQuery { name: spec.name.as_str(), source: spec.query.as_str(), query: *q })
-        .chain(std::iter::once(WalkQuery { name: "flow.scm", source: super::flow_source(), query: flow }))
+        .map(|(_, spec, q)| WalkQuery { source: spec.query.as_str(), query: *q })
+        .chain(std::iter::once(WalkQuery { source: super::flow_source(), query: flow }))
         .collect()
 }
 
@@ -617,12 +575,7 @@ impl<'a> Builder<'a> {
                 for m in all {
                     buckets[c.owner_of(m.0)].push(m);
                 }
-                let out: Vec<SpecMatches<'a>> =
-                    buckets.into_iter().map(|b| (c.query, b)).collect();
-                if collection_equiv_enabled() {
-                    self.assert_collections_agree(walk, c, &out);
-                }
-                return out;
+                return buckets.into_iter().map(|b| (c.query, b)).collect();
             }
             log::error!(
                 "combined walk-pattern cursor exceeded its match limit;                  falling back to per-spec traversal for this round"
@@ -644,79 +597,6 @@ impl<'a> Builder<'a> {
                 (q, out)
             })
             .collect()
-    }
-
-    /// `PERL_LSP_PD_EQUIV=1` — assert the combined traversal reproduces the
-    /// per-spec traversals exactly, on every round of every file.
-    ///
-    /// Element-wise rather than set-wise, and this is the whole point: the
-    /// dispatch loop below is a pure function of (spec order, per-spec match
-    /// list, builder state). If the match lists agree element for element at
-    /// the start of every round, the dispatch is identical by construction —
-    /// same emissions, same order, same state evolution, inductively across
-    /// rounds. A set comparison would agree while the order differed, and
-    /// emission order is exactly what this change could break.
-    ///
-    /// Three things are checked per match, and they are the three that the
-    /// combined query renumbers:
-    ///   - the pattern index, RELATIVE to the spec's start offset,
-    ///   - each capture's NAME (indices are global to the combined query),
-    ///   - each capture's quantifier, which decides `Many` vs `One` in
-    ///     `build_match_context`.
-    fn assert_collections_agree(
-        &self,
-        walk: &[WalkQuery],
-        combined: &CombinedWalk,
-        got: &[SpecMatches<'a>],
-    ) {
-        let want = self.collect_walk_matches(walk, None, None);
-        let names = combined.query.capture_names();
-        for (i, (w, ((_, a), (_, b)))) in walk.iter().zip(got.iter().zip(want.iter())).enumerate() {
-            let q = w.query;
-            let local_names = q.capture_names();
-            let bad = |what: &str| {
-                crate::util::ghost_stats::count("pd.equiv.mismatch");
-                panic!(
-                    "pattern-combine divergence in `{}`: {what}\n\
-                     combined: {:?}\n per-spec: {:?}",
-                    w.name,
-                    a.iter().map(|(pi, c)| (*pi, c.len())).collect::<Vec<_>>(),
-                    b.iter().map(|(pi, c)| (*pi, c.len())).collect::<Vec<_>>(),
-                );
-            };
-            if a.len() != b.len() {
-                bad(&format!("{} matches vs {}", a.len(), b.len()));
-            }
-            for ((gpi, gcaps), (lpi, lcaps)) in a.iter().zip(b.iter()) {
-                if gpi - combined.starts[i] != *lpi {
-                    bad(&format!(
-                        "pattern index {gpi} - offset {} != {lpi}",
-                        combined.starts[i]
-                    ));
-                }
-                if gcaps.len() != lcaps.len() {
-                    bad(&format!("{} captures vs {}", gcaps.len(), lcaps.len()));
-                }
-                let gq = combined.query.capture_quantifiers(*gpi);
-                let lq = q.capture_quantifiers(*lpi);
-                for ((gix, gnode), (lix, lnode)) in gcaps.iter().zip(lcaps.iter()) {
-                    if gnode.id() != lnode.id() {
-                        bad("captured a different node");
-                    }
-                    if names.get(*gix as usize) != local_names.get(*lix as usize) {
-                        bad(&format!(
-                            "capture name {:?} vs {:?}",
-                            names.get(*gix as usize),
-                            local_names.get(*lix as usize)
-                        ));
-                    }
-                    if gq.get(*gix as usize) != lq.get(*lix as usize) {
-                        bad("capture quantifier differs");
-                    }
-                }
-            }
-        }
-        crate::util::ghost_stats::count("pd.equiv.file_round_ok");
     }
 
     /// Run every plugin's declared patterns over the tree and dispatch
