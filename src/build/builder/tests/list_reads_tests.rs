@@ -621,3 +621,69 @@ fn a_list_read_as_one_value_is_its_count() {
     assert_eq!(at(&fa, "$n", 8), "Numeric");
     assert_eq!(at(&fa, "$m", 8), "Numeric");
 }
+
+/// Entries nothing types: one whose syntax can give a list (a call, an
+/// array, a deref, a slice) leaves every position after it unknown; one
+/// whose syntax gives one value still counts as one.
+const UNTYPED_ENTRIES: &str = "\
+package User; sub new { bless {}, shift } sub name { 'n' }
+package main;
+sub f { my ($n, $o, $cb, $h, $s, $one) = @_;
+my ($a, $b, $c) = (@$n, User->new);
+my @m = ($o->list, User->new); my $m2 = $m[2];
+my @k = ($cb->(), User->new); my $k2 = $k[2];
+my @e = (ext_fn(), User->new); my $e2 = $e[2];
+my @sl = (@$h{qw(a b)}, User->new); my $sl2 = $sl[2];
+my @pd = ($h->@*, User->new); my $pd2 = $pd[2];
+my @sp = (split(/,/, $s), User->new); my $sp2 = $sp[2];
+my @lt = (localtime(), User->new); my $lt2 = $lt[2];
+our @G; my @g = (@G, User->new); my $g2 = $g[2];
+my $r = [ @$n ]; my $r3 = $r->[3];
+my @one = ($one, User->new); my $one1 = $one[1]; my $one2 = $one[2];
+my @el = ($h->{x}, $n->[0], 'lit', -$one, User->new); my $el4 = $el[4];
+my @sh = (shift, User->new); my $sh1 = $sh[1];
+return }
+";
+
+#[test]
+fn an_untyped_entry_that_can_give_a_list_opens_the_positions_after_it() {
+    let fa = build_fa(UNTYPED_ENTRIES);
+    let row = 16;
+    for var in ["$c", "$m2", "$k2", "$e2", "$sl2", "$pd2", "$sp2", "$lt2", "$g2"] {
+        assert_eq!(at(&fa, var, row), "Hopefully<User|…>", "{var}");
+    }
+    assert_eq!(at(&fa, "@m", row), "Sequence<unknown…, User>");
+    assert_eq!(at(&fa, "$r", row), "Sequence<unknown…>");
+    assert_eq!(at(&fa, "$r3", row), "-");
+}
+
+#[test]
+fn an_untyped_entry_that_gives_one_value_counts_as_one() {
+    let fa = build_fa(UNTYPED_ENTRIES);
+    let row = 16;
+    assert_eq!(at(&fa, "@one", row), "Sequence<unknown, User>");
+    assert_eq!(at(&fa, "$one1", row), "User");
+    assert_eq!(at(&fa, "$one2", row), "Undef");
+    assert_eq!(at(&fa, "$el4", row), "User");
+    assert_eq!(at(&fa, "$sh1", row), "User");
+}
+
+#[test]
+fn an_autoquoted_bareword_gives_one_value_by_its_syntax() {
+    let src = "my @l = (key => 1, -flag => 2);";
+    let mut parser = crate::build::builder::create_parser();
+    let tree = parser.parse(src, None).expect("parse");
+    for word in ["key", "-flag"] {
+        let at = src.find(word).unwrap();
+        let node = tree.root_node().named_descendant_for_byte_range(at, at + word.len()).unwrap();
+        assert_eq!(node.utf8_text(src.as_bytes()).unwrap(), word);
+        assert_eq!(crate::cst::entry_gives(node, &|_| false), crate::model::file_analysis::EntryGives::One, "{word}");
+    }
+}
+
+#[test]
+fn a_long_list_counts_the_slots_it_leaves_out() {
+    let fa = build_fa("my ($n) = @_;\nmy $t = [1, 2, 3, 4, 5, 6];\nmy $o = [1, 2, 3, 4, 5, @$n];\nmy $z = 1;\n");
+    assert_eq!(at(&fa, "$t", 3), "Sequence<Numeric, Numeric, Numeric, Numeric, 2 more>");
+    assert_eq!(at(&fa, "$o", 3), "Sequence<Numeric, Numeric, Numeric, Numeric, 2 more…>");
+}

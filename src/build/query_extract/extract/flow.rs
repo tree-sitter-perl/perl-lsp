@@ -529,7 +529,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
 /// is read. Each match on a `@expr.shape` node is one entry; a value one
 /// match keys and another doesn't is keyed.
 pub(super) fn emit_shapes(st: &mut ExtractState) {
-    use crate::model::witnesses::{Composite, ProjectionStep};
+    use crate::model::witnesses::{Composite, ListEntry, ProjectionStep};
     let ad = st.adorned;
     let keys_positions = st.pack.lattice.holds(crate::model::file_analysis::Subsumption::ListIntoMap);
     let mut seen = std::collections::HashSet::new();
@@ -611,7 +611,7 @@ pub(super) fn emit_shapes(st: &mut ExtractState) {
             let parts = entries
                 .iter()
                 .map(|(_, en)| match en {
-                    Entry::Element(s) | Entry::Concat(s) => expr(*s),
+                    Entry::Element(s) | Entry::Concat(s) => ListEntry::one(expr(*s)),
                     Entry::Spread(outer, inner) => {
                         st.out.witnesses.push(skeleton_witness(
                             expr(*outer),
@@ -619,7 +619,7 @@ pub(super) fn emit_shapes(st: &mut ExtractState) {
                             WitnessPayload::Projected { base: expr(*inner), step: ProjectionStep::Splice },
                             *outer,
                         ));
-                        expr(*outer)
+                        ListEntry { value: expr(*outer), gives: crate::model::file_analysis::EntryGives::List }
                     }
                     Entry::Value(..) | Entry::Merge(..) | Entry::Each(..) => unreachable!("a keyed entry makes a map"),
                 })

@@ -1,9 +1,12 @@
 //! Stack headroom for recursion whose depth the input decides.
 
 /// Headroom a recursive walk keeps before it switches to a fresh stack
-/// segment. One `query_rec` hop costs about 5 KiB in a debug build and under
-/// 1 KiB in release, so this is many hops of margin.
-const STACK_RED_ZONE: usize = 64 * 1024;
+/// segment. It must cover the deepest stretch between two re-entry points,
+/// not one frame: in a debug build one `query_rec` hop is about 47 KiB
+/// (`materialize_raw`'s frame alone is 29 KiB), and the work a hop does at
+/// its leaf (an `invoke` folding its arms through a join, a deep clone)
+/// takes it past 64 KiB (measured 2026-12-11, rustc 1.100).
+const STACK_RED_ZONE: usize = 256 * 1024;
 /// Size of each segment mapped once the red zone is reached. It is unmapped
 /// when the recursion unwinds past it; a larger segment means a deep walk
 /// crosses into a new one less often.
