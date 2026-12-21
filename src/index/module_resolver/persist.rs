@@ -1,15 +1,8 @@
-//! Residency policy (eviction switch, strict mode, the tripwire) and
+//! Residency policy (strict mode, the tripwire) and
 //! persistence: per-module generation save, the stamp-guarded analyze
 //! protocol, and the shared batched persist-writer harness.
 
 use super::*;
-
-/// Slice-2 eviction off-switch: `PERL_LSP_NO_EVICT` keeps every resident pack
-/// bag in memory (the pre-Slice-2 footprint) — an emergency knob and the A/B
-/// lever for isolating an eviction-caused regression.
-pub(crate) fn eviction_enabled() -> bool {
-    std::env::var_os("PERL_LSP_NO_EVICT").is_none()
-}
 
 /// `PERL_LSP_STRICT_RESIDENCY=1`: residency invariant breaks (an evicted
 /// copy that can't rehydrate, a tripwire overrun) PANIC instead of

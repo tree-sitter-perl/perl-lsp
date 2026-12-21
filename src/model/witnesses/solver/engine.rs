@@ -1472,7 +1472,6 @@ pub fn solve_frames_named(eqs: &[Equation<'_>], rules: LangRules, names: &dyn Fn
 /// other names (openfoodfacts: one 187-unknown hash system solved 8 times).
 /// Only systems big enough to cost more than the key does are kept; the
 /// keys' bytes are capped and the memo starts afresh past the cap.
-/// `PERL_LSP_SOLVE_MEMO=0` turns it off (the A/B control).
 mod solve_memo {
     use super::*;
     use std::sync::{Arc, Mutex, OnceLock};
@@ -1514,8 +1513,8 @@ mod solve_memo {
     }
 
     fn memo() -> Option<&'static Mutex<Memo>> {
-        static ON: OnceLock<Option<Mutex<Memo>>> = OnceLock::new();
-        ON.get_or_init(|| (std::env::var("PERL_LSP_SOLVE_MEMO").as_deref() != Ok("0")).then(Mutex::default)).as_ref()
+        static ON: OnceLock<Mutex<Memo>> = OnceLock::new();
+        Some(ON.get_or_init(Mutex::default))
     }
 
     pub(super) fn solved(equations: usize, k: &SysKey, solve: impl FnOnce() -> Result<Vec<(u32, Option<Ty>)>, Unspelled>) -> Result<Every, Unspelled> {

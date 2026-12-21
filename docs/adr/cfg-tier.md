@@ -221,9 +221,7 @@ one system round the loop, which a per-place head does not take.
 ### Safe cuts
 
 Three rules skip rounds whose answer is known without running them, or
-give up wider than the rounds would end. Each has an A/B switch:
-`PERL_LSP_SAFE_CUTS=0` turns all three off, a comma list (`splat`,
-`callbacks`, `append`) keeps the ones named, unset keeps all.
+give up wider than the rounds would end.
 
 - **Splat.** What a call passes to a parameter counts only at a call whose
   argument holds the callable (`received`). That is a question about the

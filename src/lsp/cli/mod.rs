@@ -104,9 +104,12 @@ pub(crate) fn take_budget_flags(args: Vec<String>) -> Vec<String> {
             out.push(a);
         }
     }
-    let env = |var: &str| std::env::var(var).ok().map(|v| limit(var, Some(v)));
-    let work = work.or_else(|| env("PERL_LSP_QUERY_WORK"));
-    let bytes = bytes.or_else(|| env("PERL_LSP_QUERY_BYTES"));
+    let work = work.or_else(|| {
+        std::env::var("PERL_LSP_QUERY_WORK").ok().map(|v| limit("PERL_LSP_QUERY_WORK", Some(v)))
+    });
+    let bytes = bytes.or_else(|| {
+        std::env::var("PERL_LSP_QUERY_BYTES").ok().map(|v| limit("PERL_LSP_QUERY_BYTES", Some(v)))
+    });
     let budgets = crate::index::cache_policy::query_budgets(work, bytes);
     crate::util::query_budget::configure(budgets);
     out

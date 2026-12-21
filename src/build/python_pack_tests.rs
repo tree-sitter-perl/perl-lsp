@@ -2059,10 +2059,6 @@ fn every_call_on_a_long_chain_gets_a_receiver() {
 /// times.
 #[test]
 fn reading_every_receiver_reduces_each_link_once() {
-    // The equivalence net re-runs every pass with no memo; a cost pin counts both.
-    if crate::model::witnesses::fold_memo_equiv_enabled() {
-        return;
-    }
     let cost = |links| {
         let src = python_chain(links);
         let before = crate::model::witnesses::query_rec_bodies();

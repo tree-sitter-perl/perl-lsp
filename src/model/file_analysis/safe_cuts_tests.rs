@@ -1,9 +1,8 @@
-//! The three safe cuts (`docs/adr/cfg-tier.md` §Safe cuts): each answers
-//! what the work it skips would have, or wider where it gives up.
+//! The three safe cuts (`docs/adr/cfg-tier.md` §Safe cuts): what each
+//! answers.
 
 use super::types::ListForm;
 use super::*;
-use crate::model::witnesses::safe_cuts::{with_safe_cut, SafeCut};
 use crate::model::witnesses::ReadPoint;
 
 fn build(source: &str) -> FileAnalysis {
@@ -13,10 +12,10 @@ fn build(source: &str) -> FileAnalysis {
     crate::build::builder::build(&tree, source.as_bytes())
 }
 
-/// `var` read at the start of the last line, with `cut` on or off.
-fn last_read(fa: &FileAnalysis, source: &str, var: &str, cut: SafeCut, on: bool) -> Option<String> {
+/// `var` read at the start of the last line.
+fn last_read(fa: &FileAnalysis, source: &str, var: &str) -> Option<String> {
     let row = source.lines().count() - 1;
-    let t = with_safe_cut(cut, on, || fa.inferred_type_via_bag_ctx(var, ReadPoint::position(Point::new(row, 0)), None));
+    let t = fa.inferred_type_via_bag_ctx(var, ReadPoint::position(Point::new(row, 0)), None);
     t.as_ref().map(format_type_shape)
 }
 
@@ -49,34 +48,14 @@ sub add_tasks {
 1;
 ";
 
-/// Every variable read of `fa` and every sub's return, with `cut` on or
-/// off, inside one memo scope: the answers and the attachments reduced.
-fn sweep(fa: &FileAnalysis, source: &str, cut: SafeCut, on: bool) -> (Vec<Option<String>>, u64) {
-    with_safe_cut(cut, on, || {
-        let _scope = crate::model::witnesses::FoldMemoScope::enter();
-        let before = crate::model::witnesses::query_rec_bodies();
-        let answers = {
-            let subs = source.lines().filter_map(|l| l.strip_prefix("sub ")).filter_map(|l| l.split([' ', '{']).next());
-            let mut out: Vec<Option<String>> = subs.map(|sub| fa.sub_return_type_at_arity_ctx(sub, None, None).as_ref().map(format_type_shape)).collect();
-            for r in fa.refs().iter().filter(|r| matches!(r.kind, RefKind::Variable)) {
-                out.push(fa.inferred_type_via_bag_ctx(&r.target_name, ReadPoint::position(r.span.start), None).as_ref().map(format_type_shape));
-            }
-            out
-        };
-        (answers, crate::model::witnesses::query_rec_bodies() - before)
-    })
-}
-
-/// Whether a call's argument holds the callee is asked once, not once per
-/// parameter reader: the same answers in fewer reductions.
+/// Whether a call's argument holds the callee is asked free of the
+/// parameter reader's binders, and the sub still returns its shape.
 #[test]
 fn a_splat_argument_is_asked_free_of_the_readers_binders() {
     let fa = build(SPLAT);
-    let (on, on_bodies) = sweep(&fa, SPLAT, SafeCut::Splat, true);
-    let (off, off_bodies) = sweep(&fa, SPLAT, SafeCut::Splat, false);
-    assert_eq!(on, off);
-    assert_eq!(on[0].as_deref(), Some("{ libs: Sequence<unknown…> }"));
-    assert!(on_bodies < off_bodies, "{on_bodies} reductions against {off_bodies}");
+    let _scope = crate::model::witnesses::FoldMemoScope::enter();
+    let got = fa.sub_return_type_at_arity_ctx("env_for", None, None);
+    assert_eq!(got.as_ref().map(format_type_shape).as_deref(), Some("{ libs: Sequence<unknown…> }"));
 }
 
 /// A push or unshift onto a loop head's own list is the head's closed form
@@ -93,10 +72,7 @@ fn an_append_onto_a_loop_head_is_its_closed_form() {
         // the group: the first slot is no longer told apart.
         ("@p", "Sequence<Numeric|String…>"),
     ] {
-        let on = last_read(&fa, HEADS, var, SafeCut::Append, true);
-        let off = last_read(&fa, HEADS, var, SafeCut::Append, false);
-        assert_eq!(on.as_deref(), Some(want), "{var}");
-        assert_eq!(on, off, "{var}");
+        assert_eq!(last_read(&fa, HEADS, var).as_deref(), Some(want), "{var}");
     }
 }
 
@@ -132,14 +108,9 @@ my $after = $self;
 /// was made, its parts open, rather than through the closure's writes.
 #[test]
 fn a_part_a_closure_writes_opens_the_variable_past_it() {
-    let read = |on: bool, var: &str| {
-        let fa = with_safe_cut(SafeCut::Callbacks, on, || build(CALLBACK));
-        last_read(&fa, CALLBACK, var, SafeCut::Callbacks, on)
-    };
+    let fa = build(CALLBACK);
     // The class stands.
-    assert_eq!(read(true, "$self").as_deref(), Some("Foo"));
-    assert_eq!(read(true, "$h").as_deref(), Some("{ n: Hopefully<Numeric|…>, … }"));
-    assert_eq!(read(true, "$hn").as_deref(), Some("Hopefully<Numeric|…>"));
-    // Without the cut the written key is an arm.
-    assert_eq!(read(false, "$h").as_deref(), Some("{ m: Hopefully<Numeric>, n: Numeric }"));
+    assert_eq!(last_read(&fa, CALLBACK, "$self").as_deref(), Some("Foo"));
+    assert_eq!(last_read(&fa, CALLBACK, "$h").as_deref(), Some("{ n: Hopefully<Numeric|…>, … }"));
+    assert_eq!(last_read(&fa, CALLBACK, "$hn").as_deref(), Some("Hopefully<Numeric|…>"));
 }

@@ -1948,19 +1948,10 @@ impl std::fmt::Debug for PluginRegistry {
 }
 
 /// Compile the combined query on the calling thread instead of a background
-/// one. True under `cargo test` so the combined path and its equivalence nets
-/// are actually exercised rather than racing a thread that never wins on a
-/// one-file build, and under `PERL_LSP_PD_COMBINE_SYNC=1` for a measurement
-/// that needs the same path on every file.
+/// one: under `cargo test`, so the combined path is actually exercised rather
+/// than racing a thread that never wins on a one-file build.
 fn combined_walk_is_synchronous() -> bool {
-    if cfg!(test) {
-        return true;
-    }
-    static SYNC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *SYNC.get_or_init(|| {
-        std::env::var("PERL_LSP_PD_COMBINE_SYNC").as_deref() == Ok("1")
-            || std::env::var("PERL_LSP_PD_EQUIV").as_deref() == Ok("1")
-    })
+    cfg!(test)
 }
 
 impl PluginRegistry {
