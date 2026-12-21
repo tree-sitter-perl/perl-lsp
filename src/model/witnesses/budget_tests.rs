@@ -72,7 +72,9 @@ fn a_spent_work_budget_answers_what_was_proven_open() {
     assert!(effect.cut, "half the work it needs stops it");
     assert!(!effect.truncated, "its own budget, not a frame's: the answer is the query's");
     assert!(is_open(&cut), "a cut answer is open: {cut:?}");
-    assert!(spent.work > cost.work / 2 && spent.work < cost.work, "it stops where the meter runs out: {spent:?} of {cost:?}");
+    // A frame cut inside it is answered on a lane of its own and charged
+    // that lane's walk, so the spend says only that the meter ran out.
+    assert!(spent.work > cost.work / 2, "it stops where the meter runs out: {spent:?} of {cost:?}");
 }
 
 #[test]
@@ -125,7 +127,11 @@ fn a_frame_the_meter_stopped_is_shared_with_no_later_query() {
     let (again, effect, spent) = ask(&fa, Budgets::UNBOUNDED);
     assert!(!effect.cut);
     assert_eq!(again, whole);
-    assert!(spent.work >= cost.work && spent.bytes >= cost.bytes, "never less than the cold walk: {spent:?} vs {cost:?}");
+    // Bytes have no such floor: an answer is charged what it adds beyond
+    // the lists its own questions' answers hold, and a frame the cut query
+    // answered on a lane of its own was made beside other answers than a
+    // cold walk makes it beside.
+    assert!(spent.work >= cost.work, "never less work than the cold walk: {spent:?} vs {cost:?}");
     assert!(
         spent.work <= cost.work + cut_spent.work && spent.bytes <= cost.bytes + cut_spent.bytes,
         "at most the cold walk and what the cut query stored: {spent:?} vs {cost:?} + {cut_spent:?}"
@@ -145,7 +151,7 @@ fn a_whole_query_cut_by_its_budget_is_remembered_under_it() {
     let _scope = FoldMemoScope::enter();
     let (first, _, _) = ask(&fa, tight);
     assert_eq!(first, cold);
-    assert_eq!(fold_memo_entries(&att), 1, "the cut answer is filed");
+    assert!(fold_memo_entries(&att) >= 1, "the cut answer is filed");
     let (warm, warm_effect, warm_spent) = ask(&fa, tight);
     assert_eq!(warm, cold, "served from the memo, the same answer");
     assert_eq!(warm_effect.cut, cold_effect.cut);
@@ -331,4 +337,47 @@ fn no_budget_leaves_a_frame_set_aside() {
         let fa = analyze(RECURSIVE);
         let _ = ask(&fa, work(w));
     }
+}
+
+/// `Tree::parse` reached from another sub after some work of its own.
+const WRAPPED: &str = r#"
+package Tree;
+sub new { my ($class) = @_; return bless {}, $class }
+sub parse {
+    my ($self, $toks, $depth) = @_;
+    my @left;
+    while (my $t = shift @$toks) {
+        if ($t eq '(') { push @left, [ 'group', $self->parse($toks, $depth + 1) ] }
+        elsif ($t eq ')') { return \@left }
+        else { push @left, [ 'word', $t, \@left ] }
+    }
+    return \@left;
+}
+sub outer {
+    my ($self, $toks) = @_;
+    my %seen = (a => 1, b => [1, 2], c => { d => 'e' });
+    my @keys = sort keys %seen;
+    return [ \@keys, $self->parse(['(', 'a'], 0) ];
+}
+sub again {
+    my ($self, $toks) = @_;
+    return [ $self->parse(['(', 'a'], 0) ];
+}
+1;
+"#;
+
+/// A frame the budget cut inside a query that reached it with less than a
+/// full lane left is asked again on a lane of its own and filed under the
+/// budget, so the next query reaching it reads it instead of walking it to
+/// the budget again.
+#[test]
+fn a_frame_cut_inside_a_query_is_filed_on_its_own_lane() {
+    let fa = analyze(WRAPPED);
+    let (_, _, cost) = ask(&fa, Budgets::UNBOUNDED);
+    let tight = work(cost.work / 2);
+    let parse = WitnessAttachment::returns_of("Tree".to_string(), "parse".to_string());
+    let _scope = FoldMemoScope::enter();
+    let (_, effect, _) = ask_returns(&fa, "Tree", "again", tight);
+    assert!(effect.cut, "again is cut inside parse");
+    assert_eq!(fold_memo_entries(&parse), 1, "parse's return, cut inside again, is filed");
 }

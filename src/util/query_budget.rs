@@ -279,6 +279,77 @@ pub fn with_budgets<R>(b: Budgets, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// What one question cost on a lane of its own (`own_lane`).
+pub struct OwnLane<R> {
+    pub value: R,
+    /// The lane ran out: the answer is the question's under `limits`.
+    pub cut: bool,
+    /// The lane's cold walk, which the asker is charged as a hit on it is.
+    pub node: Option<Arc<CostNode>>,
+}
+
+/// Run `f` as a top-level query of its own: a full lane at the open query's
+/// limits, with its own ledger and origin, the open query's meter set aside
+/// and put back after. A question a budget cut in what its asker had left is
+/// asked again this way, so its answer is a function of the question and
+/// the limits (`docs/adr/answer-memo.md` §Cut answers). The asker is
+/// charged the lane's walk, `key`'s node, as a hit on the filed answer
+/// charges it: past the limit when the lane ran out, so whoever reads a cut
+/// answer is cut right after it, walked or served.
+pub fn own_lane<R>(key: u64, f: impl FnOnce() -> R) -> OwnLane<R> {
+    struct Saved {
+        depth: u32,
+        limit: Budgets,
+        frames: Vec<Frame>,
+        ledger: Ledger,
+        origin: u64,
+        started: Option<std::time::Instant>,
+        cut_at: Option<std::time::Duration>,
+        used: Cost,
+        excess: Cost,
+        spent: Option<Lane>,
+    }
+    impl Drop for Saved {
+        fn drop(&mut self) {
+            DEPTH.with(|d| d.set(self.depth));
+            LIMIT.with(|l| l.set(self.limit));
+            FRAMES.with(|f| *f.borrow_mut() = std::mem::take(&mut self.frames));
+            LEDGER.with(|l| *l.borrow_mut() = std::mem::take(&mut self.ledger));
+            ORIGIN.with(|o| o.set(self.origin));
+            STARTED.with(|t| t.set(self.started));
+            CUT_AT.with(|c| c.set(self.cut_at));
+            USED.with(|u| u.set(self.used));
+            EXCESS.with(|e| e.set(self.excess));
+            SPENT.with(|s| s.set(self.spent));
+        }
+    }
+    let limit = limits();
+    let lane = {
+        let _saved = Saved {
+            depth: DEPTH.with(|d| d.replace(0)),
+            limit,
+            frames: FRAMES.with(|f| std::mem::take(&mut *f.borrow_mut())),
+            ledger: LEDGER.with(|l| std::mem::take(&mut *l.borrow_mut())),
+            origin: ORIGIN.with(|o| o.get()),
+            started: STARTED.with(|t| t.get()),
+            cut_at: CUT_AT.with(|c| c.get()),
+            used: USED.with(|u| u.get()),
+            excess: EXCESS.with(|e| e.get()),
+            spent: SPENT.with(|s| s.get()),
+        };
+        let guard = enter();
+        LIMIT.with(|l| l.set(limit));
+        let frame = open_frame();
+        let value = f();
+        let node = frame.close(key);
+        let lane = OwnLane { value, cut: SPENT.with(|s| s.get()).is_some(), node };
+        drop(guard);
+        lane
+    };
+    reuse(lane.node.as_ref());
+    lane
+}
+
 /// `PERL_LSP_BUDGET_TRACE=<file>`: one line per top-level query — its work,
 /// bytes, the lane that cut it, its milliseconds and the millisecond the cut
 /// came at — what the determinism check compares (the first three columns).
