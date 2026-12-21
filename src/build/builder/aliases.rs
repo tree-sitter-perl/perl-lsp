@@ -562,19 +562,9 @@ impl<'a> Builder<'a> {
     pub(super) fn lay_call_argument_part_writes(&mut self) {
         use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
         let top = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
-        let calls = self.syntax.file_nodes_of_kind(&[
-            Kind::FunctionCallExpression,
-            Kind::AmbiguousFunctionCallExpression,
-            Kind::MethodCallExpression,
-            Kind::CoderefCallExpression,
-            Kind::Func1opCallExpression,
-        ]);
-        for call in calls {
+        for call in self.syntax.file_nodes_of_kind(&crate::cst::ARGUMENT_TAKERS) {
             let call = call.ts();
-            let args = match call.kind_of() {
-                Kind::Func1opCallExpression => crate::cst::nth_element(call, 0).into_iter().collect(),
-                _ => crate::cst::call_args(call),
-            };
+            let args = crate::cst::call_args(call);
             if args.is_empty() || super::narrowing::recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some() {
                 continue;
             }
@@ -684,20 +674,9 @@ impl<'a> Builder<'a> {
     /// is not a builtin's, and a write through a scalar reference.
     fn untraced_write_sites(&self) -> Vec<Node<'a>> {
         let mut out = Vec::new();
-        for call in self.syntax.file_nodes_of_kind(&[
-            Kind::FunctionCallExpression,
-            Kind::AmbiguousFunctionCallExpression,
-            Kind::MethodCallExpression,
-            Kind::CoderefCallExpression,
-        ]) {
+        for call in self.syntax.file_nodes_of_kind(&crate::cst::ARGUMENT_TAKERS) {
             let call = call.ts();
-            let builtin = match call.kind_of() {
-                Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => call
-                    .field(Field::Function)
-                    .and_then(|f| f.utf8_text(self.source).ok())
-                    .is_some_and(crate::model::builtins::is_builtin),
-                _ => false,
-            };
+            let builtin = crate::cst::callee_word(call, self.source).is_some_and(crate::model::builtins::is_builtin);
             // A callee whose contract a library declares writes nothing.
             if builtin || super::narrowing::recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some() {
                 continue;
