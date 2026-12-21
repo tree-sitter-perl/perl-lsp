@@ -158,7 +158,10 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
     // A server descends further than a one-shot run (`descent`), and strips
     // what it lands: the rehydration a strip costs only amortizes in a
     // process that lives. A one-shot run keeps its landings whole.
-    let prefetch = server.is_some();
+    // Both also follow a landed file's `use` lines: they cost only a build
+    // and tell exports and inheritance. Under `PERL_LSP_EAGER_DEPS` a
+    // one-shot run follows only what it must, as before demand solving.
+    let prefetch = server.is_some() || !crate::model::witnesses::eager_deps();
     let strip = eviction_enabled()
         && (server.is_some() || core.long_lived.load(std::sync::atomic::Ordering::Relaxed));
     let mut sweep_owed = false;
@@ -243,7 +246,10 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
                     // reaches a project class's installed parents only
                     // through it. Its resident copy is stripped, so the
                     // descent reads the lanes that survive a strip.
-                    let returned = stated_return_classes(&project_file.analysis, StatedSubs::All);
+                    let returned = match crate::model::witnesses::eager_deps() {
+                        true => stated_return_classes(&project_file.analysis, StatedSubs::All),
+                        false => Vec::new(),
+                    };
                     core.ask(descent(&[project_file], returned, prefetch));
                     landed = true;
                     continue;
@@ -338,15 +344,13 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
     }
 }
 
-/// What a landed file asks for next. Parents, re-exports and the classes
-/// its subs return always: the MRO, a module's export surface and a chain
-/// through its members read them at query time, and a class's facts live
-/// only in its own file. With `prefetch` (a server), also its imports —
-/// what a long-lived session may walk before anyone asks.
-/// `returned`: the classes the providers' callables return
-/// (`inc.rs::returned_classes`) — `has foo => sub { Bar->new }`,
-/// plugin-emitted typed subs, return annotations: classes a chain walks
-/// through at query time.
+/// What a landed file asks for next. Parents and re-exports always: the
+/// MRO and a module's export surface read them at query time, and a class's
+/// facts live only in its own file. With `prefetch`, also its imports —
+/// what exports and inheritance a session may walk before anyone asks.
+/// `returned`: under `PERL_LSP_EAGER_DEPS`, the classes the providers'
+/// callables return (`inc.rs::returned_classes`); otherwise empty, and a
+/// read that reaches a returned class asks it (`ModuleIndex::settled`).
 fn descent(providers: &[Arc<CachedModule>], returned: Vec<String>, prefetch: bool) -> Vec<Ask> {
     use crate::model::file_analysis::InferredType;
     let mut asks: Vec<String> = returned;
