@@ -422,14 +422,6 @@ pub(super) fn drop_slot_lazies(t: InferredType) -> InferredType {
     .unwrap_or(InferredType::Unknown)
 }
 
-/// Whether slot writes lay their right sides lazily (`LazyRhs`).
-/// `PERL_LSP_LAZY_RHS=0` types them as they are laid, the control of the
-/// equality the two must keep.
-fn lazy_rhs_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("PERL_LSP_LAZY_RHS").map_or(true, |v| v != "0"))
-}
-
 /// `(value, effect, taint)` — see `QueryState::memo`.
 type MemoEntry = (std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>, u32, Option<std::sync::Arc<crate::util::query_budget::CostNode>>);
 
@@ -761,8 +753,8 @@ struct FoldMemo {
     /// read that reaches one again answers on its own path instead.
     in_flight: Vec<FoldMemoKey>,
     /// Every `Reduced` answer again, filed by the binders it recorded
-    /// reading (`ReadKeyed`): what a miss is served from, or under
-    /// `PERL_LSP_READ_AUDIT` scored against.
+    /// reading (`ReadKeyed`): what a miss is served from, or under a
+    /// test's read audit (`read_audit::with_audit`) scored against.
     by_reads: ReadKeyed,
     /// Questions whose lane of their own answers nothing that outlives it
     /// (`on_own_lane`): a function of the question, so asked once.
@@ -889,18 +881,11 @@ fn binders_apart(a: &BoundTo, b: &BoundTo) -> super::Binders {
         .fold(Binders::NONE, |set, (_, b)| set.union(b))
 }
 
-/// A question that misses its own key in the fold memo is answered by a
-/// stored answer to one that agrees with it on every keyed binder that
-/// answer recorded reading (`ReadKeyed`): a solve that never read its
-/// arguments is every call's whose arguments alone differ
-/// (`docs/adr/answer-memo.md` §Shared by recorded reads).
-/// `PERL_LSP_READ_ARGS=0` keys it by the whole question only: the A/B
-/// control, which also leaves a candidate's session answer without its
-/// walk's effect (`session::CandidateAnswer`).
-pub(crate) fn read_keyed_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("PERL_LSP_READ_ARGS").as_deref() != Ok("0"))
-}
+// A question that misses its own key in the fold memo is answered by a
+// stored answer to one that agrees with it on every keyed binder that
+// answer recorded reading (`ReadKeyed`): a solve that never read its
+// arguments is every call's whose arguments alone differ
+// (`docs/adr/answer-memo.md` §Shared by recorded reads).
 
 /// Binders a served answer must have been asked under, read or not. Two
 /// members of one call cycle answer by whichever is solved first: the
@@ -1243,20 +1228,26 @@ impl<'a> FoldMemoScope<'a> {
     }
 }
 
-/// True only inside `without_fold_memo`, the control arm of an equivalence
-/// net. There is no switch that runs the binary without the memos: a
-/// measurement taken off the path production runs measures nothing.
+/// True only inside `without_fold_memo`, the control arm of a named
+/// shared-versus-unshared test. Nothing outside `cargo test` can turn the
+/// memos off: a measurement taken off the path production runs measures
+/// nothing.
 pub(crate) fn build_memos_disabled() -> bool {
-    FOLD_MEMO_FORCED_OFF.with(|c| c.get())
+    #[cfg(test)]
+    return FOLD_MEMO_FORCED_OFF.with(|c| c.get());
+    #[cfg(not(test))]
+    false
 }
 
+#[cfg(test)]
 thread_local! {
     static FOLD_MEMO_FORCED_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Run `f` with the fold memo off — the control arm of the equivalence net.
-/// An enclosing scope's memo is set aside too, or the control would read the
-/// answers it exists to check.
+/// Run `f` with the fold memo off — the control arm of a named
+/// shared-versus-unshared test. An enclosing scope's memo is set aside too,
+/// or the control would read the answers it exists to check.
+#[cfg(test)]
 pub(crate) fn without_fold_memo<R>(f: impl FnOnce() -> R) -> R {
     struct Restore {
         forced: bool,
@@ -1275,36 +1266,6 @@ pub(crate) fn without_fold_memo<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// The pass half of the equivalence net: `shared` is a pass's output with
-/// its memo open; `control` re-runs the pass with no memo and no resolution
-/// session, so nothing the shared arm stored can answer it.
-pub(crate) fn check_pass_equiv<T: PartialEq + std::fmt::Debug>(lane: &str, shared: &T, control: impl FnOnce() -> T) {
-    let truncations_before = query_rec_truncations();
-    let control = without_fold_memo(|| super::session::without_session(control));
-    // Without the memo a long chain re-walks its prefix and hits the depth
-    // cap where the shared pass does not; a capped control is incomplete,
-    // so it proves nothing either way.
-    if query_rec_truncations() > truncations_before {
-        crate::util::ghost_stats::count("fold_memo.equiv.pass_control_truncated");
-        return;
-    }
-    let agree = *shared == control;
-    crate::util::ghost_stats::count(if agree { "fold_memo.equiv.pass_agree" } else { "fold_memo.equiv.pass_differ" });
-    if !agree {
-        log::error!("fold-memo equivalence: the {lane} pass differs with the shared memo:\n shared: {shared:?}\n control: {control:?}");
-        #[cfg(test)]
-        panic!("fold-memo: the shared memo changed the {lane} pass");
-    }
-}
-
-/// `PERL_LSP_FOLD_MEMO_EQUIV=1 cargo test` rebuilds every file the suite
-/// touches with the memo off and asserts the analyses agree; on a real run it
-/// checks the persist path's bake and Surface (`encode_analysis`).
-pub(crate) fn fold_memo_equiv_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("PERL_LSP_FOLD_MEMO_EQUIV").as_deref() == Ok("1"))
-}
-
 /// The witnesses a frame of `q` reads of its own attachment when that is
 /// fewer than all of them: a temporal read at a point takes the window live
 /// there (`WitnessBag::live_at`), whatever the variable's other writes. A
@@ -1312,40 +1273,7 @@ pub(crate) fn fold_memo_equiv_enabled() -> bool {
 /// not N.
 fn frame_window<'b>(bag: &'b WitnessBag, q: &ReducerQuery) -> Option<Vec<&'b Witness>> {
     let point = q.keyed().point.filter(|p| p.skips.is_none())?;
-    (q.attachment.is_temporal() && !live_window_disabled()).then(|| bag.live_at(q.attachment, point.at)).flatten()
-}
-
-/// `PERL_LSP_NO_LIVE_WINDOW=1` (or `without_live_window` in tests) makes a
-/// temporal read walk every witness of its attachment instead of the ones
-/// `WitnessBag::live_at` keeps: the A/B control, and the check that the
-/// window changes no answer.
-pub(crate) fn live_window_disabled() -> bool {
-    static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let disabled = *DISABLED.get_or_init(|| std::env::var_os("PERL_LSP_NO_LIVE_WINDOW").is_some());
-    #[cfg(test)]
-    let disabled = disabled || LIVE_WINDOW_FORCED_OFF.with(|c| c.get());
-    disabled
-}
-
-#[cfg(test)]
-thread_local! {
-    static LIVE_WINDOW_FORCED_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
-pub(crate) fn without_live_window<R>(f: impl FnOnce() -> R) -> R {
-    let prev = LIVE_WINDOW_FORCED_OFF.with(|c| c.replace(true));
-    let out = f();
-    LIVE_WINDOW_FORCED_OFF.with(|c| c.set(prev));
-    out
-}
-
-/// `PERL_LSP_LIVE_WINDOW_EQUIV=1 cargo test` rebuilds every file the suite
-/// touches with the live window off and asserts the analyses agree.
-#[cfg(test)]
-pub(crate) fn live_window_equiv_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("PERL_LSP_LIVE_WINDOW_EQUIV").as_deref() == Ok("1"))
+    q.attachment.is_temporal().then(|| bag.live_at(q.attachment, point.at)).flatten()
 }
 
 impl Drop for FoldMemoScope<'_> {
@@ -1385,7 +1313,7 @@ fn fold_memo_probe(
     let Some((MemoAnswer::Reduced(cached), effect, paid)) = hit else {
         // The audit is the check of this lookup: under it the found answer
         // is scored against a fresh solve instead of served.
-        if read_keyed_on() && !super::read_audit::enabled() && !state.on_path(key) {
+        if !super::read_audit::enabled() && !state.on_path(key) {
             let found = with_current_memo(&stamp, |memo| memo.find_read_keyed(&fk, key.0, SHARED_ONLY_UNDER_ONE_DEMAND)).flatten();
             if let Some(found) = found.filter(|found| found.paid.serve()) {
                 crate::util::ghost_stats::count("fold_memo.read_keyed_hit");
@@ -1448,13 +1376,6 @@ impl Drop for ChainReading {
     fn drop(&mut self) {
         CALL_CHAIN_READING.with(|c| c.borrow_mut().pop());
     }
-}
-
-/// `PERL_LSP_CALL_CHAIN=0` reads a chain of call joins in the order it
-/// recurses, the A/B control for `read_call_chain_earliest_first`.
-fn call_chain_off() -> bool {
-    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *OFF.get_or_init(|| std::env::var("PERL_LSP_CALL_CHAIN").is_ok_and(|v| v == "0"))
 }
 
 /// The generations a query on `bag` answers under, when an open memo may
@@ -1522,14 +1443,6 @@ impl FoldMemoStamp {
     }
 }
 
-/// `PERL_LSP_MEMO_REFUSE_SPENT=1`: the A/B control for the refusal mark.
-/// Once the session's consult budget is spent, nothing is filed, marked or
-/// not.
-fn refuse_all_when_spent() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("PERL_LSP_MEMO_REFUSE_SPENT").as_deref() == Ok("1"))
-}
-
 #[inline(never)]
 fn fold_memo_store(
     fk: Box<FoldPending>,
@@ -1543,7 +1456,7 @@ fn fold_memo_store(
     // frame not closed yet, whose refusals are not known: past the
     // session's budget it may hold one.
     let spent = || q.context.and_then(|ctx| ctx.index.answering()).is_some_and(super::session::budget_spent);
-    if effect.refused || (!effect.cuts.is_empty() && spent()) || (refuse_all_when_spent() && spent()) {
+    if effect.refused || (!effect.cuts.is_empty() && spent()) {
         crate::util::ghost_stats::count("fold_memo.refused_walk");
         return;
     }
@@ -1552,7 +1465,7 @@ fn fold_memo_store(
         return;
     }
     let FoldPending { stamp, fk, bag, .. } = *fk;
-    if super::read_audit::enabled() || read_keyed_on() {
+    {
         // A non-temporal attachment's key holds no point, so one whose
         // answer read the point is served to every point.
         if effect.reads.contains(super::Binders::POINT) && fk.0 .4.is_none() {
@@ -1604,13 +1517,6 @@ struct ResumedWriteFold {
     effect: std::sync::Arc<ChaseTrace>,
     grown: Vec<(usize, InferredType)>,
     last_effective: Option<usize>,
-}
-
-/// `PERL_LSP_NO_WRITE_FOLD=1`: every read lays all its writes again. The A/B
-/// control for `WriteFold`.
-fn write_fold_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("PERL_LSP_NO_WRITE_FOLD").is_none_or(|v| v.is_empty()))
 }
 
 fn witness_addr(w: &Witness) -> usize {
@@ -3441,20 +3347,6 @@ impl QueryState {
     }
 }
 
-/// Hashable full-identity projection of `q.receiver` for the cycle/memo
-/// key. `None` stays `None`; otherwise the receiver's complete structural
-/// identity (Debug projection) so two distinct receivers — including two
-/// `ClassName(_)` with different class names — never share a key. This is
-/// the soundness-load-bearing slot: `ReturnExpr::Receiver` substitutes the
-/// whole receiver, so the memo must keep different receivers apart. Debug
-/// is structurally faithful for every `InferredType` variant (each field
-/// is itself `Debug`), so equality of the string implies equality of the
-/// receiver for keying purposes.
-fn consult_prefilter_equiv() -> bool {
-    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var("PERL_LSP_CONSULT_PREFILTER_EQUIV").is_ok())
-}
-
 /// May candidate `cached` contribute ANY answer to a class-keyed consult
 /// (`Member{class, name}` when `attributed`, `Member{owner, name, Holds}`
 /// otherwise)? The registry-sweep face of the rows-backed pre-filter
@@ -3479,10 +3371,7 @@ fn consult_prefilter_equiv() -> bool {
 /// candidate-INDEPENDENT: the consumer's own chase arms reach it whether
 /// or not this candidate is skipped.
 ///
-/// Fail-open everywhere any input cannot speak; ships with
-/// `PERL_LSP_NO_CONSULT_PREFILTER` (disable, in the rows probe) and
-/// `PERL_LSP_CONSULT_PREFILTER_EQUIV` (run the skipped attempt anyway and
-/// scream on divergence).
+/// Fail-open everywhere any input cannot speak.
 pub(super) fn sweep_candidate_may_answer(
     idx: &dyn crate::model::file_analysis::CrossFileLookup,
     cached: &std::sync::Arc<crate::model::file_analysis::CachedModule>,
@@ -3681,13 +3570,6 @@ fn receiver_key(r: &Option<InferredType>) -> Option<String> {
     r.as_ref().map(|t| format!("{t:?}"))
 }
 
-/// `PERL_LSP_RECV_CLASS=0` keys a method by the receiver value its call
-/// computed, the control for `self_receiver`.
-fn recv_class_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("PERL_LSP_RECV_CLASS").as_deref() != Ok("0"))
-}
-
 /// The receiver a method body is solved under: the symbolic `Self` of the
 /// receiver's class (`FirstParam`), so a call from outside and a call the
 /// body makes through its own invocant ask one question, and a recursion
@@ -3697,9 +3579,6 @@ fn recv_class_on() -> bool {
 /// a body can read beyond dispatch, so it stays the key.
 fn self_receiver(recv: Option<InferredType>) -> Option<InferredType> {
     let count = crate::util::ghost_stats::count;
-    if !recv_class_on() {
-        return recv;
-    }
     match recv {
         Some(InferredType::ClassName(class)) => {
             count("recv_class.self");
@@ -3726,11 +3605,7 @@ fn self_receiver(recv: Option<InferredType>) -> Option<InferredType> {
 /// An answer solved under `self_receiver(receiver)`, the Self it names
 /// settled to the caller's own `receiver`.
 fn settle_self(t: InferredType, receiver: &Option<InferredType>) -> InferredType {
-    if recv_class_on() {
-        settle_invocant(t, receiver)
-    } else {
-        t
-    }
+    settle_invocant(t, receiver)
 }
 
 /// Receiver to substitute when a chase reaches a *fresh* method dispatch
@@ -5258,11 +5133,9 @@ impl ReducerRegistry {
                 });
             if prefilter_denied {
                 crate::util::ghost_stats::count("consult.prefilter_skip");
-                if !consult_prefilter_equiv() {
-                    let read = state.open_reads_since_aside(q, keyed);
-                    state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)))), &ReducedValue::None, read, None);
-                    continue;
-                }
+                let read = state.open_reads_since_aside(q, keyed);
+                state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)))), &ReducedValue::None, read, None);
+                continue;
             }
             if !super::session::spend_consult(idx) {
                 state.refuse_consult();
@@ -5339,10 +5212,7 @@ impl ReducerRegistry {
             }
             // The walk in a frame of its own, so what it records can be
             // remembered with its answer (`session::CandidateAnswer`).
-            let walking = read_keyed_on();
-            if walking {
-                state.push_effect(Some(q));
-            }
+            state.push_effect(Some(q));
             let v = {
                 let v = crate::util::ghost_stats::timed(
                     "consult.attempt", || attempt(&full, state));
@@ -5380,22 +5250,7 @@ impl ReducerRegistry {
                 }
                 }
             };
-            let walk_effect = walking.then(|| state.pop_candidate_effect(q));
-            if prefilter_denied && v != ReducedValue::None {
-                // Equiv mode ran the attempt the pre-filter would have
-                // skipped, and it answered: some route the gates and rows
-                // cannot see exists. This is the "silently missing method"
-                // failure the fail-open ladder exists to prevent — scream.
-                crate::util::ghost_stats::count("consult.prefilter_break");
-                log::error!(
-                    "consult pre-filter break: rows proved {:?} silent in {:?} \
-                     but the chase answered {v:?} — a bag answer route is \
-                     missing from the gates or the unrowed-names derivation",
-                    q.attachment,
-                    cached.path
-                );
-                debug_assert!(false, "consult pre-filter hid an answer; see log");
-            }
+            let walk_effect = Some(state.pop_candidate_effect(q));
             let v = match fan_out {
                 Some(pos) => state.own_answer(pos, v),
                 None => v,
@@ -5443,7 +5298,7 @@ impl ReducerRegistry {
         }
         // A variable written N times would otherwise cost N on every read of
         // it, and a chain of `$x = $x->m` reads it once per write.
-        let point = (q.attachment.is_temporal() && !live_window_disabled()).then(|| q.point()).flatten();
+        let point = q.attachment.is_temporal().then(|| q.point()).flatten();
         let plain = self.materialize_plain(bag, q, state, point);
         // A write grows only a shape: a place that can read as nothing else
         // (an object, a scalar, nothing) reads as if its writes were not
@@ -5839,7 +5694,7 @@ impl ReducerRegistry {
         // A read of the place after an earlier one lays only the writes that
         // one did not (`WriteFold`). Only a top-level read keeps its fold:
         // laying a write under an open loop head reads the head's passes.
-        let shared = (temporal && write_fold_on() && point.is_some_and(|p| p.skips.is_none()) && state.open_joins.is_empty())
+        let shared = (temporal && point.is_some_and(|p| p.skips.is_none()) && state.open_joins.is_empty())
             .then(|| write_fold_key(bag, q))
             .flatten();
         let laid: Vec<usize> = match shared {
@@ -5968,7 +5823,7 @@ impl ReducerRegistry {
                         }
                     }
                     false => {
-                        (std::mem::take(&mut on_head) && super::safe_cuts::safe_cut(super::safe_cuts::SafeCut::Append) && super::append_on_head(base, &x.hops, value.as_ref(), class_order(q)))
+                        (std::mem::take(&mut on_head) && super::append_on_head(base, &x.hops, value.as_ref(), class_order(q)))
                             || super::extend_in_place(base, &x.hops, value.as_ref(), x.replaces, class_order(q))
                     }
                 }
@@ -6131,7 +5986,7 @@ impl ReducerRegistry {
             let ws = bag.for_attachment(&v.expr);
             !ws.is_empty() && ws.iter().all(|w| matches!(w.payload, WitnessPayload::InferredType(_)))
         };
-        if solved() || !lazy_rhs_on() || stated() {
+        if solved() || stated() {
             return Some(self.written_value(bag, q, state, v).unwrap_or(InferredType::Unknown));
         }
         // The term carries the binders it reads under, so the answer laying
@@ -6435,7 +6290,7 @@ impl ReducerRegistry {
                         _ => read.or_else(|| binding_scope_end(ctx, &place.root).map(ReadPoint::position)),
                     };
                     if let WitnessAttachment::Join { place: of_place, role: super::JoinRole::Writes, .. } = q.attachment {
-                        if **of_place == **place && !call_chain_off() {
+                        if **of_place == **place {
                             self.read_call_chain_earliest_first(bag, ctx, q, place, w.span.start, state);
                         }
                     }
@@ -6619,12 +6474,8 @@ impl ReducerRegistry {
                 // of the parameter reader's binders (its receiver, its
                 // arguments, its point) is one of its binders, and asking
                 // under them keys one copy of the answer per reader.
-                let passes = if super::safe_cuts::safe_cut(super::safe_cuts::SafeCut::Splat) {
-                    let site_q = ReducerQuery::new(q.attachment, q.context).for_identity();
-                    state.asking(&site_q, |state| state.in_opaque_frame(|state| self.passes_to(bag, &site_q, state, site, passed, callable)))
-                } else {
-                    self.passes_to(bag, q, state, site, passed, callable)
-                };
+                let site_q = ReducerQuery::new(q.attachment, q.context).for_identity();
+                let passes = state.asking(&site_q, |state| state.in_opaque_frame(|state| self.passes_to(bag, &site_q, state, site, passed, callable)));
                 if !passes {
                     continue;
                 }

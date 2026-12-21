@@ -66,12 +66,6 @@ pub(super) struct Entry {
 /// headroom is on the side where being wrong used to abort the server.
 pub(crate) const MAX_CST_DEPTH: usize = 100_000;
 
-/// Maximum node depth of the tree, measured iteratively (`TreeCursor`, no
-/// recursion — safe to run on exactly the trees the walk cannot handle).
-pub(crate) fn cst_depth(tree: &Tree) -> usize {
-    survey(tree.root_node(), |_| {})
-}
-
 /// Depth of the tree under `root`, calling `visit` on every node on the way
 /// — one iterative pass for every whole-tree screen the build needs.
 pub(super) fn survey<'t>(root: Node<'t>, mut visit: impl FnMut(Node<'t>)) -> usize {
@@ -274,53 +268,7 @@ pub(super) fn build_with_plugins_inner(
         crate::util::timings::current_file(),
         source.len(),
     );
-    let fa = build_once(tree, source, plugins.clone(), entry);
-    // `PERL_LSP_WALK_EQUIV=1 cargo test` re-builds every file the suite
-    // touches with the recursive descent and asserts the two agree. Running
-    // it over the whole suite — not a fixture list — is the point: it is the
-    // only corpus that covers every visitor arm.
-    #[cfg(test)]
-    if super::walk::equivalence_check_enabled()
-        && super::walk::recursive_walk_forced().is_none()
-        && cst_depth(tree) <= super::walk::MAX_COMPARABLE_DEPTH
-    {
-        super::walk::assert_walks_agree(&fa, || {
-            super::walk::with_walk_mode(true, || {
-                build_once(tree, source, plugins.clone(), entry)
-            })
-        });
-    }
-    // `PERL_LSP_PD_EQUIV=1 cargo test` additionally rebuilds with pattern
-    // dispatch's per-spec traversals and asserts the whole FileAnalysis
-    // matches — the byte-identical-dispatch-output bar, over every file the
-    // suite touches. The per-round collection check inside
-    // `collect_walk_matches` covers the corpus; this covers the model.
-    #[cfg(test)]
-    if super::pattern_dispatch::collection_equiv_enabled()
-        && super::pattern_dispatch::combine_forced().is_none()
-    {
-        super::walk::assert_analyses_agree("pattern-combine", &fa, || {
-            super::pattern_dispatch::with_combine(false, || {
-                build_once(tree, source, plugins.clone(), entry)
-            })
-        });
-    }
-    #[cfg(test)]
-    if crate::model::witnesses::fold_memo_equiv_enabled() {
-        super::walk::assert_analyses_agree("fold-memo", &fa, || {
-            crate::model::witnesses::without_fold_memo(|| {
-                build_once(tree, source, plugins.clone(), entry)
-            })
-        });
-    }
-    #[cfg(test)]
-    if crate::model::witnesses::live_window_equiv_enabled() {
-        super::walk::assert_analyses_agree("live-window", &fa, || {
-            crate::model::witnesses::without_live_window(|| {
-                build_once(tree, source, plugins.clone(), entry)
-            })
-        });
-    }
+    let fa = build_once(tree, source, plugins, entry);
     crate::build::equiv_dump::record(source, None, &fa);
     fa
 }
@@ -610,9 +558,6 @@ fn build_pass(
         modifier_invocant_pos: None,
         expr_type_depth: 0,
         walk_stack: Vec::new(),
-        #[cfg(test)]
-        recursive_walk: super::walk::recursive_walk_forced()
-            .unwrap_or_else(super::walk::recursive_walk_requested),
     };
     b.dispatch_manifest = b
         .plugins

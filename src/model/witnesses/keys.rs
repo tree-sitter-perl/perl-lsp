@@ -99,11 +99,3 @@ impl ConclusionKey {
     }
 }
 
-/// `PERL_LSP_EAGER_DEPS`: a dependency is solved where it lands (its
-/// members' returns projected), as before demand
-/// solving. The kill switch and the A/B control.
-pub fn eager_deps() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("PERL_LSP_EAGER_DEPS").is_some())
-}
-

@@ -249,12 +249,6 @@ impl ModuleIndex {
         if !cached.analysis.symbols_are_evicted() {
             return true;
         }
-        static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *DISABLED
-            .get_or_init(|| std::env::var_os("PERL_LSP_NO_MEMBER_PREFILTER").is_some())
-        {
-            return true;
-        }
         let rows = self.memo_row_probe(
             &cached.path,
             super::registration::RowProbe::SymName(name.to_string()),
@@ -564,12 +558,6 @@ impl CrossFileLookup for ModuleIndex {
         if !cached.analysis.symbols_are_evicted() {
             return true;
         }
-        static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *DISABLED
-            .get_or_init(|| std::env::var_os("PERL_LSP_NO_MEMBER_PREFILTER").is_some())
-        {
-            return true;
-        }
         let rows = self.memo_row_probe(
             &cached.path,
             super::registration::RowProbe::Member {
@@ -602,12 +590,6 @@ impl CrossFileLookup for ModuleIndex {
         // copy registered AFTER its chunk commit is provably no fresher
         // than its rows. Whole and RowsOnly (@INC-tier) copies fail open.
         if !cached.analysis.symbols_are_evicted() {
-            return true;
-        }
-        static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *DISABLED
-            .get_or_init(|| std::env::var_os("PERL_LSP_NO_CONSULT_PREFILTER").is_some())
-        {
             return true;
         }
         let path = cached.path.to_string_lossy();
@@ -1014,13 +996,10 @@ mod member_prefilter_tests {
 }
 
 impl ModuleIndex {
-    /// The row lane, unless `PERL_LSP_NO_STORED_EQUATIONS` is set. Every
-    /// tier keeps rows: a row is stamped with its file's sealed bag
-    /// (`FileAnalysis::equations_stamp`), which any edit to the file moves.
+    /// The row lane. Every tier keeps rows: a row is stamped with its
+    /// file's sealed bag (`FileAnalysis::equations_stamp`), which any edit
+    /// to the file moves.
     fn stored_rows_for(&self) -> Option<std::sync::Arc<crate::index::stored_rows::StoredRows>> {
-        if crate::index::stored_rows::stored_equations_off() {
-            return None;
-        }
         self.stored_rows_ref()
     }
 }

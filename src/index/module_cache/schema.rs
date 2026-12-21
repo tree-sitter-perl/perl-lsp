@@ -36,14 +36,10 @@ pub(super) const STORED_ROWS_VERSION: &str = crate::util::cache_epochs::STORED_R
 /// nothing else can see.
 pub(super) const DERIVATION_SOURCE_FINGERPRINT: &str = env!("PERL_LSP_DERIVATION_FINGERPRINT");
 
-/// The source fingerprint, plus the ENV that steers what an answer is: a
-/// stored system outlives the process that solved it, so one measurement run
-/// under a flag would otherwise leave every later run reading systems it
-/// would never have solved.
-///
-/// Consult-side flags stay OUT: they change how a stored row is READ, not
-/// what it contains, so folding them in would discard a good cache on every
-/// measurement.
+/// The source fingerprint, under the query budgets that steer what an
+/// answer is: a stored system outlives the process that solved it, so one
+/// run under other budgets would otherwise leave every later run reading
+/// systems it would never have solved.
 pub fn derivation_fingerprint() -> &'static str {
     static FP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     FP.get_or_init(|| derivation_fingerprint_under(&Steering::of_process()))
@@ -65,8 +61,7 @@ pub fn derivation_fingerprint() -> &'static str {
 /// simply describes a file that no longer exists in that shape.
 ///
 /// A surface's returns are registry answers, so the stamp carries what
-/// steers an answer as the derivation fingerprint does: the solver's
-/// switches and the query budgets. A run under `--query-work 1000` persists
+/// steers an answer as the derivation fingerprint does: the query budgets. A run under `--query-work 1000` persists
 /// returns its budget cut, and a default run must re-project them rather
 /// than read them as answers that charge nothing.
 pub fn surface_version() -> &'static str {
@@ -74,65 +69,23 @@ pub fn surface_version() -> &'static str {
     STAMP.get_or_init(|| surface_stamp_under(&Steering::of_process()))
 }
 
-/// The extract version a blob is stamped with: `EXTRACT_VERSION`, moved by
-/// a switch that changes what the builder extracts (`EXTRACT_STEERING_FLAGS`),
-/// so a blob made under one setting is stale under another, both ways.
-pub fn extract_version() -> i64 {
-    static V: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
-    *V.get_or_init(|| extract_version_under(&Steering::of_process()))
-}
-
-/// The switches that change what an answer IS: what a stored system solves
-/// and a Surface projects. Consult-side flags do not belong here — see
-/// `derivation_fingerprint`. `PERL_LSP_READ_AUDIT` is not one (it compares
-/// the asker's answer with a shared one and serves the asker's), nor
-/// `PERL_LSP_BUDGET_TRACE` (it writes a file).
-const ANSWER_STEERING_FLAGS: [&str; 6] = [
-    "PERL_LSP_SAFE_CUTS",
-    "PERL_LSP_RECV_CLASS",
-    "PERL_LSP_READ_ARGS",
-    "PERL_LSP_LOOP_STOPS",
-    "PERL_LSP_BUDGET_COLD",
-    // A dependency's persisted surface is solved or structure-only by it.
-    "PERL_LSP_EAGER_DEPS",
-];
-
-/// The switches that change what the builder extracts: `SAFE_CUTS`'s
-/// `callbacks` cut decides whether a closure's part write mints a join
-/// (`control.rs::body_joins`, run by the builder).
-const EXTRACT_STEERING_FLAGS: [&str; 1] = ["PERL_LSP_SAFE_CUTS"];
-
-/// What a process's environment and command line steer its stores by: each
-/// steering flag's value, and the query budgets. Split from the env read so
-/// a test can key a store under other steering than its own process's.
+/// What a process's command line steers its stores by: the query budgets.
+/// Split from the process read so a test can key a store under other
+/// budgets than its own process's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Steering {
-    flags: Vec<(&'static str, Option<String>)>,
     budgets: crate::util::query_budget::Budgets,
 }
 
 impl Steering {
     pub(super) fn of_process() -> Steering {
-        Steering {
-            flags: ANSWER_STEERING_FLAGS.iter().map(|f| (*f, std::env::var(f).ok())).collect(),
-            budgets: crate::util::query_budget::configured(),
-        }
+        Steering { budgets: crate::util::query_budget::configured() }
     }
 
-    /// No switch set, under the default budgets.
+    /// The default budgets.
     #[cfg(test)]
     pub(super) fn default_run() -> Steering {
-        Steering {
-            flags: ANSWER_STEERING_FLAGS.iter().map(|f| (*f, None)).collect(),
-            budgets: crate::index::cache_policy::query_budgets(None, None),
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_flag(mut self, flag: &str, value: &str) -> Steering {
-        let slot = self.flags.iter_mut().find(|(f, _)| *f == flag).expect("a steering flag");
-        slot.1 = Some(value.to_string());
-        self
+        Steering { budgets: crate::index::cache_policy::query_budgets(None, None) }
     }
 
     #[cfg(test)]
@@ -145,24 +98,10 @@ impl Steering {
         self.budgets = budgets;
         self
     }
-
-    /// `+FLAG=value` for each of `among` that is set, in declaration order.
-    fn spelled(&self, among: &[&str]) -> String {
-        let mut out = String::new();
-        for (flag, value) in &self.flags {
-            if let (true, Some(v)) = (among.contains(flag), value) {
-                out.push('+');
-                out.push_str(flag);
-                out.push('=');
-                out.push_str(v);
-            }
-        }
-        out
-    }
 }
 
 pub(super) fn derivation_fingerprint_under(steering: &Steering) -> String {
-    under_budgets(format!("{DERIVATION_SOURCE_FINGERPRINT}{}", steering.spelled(&ANSWER_STEERING_FLAGS)), steering.budgets)
+    under_budgets(DERIVATION_SOURCE_FINGERPRINT.to_string(), steering.budgets)
 }
 
 pub(super) fn surface_stamp_under(steering: &Steering) -> String {
@@ -171,29 +110,15 @@ pub(super) fn surface_stamp_under(steering: &Steering) -> String {
 }
 
 /// What steers an answer in this process, spelled for a store key: the
-/// solver's switches and the query budgets. Every store holding a projected
-/// answer carries it (a persisted Surface, a warm stub's Surface).
+/// query budgets. Every store holding a projected answer carries it (a
+/// persisted Surface, a warm stub's Surface).
 pub(super) fn answer_steering() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| answer_steering_under(&Steering::of_process()))
 }
 
 fn answer_steering_under(steering: &Steering) -> String {
-    under_budgets(steering.spelled(&ANSWER_STEERING_FLAGS), steering.budgets)
-}
-
-pub(super) fn extract_version_under(steering: &Steering) -> i64 {
-    let spelled = steering.spelled(&EXTRACT_STEERING_FLAGS);
-    if spelled.is_empty() {
-        return EXTRACT_VERSION;
-    }
-    // FNV-1a: the same in every process and on every toolchain.
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in EXTRACT_VERSION.to_le_bytes().iter().chain(spelled.as_bytes()) {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h as i64
+    under_budgets(String::new(), steering.budgets)
 }
 
 /// A stored answer is the answer under the query budgets that solved it: one
@@ -206,36 +131,6 @@ fn under_budgets(fp: String, budgets: crate::util::query_budget::Budgets) -> Str
 #[cfg(test)]
 mod fingerprint_tests {
     use super::*;
-
-    /// Every steering switch, set to any value, moves the key of every store
-    /// it reaches, because what it steers OUTLIVES the process that wrote it.
-    ///
-    /// Base-verify by dropping a flag from `ANSWER_STEERING_FLAGS`: this fails,
-    /// and the failure it stands in for does not — one `--check` under a
-    /// switch left a gold row failing for every later run until the cache was
-    /// wiped by hand, looking exactly like a code regression.
-    #[test]
-    fn a_steering_flag_changes_the_key_of_every_store_it_reaches() {
-        let plain = Steering::default_run();
-        for flag in ANSWER_STEERING_FLAGS {
-            for value in ["0", "1", "audit"] {
-                let tuned = plain.clone().with_flag(flag, value);
-                assert_ne!(
-                    derivation_fingerprint_under(&tuned),
-                    derivation_fingerprint_under(&plain),
-                    "{flag}={value} does not move the derivation fingerprint"
-                );
-                assert_ne!(surface_stamp_under(&tuned), surface_stamp_under(&plain), "{flag}={value}: surface stamp");
-                if EXTRACT_STEERING_FLAGS.contains(&flag) {
-                    assert_ne!(extract_version_under(&tuned), extract_version_under(&plain), "{flag}={value}: extract version");
-                }
-            }
-        }
-        assert_eq!(extract_version_under(&plain), EXTRACT_VERSION, "a default run keeps the epoch's own version");
-        let a = plain.clone().with_flag("PERL_LSP_SAFE_CUTS", "splat");
-        let b = plain.clone().with_flag("PERL_LSP_SAFE_CUTS", "append");
-        assert_ne!(extract_version_under(&a), extract_version_under(&b), "values of one switch do not collide");
-    }
 
     /// Budgets steer the answers a stored system solves and a Surface projects.
     #[test]
@@ -251,7 +146,6 @@ mod fingerprint_tests {
             let t = plain.clone().with_budgets(tuned);
             assert_ne!(derivation_fingerprint_under(&t), derivation_fingerprint_under(&plain));
             assert_ne!(surface_stamp_under(&t), surface_stamp_under(&plain));
-            assert_eq!(extract_version_under(&t), extract_version_under(&plain), "extraction reads no answer");
         }
         let one = plain.clone().with_budgets(Budgets { work: UNBOUNDED, bytes: 1 });
         let other = plain.clone().with_budgets(Budgets { work: 1, bytes: UNBOUNDED });

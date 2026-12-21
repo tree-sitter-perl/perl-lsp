@@ -23,8 +23,8 @@ use super::*;
 /// query that carries it (`QueryState::push_effect`): `query_rec` opens one,
 /// and a query read without going through it is read under
 /// `QueryState::asking`. A query dropped with a mark on a binder it was
-/// handed is a read the chase lost, which `PERL_LSP_READ_AUDIT` counts
-/// (`read_audit.lost_read`).
+/// handed is a read the chase lost, which a test's read audit counts
+/// (`read_audit::with_audit`).
 pub struct ReducerQuery<'a> {
     pub attachment: &'a WitnessAttachment,
     point: Option<ReadPoint>,

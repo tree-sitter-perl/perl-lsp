@@ -60,8 +60,6 @@ store forgets go with it (`forget_stored_rows`). The derivation fingerprint
 answer-steering flags, the query budgets) clears the table when it moves;
 blobs are kept.
 
-`PERL_LSP_NO_STORED_EQUATIONS=1` reads every key from its file.
-
 ## Constraints
 
 - **The build observes.** A row is written only when a reader asks, from

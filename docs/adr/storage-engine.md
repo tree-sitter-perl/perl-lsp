@@ -157,7 +157,7 @@ generation writer, so writers can't forget); hard-clears wipe via
 `clear_derived_rows`.
 
 Measured (abseil): warm peak RSS **~90 MB**; references byte-identical,
-`--refs-parity` clean, gold unaffected.
+gold unaffected.
 
 ## Generation writes are savepoints
 

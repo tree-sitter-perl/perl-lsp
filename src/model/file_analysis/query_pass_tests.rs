@@ -6,9 +6,6 @@
 use super::*;
 use crate::index::module_index::ModuleIndex;
 
-/// Under `PERL_LSP_FOLD_MEMO_EQUIV` the passes run with their memos off, and
-/// past the work budget that twin truncates, so the two cannot agree on this
-/// input. The tests assert the receivers with the memos on.
 fn perl_chain(links: usize) -> FileAnalysis {
     let mut src = String::from(
         "package A; sub new { bless {}, shift } sub add { my $s = shift; return $s }\n\
@@ -21,12 +18,7 @@ fn perl_chain(links: usize) -> FileAnalysis {
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
     let tree = parser.parse(&src, None).unwrap();
-    let build = || crate::build::builder::build(&tree, src.as_bytes());
-    if crate::model::witnesses::fold_memo_equiv_enabled() {
-        crate::model::witnesses::without_fold_memo(build)
-    } else {
-        build()
-    }
+    crate::build::builder::build(&tree, src.as_bytes())
 }
 
 /// The class each `add` call dispatches on, as one pass under `idx` reads
@@ -59,10 +51,6 @@ fn every_call_on_a_long_chain_keeps_its_receiver_under_an_index() {
 /// re-walking the prefix per call would be four times.
 #[test]
 fn reading_every_receiver_under_an_index_reduces_each_link_once() {
-    // The equivalence net re-runs every pass with no memo; a cost pin counts both.
-    if crate::model::witnesses::fold_memo_equiv_enabled() {
-        return;
-    }
     let idx = ModuleIndex::new_for_test();
     let cost = |links| {
         let fa = perl_chain(links);
@@ -82,10 +70,6 @@ fn reading_every_receiver_under_an_index_reduces_each_link_once() {
 #[cfg(feature = "cpp")]
 #[test]
 fn a_cpp_reassignment_chain_types_every_call_at_linear_cost() {
-    // The equivalence net re-runs every pass with no memo; a cost pin counts both.
-    if crate::model::witnesses::fold_memo_equiv_enabled() {
-        return;
-    }
     // Built and every receiver read, with the attachments that cost.
     let build = |src: &str| {
         let mut parser = tree_sitter::Parser::new();
@@ -129,10 +113,6 @@ fn a_cpp_reassignment_chain_types_every_call_at_linear_cost() {
 #[cfg(feature = "cpp")]
 #[test]
 fn a_cpp_chain_past_the_depth_cap_types_every_call_at_linear_cost() {
-    // The equivalence net re-runs every pass with no memo; a cost pin counts both.
-    if crate::model::witnesses::fold_memo_equiv_enabled() {
-        return;
-    }
     let chain = |links| {
         let mut src = String::from("struct A { A add(); };\nvoid f() {\n  A x;\n");
         for _ in 0..links {

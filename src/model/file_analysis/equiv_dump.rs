@@ -2,9 +2,8 @@
 //! output" is checked against.
 //!
 //! Two readers share it, so they cannot disagree about what counts as a
-//! difference: the in-process equivalence switches (`PERL_LSP_WALK_EQUIV`,
-//! `PERL_LSP_PD_EQUIV`, the fold-memo check), which compare two builds of one
-//! input, and the across-build dump (`PERL_LSP_EQUIV_DUMP_DIR`,
+//! difference: a test that compares two builds of one input, and the
+//! across-build dump (`PERL_LSP_EQUIV_DUMP_DIR`,
 //! `--equiv-dump`), which compares a base binary against a head binary over
 //! every input either sees.
 //!

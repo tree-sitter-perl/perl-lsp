@@ -365,27 +365,20 @@ impl SweepProviders {
 }
 
 /// Opens the sweep-wide verdict store; closes (and drops it) on drop.
-/// `PERL_LSP_NO_SWEEP_ANSWERS=1` leaves it closed — the A/B control.
 pub struct SweepAnswerGuard(());
 
 impl SweepAnswerGuard {
     pub fn open() -> Self {
-        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let off = *OFF.get_or_init(|| {
-            std::env::var("PERL_LSP_NO_SWEEP_ANSWERS").as_deref() == Ok("1")
-        });
-        if !off {
-            if let Ok(mut slot) = SWEEP_ANSWERS.write() {
-                *slot = Some(SweepAnswers {
-                    // Sentinel: the first access stamps the real shape and
-                    // clears, so an open never inherits a stale world.
-                    stamp: std::sync::atomic::AtomicU64::new(u64::MAX),
-                    map: DashMap::new(),
-                    nodes: dashmap::DashSet::new(),
-                    bytes: std::sync::atomic::AtomicUsize::new(0),
-                    cap: crate::index::cache_policy::sweep_answers_cap(),
-                });
-            }
+        if let Ok(mut slot) = SWEEP_ANSWERS.write() {
+            *slot = Some(SweepAnswers {
+                // Sentinel: the first access stamps the real shape and
+                // clears, so an open never inherits a stale world.
+                stamp: std::sync::atomic::AtomicU64::new(u64::MAX),
+                map: DashMap::new(),
+                nodes: dashmap::DashSet::new(),
+                bytes: std::sync::atomic::AtomicUsize::new(0),
+                cap: crate::index::cache_policy::sweep_answers_cap(),
+            });
         }
         SweepAnswerGuard(())
     }
@@ -404,21 +397,12 @@ pub struct SweepMemoGuard(());
 
 impl SweepMemoGuard {
     pub fn open(subject: &std::path::Path) -> Self {
-        // `PERL_LSP_NO_SWEEP_MEMO=1` leaves the memo closed: the A/B control,
-        // and the escape hatch if a sweep ever turns out not to be a
-        // consistent world.
-        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let off = *OFF.get_or_init(|| {
-            std::env::var("PERL_LSP_NO_SWEEP_MEMO").as_deref() == Ok("1")
+        SWEEP_MEMO.with(|c| {
+            *c.borrow_mut() = Some(SweepMemo {
+                subject: subject.to_path_buf(),
+                ..SweepMemo::default()
+            })
         });
-        if !off {
-            SWEEP_MEMO.with(|c| {
-                *c.borrow_mut() = Some(SweepMemo {
-                    subject: subject.to_path_buf(),
-                    ..SweepMemo::default()
-                })
-            });
-        }
         SweepMemoGuard(())
     }
 }
