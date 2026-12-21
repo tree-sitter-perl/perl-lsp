@@ -7,7 +7,8 @@
 //! minimal (no two of its shapes are the same value) and written in one
 //! order, so two values are the same type exactly when they are equal.
 
-use super::types::{as_one_join, join_all_traced_by, join_traced, InferredType, KeyRest, ListForm, ParametricType, Shared, Held, TypeOrder, UnionArms, Unordered, Widening};
+use super::types::{as_one_join, join_all_traced_by, join_traced, InferredType, KeyRest, ListForm, ParametricType, Shared, Held, UnionArms, Widening};
+use crate::solver::order::{TypeOrder, Unordered};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 

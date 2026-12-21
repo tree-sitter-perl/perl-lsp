@@ -17,6 +17,7 @@
 
 pub mod graph;
 pub mod ir;
+pub mod order;
 pub mod solve;
 pub mod term;
 pub mod ty;
