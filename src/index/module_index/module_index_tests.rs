@@ -3511,6 +3511,58 @@ fn a_call_on_the_receiver_is_kept_in_the_row_and_dispatched_by_the_reader() {
     assert!(same(&answers[1].2, &answers[3].2), "rows on reads as rows off: {answers:?}");
 }
 
+/// The answer of `$var` at `point` in `src`, read against `deps` with stored
+/// rows off and then on.
+fn read_rows_off_and_on(deps: &[&Arc<CachedModule>], src: &str, var: &str, point: tree_sitter::Point) -> [Option<InferredType>; 2] {
+    [false, true].map(|rows| {
+        let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
+        let idx = if rows { index_keeping_rows_in(kept) } else { ModuleIndex::new_for_test() };
+        for m in deps {
+            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+        }
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let fa = crate::build::builder::build(&tree, src.as_bytes());
+        fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(point), Some(&idx))
+    })
+}
+
+/// A list a loop rebuilds element by element, its first value an exit that
+/// answers nothing (`Ext->fetch`, a class no file declares), reads through
+/// the row as through the file: the exit is a value nothing names inside
+/// the loop's equation, so the elements the loop writes stay beside it.
+#[test]
+fn a_loop_over_an_exit_answering_nothing_reads_its_writes_with_rows_on() {
+    let obj = parse_source_to_cached(
+        "package Obj;\nsub new_from_hash { my ($class, $h) = @_; return bless $h, $class }\nsub _do_list_select { my ($class) = @_; my $objects = Ext->fetch(); foreach my $object (@$objects) { $object = $class->new_from_hash($object); } return $objects }\nsub get_all { my $class = shift; return @{$class->_do_list_select()} }\n1;\n",
+        "Obj",
+    );
+    let prod = parse_source_to_cached("package Prod;\nuse parent -norequire, 'Obj';\n1;\n", "Prod");
+    let src = "use Prod;\nmy @products = Prod->get_all;\nmy $b = $products[1];\n1;\n";
+    let [off, on] = read_rows_off_and_on(&[&obj, &prod], src, "$b", tree_sitter::Point::new(3, 0));
+    let names_prod = |t: &Option<InferredType>| t.as_ref().is_some_and(|t| t.receiver_arms().iter().any(|a| matches!(a, InferredType::ClassName(c) if c == "Prod")));
+    assert!(names_prod(&off), "decoding the file reads the elements the loop writes: {off:?}");
+    assert_eq!(on, off, "rows on reads as rows off");
+}
+
+/// A write whose value is still held (`$public->{id} = $t->id`, the call
+/// filled later) steps to the unknown it was read from: the reader takes
+/// no step there, and the answer is the hash the file builds, never the
+/// least value.
+#[test]
+fn a_write_of_a_held_value_is_no_step_for_the_reader() {
+    let u = parse_source_to_cached(
+        "package U;\nsub fields { return { a => 1 } }\nsub make_two { my ($t) = @_; my $public = fields(); $public->{alias} = 'x'; my $private = { %$public }; $public->{id} = $t->id; $private->{id} = $t->id; return ($public, $private) }\n1;\n",
+        "U",
+    );
+    let src = "use U;\nmy ($pub, $priv) = U::make_two(T->new);\nmy $x = $pub;\n1;\n";
+    let [off, on] = read_rows_off_and_on(&[&u], src, "$x", tree_sitter::Point::new(3, 0));
+    let has_alias = |t: &Option<InferredType>| matches!(t, Some(InferredType::HashWithKeys { keys, .. }) if keys.iter().any(|(k, _)| k == "alias"));
+    assert!(has_alias(&off), "decoding the file reads the hash it builds: {off:?}");
+    assert_eq!(on, off, "rows on reads as rows off");
+}
+
 /// A plugin's contract over the receiver (dbic.rhai: `all` in list demand
 /// is `ListOf(RowOf(Receiver))`) is kept in the row as the contract, never
 /// applied to the free receiver, and the reader applies it to the receiver
