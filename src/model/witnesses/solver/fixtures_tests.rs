@@ -505,35 +505,33 @@ fn an_escape_over_a_recursive_hash_settles() {
     check("escape-over-mu", 0)
 }
 
-/// A store whose meter runs out stops settling and answers nothing, at any
-/// cell it runs out on; one whose meter never refuses answers as unmetered.
+/// A store charges the query it runs in for its work and bytes: run under
+/// a budget it fits in, it answers as it does outside a query; under any
+/// budget short of what it spends, in either lane, it stops and answers
+/// nothing, wherever the budget runs out.
 #[test]
-fn a_spent_meter_stops_the_store() {
+fn a_spent_query_stops_the_store() {
+    use crate::util::query_budget::{self as budget, Budgets, UNBOUNDED};
     let doc = load("clique4");
     let whole = ir::every_json(&ir::run(&doc, None, &SOLVER_RULES).unwrap());
-    let count = std::rc::Rc::new(std::cell::Cell::new(0u64));
-    let c = count.clone();
-    let open = ir::run_metered(
-        &doc,
-        Box::new(move |_| {
-            c.set(c.get() + 1);
-            true
-        }),
-        &SOLVER_RULES,
-    )
-    .unwrap();
-    assert_eq!(ir::every_json(&open), whole);
-    let made = count.get();
-    assert!(made > 1);
-    for allowed in [0, 1, made / 2, made - 1] {
-        let mut left = allowed;
-        let meter: graph::CellMeter = Box::new(move |_| match left {
-            0 => false,
-            _ => {
-                left -= 1;
-                true
-            }
-        });
-        assert!(matches!(ir::run_metered(&doc, meter, &SOLVER_RULES), Err(ir::Refusal::Spent)), "meter allowing {allowed} of {made} cells");
+    let under = |b: Budgets| {
+        budget::with_budgets(b, || {
+            let _q = budget::enter();
+            let out = ir::run(&doc, None, &SOLVER_RULES);
+            (out, budget::used())
+        })
+    };
+    let (open, spent) = under(Budgets::UNBOUNDED);
+    assert_eq!(ir::every_json(&open.unwrap()), whole);
+    assert!(spent.work > 1 && spent.bytes > 1, "{spent:?}");
+    for allowed in [0, 1, spent.work / 2, spent.work - 1] {
+        let (out, _) = under(Budgets { work: allowed, bytes: UNBOUNDED });
+        assert!(matches!(out, Err(ir::Refusal::Spent)), "work budget {allowed} of {}", spent.work);
     }
+    for allowed in [0, spent.bytes / 2, spent.bytes - 1] {
+        let (out, _) = under(Budgets { work: UNBOUNDED, bytes: allowed });
+        assert!(matches!(out, Err(ir::Refusal::Spent)), "bytes budget {allowed} of {}", spent.bytes);
+    }
+    let (exact, _) = under(Budgets { work: spent.work, bytes: spent.bytes });
+    assert_eq!(ir::every_json(&exact.unwrap()), whole, "a budget of exactly what it spends");
 }
