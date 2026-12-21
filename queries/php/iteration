@@ -1,0 +1,10 @@
+# What one pass of a loop over a class value binds (`IterationProtocol`).
+# `through m1 m2`: call m1 on the collection, m2 on what it returns; the
+# last return is the element. `class Name element=N key=M`: a class with no
+# source to chase, iterated by its type arguments.
+through getIterator current
+through current
+class Traversable element=1 key=0
+class Iterator element=1 key=0
+class IteratorAggregate element=1 key=0
+class Generator element=1 key=0

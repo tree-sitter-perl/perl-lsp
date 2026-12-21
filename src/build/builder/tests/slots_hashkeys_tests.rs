@@ -138,6 +138,8 @@ fn slot_type(fa: &FileAnalysis, class: &str, key: &str) -> Option<InferredType> 
         lattice: crate::model::conventions::lattice_for(&fa.language),
 
         member_spaces: crate::model::conventions::member_spaces_for(&fa.language),
+
+        iteration: &crate::model::conventions::conventions_of(&fa.language).iteration,
     };
     let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx));
     let reg = ReducerRegistry::with_defaults();

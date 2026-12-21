@@ -485,6 +485,8 @@ fn residuals_for(fa: &FileAnalysis, class: &str, name: &str) -> Option<Vec<Concl
         lattice: crate::model::conventions::lattice_for(&fa.language),
 
         member_spaces: crate::model::conventions::member_spaces_for(&fa.language),
+
+        iteration: &crate::model::conventions::conventions_of(&fa.language).iteration,
     };
     let att = WitnessAttachment::returns_of(class.to_string(), name.to_string());
     let _bake = BakeScope::enter();
@@ -815,6 +817,7 @@ fn returns_under(fa: &FileAnalysis, class: &str, name: &str, receiver: &str) -> 
         app_surface_consumers: &fa.plugin.app_surface_consumers,
         lattice: crate::model::conventions::lattice_for(&fa.language),
         member_spaces: crate::model::conventions::member_spaces_for(&fa.language),
+        iteration: &crate::model::conventions::conventions_of(&fa.language).iteration,
     };
     let att = WitnessAttachment::returns_of(class.to_string(), name.to_string());
     registry.query(

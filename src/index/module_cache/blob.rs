@@ -383,6 +383,8 @@ pub fn bake_conclusion_map(
             lattice: crate::model::conventions::lattice_for(&fa.language),
 
             member_spaces: crate::model::conventions::member_spaces_for(&fa.language),
+
+            iteration: &crate::model::conventions::conventions_of(&fa.language).iteration,
         };
         let map = crate::model::witnesses::bake_in_context(
             &bag,
@@ -1255,6 +1257,8 @@ mod bake_probe {
                 lattice: crate::model::conventions::lattice_for(&fa.language),
 
                 member_spaces: crate::model::conventions::member_spaces_for(&fa.language),
+
+                iteration: &crate::model::conventions::conventions_of(&fa.language).iteration,
             };
             let map = crate::model::witnesses::bake_in_context(
                 &fa.witnesses,

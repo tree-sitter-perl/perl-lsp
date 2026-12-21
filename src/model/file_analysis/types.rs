@@ -2196,6 +2196,13 @@ fn refines(value: &InferredType, bound: &InferredType, order: &dyn TypeOrder) ->
             let elem = b.rest()[0].open();
             s.slots().iter().all(|v| fits(&v.open(), &elem))
         }
+        // An instance of the class a generic bound names, its arguments
+        // unwritten, is one of the bound's.
+        (v, InferredType::Parametric(ParametricType::Instance { base, .. }))
+            if !matches!(v, InferredType::Parametric(_)) && v.class_name() == Some(base.as_str()) =>
+        {
+            true
+        }
         _ => false,
     }
 }

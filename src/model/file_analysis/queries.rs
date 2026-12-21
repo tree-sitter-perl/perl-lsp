@@ -407,6 +407,8 @@ impl FileAnalysis {
             lattice: crate::model::conventions::lattice_for(&self.language),
 
             member_spaces: crate::model::conventions::member_spaces_for(&self.language),
+
+            iteration: &crate::model::conventions::conventions_of(&self.language).iteration,
         }
     }
 
