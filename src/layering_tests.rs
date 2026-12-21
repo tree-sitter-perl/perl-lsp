@@ -562,6 +562,186 @@ fn the_build_reads_no_type() {
     assert_eq!(found, want, "the build asks for a type: record an edge or a witness the registry opens at the read, never the answer");
 }
 
+/// One lattice (unification layer 5): code that computes with a type —
+/// receivers, dispatch, key owners, narrowing, the lints they decide, packs
+/// and plugin declarations — asks a question the solver answers (a method on
+/// its value) instead of destructuring the engine's type, and only
+/// presentation (hover, inlay, labels, diagnostic wording) reads the closed
+/// answer. This counts the lines outside `src/solver/` that name the type
+/// (`InferredType`, the solver's `Value` spelled with the engine's kinds) or
+/// destructure it, per file, so each port group shrinks its entries and none
+/// grows. Asking the registry for an answer is not counted: the bag speaking
+/// the solver's form is its own layer, and counting the asks would push a
+/// reader past the registry. The groups are in
+/// `/mnt/project-files/unification/reader-census-2026-12-21.md`.
+/// Count-exact, shrink-only.
+#[test]
+fn only_the_solver_and_presentation_destructure_types() {
+    // The engine's own vocabulary: the lattice the solver absorbs.
+    const OWNED: &[&str] = &["model/file_analysis/types.rs", "model/file_analysis/list_reads.rs"];
+    // Presentation items, exempt: every item whose header is spelled here
+    // (`fn name`, `impl …`, `struct …`) is blanked before counting.
+    const PRESENTATION: &[(&str, &str, &str)] = &[
+        ("model/file_analysis/completion.rs", "fn format_inferred_type", "type label"),
+        ("model/file_analysis/completion.rs", "fn format_type_with", "type label"),
+        ("model/file_analysis/completion.rs", "fn format_type_in", "type label"),
+        ("model/file_analysis/completion.rs", "fn type_label_in", "type label"),
+        ("model/file_analysis/completion.rs", "fn format_type_shape", "type label"),
+        ("model/file_analysis/completion.rs", "fn format_type_root", "type label"),
+        ("model/file_analysis/completion.rs", "fn open_tuple", "type label"),
+        ("model/file_analysis/completion.rs", "fn holds_list", "type label"),
+        ("model/file_analysis/completion.rs", "enum LabelTarget", "a label part's click target"),
+        ("model/file_analysis/completion.rs", "impl TypeLabel", "type label"),
+        ("model/file_analysis/completion.rs", "struct TypeRender<'v>", "the label renderer"),
+        ("model/file_analysis/completion.rs", "impl<'v> TypeRender<'v>", "the label renderer"),
+        ("model/file_analysis/completion.rs", "fn parametric_label", "type label"),
+        ("model/file_analysis/core_types.rs", "fn display_type", "type label"),
+        ("model/file_analysis/core_types.rs", "fn display_type_with", "type label"),
+        ("model/file_analysis/core_types.rs", "fn display_type_in", "type label"),
+        ("model/file_analysis/core_types.rs", "fn sigil_states", "inlay: whether the sigil already says the type"),
+        ("model/conventions.rs", "fn sigil_states", "inlay: whether the sigil already says the type"),
+        ("model/file_analysis/hover.rs", "fn render_type_formal", "hover"),
+        ("model/file_analysis/hover.rs", "fn render_type", "hover"),
+        ("model/file_analysis/hover.rs", "fn render_type_brief", "hover"),
+        ("model/file_analysis/hover.rs", "fn display_type_brief_of", "hover"),
+        ("model/file_analysis/hover.rs", "fn display_type_of", "hover"),
+        ("model/file_analysis/hover.rs", "fn native_type_spelling", "hover"),
+        ("model/file_analysis/hover.rs", "fn method_hover_on", "hover"),
+        ("model/file_analysis/type_hints.rs", "fn variable_hint", "inlay"),
+        ("model/file_analysis/type_hints.rs", "fn return_hint", "inlay"),
+        ("model/file_analysis/type_hints.rs", "fn return_relation", "inlay"),
+        ("model/file_analysis/type_hints.rs", "fn return_relation_with", "inlay"),
+        ("lsp/symbols/hover.rs", "struct CallView", "hover"),
+        ("lsp/symbols/hover.rs", "fn render_symbol_hover", "hover"),
+        ("lsp/symbols/signature.rs", "fn native_signature_help", "signature label"),
+        ("lsp/symbols/completion.rs", "fn format_imported_signature", "completion detail"),
+        ("index/resolve/imports.rs", "fn completion_detail_for_import", "completion detail"),
+        ("lsp/cli/query.rs", "fn cli_dump_package", "--dump-package output"),
+        ("lsp/plugin_cli.rs", "fn diff_emissions", "plugin CLI output"),
+    ];
+    const SITES: &[(&str, usize, &str)] = &[
+        ("build/builder/aliases.rs", 5, "minted payloads and literal types: layer 4 (the bag speaks it)"),
+        ("build/builder/emit.rs", 36, "minted payloads and literal types: layer 4 (the bag speaks it)"),
+        ("build/builder/extract.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
+        ("build/builder/fold.rs", 1, "minted payloads and literal types: layer 4 (the bag speaks it)"),
+        ("build/builder/frameworks.rs", 7, "minted payloads and literal types: layer 4 (the bag speaks it) (isa spellings)"),
+        ("build/builder/infra.rs", 4, "minted payloads and literal types: layer 4 (the bag speaks it)"),
+        ("build/builder/mod.rs", 1, "minted payloads and literal types: layer 4 (the bag speaks it)"),
+        ("build/builder/narrowing.rs", 15, "minted payloads and literal types: layer 4 (the bag speaks it) (guard predicates)"),
+        ("build/builder/pipeline.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
+        ("build/builder/plugin_emit.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it) (plugin emissions)"),
+        ("build/builder/visit_bless.rs", 1, "minted payloads and literal types: layer 4 (the bag speaks it)"),
+        ("build/builder/visit_decl.rs", 8, "minted payloads and literal types: layer 4 (the bag speaks it)"),
+        ("build/builder/visit_method.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
+        ("build/cpp_reparse/defs.rs", 6, "(c) packs and the plugin API's declarations"),
+        ("build/cursor_sentinel.rs", 6, "(a) receivers and dispatch: the pack cursor's receiver; the domain slot is (d) completion by expected type"),
+        ("build/language_driver.rs", 2, "(c) packs and the plugin API's declarations"),
+        ("build/packs/cpp.rs", 3, "(c) packs and the plugin API's declarations"),
+        ("build/packs/php.rs", 11, "(c) packs and the plugin API's declarations"),
+        ("build/packs/python.rs", 17, "(c) packs and the plugin API's declarations"),
+        ("build/plugin/mod.rs", 12, "(c) packs and the plugin API's declarations"),
+        ("build/plugin/rhai_host.rs", 33, "(c) packs and the plugin API's declarations: the type constructors the plugin engine registers"),
+        ("build/query_extract/extract/flow.rs", 7, "(c) packs and the plugin API's declarations"),
+        ("build/query_extract/extract/mod.rs", 5, "(c) packs and the plugin API's declarations"),
+        ("build/query_extract/extract/narrowing.rs", 6, "(c) packs and the plugin API's declarations"),
+        ("build/query_extract/mod.rs", 1, "(c) packs and the plugin API's declarations"),
+        ("build/query_extract/packs.rs", 5, "(c) packs and the plugin API's declarations"),
+        ("build/query_extract/skeleton.rs", 12, "(c) packs and the plugin API's declarations; the slot owner read is (a) receivers and dispatch, TODO(slot-owner-deferred)"),
+        ("build/query_extract/vocab.rs", 10, "(c) packs and the plugin API's declarations"),
+        ("index/module_index/lookup.rs", 1, "(c) packs and the plugin API's declarations: loader shapes"),
+        ("index/module_index/mod.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
+        ("index/module_index/queries.rs", 1, "(a) receivers and dispatch: a cached sub return"),
+        ("index/module_resolver/thread.rs", 4, "(a) receivers and dispatch: descent asks for the classes subs return"),
+        ("index/resolve/definitions.rs", 1, "(a) receivers and dispatch: goto-def dispatch on a parametric receiver"),
+        ("index/resolve/hierarchy.rs", 1, "(a) receivers and dispatch"),
+        ("index/resolve/imports.rs", 1, "a `→ T` label built inside the candidate list: presentation, inline"),
+        ("lsp/backend/completion.rs", 1, "(d) completion by expected type: an enum-typed slot"),
+        ("lsp/cursor_context.rs", 12, "(a) receivers and dispatch: completion's receiver"),
+        ("lsp/cursor_slot.rs", 6, "(d) completion by expected type"),
+        ("lsp/symbols/completion.rs", 7, "(d) completion by expected type; member completion on a receiver is (a) receivers and dispatch"),
+        ("lsp/symbols/diagnostics.rs", 4, "(b) key owners, narrowing and the lints they decide: the adapter decides the lint by the variant (rule #3)"),
+        ("lsp/symbols/hover.rs", 4, "(a) receivers and dispatch: hover picks the receiver's arm and substitutes a template"),
+        ("lsp/symbols/mod.rs", 1, "a re-export"),
+        ("model/builtins.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it) (the builtin table's return slot)"),
+        ("model/file_analysis/class_queries.rs", 18, "(a) receivers and dispatch; misplaced writes and field domains are (b) key owners, narrowing and the lints they decide"),
+        ("model/file_analysis/completion.rs", 4, "(d) completion by expected type: signature param types"),
+        ("model/file_analysis/control.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
+        ("model/file_analysis/core_types.rs", 1, "minted payloads and literal types: layer 4 (the bag speaks it) (an extraction's witness)"),
+        ("model/file_analysis/cross_file.rs", 5, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),
+        ("model/file_analysis/dispatch.rs", 7, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
+        ("model/file_analysis/enrichment.rs", 11, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
+        ("model/file_analysis/hover.rs", 3, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
+        ("model/file_analysis/invocants.rs", 42, "(a) receivers and dispatch: the invocant ladder and dispatch projections"),
+        ("model/file_analysis/mod.rs", 7, "the `DefNameOf` alias, the resolve memo ((a) receivers and dispatch) and plugin loader config ((c) packs and the plugin API's declarations)"),
+        ("model/file_analysis/queries.rs", 26, "(a) receivers and dispatch: the query front doors shape their answers"),
+        ("model/file_analysis/recursion.rs", 5, "the engine's aliases for the solver's recursion types: go with the alias at layer 6"),
+        ("model/file_analysis/solver_lower.rs", 24, "the typed bridge: deleted at layer 6"),
+        ("model/file_analysis/solver_rules.rs", 18, "the typed bridge: deleted at layer 6 (the engine-kind rules)"),
+        ("model/file_analysis/type_hints.rs", 2, "(a) receivers and dispatch: the inlay probe builds a branded receiver"),
+        ("model/surface.rs", 11, "the stored form: layer 6"),
+        ("model/witnesses/index_reads.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
+        ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
+        ("model/witnesses/mod.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
+        ("model/witnesses/mutation_extension.rs", 101, "engine value rules: layer 3 (one join, write, part read) (the write)"),
+        ("model/witnesses/query.rs", 8, "engine value rules: layer 3 (one join, write, part read)"),
+        ("model/witnesses/reducers.rs", 103, "engine value rules: layer 3 (one join, write, part read)"),
+        ("model/witnesses/registry.rs", 332, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4"),
+        ("model/witnesses/solver/engine.rs", 74, "the typed bridge: deleted at layer 6"),
+        ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
+        ("model/witnesses/solver/stored.rs", 20, "the stored form: layer 6"),
+        ("model/witnesses/types.rs", 28, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
+    ];
+
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut drift = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut found_items: Vec<(&str, &str)> = Vec::new();
+    for (path, layer, stem) in source_files() {
+        let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        if layer == Layer::Solver || OWNED.contains(&rel.as_str()) || stem == "tests" || rel.contains("/tests/") {
+            continue;
+        }
+        let mut code = without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()));
+        for (file, header, _) in PRESENTATION.iter().filter(|(f, _, _)| *f == rel) {
+            let mut from = 0;
+            while let Some(at) = code[from..].find(header).map(|n| from + n) {
+                from = at + header.len();
+                let whole = !code[..at].bytes().next_back().is_some_and(ident)
+                    && !code.as_bytes().get(from).copied().is_some_and(ident);
+                let Some(open) = code[from..].find(['{', ';']).map(|n| from + n) else { break };
+                if !whole || code.as_bytes()[open] == b';' {
+                    continue;
+                }
+                let end = balanced_from(&code, open, b'{', b'}');
+                code.replace_range(at..end, &" ".repeat(end - at));
+                found_items.push((file, header));
+            }
+        }
+        // The solver's value is told from serde's by what the file imports.
+        let names_value = code.contains("solver::value::") || code.contains("solver::Value");
+        let n = code
+            .lines()
+            .filter(|l| {
+                let words: Vec<&str> = l.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
+                words.contains(&"InferredType")
+                    || words.contains(&"EngineKinds")
+                    || (names_value && words.contains(&"Value") && !l.contains("json::Value"))
+            })
+            .count();
+        if n > 0 {
+            seen.insert(rel, n);
+        }
+    }
+    for (file, header, _) in PRESENTATION {
+        if !found_items.contains(&(*file, *header)) {
+            drift.push(format!("{file}: presentation item `{header}` not found — drop the entry"));
+        }
+    }
+    drift.extend(allowlist_drift("types destructured outside the solver and presentation", &seen, SITES));
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
 /// `Never` is a projection of the effect lane, made where the registry
 /// answers an expression or a call and nowhere else (`docs/adr/cfg-tier.md`
 /// §Effects, §Unbinding). A builtin row, a declared type, a plugin override or a
