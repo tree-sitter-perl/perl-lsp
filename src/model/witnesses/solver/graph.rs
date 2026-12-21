@@ -457,7 +457,9 @@ pub enum Hop {
     /// `WriteKey::Admits`: the place becomes what a use of it admits (last
     /// on the path)
     Admits(Needs),
-    /// `replaces: true` (an assignment, delete, undef): last on the path
+    /// `WriteKey::Remove`: the place leaves its container (last on the path)
+    Remove,
+    /// `replaces: true` (an assignment, undef): last on the path
     Replaces,
     /// `X = B | X ++ v` solved: `B ++ v*` (`append_on_head`)
     AppendStar,
@@ -3395,7 +3397,7 @@ impl Core {
     /// slots below are `vivify` constants. `None`: the hops make nothing.
     fn vivify_val(&mut self, vals: &[Val], e: N, hops: &[Hop], vt: Option<N>, open: bool) -> Option<Val> {
         let one = |a: Arm| Some(Val { arms: vec![a], ..Val::default() });
-        if escapes(hops, vt) {
+        if escapes(hops, vt) || removes(hops) {
             return None;
         }
         let Some((first, rest)) = hops.split_first() else {
@@ -3646,6 +3648,7 @@ impl Core {
                     Hop::Hash(k) => match keys.iter().position(|(x, _)| x == k) {
                         // an escape makes no key: what the rest may hold
                         // under it is what it may open
+                        None if removes(rest) => return vec![a.clone()],
                         None if escapes(rest, vt) => {
                             let Some((ks, vs)) = krest else { return vec![a.clone()] };
                             let at = self.pos_in(a, In::Key(k));
@@ -3663,6 +3666,9 @@ impl Core {
                             }
                             keys.push((k.as_str().into(), Self::lslot(n)));
                             keys.sort_by(|a, b| a.0.cmp(&b.0));
+                        }
+                        Some(i) if rest == [Hop::Remove] => {
+                            keys.remove(i);
                         }
                         Some(i) if rest.is_empty() => {
                             if vt.is_none() && !replaces {
@@ -3683,6 +3689,13 @@ impl Core {
                             keys[i].1 = Slot { n };
                         }
                     },
+                    // any key may be the one taken out
+                    Hop::AnyKey if rest == [Hop::Remove] => {
+                        for (_, s) in keys.iter_mut() {
+                            let h = self.hope;
+                            *s = Slot { n: self.join(&[s.n, h]), ..*s };
+                        }
+                    }
                     Hop::AnyKey if rest.is_empty() => {
                         for (_, s) in keys.iter_mut() {
                             let n = self.any_on(s.n, vt);
@@ -3732,6 +3745,8 @@ impl Core {
                     // reference`): the arm goes on as it was, as a list arm
                     // does under a key write
                     Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Shift | Hop::Pop | Hop::Insert | Hop::AppendStar | Hop::PrependStar | Hop::ShiftStar | Hop::PopStar => return vec![a.clone()],
+                    // nothing names a place to take out
+                    Hop::Remove => return vec![a.clone()],
                     // anything else (a clear with hops below, a hop the lab does
                     // not lay) may change every key
                     // `write_val` lays an `Admits` before it reaches an arm
@@ -3752,6 +3767,14 @@ impl Core {
                 let p = n - r - sf;
                 let mut slots = slots.clone();
                 let seq = |slots: Vec<Slot>, r: usize, sf: usize| Arm::Seq { form, slots, rest: r as u32, suffix: sf as u32 };
+                // a slot taken out: what is left holds the others at
+                // positions and a length no longer known, and undef where
+                // one was (perl's `delete $a[1]` leaves undef, php's `unset`
+                // a hole, python's `del` shifts the rest down)
+                if rest == [Hop::Remove] && matches!(first, Hop::Index(_) | Hop::AnyIndex) {
+                    let u = self.undef;
+                    return self.write_arm(vals, a, &[Hop::Insert], Some(u), false, site);
+                }
                 if !rest.is_empty() {
                     let i = match first {
                         Hop::Index(i) => i,
@@ -3777,7 +3800,7 @@ impl Core {
                         }
                         // a key write on a list dies (`Not a HASH reference`): the
                         // arm goes on as it was, as a hash arm under a list write
-                        Hop::Hash(_) | Hop::AnyKey => return vec![a.clone()],
+                        Hop::Hash(_) | Hop::AnyKey | Hop::Remove => return vec![a.clone()],
                         // anything else with hops below may change any position
                         Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Shift | Hop::Pop | Hop::Insert | Hop::Clear | Hop::Replaces | Hop::AppendStar | Hop::PrependStar | Hop::ShiftStar | Hop::PopStar => {
                             return vec![self.join_unknown_positions(slots, r, sf, unk, true, form)];
@@ -3792,7 +3815,7 @@ impl Core {
                         }
                         // past what the list surely holds, an escape finds
                         // nothing, or what the slots it may be hold
-                        Ok(_) if escapes(rest, vt) && exact => vec![a.clone()],
+                        Ok(_) if (escapes(rest, vt) || removes(rest)) && exact => vec![a.clone()],
                         Ok(i) if exact && i == p => {
                             let m = self.vivify(vals, site.e, rest, vt, false).unwrap_or(unk);
                             slots.push(Self::lslot(m));
@@ -4005,7 +4028,7 @@ impl Core {
                     // land past the end (as on a hash: every key may change)
                     Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Replaces => vec![self.join_unknown_positions(slots, r, sf, unk, true, form)],
                     // a key write on a list dies: the arm goes on as it was
-                    Hop::Hash(_) | Hop::AnyKey => vec![a.clone()],
+                    Hop::Hash(_) | Hop::AnyKey | Hop::Remove => vec![a.clone()],
                 }
             }
             _ => vec![a.clone()],
@@ -5149,6 +5172,11 @@ impl Store {
 /// (`mutation_extension::escapes`, the engine's twin).
 fn escapes(hops: &[Hop], vt: Option<N>) -> bool {
     vt.is_none() && hops.last() == Some(&Hop::Unknown)
+}
+
+/// The write takes its place out of its container, making no level.
+fn removes(hops: &[Hop]) -> bool {
+    hops.last() == Some(&Hop::Remove)
 }
 
 /// `x` in decimal, in the tail of `buf`.

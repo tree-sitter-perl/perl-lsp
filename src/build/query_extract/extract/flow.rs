@@ -866,9 +866,14 @@ pub(super) fn finish(st: &mut ExtractState) {
     // through: a variable's, once its binding is known, or a member's
     // slot, whose object only a reader can type.
     let values = st.pack.member_spaces.values;
-    let part = |st_minted: &[Minted], out: &mut SkeletonAnalysis, at: &Event, tail: Option<WriteKey>, lands: Point, value: Option<Span>, replaces: bool| {
+    let part = |st_minted: &[Minted], out: &mut SkeletonAnalysis, at: &Event, tail: Vec<WriteKey>, lands: Point, value: Option<Span>, replaces: bool| {
         let Some((root, mut hops)) = part_path(ad, st_minted, at) else { return };
         hops.extend(tail);
+        // A removal takes a part out of a container: a whole name it
+        // leaves to `@flow.unbind`.
+        if hops == [WriteKey::Remove] {
+            return;
+        }
         let Some((key, path)) = hops.split_first() else { return };
         let (key, path) = (key.clone(), path.to_vec());
         match root {
@@ -903,7 +908,8 @@ pub(super) fn finish(st: &mut ExtractState) {
     };
     for place in ad.by_match().filter(|e| e.cap == Capture::Flow(FlowCap::Place)) {
         let value = ad.in_match(place.match_id, Capture::Flow(FlowCap::Source)).map(Event::span);
-        part(&st.minted, out, place, None, written_at(ad, place).0, value, value.is_some());
+        let tail = ad.in_match(place.match_id, Capture::Flow(FlowCap::Remove)).map(|_| WriteKey::Remove).into_iter().collect();
+        part(&st.minted, out, place, tail, written_at(ad, place).0, value, value.is_some());
         if !ad.on_ixs(place).any(|i| st.minted[i].projects.is_some()) {
             continue;
         }
@@ -948,23 +954,25 @@ pub(super) fn finish(st: &mut ExtractState) {
             (EditCap::Merge, WriteKey::Merge),
             (EditCap::Reorder, WriteKey::Reorder),
         ];
-        let defaulted = ad
-            .in_match(mid, Capture::Edit(EditCap::Default))
-            .zip(ad.in_match(mid, Capture::Edit(EditCap::Key)))
-            .map(|(c, k)| (WriteKey::Default(k.text.clone()), c.end));
-        let found = defaulted.or_else(|| edits
+        let key = ad.in_match(mid, Capture::Edit(EditCap::Key));
+        let keyed = |cap: EditCap| ad.in_match(mid, Capture::Edit(cap)).zip(key);
+        let defaulted = keyed(EditCap::Default).map(|(c, k)| (vec![WriteKey::Default(k.text.clone())], c.end));
+        let removed = keyed(EditCap::Remove).map(|(c, k)| (vec![WriteKey::Hash(k.text.clone()), WriteKey::Remove], c.end));
+        let found = defaulted.or(removed).or_else(|| edits
             .into_iter()
-            .find_map(|(k, key)| ad.in_match(mid, Capture::Edit(k)).map(|c| (key, c.end))));
+            .find_map(|(k, key)| ad.in_match(mid, Capture::Edit(k)).map(|c| (vec![key], c.end))));
         let Some((tail, lands)) = found else { continue };
         let value = ad.in_match(mid, Capture::Edit(EditCap::Value)).map(|v| v.span());
         // An edit that adds says what it adds.
-        if value.is_none() && matches!(tail, WriteKey::Append | WriteKey::Prepend | WriteKey::Extend | WriteKey::Merge | WriteKey::Default(_)) {
+        if value.is_none() && matches!(tail.as_slice(), [WriteKey::Append | WriteKey::Prepend | WriteKey::Extend | WriteKey::Merge | WriteKey::Default(_)]) {
             continue;
         }
         // Each value lands where it is read, so two appended by one call
         // stand in order.
         let lands = value.map_or(lands, |v| v.end);
-        part(&st.minted, out, list, Some(tail), lands, value, true);
+        // A removal stores nothing to replace with.
+        let replaces = !WriteKey::removes(&tail);
+        part(&st.minted, out, list, tail, lands, value, replaces);
     }
     for init in ad.by_match().filter(|e| e.cap == Capture::Flow(FlowCap::Init)) {
         // A write that only fills an empty member.

@@ -566,9 +566,11 @@
 (augmented_assignment_expression left: (_) @flow.place)
 ; `??=` writes only while the place holds nothing: it initialises it.
 (augmented_assignment_expression left: (_) @flow.init operator: "??=")
-; An increment writes the place it reads, and an unset clears it.
+; An increment writes the place it reads, and an unset takes an element out
+; of its container.
 (update_expression argument: (_) @flow.place)
-(unset_statement (_) @flow.place)
+(unset_statement (subscript_expression) @flow.place @flow.remove)
+(unset_statement [(variable_name) (dynamic_variable_name) (member_access_expression) (nullsafe_member_access_expression) (scoped_property_access_expression)] @flow.place)
 
 ; ---- closures ----
 ; `use ($x)` holds the variable of the code around the closure as it

@@ -671,6 +671,7 @@ pub(super) fn write_hop(h: &Value, other: &mut BTreeMap<String, u64>) -> Hop {
         Some("Pop") => Hop::Pop,
         Some("Insert") => Hop::Insert,
         Some("Clear") => Hop::Clear,
+        Some("Remove") => Hop::Remove,
         _ => {
             *other.entry(h.to_string()).or_default() += 1;
             Hop::Other(h.to_string())

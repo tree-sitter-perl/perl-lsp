@@ -188,12 +188,13 @@
 
 ; An augmented assignment and a `del` leave what they name without the
 ; value a guard proved, whatever it is: a name rebinds to the operator's
-; result, or a `del` unbinds it; a member or element is written.
+; result, or a `del` unbinds it; a member is written, and an element taken
+; out of its container.
 (augmented_assignment
   left: [(identifier) @flow.rebind (attribute) @flow.place (subscript) @flow.place])
-(delete_statement [(identifier) @flow.unbind (attribute) @flow.place (subscript) @flow.place])
+(delete_statement [(identifier) @flow.unbind (attribute) @flow.place (subscript) @flow.place @flow.remove])
 (delete_statement
-  (expression_list [(identifier) @flow.unbind (attribute) @flow.place (subscript) @flow.place]))
+  (expression_list [(identifier) @flow.unbind (attribute) @flow.place (subscript) @flow.place @flow.remove]))
 
 ; `except E as e` binds an instance of what it catches, and unbinds the
 ; name once its handler ends.
@@ -475,7 +476,7 @@
 ; it computes, a `pop` at any other index takes one out there; `clear`
 ; empties a list or a dict, `update` merges a dict's keys, `setdefault` gives
 ; a key a value where it has none, `sort` and `reverse` reorder. A `pop` of a
-; key takes it out as `del` does, which leaves the shape as it was.
+; literal key takes it out, as `del` does.
 ((call
    function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
    arguments: (argument_list . (_) @edit.value .)) @edit.extend
@@ -502,6 +503,14 @@
    function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
    arguments: (argument_list . (string . (string_start) . (string_content) @edit.key . (string_end) .) . (_) @edit.value .)) @edit.default
  (#eq? @_m "setdefault"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list . (string . (string_start) . (string_content) @edit.key . (string_end) .) .)) @edit.remove
+ (#eq? @_m "pop"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list . (string . (string_start) . (string_content) @edit.key . (string_end) .) . (_) .)) @edit.remove
+ (#eq? @_m "pop"))
 ((call
    function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
    arguments: (argument_list)) @edit.reorder

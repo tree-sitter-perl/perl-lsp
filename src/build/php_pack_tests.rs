@@ -6264,6 +6264,31 @@ function f($xs) {
     assert_eq!(got, ["array{string, int|float}", "list<int|float|string>", "array{int|float|string, int|float|string}"]);
 }
 
+/// `unset` takes the element out, as php does (php 8, run offline:
+/// `['k' => 1]`, `['k' => 1, 'n' => []]`, `['k' => 1]`); a level above the
+/// removed one is not made.
+#[cfg(feature = "php")]
+#[test]
+fn unset_takes_the_element_out() {
+    let src = "<?php
+function f() {
+    $a = ['k' => 1, 'n' => 2];
+    unset($a['n']);
+    $b = ['k' => 1, 'n' => ['m' => 2]];
+    unset($b['n']['m']);
+    $c = ['k' => 1];
+    unset($c['n']['m']);
+    $z = 0;
+}
+";
+    let fa = php(src);
+    let shown = |v: &str| {
+        fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    let got: Vec<String> = ["a", "b", "c"].iter().map(|v| shown(v)).collect();
+    assert_eq!(got, ["array{k: int|float}", "array{k: int|float, n: array}", "array{k: int|float}"]);
+}
+
 #[cfg(feature = "php")]
 #[test]
 fn a_constant_is_closed_and_a_property_read_open() {

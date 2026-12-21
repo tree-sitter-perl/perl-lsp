@@ -4624,3 +4624,33 @@ fn closing_alias_groups_drops_only_their_own_escapes() {
     let t = fa.inferred_type_via_bag_ctx("%h", crate::model::witnesses::ReadPoint::position(Point { row: 5, column: 13 }), None);
     assert_eq!(t.as_ref().map(format_type_shape).unwrap_or_default(), "{ k: Numeric, n: Sequence<Numeric> }");
 }
+
+/// `delete` takes the element out of its container, as perl does (each
+/// row's last column is what `Data::Dumper` printed under perl 5, run
+/// offline): a static key leaves the shape, a computed one may be any key,
+/// and the levels above it vivify, since a delete reads through them.
+#[test]
+fn delete_takes_the_element_out() {
+    let rows: &[(&str, &str, &str, &str)] = &[
+        ("my %h = (k => 1, n => 2); delete $h{n}", "%h", "{ k: Numeric }", "{k=>1}"),
+        ("my %h = (k => 1); delete $h{n}{m}", "%h", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("my %h = (k => 1); delete $h{n}{m}{o}", "%h", "{ k: Numeric, n: { m: {  } } }", "{k=>1,n=>{m=>{}}}"),
+        ("my %h = (k => 1, n => {m => 1, z => 'a'}); delete $h{n}{m}", "%h", "{ k: Numeric, n: { z: String } }", "{k=>1,n=>{z=>'a'}}"),
+        ("my %h = (k => 1, n => 2); if ($c) { delete $h{n} }", "%h", "{ k: Numeric, n: Hopefully<Numeric> }", "{k=>1} ($c true), {k=>1,n=>2} ($c false)"),
+        ("my %h = (k => 1, n => 2); delete $h{$q}", "%h", "{ k: Hopefully<Numeric>, n: Hopefully<Numeric> }", "{k=>1} ($q = 'n')"),
+        ("my $r = {k => 1}; delete $r->{n}{m}", "$r", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("my $r; delete $r->{n}", "$r", "{  }", "{}"),
+        ("my @a = (1, 'x', 2); delete $a[1]", "@a", "Sequence<Maybe<Numeric|String>…>", "[1,undef,2]"),
+    ];
+    let mut wrong = Vec::new();
+    for (line, var, want, _perl) in rows {
+        let src = format!("sub t {{\n    my ($c, $q) = @_;\n    {line};\n    my $p = 0;\n}}\n");
+        let fa = build_fa_from_source(&src);
+        let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row: 3, column: 4 }), None);
+        let got = t.as_ref().map(format_type_shape).unwrap_or_default();
+        if got != *want {
+            wrong.push(format!("{line}: {got}, want {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

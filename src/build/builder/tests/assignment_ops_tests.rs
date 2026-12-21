@@ -344,10 +344,15 @@ fn a_reset_operator_writes_what_assigning_undef_writes() {
         Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))),
     );
     // A reset in a branch may not run, so the key is what it held, or a
-    // value nothing names.
+    // value nothing names; a delete there takes the key out, so it holds
+    // what it held, if it is still there.
+    assert_eq!(
+        returns("my $h = {}; $h->{k} = Bar->new; undef $h->{k} if $_[0]; return $h->{k};"),
+        Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))),
+    );
     assert_eq!(
         returns("my $h = {}; $h->{k} = Bar->new; delete $h->{k} if $_[0]; return $h->{k};"),
-        Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))),
+        Some(InferredType::Hopefully(Box::new(InferredType::ClassName("Bar".into())))),
     );
 }
 

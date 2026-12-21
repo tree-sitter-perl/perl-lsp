@@ -690,8 +690,12 @@ impl<'a> Builder<'a> {
         match self.element_write_kind(elem) {
             Some(ElementWrite::InPlace) => self.record_in_place_write(elem),
             Some(ElementWrite::Escaped) => self.record_place_escape(elem),
-            // `delete $a[i]` may shorten the list: what it was is open.
-            Some(ElementWrite::Reset) if elem.is(Kind::ArrayElementExpression) && self.deleted(elem) => self.record_container_escape(elem),
+            // `delete $h{n}{m}` takes `m` out, and reads through `n` on the
+            // way, which vivifies it.
+            Some(ElementWrite::Reset) if self.deleted(elem) => {
+                self.record_read_vivify(elem);
+                self.record_key_write_through(elem, None, None, false, self.current_scope(), Some(crate::model::file_analysis::WriteKey::Remove), None);
+            }
             // Stores no value, as `$h{k} = undef` stores none a type names.
             Some(ElementWrite::Reset) => self.record_key_write(elem, None, None, true, self.current_scope()),
             Some(ElementWrite::Plain | ElementWrite::Compound) => return false,
@@ -819,33 +823,12 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Whether `elem` is what a `delete` removes.
+    /// Whether `elem` is what a builtin takes out of its container.
     fn deleted(&self, elem: Node<'a>) -> bool {
-        self.syntax
-            .parent(elem)
-            .is_some_and(|p| p.is(Kind::Func1opCallExpression) && p.child(0).and_then(|k| k.utf8_text(self.source).ok()) == Some("delete"))
-    }
-
-    /// The container an element lies in escapes: anything may now stand at
-    /// any of its positions.
-    fn record_container_escape(&mut self, elem: Node<'a>) {
-        let ElementPlace::Variable { var_text, key, path, .. } = self.element_place(elem) else { return };
-        let mut hops: Vec<crate::model::file_analysis::WriteKey> = std::iter::once(key).chain(path).collect();
-        hops.pop();
-        hops.push(crate::model::file_analysis::WriteKey::Unknown);
-        let key = hops.remove(0);
-        self.key_writes.push(crate::model::file_analysis::KeyWrite {
-            var_text: var_text.clone(),
-            key,
-            path: hops,
-            scope: self.escape_scope(elem),
-            span: node_to_span(elem),
-            rhs: None,
-            rhs_slot: None,
-            replaces: false,
-            written_by: None,
-        });
-        self.escape_joins(elem, var_text);
+        self.syntax.parent(elem).is_some_and(|p| {
+            p.is(Kind::Func1opCallExpression)
+                && p.child(0).and_then(|k| k.utf8_text(self.source).ok()).is_some_and(crate::model::builtins::removes_its_element_argument)
+        })
     }
 
     /// A reference to the element is taken (`\$opt{help}`, `\$v->{k}`):

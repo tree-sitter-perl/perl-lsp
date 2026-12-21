@@ -2949,6 +2949,32 @@ def f():
     assert_eq!(got, ["tuple[Numeric, String]", "list[Numeric|String]", "tuple[]", "{ a: Numeric, b: String, c: Numeric }"]);
 }
 
+/// `del` and `pop` of a literal key take the element out, as python does
+/// (python 3, run offline: `{'k': 1}`, `{'k': 1, 'n': {}}`, `{'k': 1}`,
+/// `[2, 3]`); a level above the removed one is not made. A slot taken out
+/// of a list may leave undef where it was, as perl's `delete` and php's
+/// `unset` do: one rule for every language, so python's shift reads
+/// `None` too.
+#[test]
+fn del_and_pop_take_the_element_out() {
+    let src = "\
+def f():
+    a = {'k': 1, 'n': 2}
+    del a['n']
+    b = {'k': 1, 'n': {'m': 2}}
+    del b['n']['m']
+    c = {'k': 1, 'n': 2}
+    c.pop('n')
+    x = [1, 2, 3]
+    del x[0]
+    return 0
+";
+    let fa = py_in(src, None);
+    let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(9, 4)).map(|t| fa.render_type(&t)).unwrap_or_default();
+    let got: Vec<String> = ["a", "b", "c", "x"].iter().map(|v| shown(v)).collect();
+    assert_eq!(got, ["{ k: Numeric }", "{ k: Numeric, n: HashRef }", "{ k: Numeric }", "list[Numeric|None]"]);
+}
+
 /// A tuple target unpacks each element: each name holds its slot of it.
 #[test]
 fn a_loop_unpacks_tuple_targets() {

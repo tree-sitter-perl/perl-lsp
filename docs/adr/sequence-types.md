@@ -255,7 +255,13 @@ edit writes below. What a delta does to the list it lands on
 - a computed index, or a literal one the list cannot place, joins its
   value into every slot it may be and the rest;
 - `shift` drops the first prefix slot (the `Tail(1)` read), `pop` the
-  last slot of an exact list or the suffix.
+  last slot of an exact list or the suffix;
+- a removal (`WriteKey::Remove`, last on the path: Perl's `delete`, PHP's
+  `unset`, Python's `del` and `d.pop('k')`) takes a static key out of the
+  shape, leaves every key hoped for under a computed one, and leaves a list
+  a list of what it held at no known length. It makes no level: where the
+  container is not there, nothing changes (Perl's `delete $h{n}{m}` still
+  makes `n`, because the delete reads through it, `lay_vivify`).
 
 A bare `my @a` / `my %h` declares the empty list or map, and an empty
 literal (`[]`, `{}`, PHP's `[]`, Python's `[]` and `{}`) is one, so the
@@ -275,7 +281,7 @@ slot's value again until they add nothing, and the lists a push
 lengthens merge as at a loop head (`lower_extensions`).
 
 A pack states the same deltas in its query document. A subscript write
-is a `@flow.place` whose `@expr.drill` names the hop: a literal key or
+is a `@flow.place` (a removal also `@flow.remove`) whose `@expr.drill` names the hop: a literal key or
 index as on a read, a `@drill.computed` key (`WriteKey::AnyEntry`, a
 computed key on a map and a computed index on a list, since `$a[$k]` and
 `xs[i]` do not say which) or a `@drill.append` (`$a[] = v`). A call that
@@ -284,7 +290,7 @@ edits a list or map in place is an `@edit.<what>` over its `@edit.list`:
 by a list's values, `insert` at a position the call computes (`splice`,
 `xs.insert(i, v)`: how many values it holds is unknown after), `clear`,
 `merge` a map's keys (`d.update(e)`), `default` a literal key
-(`d.setdefault('k', v)`) and `reorder` (the sorts: the same values, each
+(`d.setdefault('k', v)`), `remove` one (`d.pop('k')`) and `reorder` (the sorts: the same values, each
 any of them). Perl's `push` / `unshift` / `shift` / `pop` / `splice` are
 the same deltas (`builtins::list_end_edit`). The
 chain of drills ends at a variable, whose place takes the delta once its

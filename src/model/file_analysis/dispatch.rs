@@ -1071,6 +1071,12 @@ pub enum WriteKey {
     /// vivifies it (`exists $h{n}{m}` leaves `n` a hash): a container of
     /// the kind stays as it is, undef or nothing there becomes an empty one.
     Admits(crate::model::witnesses::UseNeeds),
+    /// The place itself, last on a path, taken out of the container above
+    /// it (`delete $h{k}`, `unset($a['k'])`, `del d['k']`): a static key
+    /// leaves the shape, a computed one leaves every key hoped for, a list
+    /// slot leaves a list of unknown length. A removal makes no level: where
+    /// the container is not there, nothing changes.
+    Remove,
 }
 
 impl KeyWrite {
@@ -1084,6 +1090,11 @@ impl WriteKey {
     /// A hop the write names exactly — the path below it is still known.
     pub fn is_static(&self) -> bool {
         matches!(self, WriteKey::Hash(_) | WriteKey::Index(_))
+    }
+
+    /// Whether a write through `hops` takes its place out of its container.
+    pub fn removes(hops: &[WriteKey]) -> bool {
+        hops.last() == Some(&WriteKey::Remove)
     }
 }
 
