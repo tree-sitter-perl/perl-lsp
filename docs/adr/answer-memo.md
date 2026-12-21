@@ -460,7 +460,17 @@ asker's budget.
   saturating, which is the cold walk counted along every path, so a node
   two paths reach counts twice. When that is too loose to decide a hit, the
   node's `whole` cost is worked out once and kept: its cold walk with
-  nothing paid, each node once. The exact charge of a hit counts each node
+  nothing paid, each node once. It is summed over runs, not walked node by
+  node. Each query keeps a log of its frames in the order they closed, with
+  their own costs summed as it goes (`OriginLog`), and frames nest, so
+  every frame the query closed while a frame was open is reachable from it:
+  a node's reach in its own query is the one run of ticks its frame spanned.
+  A node's runs are that run joined with its deps' runs, worked out once
+  and kept; `whole` adds up each run from the log's sums. A chase within
+  one query is one run however many answers it closed and handed back.
+  Walked node by node, Math::BigFloat's `whole` visited about 200k nodes
+  per answer, 1,000 times (2026-12-21, cloud box, two thirds of its
+  `--check`). The exact charge of a hit counts each node
   it reaches once and skips the paid ones, so it is never more than either.
   A hit whose bound fits under the limit on top of what the query has at
   most spent is taken and the meter is charged the bound. The query's
