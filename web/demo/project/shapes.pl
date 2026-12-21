@@ -35,3 +35,23 @@ my $page = { title => 'Checkout', discount => welcome_discount() };
 print $page->{discount}->describe, "\n";
 
 sub welcome_discount { Shop::Discount::Percent->new( rate => 5 ) }
+
+# Two names for one hash: a key written through $gift is in %order too.
+my %order = ( options => { wrap => 1 } );
+my $gift  = $order{options};
+$gift->{note} = 'Happy birthday';
+print $order{options}{wrap}, "\n";
+
+# A reference handed to a callback nobody can see: its keys may change.
+my %hooks;
+my %seen = ( tea => 1 );
+$hooks{audit}->( \%seen );
+print $seen{tea}, "\n";
+
+# Two subs that call each other are solved together.
+sub ping { my ($n) = @_; return $n ? pong( $n - 1 ) : Shop::Discount::Fixed->new( amount => 1 ) }
+sub pong { my ($n) = @_; return ping($n) }
+my $bounced = ping(3);
+
+# clone() builds a new object of whatever class it is called on.
+my $twin = Shop::Discount::Percent->new( rate => 10 )->clone;
