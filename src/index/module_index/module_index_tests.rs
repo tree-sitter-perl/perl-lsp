@@ -3563,6 +3563,22 @@ fn a_write_of_a_held_value_is_no_step_for_the_reader() {
     assert_eq!(on, off, "rows on reads as rows off");
 }
 
+/// A call on a value that names a class (`ref($self)->new`) is kept in the
+/// row under that value, and the reader fills it as the class it names:
+/// a subclass's copy is the subclass, as decoding the file reads it.
+#[test]
+fn a_call_on_a_ref_of_the_receiver_dispatches_on_the_class_it_names_with_rows_on() {
+    let base = parse_source_to_cached(
+        "package Base;\nsub new { my ($class, %args) = @_; return bless {%args}, $class }\nsub clone { my ($self) = @_; return ref($self)->new(%$self) }\n1;\n",
+        "Base",
+    );
+    let sub = parse_source_to_cached("package Kid;\nuse parent -norequire, 'Base';\n1;\n", "Kid");
+    let src = "use Kid;\nmy $twin = Kid->new(rate => 10)->clone;\n1;\n";
+    let [off, on] = read_rows_off_and_on(&[&base, &sub], src, "$twin", tree_sitter::Point::new(2, 0));
+    assert_eq!(off, Some(InferredType::ClassName("Kid".into())), "decoding the file reads the subclass");
+    assert_eq!(on, off, "rows on reads as rows off");
+}
+
 /// A plugin's contract over the receiver (dbic.rhai: `all` in list demand
 /// is `ListOf(RowOf(Receiver))`) is kept in the row as the contract, never
 /// applied to the free receiver, and the reader applies it to the receiver
