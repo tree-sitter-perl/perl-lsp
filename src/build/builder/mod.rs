@@ -280,14 +280,6 @@ struct Builder<'a> {
     imports: crate::model::file_analysis::ImportTable,
     /// Return values collected during the walk (explicit `return` + implicit last expr).
     return_infos: Vec<ReturnInfo>,
-    /// Pending `push @arr, X, Y` contributions queued at walk time
-    /// and emitted after the fold's passes. Stored as
-    /// `(scope, arr_name, contribution_spans)` triples — re-emitted
-    /// each iteration as `Variable{arr_name, scope} +
-    /// InferredType(Sequence(...))` with the latest known per-arg
-    /// types. Clear-and-emit on `source_tag = "array_push"`. Tuple
-    /// shape only; cross-scope and conditional branches not handled.
-    pending_array_pushes: Vec<(ScopeId, String, Vec<Span>)>,
     /// A plain call's argument list, its call ref, the callee name and the
     /// package the call is written in (where an unpinned name resolves): its
     /// keys are emitted once every call is pinned to its package and the
@@ -575,6 +567,11 @@ struct Builder<'a> {
     /// mutation-extension pass (shape extension / open-widening).
     /// Flushed into `FileAnalysis.key_writes`.
     key_writes: Vec<crate::model::file_analysis::KeyWrite>,
+
+    /// The expression making each part write and the variable it writes:
+    /// `assemble_joins` plans a join past every construct holding one, as
+    /// for a rebind.
+    part_writes: Vec<(Node<'a>, String)>,
 
     /// Per-role `requires` lists. Flushed into
     /// `FileAnalysis.role_requires`.

@@ -193,6 +193,35 @@ rest) and a keyed shape. PHP writes `list<int>`, `array{int, string}`,
 rest). The formal line hover adds beside a named recursion uses the same
 spellings, so the two differ only in their back-references.
 
+### A write is a step in the place's history
+
+Every part write is a delta on its place (`WitnessPayload::Extend`,
+`docs/adr/structural-shapes.md`), the end edits included: `push` appends
+(`WriteKey::Append`, one delta per value), `shift` and `pop` take a slot
+(`Shift`, `Pop`), on a named array, the array a scalar refers to (`@$r`),
+or the one an element holds (`@{ $h->{k} }`, `$h->{k}->@*`), which the
+edit writes below. What a delta does to the list it lands on
+(`extend_in_place`):
+
+- an append extends an exact list (the values measured, as a list reads
+  them) and joins into the rest of one that has one;
+- a literal index sets its slot; one past an exact list's end appends;
+  one further leaves holes, so the list becomes a list of what it held;
+  a negative one counts from an exact list's end;
+- a computed index, or a literal one the list cannot place, joins its
+  value into every slot it may be and the rest;
+- `shift` drops the first prefix slot (the `Tail(1)` read), `pop` the
+  last slot of an exact list or the suffix.
+
+A bare `my @a` / `my %h` declares the empty list or map, so the writes
+after it grow from nothing. Whether a write ran is the CFG's: past a
+branch or loop holding it a join folds the arms. At a loop head, list
+arms merge structurally (`merge_list_arms`, pick 25) instead of staying
+union arms, so `my @q; for (…) { push @q, User->new }` settles on a list
+of `User` in two passes; a read under a write whose base is the head
+still being solved is untyped until the head's passes say what stands
+there (`LoopPass`).
+
 ### Walker emits on `Variable`, projection lives in `resolve_expression_type`
 
 The walker pushes one `Variable{name, scope} + InferredType(Sequence(…))`

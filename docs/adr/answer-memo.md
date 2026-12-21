@@ -87,6 +87,17 @@ read answers by the index wherever it is asked. A `Reentered` read is the
 one answer that still depends on what is in flight above it, which `Taint`
 does not see.
 
+A write's object is asked only what it is as a whole
+(`ReducerQuery::for_identity`): its classes, which no write to one of its
+parts changes. So the chase of `$h` at `$h->{k} = $self->k` lays none of
+`$h`'s earlier part writes over it and opens no literal's elements, and the
+whole-value hops it takes (edges, a variable's binding, a join's arms)
+carry the question while a drill into a part asks the full one. Asked in
+full, each bucket's index read every earlier write's value, each of those
+read another accessor's bucket, and a sub copying thirty caching accessors
+into a hash (`stress/shapes` `SlotCopies`) nested past the depth cap and
+re-derived the truncated answers on every loop pass.
+
 ## Key owners
 
 A key-owner question asked of another file — the keys of what a sub there

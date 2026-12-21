@@ -102,24 +102,27 @@ in the slice-write arm.
 The route-branding lesson (`brands.md`): an effect on a value
 belongs on the value's TYPE, not in consumer-side suppression lists.
 `$v->{k} = …` is therefore not a trust break — the walk records a
-`KeyWrite` (var, key-or-dynamic, scope, span, RHS span, syntactic
-conditionality), and the mutation-extension pass
-(`witnesses::emit_mutation_extension_witnesses`) turns them into deltas
-a read of the variable folds into its shape:
+`KeyWrite` (var, key path, scope, span, RHS span), and the
+mutation-extension pass (`witnesses::emit_mutation_extension_witnesses`)
+turns them into deltas a read of the variable folds into its shape:
 
-- **Unconditional static-key write → EXTEND.** The key joins the
-  closed shape, its value typed from the RHS expression; the read
-  drills back typed, and a typo beside it still hints.
-- **Dynamic key, conditional write, scope-crossing write, or slice
-  write → OPEN.** Conditionality is syntactic
-  (an arm of `queries/perl/ctl.scm` up to the sub, `control::arm_around`:
-  if/unless bodies, loop bodies, postfix modifiers, ternary branches,
-  short-circuit right operands) plus structural at the pass (the write's
-  scope chain crossing any boundary before the attachment scope:
-  nested block or closure, execution unknowable). Slice writes land
-  several keys at once; all six spellings (`@h{…}`/`%h{k}`,
-  `@$h{…}`/`%$h{k}`, `$h->@{…}`/`$h->%{…}`) record an open-switching
-  `KeyWrite`.
+- **A static key or index write sets it.** The key joins the closed
+  shape (or the slot is retyped), its value typed from the RHS
+  expression; the read drills back typed, and a typo beside it still
+  hints.
+- **A computed key or index joins its value into every slot it may land
+  on**, and the rest it may grow. An escape (the reference handed to code
+  we cannot see) or a slice write opens the shape. All six slice
+  spellings (`@h{…}`/`%h{k}`, `@$h{…}`/`%$h{k}`, `$h->@{…}`/`$h->%{…}`)
+  record an open-switching `KeyWrite`.
+- **Whether the write ran is the CFG's.** A part write is a write when
+  joins are planned (`Builder::assemble_joins`): past each branch or loop
+  holding it a join folds the arms, each arm the place at its end with its
+  deltas laid over what came in, so `$c->{port} = 1 if $x` leaves `port`
+  as one some path holds (`Hopefully`). A write in a scope nested inside
+  its binding's holds only to that scope's end, as a rebind's fact does;
+  past a bare block the reset marker says the place is unknown, and past
+  a later-running body a `MayBe` join (`docs/adr/cfg-tier.md`).
 
 A write is any place Perl stores through the element, not only
 `$v->{k} = …`: `++`/`--`, a list-assignment target (`($v->{k}) = …`),
@@ -147,7 +150,7 @@ needs a key to have mistyped, and a read before the first write is
 usually a loop whose write sits later in the source.
 
 A write is a DELTA, never the grown shape: `WitnessPayload::Extend`
-carries the write's key path, its value's type, and whether it widens,
+carries the write's key path and its value's type,
 at a zero-width span at the write position — the
 same temporal contract as TC mirrors: invisible to reads before the
 write, latest-wins after. The registry folds a place's deltas when the

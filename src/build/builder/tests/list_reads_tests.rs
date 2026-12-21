@@ -183,6 +183,79 @@ my @s = sort { $a; $b } @$r;
     assert_eq!(at("$b", 18, 19), "Numeric");
 }
 
+/// A write to a part of a variable is a step in the place's history: the
+/// join the CFG mints past a branch or loop holding it folds the arms
+/// (`docs/adr/sequence-types.md` §Writes).
+#[test]
+fn part_writes_join_past_the_construct_holding_them() {
+    let src = "\
+package User; sub new { bless {}, shift }
+package main;
+my $x = shift;
+my $c = { host => 'db' };
+$c->{port} = 5432 if $x;
+my $port = $c->{port};
+my $d = { host => 'db' };
+$d->{host} = User->new if $x;
+my $host = $d->{host};
+my $t = [1, 'a'];
+$t->[0] = User->new if $x;
+my $t0 = $t->[0];
+my $e = { host => 'db' };
+if ($x) { $e->{u} = User->new } else { $e->{u} = 'anon' }
+my $u = $e->{u};
+my @q;
+for my $i (1..3) { push @q, User->new }
+my $q1 = $q[1];
+my @p = (1, 'a', User->new);
+shift @p;
+my $p0 = $p[0];
+pop @p;
+my $n = @p;
+";
+    let fa = build_fa(src);
+    let got: Vec<String> = ["$port", "$host", "$t0", "$u", "$q1", "$p0", "@p"].iter().map(|v| at(&fa, v, 23)).collect();
+    assert_eq!(got, ["Hopefully<Numeric>", "User|String", "User|Numeric", "User|String", "Hopefully<User>", "String", "Sequence<String>"]);
+}
+
+
+/// An end edit through a reference or below an element writes the list
+/// it reaches: `push @{ $h->{items} }, v`, `push @$r, v`, `shift @$r`.
+#[test]
+fn end_edits_reach_lists_through_references() {
+    let src = "\
+package User; sub new { bless {}, shift }
+package main;
+my $h = { items => [User->new] };
+push @{ $h->{items} }, 'x';
+push $h->{items}->@*, 1;
+my $r = [1];
+push @$r, 'a';
+shift @$r;
+my $first = $r->[0];
+my $item = $h->{items}[1];
+";
+    let fa = build_fa(src);
+    let got: Vec<String> = ["$h", "$first", "$item"].iter().map(|v| at(&fa, v, 10)).collect();
+    assert_eq!(got, ["{ items: Sequence<User, String, Numeric> }", "String", "String"]);
+}
+
+/// A loop inside a loop solves its passes inside the outer loop's: a write
+/// in the inner one grows what the outer pass holds so far, and reaches a
+/// read past both.
+#[test]
+fn a_write_in_a_nested_loop_reaches_past_both_loops() {
+    let src = "\
+package main;
+my ($k, $j) = @_;
+my %data;
+while ($k) { while ($j) { $data{x} = 1; } }
+my $n = $data{NEW};
+";
+    let fa = build_fa(src);
+    assert_eq!(at(&fa, "%data", 4), "{ x: Hopefully<Numeric> }");
+}
+
 /// A rest slot that is open ends in its own `…`: it is grouped, so the
 /// rest's mark reads apart from it.
 #[test]

@@ -190,8 +190,8 @@ fn element_writes_extend_an_empty_hash() {
         ("my %h = (); $h{k} = Bar->new; return $h{k};", Some("Bar")),
         ("my $h = {}; $h->{k} ||= Bar->new; return $h->{k};", Some("Bar")),
         ("my $h = {}; $h->{k} //= Bar->new; return $h->{k};", Some("Bar")),
-        // A write the walk can't pin to one key leaves the key untyped.
-        ("my $h = {}; $h->{$_} = Bar->new for 1; return $h->{k};", None),
+        // A write the walk can't pin to one key may be to any key.
+        ("my $h = {}; $h->{$_} = Bar->new for 1; return $h->{k};", Some("Bar")),
     ] {
         assert_eq!(class(returns(body)).as_deref(), want, "{body}");
     }

@@ -985,10 +985,9 @@ pub enum CallHolder {
 /// One `$var->{key} = …` write observed at walk time. The mutation-
 /// extension pass (`witnesses::emit_mutation_extension_witnesses`)
 /// turns these into deltas a read of the variable folds into its
-/// structural shape: an unconditional static-key write extends a closed
-/// `HashWithKeys` (the key joins the shape, its value read from
-/// `rhs_span`); a dynamic key or a conditionally-executed write switches
-/// the shape open (docs/adr/structural-shapes.md).
+/// structural shape (docs/adr/structural-shapes.md); whether the write ran
+/// is the CFG's, which joins past every construct holding it
+/// (`Builder::assemble_joins`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KeyWrite {
     pub var_text: String,
@@ -1012,10 +1011,6 @@ pub struct KeyWrite {
     /// for a write that changes the value it finds (`$h{k}++`, `\$h{k}`).
     #[serde(default)]
     pub replaces: bool,
-    /// Syntactically conditional within its sub (if/postfix/ternary/
-    /// loop/short-circuit). Scope-crossing writes (nested block or
-    /// closure relative to the decl scope) are detected in the pass.
-    pub conditional: bool,
 }
 
 /// What a `KeyWrite` lands on.
@@ -1036,6 +1031,12 @@ pub enum WriteKey {
     /// An index the write computes (`$v->[$i] = …`): the container is an
     /// array, which slot it writes is unknowable.
     AnyIndex,
+    /// A value added at the end (`push @a, v`, `$a[] = v`, `xs.append(v)`).
+    Append,
+    /// The first slot taken off (`shift @a`).
+    Shift,
+    /// The last slot taken off (`pop @a`).
+    Pop,
 }
 
 impl WriteKey {
