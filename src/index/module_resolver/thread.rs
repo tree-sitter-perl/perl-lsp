@@ -138,15 +138,16 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
         })
         .unwrap_or_default();
 
-    // A server descends further than a one-shot run (`descent`), and strips
-    // what it lands: the rehydration a strip costs only amortizes in a
-    // process that lives. A one-shot run keeps its landings whole.
-    // Both also follow a landed file's `use` lines: they cost only a build
-    // and tell exports and inheritance. Under `PERL_LSP_EAGER_DEPS` a
-    // one-shot run follows only what it must, as before demand solving.
+    // A server descends further than a one-shot run (`descent`). Both
+    // follow a landed file's `use` lines, which keeps the held set the
+    // closure of the project's imports in every mode, and both strip what
+    // they land once its row is saved: the follow lands far more than a
+    // run reads, and a whole copy of each held to exit cost Conch 625 MB
+    // against 387 MB stripped, for the price of rehydrating what is read.
+    // Under `PERL_LSP_EAGER_DEPS` a one-shot run follows only what it
+    // must, as before demand solving.
     let prefetch = server.is_some() || !crate::model::witnesses::eager_deps();
-    let strip = eviction_enabled()
-        && (server.is_some() || core.long_lived.load(std::sync::atomic::Ordering::Relaxed));
+    let strip = eviction_enabled();
     let mut sweep_owed = false;
     // What the map loads in every session is asked in every session, a
     // server's and a one-shot run's alike.
