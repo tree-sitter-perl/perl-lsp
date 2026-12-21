@@ -16,7 +16,10 @@ gold-corpus/run.pl                      # gold harness (needs release build + in
 perl-lsp --dump-package <root> <pkg>    # debug type inference for a package
 scripts/equiv/run.sh [<base>]           # whole-analysis equivalence vs base (refactor PRs)
 stress/shapes/run.sh                    # shapes that grow, share and recur, through --check and
-                                        # --heatmap under a wall and a memory bound (needs release build)
+                                        # --heatmap under a wall and a memory bound (needs release build).
+                                        # `curves/` are growth series gated on work: `ceilings.tsv`
+                                        # caps each case's ghost `hop.*` sum over the floor, `xfail.tsv`
+                                        # names the runs known to die at a bound (XPASS = drop the row)
 ```
 
 A test that runs a pack-language file through the driver

@@ -1,0 +1,26 @@
+# Most work a case may do under a verb: what the run measured when the row was
+# written, plus a quarter, rounded up to two figures. Raise a row only with the
+# reason the curve grew.
+# case	verb	max_work
+attrs-1	--check	2300
+attrs-3	--check	6900
+attrs-5	--check	15000
+clique-3	--check	15000
+clique-4	--check	89000
+clique-4	--heatmap	74000
+clique-5	--check	280000
+clique-5	--heatmap	420000
+fold-0	--check	7400
+fold-0	--equiv-dump	280000
+fold-1	--check	39000
+fold-1	--equiv-dump	1600000
+fold-4	--check	53000
+mutator-1	--check	23000
+mutator-3	--check	91000
+mutator-5	--check	230000
+stages-1	--check	56000
+stages-1	--equiv-dump	2400000
+stages-2	--check	67000
+tokenizer-2	--check	11000
+tokenizer-3	--check	44000
+tokenizer-4	--check	11000
