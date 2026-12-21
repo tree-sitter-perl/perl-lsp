@@ -9033,6 +9033,7 @@ impl ReducerRegistry {
             if closed.is_empty() {
                 if matches!(&t, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && nothing.contains(pass)) {
                     eng::forget_aux(&nothing);
+                    state.close_aux_over(nothing.iter().map(|k| (*k, None)).collect(), &Closing::of(q));
                     return Ok(None);
                 }
                 if nothing.is_empty() {
@@ -9043,6 +9044,9 @@ impl ReducerRegistry {
             let names: Vec<u32> = closed.iter().map(|(k, _)| *k).collect();
             t = eng::bind_names(&t, &|n| closed.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone()));
             eng::forget_aux(&names);
+            // Closed as a solved system's unknowns are: an answer the
+            // dispatch above remembered while one was live reads its value.
+            state.close_aux_over(closed.into_iter().map(|(k, v)| (k, Some(v))).collect(), &Closing::of(q));
         }
         if !eng::aux_reached(&t).is_empty() {
             let inst = state.name_pass();
