@@ -180,6 +180,8 @@ language up instead would be the per-language branch rule #10 forbids.
 | C++ | `T* p`, `T& r`, any depth | on the local | Lifetime | Checked |
 | C++ | data member `T m;` / `T* m;`, member-block macro members | on the member's place | Slot | Converted / Checked |
 | Perl | `my $x` | none: Perl declares no type | — | — |
+| Perl | a sub's invocant (`my ($self) = @_`, the class convention, a modifier's or plugin's invocant position) | `FirstParam` of its package, on the parameter | Entry | Assumed |
+| Perl | `@_` at a sub's entry and after each `shift` | the window the sub states (the invocant, then anything), on `@_` | Entry | Assumed |
 
 A container spelling states its elements (`list[int]`, `dict[str, int]`,
 `tuple[int, str]`, `tuple[int, ...]`); PHP's `array` and `iterable` bound
@@ -189,6 +191,29 @@ written shape where it fits (`{a: Numeric}` fits `array`).
 
 A C++ plain reassignment (`x = rhs`) is anchored like every other pack's
 write (`@flow.assign`): a `Lifetime` bound outlives its marker.
+
+## Assumed bounds
+
+`Evidence::Assumed` is a bound nothing states: a convention standing in for
+a value no caller has supplied. Perl's guessed invocant is what it stands
+in for: a sub in a class package is called as a method, so its first
+parameter is the class. Every place that guess types carries it: the named
+parameter (`push_invocant_type`) and `@_`'s window (`push_arg_window`). Every read rule is `Advisory`'s (a write
+or a guard's proof reads as itself), and one more holds because the bound
+only stands in (`Evidence::stands_in_only`): a guard's operand that holds
+just the bound tests no value (`ReducerRegistry::bound_stood_in`). So
+
+```perl
+package T; sub new { bless {}, shift }
+sub f { my ($e) = @_; if (ref $e eq 'ARRAY') { $e->[0] } }
+```
+
+reads `$e` as `ArrayRef` in the branch, where a meet with the guessed `T`
+left nothing. A declared bound is what the value is meant to be, so a guard
+under one still meets it. A part of an assumed value is assumed: a guard on
+`$_[0]` reads the part of `@_`'s window bound its path names
+(`ReducerRegistry::part_stood_in`), so `if (ref $_[0] eq 'ARRAY')` tests
+what a caller passed too.
 
 ## What a parameter takes
 
@@ -225,11 +250,6 @@ $p = realpath($p); }` takes `string`. `TODO(pack-params)`: no pack mints
   monotonicity over known values), which is why `Evidence` is a closed
   enum: that kind arrives with its own rule, written in the exhaustive
   matches.
-- **Perl's guards carry no proof.** Perl declares no type, so no Perl read
-  is capped and its narrowing regions mint no `Proof`. The first Perl bound
-  (a plugin override or a docblock as a bound) needs the builder's
-  narrowing to mint them first, or a guard there reads by the write rule.
-  `TODO(perl-guard-proofs)` in `build/builder/narrowing.rs`.
 - **Definedness under a decided non-fit.** A `Checked` write that
   decidedly does not fit reads as the bound, `Optional` included, though
   the value is certainly defined.

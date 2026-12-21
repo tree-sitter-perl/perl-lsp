@@ -4765,6 +4765,45 @@ impl ReducerRegistry {
     }
 
     /// The type a bound states, its alias edge chased.
+    /// A guard's operand `base_t`, as the guard tests it: where the bound on
+    /// the guarded attachment only stands in for a value nothing supplied
+    /// (`Evidence::stands_in_only`) and the operand holds just that, the
+    /// guard tests no value, never the assumption.
+    fn bound_stood_in(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, base_t: Option<InferredType>) -> Option<InferredType> {
+        let t = base_t?;
+        let stood = match bound_in_force(bag, q) {
+            Some((_, ty, evidence, _)) => evidence.stands_in_only().then(|| self.bound_type(bag, q, state, ty)).flatten(),
+            None => self.part_stood_in(bag, q, state),
+        };
+        match stood {
+            Some(b) if b == t => None,
+            _ => Some(t),
+        }
+    }
+
+    /// What stands in for a part of a variable (`$_[0]`): the part, read
+    /// off the stand-in bound on the variable itself. A part of an assumed
+    /// value is assumed; a step the bound's type cannot follow states none.
+    fn part_stood_in(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState) -> Option<InferredType> {
+        use crate::model::file_analysis::{PathStep, Place, Slot, Slots};
+        let WitnessAttachment::Place(place) = q.attachment else { return None };
+        if place.is_variable() {
+            return None;
+        }
+        let root = WitnessAttachment::Place(Box::new(Place::variable(place.root.clone())));
+        let root_q = q.derive(&root);
+        let (_, ty, evidence, _) = bound_in_force(bag, &root_q)?;
+        if !evidence.stands_in_only() {
+            return None;
+        }
+        let whole = self.bound_type(bag, &root_q, state, ty)?;
+        place.path.iter().try_fold(whole, |t, step| match step {
+            PathStep::Array(Slots::One(Slot::Const(i))) => t.element(i32::try_from(*i).ok()?, class_order(q)),
+            PathStep::Hash(Slots::One(Slot::Const(k))) => t.key_value(k).flatten(),
+            PathStep::Array(_) | PathStep::Hash(_) | PathStep::Deref | PathStep::Member(_) => None,
+        })
+    }
+
     fn bound_type(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, ty: &BoundType) -> Option<InferredType> {
         match ty {
             BoundType::Type(t) => Some(t.clone()),
@@ -6815,9 +6854,9 @@ impl ReducerRegistry {
                     });
                     // A use stands past itself whatever its read answers:
                     // a value nothing types is still one the use took.
-                    let base_t = match step {
-                        ProjectionStep::Admits(_) => base_t.or(Some(crate::model::file_analysis::InferredType::Unknown)),
-                        _ => base_t,
+                    let base_t = match self.bound_stood_in(bag, q, state, base_t) {
+                        None if matches!(step, ProjectionStep::Admits(_)) => Some(crate::model::file_analysis::InferredType::Unknown),
+                        base_t => base_t,
                     };
                     let answered = base_t.and_then(|base_raw| self.read_step(bag, q, state, base_raw, step));
                     // An arm of a join is a way in, as an edge arm is: one
