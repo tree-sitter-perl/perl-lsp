@@ -341,7 +341,7 @@ fn loops_that_grow_what_they_hold() {
         ("walk_down", "Hopefully<μT1. { i, leaf: Hopefully<Numeric>, prev: Hopefully<T1> }>"),
         (
             "combos",
-            "{ stack: Sequence<Sequence<μT1. { pair: Hopefully<μT2. Sequence<T1, unknown>>, under: Hopefully<μT3. { pair: Hopefully<T2>, under: Hopefully<T3>, v: Numeric|… }>, v: Numeric|…, … }, unknown, unknown>…>, top: μT4. { pair: Hopefully<Sequence<T4, unknown>>, under: Hopefully<T4>, v: Numeric|… }, flags: Numeric|… }",
+            "{ stack: Sequence<Sequence<μT1. { pair: Hopefully<μT2. Sequence<T1, unknown>>, under: Hopefully<μT3. { pair: Hopefully<T2>, under: Hopefully<T3>, v: Numeric|… }>, v: Numeric|…, … }, unknown, unknown>…>, top: T3, flags: Numeric|… }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
@@ -424,6 +424,95 @@ fn a_shape_grown_from_a_pass_is_still_the_pass() {
     assert_eq!(unsolved.spread(&Unordered).as_ref(), Some(seq));
     assert_eq!(InferredType::pending(7, Some(one.clone())).spread(&Unordered).as_ref(), Some(seq));
     assert_eq!(InferredType::pending(7, None).spread(&Unordered), None);
+}
+
+/// A part several reads deep (`$n = $n->{a}{b}` round a loop) is the
+/// reader's copy as a part one read deep is, and the pass closes the same
+/// whether a remembered answer holds the part or none does: the reads
+/// between the pass and the part have no copy of their own.
+#[test]
+fn a_part_several_reads_deep_closes_the_same_from_either_end() {
+    use crate::model::file_analysis::recursion::Read;
+    let hash = |key: &str, under: InferredType| InferredType::HashWithKeys {
+        keys: vec![(key.to_string(), Some(Held::new(under)))].into(),
+        rest: None,
+        form: crate::model::file_analysis::ListForm::Ref,
+    };
+    let leaf = tower(1, InferredType::String);
+    for path in [&["a", "b"][..], &["a", "b", "c"][..]] {
+        let whole = path.iter().rev().fold(leaf.clone(), |under, key| hash(key, under));
+        let reads: Vec<Read> = path.iter().map(|k| Read::Key(k.to_string())).collect();
+        let part = InferredType::Pending { pass: 7, so_far: Some(Box::new(leaf.clone())), part: reads.clone() };
+        let body = InferredType::Union(UnionArms(vec![whole.clone(), part.clone()]));
+        let alone = close_pass(7, Some(&body), &[], &Default::default(), &Unordered);
+        let held = close_pass(7, Some(&body), &[&part], &Default::default(), &Unordered);
+        let value = alone.value.expect("closed");
+        assert_eq!(value, join(&whole, &leaf, &Unordered), "{}", format_type_shape(&value));
+        assert_eq!(held.value.as_ref(), Some(&value), "{path:?}");
+        // A part the reader took no copy of adds nothing to the pass, and
+        // reads the finished pass from either end.
+        let bare = InferredType::Pending { pass: 7, so_far: None, part: reads };
+        let body = InferredType::Union(UnionArms(vec![whole.clone(), bare.clone()]));
+        let alone = close_pass(7, Some(&body), &[], &Default::default(), &Unordered);
+        let holder = hash("x", InferredType::pending(7, None));
+        let pass_first = close_pass(7, Some(&body), &[&bare, &holder], &Default::default(), &Unordered);
+        let part_first = close_pass(7, Some(&body), &[&holder, &bare], &Default::default(), &Unordered);
+        assert_eq!(alone.value.as_ref(), Some(&whole), "{path:?}");
+        assert_eq!(pass_first.value, alone.value, "{path:?}");
+        assert_eq!(part_first.value, alone.value, "{path:?}");
+        assert_eq!(pass_first.holders[0], Some(leaf.clone()), "{path:?}");
+        assert_eq!(part_first.holders[1], pass_first.holders[0], "{path:?}");
+    }
+}
+
+/// A part met where two slots join (`{ a: $n->{a}{b} }` beside
+/// `{ a: { b: … } }`) waits on the read it is a part of, and that read
+/// takes the reader's copy from the join as a pass takes it from its own
+/// arms: the pass closes the same whether a remembered answer is the read
+/// between them or none is.
+#[test]
+fn a_part_joined_into_the_head_it_reads_closes_the_same_from_either_end() {
+    use crate::model::file_analysis::recursion::Read;
+    let hash = |key: &str, under: InferredType| InferredType::HashWithKeys {
+        keys: vec![(key.to_string(), Some(Held::new(under)))].into(),
+        rest: None,
+        form: crate::model::file_analysis::ListForm::Ref,
+    };
+    let key = |k: &str| Read::Key(k.to_string());
+    let copy = hash("b", InferredType::String);
+    let part = InferredType::Pending { pass: 7, so_far: Some(Box::new(copy)), part: vec![key("a"), key("b")] };
+    let body = InferredType::Union(UnionArms(vec![
+        hash("a", part),
+        hash("a", hash("b", hash("b", InferredType::Numeric))),
+    ]));
+    let between = InferredType::Pending { pass: 7, so_far: None, part: vec![key("a")] };
+    let alone = close_pass(7, Some(&body), &[], &Default::default(), &Unordered);
+    let held = close_pass(7, Some(&body), &[&between], &Default::default(), &Unordered);
+    let value = alone.value.expect("closed");
+    assert_eq!(held.value.as_ref(), Some(&value), "{}", format_type_shape(&value));
+}
+
+/// A part of a pass that is itself among the values the pass may be
+/// (`$n = $n->{prev}` round a loop) is the reader's copy, and the pass's
+/// value is the same whether the close reaches the pass or the part first:
+/// a remembered answer that is the part is closed over before the pass.
+#[test]
+fn a_part_among_its_passes_values_closes_the_same_from_either_end() {
+    use crate::model::file_analysis::recursion::Read;
+    let leaf = tower(1, InferredType::String);
+    let whole = InferredType::HashWithKeys {
+        keys: vec![("prev".to_string(), Some(Held::new(leaf.clone())))].into(),
+        rest: None,
+        form: crate::model::file_analysis::ListForm::Ref,
+    };
+    let part = InferredType::Pending { pass: 7, so_far: Some(Box::new(leaf.clone())), part: vec![Read::Key("prev".to_string())] };
+    let body = InferredType::Union(UnionArms(vec![whole.clone(), part.clone()]));
+    let alone = close_pass(7, Some(&body), &[], &Default::default(), &Unordered);
+    let held = close_pass(7, Some(&body), &[&part], &Default::default(), &Unordered);
+    let value = alone.value.expect("closed");
+    assert_eq!(value, join(&whole, &leaf, &Unordered), "{}", format_type_shape(&value));
+    assert_eq!(held.value.as_ref(), Some(&value));
+    assert_eq!(held.holders, vec![Some(leaf)]);
 }
 
 /// Two recursions through a list join into the recursion through the
@@ -514,9 +603,11 @@ fn unlike_recursions_in_one_value() {
             "any",
             "String|Sequence<String, Sequence<String>|Sequence<String, μT1. Sequence<String>|Sequence<String, T1>>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2, T2>, T2>…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, f: Hopefully<μT3. Sequence<{ f: T3 }>>, next: Hopefully<μT4. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, next: Hopefully<T4> }> }",
         ),
+        // The recursions `again` holds are the ones `v` holds, so the
+        // text names them once, though each lies in its own answer.
         (
             "ternaries",
-            "{ v: Sequence<String, (Sequence<String>|Sequence<String, μT1. Sequence<String>|Sequence<String, T1>>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2, T2>, T2>|…)…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<μT3. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T3> }>, … }, again: μT4. Maybe<{ v: Sequence<String, (Sequence<String>|Sequence<String, μT5. Sequence<String>|Sequence<String, T5>>|Sequence<String, μT6. Sequence<String>|Sequence<String, T6, T6>, T6>|…)…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<μT7. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T7> }>, … }, again: T4 }> }",
+            "{ v: Sequence<String, (Sequence<String>|Sequence<String, μT1. Sequence<String>|Sequence<String, T1>>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2, T2>, T2>|…)…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<μT3. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T3> }>, … }, again: μT4. Maybe<{ v: Sequence<String, (Sequence<String>|Sequence<String, T1>|Sequence<String, T2, T2>|…)…>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T3>, … }, again: T4 }> }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");

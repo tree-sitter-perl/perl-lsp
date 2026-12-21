@@ -129,10 +129,11 @@ fn a_fan_out_cycle_above_a_frame_taints_it() {
     assert_eq!(taint, Taint::CLEAN);
 }
 
-/// A fan-out whose own answer was cut above it replays that cut when it is
-/// reached again: the memoized value is the path's, not the key's.
+/// A fan-out whose own answer was cut at a frame above it is the key's once
+/// that frame closes clean (the pass it kept computed it): reached again, it
+/// cuts nothing.
 #[test]
-fn a_memoized_fan_out_replays_its_taint() {
+fn a_memoized_fan_out_settles_with_its_frame() {
     let mut st = QueryState::new();
     st.fan_out_node(None, fan_out("g"), &CallArgs::default(), None, |st, _| {
         st.fan_out_node(None, fan_out("f"), &CallArgs::default(), None, |st, _| st.fan_out_node(None, fan_out("g"), &CallArgs::default(), None, |_, _| unreachable!()));
@@ -144,6 +145,22 @@ fn a_memoized_fan_out_replays_its_taint() {
             st.fan_out_node(None, fan_out("f"), &CallArgs::default(), None, |_, _| unreachable!());
         }));
     });
-    assert_eq!(replayed, Some(Taint::PATH));
+    assert_eq!(replayed, Some(Taint::CLEAN));
     assert_eq!(root, Taint::CLEAN, "the root's answer is a fresh query by definition");
+}
+
+/// While the frame it was cut at is open, a memoized fan-out replays that
+/// frame's cut, not the root's: frames between them stay clean.
+#[test]
+fn a_memoized_fan_out_replays_its_frames_cut() {
+    let mut st = QueryState::new();
+    let mut replayed = None;
+    st.fan_out_node(None, fan_out("g"), &CallArgs::default(), None, |st, _| {
+        st.fan_out_node(None, fan_out("f"), &CallArgs::default(), None, |st, _| st.fan_out_node(None, fan_out("g"), &CallArgs::default(), None, |_, _| unreachable!()));
+        replayed = Some(frame_taint(st, |st| {
+            st.fan_out_node(None, fan_out("f"), &CallArgs::default(), None, |_, _| unreachable!());
+        }));
+        None
+    });
+    assert_eq!(replayed, Some(Taint::PATH));
 }
