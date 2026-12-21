@@ -215,6 +215,11 @@ pub enum JoinRole {
     /// What a later-running body may leave a place holding, as seen from
     /// outside it: the place after each write the body makes.
     Writes,
+    /// An `Entry` whose place a later-running body writes parts of: what
+    /// it holds there was made where nothing says when that body runs, so
+    /// the place reads open, as past an escape. Kept at the END for bincode
+    /// variant-index stability.
+    EntryOpen,
 }
 
 /// The question a `Member` attachment asks of its member.
@@ -1475,6 +1480,22 @@ pub enum ProjectionStep {
     /// a list and nothing else. Kept at the END for bincode variant-index
     /// stability (bump `EXTRACT_VERSION`).
     Slot(u32),
+}
+
+impl ProjectionStep {
+    /// Whether the step reads a part `t` holds and nothing types: a key
+    /// the shape names, a position the list has. Unlike a part `t` lacks,
+    /// it is a value the read may give.
+    pub(super) fn lands_untyped(&self, t: &InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> bool {
+        match self {
+            ProjectionStep::HashKey(k) => t.key_value(k) == Some(None),
+            ProjectionStep::ArrayIndex(i) => match t.without_hope() {
+                InferredType::Sequence(seq) => seq.element_at(*i, order) == InferredType::Unknown,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
 }
 
 /// A sub's return type as a **deferred computation**, not a value:

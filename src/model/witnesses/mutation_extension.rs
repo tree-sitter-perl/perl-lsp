@@ -101,6 +101,33 @@ impl SpanIndex {
     }
 }
 
+/// Whether some value `t` may be is one [`extend_in_place`] grows: a shape,
+/// on any arm of a union and under an open value.
+pub(super) fn takes_writes(t: &InferredType) -> bool {
+    match t {
+        InferredType::Open(inner) => takes_writes(inner),
+        InferredType::Union(arms) => arms.iter().any(takes_writes),
+        t => t.is_shape(),
+    }
+}
+
+/// `t` opened, as past an escape: whoever else may have written to it
+/// wrote parts nothing here sees, so each shape it may be is open (a list's
+/// length a lower bound, a hash's keys some of its keys). Shallow, so a
+/// shape held many times stays shared.
+pub(super) fn opened(mut t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+    fn open(t: &mut InferredType, order: &dyn crate::model::file_analysis::TypeOrder) {
+        match t {
+            InferredType::Optional(inner) | InferredType::Hopefully(inner) => open(inner, order),
+            t => {
+                extend_in_place(t, &[WriteKey::Unknown], None, false, order);
+            }
+        }
+    }
+    open(&mut t, order);
+    t
+}
+
 /// `shape` after a write through `hops` (outermost key first), in place
 /// (`docs/adr/sequence-types.md` §Writes): a static key or index at the end
 /// sets that key or slot to `vtype`; a key on the way extends that key's
@@ -114,6 +141,18 @@ impl SpanIndex {
 /// only while it is still shared with the value it started from, so N writes
 /// copy it once, not N times.
 pub(super) fn extend_in_place(
+    shape: &mut InferredType,
+    hops: &[WriteKey],
+    vtype: Option<&InferredType>,
+    replaces: bool,
+    order: &dyn crate::model::file_analysis::TypeOrder,
+) -> bool {
+    // Entered from deep inside a query chase, and its own frame is large in
+    // a debug build.
+    crate::model::stack::with_stack_headroom(|| extend_on_stack(shape, hops, vtype, replaces, order))
+}
+
+fn extend_on_stack(
     shape: &mut InferredType,
     hops: &[WriteKey],
     vtype: Option<&InferredType>,

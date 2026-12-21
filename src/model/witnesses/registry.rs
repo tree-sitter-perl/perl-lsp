@@ -3957,6 +3957,7 @@ impl ReducerRegistry {
         };
         let mut last_effective: Option<usize> = None;
         let mut prev: Option<Point> = None;
+        let mut slot_writes: Vec<(&super::KeyExtension, Option<InferredType>)> = Vec::new();
         for (i, d) in deltas {
             let WitnessPayload::Extend(x) = &d.payload else { unreachable!("filtered above") };
             let at = d.span.start;
@@ -3991,10 +3992,13 @@ impl ReducerRegistry {
             prev = Some(at);
             // A place's write grows the shape standing under it and nothing
             // else; a slot's may create the slot's value.
-            if temporal && !current.as_ref().is_some_and(InferredType::is_shape) {
+            if temporal && !current.as_ref().is_some_and(super::takes_writes) {
                 continue;
             }
             let value = x.value.as_ref().and_then(|v| self.written_value(bag, q, state, v));
+            if !temporal {
+                slot_writes.push((x, value.clone()));
+            }
             let Some(base) = current.as_mut() else {
                 // Nothing stands under the write, so it creates the container
                 // its first hop names (Perl autovivifies `$o->{s}{$k} = …`),
@@ -4018,6 +4022,29 @@ impl ReducerRegistry {
             };
             if changed {
                 last_effective = Some(i);
+            }
+        }
+        // A slot's writes run in any order and any number of times, as a
+        // loop's body does: one that grows what another left (a push onto
+        // the slot's list) is laid over the value again until it adds
+        // nothing, and lists it lengthens merge as at a loop head.
+        if let (false, Some(base)) = (temporal, current.as_mut()) {
+            let order = class_order(q);
+            for _ in 1..MAX_LOOP_PASSES {
+                let mut again = base.clone();
+                for (x, value) in &slot_writes {
+                    let mut next = base.clone();
+                    if super::extend_in_place(&mut next, &x.hops, value.as_ref(), false, order) {
+                        again = crate::model::file_analysis::join(&again, &next, order);
+                    }
+                }
+                if again == *base {
+                    break;
+                }
+                *base = match &again {
+                    InferredType::Union(arms) => crate::model::file_analysis::merge_list_arms(arms, order).unwrap_or(again),
+                    _ => again,
+                };
             }
         }
         if let (Some(t), Some(j)) = (current, last_effective) {
@@ -4091,6 +4118,10 @@ impl ReducerRegistry {
     /// earlier segments grew. A `Holds` member reads its whole value, the class
     /// ladder included, since the slot's other writes may live elsewhere.
     /// Beside it, the passes that value may be, by name.
+    ///
+    /// The base is asked under the receiver the write was: asked without
+    /// one it is another question, which meets no frame of the loop or the
+    /// callable it sits in on the path and solves each again beneath it.
     fn extension_base(
         &self,
         bag: &WitnessBag,
@@ -4101,7 +4132,7 @@ impl ReducerRegistry {
         at: Point,
     ) -> Result<(Option<InferredType>, bool, Option<InferredType>), LoopPass> {
         let grown = Self::grown_witnesses(q.attachment, raw, grown);
-        let base_q = q.derive(q.attachment).with_arity(None).with_demand(None).with_receiver(None).with_args(CallArgs::default());
+        let base_q = q.derive(q.attachment).with_arity(None).with_demand(None).with_args(CallArgs::default());
         let base_q = match q.attachment.is_temporal() {
             true => base_q.at(Some(ReadPoint { at, skips: q.point().and_then(|p| p.skips) })),
             false => base_q,
@@ -4504,6 +4535,21 @@ impl ReducerRegistry {
                             crate::util::ghost_stats::count("join.recurrence_dropped");
                             continue;
                         }
+                        // One that came back as the join's own pass and nothing
+                        // else read the join and found nothing standing yet (a
+                        // path round the loop that writes nothing, or a write
+                        // that grows what the join holds): it is chased again
+                        // too, wherever its cut was last remembered to close.
+                        let own = state.open_joins.last().and_then(|j| state.frame_names.get(j)).is_some_and(|&name| {
+                            resolved.as_ref().is_some_and(|t| t.is_pending() && t.without_pass(name).is_none())
+                        });
+                        if own {
+                            if join == Some(cut) {
+                                state.low_cut = outer_low;
+                            }
+                            recurring.push((w, target, cut));
+                            continue;
+                        }
                         if untyped && join == Some(cut) {
                             // What the first chase cut is superseded by the
                             // pass, which marks what it depends on itself.
@@ -4725,10 +4771,21 @@ impl ReducerRegistry {
                             // An open base may be a value nothing names, and
                             // so may what any read of it gives: `X | …` drills
                             // to `X.k | …`, never to a closed `X.k`.
-                            _ => base_ty.join_over_arms(class_order(q), |t| project(t, state)).map(|t| match base_ty.is_open() {
-                                true => crate::model::file_analysis::join(&t, &crate::model::file_analysis::InferredType::Unknown, class_order(q)),
-                                false => t,
-                            }),
+                            // So may an arm that holds the part read with
+                            // nothing typing it: the other arms' answers
+                            // are not the whole of what the read gives.
+                            _ => {
+                                let mut unseen = base_ty.is_open();
+                                let joined = base_ty.join_over_arms(class_order(q), |t| {
+                                    let part = project(t, state);
+                                    unseen |= part.is_none() && step.lands_untyped(t, class_order(q));
+                                    part
+                                });
+                                joined.map(|t| match unseen {
+                                    true => crate::model::file_analysis::join(&t, &crate::model::file_analysis::InferredType::Unknown, class_order(q)),
+                                    false => t,
+                                })
+                            }
                         };
                         if let Some(t) = projected {
                             out.push(Witness {
