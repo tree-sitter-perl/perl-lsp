@@ -483,6 +483,12 @@ pub fn join_qualified(namespace: &str, leaf: &str, sep: &str) -> String {
     }
 }
 
+/// The key a construction whose receiver is a value (`new $cls`) is filed
+/// under: which class it builds is known only when asked, so a constructor's
+/// references retrieve every such site and resolve its receiver then. No
+/// language spells a name with these characters.
+pub const CONSTRUCTED_BY_VALUE: &str = "(constructed)";
+
 /// The relational ref index's shared key function: rows are keyed by
 /// `name_match_key(ref.target_name)`, retrieval probes
 /// `name_match_key(target.name)` — one function on both sides, so a row can

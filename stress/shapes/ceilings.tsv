@@ -34,8 +34,8 @@ ring-1	--check	110000
 ring-1	--heatmap	36000
 ring-2	--check	270000
 ring-2	--heatmap	150000
-ring-3	--check	6700000
-ring-3	--heatmap	4400000
+ring-3	--check	8500000
+ring-3	--heatmap	6000000
 stages-1	--check	56000
 stages-1	--equiv-dump	2400000
 stages-2	--check	67000

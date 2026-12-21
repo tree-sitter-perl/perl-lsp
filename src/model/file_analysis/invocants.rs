@@ -453,12 +453,59 @@ impl FileAnalysis {
             if let Some(hit) = ResolutionSession::receiver_answer(idx, self.instance.id(), i) {
                 return hit;
             }
+            crate::model::witnesses::SweepReceivers::file_pass(idx, self.instance.id(), || {
+                self.resolve_every_receiver(module_index)
+            });
+            if let Some(hit) = ResolutionSession::receiver_answer(idx, self.instance.id(), i) {
+                return hit;
+            }
         }
-        let answer = self.resolve_receiver(r, module_index);
+        let cuts = crate::model::witnesses::query_rec_truncations();
+        let mut answer = self.resolve_receiver(r, module_index);
+        // Cut short asked cold: ask again with the chain before it answered.
+        if crate::model::witnesses::query_rec_truncations() != cuts {
+            if let Some(_warmed) = self.warm_chain_prefix(r, module_index) {
+                answer = self.resolve_receiver(r, module_index);
+            }
+        }
         if let Some((idx, i)) = key {
             ResolutionSession::remember_receiver(idx, self.instance.id(), i, &answer);
         }
         answer
+    }
+
+    /// Resolve every member access before `r` in source order inside one memo
+    /// pass, so each link of a long chain is one hop past an answer the pass
+    /// holds; asked cold, a late link chases the whole chain and stops at the
+    /// registry's depth cap. The returned scopes keep that pass open while
+    /// the caller asks `r` again.
+    /// TODO(chain-depth-cap): the solver answering a chain at any depth makes
+    /// this warm-up unnecessary (owner: solver thread).
+    fn warm_chain_prefix<'a>(
+        &'a self,
+        r: &Ref,
+        module_index: Option<&'a dyn CrossFileLookup>,
+    ) -> Option<(crate::model::witnesses::FoldMemoScope<'a>, Option<super::ResolvePass<'a>>)> {
+        thread_local! {
+            static WARMING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        if WARMING.with(|w| w.get()) {
+            return None;
+        }
+        let answers = self.query_pass(module_index);
+        let pass = super::ResolvePass::open(self, module_index);
+        WARMING.with(|w| w.set(true));
+        let mut prefix: Vec<&Ref> = self
+            .refs
+            .iter()
+            .filter(|p| p.member_site().is_some() && p.span.start < r.span.start)
+            .collect();
+        prefix.sort_by_key(|p| (p.span.start, p.span.end));
+        for p in prefix {
+            self.resolve_receiver_shared(p, module_index);
+        }
+        WARMING.with(|w| w.set(false));
+        Some((answers, pass))
     }
 
     /// The classes a member access's lookup STARTS at, resolved fresh, and

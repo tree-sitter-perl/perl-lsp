@@ -1959,8 +1959,8 @@ fn the_chase_reads_the_index_through_its_handle() {
           handle's own `lookup()`, among them the two that remember a candidate's answer once its \
           passes have closed, the sweep filing that refuses a walk a spent budget may have stopped, \
           and the candidate walk beneath the wrapper that holds its reads aside"),
-        ("model/witnesses/session.rs", 15, "resolution sessions keyed by the index's identity; the consult \
-          passes the handle's `lookup()`"),
+        ("model/witnesses/session.rs", 19, "resolution sessions keyed by the index's identity, and the \
+          sweep's receiver memo keyed by its identity and epoch; the consult passes the handle's `lookup()`"),
         ("model/witnesses/closedness.rs", 5, "certificates built and checked by the consult, from the handle"),
         ("model/witnesses/reducers.rs", 1, "the facts a deferred question is decided by: the handle's own `lookup()`"),
     ];

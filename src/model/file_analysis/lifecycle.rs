@@ -244,15 +244,6 @@ impl FileAnalysis {
         // Each step is timed on its own (ScopedNs, per-file exclusive time):
         // finalize's cost doesn't track file size, and one aggregate tag
         // can't say which step it is.
-        // Stamp the build-time-resolved dispatch target on MethodCall
-        // refs (local-only here; enrichment re-stamps with the index
-        // for OPEN docs). Mutates existing refs in place, so it must run
-        // before the ref table seals its baseline — the seal counts the
-        // refs, the stamp only sets a field on them.
-        {
-            let _g = crate::util::ghost_stats::ScopedNs::start("finalize::stamp_targets");
-            self.stamp_method_call_targets(None);
-        }
         {
             let _g = crate::util::ghost_stats::ScopedNs::start("finalize::seal_unrowed");
             self.seal_unrowed_attachment_names();
@@ -465,6 +456,65 @@ impl FileAnalysis {
         }
     }
 
+    /// Every member access's receiver, asked in source order inside one memo
+    /// pass: what a reader sweeping the whole file (a diagnostics publish)
+    /// pays, and what a sweep pays once per file it reads a receiver in
+    /// (`SweepReceivers::file_pass`). The cost pins measure it.
+    pub(crate) fn resolve_every_receiver(&self, module_index: Option<&dyn CrossFileLookup>) {
+        let _pass = super::ResolvePass::open(self, module_index);
+        let _answers = self.query_pass(module_index);
+        let mut order: Vec<&Ref> = self.refs.iter().filter(|r| r.member_site().is_some()).collect();
+        order.sort_by_key(|r| (r.span.start, r.span.end));
+        for r in order {
+            self.resolve_receiver_shared(r, module_index);
+        }
+    }
+
+    /// A member access's receiver, every arm resolved to its dispatch
+    /// target: what the stamp freezes, and what a reader of an unstamped
+    /// ref asks. Goes through the session's receiver memo.
+    pub(crate) fn receiver_of(&self, r: &Ref, module_index: Option<&dyn CrossFileLookup>) -> FrozenReceiver {
+        let (classes, source) = self.resolve_receiver_shared(r, module_index);
+        let open = classes.is_open();
+        let arms = classes
+            .into_iter()
+            .map(|cn| {
+                let want = MemberKind::of_ref(&r.kind).unwrap_or(MemberKind::CALLABLE);
+                let resolved =
+                    self.resolve_member_key_in_ancestors(&cn, r.member_key(self.names()), module_index, want);
+                match resolved {
+                    Some(MethodResolution::Local { sym_id, .. }) => MethodTarget::Local {
+                        sym_id,
+                        invocant_class: cn,
+                    },
+                    // Method found cross-file, OR the invocant class is
+                    // known but the method isn't found on it locally and
+                    // the class has cross-file parents / a cross-file
+                    // body the index may carry. Either way the invocant
+                    // froze, so keep the edge (CrossFile); the rename
+                    // chain still gates which targets it matches. A class
+                    // with no method and no parents still resolved its
+                    // invocant — the edge records that fact; find_def's
+                    // method-not-found arm returns None honestly.
+                    _ => MethodTarget::CrossFile { invocant_class: cn },
+                }
+            })
+            .collect();
+        FrozenReceiver::from_receiver_arms(arms, open, source, ReceiverView::of(module_index))
+    }
+
+    /// The dispatch target of a member access whose receiver is one class:
+    /// the stamp's when the ref was stamped, else resolved here.
+    pub(crate) fn member_target(&self, r: &Ref, module_index: Option<&dyn CrossFileLookup>) -> Option<MethodTarget> {
+        match r.frozen_receiver() {
+            Some(f) => f.single().cloned(),
+            None if r.member_site().is_some_and(|site| !site.invocant.is_bridged()) => {
+                self.receiver_of(r, module_index).single().cloned()
+            }
+            None => None,
+        }
+    }
+
     /// What the receiver stamp would freeze on each member access, in the
     /// pass's own memo scope; `stamp_method_call_targets` applies it.
     fn stamp_targets(&self, module_index: Option<&dyn CrossFileLookup>) -> Vec<(usize, FrozenReceiver)> {
@@ -503,33 +553,7 @@ impl FileAnalysis {
             // Every arm is resolved, and an empty answer is an answer. The
             // shared resolve leaves it in the session's receiver memo for the
             // readers after this stamp; what goes on the ref is below.
-            let (classes, source) = self.resolve_receiver_shared(r, module_index);
-            let open = classes.is_open();
-            let arms = classes
-                .into_iter()
-                .map(|cn| {
-                    let want = MemberKind::of_ref(&r.kind).unwrap_or(MemberKind::CALLABLE);
-                    let resolved =
-                        self.resolve_member_key_in_ancestors(&cn, r.member_key(self.names()), module_index, want);
-                    match resolved {
-                        Some(MethodResolution::Local { sym_id, .. }) => MethodTarget::Local {
-                            sym_id,
-                            invocant_class: cn,
-                        },
-                        // Method found cross-file, OR the invocant class is
-                        // known but the method isn't found on it locally and
-                        // the class has cross-file parents / a cross-file
-                        // body the index may carry. Either way the invocant
-                        // froze, so keep the edge (CrossFile); the rename
-                        // chain still gates which targets it matches. A class
-                        // with no method and no parents still resolved its
-                        // invocant — the edge records that fact; find_def's
-                        // method-not-found arm returns None honestly.
-                        _ => MethodTarget::CrossFile { invocant_class: cn },
-                    }
-                })
-                .collect();
-            let target = FrozenReceiver::from_receiver_arms(arms, open, source, ReceiverView::of(module_index));
+            let target = self.receiver_of(r, module_index);
             if crate::util::ghost_stats::enabled() {
                 let ns = _t0.elapsed().as_nanos();
                 crate::util::ghost_stats::add_ns(

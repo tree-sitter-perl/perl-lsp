@@ -450,7 +450,7 @@ my $name = $schema->resultset('Schema::Result::Users')->find(1)->name;
 /// the fallback's removal is provably safe; goto-def + references both
 /// ride the edge.
 #[test]
-fn chained_method_return_dispatch_resolves_via_stamped_edge() {
+fn chained_method_return_dispatch_resolves_to_the_row_accessor() {
     let src = format!(
         "{}
 package main;
@@ -460,8 +460,8 @@ my $name = $schema->resultset('Schema::Result::Users')->find(1)->name;
         USERS_RESULT,
     );
     let (fa, _tree) = parse_with_tree(&src);
-    // The trailing `->name` MethodCall ref must carry a stamped Local
-    // edge (the load-bearing fact, not just the goto-def output).
+    // The trailing `->name` MethodCall resolves to the Row accessor (the
+    // load-bearing fact, not just the goto-def output).
     let name_ref = fa
         .refs
         .iter()
@@ -471,19 +471,18 @@ my $name = $schema->resultset('Schema::Result::Users')->find(1)->name;
         .expect("trailing ->name MethodCall ref");
     assert!(
         matches!(
-            &name_ref.method_target(),
+            &fa.member_target(name_ref, None),
             Some(crate::model::file_analysis::MethodTarget::Local { invocant_class, .. })
                 if invocant_class == "Schema::Result::Users"
         ),
-        "chained `$$rs->find(1)->name` must carry a stamped Local edge \
-         to the Row accessor (class Schema::Result::Users), proving \
-         resolution rides the edge not the deleted same-name fallback. \
+        "chained `$$rs->find(1)->name` must resolve to the Row accessor \
+         (class Schema::Result::Users), not a same-name fallback. \
          got: {:?}",
-        name_ref.method_target(),
+        fa.member_target(name_ref, None),
     );
 
     // References for the Row's `name` method must include the chained
-    // call site — it resolves through the same frozen edge as goto-def.
+    // call site: it resolves the same way goto-def does.
     let store = OpenDocs::new();
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     idx.insert_workspace_for_test(PathBuf::from("/tmp/nav_chained_return.pm"), fa);

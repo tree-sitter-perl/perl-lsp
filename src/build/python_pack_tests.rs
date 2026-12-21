@@ -2034,27 +2034,29 @@ fn python_chain(links: usize) -> String {
     src
 }
 
-/// The build's receiver stamp answers each link of a flow chain once: past
-/// the registry's depth cap, a per-call walk of the whole chain left the late
-/// calls with no receiver at all.
+/// Every call on a flow chain past the registry's depth cap has a receiver,
+/// even asked last first: an answer cut short is asked again with the chain
+/// before it answered (`TODO(chain-depth-cap)`).
 #[test]
 fn every_call_on_a_long_chain_gets_a_receiver() {
     let fa = py_in(&python_chain(300), None);
-    let receivers: Vec<Option<&str>> = fa
+    let receivers: Vec<Option<String>> = fa
         .refs()
         .iter()
         .filter(|r| r.target_name == "add" && r.member_site().is_some())
-        .map(|r| r.method_target().map(|t| t.invocant_class()))
+        .rev()
+        .map(|r| fa.member_target(r, None).map(|t| t.invocant_class().to_string()))
         .collect();
     assert_eq!(receivers.len(), 300);
-    let lost = receivers.iter().filter(|c| **c != Some("A")).count();
+    let lost = receivers.iter().filter(|c| c.as_deref() != Some("A")).count();
     assert_eq!(lost, 0, "{lost} of 300 calls have no receiver");
 }
 
-/// Deterministic cost pin for the build stamp: a chain twice as long costs
-/// about twice as much; re-walking the prefix per call would be four times.
+/// Deterministic cost pin for reading every receiver: a chain twice as long
+/// costs about twice as much; re-walking the prefix per call would be four
+/// times.
 #[test]
-fn a_build_stamp_reduces_each_link_once() {
+fn reading_every_receiver_reduces_each_link_once() {
     // The equivalence net re-runs every pass with no memo; a cost pin counts both.
     if crate::model::witnesses::fold_memo_equiv_enabled() {
         return;
@@ -2062,7 +2064,7 @@ fn a_build_stamp_reduces_each_link_once() {
     let cost = |links| {
         let src = python_chain(links);
         let before = crate::model::witnesses::query_rec_bodies();
-        py_in(&src, None);
+        py_in(&src, None).resolve_every_receiver(None);
         crate::model::witnesses::query_rec_bodies() - before
     };
     let (short, long) = (cost(60), cost(120));
