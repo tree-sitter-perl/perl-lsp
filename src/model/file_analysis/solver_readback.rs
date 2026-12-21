@@ -1,6 +1,6 @@
 //! The one readback from the solver's closed value (`solver::ty::Ty`) to the
-//! engine's `InferredType`: each node built as it stands, as the serde form
-//! the two once met through would have built it, with no text in between.
+//! engine's `InferredType`: each node built as it stands, as its serde form
+//! builds it, with no text in between.
 
 use super::recursion::{DefIndex, DefName, Recursion};
 use super::types::{Held, InferredType, KeyRest, ListForm, Seq, Shared, UnionArms};

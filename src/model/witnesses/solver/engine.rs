@@ -713,7 +713,9 @@ pub fn receivers_in(t: &InferredType, out: &mut Receivers) {
                 out.entry(c.clone()).or_insert_with(|| n.clone());
             }
             InferredType::FirstParam { .. } | InferredType::Parametric(_) | InferredType::Branded { .. } => {
-                out.entry(crate::model::file_analysis::opaque_text(n)).or_insert_with(|| n.clone());
+                if let Some(atom) = crate::model::file_analysis::opaque_text(n) {
+                    out.entry(atom).or_insert_with(|| n.clone());
+                }
             }
             _ => {}
         }
@@ -1069,8 +1071,6 @@ pub struct SysKey {
     rules: LangRules,
     /// Each equation's term, and whether it is an aux unknown's.
     eqs: Vec<(KTerm, bool)>,
-    /// The equations a recursion holding a pass adds.
-    extra: Vec<(u32, KTerm)>,
 }
 
 impl From<Unlowered> for Unspelled {
@@ -1081,9 +1081,6 @@ impl From<Unlowered> for Unspelled {
         }
     }
 }
-
-/// Fresh unknowns for a recursion's defs start above every position.
-const FRESH_BASE: u32 = 1 << 30;
 
 /// An engine write's hops as the solver lays them (`replaces` closing the
 /// path, as `lay_closed` reads one).
@@ -1115,7 +1112,7 @@ impl SysKey {
         use crate::model::file_analysis::SolverConst as C;
         use super::graph::{Guard, PStep, Step};
         let names: HashMap<u32, u32> = eqs.iter().enumerate().map(|(i, e)| (e.name, i as u32)).collect();
-        let mut k = Keyer::new(&names, FRESH_BASE);
+        let mut k = Keyer::new(&names);
         let mut out = Vec::with_capacity(eqs.len());
         for e in eqs {
             let (term, aux) = match e.term {
@@ -1171,16 +1168,22 @@ impl SysKey {
             };
             out.push((term, aux));
         }
-        Ok(SysKey { rules, eqs: out, extra: k.extra })
+        Ok(SysKey { rules, eqs: out })
     }
 
     /// Type nodes the key holds.
     fn nodes(&self) -> u64 {
-        self.eqs.iter().map(|(t, _)| t.nodes()).chain(self.extra.iter().map(|(_, t)| t.nodes())).sum()
+        self.eqs.iter().map(|(t, _)| t.nodes()).sum()
     }
 
-    /// The system solved: every unknown's answer by its position (a fresh
-    /// def's by its own id), each cell the store makes charged to `meter`.
+    /// A lazy right side is named by its number in this query's table, so
+    /// a system holding one is this query's alone: never kept for another.
+    fn holds_lazy(&self) -> bool {
+        self.eqs.iter().any(|(t, _)| t.holds_lazy())
+    }
+
+    /// The system solved: every unknown's answer by its position, each cell
+    /// the store makes charged to `meter`.
     fn run(&self, meter: super::graph::CellMeter) -> Result<Vec<(u32, Option<Ty>)>, ir::Refusal> {
         use super::solve::{solve_system, Solver, System};
         let cfg = super::graph::SolveConfig { rules: self.rules, ..Default::default() };
@@ -1196,12 +1199,10 @@ impl SysKey {
                 labels.insert(i, if *aux { format!("aux{i}") } else { format!("frame{i}") });
                 sys.eqs.insert(i, lower.term(t));
             }
-            for (id, t) in &self.extra {
-                sys.unknowns.push(*id);
-                sys.eqs.insert(*id, lower.term(t));
+            if lower.refused {
+                return Err(ir::Refusal::Refused("a value with no spelling".into()));
             }
         }
-        sys.unknowns.sort();
         let mut solver = Solver::new(&mut store);
         solver.labels = labels;
         let sol = solve_system(&mut solver, &sys, None);
@@ -1210,7 +1211,9 @@ impl SysKey {
             return Err(ir::Refusal::Spent);
         }
         // Each equation is asked, then every unknown printed as the value
-        // of its own root (what names a def of a recursion it is).
+        // of its own root (what names a def of a recursion it is). The asks
+        // print first, as the lab's runner prints them, so where a print
+        // budget cuts lands alike.
         let n = self.eqs.len();
         let root = |x: u32| sol.get(&x).copied().unwrap_or(store.unknown);
         let mut roots: Vec<N> = (0..n as u32).map(root).collect();
@@ -1325,6 +1328,9 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
             Some(v) => lower.closed(v),
             None => lower.store.novalue,
         };
+        if lower.refused {
+            return None;
+        }
         (bn, vn)
     };
     let n = store.extend(bn, path, vn);
@@ -1387,7 +1393,7 @@ fn agreed_name(of: &[u32], eqs: &[Equation<'_>], names: &dyn Fn(u32) -> Option<D
 }
 
 pub fn solve_frames_named(eqs: &[Equation<'_>], rules: LangRules, names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
-    let key = crate::util::ghost_stats::timed("solver.document", || SysKey::of(eqs, rules))?;
+    let key = crate::util::ghost_stats::timed("solver.key", || SysKey::of(eqs, rules))?;
     if crate::util::ghost_stats::enabled() {
         // the same system solved again (a memo the queries miss)
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1471,7 +1477,7 @@ mod solve_memo {
     }
 
     pub(super) fn solved(equations: usize, k: &SysKey, solve: impl FnOnce() -> Result<Vec<(u32, Option<Ty>)>, Unspelled>) -> Result<Every, Unspelled> {
-        let Some(m) = memo().filter(|_| equations >= MIN_EQUATIONS) else { return solve().map(Arc::new) };
+        let Some(m) = memo().filter(|_| equations >= MIN_EQUATIONS && !k.holds_lazy()) else { return solve().map(Arc::new) };
         let hit = m.lock().unwrap_or_else(|e| e.into_inner()).solved.get(k).cloned();
         if let Some((e, _)) = hit.filter(|(_, bytes)| replay(*bytes)) {
             crate::util::ghost_stats::count("solver.memo.hit");
@@ -1571,6 +1577,8 @@ pub enum Compared {
     Wider,
     Narrower,
     Apart,
+    /// One side has no spelling in the solver's types.
+    Unspelled,
 }
 
 /// `a` against `b`: `Wider` when `a` sits above `b`.
@@ -1578,7 +1586,11 @@ pub fn compare(a: &InferredType, b: &InferredType) -> Compared {
     let mut s = super::graph::Store::new();
     let (x, y) = {
         let mut lower = Lower::new(&mut s);
-        (lower.closed(a), lower.closed(b))
+        let xy = (lower.closed(a), lower.closed(b));
+        if lower.refused {
+            return Compared::Unspelled;
+        }
+        xy
     };
     match (s.le(x, y), s.le(y, x)) {
         (true, true) => Compared::Same,
