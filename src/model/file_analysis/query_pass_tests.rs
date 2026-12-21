@@ -170,6 +170,27 @@ fn a_foreach_list_runs_before_the_loop_whichever_question_comes_first() {
     assert_eq!(shared["answers"], control["answers"]);
 }
 
+/// A join's value after a statement reads the point its question is asked
+/// at, which the key of a question about a join does not hold: an answer
+/// read at one point is never served to another (HTTP::Tiny's header loop,
+/// `$val or die(...)`, answered `Never` for every point once one had).
+#[test]
+fn an_answer_read_at_a_point_is_not_served_at_another() {
+    let src = "package T;\nsub headers { my ($self, $headers) = @_; my $val;\n\
+               while () { my $line = $self->readline;\n\
+               if ($line =~ /\\A(\\w+):(.*)/) { $val = \\($headers->{$1} = $2); }\n\
+               elsif ($line =~ /\\A\\s+(.*)/) { $val\n or die(\"continuation\");\n\
+               next unless length $1; $$val .= $1; }\n\
+               else { last } }\nreturn $headers }\n1;\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    let shared = fa.equivalence_dump();
+    let control = crate::model::witnesses::without_fold_memo(|| fa.equivalence_dump());
+    assert_eq!(shared["answers"], control["answers"]);
+}
+
 /// The test that ends a `foreach` runs past its list, so the value past the
 /// loop is every pass's, not the value entering it: a loop's pushes
 /// repeat, one push outside a loop does not.
