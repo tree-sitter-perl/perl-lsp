@@ -709,14 +709,11 @@ impl<'a> Builder<'a> {
         // (`mark_method_invocants`): whether the package is a class
         // (a later `bless` or `use parent` decides it), and whether the
         // sub is a plain helper, called only as a function.
-        let mut method_or_helper = false;
+        let mut name_says_invocant = false;
         if let Some(first) = params.first_mut() {
-            let name_says_invocant =
-                crate::model::conventions::is_conventional_invocant_name(&first.name);
+            name_says_invocant = crate::model::conventions::is_conventional_invocant_name(&first.name);
             if is_method || name_says_invocant {
                 first.is_invocant = true;
-            } else if first.name.starts_with('$') {
-                method_or_helper = true;
             }
         }
 
@@ -788,14 +785,18 @@ impl<'a> Builder<'a> {
             }
         }
 
-        // Detect first-param-is-self pattern
-        self.detect_first_param_type(&params, node, package.clone());
-        if let (true, Some(package)) = (method_or_helper, package) {
+        // `method` supplies its invocant; any other sub's first argument is
+        // one only when the sub is called as a method, which is guessed
+        // post-walk and decided where it is read (`guess_invocants`).
+        if is_method {
+            self.detect_first_param_type(&params, node, package.clone());
+        } else if let Some(package) = package {
             self.method_or_helper_subs.push(MethodOrHelperSub {
                 sub_id,
                 scope: self.current_scope(),
                 span: node_to_span(node),
                 package,
+                named_invocant: name_says_invocant,
             });
         }
 
@@ -1479,15 +1480,17 @@ impl<'a> Builder<'a> {
 
         if let Some(pkg) = package {
             let (scope, span) = (self.current_scope(), node_to_span(node));
-            self.push_invocant_type(&invocant, pkg, scope, span);
+            self.push_invocant_type(&invocant, pkg, scope, span, None);
         }
     }
 
     /// Type `invocant` (and the head of `@_`'s window) as the class the sub
     /// at `span` is called on. Nothing states it, so it is also an assumed
     /// bound on the parameter: a guard there tests what a caller passed,
-    /// never the guess (docs/adr/declared-bounds.md §Assumed bounds).
-    pub(super) fn push_invocant_type(&mut self, invocant: &ParamInfo, pkg: String, scope: ScopeId, span: Span) {
+    /// never the guess (docs/adr/declared-bounds.md §Assumed bounds). Under
+    /// a `guess`, the value holds only where the body reads as a method
+    /// (`Question::ReadsAsMethod`).
+    pub(super) fn push_invocant_type(&mut self, invocant: &ParamInfo, pkg: String, scope: ScopeId, span: Span, guess: Option<&InvocantGuess>) {
         use crate::model::witnesses::{BoundType, Evidence, Extent, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let head = InferredType::FirstParam { package: pkg };
         // Anchored at the invocant's binding token: the declaration's
@@ -1496,21 +1499,40 @@ impl<'a> Builder<'a> {
             .binding_site
             .map(|p| Span { start: p, end: p })
             .unwrap_or(span);
-        self.push_type_constraint(TypeConstraint {
-            variable: invocant.name.clone(),
-            scope,
-            constraint_span: at,
-            inferred_type: head.clone(),
-        });
+        let value = WitnessPayload::InferredType(head.clone());
+        self.push_value_witness(invocant.name.clone(), scope, at.start, super::infra::guessed(value, None, guess));
         self.push_witness(Witness {
             attachment: WitnessAttachment::Variable { name: invocant.name.clone(), scope },
             source: WitnessSource::Builder("assumed_invocant".into()),
-            payload: WitnessPayload::Bound { ty: BoundType::Type(head.clone()), evidence: Evidence::Assumed, extent: Extent::Entry },
+            payload: super::infra::guessed(
+                WitnessPayload::Bound { ty: BoundType::Type(head.clone()), evidence: Evidence::Assumed, extent: Extent::Entry },
+                None,
+                guess,
+            ),
             span: Span { start: at.start, end: at.start },
         });
         // `@_`'s argument window for this scope, headed by the same
         // invocant, laid after the walk with the scopes that have none.
-        self.arg_window_seeds.push((scope, span, vec![head]));
+        self.arg_window_seeds.push((scope, span, vec![head], guess.cloned()));
+    }
+
+    /// The guess that `scope`'s sub, in `package`, is a method: its first
+    /// argument, held from entry by its named parameter (if any) and by
+    /// `$_[0]` until the first `shift`.
+    pub(super) fn invocant_guess(&self, package: &str, scope: ScopeId, param: Option<&ParamInfo>, said: InvocantSaid) -> InvocantGuess {
+        use crate::model::file_analysis::{Binding, EntryHolder, PathStep, Place, Slot, Slots};
+        let entry = self.scopes[scope.0 as usize].span.start;
+        let shifted = self.arg_head_consumes.iter().filter(|(s, ..)| *s == scope).map(|(_, at, _)| *at).min();
+        let mut holders = vec![EntryHolder {
+            place: Place { root: Binding::Arguments(scope), path: vec![PathStep::Array(Slots::One(Slot::Const(0)))] },
+            from: entry,
+            until: shifted,
+        }];
+        if let Some(p) = param.filter(|p| p.name.starts_with('$')) {
+            let site = p.binding_site.unwrap_or(entry);
+            holders.push(EntryHolder { place: Place::variable(self.binding_of(&p.name, site, scope).0), from: site, until: None });
+        }
+        InvocantGuess { package: package.to_string(), holders, said }
     }
 
     /// Whether `pkg`'s sub `name` is a plain function, which is what decides
@@ -1532,32 +1554,46 @@ impl<'a> Builder<'a> {
             .collect()
     }
 
-    /// Post-walk: a sub whose first parameter only the package convention
-    /// calls the invocant is a method when its package is a class
-    /// (`PackageFacts::is_class`, the rule `@_`'s head uses) and it is not
-    /// a plain helper.
-    pub(super) fn mark_method_invocants(&mut self) {
+    /// Post-walk: every named sub of a package guesses that its first
+    /// argument is its invocant, with what the file says of how it is
+    /// called (`InvocantSaid`); the read decides, with the index and the
+    /// sub's body (`Question::ReadsAsMethod`).
+    // TODO(invocant-display-query): `ParamInfo::is_invocant` (signature
+    // help, completion, outline, inlay hints, the `RECEIVER` flag, a
+    // hash-key input's slot) is still set here from this file's facts.
+    // Rule: those readers ask the same `ReadsAsMethod` question.
+    pub(super) fn guess_invocants(&mut self) {
         let pending = std::mem::take(&mut self.method_or_helper_subs);
-        let mut settled = Vec::new();
+        let mut guessed = Vec::new();
         {
             let facts = self.package_facts();
             let method_names = self.method_call_names();
             for c in pending {
                 let name = &self.symbols[c.sub_id.0 as usize].name;
                 let class_pkg = facts.get(&c.package).is_some_and(PackageFacts::is_class);
-                if class_pkg && !self.is_plain_helper(&c.package, name, &method_names) {
-                    settled.push(c);
-                }
+                // A name that says invocant is taken at its word, as a
+                // `$self` called as a function still names one.
+                let said = if c.named_invocant {
+                    InvocantSaid::Name
+                } else if self.is_plain_helper(&c.package, name, &method_names) {
+                    InvocantSaid::Function
+                } else {
+                    InvocantSaid::Unsaid { local_class: class_pkg }
+                };
+                guessed.push((c, said));
             }
         }
-        for c in settled {
+        for (c, said) in guessed {
             let SymbolDetail::Sub { params, .. } = &mut self.symbols[c.sub_id.0 as usize].detail else {
                 continue;
             };
-            let Some(first) = params.first_mut() else { continue };
-            first.is_invocant = true;
+            // With no named first parameter the window alone holds the
+            // argument, guessed with the scopes that have none.
+            let Some(first) = params.first_mut().filter(|p| p.name.starts_with('$')) else { continue };
+            first.is_invocant = matches!(said, InvocantSaid::Name | InvocantSaid::Unsaid { local_class: true });
             let invocant = first.clone();
-            self.push_invocant_type(&invocant, c.package, c.scope, c.span);
+            let guess = self.invocant_guess(&c.package, c.scope, Some(&invocant), said);
+            self.push_invocant_type(&invocant, c.package, c.scope, c.span, Some(&guess));
         }
     }
 
