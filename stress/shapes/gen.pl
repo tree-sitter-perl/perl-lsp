@@ -118,6 +118,26 @@ for my $n (2, 3, 60) {
     emit('SharedLexical', $out);
 }
 
+# The same file lexical read in arms (49_SSCam.pm's opcode parsers): each of
+# K subs reads M parts of it in each of A if/elsif arms. A read through a
+# level vivifies that level, so every reading sub writes the lexical too and
+# every read sits on the cycle through all K subs; a read the work budget
+# cuts is walked again by the next one.
+{
+    my ($k, $arms, $m) = (20, 3, 5);
+    my $out = "my %own;\nsub load { my (\$j) = \@_; \$own{T} = decode_json(\$j); }\n";
+    for my $i (1 .. $k) {
+        $out .= "sub p$i { my (\$h) = \@_;\n";
+        for my $a (1 .. $arms) {
+            $out .= '    ' . ($a == 1 ? 'if' : 'elsif') . " (\$h->{op} == $a) {\n";
+            $out .= "        my \$v$_ = \$own{T}{data}{k${i}_$_};\n" for 1 .. $m;
+            $out .= "    }\n";
+        }
+        $out .= "}\n";
+    }
+    emit('SharedLexicalArms', $out);
+}
+
 # One variable handed to N calls with a use of it after each: every read
 # past a write must find its window, its markers and its uses from the
 # variable's order, not by walking each of its N facts.
