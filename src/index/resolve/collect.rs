@@ -390,7 +390,8 @@ pub(super) fn names_visible_macro(
 ) -> bool {
     origin.names_macro_def(name, None)
         || idx.is_some_and(|i| {
-            i.def_candidates(name)
+            // Any name comes here, so a miss lands nothing.
+            crate::index::module_index::held_only(|| i.def_candidates(name))
                 .iter()
                 .any(|c| c.analysis.names_macro_def(name, None))
         })

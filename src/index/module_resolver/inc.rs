@@ -142,7 +142,7 @@ pub(crate) fn land_file(
 /// asked when it first landed), the stored ones, and, under
 /// `PERL_LSP_EAGER_DEPS` only, the classes the landed files' callables
 /// return (`Surface::returned_classes`). Otherwise a returned class is asked
-/// by the read that reaches it (`ModuleIndex::settled`).
+/// by the read that reaches it (`ModuleIndex::get_cached`).
 #[derive(Default)]
 pub(crate) struct Landing {
     pub(crate) whole: Option<Providers>,

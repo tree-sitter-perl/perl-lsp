@@ -487,14 +487,14 @@ impl DiagCtx {
                     let _session =
                         crate::model::witnesses::ResolutionSession::enter_with_receivers(&*idx);
                     // A class a lint reaches that nobody holds is asked
-                    // here; the refresh after it lands republishes.
-                    idx.collect_pending(|| match open_docs.enrich_open(&uri, &*idx) {
+                    // and waited for here (a blocking-pool thread), so a
+                    // hint no landing would take back is all that publishes.
+                    idx.waiting(|| match open_docs.enrich_open(&uri, &*idx) {
                         Some(analysis) => {
                             symbols::collect_diagnostics(&analysis, &idx, options)
                         }
                         None => vec![],
                     })
-                    .0
                 })
                 .await
                 .unwrap_or_default()
@@ -613,7 +613,7 @@ pub(super) fn refresh_open_diagnostics(
             // `publish_diagnostics`).
             let _session =
                 crate::model::witnesses::ResolutionSession::enter_with_receivers(module_index);
-            let (diagnostics, _) = module_index.collect_pending(|| {
+            let diagnostics = module_index.waiting(|| {
                 open_docs
                     .enrich_open(&uri, module_index)
                     .map(|analysis| symbols::collect_diagnostics(&analysis, module_index, options))
