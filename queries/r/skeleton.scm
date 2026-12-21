@@ -111,3 +111,15 @@
 (subset2
   function: (_) @drill.base
   arguments: (arguments . (argument value: [(float) (integer)] @drill.ordinal) .)) @expr.drill
+; Any other `[[` key drills nothing on a read; written, it may be any entry.
+((subset2
+  function: (_) @drill.base
+  arguments: (arguments . (argument value: (_) @drill.computed) .)) @expr.drill
+ (#not-is-kind? @drill.computed string float integer))
+
+; ---- part writes: `x$k <- v`, `x[["k"]] <- v` write the part named ----
+; R copies a value on pass and assignment, so nothing hands one on.
+(binary_operator
+  lhs: [(extract_operator) (subset2)] @flow.place
+  ["<-" "="]
+  rhs: (_) @flow.source) @flow.assign

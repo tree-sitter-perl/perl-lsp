@@ -1037,6 +1037,17 @@ pub enum WriteKey {
     Shift,
     /// The last slot taken off (`pop @a`).
     Pop,
+    /// A key or index the write computes where the subscript does not say
+    /// which kind of container it writes (`$a[$k] = v`, `xs[i] = v`): a
+    /// computed key on a map, a computed index on a list.
+    AnyEntry,
+}
+
+impl KeyWrite {
+    /// The write hands the value on rather than writing a part of it.
+    pub fn escapes(&self) -> bool {
+        self.key == WriteKey::Unknown && self.path.is_empty()
+    }
 }
 
 impl WriteKey {

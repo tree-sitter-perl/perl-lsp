@@ -448,6 +448,40 @@
 (subscript
   value: (_) @drill.base
   subscript: [(integer) @drill.index (unary_operator operator: "-" argument: (integer)) @drill.index]) @expr.drill
+; Any other key or index drills nothing on a read; written, it may be any
+; entry. A slice is no entry.
+((subscript value: (_) @drill.base subscript: (_) @drill.computed) @expr.drill
+ (#not-is-kind? @drill.computed string integer unary_operator slice))
+
+; ---- list edits at an end: `xs.append(v)`, `xs.pop()`, `xs.pop(0)` ----
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list . (_) @edit.value .)) @edit.append
+ (#eq? @_m "append"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list) @_args) @edit.pop
+ (#eq? @_m "pop")
+ (#eq? @_args "()"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list . (integer) @_i .)) @edit.shift
+ (#eq? @_m "pop")
+ (#eq? @_i "0"))
+; TODO(list-edit-calls): `extend`, `insert`, `update`, `setdefault`,
+; `clear` and a `pop` past the first slot reshape what they are called on;
+; until the operations layer of the array-types stack states each one's
+; delta, they leave it as it was.
+
+; ---- escapes: a value is handed on by reference wherever it is passed,
+; aliased, stored or returned ----
+(argument_list (identifier) @flow.escape)
+(keyword_argument value: (identifier) @flow.escape)
+(assignment right: (identifier) @flow.escape)
+(return_statement (identifier) @flow.escape)
+(yield (identifier) @flow.escape)
+([(list) (tuple) (set)] (identifier) @flow.escape)
+(pair value: (identifier) @flow.escape)
 
 ; Guard narrowing. An atom states what a test proves of its subject, a
 ; name or a member (`self.x`): `isinstance(x, Foo)` that it is the class

@@ -4,6 +4,7 @@
 //! provenance tier above them.
 
 use super::*;
+use crate::model::file_analysis::WriteKey;
 use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
 use std::collections::{BTreeMap, HashMap};
 
@@ -125,6 +126,20 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 }),
                 span,
             ));
+        }
+        Capture::Flow(FlowCap::Escape) => {
+            // Whoever the value is handed to may write any key of it, from
+            // here on.
+            out.key_writes.push(crate::model::file_analysis::KeyWrite {
+                var_text: (pack.shape_name)(&e.text),
+                key: WriteKey::Unknown,
+                path: Vec::new(),
+                scope: cur_scope,
+                span: Span { start: e.start, end: e.start },
+                rhs_span: None,
+                rhs_slot: None,
+                replaces: false,
+            });
         }
         Capture::Receiver => {
             let expr = expr_on(ad, &mut st.minted, out, e);
@@ -775,7 +790,47 @@ pub(super) fn finish(st: &mut ExtractState) {
     fn refs_on<'a>(ad: &'a Adorned, minted: &'a [Minted], token: usize) -> impl Iterator<Item = usize> + 'a {
         ad.on_ixs(&ad.events()[token]).filter_map(|i| minted[i].ref_row)
     }
+    // A write to a part of a value is a delta on the place it goes
+    // through: a variable's, once its binding is known, or a member's
+    // slot, whose object only a reader can type.
+    let values = st.pack.member_spaces.values;
+    let part = |st_minted: &[Minted], out: &mut SkeletonAnalysis, at: &Event, tail: Option<WriteKey>, lands: Point, value: Option<Span>, replaces: bool| {
+        let Some((root, mut hops)) = part_path(ad, st_minted, at) else { return };
+        hops.extend(tail);
+        let Some((key, path)) = hops.split_first() else { return };
+        let (key, path) = (key.clone(), path.to_vec());
+        match root {
+            PartRoot::Var(row) => {
+                let read = &out.var_reads[row];
+                out.key_writes.push(crate::model::file_analysis::KeyWrite {
+                    var_text: read.name.clone(),
+                    key,
+                    path,
+                    scope: read.scope,
+                    span: Span { start: lands, end: lands },
+                    rhs_span: value,
+                    rhs_slot: None,
+                    replaces,
+                });
+            }
+            PartRoot::Member(receiver, member) => {
+                let hops = std::iter::once(key).chain(path).collect();
+                let value = value.map(|s| crate::model::witnesses::WrittenValue { expr: WitnessAttachment::Expr(s), slot: None });
+                out.witnesses.push(skeleton_witness(
+                    WitnessAttachment::SlotWrites { space: values, name: member },
+                    "mutation_extension",
+                    WitnessPayload::SlotWrite {
+                        receiver: WitnessAttachment::Expr(receiver),
+                        value: crate::model::witnesses::SlotValue::Extends(crate::model::witnesses::KeyExtension { hops, value, replaces }),
+                    },
+                    Span { start: lands, end: lands },
+                ));
+            }
+        }
+    };
     for place in ad.by_match().filter(|e| e.cap == Capture::Flow(FlowCap::Place)) {
+        let value = ad.in_match(place.match_id, Capture::Flow(FlowCap::Source)).map(Event::span);
+        part(&st.minted, out, place, None, written_at(ad, place).0, value, value.is_some());
         if !ad.on_ixs(place).any(|i| st.minted[i].projects.is_some()) {
             continue;
         }
@@ -804,6 +859,27 @@ pub(super) fn finish(st: &mut ExtractState) {
                 place: expr,
             });
         }
+    }
+    // A call editing a list at an end: each value appended, in order, or
+    // the slot taken off.
+    for list in ad.by_match().filter(|e| e.cap == Capture::Edit(EditCap::List)) {
+        let mid = list.match_id;
+        let found = [EditCap::Append, EditCap::Shift, EditCap::Pop]
+            .into_iter()
+            .find_map(|k| ad.in_match(mid, Capture::Edit(k)).map(|c| (k, c.end)));
+        let Some((call, lands)) = found else { continue };
+        let (tail, value) = match call {
+            EditCap::Append => {
+                let Some(v) = ad.in_match(mid, Capture::Edit(EditCap::Value)) else { continue };
+                (WriteKey::Append, Some(v.span()))
+            }
+            EditCap::Shift => (WriteKey::Shift, None),
+            _ => (WriteKey::Pop, None),
+        };
+        // Each value lands where it is read, so two appended by one call
+        // stand in order.
+        let lands = value.map_or(lands, |v| v.end);
+        part(&st.minted, out, list, Some(tail), lands, value, true);
     }
     for init in ad.by_match().filter(|e| e.cap == Capture::Flow(FlowCap::Init)) {
         // A write that only fills an empty member.
@@ -853,6 +929,56 @@ pub(super) fn finish(st: &mut ExtractState) {
         }
         out.flow_edges.push(fe);
     }
+}
+
+/// What a written part goes through: a variable's read, or a member of the
+/// object a receiver holds.
+enum PartRoot {
+    Var(usize),
+    Member(Span, String),
+}
+
+/// The variable or member a write to a part of a value goes through, and the
+/// hops from it down to the part, outermost first: `$a['x'][] = v` is `$a`
+/// with `x` then an append. A part no subscript names (a call's result, a
+/// literal) is none.
+fn part_path(ad: &Adorned, minted: &[Minted], at: &Event) -> Option<(PartRoot, Vec<WriteKey>)> {
+    let mut hops = Vec::new();
+    let mut at = at;
+    while let Some((hop, base)) = ad.on(at).filter(|d| d.cap == Capture::Expr(ExprCap::Drill)).find_map(|d| {
+        let part = |cap: DrillCap| ad.in_match(d.match_id, Capture::Drill(cap));
+        let hop = if let Some(k) = part(DrillCap::Key) {
+            WriteKey::Hash(k.text.clone())
+        } else if let Some(i) = part(DrillCap::Index) {
+            WriteKey::Index(i.text.trim().parse::<i32>().ok()?)
+        } else if let Some(i) = part(DrillCap::Ordinal) {
+            WriteKey::Index(i.text.trim().parse::<i32>().ok().filter(|&n| n >= 1)? - 1)
+        } else if part(DrillCap::Computed).is_some() {
+            WriteKey::AnyEntry
+        } else if part(DrillCap::Append).is_some() {
+            WriteKey::Append
+        } else {
+            return None;
+        };
+        Some((hop, part(DrillCap::Base)?))
+    }) {
+        hops.push(hop);
+        at = base;
+    }
+    hops.reverse();
+    let var = ad.on_ixs(at).find_map(|i| {
+        let e = &ad.events()[i];
+        (e.cap == Capture::Expr(ExprCap::ReadVar)).then_some(())?;
+        minted[ad.in_match_ix(e.match_id, Capture::Expr(ExprCap::ReadVarName)).unwrap_or(i)].var_read
+    });
+    let root = match var {
+        Some(row) => PartRoot::Var(row),
+        None => {
+            let read = ad.on_ixs(at).filter_map(|i| minted[i].projects.as_deref()).last()?;
+            PartRoot::Member(read.receiver, read.member.clone())
+        }
+    };
+    Some((root, hops))
 }
 
 /// The span whose witness is match `mid`'s inflowing value: its

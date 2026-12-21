@@ -132,7 +132,7 @@ pub(super) fn extend_in_place(
             let k = match first {
                 WriteKey::Hash(k) => k,
                 // A computed key may be any key, or a new one.
-                WriteKey::AnyKey if rest.is_empty() => {
+                WriteKey::AnyKey | WriteKey::AnyEntry if rest.is_empty() => {
                     for (_, v) in keys.to_mut().iter_mut() {
                         if let Some(held) = v {
                             *held = Held::new(any(&held.open()));
@@ -168,6 +168,21 @@ pub(super) fn extend_in_place(
             inner.edit(|inner| extend_in_place(inner, rest, vtype, replaces, order))
         }
         InferredType::Sequence(seq) => {
+            // Where a list is a map, a key names one of its positions or
+            // makes it a map with that key.
+            if let (WriteKey::Hash(k), true) = (first, order.holds(crate::model::file_analysis::Subsumption::ListIntoMap)) {
+                return match k.parse::<i32>() {
+                    Ok(i) if i >= 0 => {
+                        let hops: Vec<WriteKey> = std::iter::once(WriteKey::Index(i)).chain(rest.iter().cloned()).collect();
+                        extend_in_place(shape, &hops, vtype, replaces, order)
+                    }
+                    _ => {
+                        *shape = seq.as_keyed(order);
+                        extend_in_place(shape, hops, vtype, replaces, order);
+                        true
+                    }
+                };
+            }
             if !rest.is_empty() {
                 // A write below a slot: only a slot whose position is known.
                 let WriteKey::Index(i) = first else { return false };
@@ -253,9 +268,26 @@ pub(super) fn extend_in_place(
                         _ => join_into_unknown_positions(seq, vtype, order, false),
                     }
                 }
-                WriteKey::AnyIndex => join_into_unknown_positions(seq, vtype, order, true),
+                WriteKey::AnyIndex | WriteKey::AnyEntry => join_into_unknown_positions(seq, vtype, order, true),
                 WriteKey::Hash(_) | WriteKey::AnyKey | WriteKey::Unknown => false,
             }
+        }
+        // A write lands on whichever value the place holds: each arm grows.
+        InferredType::Open(inner) => extend_in_place(inner, hops, vtype, replaces, order),
+        InferredType::Union(arms) => {
+            let mut changed = false;
+            let grown: Vec<InferredType> = arms
+                .iter()
+                .map(|arm| {
+                    let mut arm = arm.clone();
+                    changed |= extend_in_place(&mut arm, hops, vtype, replaces, order);
+                    arm
+                })
+                .collect();
+            if changed {
+                *shape = crate::model::file_analysis::join_all(&grown, order).unwrap_or(InferredType::Unknown);
+            }
+            changed
         }
         _ => false,
     }
@@ -332,7 +364,8 @@ pub(super) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
             ListForm::Ref,
             &crate::model::file_analysis::Unordered,
         ))),
-        WriteKey::Index(_) | WriteKey::Unknown | WriteKey::Shift | WriteKey::Pop => None,
+        // A computed subscript names no kind of container.
+        WriteKey::Index(_) | WriteKey::Unknown | WriteKey::Shift | WriteKey::Pop | WriteKey::AnyEntry => None,
     }
 }
 
