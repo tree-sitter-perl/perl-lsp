@@ -163,6 +163,12 @@ impl<'a> Builder<'a> {
             Kind::HashElementExpression => self.visit_hash_element(node),
             Kind::SliceExpression | Kind::KeyvalExpression => {
                 self.visit_hash_slice(node);
+                // A slice through a reference (`$h{n}->@{qw(a b)}`) makes it.
+                if let Some(b) = node.field(Field::Hashref) {
+                    self.lay_vivify(b, crate::model::witnesses::RefRep::Hash, node);
+                } else if let Some(b) = node.field(Field::Arrayref) {
+                    self.lay_vivify(b, crate::model::witnesses::RefRep::Array, node);
+                }
                 self.queue_children(node);
             }
 

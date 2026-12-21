@@ -1337,6 +1337,18 @@ pub(crate) fn element_deref_base(node: Node) -> Option<Node> {
     access_base(node).and_then(|(base, through_ref)| through_ref.then_some(base))
 }
 
+/// How many element accesses stack from `node` down to the variable or
+/// value they subscript (`$h{a}{b}` is 2).
+pub(crate) fn element_chain_depth(node: Node) -> usize {
+    let mut n = node;
+    let mut depth = 1;
+    while let Some((c, _)) = access_base(n).filter(|(c, _)| matches!(c.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression)) {
+        depth += 1;
+        n = c;
+    }
+    depth
+}
+
 /// The operand an element or slice access subscripts: the named container
 /// (`%h` of `$h{k}`) or the expression holding the reference (`$x` of
 /// `$x->[0]`).

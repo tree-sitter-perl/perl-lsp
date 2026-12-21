@@ -476,7 +476,6 @@ impl<'t> ControlRoles<'t> {
 /// `Block`: inside the block, the block has, by construction, run.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ArmBound {
-    #[cfg(test)]
     Sub,
     Block,
 }

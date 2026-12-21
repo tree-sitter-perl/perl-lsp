@@ -454,6 +454,9 @@ pub enum Hop {
     Clear,
     /// a WriteKey the lab does not lay (counted): the write says nothing new
     Other(String),
+    /// `WriteKey::Admits`: the place becomes what a use of it admits (last
+    /// on the path)
+    Admits(Needs),
     /// `replaces: true` (an assignment, delete, undef): last on the path
     Replaces,
     /// `X = B | X ++ v` solved: `B ++ v*` (`append_on_head`)
@@ -3434,6 +3437,11 @@ impl Core {
                 let v = vt.unwrap_or(self.unknown);
                 one(Self::seq_arm(0, vec![Self::lslot(v)], 1, 0))
             }
+            // nothing there is what the use makes of undef
+            Hop::Admits(n) if rest.is_empty() => {
+                let made = self.admitted(&Val { abs: Abs::MaybeUndef, ..Val::default() }, *n);
+                (!made.arms.is_empty()).then_some(made)
+            }
             _ => None,
         }
     }
@@ -3447,6 +3455,11 @@ impl Core {
 
     fn write_val(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Val {
         let v = &*v.lazy_opened();
+        // the place is what a use of it as a reference leaves: what stands
+        // when it is that container, the empty one where nothing does
+        if let [Hop::Admits(n)] = hops {
+            return self.admitted(v, *n);
+        }
         if let (Some(x), [h @ (Hop::Append | Hop::Prepend | Hop::AppendStar | Hop::PrependStar | Hop::Insert)]) = (vt, hops) {
             return self.write_spliced(vals, v, h, x, replaces, site);
         }
@@ -3721,7 +3734,8 @@ impl Core {
                     Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Shift | Hop::Pop | Hop::Insert | Hop::AppendStar | Hop::PrependStar | Hop::ShiftStar | Hop::PopStar => return vec![a.clone()],
                     // anything else (a clear with hops below, a hop the lab does
                     // not lay) may change every key
-                    Hop::Clear | Hop::Replaces | Hop::Other(_) => {
+                    // `write_val` lays an `Admits` before it reaches an arm
+                    Hop::Clear | Hop::Replaces | Hop::Other(_) | Hop::Admits(_) => {
                         for (_, s) in keys.iter_mut() {
                             let h = self.hope;
                             *s = Slot { n: self.join(&[s.n, unk, h]) };
@@ -3765,7 +3779,7 @@ impl Core {
                         // arm goes on as it was, as a hash arm under a list write
                         Hop::Hash(_) | Hop::AnyKey => return vec![a.clone()],
                         // anything else with hops below may change any position
-                        Hop::Unknown | Hop::Other(_) | Hop::Shift | Hop::Pop | Hop::Insert | Hop::Clear | Hop::Replaces | Hop::AppendStar | Hop::PrependStar | Hop::ShiftStar | Hop::PopStar => {
+                        Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Shift | Hop::Pop | Hop::Insert | Hop::Clear | Hop::Replaces | Hop::AppendStar | Hop::PrependStar | Hop::ShiftStar | Hop::PopStar => {
                             return vec![self.join_unknown_positions(slots, r, sf, unk, true, form)];
                         }
                     };
@@ -3989,7 +4003,7 @@ impl Core {
                     Hop::AnyIndex => vec![self.join_unknown_positions(slots, r, sf, v, true, form)],
                     // a write nothing names may change any position, or
                     // land past the end (as on a hash: every key may change)
-                    Hop::Unknown | Hop::Other(_) | Hop::Replaces => vec![self.join_unknown_positions(slots, r, sf, unk, true, form)],
+                    Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Replaces => vec![self.join_unknown_positions(slots, r, sf, unk, true, form)],
                     // a key write on a list dies: the arm goes on as it was
                     Hop::Hash(_) | Hop::AnyKey => vec![a.clone()],
                 }

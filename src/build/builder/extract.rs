@@ -696,18 +696,127 @@ impl<'a> Builder<'a> {
             Some(ElementWrite::Reset) => self.record_key_write(elem, None, None, true, self.current_scope()),
             Some(ElementWrite::Plain | ElementWrite::Compound) => return false,
             None => {
-                // TODO(read-vivify): a read through a level vivifies it
-                // (`exists $h{n}{m}` makes `n` a hash). Rule: the read
-                // makes the level's container where nothing stands, as a
-                // write does. Laid as one untyped write per nested read it
-                // blew SharedLexical (stress/shapes) from 1.4 s past 60 s:
-                // every read of a shared lexical became a write every other
-                // sub's read folds. Owner: the solver thread.
+                self.record_read_vivify(elem);
                 self.record_element_copy_out(elem);
                 return false;
             }
         }
         true
+    }
+
+    /// A read through a level vivifies it (`exists $h{n}{m}` leaves `n` a
+    /// hash, `$x->[0]` leaves `$x` an array), laid at the outermost access:
+    /// the levels above it are the write's path. A write vivifies its own.
+    fn record_read_vivify(&mut self, elem: Node<'a>) {
+        use crate::model::witnesses::RefRep;
+        if crate::cst::is_element_access_base(self.syntax, elem) {
+            return;
+        }
+        let Some(level) = crate::cst::element_deref_base(elem) else { return };
+        let rep = match elem.kind_of() {
+            Kind::HashElementExpression => RefRep::Hash,
+            _ => RefRep::Array,
+        };
+        self.lay_vivify(level, rep, elem);
+    }
+
+    /// A deref that takes `operand` as a `rep` reference at `at` and makes
+    /// one where there is none: the place becomes what the use admits of it
+    /// (`WriteKey::Admits`), a container of the kind staying as it is.
+    /// Nothing under `no autovivification`, where the use may leave undef.
+    pub(super) fn lay_vivify(&mut self, operand: Node<'a>, rep: crate::model::witnesses::RefRep, at: Node<'a>) {
+        use crate::model::file_analysis::{hint_in, KeyWrite, LexicalHint, WriteKey};
+        use crate::model::witnesses::{UndefAtUse, UseNeeds};
+        let level = crate::cst::peel_groups(operand);
+        let point = at.start_position();
+        let scope = self.current_scope();
+        if self.vivify_off_at(scope, point) {
+            return;
+        }
+        let needs = UseNeeds { rep, strings: hint_in(&self.scopes, scope, point, LexicalHint::SymbolicRefs), undef: UndefAtUse::Vivifies, objects: true };
+        let (var_text, key, path) = if crate::cst::is_plain_scalar(level) {
+            let Ok(name) = level.utf8_text(self.source) else { return };
+            (name.to_string(), WriteKey::Admits(needs), Vec::new())
+        } else if matches!(level.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression) {
+            let ElementPlace::Variable { var_text, key, mut path, .. } = self.element_place(level) else { return };
+            // Past a second computed hop the place names no position.
+            if 1 + path.len() != crate::cst::element_chain_depth(level) {
+                return;
+            }
+            path.push(WriteKey::Admits(needs));
+            (var_text, key, path)
+        } else {
+            return;
+        };
+        // A vivify is idempotent: past one of the same place, with no write
+        // to the variable between, on every path that reaches this one, it
+        // changes nothing. Laid again, it would be one more write every read
+        // of a shared lexical folds (stress/shapes SharedLexical).
+        let sub = self.enclosing_sub_scope();
+        let mark_key = (var_text.clone(), key.clone(), path.clone());
+        if let Some(mark) = self.vivified.get(&mark_key) {
+            let within = mark.arm.map_or(true, |a| a.start <= point && point <= a.end);
+            if mark.sub == sub && within && !self.key_writes[mark.writes_at..].iter().any(|w| w.var_text == var_text) {
+                let len = self.key_writes.len();
+                if let Some(mark) = self.vivified.get_mut(&mark_key) {
+                    mark.writes_at = len;
+                }
+                return;
+            }
+        }
+        let arm = super::control::arm_around(self.syntax, self.control_roles(), at, super::control::ArmBound::Sub).map(node_to_span);
+        // An element access vivifies its level once its subscript is read
+        // (perl's op order): reads inside the access, and a rebind the
+        // access feeds (`$n = $n->[0]`), stand on either side of it.
+        let lands = [Field::Key, Field::Index].into_iter().find_map(|f| at.field(f)).map_or(level.end_position(), |s| s.end_position());
+        self.key_writes.push(KeyWrite {
+            var_text: var_text.clone(),
+            key,
+            path,
+            scope,
+            span: Span { start: lands, end: lands },
+            rhs: None,
+            rhs_slot: None,
+            replaces: false,
+            written_by: None,
+        });
+        self.vivified.insert(mark_key, VivifyMark { writes_at: self.key_writes.len(), arm, sub });
+        self.part_writes.push((level, var_text));
+    }
+
+    /// Whether a whole deref (`@{$h{n}}`, `$h{n}->%*`) makes the reference
+    /// it reads where there is none: where it is subscripted or sliced, or
+    /// taken as an lvalue (a `foreach` or `map` list, an assignment's
+    /// target, a reference taken, a sub's arguments, a builtin that writes
+    /// or walks the container). An rvalue read (`join ',', @{$h{n}}`) dies
+    /// instead. A list edit (`push @{$h{n}}, 1`) vivifies through its own
+    /// write.
+    pub(super) fn deref_vivifies(&self, deref: Node<'a>) -> bool {
+        if matches!(
+            deref.kind_of(),
+            Kind::ContainerVariable | Kind::SliceContainerVariable | Kind::KeyvalContainerVariable | Kind::Arraylen | Kind::ArraylenDerefExpression
+        ) {
+            return true;
+        }
+        let Some(mut p) = self.syntax.parent(deref) else { return false };
+        let mut held = deref;
+        if crate::cst::is_list_literal(p) {
+            held = p;
+            match self.syntax.parent(p) {
+                Some(up) => p = up,
+                None => return false,
+            }
+        }
+        match p.kind_of() {
+            Kind::ForStatement | Kind::PostfixForExpression | Kind::MapGrepExpression if p.field(Field::List) == Some(held) => true,
+            Kind::RefgenExpression => true,
+            Kind::AssignmentExpression if p.field(Field::Left) == Some(held) => true,
+            _ => match self.argument_of(deref) {
+                Some((_, pos, Some(name), _)) => crate::model::builtins::takes_its_container(name, pos),
+                Some((_, _, None, _)) => true,
+                None => false,
+            },
+        }
     }
 
     /// Whether `elem` is what a `delete` removes.
@@ -1743,6 +1852,16 @@ impl<'a> Builder<'a> {
 }
 
 /// What an element expression names (`Builder::element_place`).
+/// Where a vivify of a place was laid (`Builder::lay_vivify`): the writes
+/// recorded by then, the arm that holds it (`None`: its whole sub) and its
+/// sub. A vivify of the same place inside that arm and sub, with no write
+/// to the variable since, is the same write again.
+pub(super) struct VivifyMark {
+    pub(super) writes_at: usize,
+    pub(super) arm: Option<Span>,
+    pub(super) sub: Option<ScopeId>,
+}
+
 pub(super) enum ElementPlace {
     /// A place under a variable.
     Variable { var_text: String, key: crate::model::file_analysis::WriteKey, path: Vec<crate::model::file_analysis::WriteKey>, typed: bool },

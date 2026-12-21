@@ -652,6 +652,15 @@ pub(super) fn write_hop(h: &Value, other: &mut BTreeMap<String, u64>) -> Hop {
     if let Some(i) = h.get("Index").and_then(|i| i.as_i64()) {
         return Hop::Index(i);
     }
+    if let Some(a) = h.get("Admits") {
+        return match needs(a) {
+            Some(n) => Hop::Admits(n),
+            None => {
+                *other.entry(h.to_string()).or_default() += 1;
+                Hop::Other(h.to_string())
+            }
+        };
+    }
     match h.as_str() {
         Some("AnyKey") => Hop::AnyKey,
         Some("AnyIndex") => Hop::AnyIndex,
@@ -669,6 +678,25 @@ pub(super) fn write_hop(h: &Value, other: &mut BTreeMap<String, u64>) -> Hop {
     }
 }
 
+/// `types.rs::UseNeeds`, serde JSON.
+fn needs(a: &Value) -> Option<super::graph::Needs> {
+    use super::graph::{NeedRep, NeedUndef, Needs};
+    let rep = match a["rep"].as_str()? {
+        "Hash" => NeedRep::Hash,
+        "Array" => NeedRep::Array,
+        "Code" => NeedRep::Code,
+        _ => return None,
+    };
+    let undef = match a["undef"].as_str()? {
+        "Vivifies" => NeedUndef::Vivifies,
+        "Stays" => NeedUndef::Stays,
+        "Fails" => NeedUndef::Fails,
+        _ => return None,
+    };
+    let flag = |k: &str| a[k].as_bool().unwrap_or(false);
+    Some(Needs { rep, strings: flag("strings"), undef, objects: flag("objects") })
+}
+
 /// `types.rs::ProjectionStep`, serde JSON.
 fn proj_step(v: &Value) -> PStep {
     if let Some(k) = v.get("HashKey").and_then(|k| k.as_str()) {
@@ -681,21 +709,10 @@ fn proj_step(v: &Value) -> PStep {
         return PStep::Slot(i as u32);
     }
     if let Some(a) = v.get("Admits") {
-        use super::graph::{NeedRep, NeedUndef, Needs};
-        let rep = match a["rep"].as_str() {
-            Some("Hash") => NeedRep::Hash,
-            Some("Array") => NeedRep::Array,
-            Some("Code") => NeedRep::Code,
-            _ => return PStep::Other(v.to_string()),
+        return match needs(a) {
+            Some(n) => PStep::Admits(n),
+            None => PStep::Other(v.to_string()),
         };
-        let undef = match a["undef"].as_str() {
-            Some("Vivifies") => NeedUndef::Vivifies,
-            Some("Stays") => NeedUndef::Stays,
-            Some("Fails") => NeedUndef::Fails,
-            _ => return PStep::Other(v.to_string()),
-        };
-        let flag = |k: &str| a[k].as_bool().unwrap_or(false);
-        return PStep::Admits(Needs { rep, strings: flag("strings"), undef, objects: flag("objects") });
     }
     if let Some(r) = v.get("Reference") {
         return PStep::Reference(r.get("hash").and_then(|h| h.as_bool()).unwrap_or(false));
