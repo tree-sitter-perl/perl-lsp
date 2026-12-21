@@ -982,12 +982,7 @@ pub fn write_json() -> bool {
     let _ = write!(out, "{}}}\n}}\n", if cby.is_empty() { "" } else { "\n  " });
     drop(fc);
 
-    super::json_sink::write_if_requested_any(
-        "PERL_LSP_GHOST_JSON",
-        "PERL_LSP_GHOST_JSON_DIR",
-        "ghost",
-        &out,
-    )
+    super::json_sink::write_if_requested(super::json_sink::Sink::Ghost, &out)
 }
 
 /// Emit every live cache's report now. Wired to LSP shutdown (explicitly,

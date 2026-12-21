@@ -435,10 +435,7 @@ pub fn index_pack_language(
     // Heap-composition of the resident pack `FileAnalysis` set — the Slice-2
     // eviction target (`docs/adr/memory-slice-2-lru.md`). Env-gated, inert by
     // default, no query-path cost.
-    if std::env::var_os("PERL_LSP_HEAP_DUMP").is_some()
-        || std::env::var_os("PERL_LSP_HEAP_JSON").is_some()
-        || std::env::var_os("PERL_LSP_HEAP_JSON_DIR").is_some()
-    {
+    if std::env::var_os("PERL_LSP_HEAP_DUMP").is_some() || crate::util::json_sink::Sink::Heap.requested() {
         let mut agg = crate::model::file_analysis::HeapBreakdown::default();
         let mut hj = crate::model::file_analysis::HeapJson::new();
         index.for_each_registered_file(&mut |cached| {

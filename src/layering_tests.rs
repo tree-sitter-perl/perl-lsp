@@ -1510,15 +1510,17 @@ enum EnvRole {
 /// role it plays, and a read that goes away fails until its row does, so a
 /// kill switch cannot arrive as a one-line `env::var` nobody looks at.
 ///
-/// A read whose name is not a literal (a helper taking the name) is keyed by
-/// its file and argument; the names its callers pass are on the helper's row.
+/// The name must be a literal at the read: a helper that takes the name as a
+/// string would hide its callers' names from this list, so it takes a closed
+/// enum instead (`json_sink::Sink`) and matches each variant to a literal.
 #[test]
 fn env_reads_are_knobs_not_switches() {
     use EnvRole::*;
     const ALLOW: &[(&str, EnvRole, &str)] = &[
         ("PERL_LSP_RESOLVE_FUEL", Budget, "steps one query may take"),
         ("PERL_LSP_RESOLVE_BUDGET_MILLISECONDS", Budget, "wall time one query may take"),
-        ("lsp/cli/mod.rs: var", Budget, "PERL_LSP_QUERY_WORK / PERL_LSP_QUERY_BYTES, the CLI's query budgets"),
+        ("PERL_LSP_QUERY_WORK", Budget, "the CLI's query work budget"),
+        ("PERL_LSP_QUERY_BYTES", Budget, "the CLI's query byte budget"),
         ("PERL_LSP_MAX_RSS_MB", Budget, "watchdog bound"),
         ("PERL_LSP_MAX_SECONDS", Budget, "watchdog bound"),
         ("PERL_LSP_RHAI_MAX_OPS", Budget, "operations one plugin call may take"),
@@ -1544,8 +1546,10 @@ fn env_reads_are_knobs_not_switches() {
         ("PERL_LSP_GHOST_REEMIT_MILLISECONDS", Instrument, "how often counters re-print"),
         ("PERL_LSP_PROBES", Instrument, "probe counters"),
         ("PERL_LSP_GHOST_TRACE", Instrument, "counter trace"),
-        ("util/json_sink.rs: var", Instrument, "the *_JSON sink files its callers name"),
-        ("util/json_sink.rs: dir_var", Instrument, "the *_JSON_DIR sink directories its callers name"),
+        ("PERL_LSP_GHOST_JSON", Instrument, "counter sink file"),
+        ("PERL_LSP_GHOST_JSON_DIR", Instrument, "counter sink directory"),
+        ("PERL_LSP_TIMINGS_JSON", Instrument, "timings sink file"),
+        ("PERL_LSP_TIMINGS_JSON_DIR", Instrument, "timings sink directory"),
         ("PERL_LSP_HEAP_JSON", Instrument, "heap composition file"),
         ("PERL_LSP_HEAP_JSON_DIR", Instrument, "heap composition directory"),
         ("PERL_LSP_HEAP_DUMP", Instrument, "heap composition print"),
@@ -1563,7 +1567,7 @@ fn env_reads_are_knobs_not_switches() {
         ("XDG_CACHE_HOME", Host, "cache directory"),
         ("PATH", Host, "compiler discovery"),
         ("CC", Host, "compiler discovery"),
-        ("build/cpp_toolchain.rs: env_var", Host, "CC / CXX, compiler discovery"),
+        ("CXX", Host, "compiler discovery"),
         ("NEXTEST_EXECUTION_MODE", Host, "refuses to run tests outside nextest"),
         ("PERL_LSP_EQUIV_ASK_ORDER", PendingRuling, "reverses the order --equiv-dump asks in"),
         ("PERL_LSP_RENAME_SCOPE", PendingRuling, "picks the CLI rename scope"),
@@ -1574,6 +1578,7 @@ fn env_reads_are_knobs_not_switches() {
 
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut seen: HashMap<String, Vec<String>> = HashMap::new();
+    let mut out = Vec::new();
     for (path, _, _) in source_files() {
         let raw = fs::read_to_string(&path).expect("read source");
         let code = without_test_modules(&code_only(&raw));
@@ -1584,17 +1589,18 @@ fn env_reads_are_knobs_not_switches() {
                 from = at + needle.len();
                 // `code_only` keeps byte offsets, so the argument is read raw.
                 let arg = raw[from..].split(')').next().unwrap_or("").trim();
-                let key = match arg.strip_prefix('"').and_then(|a| a.strip_suffix('"')) {
-                    Some(name) => name.to_string(),
-                    None => format!("{rel}: {arg}"),
-                };
                 let line = raw[..at].lines().count();
-                seen.entry(key).or_default().push(format!("{rel}:{line}"));
+                match arg.strip_prefix('"').and_then(|a| a.strip_suffix('"')) {
+                    Some(name) => seen.entry(name.to_string()).or_default().push(format!("{rel}:{line}")),
+                    None => out.push(format!(
+                        "{rel}:{line} reads env var `{arg}`, which is not a literal name: \
+                         take a closed enum and match each variant to a literal read"
+                    )),
+                }
             }
         }
     }
 
-    let mut out = Vec::new();
     let mut keys: Vec<&String> = seen.keys().collect();
     keys.sort();
     for key in keys {

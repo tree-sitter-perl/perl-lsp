@@ -141,11 +141,11 @@ pub fn probe_full(
 /// then the conventional names in preference order. Returns the name to
 /// pass to `probe*` (resolution to an abs path happens inside).
 pub fn default_compiler(lang: Lang) -> Option<String> {
-    let (env_var, candidates): (&str, &[&str]) = match lang {
-        Lang::Cpp => ("CXX", &["c++", "clang++", "g++", "cc", "clang", "gcc"]),
-        Lang::C => ("CC", &["cc", "clang", "gcc"]),
+    let (driver, candidates): (_, &[&str]) = match lang {
+        Lang::Cpp => (std::env::var("CXX"), &["c++", "clang++", "g++", "cc", "clang", "gcc"]),
+        Lang::C => (std::env::var("CC"), &["cc", "clang", "gcc"]),
     };
-    if let Ok(v) = std::env::var(env_var) {
+    if let Ok(v) = driver {
         let v = v.trim();
         if !v.is_empty() {
             return Some(v.to_string());
