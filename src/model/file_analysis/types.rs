@@ -1278,10 +1278,11 @@ pub enum InferredType {
     /// some of a join's arms name. It dispatches, completes and hovers as
     /// the inner (`class_name`, `receiver_arms`), a `defined` guard strips it
     /// (`defined_part`), and only the opt-in `unchecked-index` /
-    /// `unchecked-key` lints read the mark. Joined with the inner it stays
-    /// `Hopefully`; joined with undef it is `Optional`, which says more.
-    /// Built only by [`join`] and the reads, so the inner is never `Open`,
-    /// `Optional`, `Undef`, `Unknown`, `Never` or another `Hopefully`
+    /// `unchecked-key` lints read the mark. Absence is a fact beside the
+    /// value, so the mark sits outermost over any inner, `Open`, `Optional`
+    /// and `Unknown` included, and no join takes it off ([`InferredType::hoped`];
+    /// `docs/adr/order-free-solver.md` §The lattice). The inner is never
+    /// `Never` or another `Hopefully`
     /// (`docs/adr/sequence-types.md` §Proven and hoped-for slots). Kept at
     /// the END for bincode variant-index stability.
     Hopefully(Box<InferredType>),
@@ -3832,13 +3833,9 @@ impl InferredType {
                 0 => join(&t, &T::Unknown, &Unordered),
                 _ => T::Open(Box::new(t)),
             }),
-            // A read of a part not proven present that nothing types reads
-            // untyped, unmarked (the registry's part read): so does one whose
-            // held value the rewrite found untyped.
-            T::Hopefully(t) => t.rewrite_in(rw).map(|t| match t {
-                T::Unknown => T::Unknown,
-                t => InferredType::hoped(t),
-            }),
+            // Absence is a fact beside the value (`hoped`): a held value the
+            // rewrite found untyped is still a part that may be missing.
+            T::Hopefully(t) => t.rewrite_in(rw).map(InferredType::hoped),
             T::TypeConstraintOf(Some(t)) => t
                 .rewrite_in(rw)
                 .map(|t| T::TypeConstraintOf(Some(Box::new(t)))),

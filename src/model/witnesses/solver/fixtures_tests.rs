@@ -488,3 +488,32 @@ fn a_self_store_through_a_guard_step_is_a_recursion() {
 fn an_escape_over_a_recursive_hash_settles() {
     check("escape-over-mu", 0)
 }
+
+/// A store whose meter runs out stops settling and answers nothing, at any
+/// cell it runs out on; one whose meter never refuses answers as unmetered.
+#[test]
+fn a_spent_meter_stops_the_store() {
+    let doc = load("clique4");
+    let whole = ir::every_json(&ir::run(&doc, None).unwrap());
+    let count = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    let c = count.clone();
+    let open = ir::run_metered(&doc, Box::new(move |_| {
+        c.set(c.get() + 1);
+        true
+    }))
+    .unwrap();
+    assert_eq!(ir::every_json(&open), whole);
+    let made = count.get();
+    assert!(made > 1);
+    for allowed in [0, 1, made / 2, made - 1] {
+        let mut left = allowed;
+        let meter: graph::CellMeter = Box::new(move |_| match left {
+            0 => false,
+            _ => {
+                left -= 1;
+                true
+            }
+        });
+        assert!(matches!(ir::run_metered(&doc, meter), Err(ir::Refusal::Spent)), "meter allowing {allowed} of {made} cells");
+    }
+}

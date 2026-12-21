@@ -1,6 +1,6 @@
 //! Load one `<n>.eq.json` (lab/IR.md), solve it, write its answers.
 
-use super::graph::Store;
+use super::graph::{CellMeter, Store};
 use super::solve::{solve_system, Rng, SolveStats, Solver, System};
 use super::term::{Members, ParseStats, Parser};
 use super::ty::Ty;
@@ -112,9 +112,42 @@ pub fn run(doc: &Value, seed: Option<u64>) -> Result<Outcome, String> {
     run_with(doc, seed, true)
 }
 
+/// Why a run gave no outcome.
+#[derive(Debug)]
+pub enum Refusal {
+    /// The system is not one the solver reads (its message).
+    Refused(String),
+    /// The store's meter ran out before the system settled.
+    Spent,
+}
+
+impl From<String> for Refusal {
+    fn from(m: String) -> Refusal {
+        Refusal::Refused(m)
+    }
+}
+
+impl From<&str> for Refusal {
+    fn from(m: &str) -> Refusal {
+        Refusal::Refused(m.to_string())
+    }
+}
+
 /// `every`: also print every unknown (the unknown-level order check and the
 /// out file). Off, only the asks print, as an editor would.
 pub fn run_with(doc: &Value, seed: Option<u64>, every: bool) -> Result<Outcome, String> {
+    run_in(doc, seed, every, None).map_err(|r| match r {
+        Refusal::Refused(m) => m,
+        Refusal::Spent => "spent".to_string(),
+    })
+}
+
+/// `run`, every cell the store makes charged to `meter`.
+pub fn run_metered(doc: &Value, meter: CellMeter) -> Result<Outcome, Refusal> {
+    run_in(doc, None, true, Some(meter))
+}
+
+fn run_in(doc: &Value, seed: Option<u64>, every: bool, meter: Option<CellMeter>) -> Result<Outcome, Refusal> {
     // a shuffled run edits its own copy; an unshuffled one reads the caller's
     let mut rng = seed.map(Rng);
     // new id -> the id the file gave, so every unknown compares across orders
@@ -126,7 +159,10 @@ pub fn run_with(doc: &Value, seed: Option<u64>, every: bool) -> Result<Outcome, 
         d
     });
     let doc: &Value = owned.as_ref().unwrap_or(doc);
-    let mut store = Store::new();
+    let mut store = match meter {
+        Some(m) => Store::new().metered(m),
+        None => Store::new(),
+    };
     let mut constants = HashMap::new();
     for c in doc.get("constants").and_then(|c| c.as_array()).into_iter().flatten() {
         let id = c["id"].as_u64().ok_or("constant id")? as u32;
@@ -183,7 +219,7 @@ pub fn run_with(doc: &Value, seed: Option<u64>, every: bool) -> Result<Outcome, 
             sys.unknowns.push(id);
         }
         if sys.eqs.insert(id, t).is_some() {
-            return Err(format!("x{id} has two equations"));
+            return Err(format!("x{id} has two equations").into());
         }
     }
     for (id, t) in std::mem::take(&mut parser.extra) {
@@ -198,6 +234,9 @@ pub fn run_with(doc: &Value, seed: Option<u64>, every: bool) -> Result<Outcome, 
     let sol = solve_system(&mut solver, &sys, rng.as_mut());
     let solve = solver.stats.clone();
     drop(solver);
+    if store.spent() {
+        return Err(Refusal::Spent);
+    }
     let mut rounds: Vec<(u32, u64)> = solve.rounds.iter().map(|(comp, r)| (comp.iter().map(|x| *original.get(x).unwrap_or(x)).min().unwrap_or(0), *r)).collect();
     rounds.sort();
     // asks: the equiv keys answers are filed under

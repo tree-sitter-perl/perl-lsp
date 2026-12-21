@@ -2,9 +2,11 @@
 //!
 //! Every law is checked on canonical TYPEs (`Store::finalize`), so two
 //! values are equal exactly when they denote the same regular tree.
-//! A law whose name says it is information (a lossy distribution, a
+//! A count whose name says it measures precision (a lossy distribution, a
 //! closure that needs more than one round, the meaning order beside the
-//! join's) is counted, never failed.
+//! join's, how many parallel rounds a set of writes takes) is not a law:
+//! its count per seed is pinned (`PRECISION`), so a change that makes the
+//! lattice lossier or slower to settle fails until the pin moves with it.
 
 use super::graph::{Hop, Slot, Step, Store, N, UNION_WIDTH_CAP};
 use super::solve::Rng;
@@ -528,7 +530,7 @@ fn run_laws(count: u64, seed: u64) -> Laws {
                 }
                 c = c2;
             }
-            let key = if stable { format!("parallel k={k:02} rounds={rounds}") } else { "parallel rounds > 16".into() };
+            let key = if stable { format!("parallel k={k:02} rounds={rounds}") } else { "rounds settle within 16".into() };
             let e = laws.tally.entry(key).or_default();
             e.0 += 1;
             if !stable {
@@ -557,8 +559,55 @@ fn is_information(law: &str) -> bool {
     law.contains("lossy") || law.contains("one round closes") || law.starts_with("parallel") || law.contains("below by meaning")
 }
 
+/// What the precision counts are, per seed: (seed, count, failures). A
+/// count that moves is a change in how lossy the lattice is or how fast its
+/// rounds settle; update the row in the commit that moves it, saying why.
+const PRECISION: &[(u64, &str, u64)] = &[
+    (0x9e3779b97f4a7c15, "one round closes a write", 30),
+    (0x9e3779b97f4a7c15, "one round closes a write (below by meaning)", 13),
+    (0x9e3779b97f4a7c15, "one round closes two writes", 28),
+    (0x9e3779b97f4a7c15, "one round closes two writes (below by meaning)", 18),
+    (0x9e3779b97f4a7c15, "parallel max rounds", 4),
+    (0x9e3779b97f4a7c15, "read distributes (lossy)", 8),
+    (0x9e3779b97f4a7c15, "write distributes (lossy)", 9),
+    (0x7, "one round closes a write", 22),
+    (0x7, "one round closes a write (below by meaning)", 11),
+    (0x7, "one round closes two writes", 16),
+    (0x7, "one round closes two writes (below by meaning)", 8),
+    (0x7, "parallel max rounds", 4),
+    (0x7, "read distributes (lossy)", 9),
+    (0x7, "write distributes (lossy)", 5),
+    (0x8, "one round closes a write", 38),
+    (0x8, "one round closes a write (below by meaning)", 17),
+    (0x8, "one round closes two writes", 25),
+    (0x8, "one round closes two writes (below by meaning)", 14),
+    (0x8, "parallel max rounds", 4),
+    (0x8, "read distributes (lossy)", 8),
+    (0x8, "write distributes (lossy)", 3),
+];
+
+/// The pinned measure of a precision count: its failures, how often the
+/// join order missed a meaning-order hold, or for the parallel-round
+/// histogram the most rounds any run took.
+fn precision(laws: &Laws) -> BTreeMap<String, u64> {
+    let mut out = BTreeMap::new();
+    for (law, t) in &laws.tally {
+        if let Some(r) = law.strip_prefix("parallel k=").and_then(|l| l.split_once(" rounds=")).and_then(|(_, r)| r.parse::<u64>().ok()) {
+            let m = out.entry("parallel max rounds".to_string()).or_insert(0);
+            *m = (*m).max(r);
+        } else if law.contains("below by meaning") {
+            // how often the join's order missed what meaning holds
+            out.insert(law.clone(), t.0);
+        } else if is_information(law) {
+            out.insert(law.clone(), t.1);
+        }
+    }
+    out
+}
+
 #[test]
 fn lattice_laws_hold() {
+    let mut got: Vec<(u64, String, u64)> = vec![];
     for seed in [0x9e3779b97f4a7c15u64, 7, 8] {
         let laws = run_laws(150, seed);
         let bad: Vec<String> = laws
@@ -568,7 +617,11 @@ fn lattice_laws_hold() {
             .map(|(law, t)| format!("{law}: {} / {} fail; first {}", t.1, t.0, t.2.clone().unwrap_or_default()))
             .collect();
         assert!(bad.is_empty(), "seed {seed}:\n{}", bad.join("\n"));
+        got.extend(precision(&laws).into_iter().map(|(law, n)| (seed, law, n)));
     }
+    let pinned: Vec<(u64, String, u64)> = PRECISION.iter().map(|&(s, l, n)| (s, l.to_string(), n)).collect();
+    let rows: Vec<String> = got.iter().map(|(s, l, n)| format!("    ({s:#x}, {l:?}, {n}),")).collect();
+    assert_eq!(got, pinned, "precision counts moved; the counts now:\n{}", rows.join("\n"));
 }
 
 /// G5: strict literals, bottom and top as operands, and the L3 width
