@@ -345,14 +345,18 @@ asker's budget.
 
 - **Work** is one unit per witness a fresh frame reads of the attachment
   it enters (a hop), per recursion-graph node, per skeleton pair and per
-  precise lattice join. A read of a variable at a point reads the window
+  precise lattice join, and in the solver's store (`solver::graph::Core::charge`,
+  which every store calls, so none runs unmetered inside a query) one per
+  cell made, per evaluation and each cell it read, and per cell a walk
+  over the cells visits (sealing joins, the closed-cell walk, the reach
+  test between rounds). A read of a variable at a point reads the window
   live there, not every write the variable ever had
   (`docs/adr/flow-narrowing.md` §Reaching writes). **Bytes** are what the solver allocates, counted as made and
   never freed: per fresh reduction what its answer adds (64 B per node of
   the type it carries, less the shared lists the answers to its own
   questions already hold, which were charged where they were made) and the
-  per-query memo entry it is filed under, and per graph node and pair its
-  size. An answer that holds the one beneath it, N deep, is N nodes in all,
+  per-query memo entry it is filed under, per graph node and pair its
+  size, and per solver cell its size and what a round grows its value by. An answer that holds the one beneath it, N deep, is N nodes in all,
   not N²/2; counted as each answer's whole tree, a 320-literal run
   (`shape_stress_tests::a_long_run_of_literals_and_writes`) charged 1.5 GB
   against a 72 MB peak and was cut at its top. No answer is ever serialized to be measured.
@@ -375,7 +379,8 @@ asker's budget.
   work 4.7 s in, of an 85 s run.
 - **A spent query answers open.** The meter is polled where the solver can
   stop: entering a frame (`query_rec`), a frame's pass rounds, the
-  recursion graph's `settle` worklist and `join_skels`. Every frame still
+  recursion graph's `settle` worklist, `join_skels`, and the solver's
+  rounds and SCC loop (a spent store answers nothing: `Unspelled::Spent`). Every frame still
   open answers what it has; the query's own answer is that joined with
   what nothing names (`T|…`, `opened`), and `ChaseEffect::cut` says so.
 - **Caching.** A frame the meter stopped is marked as a depth-capped one is
