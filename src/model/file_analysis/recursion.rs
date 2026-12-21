@@ -7,13 +7,14 @@
 //! minimal (no two of its shapes are the same value) and written in one
 //! order, so two values are the same type exactly when they are equal.
 
-use super::types::{as_one_join, join_all_traced_by, join_traced, InferredType, KeyRest, ParametricType, Shared, Held, UnionArms, Widening};
+use super::types::{as_one_join, join_all_traced_by, join_traced, Shared, Widening};
 use crate::solver::order::{TypeOrder, Unordered};
 pub use crate::solver::value::{DefIndex, Read, RecName, SlotAt};
 pub type Recursion = crate::solver::value::Recursion<super::types::EngineKinds>;
 pub type DefName = crate::solver::value::DefName<super::types::EngineKinds>;
 pub type DeclSite = crate::solver::value::DeclSite<super::types::EngineKinds>;
 type DefNames = crate::solver::value::DefNames<super::types::EngineKinds>;
+use crate::solver::value::{self as v, Kinds, Value};
 use std::collections::{BTreeMap, HashMap};
 
 
@@ -21,7 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 /// Add `name` to `names`, a shape's names by their text: one text is one
 /// name however many sites said it, and keeps a site only while they agree
 /// — the text a label writes never depends on which site was seen first.
-fn add_name(names: &mut Vec<DefName>, name: &DefName) {
+fn add_name<K: Kinds>(names: &mut Vec<v::DefName<K>>, name: &v::DefName<K>) {
     match names.iter_mut().find(|n| n.name == name.name) {
         Some(known) if known.site != name.site => known.site = None,
         Some(_) => {}
@@ -34,12 +35,12 @@ impl Read {
     /// What the slot holds in `t`, over each value `t` may be. A value
     /// that has grown since the slot was read may hold it elsewhere: a key
     /// in its rest, a list slot wherever its layout merged it.
-    fn of(&self, t: &InferredType, order: &dyn TypeOrder) -> Option<InferredType> {
-        use InferredType as T;
-        let value = |h: &Held| h.open().into_owned();
+    fn of<K: Kinds>(&self, t: &Value<K>, order: &dyn TypeOrder) -> Option<Value<K>> {
+        use Value as T;
+        let value = |h: &v::Held<K>| h.open().into_owned();
         match (t, self) {
             (T::Union(arms), _) => {
-                let read: Vec<T> = arms.iter().filter_map(|a| self.of(a, order)).collect();
+                let read: Vec<Value<K>> = arms.iter().filter_map(|a| self.of(a, order)).collect();
                 super::types::join_all(&read, order)
             }
             (T::Optional(t) | T::Open(t) | T::Hopefully(t), _) => self.of(t, order),
@@ -124,7 +125,7 @@ pub fn round_opaque(pass: u32, round: u64) -> Option<&'static str> {
     })
 }
 
-impl InferredType {
+impl<K: Kinds> Value<K> {
     /// This value, the answer so far of `pass` (or the part of it `part`
     /// reads), as a read into the pass sees it: its head, each slot that
     /// holds a shape held as that slot of the pass. What the reader does
@@ -133,13 +134,13 @@ impl InferredType {
     /// over; a bare copy would be held a level deeper every pass, and no
     /// two passes would agree. A slot's copy is opened the same way when
     /// it is read in turn.
-    fn opened_as(&self, pass: u32, part: &[Read]) -> InferredType {
+    fn opened_as(&self, pass: u32, part: &[Read]) -> Value<K> {
         self.opened(pass, part, true)
     }
 
-    fn opened(&self, pass: u32, part: &[Read], copies: bool) -> InferredType {
-        use InferredType as T;
-        fn shaped(t: &T) -> bool {
+    fn opened(&self, pass: u32, part: &[Read], copies: bool) -> Value<K> {
+        use Value as T;
+        fn shaped<K: Kinds>(t: &Value<K>) -> bool {
             match t {
                 T::HashWithKeys { .. } | T::Sequence(_) => true,
                 T::Union(arms) => arms.iter().any(shaped),
@@ -147,23 +148,23 @@ impl InferredType {
                 _ => false,
             }
         }
-        let named = |h: &Held, read: Read| -> Held {
+        let named = |h: &v::Held<K>, read: Read| -> v::Held<K> {
             let copy = h.open();
             if !shaped(&copy) {
                 return h.clone();
             }
             let part = part.iter().cloned().chain([read]).collect();
-            Held::new(T::Pending { pass, so_far: copies.then(|| Box::new(copy.into_owned())), part }).hoped(h.is_hoped())
+            v::Held::new(T::Pending { pass, so_far: copies.then(|| Box::new(copy.into_owned())), part }).hoped(h.is_hoped())
         };
         match self {
             T::HashWithKeys { keys, rest, form } => T::HashWithKeys {
                 keys: keys.iter().map(|(k, v)| (k.clone(), v.as_ref().map(|h| named(h, Read::Key(k.clone()))))).collect(),
-                rest: rest.as_ref().map(|r| KeyRest { key: named(&r.key, Read::RestKey), value: named(&r.value, Read::RestValue) }),
+                rest: rest.as_ref().map(|r| v::KeyRest { key: named(&r.key, Read::RestKey), value: named(&r.value, Read::RestValue) }),
                 form: *form,
             },
             T::Sequence(seq) => {
                 let (p, r, x) = seq.layout();
-                let slots: Vec<Held> = seq
+                let slots: Vec<v::Held<K>> = seq
                     .slots()
                     .iter()
                     .enumerate()
@@ -178,7 +179,7 @@ impl InferredType {
                     .collect();
                 T::Sequence(seq.with_slots(slots.into()))
             }
-            T::Union(arms) => T::Union(UnionArms::of(arms.iter().map(|a| a.opened(pass, part, copies)).collect())),
+            T::Union(arms) => T::Union(v::UnionArms::of(arms.iter().map(|a| a.opened(pass, part, copies)).collect())),
             T::Optional(t) => T::Optional(Box::new(t.opened(pass, part, copies))),
             T::Open(t) => T::Open(Box::new(t.opened(pass, part, copies))),
             T::Hopefully(t) => T::Hopefully(Box::new(t.opened(pass, part, copies))),
@@ -188,8 +189,8 @@ impl InferredType {
 }
 
 
-impl Recursion {
-    pub(super) fn defs(&self) -> &Shared<InferredType> {
+impl<K: Kinds> v::Recursion<K> {
+    pub(super) fn defs(&self) -> &Shared<Value<K>> {
         &self.defs
     }
 
@@ -199,17 +200,17 @@ impl Recursion {
 
     /// What the def at `i` is the value of, where the pass that closed it
     /// knew one.
-    pub(super) fn name_of(&self, i: u32) -> Option<&DefName> {
+    pub(super) fn name_of(&self, i: u32) -> Option<&v::DefName<K>> {
         self.names.get(i)
     }
 
     /// The shape at the root, each slot that refers into the cycle holding
     /// the cycle read from there: one level, which is all a read needs.
-    pub(super) fn open(&self) -> InferredType {
+    pub(super) fn open(&self) -> Value<K> {
         let def = &self.defs[self.root as usize];
         def.map_slots(&mut |s| match s.term() {
-            InferredType::RecVar(i) => Some(
-                Held::raw(InferredType::Rec(Recursion {
+            Value::RecVar(i) => Some(
+                v::Held::raw(Value::Rec(v::Recursion {
                     defs: self.defs.clone(),
                     root: i.get(),
                     names: self.names.clone(),
@@ -222,12 +223,12 @@ impl Recursion {
     }
 
     /// Is `value` this recursion opened?
-    fn opens_to(&self, value: &InferredType) -> bool {
+    fn opens_to(&self, value: &Value<K>) -> bool {
         let def = &self.defs[self.root as usize];
         if std::mem::discriminant(def) != std::mem::discriminant(value) {
             return false;
         }
-        if let (InferredType::HashWithKeys { keys: a, .. }, InferredType::HashWithKeys { keys: b, .. }) = (def, value) {
+        if let (Value::HashWithKeys { keys: a, .. }, Value::HashWithKeys { keys: b, .. }) = (def, value) {
             if a.len() != b.len() {
                 return false;
             }
@@ -236,22 +237,22 @@ impl Recursion {
     }
 }
 
-impl InferredType {
+impl<K: Kinds> Value<K> {
     /// A recursion's root shape, one level read (`Recursion::open`); `None`
     /// for any value that is no recursion.
-    pub fn unrolled(&self) -> Option<InferredType> {
+    pub fn unrolled(&self) -> Option<Value<K>> {
         match self {
-            InferredType::Rec(r) => Some(r.open()),
+            Value::Rec(r) => Some(r.open()),
             _ => None,
         }
     }
 }
 
-impl InferredType {
+impl<K: Kinds> Value<K> {
     /// Each slot of this value's head, in the order [`Self::map_slots`]
     /// rebuilds them.
-    pub(super) fn for_each_slot<'a>(&'a self, f: &mut dyn FnMut(&'a Held)) {
-        use InferredType as T;
+    pub(super) fn for_each_slot<'a>(&'a self, f: &mut dyn FnMut(&'a v::Held<K>)) {
+        use Value as T;
         match self {
             T::HashWithKeys { keys, rest, .. } => {
                 keys.iter().filter_map(|(_, v)| v.as_ref()).for_each(|s| f(s));
@@ -266,27 +267,27 @@ impl InferredType {
                 t.for_each_slot(f)
             }
             T::Branded { base, .. } => base.for_each_slot(f),
-            T::Parametric(ParametricType::Instance { args, .. }) => args.iter().for_each(|a| a.for_each_slot(f)),
+            T::Parametric(v::ParametricType::Instance { args, .. }) => args.iter().for_each(|a| a.for_each_slot(f)),
             _ => {}
         }
     }
 
     /// This value with each slot of its head replaced by what `f` answers
     /// (`None` keeps it); `None` when every slot was kept.
-    pub(super) fn map_slots(&self, f: &mut dyn FnMut(&Held) -> Option<Held>) -> Option<InferredType> {
-        use InferredType as T;
-        fn all(ts: &[InferredType], f: &mut dyn FnMut(&Held) -> Option<Held>) -> Option<Vec<InferredType>> {
-            let new: Vec<Option<InferredType>> = ts.iter().map(|t| t.map_slots(f)).collect();
+    pub(super) fn map_slots(&self, f: &mut dyn FnMut(&v::Held<K>) -> Option<v::Held<K>>) -> Option<Value<K>> {
+        use Value as T;
+        fn all<K: Kinds>(ts: &[Value<K>], f: &mut dyn FnMut(&v::Held<K>) -> Option<v::Held<K>>) -> Option<Vec<Value<K>>> {
+            let new: Vec<Option<Value<K>>> = ts.iter().map(|t| t.map_slots(f)).collect();
             new.iter().any(Option::is_some).then(|| ts.iter().zip(new).map(|(t, n)| n.unwrap_or_else(|| t.clone())).collect())
         }
         match self {
             T::HashWithKeys { keys, rest, form } => {
-                let new: Vec<Option<Held>> = keys.iter().map(|(_, v)| v.as_ref().and_then(|s| f(s))).collect();
+                let new: Vec<Option<v::Held<K>>> = keys.iter().map(|(_, v)| v.as_ref().and_then(|s| f(s))).collect();
                 let new_rest = rest.as_ref().map(|r| (f(&r.key), f(&r.value)));
                 let rest_changed = new_rest.as_ref().is_some_and(|(k, v)| k.is_some() || v.is_some());
                 (rest_changed || new.iter().any(Option::is_some)).then(|| T::HashWithKeys {
                     keys: keys.iter().zip(new).map(|((k, v), n)| (k.clone(), n.or_else(|| v.clone()))).collect(),
-                    rest: rest.as_ref().zip(new_rest).map(|(r, (k, v))| KeyRest {
+                    rest: rest.as_ref().zip(new_rest).map(|(r, (k, v))| v::KeyRest {
                         key: k.unwrap_or_else(|| r.key.clone()),
                         value: v.unwrap_or_else(|| r.value.clone()),
                     }),
@@ -295,12 +296,12 @@ impl InferredType {
             }
             T::Sequence(seq) => {
                 let elems = seq.slots();
-                let new: Vec<Option<Held>> = elems.iter().map(|s| f(s)).collect();
+                let new: Vec<Option<v::Held<K>>> = elems.iter().map(|s| f(s)).collect();
                 new.iter().any(Option::is_some).then(|| {
                     T::Sequence(seq.with_slots(elems.iter().zip(new).map(|(s, n)| n.unwrap_or_else(|| s.clone())).collect()))
                 })
             }
-            T::Union(arms) => all(arms, f).map(|arms| T::Union(UnionArms::of(arms))),
+            T::Union(arms) => all(arms, f).map(|arms| T::Union(v::UnionArms::of(arms))),
             T::Optional(t) => t.map_slots(f).map(|t| T::Optional(Box::new(t))),
             T::Hopefully(t) => t.map_slots(f).map(|t| T::Hopefully(Box::new(t))),
             T::Open(t) => t.map_slots(f).map(|t| T::Open(Box::new(t))),
@@ -308,8 +309,8 @@ impl InferredType {
             T::Branded { base, marks } => {
                 base.map_slots(f).map(|base| T::Branded { base: Box::new(base), marks: marks.clone() })
             }
-            T::Parametric(ParametricType::Instance { base, args }) => {
-                all(args, f).map(|args| T::Parametric(ParametricType::Instance { base: base.clone(), args }))
+            T::Parametric(v::ParametricType::Instance { base, args }) => {
+                all(args, f).map(|args| T::Parametric(v::ParametricType::Instance { base: base.clone(), args }))
             }
             _ => None,
         }
@@ -317,7 +318,7 @@ impl InferredType {
 
     /// Is this the value of a pass still being solved, and nothing else?
     pub fn is_pending(&self) -> bool {
-        matches!(self, InferredType::Pending { .. })
+        matches!(self, Value::Pending { .. })
     }
 
     /// Does any part of this value name a pass (`Pending`)? No answer that
@@ -330,7 +331,7 @@ impl InferredType {
     pub fn passes_named(&self) -> Vec<u32> {
         let mut passes = Vec::new();
         self.any_node_marked(super::types::NodeMark::Pass, &mut |t| {
-            if let InferredType::Pending { pass, .. } = t {
+            if let Value::Pending { pass, .. } = t {
                 if !passes.contains(pass) {
                     passes.push(*pass);
                 }
@@ -343,30 +344,30 @@ impl InferredType {
     /// What a read into this value reads: a pass's value as far as the pass
     /// has solved it, beside whatever else the value may be; any other
     /// value as it is. A pass not yet solved at all reads as nothing known.
-    pub fn so_far(&self) -> std::borrow::Cow<'_, InferredType> {
+    pub fn so_far(&self) -> std::borrow::Cow<'_, Value<K>> {
         use std::borrow::Cow;
         match self {
-            InferredType::Pending { pass, so_far: Some(t), part } => {
+            Value::Pending { pass, so_far: Some(t), part } => {
                 Cow::Owned(t.opened_as(*pass, part))
             }
-            InferredType::Pending { pass, so_far: None, .. } => {
+            Value::Pending { pass, so_far: None, .. } => {
                 asked_unsolved_at(*pass, "so_far");
-                Cow::Owned(InferredType::Unknown)
+                Cow::Owned(Value::Unknown)
             }
-            InferredType::Union(arms) if arms.iter().any(InferredType::is_pending) => {
-                let read: Vec<InferredType> = arms.iter().map(|a| a.so_far().into_owned()).collect();
-                Cow::Owned(super::types::join_all(&read, &Unordered).unwrap_or(InferredType::Unknown))
+            Value::Union(arms) if arms.iter().any(Value::is_pending) => {
+                let read: Vec<Value<K>> = arms.iter().map(|a| a.so_far().into_owned()).collect();
+                Cow::Owned(super::types::join_all(&read, &Unordered).unwrap_or(Value::Unknown))
             }
-            InferredType::Optional(inner) => match inner.so_far() {
-                Cow::Owned(t) => Cow::Owned(super::types::join(&t, &InferredType::Undef, &Unordered)),
+            Value::Optional(inner) => match inner.so_far() {
+                Cow::Owned(t) => Cow::Owned(super::types::join(&t, &Value::Undef, &Unordered)),
                 Cow::Borrowed(_) => Cow::Borrowed(self),
             },
-            InferredType::Open(inner) => match inner.so_far() {
-                Cow::Owned(t) => Cow::Owned(super::types::join(&t, &InferredType::Unknown, &Unordered)),
+            Value::Open(inner) => match inner.so_far() {
+                Cow::Owned(t) => Cow::Owned(super::types::join(&t, &Value::Unknown, &Unordered)),
                 Cow::Borrowed(_) => Cow::Borrowed(self),
             },
-            InferredType::Hopefully(inner) => match inner.so_far() {
-                Cow::Owned(t) => Cow::Owned(InferredType::hoped(t)),
+            Value::Hopefully(inner) => match inner.so_far() {
+                Cow::Owned(t) => Cow::Owned(Value::hoped(t)),
                 Cow::Borrowed(_) => Cow::Borrowed(self),
             },
             t => Cow::Borrowed(t),
@@ -376,21 +377,21 @@ impl InferredType {
     /// What a write can grow this value from: a pass as far as it is
     /// solved, and a pass not solved at all as no value standing there.
     /// `None` when nothing stands.
-    pub fn standing(self, order: &dyn TypeOrder) -> Option<InferredType> {
+    pub fn standing(self, order: &dyn TypeOrder) -> Option<Value<K>> {
         match self {
             // A pass solved inside another stands on what the outer one holds so far.
-            InferredType::Pending { pass, so_far: Some(t), part } => {
+            Value::Pending { pass, so_far: Some(t), part } => {
                 t.opened_as(pass, &part).standing(order)
             }
             // A name the solver holds stands for itself: what a write does
             // to it is an operation on the unknown (an aux).
-            InferredType::Pending { pass, so_far: None, ref part } if part.is_empty() && crate::model::witnesses::solver::engine::solves(pass) => Some(self),
-            InferredType::Pending { pass, so_far: None, .. } => {
+            Value::Pending { pass, so_far: None, ref part } if part.is_empty() && crate::model::witnesses::solver::engine::solves(pass) => Some(self),
+            Value::Pending { pass, so_far: None, .. } => {
                 asked_unsolved_at(pass, "standing");
                 None
             }
-            InferredType::Union(arms) if arms.iter().any(InferredType::is_pending) => {
-                let read: Vec<InferredType> = arms.0.into_iter().filter_map(|a| a.standing(order)).collect();
+            Value::Union(arms) if arms.iter().any(Value::is_pending) => {
+                let read: Vec<Value<K>> = arms.0.into_iter().filter_map(|a| a.standing(order)).collect();
                 super::types::join_all(&read, order)
             }
             t => Some(t),
@@ -405,21 +406,21 @@ impl InferredType {
     /// solver holds stands as itself ([`Self::standing`]): the write is an
     /// operation on it, so the name is not beside the grown shape too (it
     /// would read the place as maybe never written).
-    pub fn passes_standing(&self) -> Option<InferredType> {
-        let named = |t: &InferredType| match t {
-            InferredType::Pending { pass, so_far: None, part } if part.is_empty() && crate::model::witnesses::solver::engine::solves(*pass) => None,
-            InferredType::Pending { pass, part, .. } => Some(InferredType::Pending { pass: *pass, so_far: None, part: part.clone() }),
+    pub fn passes_standing(&self) -> Option<Value<K>> {
+        let named = |t: &Value<K>| match t {
+            Value::Pending { pass, so_far: None, part } if part.is_empty() && crate::model::witnesses::solver::engine::solves(*pass) => None,
+            Value::Pending { pass, part, .. } => Some(Value::Pending { pass: *pass, so_far: None, part: part.clone() }),
             _ => None,
         };
         match self {
-            InferredType::Union(arms) => {
-                let mut passes: Vec<InferredType> = arms.iter().filter_map(named).collect();
+            Value::Union(arms) => {
+                let mut passes: Vec<Value<K>> = arms.iter().filter_map(named).collect();
                 passes.sort();
                 passes.dedup();
                 match passes.len() {
                     0 => None,
                     1 => passes.pop(),
-                    _ => Some(InferredType::Union(UnionArms::of(passes))),
+                    _ => Some(Value::Union(v::UnionArms::of(passes))),
                 }
             }
             t => named(t),
@@ -430,10 +431,10 @@ impl InferredType {
     /// A frame still being solved, held by name with no copy of its value:
     /// what an operation on it must leave to the solver.
     pub fn is_unsolved_name(&self) -> bool {
-        matches!(self, InferredType::Pending { so_far: None, part, .. } if part.is_empty())
+        matches!(self, Value::Pending { so_far: None, part, .. } if part.is_empty())
     }
 
-    pub fn into_so_far(self) -> InferredType {
+    pub fn into_so_far(self) -> Value<K> {
         match self.so_far() {
             std::borrow::Cow::Owned(t) => t,
             std::borrow::Cow::Borrowed(_) => self,
@@ -443,19 +444,19 @@ impl InferredType {
     /// The value of the pass `pass`, as far as it is solved (`so_far`): what
     /// the pass hands the cycle that comes back round to it. What holds it
     /// holds the pass by name; what reads into it reads `so_far`.
-    pub fn pending(pass: u32, so_far: Option<InferredType>) -> InferredType {
-        InferredType::Pending { pass, so_far: so_far.map(Box::new), part: Vec::new() }
+    pub fn pending(pass: u32, so_far: Option<Value<K>>) -> Value<K> {
+        Value::Pending { pass, so_far: so_far.map(Box::new), part: Vec::new() }
     }
 
     /// This value, an answer made while `pass` held another value, as it
     /// is made while the pass holds `so_far`, where what was asked of the
     /// two is the same (`round_asked`): each whole hold of the pass with
     /// its value carries this one.
-    pub fn reseeded(&self, pass: u32, so_far: &InferredType) -> InferredType {
+    pub fn reseeded(&self, pass: u32, so_far: &Value<K>) -> Value<K> {
         self.rewrite(
             &mut |t| match t {
-                InferredType::Pending { pass: p, so_far: Some(_), part } if *p == pass && part.is_empty() => {
-                    Some(InferredType::pending(pass, Some(so_far.clone())))
+                Value::Pending { pass: p, so_far: Some(_), part } if *p == pass && part.is_empty() => {
+                    Some(Value::pending(pass, Some(so_far.clone())))
                 }
                 _ => None,
             },
@@ -467,29 +468,29 @@ impl InferredType {
     /// This value without the pass `pass` among the values it may be: a
     /// pass's own answer says nothing of itself (`μN. A | N` is `μN. A`).
     /// `None` when it was only that.
-    pub fn without_pass(&self, pass: u32) -> Option<InferredType> {
-        let own = |t: &InferredType| matches!(t, InferredType::Pending { pass: p, part, .. } if *p == pass && part.is_empty());
+    pub fn without_pass(&self, pass: u32) -> Option<Value<K>> {
+        let own = |t: &Value<K>| matches!(t, Value::Pending { pass: p, part, .. } if *p == pass && part.is_empty());
         match self {
             t if own(t) => None,
-            InferredType::Union(arms) if arms.iter().any(own) => {
-                let mut rest: Vec<InferredType> = arms.iter().filter(|a| !own(a)).cloned().collect();
+            Value::Union(arms) if arms.iter().any(own) => {
+                let mut rest: Vec<Value<K>> = arms.iter().filter(|a| !own(a)).cloned().collect();
                 match rest.len() {
                     0 => None,
                     1 => rest.pop(),
-                    _ => Some(InferredType::Union(UnionArms::of(rest))),
+                    _ => Some(Value::Union(v::UnionArms::of(rest))),
                 }
             }
-            InferredType::Optional(inner) => Some(
+            Value::Optional(inner) => Some(
                 inner
                     .without_pass(pass)
-                    .map_or(InferredType::Undef, |t| InferredType::Optional(Box::new(t))),
+                    .map_or(Value::Undef, |t| Value::Optional(Box::new(t))),
             ),
-            InferredType::Open(inner) => Some(
+            Value::Open(inner) => Some(
                 inner
                     .without_pass(pass)
-                    .map_or(InferredType::Unknown, |t| InferredType::Open(Box::new(t))),
+                    .map_or(Value::Unknown, |t| Value::Open(Box::new(t))),
             ),
-            InferredType::Hopefully(inner) => inner.without_pass(pass).map(InferredType::hoped),
+            Value::Hopefully(inner) => inner.without_pass(pass).map(Value::hoped),
             t => Some(t.clone()),
         }
     }
@@ -497,12 +498,12 @@ impl InferredType {
     /// A value about to be held: a pass among the values it may be is held
     /// by name, not as the pass has solved it so far. A part of one keeps
     /// its copy (`InferredType::Pending`).
-    fn held(self) -> InferredType {
-        fn seeded(t: &InferredType) -> bool {
+    fn held(self) -> Value<K> {
+        fn seeded<K: Kinds>(t: &Value<K>) -> bool {
             match t {
-                InferredType::Pending { so_far, part, .. } => so_far.is_some() && part.is_empty(),
-                InferredType::Union(arms) => arms.iter().any(seeded),
-                InferredType::Optional(t) | InferredType::Open(t) | InferredType::Hopefully(t) => {
+                Value::Pending { so_far, part, .. } => so_far.is_some() && part.is_empty(),
+                Value::Union(arms) => arms.iter().any(seeded),
+                Value::Optional(t) | Value::Open(t) | Value::Hopefully(t) => {
                     seeded(t)
                 }
                 _ => false,
@@ -512,16 +513,16 @@ impl InferredType {
             return self;
         }
         match self {
-            InferredType::Pending { pass, part, .. } if part.is_empty() => InferredType::Pending { pass, so_far: None, part },
-            InferredType::Union(arms) => {
-                let mut arms: Vec<InferredType> = arms.0.into_iter().map(InferredType::held).collect();
+            Value::Pending { pass, part, .. } if part.is_empty() => Value::Pending { pass, so_far: None, part },
+            Value::Union(arms) => {
+                let mut arms: Vec<Value<K>> = arms.0.into_iter().map(Value::held).collect();
                 arms.sort();
                 arms.dedup();
-                InferredType::Union(UnionArms::of(arms))
+                Value::Union(v::UnionArms::of(arms))
             }
-            InferredType::Optional(t) => InferredType::Optional(Box::new(t.held())),
-            InferredType::Open(t) => InferredType::Open(Box::new(t.held())),
-            InferredType::Hopefully(t) => InferredType::Hopefully(Box::new(t.held())),
+            Value::Optional(t) => Value::Optional(Box::new(t.held())),
+            Value::Open(t) => Value::Open(Box::new(t.held())),
+            Value::Hopefully(t) => Value::Hopefully(Box::new(t.held())),
             t => t,
         }
     }
@@ -532,20 +533,20 @@ impl InferredType {
 /// a slot of the cycle read one level out is the cycle again, and holds it
 /// by the same recursion. Only a recursion held directly can be that: a
 /// value on a cycle is held as its recursion wherever it is held.
-pub(super) fn fold(value: InferredType) -> Held {
+pub(super) fn fold<K: Kinds>(value: Value<K>) -> v::Held<K> {
     let value = value.held();
     let mut found = None;
     value.for_each_slot(&mut |s| {
         if found.is_some() {
             return;
         }
-        if let InferredType::Rec(r) = s.term() {
+        if let Value::Rec(r) = s.term() {
             found = (0..r.defs.len() as u32)
-                .map(|root| Recursion { defs: r.defs.clone(), root, names: r.names.clone() })
+                .map(|root| v::Recursion { defs: r.defs.clone(), root, names: r.names.clone() })
                 .find(|r| r.opens_to(&value));
         }
     });
-    Held::raw(found.map_or(value, InferredType::Rec))
+    v::Held::raw(found.map_or(value, Value::Rec))
 }
 
 /// A slot of a skeleton: the graph node the slot leads to, or the join of
@@ -555,25 +556,25 @@ const PAIR: u32 = NODE | 1 << 30;
 
 /// The value of a pass that answered nothing, as a node of the graph: no
 /// value at all, which no slot holds and no join gains from.
-fn nothing() -> InferredType {
-    InferredType::Pending { pass: u32::MAX, so_far: None, part: Vec::new() }
+fn nothing<K: Kinds>() -> Value<K> {
+    Value::Pending { pass: u32::MAX, so_far: None, part: Vec::new() }
 }
 
-fn placeholder(pass: u32) -> Held {
-    Held::raw(placeholder_value(pass))
+fn placeholder<K: Kinds>(pass: u32) -> v::Held<K> {
+    v::Held::raw(placeholder_value(pass))
 }
 
-fn placeholder_value(pass: u32) -> InferredType {
-    InferredType::Pending { pass, so_far: None, part: Vec::new() }
+fn placeholder_value<K: Kinds>(pass: u32) -> Value<K> {
+    Value::Pending { pass, so_far: None, part: Vec::new() }
 }
 
-fn placeholder_of(s: &Held) -> Option<u32> {
+fn placeholder_of<K: Kinds>(s: &v::Held<K>) -> Option<u32> {
     placeholder_in(s.term())
 }
 
-fn placeholder_in(t: &InferredType) -> Option<u32> {
+fn placeholder_in<K: Kinds>(t: &Value<K>) -> Option<u32> {
     match t {
-        InferredType::Pending { pass, .. } if pass & NODE != 0 && *pass != u32::MAX => Some(*pass),
+        Value::Pending { pass, .. } if pass & NODE != 0 && *pass != u32::MAX => Some(*pass),
         _ => None,
     }
 }
@@ -582,24 +583,24 @@ fn placeholder_in(t: &InferredType) -> Option<u32> {
 /// the slots it reads (`Graph::expand_node`), and their join is a node of
 /// the graph, as it is where two slots join (`join_held`). `None` outside
 /// a skeleton join, or for any other pair.
-pub(super) fn join_placeholders(a: &InferredType, b: &InferredType, order: &dyn TypeOrder) -> Option<InferredType> {
+pub(super) fn join_placeholders<K: Kinds>(a: &Value<K>, b: &Value<K>, order: &dyn TypeOrder) -> Option<Value<K>> {
     // One part of one pass, copied twice, is that part with either copy.
     if let (
-        InferredType::Pending { pass, so_far: Some(x), part },
-        InferredType::Pending { pass: other, so_far: Some(y), part: other_part },
+        Value::Pending { pass, so_far: Some(x), part },
+        Value::Pending { pass: other, so_far: Some(y), part: other_part },
     ) = (a, b)
     {
-        return (pass == other && part == other_part && !part.is_empty()).then(|| InferredType::Pending {
+        return (pass == other && part == other_part && !part.is_empty()).then(|| Value::Pending {
             pass: *pass,
             so_far: Some(Box::new(super::types::join(x, y, order))),
             part: part.clone(),
         });
     }
     let (a, b) = (placeholder_in(a)?, placeholder_in(b)?);
-    PAIRS.with(|pairs| {
+    with_pairs::<K, _>(|pairs| {
         let mut pairs = pairs.borrow_mut();
         let pairs = pairs.as_mut()?;
-        charge_pair();
+        charge_pair::<K>();
         pairs.push(Pair::Nodes(a, b));
         Some(placeholder_value(PAIR | (pairs.len() as u32 - 1)))
     })
@@ -610,43 +611,52 @@ pub(super) fn join_placeholders(a: &InferredType, b: &InferredType, order: &dyn 
 /// rest key, the unknown rest of a shape that had none). Left as the
 /// lattice's own join, the second is a value holding a node's placeholder,
 /// which no slot reads as a node and which leaves the graph in the answer.
-enum Pair {
+enum Pair<K: Kinds> {
     Nodes(u32, u32),
-    Value(u32, InferredType),
+    Value(u32, Value<K>),
 }
 
 /// One skeleton pair: a unit of the query's work, and its bytes.
-fn charge_pair() {
-    crate::util::query_budget::charge(crate::util::query_budget::Cost { work: 1, bytes: std::mem::size_of::<Pair>() as u64 });
+fn charge_pair<K: Kinds>() {
+    crate::util::query_budget::charge(crate::util::query_budget::Cost { work: 1, bytes: std::mem::size_of::<Pair<K>>() as u64 });
 }
 
-thread_local! {
-    /// The slot pairs the skeleton join under way has been asked to join.
-    static PAIRS: std::cell::RefCell<Option<Vec<Pair>>> = const { std::cell::RefCell::new(None) };
+/// The slot pairs the skeleton join under way on this thread has been
+/// asked to join.
+struct Pairs<K: Kinds>(std::cell::RefCell<Option<Vec<Pair<K>>>>);
+
+impl<K: Kinds> Default for Pairs<K> {
+    fn default() -> Self {
+        Pairs(std::cell::RefCell::new(None))
+    }
+}
+
+fn with_pairs<K: Kinds, R>(f: impl FnOnce(&std::cell::RefCell<Option<Vec<Pair<K>>>>) -> R) -> R {
+    f(&crate::solver::value::thread_scratch::<Pairs<K>>().0)
 }
 
 /// The join of what two slots hold. Two values that hold no recursion join
 /// as their values do. Where one is a recursion the join is solved on the
 /// graph of both (`Graph`): joining them by reading meets the same pair
 /// again beneath itself, and never ends.
-pub(super) fn join_slots(
-    x: &Held,
-    y: &Held,
+pub(super) fn join_slots<K: Kinds>(
+    x: &v::Held<K>,
+    y: &v::Held<K>,
     order: &dyn TypeOrder,
-    trace: &mut dyn FnMut(&dyn Fn() -> Widening),
-) -> Held {
+    trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
+) -> v::Held<K> {
     crate::util::stack::with_stack_headroom(|| join_held(x, y, order, trace))
 }
 
-fn join_held(x: &Held, y: &Held, order: &dyn TypeOrder, trace: &mut dyn FnMut(&dyn Fn() -> Widening)) -> Held {
+fn join_held<K: Kinds>(x: &v::Held<K>, y: &v::Held<K>, order: &dyn TypeOrder, trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>)) -> v::Held<K> {
     if x == y {
         return x.clone();
     }
     if let (Some(a), Some(b)) = (placeholder_of(x), placeholder_of(y)) {
-        return PAIRS.with(|pairs| {
+        return with_pairs::<K, _>(|pairs| {
             let mut pairs = pairs.borrow_mut();
             let pairs = pairs.as_mut().expect("skeletons are joined by the graph that made them");
-            charge_pair();
+            charge_pair::<K>();
             pairs.push(Pair::Nodes(a, b));
             placeholder(PAIR | (pairs.len() as u32 - 1)).hoped(x.is_hoped() || y.is_hoped())
         });
@@ -657,10 +667,10 @@ fn join_held(x: &Held, y: &Held, order: &dyn TypeOrder, trace: &mut dyn FnMut(&d
         _ => None,
     };
     if let Some((node, value)) = one_node {
-        let pair = PAIRS.with(|pairs| {
+        let pair = with_pairs::<K, _>(|pairs| {
             let mut pairs = pairs.borrow_mut();
             let pairs = pairs.as_mut()?;
-            charge_pair();
+            charge_pair::<K>();
             pairs.push(Pair::Value(node, value.term().clone()));
             Some(placeholder(PAIR | (pairs.len() as u32 - 1)).hoped(x.is_hoped() || y.is_hoped()))
         });
@@ -668,13 +678,13 @@ fn join_held(x: &Held, y: &Held, order: &dyn TypeOrder, trace: &mut dyn FnMut(&d
             return pair;
         }
     }
-    if matches!(x.term(), InferredType::Rec(_)) || matches!(y.term(), InferredType::Rec(_)) {
+    if matches!(x.term(), Value::Rec(_)) || matches!(y.term(), Value::Rec(_)) {
         let mut g = Graph::new(order, trace);
         let (a, b) = (g.term_node(x.term(), None), g.term_node(y.term(), None));
         let joined = g.join_node(vec![a, b]);
         // A spent budget settles nothing: the slot holds what nothing names.
         let Some(settled) = g.settle(&[joined]) else {
-            return Held::new(InferredType::Unknown).hoped(x.is_hoped() || y.is_hoped());
+            return v::Held::new(Value::Unknown).hoped(x.is_hoped() || y.is_hoped());
         };
         let class = settled.class[joined];
         // Folded as any value a slot takes is: the join of a recursion with
@@ -684,24 +694,24 @@ fn join_held(x: &Held, y: &Held, order: &dyn TypeOrder, trace: &mut dyn FnMut(&d
     // The mark is the slot's, joined apart from what the slot holds: read
     // back off the joined value it would be lost wherever that value
     // carries none (an unknown one, an open one, one that may be undef).
-    Held::new(join_traced(x.term(), y.term(), order, trace)).hoped(x.is_hoped() || y.is_hoped())
+    v::Held::new(join_traced(x.term(), y.term(), order, trace)).hoped(x.is_hoped() || y.is_hoped())
 }
 
 /// What a closing pass's values are the values of: its answer, and each of
 /// its holders by its place in the holders.
 #[derive(Default)]
-pub struct Naming {
-    pub answer: Option<DefName>,
-    pub holders: Vec<Option<DefName>>,
+pub struct Naming<K: Kinds> {
+    pub answer: Option<v::DefName<K>>,
+    pub holders: Vec<Option<v::DefName<K>>>,
 }
 
 /// What a pass that has closed settled on, and what held its name.
-pub struct Closed {
+pub struct Closed<K: Kinds> {
     /// The pass's value: `None` when it answered nothing but itself.
-    pub value: Option<InferredType>,
+    pub value: Option<Value<K>>,
     /// Each holder, its holds of the pass now the value; `None` for one
     /// that was only the pass, where the pass answered nothing.
-    pub holders: Vec<Option<InferredType>>,
+    pub holders: Vec<Option<Value<K>>>,
 }
 
 /// Close the pass `pass` over its answer `body` (`None`: the pass answered
@@ -713,13 +723,13 @@ pub struct Closed {
 /// `names` says what the answer and each holder are the values of, where
 /// the asker knows (`Naming`): a shape of the recursion they settle into
 /// is named by them.
-pub fn close_pass(
+pub fn close_pass<K: Kinds>(
     pass: u32,
-    body: Option<&InferredType>,
-    holders: &[&InferredType],
-    names: &Naming,
+    body: Option<&Value<K>>,
+    holders: &[&Value<K>],
+    names: &Naming<K>,
     order: &dyn TypeOrder,
-) -> Closed {
+) -> Closed<K> {
     // A body that does not hold its own name makes no recursion. A holder
     // that holds the name only among the values it may be (`A | N`) then
     // takes the body in its place by the lattice's join, with no graph to
@@ -740,7 +750,7 @@ pub fn close_pass(
             return Closed { value: body.cloned(), holders };
         }
     }
-    let mut ignore = |_: &dyn Fn() -> Widening| {};
+    let mut ignore = |_: &dyn Fn() -> Widening<K>| {};
     let mut g = Graph::new(order, &mut ignore);
     let root = match body {
         Some(body) => g.push(Source::Term(body.clone(), None)),
@@ -757,7 +767,7 @@ pub fn close_pass(
     // A spent budget closes the pass over what nothing names: the query is
     // answering open, and no name of the pass may outlive it.
     let Some(settled) = g.settle(&roots) else {
-        return Closed { value: Some(InferredType::Unknown), holders: vec![Some(InferredType::Unknown); held.len()] };
+        return Closed { value: Some(Value::Unknown), holders: vec![Some(Value::Unknown); held.len()] };
     };
     let mut read = Readback::new(&g, &settled);
     let value = Some(read.value(settled.class[root])).filter(|t| *t != nothing());
@@ -768,7 +778,7 @@ pub fn close_pass(
 /// Close several passes at once, each over a value that names none of
 /// them: every holder is read once, on one graph, instead of once per pass
 /// it holds. The values are the solver's answers for its aux unknowns.
-pub fn close_passes(passes: &[(u32, Option<InferredType>)], holders: &[&InferredType], names: &Naming, order: &dyn TypeOrder) -> Vec<Option<InferredType>> {
+pub fn close_passes<K: Kinds>(passes: &[(u32, Option<Value<K>>)], holders: &[&Value<K>], names: &Naming<K>, order: &dyn TypeOrder) -> Vec<Option<Value<K>>> {
     // Each body is a solution: closed, so no body waits on another pass of
     // the batch, and the order the batch is written in says nothing.
     if cfg!(any(test, debug_assertions)) {
@@ -777,7 +787,7 @@ pub fn close_passes(passes: &[(u32, Option<InferredType>)], holders: &[&Inferred
             "a body of a batch names a pass of the batch"
         );
     }
-    let mut ignore = |_: &dyn Fn() -> Widening| {};
+    let mut ignore = |_: &dyn Fn() -> Widening<K>| {};
     let mut g = Graph::new(order, &mut ignore);
     let mut roots = Vec::new();
     for (pass, body) in passes {
@@ -791,7 +801,7 @@ pub fn close_passes(passes: &[(u32, Option<InferredType>)], holders: &[&Inferred
     }
     roots.extend(&held);
     let Some(settled) = g.settle(&roots) else {
-        return vec![Some(InferredType::Unknown); held.len()];
+        return vec![Some(Value::Unknown); held.len()];
     };
     let mut read = Readback::new(&g, &settled);
     held.iter().map(|&h| Some(read.value(settled.class[h])).filter(|t| *t != nothing())).collect()
@@ -799,23 +809,23 @@ pub fn close_passes(passes: &[(u32, Option<InferredType>)], holders: &[&Inferred
 
 /// The canonical recursion of each def of `defs`, which a rewrite changed:
 /// two of its shapes may now be the same value.
-pub(super) fn recanon(defs: &Shared<InferredType>, of: &Recursion) -> Vec<InferredType> {
-    let mut ignore = |_: &dyn Fn() -> Widening| {};
+pub(super) fn recanon<K: Kinds>(defs: &Shared<Value<K>>, of: &v::Recursion<K>) -> Vec<Value<K>> {
+    let mut ignore = |_: &dyn Fn() -> Widening<K>| {};
     let mut g = Graph::new(&Unordered, &mut ignore);
     g.def_names.insert(defs.addr(), of.names.clone());
     let roots: Vec<usize> = (0..defs.len() as u32).map(|i| g.def_node(defs, i)).collect();
     let Some(settled) = g.settle(&roots) else {
-        return vec![InferredType::Unknown; roots.len()];
+        return vec![Value::Unknown; roots.len()];
     };
     let mut read = Readback::new(&g, &settled);
     roots.iter().map(|&r| read.term(settled.class[r])).collect()
 }
 
 #[derive(Clone)]
-enum Source {
+enum Source<K: Kinds> {
     /// A value a slot holds, inside the recursion whose defs it may refer to.
-    Term(InferredType, Option<Shared<InferredType>>),
-    Def(Shared<InferredType>, u32),
+    Term(Value<K>, Option<Shared<Value<K>>>),
+    Def(Shared<Value<K>>, u32),
     /// The join of other nodes.
     Join(Vec<usize>),
     /// What a read takes from a node.
@@ -830,19 +840,19 @@ enum Source {
 /// assumed, since a join does not always absorb what went into it; and
 /// compared as written, since equality leaves a recursion's names out and
 /// the join may carry them over.
-struct Copies {
-    joined: InferredType,
+struct Copies<K: Kinds> {
+    joined: Value<K>,
     /// `joined` as written, once a copy has been compared against it.
     written: Option<Vec<u8>>,
     absorbed: Vec<Vec<u8>>,
 }
 
-impl Copies {
-    fn of(copy: &InferredType) -> Copies {
+impl<K: Kinds> Copies<K> {
+    fn of(copy: &Value<K>) -> Copies<K> {
         Copies { joined: copy.clone(), written: None, absorbed: Vec::new() }
     }
 
-    fn take(&mut self, copy: &InferredType, order: &dyn TypeOrder) {
+    fn take(&mut self, copy: &Value<K>, order: &dyn TypeOrder) {
         // The join of a value with itself is that value, as it stands.
         if self.joined == *copy {
             return;
@@ -863,21 +873,21 @@ impl Copies {
     }
 }
 
-struct Node {
-    source: Source,
+struct Node<K: Kinds> {
+    source: Source<K>,
     /// The node's head, each slot a placeholder for the node it leads to;
     /// an atom's is the value itself.
-    skel: Option<InferredType>,
+    skel: Option<Value<K>>,
     /// An atom's skeleton, once a join has read into it. Made once: a slot
     /// that lies in the value itself (a hash's rest) lies somewhere new in
     /// every copy of it, so each skeleton made would lead to nodes of its
     /// own, and every join the atom is met in would be a join of new nodes.
-    opened: Option<InferredType>,
+    opened: Option<Value<K>>,
     /// A value with no recursion in it: never read into unless joined.
     atom: bool,
     expanding: bool,
     /// What the node is the value of, where something said.
-    names: Vec<DefName>,
+    names: Vec<v::DefName<K>>,
 }
 
 /// The values under settlement as a graph: a node per shape, an edge per
@@ -886,38 +896,38 @@ struct Node {
 /// Settling finds the nodes that are the same value (the coarsest partition
 /// no slot tells apart), and reading back writes each remaining cycle as one
 /// [`Recursion`].
-struct Graph<'o, 't> {
+struct Graph<'o, 't, K: Kinds> {
     order: &'o dyn TypeOrder,
-    trace: &'t mut dyn FnMut(&dyn Fn() -> Widening),
-    nodes: Vec<Node>,
+    trace: &'t mut dyn FnMut(&dyn Fn() -> Widening<K>),
+    nodes: Vec<Node<K>>,
     /// By the recursion a term stands in and the term's address: one node
     /// however many paths lead to the list that holds it.
     terms: HashMap<(usize, usize), usize, crate::model::witnesses::FixedState>,
     defs: HashMap<(usize, u32), usize, crate::model::witnesses::FixedState>,
     /// The node of each value that holds no recursion (`value_node`).
-    atoms: HashMap<InferredType, usize, crate::model::witnesses::FixedState>,
+    atoms: HashMap<Value<K>, usize, crate::model::witnesses::FixedState>,
     /// The defs that stand for each recursion met, by its own defs
     /// (`standing_for`), and each recursion that stands, by how it is
     /// written.
-    same_as: HashMap<usize, Shared<InferredType>, crate::model::witnesses::FixedState>,
-    written: HashMap<Vec<u8>, Shared<InferredType>, crate::model::witnesses::FixedState>,
+    same_as: HashMap<usize, Shared<Value<K>>, crate::model::witnesses::FixedState>,
+    written: HashMap<Vec<u8>, Shared<Value<K>>, crate::model::witnesses::FixedState>,
     joins: HashMap<Vec<usize>, usize, crate::model::witnesses::FixedState>,
     reads: HashMap<(usize, Read), usize, crate::model::witnesses::FixedState>,
     /// What each read's reader took, as far as its pass was solved then.
-    copies: HashMap<usize, Copies, crate::model::witnesses::FixedState>,
+    copies: HashMap<usize, Copies<K>, crate::model::witnesses::FixedState>,
     /// Every value a skeleton was made of. `terms` knows a slot by where
     /// its term lies, and a copy's rest slots lie in the copy: freed, the
     /// next value to lie there would be taken for the same node.
-    kept: Vec<InferredType>,
+    kept: Vec<Value<K>>,
     /// The passes being closed over, each the node of its value.
     env: HashMap<u32, usize, crate::model::witnesses::FixedState>,
     /// Lists found to hold a recursion or a closing pass, or none.
     recursive: HashMap<usize, bool, crate::model::witnesses::FixedState>,
     /// Each recursion's names, by its defs.
-    def_names: HashMap<usize, DefNames, crate::model::witnesses::FixedState>,
+    def_names: HashMap<usize, v::DefNames<K>, crate::model::witnesses::FixedState>,
 }
 
-struct Settled {
+struct Settled<K: Kinds> {
     /// Each reached node's class; nodes of one class are the same value.
     class: Vec<u32>,
     /// A node of each class.
@@ -928,11 +938,11 @@ struct Settled {
     label: Vec<u32>,
     /// What each class is the value of: the one name its nodes were given,
     /// and none where they were given none or several.
-    name: Vec<Option<DefName>>,
+    name: Vec<Option<v::DefName<K>>>,
 }
 
-impl<'o, 't> Graph<'o, 't> {
-    fn new(order: &'o dyn TypeOrder, trace: &'t mut dyn FnMut(&dyn Fn() -> Widening)) -> Self {
+impl<'o, 't, K: Kinds> Graph<'o, 't, K> {
+    fn new(order: &'o dyn TypeOrder, trace: &'t mut dyn FnMut(&dyn Fn() -> Widening<K>)) -> Self {
         Graph {
             order,
             trace,
@@ -952,34 +962,34 @@ impl<'o, 't> Graph<'o, 't> {
         }
     }
 
-    fn push(&mut self, source: Source) -> usize {
-        crate::util::query_budget::charge(crate::util::query_budget::Cost { work: 1, bytes: std::mem::size_of::<Node>() as u64 });
+    fn push(&mut self, source: Source<K>) -> usize {
+        crate::util::query_budget::charge(crate::util::query_budget::Cost { work: 1, bytes: std::mem::size_of::<Node<K>>() as u64 });
         self.nodes.push(Node { source, skel: None, opened: None, atom: false, expanding: false, names: Vec::new() });
         self.nodes.len() - 1
     }
 
     /// Say what node `id` is the value of.
-    fn name(&mut self, id: usize, name: Option<&DefName>) {
+    fn name(&mut self, id: usize, name: Option<&v::DefName<K>>) {
         if let Some(name) = name {
             add_name(&mut self.nodes[id].names, name);
         }
     }
 
-    fn term_node(&mut self, term: &InferredType, ctx: Option<&Shared<InferredType>>) -> usize {
+    fn term_node(&mut self, term: &Value<K>, ctx: Option<&Shared<Value<K>>>) -> usize {
         if let Some(node) = self.closing(term) {
             return node;
         }
         match term {
-            InferredType::Rec(r) => {
+            Value::Rec(r) => {
                 let defs = self.standing_for(r);
                 self.def_node(&defs, r.root)
             }
-            InferredType::RecVar(i) => {
+            Value::RecVar(i) => {
                 let defs = ctx.expect("a back-reference stands inside its recursion").clone();
                 self.def_node(&defs, i.get())
             }
             _ => {
-                let key = (ctx.map_or(0, Shared::addr), term as *const InferredType as usize);
+                let key = (ctx.map_or(0, Shared::addr), term as *const Value<K> as usize);
                 if let Some(&id) = self.terms.get(&key) {
                     return id;
                 }
@@ -997,7 +1007,7 @@ impl<'o, 't> Graph<'o, 't> {
     /// only by where it lies: equality leaves a recursion's names out, and
     /// which of two equal values a slot leads to says whose names the
     /// answer is written by.
-    fn value_node(&mut self, value: &InferredType, ctx: Option<&Shared<InferredType>>) -> usize {
+    fn value_node(&mut self, value: &Value<K>, ctx: Option<&Shared<Value<K>>>) -> usize {
         if self.is_recursive(value) {
             return self.push(Source::Term(value.clone(), ctx.cloned()));
         }
@@ -1017,7 +1027,7 @@ impl<'o, 't> Graph<'o, 't> {
     /// as written, since that says the names as well, a nested recursion's
     /// among them: two that agree are the same shapes under the same names,
     /// so it makes no difference whose nodes a slot leads to.
-    fn standing_for(&mut self, r: &Recursion) -> Shared<InferredType> {
+    fn standing_for(&mut self, r: &v::Recursion<K>) -> Shared<Value<K>> {
         let at = r.defs.addr();
         if let Some(defs) = self.same_as.get(&at) {
             return defs.clone();
@@ -1031,7 +1041,7 @@ impl<'o, 't> Graph<'o, 't> {
         defs
     }
 
-    fn def_node(&mut self, defs: &Shared<InferredType>, i: u32) -> usize {
+    fn def_node(&mut self, defs: &Shared<Value<K>>, i: u32) -> usize {
         let key = (defs.addr(), i);
         if let Some(&id) = self.defs.get(&key) {
             return id;
@@ -1075,8 +1085,8 @@ impl<'o, 't> Graph<'o, 't> {
     /// The node a name leads to: the closing pass's value, or the part of
     /// it the name's reads take. The reader's copy is not that part's
     /// value: joined in, each pass's answer would hold the one before.
-    fn closing(&mut self, t: &InferredType) -> Option<usize> {
-        let InferredType::Pending { pass, part, so_far } = t else { return None };
+    fn closing(&mut self, t: &Value<K>) -> Option<usize> {
+        let Value::Pending { pass, part, so_far } = t else { return None };
         if let Some(p) = placeholder_in(t) {
             debug_assert!(p & PAIR != PAIR, "a pair is made a node before it is read as one");
             return Some((p & !NODE) as usize);
@@ -1103,12 +1113,12 @@ impl<'o, 't> Graph<'o, 't> {
     }
 
     /// Does `v` hold a recursion, or a pass being closed over, at any depth?
-    fn is_recursive(&mut self, v: &InferredType) -> bool {
+    fn is_recursive(&mut self, v: &Value<K>) -> bool {
         crate::util::stack::with_stack_headroom(|| self.holds_a_recursion(v))
     }
 
-    fn holds_a_recursion(&mut self, v: &InferredType) -> bool {
-        use InferredType as T;
+    fn holds_a_recursion(&mut self, v: &Value<K>) -> bool {
+        use Value as T;
         match v {
             T::Rec(_) | T::RecVar(_) => true,
             T::Pending { pass, so_far, .. } => {
@@ -1139,7 +1149,7 @@ impl<'o, 't> Graph<'o, 't> {
                 self.is_recursive(t)
             }
             T::Branded { base, .. } => self.is_recursive(base),
-            T::Parametric(ParametricType::Instance { args, .. }) => args.iter().any(|t| self.is_recursive(t)),
+            T::Parametric(v::ParametricType::Instance { args, .. }) => args.iter().any(|t| self.is_recursive(t)),
             _ => false,
         }
     }
@@ -1147,8 +1157,8 @@ impl<'o, 't> Graph<'o, 't> {
     /// `v` without the closing passes among the values it may be, and the
     /// nodes of those passes: such an arm is the pass's whole value beside
     /// the others, joined in once the pass's own head is known.
-    fn without_closing(&mut self, v: &InferredType, through: &mut Vec<usize>) -> Option<InferredType> {
-        use InferredType as T;
+    fn without_closing(&mut self, v: &Value<K>, through: &mut Vec<usize>) -> Option<Value<K>> {
+        use Value as T;
         match v {
             T::Pending { .. } => match self.closing(v) {
                 Some(node) => {
@@ -1158,11 +1168,11 @@ impl<'o, 't> Graph<'o, 't> {
                 None => Some(v.clone()),
             },
             T::Union(arms) => {
-                let mut rest: Vec<T> = arms.iter().filter_map(|a| self.without_closing(a, through)).collect();
+                let mut rest: Vec<Value<K>> = arms.iter().filter_map(|a| self.without_closing(a, through)).collect();
                 match rest.len() {
                     0 => None,
                     1 => rest.pop(),
-                    _ => Some(T::Union(UnionArms::of(rest))),
+                    _ => Some(T::Union(v::UnionArms::of(rest))),
                 }
             }
             T::Optional(t) => Some(
@@ -1173,16 +1183,16 @@ impl<'o, 't> Graph<'o, 't> {
                 self.without_closing(t, through)
                     .map_or(T::Unknown, |t| T::Open(Box::new(t))),
             ),
-            T::Hopefully(t) => self.without_closing(t, through).map(InferredType::hoped),
+            T::Hopefully(t) => self.without_closing(t, through).map(Value::hoped),
             T::Branded { base, marks } => self
                 .without_closing(base, through)
-                .map(|b| InferredType::branded(b, marks.clone())),
+                .map(|b| Value::branded(b, marks.clone())),
             t => Some(t.clone()),
         }
     }
 
-    fn closes_in_head(&self, v: &InferredType) -> bool {
-        use InferredType as T;
+    fn closes_in_head(&self, v: &Value<K>) -> bool {
+        use Value as T;
         match v {
             T::Pending { pass, .. } => self.closes(*pass),
             T::Union(arms) => arms.iter().any(|a| self.closes_in_head(a)),
@@ -1193,7 +1203,7 @@ impl<'o, 't> Graph<'o, 't> {
     }
 
     /// `v` with each slot a placeholder for the node it leads to.
-    fn skeleton(&mut self, v: &InferredType, ctx: Option<&Shared<InferredType>>) -> InferredType {
+    fn skeleton(&mut self, v: &Value<K>, ctx: Option<&Shared<Value<K>>>) -> Value<K> {
         v.map_slots(&mut |s| {
             Some(placeholder(NODE | self.term_node(s.term(), ctx) as u32).hoped(s.is_hoped()))
         })
@@ -1201,7 +1211,7 @@ impl<'o, 't> Graph<'o, 't> {
     }
 
     /// The skeleton of `v`, which the graph keeps (`Graph::kept`).
-    fn skeleton_of(&mut self, v: InferredType, ctx: Option<&Shared<InferredType>>) -> InferredType {
+    fn skeleton_of(&mut self, v: Value<K>, ctx: Option<&Shared<Value<K>>>) -> Value<K> {
         let skel = self.skeleton(&v, ctx);
         self.kept.push(v);
         skel
@@ -1209,7 +1219,7 @@ impl<'o, 't> Graph<'o, 't> {
 
     /// The skeleton of a node already expanded; an atom's is made here,
     /// since only a join reads into one.
-    fn open_skel(&mut self, id: usize) -> Option<InferredType> {
+    fn open_skel(&mut self, id: usize) -> Option<Value<K>> {
         if let Some(opened) = &self.nodes[id].opened {
             return Some(opened.clone());
         }
@@ -1226,7 +1236,7 @@ impl<'o, 't> Graph<'o, 't> {
     /// slots it would have joined left as nodes of this graph. One join of
     /// them all (`as_one_join`), so a node's head is the same whatever
     /// order its members stand in.
-    fn join_skels(&mut self, heads: Vec<InferredType>) -> Option<InferredType> {
+    fn join_skels(&mut self, heads: Vec<Value<K>>) -> Option<Value<K>> {
         // The join is where a settlement grows without end; once the budget
         // is spent a node's head is nothing, and `settle` gives up.
         if crate::util::query_budget::spent().is_some() {
@@ -1236,11 +1246,11 @@ impl<'o, 't> Graph<'o, 't> {
         if rest.is_empty() {
             return Some(first.clone());
         }
-        let outer = PAIRS.with(|p| p.replace(Some(Vec::new())));
+        let outer = with_pairs::<K, _>(|p| p.replace(Some(Vec::new())));
         let joined = as_one_join(self.order, self.trace, |trace| {
             rest.iter().fold(first.clone(), |acc, head| join_traced(&acc, head, self.order, trace))
         });
-        let pairs = PAIRS.with(|p| p.replace(outer)).expect("set above");
+        let pairs = with_pairs::<K, _>(|p| p.replace(outer)).expect("set above");
         Some(self.without_pairs(joined, &pairs))
     }
 
@@ -1268,9 +1278,9 @@ impl<'o, 't> Graph<'o, 't> {
                 self.expand(of);
                 let read_of = self.open_skel(of).and_then(|skel| {
                     let order = self.order;
-                    let outer = PAIRS.with(|p| p.replace(Some(Vec::new())));
+                    let outer = with_pairs::<K, _>(|p| p.replace(Some(Vec::new())));
                     let got = read.of(&skel, order);
-                    let pairs = PAIRS.with(|p| p.replace(outer)).expect("set above");
+                    let pairs = with_pairs::<K, _>(|p| p.replace(outer)).expect("set above");
                     Some(self.without_pairs(got?, &pairs))
                 });
                 match read_of {
@@ -1285,11 +1295,11 @@ impl<'o, 't> Graph<'o, 't> {
                     }
                 }
                 if members.iter().all(|&m| self.nodes[m].atom) {
-                    let values: Vec<InferredType> = members.iter().filter_map(|&m| self.nodes[m].skel.clone()).collect();
+                    let values: Vec<Value<K>> = members.iter().filter_map(|&m| self.nodes[m].skel.clone()).collect();
                     let joined = join_all_traced_by(&values, self.order, self.trace).expect("a join has members");
                     (joined, true)
                 } else {
-                    let heads: Vec<InferredType> = members.iter().filter_map(|&m| self.head_of(m)).collect();
+                    let heads: Vec<Value<K>> = members.iter().filter_map(|&m| self.head_of(m)).collect();
                     (self.join_skels(heads).unwrap_or_else(nothing), false)
                 }
             }
@@ -1300,7 +1310,7 @@ impl<'o, 't> Graph<'o, 't> {
         node.expanding = false;
     }
 
-    fn expand_term(&mut self, v: InferredType, ctx: Option<Shared<InferredType>>) -> (InferredType, bool) {
+    fn expand_term(&mut self, v: Value<K>, ctx: Option<Shared<Value<K>>>) -> (Value<K>, bool) {
         if !self.closes_in_head(&v) {
             return match self.is_recursive(&v) {
                 true => (self.skeleton_of(v, ctx.as_ref()), false),
@@ -1310,7 +1320,7 @@ impl<'o, 't> Graph<'o, 't> {
         let mut through = Vec::new();
         let rest = self.without_closing(&v, &mut through);
         self.kept.push(v);
-        let mut heads: Vec<InferredType> = rest.map(|rest| self.skeleton_of(rest, ctx.as_ref())).into_iter().collect();
+        let mut heads: Vec<Value<K>> = rest.map(|rest| self.skeleton_of(rest, ctx.as_ref())).into_iter().collect();
         heads.extend(through.into_iter().filter_map(|node| self.head_of(node)));
         (self.join_skels(heads).unwrap_or_else(nothing), false)
     }
@@ -1336,7 +1346,7 @@ impl<'o, 't> Graph<'o, 't> {
     /// head, so it is one value whichever of the two the walk came to
     /// first. A node reached again through nothing but its own arms adds
     /// nothing to itself.
-    fn head_of(&mut self, id: usize) -> Option<InferredType> {
+    fn head_of(&mut self, id: usize) -> Option<Value<K>> {
         if self.waits(id) {
             return self.copy_skel(id);
         }
@@ -1347,7 +1357,7 @@ impl<'o, 't> Graph<'o, 't> {
     /// The head of the copy the reader of `read` took. The copy is set
     /// aside meanwhile: a copy that leads back to its own read adds
     /// nothing to itself.
-    fn copy_skel(&mut self, read: usize) -> Option<InferredType> {
+    fn copy_skel(&mut self, read: usize) -> Option<Value<K>> {
         let copy = self.copies.remove(&read)?;
         let (skel, atom) = self.expand_term(copy.joined.clone(), None);
         self.copies.insert(read, copy);
@@ -1356,11 +1366,11 @@ impl<'o, 't> Graph<'o, 't> {
 
     /// `v` with each join of two nodes a skeleton join asked for the node
     /// of that join.
-    fn without_pairs(&mut self, v: InferredType, pairs: &[Pair]) -> InferredType {
+    fn without_pairs(&mut self, v: Value<K>, pairs: &[Pair<K>]) -> Value<K> {
         if pairs.is_empty() {
             return v;
         }
-        fn members(p: u32, pairs: &[Pair], g: &mut Graph, out: &mut Vec<usize>) {
+        fn members<K: Kinds>(p: u32, pairs: &[Pair<K>], g: &mut Graph<'_, '_, K>, out: &mut Vec<usize>) {
             if p & PAIR != PAIR {
                 return out.push((p & !NODE) as usize);
             }
@@ -1382,14 +1392,14 @@ impl<'o, 't> Graph<'o, 't> {
         };
         // A read answers a slot's own value, so a pair may stand among the
         // values at the head as well as in a slot.
-        fn at_head(v: &InferredType, f: &mut dyn FnMut(u32) -> u32) -> InferredType {
-            use InferredType as T;
+        fn at_head<K: Kinds>(v: &Value<K>, f: &mut dyn FnMut(u32) -> u32) -> Value<K> {
+            use Value as T;
             match v {
                 T::Pending { .. } => match placeholder_in(v) {
                     Some(p) if p & PAIR == PAIR => placeholder_value(f(p)),
                     _ => v.clone(),
                 },
-                T::Union(arms) => T::Union(UnionArms::of(arms.iter().map(|a| at_head(a, f)).collect())),
+                T::Union(arms) => T::Union(v::UnionArms::of(arms.iter().map(|a| at_head(a, f)).collect())),
                 T::Optional(t) => T::Optional(Box::new(at_head(t, f))),
                 T::Open(t) => T::Open(Box::new(at_head(t, f))),
                 T::Hopefully(t) => T::Hopefully(Box::new(at_head(t, f))),
@@ -1418,7 +1428,7 @@ impl<'o, 't> Graph<'o, 't> {
     /// is: nodes start together by their heads and split while some slot
     /// leads them to different classes, which ends at the coarsest partition
     /// under which every class is one value.
-    fn settle(&mut self, roots: &[usize]) -> Option<Settled> {
+    fn settle(&mut self, roots: &[usize]) -> Option<Settled<K>> {
         let mut live = Vec::new();
         let mut reached = vec![false; self.nodes.len()];
         let mut todo: Vec<usize> = roots.to_vec();
@@ -1443,8 +1453,8 @@ impl<'o, 't> Graph<'o, 't> {
         if crate::util::query_budget::spent().is_some() {
             return None;
         }
-        let blank = Held::raw(InferredType::Unknown);
-        let mut labels: BTreeMap<InferredType, u32> = BTreeMap::new();
+        let blank = v::Held::raw(Value::Unknown);
+        let mut labels: BTreeMap<Value<K>, u32> = BTreeMap::new();
         let mut class = vec![u32::MAX; self.nodes.len()];
         for &id in &live {
             let skel = self.nodes[id].skel.as_ref().expect("expanded");
@@ -1486,7 +1496,7 @@ impl<'o, 't> Graph<'o, 't> {
         }
         let class_kids = rep.iter().map(|id| kids[id].iter().map(|&k| class[k]).collect()).collect();
         let label = rep.iter().map(|id| label_of[id]).collect();
-        let mut names: Vec<Vec<DefName>> = vec![Vec::new(); count];
+        let mut names: Vec<Vec<v::DefName<K>>> = vec![Vec::new(); count];
         for &id in &live {
             for n in &self.nodes[id].names {
                 add_name(&mut names[class[id] as usize], n);
@@ -1500,23 +1510,27 @@ impl<'o, 't> Graph<'o, 't> {
 /// The settled graph written back as values.
 /// The bytes a read-back keeps for each node it builds: the value and the
 /// copy its memo holds.
-const READ_BACK_NODE_BYTES: u64 = 2 * std::mem::size_of::<InferredType>() as u64;
+const fn read_back_node_bytes<K: Kinds>() -> u64 {
+    2 * std::mem::size_of::<Value<K>>() as u64
+}
 /// And for each slot of one: the slot and the value it boxes.
-const READ_BACK_SLOT_BYTES: u64 = (std::mem::size_of::<Held>() + std::mem::size_of::<InferredType>()) as u64;
+const fn read_back_slot_bytes<K: Kinds>() -> u64 {
+    (std::mem::size_of::<v::Held<K>>() + std::mem::size_of::<Value<K>>()) as u64
+}
 
-struct Readback<'g, 'o, 't> {
-    g: &'g Graph<'o, 't>,
-    s: &'g Settled,
+struct Readback<'g, 'o, 't, K: Kinds> {
+    g: &'g Graph<'o, 't, K>,
+    s: &'g Settled<K>,
     /// The cycle each class lies on; classes on none have one of their own.
     scc: Vec<u32>,
     cyclic: Vec<bool>,
-    terms: Vec<Option<InferredType>>,
+    terms: Vec<Option<Value<K>>>,
     /// Each cycle's recursion: its defs, and where each class stands in them.
-    recursions: HashMap<u32, (Shared<InferredType>, HashMap<u32, u32, crate::model::witnesses::FixedState>, DefNames), crate::model::witnesses::FixedState>,
+    recursions: HashMap<u32, (Shared<Value<K>>, HashMap<u32, u32, crate::model::witnesses::FixedState>, v::DefNames<K>), crate::model::witnesses::FixedState>,
 }
 
-impl<'g, 'o, 't> Readback<'g, 'o, 't> {
-    fn new(g: &'g Graph<'o, 't>, s: &'g Settled) -> Self {
+impl<'g, 'o, 't, K: Kinds> Readback<'g, 'o, 't, K> {
+    fn new(g: &'g Graph<'o, 't, K>, s: &'g Settled<K>) -> Self {
         let n = s.rep.len();
         // Tarjan's components, iteratively: a chain of shapes is as deep as
         // its source is long.
@@ -1576,7 +1590,7 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
         Readback { g, s, scc, cyclic, terms: vec![None; n], recursions: Default::default() }
     }
 
-    fn skel(&self, class: u32) -> &'g InferredType {
+    fn skel(&self, class: u32) -> &'g Value<K> {
         self.g.nodes[self.s.rep[class as usize]].skel.as_ref().expect("expanded")
     }
 
@@ -1585,10 +1599,10 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
     }
 
     /// The class's head over what its slots hold.
-    fn filled(&mut self, class: u32, hold: &mut dyn FnMut(&mut Self, u32) -> InferredType) -> InferredType {
+    fn filled(&mut self, class: u32, hold: &mut dyn FnMut(&mut Self, u32) -> Value<K>) -> Value<K> {
         // A read-back value is built whole, a node per class per path the
         // graph's sharing does not cover: charged as it is built.
-        crate::util::query_budget::charge_bytes(READ_BACK_NODE_BYTES + READ_BACK_SLOT_BYTES * self.s.kids[class as usize].len() as u64);
+        crate::util::query_budget::charge_bytes(read_back_node_bytes::<K>() + read_back_slot_bytes::<K>() * self.s.kids[class as usize].len() as u64);
         let skel = self.skel(class);
         let mut kids = self.s.kids[class as usize].iter();
         let filled = skel.map_slots(&mut |s| {
@@ -1596,10 +1610,10 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
             let kid = *kids.next().expect("a kid per slot");
             // A pass that answered nothing: a slot nothing types.
             Some(
-                Held::raw(
+                v::Held::raw(
                     Some(hold(self, kid))
                         .filter(|t| *t != nothing())
-                        .unwrap_or(InferredType::Unknown),
+                        .unwrap_or(Value::Unknown),
                 )
                 .hoped(s.is_hoped()),
             )
@@ -1608,7 +1622,7 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
     }
 
     /// What a slot that leads to `class` holds.
-    fn term(&mut self, class: u32) -> InferredType {
+    fn term(&mut self, class: u32) -> Value<K> {
         if let Some(t) = &self.terms[class as usize] {
             return t.clone();
         }
@@ -1617,7 +1631,7 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
                 self.skel(class).clone()
             } else if self.cyclic[class as usize] {
                 let (defs, at, names) = self.recursion(self.scc[class as usize]);
-                InferredType::Rec(Recursion { defs, root: at[&class], names })
+                Value::Rec(v::Recursion { defs, root: at[&class], names })
             } else {
                 self.filled(class, &mut |r, kid| r.term(kid))
             }
@@ -1627,7 +1641,7 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
     }
 
     /// `class` as a value of its own: its head, its slots holding terms.
-    fn value(&mut self, class: u32) -> InferredType {
+    fn value(&mut self, class: u32) -> Value<K> {
         match self.is_atom(class) {
             true => self.skel(class).clone(),
             false => self.filled(class, &mut |r, kid| r.term(kid)),
@@ -1639,7 +1653,7 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
     /// from is the one whose reading is least: no two shapes of a minimal
     /// cycle read alike, so the order depends on the cycle alone, never on
     /// which shape a value reached it by.
-    fn recursion(&mut self, scc: u32) -> (Shared<InferredType>, HashMap<u32, u32, crate::model::witnesses::FixedState>, DefNames) {
+    fn recursion(&mut self, scc: u32) -> (Shared<Value<K>>, HashMap<u32, u32, crate::model::witnesses::FixedState>, v::DefNames<K>) {
         if let Some(known) = self.recursions.get(&scc) {
             return known.clone();
         }
@@ -1649,7 +1663,7 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
             members.iter().flat_map(|&c| self.s.kids[c as usize].iter().copied()).filter(|&k| self.scc[k as usize] != scc).collect();
         outside.sort_unstable();
         outside.dedup();
-        let mut by_value: Vec<(InferredType, u32)> = outside.iter().map(|&k| (self.term(k), k)).collect();
+        let mut by_value: Vec<(Value<K>, u32)> = outside.iter().map(|&k| (self.term(k), k)).collect();
         by_value.sort();
         let rank: HashMap<u32, u32, crate::model::witnesses::FixedState> =
             by_value.iter().enumerate().map(|(rank, (_, k))| (*k, rank as u32)).collect();
@@ -1692,16 +1706,16 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
             .min()
             .expect("the least shape is a shape");
         let at: HashMap<u32, u32, crate::model::witnesses::FixedState> = order.iter().enumerate().map(|(i, &c)| (c, i as u32)).collect();
-        let defs: Shared<InferredType> = order
+        let defs: Shared<Value<K>> = order
             .iter()
             .map(|&c| {
                 self.filled(c, &mut |r, kid| match at.get(&kid) {
-                    Some(&i) => InferredType::RecVar(DefIndex::from_wire(i)),
+                    Some(&i) => Value::RecVar(DefIndex::from_wire(i)),
                     None => r.term(kid),
                 })
             })
             .collect();
-        let names = DefNames::of(order.iter().map(|&c| self.s.name[c as usize].clone()).collect());
+        let names = v::DefNames::of(order.iter().map(|&c| self.s.name[c as usize].clone()).collect());
         self.recursions.insert(scc, (defs.clone(), at.clone(), names.clone()));
         (defs, at, names)
     }
@@ -1709,16 +1723,16 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
 
 /// Unions in `t`'s head in the order their arms sort by: a skeleton's arms
 /// were sorted by placeholders.
-fn tidy(t: InferredType) -> InferredType {
-    use InferredType as T;
+fn tidy<K: Kinds>(t: Value<K>) -> Value<K> {
+    use Value as T;
     match t {
         T::Union(arms) => {
-            let mut arms: Vec<T> = arms.0.into_iter().map(tidy).collect();
+            let mut arms: Vec<Value<K>> = arms.0.into_iter().map(tidy).collect();
             arms.sort();
             arms.dedup();
             match arms.len() {
                 1 => arms.remove(0),
-                _ => T::Union(UnionArms::of(arms)),
+                _ => T::Union(v::UnionArms::of(arms)),
             }
         }
         T::Optional(t) => T::Optional(Box::new(tidy(*t))),

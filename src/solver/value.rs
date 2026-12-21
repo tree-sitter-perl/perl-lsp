@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 /// What a value names that only the engine knows: where a callable's
 /// return is read (`Attachment`), a right side left lazy (`Lazy`), and a
 /// source site (`Site`).
-pub trait Kinds: Clone + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Send + Sync + 'static {
+pub trait Kinds: Serialize + Clone + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Send + Sync + 'static {
     type Attachment: Clone + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
     type Lazy: Clone + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
     type Site: Clone + Copy + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
@@ -716,4 +716,16 @@ impl DefIndex {
     pub(crate) fn get(self) -> u32 {
         self.0
     }
+}
+
+/// This thread's one `T`, made on first ask: what a static would be if a
+/// static could be generic (a walk's guard set over `Value<K>` is one per
+/// `K`).
+pub(crate) fn thread_scratch<T: Default + 'static>() -> std::rc::Rc<T> {
+    use std::any::{Any, TypeId};
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<std::collections::HashMap<TypeId, std::rc::Rc<dyn Any>>> = Default::default();
+    }
+    let any = SCRATCH.with(|s| s.borrow_mut().entry(TypeId::of::<T>()).or_insert_with(|| std::rc::Rc::new(T::default())).clone());
+    any.downcast::<T>().unwrap_or_else(|_| unreachable!("keyed by its own type"))
 }

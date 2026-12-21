@@ -235,7 +235,7 @@ fn test_resolve_return_type_disagreement() {
 
 #[test]
 fn test_resolve_return_type_empty() {
-    assert_eq!(join_all(&[], &Perl), None);
+    assert_eq!(join_all::<EngineKinds>(&[], &Perl), None);
 }
 
 fn open(t: InferredType) -> InferredType {
