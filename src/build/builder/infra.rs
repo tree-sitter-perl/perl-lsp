@@ -6,8 +6,14 @@ use super::*;
 impl<'a> Builder<'a> {
     // ---- Scope management ----
 
-    pub(super) fn push_scope(&mut self, kind: ScopeKind, span: Span, package: Option<String>) -> ScopeId {
+    /// Open the scope `node` spans. The node carries it (`scope_opened`),
+    /// which is how every later lookup finds it.
+    pub(super) fn push_scope(&mut self, kind: ScopeKind, node: Node<'a>, package: Option<String>) -> ScopeId {
+        let span = node_to_span(node);
         let id = ScopeId(self.next_scope_id);
+        if let Some(n) = self.syntax.lift(node) {
+            self.scope_opened[n.id().index()] = id.0;
+        }
         self.next_scope_id += 1;
         let parent = self.scope_stack.last().copied();
         let pkg = package.or_else(|| {
@@ -57,7 +63,7 @@ impl<'a> Builder<'a> {
     /// `self.current_package` is stale (it holds the walk's
     /// last-opened package, not the one containing the node).
     pub(super) fn package_for_node(&self, node: Node<'a>) -> Option<String> {
-        let scope_id = self.scope_at_point(node.start_position());
+        let scope_id = self.scope_of(node);
         let mut cur = Some(scope_id);
         while let Some(sid) = cur {
             let s = &self.scopes[sid.0 as usize];
@@ -74,7 +80,7 @@ impl<'a> Builder<'a> {
     /// `seed_arg_window`, which knows the window it opened.
     pub(super) fn consume_arg_head(&mut self, node: Node<'a>) {
         let Some(scope) = self.enclosing_sub_scope() else { return };
-        let arms = super::control::arms_around(self.syntax, self.source, node);
+        let arms = super::control::arms_around(self.syntax, self.control_roles(), node);
         self.arg_head_consumes.push((scope, node.end_position(), arms));
     }
 
@@ -200,10 +206,29 @@ impl<'a> Builder<'a> {
         crate::model::witnesses::ReadPoint { at: node.start_position(), skips: self.skipped_statement(node) }
     }
 
-    /// Innermost scope containing `point`: `innermost_scope_at` over the
-    /// walk's scopes, the file scope when the walk has none there yet.
+    /// The scope `node` sits in: the nearest scope its arena chain opens
+    /// (its own included), the file scope when the walk has opened none
+    /// there yet.
+    /// The control document's roles, read over the file on first use.
+    pub(super) fn control_roles(&self) -> &control::ControlRoles<'a> {
+        self.control_roles.get_or_init(|| control::ControlRoles::new(self.source))
+    }
+
+    pub(super) fn scope_of(&self, node: Node<'a>) -> ScopeId {
+        self.syntax.lift(node).map_or(ScopeId(0), |n| self.scope_up_from(n))
+    }
+
+    /// The scope a reader holding only a point is in: the smallest node
+    /// holding the point, then [`Self::scope_of`]'s climb.
     pub(super) fn scope_at_point(&self, point: Point) -> ScopeId {
-        crate::model::file_analysis::innermost_scope_at(&self.scopes, point).unwrap_or(ScopeId(0))
+        self.syntax.covering(point, point).map_or(ScopeId(0), |n| self.scope_up_from(n))
+    }
+
+    fn scope_up_from(&self, node: crate::cst::SyntaxNode<'_, 'a>) -> ScopeId {
+        self.syntax
+            .climb_in_file(node)
+            .find_map(|n| Some(self.scope_opened[n.id().index()]).filter(|&s| s != u32::MAX))
+            .map_or(ScopeId(0), ScopeId)
     }
 
     // ---- Symbol/Ref creation ----
@@ -231,7 +256,7 @@ impl<'a> Builder<'a> {
     /// Push the body scope of callable `owner`, recording the pairing both
     /// ways (`Scope::owner`, `owner_scope`).
     pub(super) fn push_callable_scope(&mut self, kind: ScopeKind, decl: Node<'a>, owner: SymbolId) -> ScopeId {
-        let id = self.push_scope(kind, node_to_span(decl), None);
+        let id = self.push_scope(kind, decl, None);
         self.scopes[id.0 as usize].owner = Some(owner);
         self.owner_scope.insert(owner, (id, decl));
         id
@@ -588,45 +613,6 @@ impl<'a> Builder<'a> {
             return Some(scope.package().to_string());
         }
         Some(imp.module_name.clone())
-    }
-}
-
-/// `scope_at_point` for a run of points in document order — a tree
-/// survey's — as one pass over the scopes instead of a scan per point.
-pub(super) struct ScopeCursor<'s> {
-    order: Vec<&'s crate::model::file_analysis::Scope>,
-    next: usize,
-    open: Vec<&'s crate::model::file_analysis::Scope>,
-}
-
-impl<'s> ScopeCursor<'s> {
-    pub(super) fn new(scopes: &'s [crate::model::file_analysis::Scope]) -> Self {
-        let mut order: Vec<_> = scopes.iter().collect();
-        // An enclosing scope opens before what it holds; of two with one
-        // span the later-minted is innermost, as `scope_at_point` picks.
-        order.sort_by(|a, b| {
-            (a.span.start.row, a.span.start.column)
-                .cmp(&(b.span.start.row, b.span.start.column))
-                .then((b.span.end.row, b.span.end.column).cmp(&(a.span.end.row, a.span.end.column)))
-                .then(a.id.0.cmp(&b.id.0))
-        });
-        ScopeCursor { order, next: 0, open: Vec::new() }
-    }
-
-    /// The innermost scope holding `p`; `p` never moves backwards.
-    pub(super) fn at(&mut self, p: Point) -> ScopeId {
-        use crate::model::file_analysis::contains_point;
-        while let Some(s) = self.order.get(self.next).filter(|s| !point_lt(p, s.span.start)) {
-            while self.open.last().is_some_and(|o| !contains_point(&o.span, s.span.start)) {
-                self.open.pop();
-            }
-            self.open.push(s);
-            self.next += 1;
-        }
-        while self.open.last().is_some_and(|o| !contains_point(&o.span, p)) {
-            self.open.pop();
-        }
-        self.open.last().map_or(ScopeId(0), |s| s.id)
     }
 }
 

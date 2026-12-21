@@ -139,6 +139,10 @@ fn arm_key_cmp_is_key_order() {
         Arm::Hash { form: 0, keys: keys(&["a", "b"]), rest: Some((s(1), s(2))) }, Arm::Hash { form: 1, keys: keys(&["ab"]), rest: None },
         Arm::Hash { form: 0, keys: keys(&["a b", "z"]), rest: None }, Arm::Hash { form: 0, keys: keys(&["a\"q"]), rest: None },
         Arm::Hash { form: 0, keys: keys(&["a_1"]), rest: Some((s(1), s(2))) },
+        Arm::Hash { form: 10, keys: keys(&["a"]), rest: None }, Arm::Hash { form: 2, keys: keys(&["a"]), rest: None },
+        Arm::Hash { form: 0, keys: keys(&["it's", "a\\b", "t\tab\n"]), rest: None }, Arm::Hash { form: 0, keys: keys(&["Europe/Berlin", "x.y-z"]), rest: None },
+        Arm::Hash { form: 0, keys: keys(&["\u{e9}t\u{e9}", "e\u{301}", "\u{301}e", "\u{7f}", "\u{0}", "\u{1F600}"]), rest: Some((s(1), s(2))) },
+        Arm::Hash { form: 0, keys: keys(&["\u{200b}", "~"]), rest: None },
     ];
     for (f, n, r, x) in [(0u8, 0usize, 0u32, 0u32), (0, 9, 1, 0), (0, 10, 1, 0), (1, 2, 0, 0), (0, 12, 2, 1), (0, 1, 1, 0), (0, 100, 0, 0)] {
         arms.push(Arm::Seq { form: f, slots: vec![s(1); n], rest: r, suffix: x });

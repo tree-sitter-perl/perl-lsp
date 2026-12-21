@@ -167,7 +167,7 @@ impl<'a> Builder<'a> {
     /// Whether `expr`'s right operand runs only on one outcome of its left
     /// (`a || b`, `a and b`): a branch the control document declares.
     fn syntax_branches(&self, expr: Node<'a>) -> bool {
-        super::control::branch_chain(self.source, expr).first().is_some_and(|arm| arm.cond.is_some())
+        super::control::branch_chain(self.syntax, self.control_roles(), expr).first().is_some_and(|arm| arm.cond.is_some())
     }
 
     /// Whether `stmt`'s value is the value of the callable it ends: the
@@ -208,7 +208,7 @@ impl<'a> Builder<'a> {
             if crate::cst::is_callable_boundary(kind) || kind == Kind::SourceFile {
                 break;
             }
-            if let Some((Some(cond), arms)) = super::control::branch_at(self.source, p) {
+            if let Some((Some(cond), arms)) = super::control::branch_at(self.syntax, self.control_roles(), p) {
                 if let Some(&(holds, _)) = arms.iter().find(|(_, arm)| path.contains(arm)) {
                     out.push(InForce { cond, holds, arm: true });
                 }
@@ -323,7 +323,7 @@ impl<'a> Builder<'a> {
             Kind::ExpressionStatement => crate::cst::nth_element(stmt, 0)?,
             _ => stmt,
         };
-        let (Some(cond), arms) = super::control::branch_at(self.source, construct)? else { return None };
+        let (Some(cond), arms) = super::control::branch_at(self.syntax, self.control_roles(), construct)? else { return None };
         let [(holds, arm)] = arms.as_slice() else { return None };
         let leaves = match arm.kind_of() {
             Kind::ReturnExpression => true,

@@ -716,6 +716,31 @@ pub(crate) fn is_assignment_target<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -
     }) || list_assignment_target_of(syn, node).is_some()
 }
 
+/// What an assignment's target names through `local`: `local $h{k} = v`
+/// assigns `$h{k}` as `$h{k} = v` does (the localizing saves the old value
+/// for the dynamic scope's end). A target that localizes a list or nothing
+/// is itself.
+pub(crate) fn localized_target(target: Node) -> Node {
+    if target.is(Kind::LocalizationExpression) {
+        let mut named = (NamedChildren { node: target, idx: 0 }).filter(|c| !is_trivia(*c));
+        if let (Some(one), None) = (named.next(), named.next()) {
+            return one;
+        }
+    }
+    target
+}
+
+/// The assignment `node` is the target of, through a `local` around it.
+pub(crate) fn assignment_targeting<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> Option<Node<'t>> {
+    let mut target = node;
+    let mut parent = syn.parent(node)?;
+    if parent.is(Kind::LocalizationExpression) && localized_target(parent) == node {
+        target = parent;
+        parent = syn.parent(parent)?;
+    }
+    (parent.is(Kind::AssignmentExpression) && parent.field(Field::Left) == Some(target)).then_some(parent)
+}
+
 /// `undef X`, `local X` or `delete X` (through any parens): an operator
 /// that leaves what `node` holds without its value, without assigning one.
 pub(crate) fn is_value_reset_target<'t>(syn: &SyntaxForest<'t>, node: Node<'t>, source: &[u8]) -> bool {

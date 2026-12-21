@@ -2,6 +2,7 @@
 //! gated emissions, dispatch/guard resolution, enrichment indices.
 
 use super::*;
+use crate::model::witnesses::Reads;
 
 /// How many copies (`my $y = $x`) `hoped_read` follows back to the read.
 const MAX_HOPED_COPIES: usize = 8;
@@ -977,11 +978,12 @@ impl FileAnalysis {
                     Place::variable(self.variable_binding_of(&receiver, r.span.start, scope).0)
                 }
             };
-            if let Some(ty) = self.subject_type_at(&subject, r.read_point(), module_index) {
+            if let Some(ty) = self.place_type_reading(&subject, r.read_point(), module_index, Reads::Top) {
                 out.push(DerefSite {
                     span: r.span,
                     receiver,
                     subject,
+                    point: r.read_point(),
                     receiver_ty: ty,
                     form,
                     dies_on_undef,
@@ -992,11 +994,12 @@ impl FileAnalysis {
         // records them so they join the same stream.
         for s in &self.arrow_deref_sites {
             let subject = (*s.place).clone();
-            if let Some(ty) = self.subject_type_at(&subject, s.read_point(), module_index) {
+            if let Some(ty) = self.place_type_reading(&subject, s.read_point(), module_index, Reads::Top) {
                 out.push(DerefSite {
                     span: s.span,
                     receiver: s.receiver.clone(),
                     subject,
+                    point: s.read_point(),
                     receiver_ty: ty,
                     form: s.form.clone(),
                     dies_on_undef: s.dies_on_undef,
@@ -1119,6 +1122,13 @@ impl FileAnalysis {
     /// receiver is D1/D2's), and never on an open value, whose `…` may be
     /// anything the use takes. A string names a package variable inside `no
     /// strict 'refs'`, so there it dies on nothing.
+    /// `site` with its receiver read whole: what a message showing the
+    /// receiver's arms renders. The verdict it gives is the top's.
+    pub fn deref_site_whole(&self, site: &DerefSite, module_index: Option<&dyn CrossFileLookup>) -> DerefSite {
+        let receiver_ty = self.subject_type_at(&site.subject, site.point, module_index).unwrap_or_else(|| site.receiver_ty.clone());
+        DerefSite { receiver_ty, ..site.clone() }
+    }
+
     pub fn use_verdict(&self, site: &DerefSite) -> UseVerdict {
         use crate::model::witnesses::{RefRep, UndefAtUse, UseNeeds};
         let ty = &site.receiver_ty;

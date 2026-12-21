@@ -1401,6 +1401,13 @@ impl WitnessReducer for SymbolReturnArmFold {
         if arms.len() < value_arms && arms.iter().all(|t| t.is_undef()) {
             return ReducedValue::None;
         }
+        // A value arm nothing types may return any value: it joins as the
+        // top, so the answer stays open (`T|…`), as every fold with an
+        // untyped side does. Dropping it let a recursion's own name and an
+        // undef arm close the sub to `Undef`.
+        if arms.len() < value_arms {
+            arms.extend(std::iter::repeat_n(InferredType::Unknown, value_arms - arms.len()));
+        }
         match crate::model::file_analysis::join_return_arms(&arms, has_undef_arm, class_order(_q)) {
             Some(t) => ReducedValue::Type(t),
             None => ReducedValue::None,

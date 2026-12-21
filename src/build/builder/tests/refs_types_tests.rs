@@ -720,11 +720,11 @@ fn conditional_deref_types_its_arm_only() {
         "sub f {\nmy ($a, $b, $c, $d, $e) = @_;\nmy @x = (@$a, $a) if $e;\nmy $y = $e ? $$b[0] : 0;\n$e && %$c;\nmy $n = @$d + 1;\nreturn;\n}\n",
     );
     let at = |v: &str, row: usize, col: usize| fa.inferred_type_via_bag(v, Point::new(row, col));
-    // A modified statement runs after its condition, and nothing yet orders
-    // the reads inside it, so the use stands from the statement's end, where
-    // its arm ends too. TODO(ctl-node-facts): evaluation order inside a
-    // statement (`(@$a, $a)` reads left before right) would narrow here.
-    assert_eq!(at("$a", 2, 14), Some(InferredType::Unknown), "inside the modified statement");
+    // A modified statement runs after its condition (`@ctl.order.late`), so
+    // past the construct the use stands from the statement's end, where its
+    // arm ends too; inside the statement a later read still runs after the
+    // use (`(@$a, $a)` reads left before right).
+    assert_eq!(at("$a", 2, 14), Some(InferredType::ArrayRef), "later in the modified statement");
     for v in ["$a", "$b", "$c"] {
         assert_eq!(at(v, 6, 0), Some(InferredType::Unknown), "{v} past its arm");
     }
@@ -2604,11 +2604,13 @@ fn a_nested_anonymous_sub_returns_for_itself() {
 
 /// A push's values are read before it lands, a read nested in a value
 /// included: `push @a, [@a]` copies `@a` as it was, not through the push
-/// it feeds (that read closed to Never).
+/// it feeds (that read closed to Never). The copy is an escape of `@a`'s
+/// elements, and an escape opens every value a read finds past the latest
+/// whole value of the place, the pushed copy among them.
 #[test]
 fn a_push_reads_a_container_nested_in_its_value_before_it_edits() {
     let src = "sub t { my @a = (1); push @a, [@a]; return \\@a }\n";
     let fa = build_fa(src);
     let t = fa.sub_return_type_at_arity("t", None).expect("typed");
-    assert_eq!(format_type_shape(&t), "Sequence<Numeric, Sequence<Numeric>>");
+    assert_eq!(format_type_shape(&t), "Sequence<Numeric, Sequence<Numeric|…, unknown…>>");
 }

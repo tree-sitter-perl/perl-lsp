@@ -734,7 +734,14 @@ fn collect_diagnostics_once(
         {
             let arms = |ts: &[InferredType]| ts.iter().map(|t| analysis.render_type(t)).collect::<Vec<_>>().join(" or ");
             use crate::model::file_analysis::UseVerdict;
-            let found = match analysis.use_verdict(&site) {
+            // The verdict is the top's; a message naming arms reads them whole.
+            let verdict = match analysis.use_verdict(&site) {
+                crate::model::file_analysis::UseVerdict::Dies(_) | crate::model::file_analysis::UseVerdict::MayDie(_) => {
+                    analysis.use_verdict(&analysis.deref_site_whole(&site, Some(module_index)))
+                }
+                v => v,
+            };
+            let found = match verdict {
                 UseVerdict::Takes => None,
                 UseVerdict::Dies(_) | UseVerdict::MayDie(_) if !options.deref_shape => None,
                 UseVerdict::Dies(dropped) => Some((

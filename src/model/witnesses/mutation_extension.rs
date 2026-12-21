@@ -259,7 +259,7 @@ pub(crate) fn escapes<V>(hops: &[WriteKey], vtype: Option<V>) -> bool {
 
 /// `old` joined with what a write through `hops` leaves on it: a write that
 /// may land here, or on another position.
-fn weakly_extended(old: &InferredType, hops: &[WriteKey], vtype: Option<&InferredType>, replaces: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+pub(crate) fn weakly_extended(old: &InferredType, hops: &[WriteKey], vtype: Option<&InferredType>, replaces: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
     let mut grown = old.clone();
     if !extend_in_place(&mut grown, hops, vtype, replaces, order) {
         return grown;

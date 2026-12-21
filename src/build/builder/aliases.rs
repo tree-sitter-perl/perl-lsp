@@ -465,7 +465,7 @@ impl<'a> Builder<'a> {
                     Some(call) => crate::model::witnesses::WitnessPayload::ArgWritten { call, arm: Box::new(written.clone()) },
                     None => written.clone(),
                 };
-                self.lay_weak_write(binding.clone(), span, at, span.end, &written);
+                self.lay_weak_write(binding.clone(), site, at, span.end, &written);
                 self.name_writes.push((site, var_text, binding));
             }
             NamedPlace::Part { var_text, key, path } => {

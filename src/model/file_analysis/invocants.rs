@@ -509,7 +509,9 @@ impl FileAnalysis {
             }
         }
         let mut source = ReceiverSource::Stated;
-        let Some(t) = self.invocant_type_sourced(r, module_index, &mut source) else {
+        // Dispatch reads the receiver's classes alone, so the right sides
+        // its slots hold are never typed for it.
+        let Some(t) = self.invocant_type_sourced(r, module_index, &mut source, crate::model::witnesses::Reads::Top) else {
             return (ReceiverClasses::default(), source);
         };
         (self.dispatch_classes_of(&t, module_index), source)
@@ -717,7 +719,7 @@ impl FileAnalysis {
         r: &Ref,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<InferredType> {
-        self.invocant_type_sourced(r, module_index, &mut ReceiverSource::Stated)
+        self.invocant_type_sourced(r, module_index, &mut ReceiverSource::Stated, crate::model::witnesses::Reads::Whole)
     }
 
     /// The invocant as a plugin spelled it: its text, or for a marked
@@ -736,12 +738,14 @@ impl FileAnalysis {
     }
 
     /// `method_call_invocant_type`, setting `source` to `EnclosingClass`
-    /// when the answer is the enclosing-class guess for an untyped receiver.
+    /// when the answer is the enclosing-class guess for an untyped receiver,
+    /// for a reader that reads `reads` of it.
     fn invocant_type_sourced(
         &self,
         r: &Ref,
         module_index: Option<&dyn CrossFileLookup>,
         source: &mut ReceiverSource,
+        reads: crate::model::witnesses::Reads,
     ) -> Option<InferredType> {
         let site = r.member_site()?;
         let (invocant, invocant_span) = (site.invocant, &site.invocant_span);
@@ -778,7 +782,7 @@ impl FileAnalysis {
 
         // A narrowed place receiver.
         if let (Some(place), Some(_)) = (receiver_place, invocant_span) {
-            if let Some(t) = self.place_type_at(place, r.read_point(), module_index) {
+            if let Some(t) = self.place_type_reading(place, r.read_point(), module_index, reads) {
                 if !self.dispatch_classes_of(&t, module_index).is_empty() {
                     return Some(t);
                 }
@@ -792,7 +796,7 @@ impl FileAnalysis {
         // call's bag return with Parametric flavors intact, so DBIC
         // row-class narrowing survives the hop.
         if let Some(span) = invocant_span {
-            if let Some(t) = self.expr_type_at_span(*span, module_index) {
+            if let Some(t) = self.expr_type_reading(*span, module_index, reads) {
                 if !self.dispatch_classes_of(&t, module_index).is_empty() {
                     return Some(t);
                 }
@@ -850,7 +854,7 @@ impl FileAnalysis {
         let point = invocant_span.map(|s| s.start).unwrap_or(r.span.start);
         let first = invocant.as_bytes()[0];
         if first == b'$' || first == b'@' || first == b'%' {
-            if let Some(t) = self.inferred_type_via_bag_ctx(invocant, r.read_point(), module_index) {
+            if let Some(t) = self.variable_type_reading(invocant, r.read_point(), module_index, reads) {
                 // A receiver (`$self`/`$class`/...) whose bag
                 // type carries no dispatch class still dispatches on the
                 // enclosing class — identity outranks a classless value

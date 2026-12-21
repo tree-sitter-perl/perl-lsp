@@ -71,7 +71,7 @@ impl<'a> Builder<'a> {
     }
 
     /// `name` as written at `at` during the walk, where the scope in force
-    /// is in hand (`scope_at_point` scans every scope).
+    /// is in hand.
     pub(super) fn binding_key_here(&self, name: &str, at: Point) -> Binding {
         // A pass after the walk has no scope stack: the name binds in the
         // scope it is written in.

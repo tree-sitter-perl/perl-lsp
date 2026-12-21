@@ -430,6 +430,9 @@ struct Builder<'a> {
     /// so the local-sub filter can't run live). Tag-name keys never enter this
     /// list, so they get no ref (rule #7 narrow scope).
     export_member_sites: Vec<(String, Span, Option<String>)>,
+    /// (package, sub name) for every export-list member: a sub its package
+    /// exports is a plain function (`is_plain_helper`).
+    exported_subs: std::collections::HashSet<(Option<String>, String)>,
     /// Exported function names from @EXPORT assignments.
     export: Vec<String>,
     /// Exported function names from @EXPORT_OK assignments.
@@ -504,6 +507,10 @@ struct Builder<'a> {
 
     // Walk state
     scope_stack: Vec<ScopeId>,
+    /// The scope each node opens, by forest id (`u32::MAX`: none): a node's
+    /// scope is the nearest one up its arena chain, so no lookup scans
+    /// every scope's span.
+    scope_opened: Vec<u32>,
     current_package: Option<String>,
     next_scope_id: u32,
     next_symbol_id: u32,
@@ -593,6 +600,13 @@ struct Builder<'a> {
     /// Keyed by binding and the hops below it (none for the variable's own
     /// value): two subs' `my $p` are two variables.
     escape_recorded: std::collections::HashMap<EscapedPlace, Vec<crate::model::file_analysis::ScopeId>>,
+    /// The control document's roles per construct node, read on first use
+    /// (`control::ControlRoles`).
+    control_roles: std::cell::OnceCell<control::ControlRoles<'a>>,
+    /// The node each of `flow_edges` writes through, in step with it
+    /// (`push_flow_edge` is the one writer): where a rebind cuts is where
+    /// control goes on past that node.
+    flow_edge_sites: Vec<Node<'a>>,
 
     /// Variables whose value is handed to something other than a lexical
     /// copy (`f($h)`, `$o->{k} = $h`, `\$h`, a string eval naming it):

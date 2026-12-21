@@ -498,6 +498,7 @@ fn build_pass(
         var_decls: std::collections::HashMap::new(),
         declared_constants: std::collections::HashMap::new(),
         export_member_sites: Vec::new(),
+        exported_subs: Default::default(),
         export: Vec::new(),
         export_ok: Vec::new(),
         export_tags: std::collections::HashMap::new(),
@@ -512,6 +513,7 @@ fn build_pass(
         package_framework: std::collections::HashMap::new(),
         blessing_packages: std::collections::HashSet::new(),
         scope_stack: Vec::new(),
+        scope_opened: vec![u32::MAX; syntax.len()],
         // Perl's implicit top-level package. Without this seed,
         // top-level scripts (`Mojolicious::Lite` apps, one-off
         // `.pl` files) have `current_package = None` until they
@@ -544,6 +546,8 @@ fn build_pass(
         method_call_invocant: std::collections::HashMap::new(),
         attr_projections: Vec::new(),
         escape_recorded: std::collections::HashMap::new(),
+        control_roles: std::cell::OnceCell::new(),
+        flow_edge_sites: Vec::new(),
         whole_escapes: std::collections::HashSet::new(),
         lexical_copies: Vec::new(),
         place_copies: Vec::new(),
@@ -673,7 +677,7 @@ fn build_pass(
             .any(|r| r.requires_action_attr);
 
     // Create file-level scope and walk
-    let file_scope = b.push_scope(ScopeKind::File, node_to_span(tree.root_node()), None);
+    let file_scope = b.push_scope(ScopeKind::File, tree.root_node(), None);
     bphase!("walk", b.drive_walk(tree.root_node()));
     // Still inside the file scope: synthesize Sub symbols for AutoLoader /
     // SelfLoader packages whose real definitions live in the `data_section`

@@ -412,7 +412,7 @@ impl<'a> Builder<'a> {
         // Untouched, it holds what it held as the call read it: an escape
         // the read made (at its start) stands. Read at the start, so a call
         // the argument ends (`chomp $x`) never reads its own write.
-        self.lay_weak_write(binding.clone(), span, node.start_position(), span.end, &written);
+        self.lay_weak_write(binding.clone(), call, node.start_position(), span.end, &written);
         self.call_writes.push((call, var_text.to_string(), binding));
         // TODO(kept-arguments): a sub that keeps a reference to what it
         // was handed (`push @kept, \$_[0]`) lets every later untraced write
@@ -453,7 +453,7 @@ impl<'a> Builder<'a> {
             }
             if name.starts_with('$') {
                 self.whole_escapes.insert(binding.clone());
-                self.lay_weak_write(binding.clone(), span, at, span.end, &written);
+                self.lay_weak_write(binding.clone(), eval, at, span.end, &written);
                 self.call_writes.push((eval, name, binding));
             } else if self.first_escape_of(binding, eval) {
                 self.record_escape_write(name, eval);
@@ -500,22 +500,24 @@ impl<'a> Builder<'a> {
     }
 
     /// A write that may not happen: from `lands` on, `binding` holds what
-    /// it held at `read` joined with `written`. The join is its own (`of`),
-    /// so a `written` that answers nothing leaves it the value read alone.
+    /// it held at `read` joined with `written`. The join is the call's own
+    /// (`of`), so a `written` that answers nothing leaves it the value read
+    /// alone.
     /// The write stands as an assignment's does, to the end of the scope it
     /// runs in when the variable lives further out, so the arm around it
     /// bounds it and the branch joins carry it on.
     pub(super) fn lay_weak_write(
         &mut self,
         binding: crate::model::file_analysis::Binding,
-        of: Span,
+        of: Node<'a>,
         read: Point,
         lands: Point,
         written: &crate::model::witnesses::WitnessPayload,
     ) {
         use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let at = |p: Point| Span { start: p, end: p };
-        let runs_in = self.scope_at_point(lands);
+        let runs_in = self.scope_of(of);
+        let of = node_to_span(of);
         let stands = match self.home_of(&binding, runs_in) == runs_in {
             true => at(lands),
             false => Span { start: lands, end: self.scopes[runs_in.0 as usize].span.end },
@@ -672,9 +674,7 @@ impl<'a> Builder<'a> {
 
     /// How a write targets `elem`, if one does.
     pub(super) fn element_write_kind(&self, elem: Node<'a>) -> Option<ElementWrite> {
-        if let Some(p) = self.syntax.parent(elem).filter(|p| {
-            p.is(Kind::AssignmentExpression) && p.field(Field::Left) == Some(elem)
-        }) {
+        if let Some(p) = crate::cst::assignment_targeting(self.syntax, elem) {
             // An operator `assign_op` doesn't know still writes; reading
             // first is the safe side.
             return Some(match crate::cst::assign_op(p) {
@@ -1118,11 +1118,9 @@ impl<'a> Builder<'a> {
             return lhs.utf8_text(self.source).ok().map(|s| s.to_string());
         }
         // `local $x = …` assigns the variable it localizes.
-        if lhs.is(Kind::LocalizationExpression) {
-            let mut named = crate::cst::NodeExt::named(&lhs);
-            if let (Some(var), None) = (named.next(), named.next()) {
-                return self.get_var_text_from_lhs(var);
-            }
+        let target = crate::cst::localized_target(lhs);
+        if target != lhs {
+            return self.get_var_text_from_lhs(target);
         }
         None
     }
@@ -1374,7 +1372,7 @@ impl<'a> Builder<'a> {
             self.refs.push(Ref {
                 kind: RefKind::HashKeyAccess { var_text: hash_name.to_string(), dies_on_undef: false, literal: true },
                 span,
-                scope: self.scope_at_point(span.start),
+                scope: self.scope_of(key_elem.node()),
                 target_name: key,
                 access: AccessKind::Write,
                 binding: None,
@@ -1544,7 +1542,7 @@ impl<'a> Builder<'a> {
                 literal: false,
             },
             span,
-            scope: self.scope_at_point(span.start),
+            scope: self.scope_of(node),
             target_name: key,
             access,
             binding: Some(binding),

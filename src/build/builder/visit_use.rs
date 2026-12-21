@@ -1591,6 +1591,7 @@ impl<'a> Builder<'a> {
             if let Some(vt) = self.get_var_text_from_lhs(left) {
                 self.push_flow_edge(
                     vt,
+                    left,
                     at,
                     value_span,
                     crate::model::file_analysis::Extraction::Whole,
@@ -1646,6 +1647,8 @@ impl<'a> Builder<'a> {
         if carries_rhs && right.is(Kind::ConditionalExpression) {
             self.emit_expr_witness(right);
         }
+        // `local $h{k} = v` writes `$h{k}` as `$h{k} = v` does.
+        let target = crate::cst::localized_target(left);
         // `$obj->{k} = <rhs>` slot-type seed. Record key-span →
         // rhs-span so `populate_witness_bag` can mint
         // `Member{owner_class, k, Holds} → Edge(Expr(rhs_span))`
@@ -1653,23 +1656,23 @@ impl<'a> Builder<'a> {
         // span is this key node's span). `emit_expr_witness(right)`
         // already published the RHS's `Expr(rhs_span)`; a compound write
         // stores the assignment's own value instead.
-        if left.is(Kind::HashElementExpression) {
-            if let Some(key_node) = left.field(Field::Key) {
+        if target.is(Kind::HashElementExpression) {
+            if let Some(key_node) = target.field(Field::Key) {
                 // The object written through, as the edge a positionless
                 // read of it takes: a variable's value where its binding's
                 // scope ends (a hash written and then blessed is the object
                 // it becomes), anything else the value of the expression.
-                let receiver = crate::cst::element_deref_base(left).map(|base| self.object_edge(base));
+                let receiver = crate::cst::element_deref_base(target).map(|base| self.object_edge(base));
                 let site = super::SlotWriteSite { rhs: node_to_span(stored), receiver };
                 self.note_key_value(node_to_span(key_node), site.rhs);
                 self.slot_write_rhs_span.insert(node_to_span(key_node), site);
             }
         }
         if matches!(
-            left.kind_of(),
+            target.kind_of(),
             Kind::HashElementExpression | Kind::ArrayElementExpression
         ) {
-            self.record_key_write(left, Some(stored), None, true, self.current_scope());
+            self.record_key_write(target, Some(stored), None, true, self.current_scope());
         }
         // Slice / keyval writes (`@h{qw(a b)} = …`, `%h{k} = …`,
         // `@$h{…}`) land several keys at once: a write of any key of
@@ -1677,16 +1680,16 @@ impl<'a> Builder<'a> {
         // as misses, and an undef container vivifies to a hash.
         // An array slice or a length write (`@a[0, 1] = …`, `$#a = 0`)
         // rewrites positions and the length: what the list was is open.
-        let rewritten_list = match left.kind_of() {
-            Kind::SliceExpression | Kind::KeyvalExpression => left
+        let rewritten_list = match target.kind_of() {
+            Kind::SliceExpression | Kind::KeyvalExpression => target
                 .field(Field::Array)
                 .map(|c| (c, crate::cst::varname_inner_scalar_text(c, self.source).or_else(|| crate::cst::canonical_container_name(self.syntax, c, self.source))))
-                .or_else(|| left.field(Field::Arrayref).filter(|c| c.is(Kind::Scalar)).map(|c| (c, c.utf8_text(self.source).ok().map(str::to_string)))),
+                .or_else(|| target.field(Field::Arrayref).filter(|c| c.is(Kind::Scalar)).map(|c| (c, c.utf8_text(self.source).ok().map(str::to_string)))),
             Kind::Arraylen => Some((
-                left,
-                match crate::cst::deref_operand_expr(left).filter(|o| o.is(Kind::Scalar)) {
+                target,
+                match crate::cst::deref_operand_expr(target).filter(|o| o.is(Kind::Scalar)) {
                     Some(o) => o.utf8_text(self.source).ok().map(str::to_string),
-                    None => crate::cst::canonical_container_name(self.syntax, left, self.source),
+                    None => crate::cst::canonical_container_name(self.syntax, target, self.source),
                 },
             )),
             _ => None,
@@ -1695,7 +1698,7 @@ impl<'a> Builder<'a> {
             if self.first_escape_of(self.binding_key_here(&var_text, container.start_position()), container) {
                 self.record_escape_write(var_text, container);
             }
-        } else if matches!(left.kind_of(), Kind::SliceExpression | Kind::KeyvalExpression) {
+        } else if matches!(target.kind_of(), Kind::SliceExpression | Kind::KeyvalExpression) {
             {
                 // Three container spellings: sigil (`@h{…}` →
                 // canonical `%h`), sigil-deref (`@$h{…}` — the
@@ -1703,7 +1706,7 @@ impl<'a> Builder<'a> {
                 // a garbage `%$h`, so the inner scalar wins),
                 // and postfix deref (`$h->@{…}` / `$h->%{…}` —
                 // grammar field `hashref:`, a plain scalar).
-                let name = match left.field(Field::Hash) {
+                let name = match target.field(Field::Hash) {
                     Some(container) => {
                         crate::cst::varname_inner_scalar_text(container, self.source)
                             .or_else(|| {
@@ -1713,14 +1716,14 @@ impl<'a> Builder<'a> {
                                 )
                             })
                     }
-                    None => left
+                    None => target
                         .field(Field::Hashref)
                         .filter(|c| c.is(Kind::Scalar))
                         .and_then(|c| c.utf8_text(self.source).ok())
                         .map(|s| s.to_string()),
                 };
                 if let Some(var_text) = name {
-                    let span = node_to_span(left);
+                    let span = node_to_span(target);
                     self.key_writes.push(crate::model::file_analysis::KeyWrite {
                         var_text,
                         key: crate::model::file_analysis::WriteKey::AnyKey,

@@ -386,6 +386,15 @@ fn optional_blessed_narrows_to_inner() {
 }
 
 #[test]
+fn a_failed_blessed_test_proves_nothing() {
+    // An unblessed ref fails `blessed` too: the `else` arm is not `undef`.
+    let fa = build_fa(
+        "package P; use Scalar::Util qw(blessed);\nsub f {\n    my $r = Foo->new;\n    if (blessed $r) { 1 }\n    else { $r->go }\n}",
+    );
+    assert_eq!(invocant_class_of(&fa, "go").as_deref(), Some("Foo"));
+}
+
+#[test]
 fn a_defined_region_is_an_edge_to_its_read() {
     // The region holds the subject's read in the guard, stripped when
     // asked: no fold pass materializes the strip.
@@ -1700,7 +1709,7 @@ fn check_function_of_an_unknown_library_proves_nothing() {
     );
     assert_eq!(
         fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point::new(5, 16)), Some(&idx)),
-        Some(super::escaped_empty_list_shape()),
+        Some(InferredType::ArrayRef),
     );
 }
 
@@ -1861,4 +1870,85 @@ fn narrow_an_open_maybe_keeps_its_unknown_part() {
     );
     assert_eq!(fa.inferred_type_via_bag("$p", Point::new(10, 6)), open(InferredType::ClassName("Foo".into())), "`defined` guard");
     assert_eq!(fa.inferred_type_via_bag("$q", Point::new(12, 6)), open(InferredType::ClassName("Foo".into())), "`// die`");
+}
+
+#[test]
+fn an_untyped_return_arm_keeps_a_recursive_sub_open() {
+    // `$configs->[0]` types nothing; with the recursion's own name and an
+    // `undef` arm beside it, dropping it closed `get` to `Undef`.
+    let src = "package T;\nsub mk { my $x = shift; return $x if ref($x) eq 'ARRAY'; return undef; }\nsub get {\n    my ($self, $org) = @_;\n    my $configs = mk($self->{q});\n    if (@$configs) {\n        return $configs->[0];\n    } elsif ($org) {\n        return $self->get($org - 1);\n    }\n    return undef;\n}\nsub use_it {\n    my ($self) = @_;\n    my $c = $self->get(1);\n    $c;\n}";
+    let t = build_fa(src).inferred_type_via_bag("$c", Point::new(15, 4));
+    assert!(t.as_ref().is_none_or(|t| !t.is_undef()), "the untyped arm may be any value, not only `undef`: {t:?}");
+}
+
+#[test]
+fn a_loop_whose_test_ends_it_leaves_its_value() {
+    // The test of `… while COND` ends where the loop's exit lands: reading
+    // past it read the exit itself, a value with no entry (nothing).
+    let src = "package P;\nsub f {\n    my $body = [];\n    shift @$body while $body->[0];\n    $body;\n}";
+    let t = build_fa(src).inferred_type_via_bag("$body", Point::new(4, 4));
+    assert!(t.is_some_and(|t| !t.is_never()), "past the loop `$body` holds its list");
+}
+
+#[test]
+fn a_topic_loop_gives_the_topic_back() {
+    // `for` binds `$_` for its passes only: past the inner loop the outer
+    // pass's element is back.
+    let src = "package P;\nsub f {\n    my ($list) = @_;\n    for (@$list) {\n        for (0 .. 3) { print $_ }\n        my $v = $_;\n    }\n}";
+    let t = build_fa(src).inferred_type_via_bag("$_", Point::new(5, 17));
+    assert_ne!(t, Some(InferredType::Numeric), "the inner loop's element is gone past it");
+}
+
+#[test]
+fn an_exported_sub_takes_no_invocant() {
+    // A sub its package exports is called unqualified: its first argument
+    // is whatever the caller hands it, not the class.
+    let exported = "package P;\nour @ISA = ('Exporter');\nour @EXPORT_OK = qw(f);\nsub f {\n    my $o = shift;\n    return $o;\n}";
+    let the_class = |t: &Option<InferredType>| {
+        matches!(t, Some(InferredType::FirstParam { .. })) || *t == Some(InferredType::ClassName("P".into()))
+    };
+    let t = build_fa(exported).inferred_type_via_bag("$o", Point::new(5, 11));
+    assert!(!the_class(&t), "exported: {t:?}");
+    let pushed = exported.replace("our @EXPORT_OK = qw(f);", "push @EXPORT_OK, 'f';");
+    let t = build_fa(&pushed).inferred_type_via_bag("$o", Point::new(5, 11));
+    assert!(!the_class(&t), "pushed: {t:?}");
+    let method = exported.replace("our @EXPORT_OK = qw(f);", "");
+    let t = build_fa(&method).inferred_type_via_bag("$o", Point::new(5, 11));
+    assert!(the_class(&t), "not exported: {t:?}");
+}
+
+#[test]
+fn a_localized_element_holds_what_its_assignment_wrote() {
+    // `local $h{k} = v` writes `$h{k}` as `$h{k} = v` does; the localizing
+    // only saves the old value for the dynamic scope's end.
+    let src = "package P;\nmy %g;\nsub f {\n    local $g{guards} = [1, 2];\n    my $x = $g{guards};\n    return $x;\n}";
+    let t = build_fa(src).inferred_type_via_bag("$x", Point::new(5, 11));
+    assert!(format!("{t:?}").contains("Numeric"), "the written list: {t:?}");
+}
+
+#[test]
+fn a_loop_list_reads_the_name_the_loop_variable_shadows() {
+    // `for my $n (@$n)`: the list is read before the loop's `$n` exists,
+    // so it reads the outer `$n`, and each element is one of its values.
+    let src = "package P;\nsub f {\n    my $n = [1, 2];\n    for my $n (@$n) {\n        my $y = $n;\n    }\n}";
+    let t = build_fa(src).inferred_type_via_bag("$y", Point::new(4, 20));
+    assert!(format!("{t:?}").contains("Numeric"), "an element of the outer list: {t:?}");
+}
+
+#[test]
+fn an_escape_in_one_arm_opens_no_shape_in_another() {
+    // The escape of `$o->{$k}` (handed to `f`) stands past the loop, but the
+    // hash the first arm narrowed `$o` to is no base the `elsif` reads.
+    let src = "package P;\nsub f {\n    my $o = shift;\n    if (ref $o eq 'HASH') {\n        for my $k (1) { $o->{$k} = f($o->{$k}); }\n    } elsif (ref $o eq 'ARRAY') {\n        my $z = $o;\n    }\n    return $o;\n}";
+    let t = build_fa(src).inferred_type_via_bag("$z", Point::new(6, 19));
+    let s = format!("{t:?}");
+    assert!(!s.contains("Never") && s.contains("Array"), "the arm's guard on the untyped param: {t:?}");
+}
+
+#[test]
+fn a_call_on_the_invocant_takes_every_override() {
+    // `$self` may be a `B0::File`, whose `open` answers an object.
+    let src = "package B0;\nsub new { bless {}, shift }\nsub open { undef; }\nsub as_lines {\n    my $self = shift;\n    my $io = $self->open('r');\n    return $io;\n}\npackage B0::File;\nour @ISA = ('B0');\nsub open { return IO::File->new; }\n1;";
+    let t = build_fa(src).inferred_type_via_bag("$io", Point::new(6, 14));
+    assert!(format!("{t:?}").contains("IO::File"), "the override's answer: {t:?}");
 }

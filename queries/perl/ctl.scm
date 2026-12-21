@@ -44,6 +44,21 @@
 (binary_expression left: (_) @ctl.cond "&&" right: (_) @ctl.then) @ctl.branch
 (binary_expression left: (_) @ctl.cond ["||" "//"] right: (_) @ctl.else) @ctl.branch
 
+; ---- evaluation order ----
+; What is written first runs first, except these parts, which run after
+; what is written after them. A `do … while` body runs first, but a
+; modifier's body is marked late whatever it is: later is never wrong.
+(assignment_expression left: (_) @ctl.order.late)
+(postfix_conditional_expression . (_) @ctl.order.late)
+(postfix_loop_expression . (_) @ctl.order.late)
+(postfix_for_expression . (_) @ctl.order.late)
+(cstyle_for_statement iterator: (_) @ctl.order.late)
+; A call reads what it calls after its arguments: `$h->{cb}->(f())` runs
+; `f()` first, and a computed method name (`$o->$m(…)`) is read last.
+(coderef_call_expression . (_) @ctl.order.late)
+(function_call_expression function: (_) @ctl.order.late)
+(method_call_expression method: (_) @ctl.order.late)
+
 ; ---- loops ----
 ; TODO(cfg-loop-polarity): an `until` body runs where its condition fails;
 ; nothing reads a loop condition's polarity yet. Owner: the 0.11 CFG follow-up.

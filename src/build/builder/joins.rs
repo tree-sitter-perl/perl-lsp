@@ -80,6 +80,17 @@ impl<'a> Builder<'a> {
             view.returns = self.syntax.file_nodes_of_kind(&[Kind::ReturnExpression, Kind::GotoExpression]).into_iter().map(|n| node_to_span(n.ts())).collect();
         }
         let plan = JoinPlan::new(&view);
+        // A loop that binds the topic for its passes (`for (@xs)`, `map`,
+        // `sort`) localizes it: past the loop it holds what it held before.
+        let mut localized: HashSet<(usize, Binding)> = HashSet::new();
+        for (node, start, names) in &self.topic_rebinds {
+            for name in names.iter() {
+                localized.insert((node.id(), self.binding_key_in(name, *start, self.scope_at_point(*start))));
+            }
+        }
+        let localizes = |c: &Construct, binding: &Binding| {
+            self.syntax.covering(c.span.start, c.span.end).is_some_and(|n| localized.contains(&(n.ts().id(), binding.clone())))
+        };
         // A body the parser could not read states nothing, the top.
         let effect_arms: Vec<Witness> = bodies
             .into_iter()
@@ -97,7 +108,7 @@ impl<'a> Builder<'a> {
             // body the variable may be what the write left.
             .chain(parts.iter().filter_map(|&(node, ref var)| {
                 let at = crate::cst::assignment_write_point(node);
-                let scope = self.scope_at_point(node.start_position());
+                let scope = self.scope_of(node);
                 match self.binding_of(var, at, scope).0 {
                     Binding::Lexical(sym) => Some(BoundWrite { sym, at, scope, reassigns: false, value: None, part: true }),
                     _ => None,
@@ -116,7 +127,7 @@ impl<'a> Builder<'a> {
             .into_iter()
             .chain(call_writes.iter().chain(name_writes.iter()).filter_map(|(call, _, binding)| {
                 let at = node_to_span(*call).end;
-                let scope = self.scope_at_point(call.start_position());
+                let scope = self.scope_of(*call);
                 match binding {
                     Binding::Lexical(sym) => Some(BoundWrite { sym: *sym, at, scope, reassigns: false, value: None, part: true }),
                     _ => None,
@@ -148,7 +159,7 @@ impl<'a> Builder<'a> {
             .map(|(node, var, written)| {
                 let span = node_to_span(node);
                 let at = crate::cst::assignment_write_point(node);
-                let sid = self.scope_at_point(span.start);
+                let sid = self.scope_of(node);
                 let (binding, home) = match written {
                     Some(b) => {
                         let home = self.home_of(&b, sid);
@@ -206,7 +217,7 @@ impl<'a> Builder<'a> {
                 }
                 let joins = match c.kind {
                     ControlKind::Branch => plan.branch_joins(c, None, self.scopes[sid.0 as usize].span, span, writes),
-                    ControlKind::Loop { .. } => plan.loop_joins(c, None, writes),
+                    ControlKind::Loop { .. } => plan.loop_joins(c, None, writes, localizes(c, &binding)),
                     ControlKind::Try { .. } => plan.try_joins(c, None, writes),
                     ControlKind::Block { .. } => plan.block_joins(c, None, writes),
                 };
