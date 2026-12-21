@@ -179,12 +179,7 @@ fn test_demo_file_chain_to_resolves_on_line_71() {
     // Index the project's test_files/ as the workspace.
     let idx = ModuleIndex::new_for_test();
     idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(&root)));
-    let _indexed = crate::index::module_resolver::index_workspace_with_index(
-        &root.join("test_files"),
-        &idx,
-        None,
-        None,
-    );
+    
 
     // Use the ACTUAL Mojolicious library from @INC — the same
     // code nvim analyzes.
@@ -580,12 +575,7 @@ fn test_demo_chain_empirical_truth_table() {
 
     let idx = ModuleIndex::new_for_test();
     idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(&root)));
-    let _ = crate::index::module_resolver::index_workspace_with_index(
-        &root.join("test_files"),
-        &idx,
-        None,
-        None,
-    );
+    
 
     let inc = crate::build::inc::read_map(None);
     let install = |name: &str| -> bool {

@@ -325,7 +325,9 @@ fn a_join_merges_a_pair_of_nested_lists_once() {
 fn no_budget_leaves_a_frame_set_aside() {
     let fa = analyze(RECURSIVE);
     let (_, _, cost) = ask(&fa, Budgets::UNBOUNDED);
-    for w in (1..cost.work).step_by(3) {
+    // Sixty budgets spread over the query's whole cost; every budget is the
+    // nightly fuzz's to sweep.
+    for w in (1..cost.work).step_by((cost.work as usize / 60).max(1)) {
         let fa = analyze(RECURSIVE);
         let _ = ask(&fa, work(w));
     }
