@@ -764,6 +764,9 @@ struct FoldMemo {
     /// reading (`ReadKeyed`): what a miss is served from, or under
     /// `PERL_LSP_READ_AUDIT` scored against.
     by_reads: ReadKeyed,
+    /// Questions whose lane of their own answers nothing that outlives it
+    /// (`on_own_lane`): a function of the question, so asked once.
+    lanes_refused: std::collections::HashSet<u64>,
 }
 
 /// What a cold walk of a shared answer costs (`query_budget::CostNode`), and
@@ -790,13 +793,27 @@ impl Paid {
     /// where a cold walk stops.
     pub(super) fn serve(&self) -> bool {
         match self.cut_under {
-            Some(budgets) if crate::util::query_budget::fresh() && crate::util::query_budget::limits() == budgets => {
+            // Read by its stamp, never by what the asker has left: charged
+            // its walk, past the limit, as walking it on its own lane is.
+            // TODO(cut-answer-order): read inside a recursion, the lane's
+            // answer stands where a walk in place would meet the cycle
+            // closing above, so the open part depends on which query asked
+            // first. Owner: the solver/engine unification (the solver's
+            // order laws). Rule: a cut lane's answer equals the in-place walk
+            // wherever it is read, proven by the laws, not by ask order.
+            Some(budgets) if crate::util::query_budget::limits() == budgets => {
                 crate::util::query_budget::reuse(self.node.as_ref());
                 true
             }
             Some(_) => false,
             None => crate::util::query_budget::hit(self.node.as_ref()),
         }
+    }
+
+    /// What a walk on a lane of its own is filed under: a cut one under
+    /// the limits it ran out of.
+    fn of_lane(node: Option<std::sync::Arc<crate::util::query_budget::CostNode>>, cut: bool) -> Paid {
+        Paid { node, cut_under: cut.then(crate::util::query_budget::limits) }
     }
 
     pub(super) fn node(&self) -> Option<std::sync::Arc<crate::util::query_budget::CostNode>> {
@@ -963,6 +980,7 @@ impl ReadKeyed {
 impl FoldMemo {
     fn clear(&mut self) {
         self.answers.clear();
+        self.lanes_refused.clear();
         self.bytes = 0;
         self.by_reads.answers.clear();
         self.older = None;
@@ -1680,6 +1698,63 @@ fn slot_owners_building<T>(fk: &FoldMemoKey, build: impl FnOnce() -> T) -> T {
     FOLD_MEMO.with(|m| m.borrow_mut().as_mut().map(|memo| memo.in_flight.push(fk.clone())));
     let _landed = Landed(fk);
     build()
+}
+
+thread_local! {
+    /// The questions being asked on lanes of their own, outermost first, and
+    /// whether a lane's walk read one of them cut (`on_own_lane`).
+    static OPEN_LANES: std::cell::RefCell<Vec<(u64, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The lane this walk is on read, cut, a question an enclosing lane is still
+/// answering: what it answers turns on that lane, so nothing it would file
+/// is the question's own.
+fn lane_tainted() -> bool {
+    OPEN_LANES.with(|l| l.borrow().last().is_some_and(|(_, tainted)| *tainted))
+}
+
+/// `walk`, the question `key` cut in what its asker had left, asked again on
+/// a lane of its own (`query_budget::own_lane`): its answer and what it is
+/// filed under, so every asker reads one answer whichever asked first.
+/// `None` where the lane's answer is no function of the question: it holds
+/// something the lane minted (`stands` is false), or it read, cut, a
+/// question an enclosing lane is still answering (a recursion through cut
+/// questions, each fresh walk entering the other), which taints every lane
+/// from that one in. A refusal is the question's too, so it is remembered
+/// for the memo's generation and the question is not walked on a lane again.
+fn on_own_lane<R>(stamp: &FoldMemoStamp, key: u64, walk: impl FnOnce() -> R, stands: impl FnOnce(&R) -> bool) -> Option<(R, Paid)> {
+    if with_current_memo(stamp, |memo| memo.lanes_refused.contains(&key)).unwrap_or(true) {
+        crate::util::ghost_stats::count("budget.own_lane.refused_before");
+        return None;
+    }
+    let open_at = OPEN_LANES.with(|l| l.borrow().iter().position(|(k, _)| *k == key));
+    if let Some(at) = open_at {
+        crate::util::ghost_stats::count("budget.own_lane.reentered");
+        OPEN_LANES.with(|l| l.borrow_mut()[at..].iter_mut().for_each(|(_, tainted)| *tainted = true));
+        return None;
+    }
+    crate::util::ghost_stats::count("budget.own_lane");
+    struct Close;
+    impl Drop for Close {
+        fn drop(&mut self) {
+            OPEN_LANES.with(|l| l.borrow_mut().pop());
+        }
+    }
+    OPEN_LANES.with(|l| l.borrow_mut().push((key, false)));
+    let (lane, tainted) = {
+        let _close = Close;
+        let lane = crate::util::query_budget::own_lane(key, walk);
+        (lane, lane_tainted())
+    };
+    if tainted || !stands(&lane.value) {
+        crate::util::ghost_stats::count(if tainted { "budget.own_lane.tainted" } else { "budget.own_lane.scoped" });
+        with_current_memo(stamp, |memo| memo.lanes_refused.insert(key));
+        return None;
+    }
+    if lane.cut {
+        crate::util::ghost_stats::count("budget.own_lane.cut");
+    }
+    Some((lane.value, Paid::of_lane(lane.node, lane.cut)))
 }
 
 /// How a key-owner question finds its answer in the open memo.
@@ -4039,6 +4114,26 @@ impl ReducerRegistry {
         (out, effect.sorted_exits())
     }
 
+    /// `q`, cut in what its asker had left, asked again on a lane of its
+    /// own (`query_budget::own_lane`): the lane's own frame files the
+    /// answer, cut or whole. `None` when the answer names something the
+    /// lane's scope minted (a pass, an aux unknown, a lazy right side),
+    /// which does not outlive it: the asker keeps its own walk.
+    fn answer_on_own_lane(&self, bag: &WitnessBag, q: &ReducerQuery, stamp: &FoldMemoStamp, key: u64) -> Option<(std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>)> {
+        let walk = || {
+            let mut own = QueryState::for_query(q);
+            own.meter_root = true;
+            let v = self.query_rec(bag, q, &mut own);
+            (v, own.into_effect(q))
+        };
+        let stands = |(v, _): &(std::sync::Arc<ReducedValue>, ChaseTrace)| match &**v {
+            ReducedValue::Type(t) => !t.names_a_pass() && !t.holds_lazy() && super::solver::engine::aux_reached(t).is_empty(),
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => true,
+        };
+        let ((v, effect), _) = on_own_lane(stamp, key, walk, stands)?;
+        Some((v, std::sync::Arc::new(effect)))
+    }
+
     fn query_effect(&self, bag: &WitnessBag, q: &ReducerQuery, reads: Reads) -> (ReducedValue, ChaseTrace) {
         // A query with no scope open answers through one of its own, so a
         // slot read resolves the bucket's owners by the same index a scoped
@@ -4329,15 +4424,34 @@ impl ReducerRegistry {
                 return std::sync::Arc::new(ReducedValue::Type(InferredType::pending(name, None)));
             }
         };
+        // A frame a budget cut in what its asker had left stopped where
+        // that leftover ran out, which turns on what the asker asked first:
+        // it is asked again on a lane of its own, innermost first since each
+        // frame meets this on its way out, and that lane files it under the
+        // limits (`on_own_lane`). The frames above are spent by its charge
+        // and are cut, and asked again, in turn, each lane finding the ones
+        // beneath it filed. Whether a frame is asked again is never read off
+        // its asker's walk (what it named, what closed above it): that turns
+        // on the path, and so would the answers.
+        let lane_owner = state.whole_query && state.meter_root && state.path_len == 1;
+        let cut_here = crate::util::query_budget::cuts() != cuts_before;
+        let mut re_asked = false;
+        let (result, effect) = match fold_key.as_ref() {
+            Some(pending) if cut_here && !lane_owner => match self.answer_on_own_lane(bag, q, &pending.stamp, cost_key(&("own_lane", &memo_key))) {
+                Some((fresh, fresh_effect)) => {
+                    state.replay(Some(q), &fresh_effect);
+                    re_asked = true;
+                    (fresh, fresh_effect)
+                }
+                None => (result, effect),
+            },
+            _ => (result, effect),
+        };
         let node = cost_frame.close(cost_key(&memo_key));
         let paid = Paid::of(node.clone());
-        // The whole query's frame, stopped by the query's own budget and by
-        // nothing else: its answer is the query's under that budget, open,
-        // and is remembered like any whole answer.
-        let own_cut = state.whole_query
-            && state.meter_root
-            && state.path_len == 1
-            && crate::util::query_budget::cuts() != cuts_before;
+        let own_cut = lane_owner && cut_here;
+        // The own lane filed the answer under its own walk.
+        let fold_key = fold_key.filter(|_| !re_asked);
         let result = match own_cut {
             true => std::sync::Arc::new(opened(q, (*result).clone())),
             false => result,
@@ -4353,7 +4467,7 @@ impl ReducerRegistry {
             // nothing outlives the query holding a name.
             (Some(_), _) if matches!(&*result, ReducedValue::Type(t) if t.names_a_pass()) => {}
             (Some(fk), Taint::CLEAN) => fold_memo_store(fk, q, &result, &state.settled(&effect), paid),
-            (Some(fk), _) if own_cut => fold_memo_store(fk, q, &result, &state.settled(&effect), Paid { cut_under: Some(crate::util::query_budget::limits()), ..paid }),
+            (Some(fk), _) if own_cut && !lane_tainted() => fold_memo_store(fk, q, &result, &state.settled(&effect), Paid { cut_under: Some(crate::util::query_budget::limits()), ..paid }),
             (Some(fold_key), Taint::PATH) if cut != Taint::TRUNCATED && !short => {
                 state.solved_inside.push(SolvedInside { cut, paid, fold_key, value: std::sync::Arc::clone(&result), effect: std::sync::Arc::clone(&effect) })
             }
@@ -5497,16 +5611,27 @@ impl ReducerRegistry {
             }
             SlotOwnersLookup::Miss(stamp, fk) => {
                 crate::util::ghost_stats::count("slot_owners.build");
-                let truncations_before = query_rec_truncations();
+                let key = MemoKey::Fold(fk.clone());
+                let cuts_before = crate::util::query_budget::cuts();
                 let frame = crate::util::query_budget::open_frame();
-                let (owners, effect, settled) = slot_owners_building(&fk, || self.slot_owners(bag, q, &bucket_att));
-                let settled = settled && query_rec_truncations() == truncations_before;
-                if settled {
-                    let key = MemoKey::Fold(fk);
-                    let paid = Paid::of(frame.close(cost_key(&key)));
-                    fold_memo_insert(&stamp, key, MemoAnswer::SlotOwners(std::sync::Arc::clone(&owners)), &effect, paid);
-                } else {
-                    crate::util::ghost_stats::count("slot_owners.unsettled");
+                let built = slot_owners_building(&fk, || self.slot_owners(bag, q, &bucket_att));
+                let node = frame.close(cost_key(&key));
+                // Cut in what the reader had left: the bucket is asked again
+                // as a question of its own, and kept under the budget.
+                let (owners, effect, kept) = match built.2 {
+                    Taint::CLEAN => (built.0, built.1, Some(Paid::of(node))),
+                    Taint::TRUNCATED if crate::util::query_budget::cuts() != cuts_before => {
+                        let rebuild = || slot_owners_building(&fk, || self.slot_owners(bag, q, &bucket_att));
+                        match on_own_lane(&stamp, cost_key(&key), rebuild, |rebuilt| matches!(rebuilt.2, Taint::CLEAN | Taint::TRUNCATED)) {
+                            Some((rebuilt, paid)) => (rebuilt.0, rebuilt.1, Some(paid)),
+                            None => (built.0, built.1, None),
+                        }
+                    }
+                    _ => (built.0, built.1, None),
+                };
+                match kept {
+                    Some(paid) => fold_memo_insert(&stamp, key, MemoAnswer::SlotOwners(std::sync::Arc::clone(&owners)), &effect, paid),
+                    None => crate::util::ghost_stats::count("slot_owners.unsettled"),
                 }
                 (owners, effect)
             }
@@ -5538,14 +5663,14 @@ impl ReducerRegistry {
 
     /// Resolve every write's object in the bucket once, from a fresh query:
     /// what a write's object is does not depend on which owner asks.
-    /// `settled` is false when the depth cap cut a chase beneath it (a fresh
-    /// state has no frame above for a cycle to close at).
+    /// Its taint is `TRUNCATED` when the budget cut a chase beneath it (a
+    /// fresh state has no frame above for a cycle to close at).
     fn slot_owners(
         &self,
         bag: &WitnessBag,
         q: &ReducerQuery,
         bucket_att: &WitnessAttachment,
-    ) -> (std::sync::Arc<SlotOwnerIndex>, std::sync::Arc<ChaseTrace>, bool) {
+    ) -> (std::sync::Arc<SlotOwnerIndex>, std::sync::Arc<ChaseTrace>, u32) {
         // A write's object is asked for its classes alone.
         let bucket_q = ReducerQuery::new(bucket_att, q.context).for_identity();
         let mut state = QueryState::new();
@@ -5578,7 +5703,7 @@ impl ReducerRegistry {
             }
         }
         let (taint, _) = state.leave_frame(pos, outer_low, truncations_before);
-        (std::sync::Arc::new(index), std::sync::Arc::new(state.into_effect(&bucket_q)), taint == Taint::CLEAN)
+        (std::sync::Arc::new(index), std::sync::Arc::new(state.into_effect(&bucket_q)), taint)
     }
 
     /// The bucket chased on the reader's own path: for a read the shared

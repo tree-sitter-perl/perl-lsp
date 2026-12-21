@@ -229,13 +229,24 @@ fn one_arm(s: &mut Store, r: &mut Rng) -> N {
 }
 
 fn run_laws(count: u64, seed: u64) -> Laws {
-    let mut r = Rng(seed);
-    let mut r2 = Rng(seed ^ 0x5851F42D4C957F2D);
+    let mut at = (seed, seed ^ 0x5851F42D4C957F2D);
     let mut laws = Laws { tally: BTreeMap::new() };
+    for _ in 0..count {
+        at = one_round(at, &mut laws);
+    }
+    laws
+}
+
+/// One round of the law checks on fresh values, from the two generators'
+/// states; answers their states after it, so a found round can be replayed
+/// alone.
+fn one_round(at: (u64, u64), laws: &mut Laws) -> (u64, u64) {
+    let mut r = Rng(at.0);
+    let mut r2 = Rng(at.1);
     let ws = writes();
     let cs = closures();
     let rs = reads();
-    for _ in 0..count {
+    {
         let mut s = Store::new(&super::graph::NoRules);
         let a = value(&mut s, &mut r, 3);
         let b = value(&mut s, &mut r, 2);
@@ -569,9 +580,9 @@ fn run_laws(count: u64, seed: u64) -> Laws {
                 laws.check(&mut s, "closures commute", &op, x, y, false, &|s| ctx_ab(s, &format!("{op} v={vn}")));
             }
         }
-        g5(&mut s, &mut r, &mut laws, a, b, &ws, &rs, v);
+        g5(&mut s, &mut r, laws, a, b, &ws, &rs, v);
     }
-    laws
+    (r.0, r2.0)
 }
 
 fn is_information(law: &str) -> bool {
@@ -859,4 +870,95 @@ fn g5(s: &mut Store, r: &mut Rng, laws: &mut Laws, a: N, b: N, ws: &[Write], rs:
         let back = s.from_ty(&t);
         laws.check(s, "round trip", "wide", back, n, false, &|s| ctx(s, "wide join"));
     }
+}
+
+// The law breaks the lab review found (2026-12-13), on its own values.
+
+/// Below in the join's order: `lhs | rhs` is `rhs`.
+fn below(s: &mut Store, lhs: N, rhs: N) -> bool {
+    let j = s.join(&[lhs, rhs]);
+    let t = s.finalize(&[j, rhs]);
+    t[0] == t[1]
+}
+
+fn hash_of(s: &mut Store, keys: &[(&str, N)], rest: Option<N>) -> N {
+    let keys = keys.iter().map(|&(k, n)| (k.to_string(), Slot { n })).collect();
+    let rest = rest.map(|v| {
+        let st = s.atom("String");
+        (Slot { n: st }, Slot { n: v })
+    });
+    s.hash(0, keys, rest)
+}
+
+fn list(s: &mut Store, items: &[N], rest: u32) -> N {
+    s.seq(0, items.iter().map(|&n| Slot { n }).collect(), rest, 0)
+}
+
+/// `[S] <= [S, N*]`, so popping each keeps the order, though `[S]` pops
+/// to `[]` and `[S, N*]` to itself.
+#[test]
+fn pop_on_a_list_with_a_rest_is_monotone() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, num) = (s.atom("String"), s.atom("Numeric"));
+    let (a, b) = (list(&mut s, &[st], 0), list(&mut s, &[st, num], 1));
+    assert!(below(&mut s, a, b));
+    let pop = w(&[Hop::Pop], false);
+    let (pa, pb) = (apply(&mut s, a, &pop, num), apply(&mut s, b, &pop, num));
+    assert!(below(&mut s, pa, pb), "Pop(a) = {}\nPop(b) = {}", shown(&mut s, pa), shown(&mut s, pb));
+}
+
+/// Every pop closure is closed: one more pop of `[S, N*]<Pop*>` is in it.
+#[test]
+fn the_pop_closure_of_a_list_with_a_rest_is_closed() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, num) = (s.atom("String"), s.atom("Numeric"));
+    let b = list(&mut s, &[st, num], 1);
+    let (star, pop) = (w(&[Hop::PopStar], false), w(&[Hop::Pop], false));
+    let c = apply(&mut s, b, &star, num);
+    let pc = apply(&mut s, c, &pop, num);
+    assert!(below(&mut s, pc, c), "Pop(C) = {}\nC = {}", shown(&mut s, pc), shown(&mut s, c));
+}
+
+/// Pushes and pops repeated in one loop: `Pop*(Append*(B))` is
+/// `Append*(Pop*(B))` for `[S]`, `[S, N]` and `[S*, N]`.
+#[test]
+fn append_and_pop_closures_commute() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, num) = (s.atom("String"), s.atom("Numeric"));
+    let bases = [list(&mut s, &[st], 0), list(&mut s, &[st, num], 0), s.seq(0, vec![Slot { n: st }, Slot { n: num }], 1, 1)];
+    let (app, pop) = (w(&[Hop::AppendStar], true), w(&[Hop::PopStar], false));
+    for b in bases {
+        let x = apply(&mut s, b, &app, num);
+        let x = apply(&mut s, x, &pop, num);
+        let y = apply(&mut s, b, &pop, num);
+        let y = apply(&mut s, y, &app, num);
+        let t = s.finalize(&[x, y]);
+        assert_eq!(t[0], t[1], "B = {}", shown(&mut s, b));
+    }
+}
+
+/// An escape write (`shift` on a hash) of `{a: N} | {b: S}` is at least
+/// the join of each side's write: the join opens what either write opens.
+#[test]
+fn an_escape_write_distributes_over_the_keyed_merge() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, num) = (s.atom("String"), s.atom("Numeric"));
+    let (a, b) = (hash_of(&mut s, &[("a", num)], None), hash_of(&mut s, &[("b", st)], None));
+    let ab = s.join(&[a, b]);
+    let shift = w(&[Hop::Shift], false);
+    let (wa, wb, wab) = (apply(&mut s, a, &shift, num), apply(&mut s, b, &shift, num), apply(&mut s, ab, &shift, num));
+    let j = s.join(&[wa, wb]);
+    assert!(below(&mut s, j, wab), "W(a)|W(b) = {}\nW(a|b) = {}", shown(&mut s, j), shown(&mut s, wab));
+}
+
+/// A list escaped by a write and then indexed has a value: `[]<escaped
+/// := N>[0]` is never no value.
+#[test]
+fn an_index_into_an_escaped_empty_list_has_a_value() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let num = s.atom("Numeric");
+    let empty = list(&mut s, &[], 0);
+    let x = s.extend(empty, vec![Step::W(Hop::Unknown)], num);
+    let at0 = s.read(x, &[Step::Index(0)]);
+    assert!(s.finalize(&[at0])[0].is_some(), "{} [0] has no value", shown(&mut s, x));
 }

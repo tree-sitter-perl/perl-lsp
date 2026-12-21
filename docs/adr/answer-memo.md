@@ -46,9 +46,11 @@ dead and the memo empties. A bag at generation 0 names nothing and is never
 shared.
 
 Only answers no frame above them shaped are stored (`Taint::CLEAN`): a
-subtree cut by a cycle that closed above it, or by the query's budget,
-depends on the path it was reached from. Ladders longer than 64 rungs are not
-stored, and the memo empties past 32 MiB per thread.
+subtree cut by a cycle that closed above it depends on the path it was
+reached from. A subtree the query's budget cut is asked again on a lane of
+its own and stored under the budgets (Query budgets, Cut answers). Ladders
+longer than 64 rungs are not stored, and the memo empties past 32 MiB per
+thread.
 
 A recursion is the exception, once solved (`promote_solved`). An answer cut
 at a frame above it is stored when that frame closes clean: the pass that
@@ -345,14 +347,18 @@ asker's budget.
 
 - **Work** is one unit per witness a fresh frame reads of the attachment
   it enters (a hop), per recursion-graph node, per skeleton pair and per
-  precise lattice join. A read of a variable at a point reads the window
+  precise lattice join, and in the solver's store (`solver::graph::Core::charge`,
+  which every store calls, so none runs unmetered inside a query) one per
+  cell made, per evaluation and each cell it read, and per cell a walk
+  over the cells visits (sealing joins, the closed-cell walk, the reach
+  test between rounds). A read of a variable at a point reads the window
   live there, not every write the variable ever had
   (`docs/adr/flow-narrowing.md` §Reaching writes). **Bytes** are what the solver allocates, counted as made and
   never freed: per fresh reduction what its answer adds (64 B per node of
   the type it carries, less the shared lists the answers to its own
   questions already hold, which were charged where they were made) and the
-  per-query memo entry it is filed under, and per graph node and pair its
-  size. An answer that holds the one beneath it, N deep, is N nodes in all,
+  per-query memo entry it is filed under, per graph node and pair its
+  size, and per solver cell its size and what a round grows its value by. An answer that holds the one beneath it, N deep, is N nodes in all,
   not N²/2; counted as each answer's whole tree, a 320-literal run
   (`shape_stress_tests::a_long_run_of_literals_and_writes`) charged 1.5 GB
   against a 72 MB peak and was cut at its top. No answer is ever serialized to be measured.
@@ -375,20 +381,50 @@ asker's budget.
   work 4.7 s in, of an 85 s run.
 - **A spent query answers open.** The meter is polled where the solver can
   stop: entering a frame (`query_rec`), a frame's pass rounds, the
-  recursion graph's `settle` worklist and `join_skels`. Every frame still
+  recursion graph's `settle` worklist, `join_skels`, and the solver's
+  rounds and SCC loop (a spent store answers nothing: `Unspelled::Spent`). Every frame still
   open answers what it has; the query's own answer is that joined with
   what nothing names (`T|…`, `opened`), and `ChaseEffect::cut` says so.
-- **Caching.** A frame the meter stopped is marked as a depth-capped one is
-  (the thread's truncation count moves, so every frame above is
-  `Taint::TRUNCATED`), and nothing that ran after the meter was spent
-  enters the answer memo, the read-keyed index, slot or key owners, the
-  session's candidate memo, the sweep tier or the enrichment overlay. A
-  WHOLE query cut by its own budget is the answer to (question, budgets):
-  it is filed like any whole answer, served only to the same question asked
-  afresh as a whole query under the same budgets (`Paid::cut_under`), and
-  stored. The budgets are in `derivation_fingerprint`, so a run under other
-  budgets clears the stored rows rather than reading them; a row its own
-  budget cut (`Unstorable::Spent`) is never kept.
+- **Cut answers.** Where a walk is cut turns on what its asker had spent
+  before it, so a frame cut in what its asker had left is not that
+  question's answer. It is asked again as a top-level query of its own
+  (`query_budget::own_lane`): a full lane at the same limits, its own ledger.
+  That walk is a function of the question and the budgets, and is filed
+  like a whole query's (`Paid::cut_under`); a frame with nothing cut beneath
+  it is filed as any clean answer. Its asker is charged the lane's walk, as
+  a hit on the filed answer charges it: past the limit when the lane ran
+  out, so whoever reads a cut answer is cut right after it, walked or
+  served, and is asked again in turn. The innermost cut frame meets this
+  first, on its way out, so each frame above finds the ones beneath filed
+  and its lane is the walk up to them. A cut slot-owner build is asked again
+  the same way (`on_own_lane`). Without this, every query that reached a
+  question the budget cut walked it to the budget again (49_SSCam.pm: one
+  `%owndata` join walked to the budget by ten queries in the first minute).
+
+  A lane is the answer only where nothing outside it shaped it. A frame
+  that a cycle closing above shaped, that names a pass or an unknown the
+  walk minted, or whose lane reads cut a question an enclosing lane is
+  still answering (a recursion through cut questions: each fresh walk
+  enters the other, `OPEN_LANES`), is left to its asker, as before. The
+  refusal is the question's, not the asker's: it is kept for the memo's
+  generation (`lanes_refused`), so the lane is walked once whoever asks.
+  Only a scope's memo files a lane, so with no scope open a cut frame
+  answers its asker's walk.
+
+  A filed lane is read wherever its question is asked, inside a recursion
+  too, where walking it in place would have met the cycle closing above
+  and stopped sooner. So the open part of an answer that reads a cut
+  question can depend on which query asked it first; the proven part
+  cannot. Only answers the budget cut carry this: a frame nothing cut
+  beneath is filed and read as before. `TODO(cut-answer-order)`, owned by
+  the solver/engine unification: the order laws make a lane's answer the
+  in-place walk's wherever it is read.
+
+  The budgets are in `derivation_fingerprint`, so a run under other budgets
+  clears the stored rows rather than reading them; a row its own budget cut
+  (`Unstorable::Spent`) is never kept. Past the meter, nothing enters the
+  read-keyed index, key owners, the session's candidate memo, the sweep tier
+  or the enrichment overlay (`TODO(cut-consults-on-own-lane)`).
 - **A hit charges a cold walk.** Each frame that answers a question
   (`query_rec`, a slot-owner or key-owner build, a cross-file candidate, an
   overlay copy) closes a `CostNode`: the work and bytes it spent itself, and

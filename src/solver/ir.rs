@@ -1,6 +1,6 @@
 //! Load one `<n>.eq.json` (lab/IR.md), solve it, write its answers.
 
-use super::graph::{CellMeter, EngineRules, Store};
+use super::graph::{EngineRules, Store};
 use super::solve::{solve_system, Rng, SolveStats, Solver, System};
 use super::term::{Members, ParseStats, Parser};
 use super::ty::Ty;
@@ -108,21 +108,12 @@ fn relabel(doc: &mut Value, rng: &mut Rng) -> HashMap<u64, u64> {
     map
 }
 
-/// Run a lab document under the engine's rules `engine` (`seed`: shuffle
-/// its equations and names first, for the order check).
-pub fn run(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules) -> Result<Outcome, String> {
-    run_in(doc, seed, engine, None).map_err(|r| match r {
-        Refusal::Refused(m) => m,
-        Refusal::Spent => "spent".to_string(),
-    })
-}
-
 /// Why a run gave no outcome.
 #[derive(Debug)]
 pub enum Refusal {
     /// The system is not one the solver reads (its message).
     Refused(String),
-    /// The store's meter ran out before the system settled.
+    /// The asker's query budget ran out before the system settled.
     Spent,
 }
 
@@ -138,12 +129,10 @@ impl From<&str> for Refusal {
     }
 }
 
-/// `run`, every cell the store makes charged to `meter`.
-pub fn run_metered(doc: &Value, meter: CellMeter, engine: &'static dyn EngineRules) -> Result<Outcome, Refusal> {
-    run_in(doc, None, engine, Some(meter))
-}
-
-fn run_in(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules, meter: Option<CellMeter>) -> Result<Outcome, Refusal> {
+/// Run a lab document under the engine's rules `engine` (`seed`: shuffle
+/// its equations and names first, for the order check), charged to the
+/// query it runs in (`Store::charge`).
+pub fn run(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules) -> Result<Outcome, Refusal> {
     // a shuffled run edits its own copy; an unshuffled one reads the caller's
     let mut rng = seed.map(Rng);
     // new id -> the id the file gave, so every unknown compares across orders
@@ -157,10 +146,7 @@ fn run_in(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules, mete
     let doc: &Value = owned.as_ref().unwrap_or(doc);
     // the asker's language rules, which the document carries
     let cfg = super::graph::SolveConfig { rules: super::graph::LangRules::from_json(doc.get("rules")), ..super::graph::SolveConfig::new(engine) };
-    let mut store = match meter {
-        Some(m) => Store::with_config(cfg).metered(m),
-        None => Store::with_config(cfg),
-    };
+    let mut store = Store::with_config(cfg);
     let mut constants = HashMap::new();
     for c in doc.get("constants").and_then(|c| c.as_array()).into_iter().flatten() {
         let id = c["id"].as_u64().ok_or("constant id")? as u32;
@@ -279,6 +265,10 @@ fn run_in(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules, mete
     let mut tags: Vec<Option<u32>> = vec![None; asks.len() + urows.len()];
     tags.extend(every_ids.iter().map(|x| Some(*original.get(x).unwrap_or(x))));
     let mut tys = store.finalize_tagged(&roots, &tags);
+    // printing settles what the asks made, which the budget may stop
+    if store.spent() {
+        return Err(Refusal::Spent);
+    }
     let etys = tys.split_off(asks.len() + urows.len());
     let mut every: Vec<(u32, Option<Ty>)> = every_ids.iter().map(|x| *original.get(x).unwrap_or(x)).zip(etys).collect();
     every.sort_by_key(|e| e.0);

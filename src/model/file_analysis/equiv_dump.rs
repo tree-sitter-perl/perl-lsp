@@ -12,6 +12,8 @@
 //! map through a `BTreeMap`, so `HashMap` iteration order cannot manufacture a
 //! difference, while sequence order (emission order) is kept exactly.
 
+use std::sync::OnceLock;
+
 use serde_json::Value;
 
 use super::FileAnalysis;
@@ -73,13 +75,22 @@ impl FileAnalysis {
     /// is a function of this analysis alone. They are asked as one pass, as
     /// every production sweep over a file asks: a dump that shares nothing
     /// between its queries measures a cost no editor pays.
+    ///
+    /// `PERL_LSP_EQUIV_ASK_ORDER=reverse` asks them last first and writes
+    /// them in the same order as ever, so a forward dump and a reverse dump
+    /// differ exactly where an answer depends on which question came first.
+    /// The nightly order-freedom sweep (`scripts/equiv/sweep.sh`) sets it.
     pub fn equivalence_dump(&self) -> Value {
         let _pass = self.query_pass(None);
         let reg = ReducerRegistry::with_defaults();
         let ctx = self.bag_context(None);
         let mut atts: Vec<_> = self.witnesses.attachments().collect();
         atts.sort();
-        let answers: Vec<Value> = atts
+        let reverse = asks_in_reverse();
+        if reverse {
+            atts.reverse();
+        }
+        let mut answers: Vec<Value> = atts
             .into_iter()
             .map(|att| {
                 let q = ReducerQuery::new(att, Some(&ctx));
@@ -92,6 +103,14 @@ impl FileAnalysis {
                 serde_json::json!([att, answer])
             })
             .collect();
+        if reverse {
+            answers.reverse();
+        }
         serde_json::json!({ "analysis": self.canonical_value(), "answers": answers })
     }
+}
+
+fn asks_in_reverse() -> bool {
+    static REVERSE: OnceLock<bool> = OnceLock::new();
+    *REVERSE.get_or_init(|| std::env::var("PERL_LSP_EQUIV_ASK_ORDER").as_deref() == Ok("reverse"))
 }
