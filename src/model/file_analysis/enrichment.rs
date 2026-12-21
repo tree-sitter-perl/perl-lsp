@@ -964,7 +964,8 @@ impl FileAnalysis {
                 // A scalar `var_text` is the arrow form `$x->{k}`; the direct
                 // `$h{k}` form's base is the named hash, which can't be an
                 // undef *receiver* (and won't type as Undef/Optional anyway).
-                RefKind::HashKeyAccess { var_text, dies_on_undef } if var_text.starts_with('$') => {
+                // A literal's key reaches nothing through the variable.
+                RefKind::HashKeyAccess { var_text, dies_on_undef, literal: false } if var_text.starts_with('$') => {
                     (var_text.clone(), DerefForm::HashKey, None, *dies_on_undef)
                 }
                 _ => continue,
@@ -1052,11 +1053,17 @@ impl FileAnalysis {
                 }
             }
             let Some(prior) = self
-                .subject_type_at(&g.subject, crate::model::witnesses::ReadPoint::position(g.before_point), module_index)
+                .subject_value_at(&g.subject, crate::model::witnesses::ReadPoint::position(g.before_point), module_index)
                 .filter(InferredType::is_known)
             else {
                 continue;
             };
+            // A method's own invocant is a guess until a caller says what
+            // it passes: the sub may be called as a plain function
+            // (`&$sorter($a, $b)`), and a subclass may answer any `isa`.
+            if prior.names_invocant() {
+                continue;
+            }
             // (definitely satisfies the raw predicate, definitely contradicts it)
             let (satisfied, contradicted) = match &g.predicate {
                 GuardPredicate::Defined => match &prior {
@@ -1064,6 +1071,9 @@ impl FileAnalysis {
                     // The genuine "maybe undef" (or a slot not proven
                     // present) — the guard is doing its job.
                     InferredType::Optional(_) | InferredType::Hopefully(_) => continue,
+                    // An open value's `…` may be undef: its known arms
+                    // (a string use's `String|…`) are possibilities, no proof.
+                    InferredType::Open(_) => continue,
                     // Any other concrete type is definitely defined.
                     _ => (true, false),
                 },
@@ -1104,37 +1114,35 @@ impl FileAnalysis {
         out
     }
 
-    /// The rep a value fact holding over a REGION around `point` gives
-    /// `subject` — a `ref…eq` / `isa` guard's narrowed arm. A witness's span is
-    /// the site of the fact it states (rule #14), so a region-spanning
-    /// `InferredType` is a fact that holds across that region, while a
-    /// deref's own demanded-rep belief is a point at its use and would mask
-    /// the guard under the merged query. Innermost region wins. `None` when
-    /// no region fact types the subject here, so D6 fires only on narrowed
-    /// reps.
-    pub fn guard_narrowed_rep(&self, subject: &Place, point: Point) -> Option<InferredType> {
-        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
-        let place = subject.clone();
-        let mut best: Option<&crate::model::witnesses::Witness> = None;
-        for w in self.witnesses.iter_attachment(&WitnessAttachment::Place(Box::new(place))) {
-            let region = (w.span.start.row, w.span.start.column) < (w.span.end.row, w.span.end.column);
-            if !region || !contains_point(&w.span, point) {
-                continue;
-            }
-            if !matches!(&w.payload, WitnessPayload::InferredType(_)) {
-                continue;
-            }
-            let innermost = match best {
-                None => true,
-                Some(b) => (w.span.start.row, w.span.start.column) >= (b.span.start.row, b.span.start.column),
-            };
-            if innermost {
-                best = Some(w);
-            }
+    /// What the deref at `site` makes of its receiver: the arms it dies on
+    /// (`InferredType::admitted`), judged on the defined part (an undef
+    /// receiver is D1/D2's), and never on an open value, whose `…` may be
+    /// anything the use takes. A string names a package variable inside `no
+    /// strict 'refs'`, so there it dies on nothing.
+    pub fn use_verdict(&self, site: &DerefSite) -> UseVerdict {
+        use crate::model::witnesses::{RefRep, UndefAtUse, UseNeeds};
+        let ty = &site.receiver_ty;
+        if ty.is_never() {
+            return UseVerdict::NeverRuns;
         }
-        match best.map(|w| &w.payload) {
-            Some(WitnessPayload::InferredType(t)) => Some(t.clone()),
-            _ => None,
+        let rep = match site.form.demands_rep() {
+            Some(RepKind::Hash) => RefRep::Hash,
+            Some(RepKind::Array) => RefRep::Array,
+            Some(RepKind::Code) => RefRep::Code,
+            None => return UseVerdict::Takes,
+        };
+        if ty.receiver_is_open() || !ty.is_known() {
+            return UseVerdict::Takes;
+        }
+        let scope = self.scope_at(site.span.start).unwrap_or(ScopeId(0));
+        let strings = self.hint_at(scope, site.span.start, crate::model::file_analysis::LexicalHint::SymbolicRefs);
+        let needs = UseNeeds { rep, strings, undef: UndefAtUse::Vivifies, objects: true };
+        let arms = ty.receiver_arms();
+        let dropped: Vec<InferredType> = arms.iter().filter(|a| a.admitted(needs, &super::Unordered).is_never()).cloned().collect();
+        match dropped.len() {
+            0 => UseVerdict::Takes,
+            n if n == arms.len() => UseVerdict::Dies(dropped),
+            _ => UseVerdict::MayDie(dropped),
         }
     }
 
@@ -1267,6 +1275,7 @@ mod restamp_gate_tests {
             store_closedness_certificate,
             conclusions_for,
             callable_ends,
+            callable_never_completes,
             member_ends,
             get_cached_scoped,
             def_candidates,
@@ -1411,6 +1420,7 @@ mod restamp_gate_tests {
                 store_closedness_certificate,
                 conclusions_for,
                 callable_ends,
+                callable_never_completes,
                 member_ends,
                 get_cached_scoped,
                 def_candidates,

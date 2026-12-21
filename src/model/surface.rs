@@ -79,8 +79,9 @@ pub struct MethodSurface {
     /// The names this callable takes as named arguments
     /// (`HashKeyOwner::Input`) — the call-argument completion surface.
     pub input_keys: Vec<String>,
-    /// How a call to this ends, as far as this file alone can tell. `None`:
-    /// it depends on a callee outside the file, the same honesty `ret` has.
+    /// How a call to this ends, as far as this file alone can tell, and
+    /// whether it writes the arguments it is handed (`local_ends`). `None`:
+    /// nothing the file states, as for a plugin's gated candidate.
     pub ends: Option<crate::model::witnesses::Ends>,
 }
 
@@ -316,7 +317,7 @@ impl Surface {
                         exits,
                         hash_keys,
                         input_keys,
-                        ends: feed.analysis.local_ends(sym.id),
+                        ends: Some(feed.analysis.local_ends(sym.id)),
                     };
                     match sym.package.clone() {
                         // Package-less callables (C free functions, subs in

@@ -1,0 +1,88 @@
+{
+ "ir_version": 2,
+ "path": "lean/identity-laws",
+ "note": "Lean identity-laws fixture: `$x = [ ($x)[0] ]` in a loop. Content-keyed constants would spell the recursion as a tower; the values cell is a site, so it closes as a cycle and the store stays bounded.",
+ "unknowns": [
+  {
+   "engine": null,
+   "engine_known": false,
+   "id": 0,
+   "label": "x",
+   "scc": 0
+  }
+ ],
+ "sccs": [
+  {
+   "canonical_order": [
+    0
+   ],
+   "heads": [],
+   "id": 0,
+   "unknowns": [
+    0
+   ]
+  }
+ ],
+ "equations": [
+  {
+   "x": 0,
+   "term": {
+    "join": [
+     {
+      "ty": {
+       "Sequence": {
+        "form": 0,
+        "slots": {
+         "Def": []
+        },
+        "layout": null
+       }
+      }
+     },
+     {
+      "tmpl": {
+       "Sequence": {
+        "form": 0,
+        "slots": {
+         "Def": [
+          {
+           "$t": {
+            "read": [
+             {
+              "project": {
+               "base": {
+                "x": 0
+               },
+               "step": "Values"
+              }
+             },
+             [
+              {
+               "Slot": [
+                1,
+                {
+                 "Prefix": 0
+                }
+               ]
+              }
+             ]
+            ]
+           }
+          }
+         ]
+        },
+        "layout": null
+       }
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "asks": [
+  {
+   "key": "x",
+   "x": 0
+  }
+ ]
+}

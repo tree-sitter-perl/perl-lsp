@@ -344,31 +344,29 @@ fn an_unknown_arm_opens_a_union() {
 }
 
 #[test]
-fn past_the_cap_classes_widen_to_their_common_class() {
+fn past_the_cap_classes_are_the_top() {
+    // No class widens to an ancestor: the pick is monotone only on a tree,
+    // and the class graph arrives late (Lean review of the solver port).
     let animals: Vec<InferredType> = ["Dog", "Cat", "Cow", "Pig"].iter().map(|c| class(c)).collect();
     // At the cap: still a union.
     assert!(matches!(join_all(&animals, &Farm), Some(InferredType::Union(_))));
     let mut five = animals.clone();
     five.push(class("Hen"));
     let (t, steps) = join_all_traced(&five, &Farm).unwrap();
-    assert_eq!(t, class("Animal"));
-    assert!(matches!(&steps[..], [Widening::CommonClass { to, .. }] if to == "Animal"));
-    // No common class: top, and the trace says so.
-    let wild: Vec<InferredType> = ["A", "B", "C", "D", "E"].iter().map(|c| class(c)).collect();
-    let (t, steps) = join_all_traced(&wild, &Farm).unwrap();
     assert_eq!(t, InferredType::Unknown);
     assert!(matches!(&steps[..], [Widening::Top { members }] if members.len() == 5));
     // The cap is a function of the set: any order lands the same.
     let mut rev = five.clone();
     rev.reverse();
-    assert_eq!(join_all(&rev, &Farm), Some(class("Animal")));
+    assert_eq!(join_all(&rev, &Farm), Some(InferredType::Unknown));
 }
 
 #[test]
 fn subsumption_is_the_languages_call() {
     let foo = class("Foo");
-    // Perl: an object is a blessed hash, truth is a number.
-    assert_eq!(join(&foo, &InferredType::HashRef, &Perl), foo);
+    // Perl: truth is a number. An object and a hash ref overlap (an object
+    // may be no hash, a hash ref may be any class's), so both stay.
+    assert!(matches!(join(&foo, &InferredType::HashRef, &Perl), InferredType::Union(_)));
     assert_eq!(join(&InferredType::Bool, &InferredType::Numeric, &Perl), InferredType::Numeric);
     // A language declaring neither keeps both arms.
     assert!(matches!(join(&foo, &InferredType::HashRef, &Unordered), InferredType::Union(_)));
@@ -466,25 +464,30 @@ fn past_the_cap_sequences_merge_to_a_prefix_and_a_rest() {
     };
     assert!(seq.is_exact());
     assert_eq!(seq.slots().len(), 2);
-    assert_eq!(*seq.slots()[0].open(), class("Animal"));
+    // Five classes in one slot are past the cap: the top.
+    assert_eq!(*seq.slots()[0].open(), InferredType::Unknown);
 }
 
 #[test]
-fn a_hoped_for_value_joins_up_to_optional() {
+fn a_hoped_for_value_joined_with_undef_keeps_both_marks() {
+    // Absence and undef are two facts: a key that may be missing and may
+    // hold undef is both (absence outermost), as the solver's lattice has it.
     let foo = class("Foo");
     let hoped = InferredType::hoped(foo.clone());
     assert_eq!(join(&hoped, &foo, &Unordered), hoped);
     assert_eq!(
         join(&hoped, &InferredType::Undef, &Unordered),
-        InferredType::Optional(Box::new(foo.clone()))
+        InferredType::hoped(InferredType::Optional(Box::new(foo.clone())))
     );
     // It dispatches as what it holds, and a `defined` guard strips it.
     assert_eq!(hoped.class_name(), Some("Foo"));
     assert_eq!(hoped.defined_part(), Some(&foo));
+    // `Unknown` swallows undef and `…`, never absence: `~Top` is the top.
     assert_eq!(
         InferredType::hoped(InferredType::Unknown),
-        InferredType::Unknown
+        InferredType::Hopefully(Box::new(InferredType::Unknown))
     );
+    assert!(!InferredType::hoped(InferredType::Unknown).is_known());
 }
 
 #[test]
@@ -559,17 +562,13 @@ fn join_of_keyed_hashes_is_commutative_and_sorted() {
 }
 
 #[test]
-fn test_resolve_return_type_object_subsumes_hashref() {
-    // Object + HashRef → Object wins (overloaded objects)
-    assert_eq!(
-        join_all(&[InferredType::ClassName("Foo".into()), InferredType::HashRef,], &Perl),
-        Some(InferredType::ClassName("Foo".into())),
-    );
+fn test_resolve_return_type_object_beside_hashref() {
+    // Object + HashRef → both: a bare hash ref may be blessed into a class
+    // nothing here names, so the object does not stand for it.
+    let both = join_all(&[InferredType::ClassName("Foo".into()), InferredType::HashRef], &Perl).unwrap();
+    assert!(matches!(&both, InferredType::Union(arms) if arms.len() == 2), "got {both:?}");
     // Order shouldn't matter
-    assert_eq!(
-        join_all(&[InferredType::HashRef, InferredType::ClassName("Foo".into()),], &Perl),
-        Some(InferredType::ClassName("Foo".into())),
-    );
+    assert_eq!(join_all(&[InferredType::HashRef, InferredType::ClassName("Foo".into())], &Perl), Some(both));
 }
 
 #[test]
@@ -580,14 +579,15 @@ fn test_resolve_return_type_object_does_not_subsume_arrayref() {
 }
 
 #[test]
-fn test_resolve_return_type_two_classes_union_and_absorb_the_hash() {
+fn test_resolve_return_type_two_classes_union_beside_the_hash() {
+    let classes = join(&InferredType::ClassName("Bar".into()), &InferredType::ClassName("Foo".into()), &Perl);
     assert_eq!(
         join_all(&[
             InferredType::ClassName("Foo".into()),
             InferredType::HashRef,
             InferredType::ClassName("Bar".into()),
         ], &Perl),
-        Some(join(&InferredType::ClassName("Bar".into()), &InferredType::ClassName("Foo".into()), &Perl)),
+        Some(join(&classes, &InferredType::HashRef, &Perl)),
     );
 }
 
@@ -2633,8 +2633,8 @@ fn cross_file_slot_write_types_the_read() {
     );
     assert_eq!(
         t,
-        Some(InferredType::ClassName("My::Conn".into())),
-        "read at {read_span:?} should narrow via the parent file's slot write",
+        Some(InferredType::Open(Box::new(InferredType::ClassName("My::Conn".into())))),
+        "read at {read_span:?} should narrow via the parent file's slot write, open to writes no file in hand makes",
     );
     // and the variable that received it — `$x` rides Edge(Expr(read))
     let t2 = fa.inferred_type_via_bag_ctx(
@@ -2642,7 +2642,7 @@ fn cross_file_slot_write_types_the_read() {
         crate::model::witnesses::ReadPoint::position(Point { row: 6, column: 0 }),
         Some(&idx),
     );
-    assert_eq!(t2, Some(InferredType::ClassName("My::Conn".into())));
+    assert_eq!(t2, Some(InferredType::Open(Box::new(InferredType::ClassName("My::Conn".into())))));
 }
 
 
@@ -2670,10 +2670,16 @@ fn constructor_slot_write_through_an_inherited_new_types_the_read() {
     let child_src = "package Child;\nour @ISA = ('Parent');\nsub new {\n    my ($class) = @_;\n    my $obj = $class->SUPER::new();\n    $obj->{conn} = My::Conn->new;\n    return $obj;\n}\nsub go {\n    my ($self) = @_;\n    my $x = $self->{conn};\n}\n1;\n";
     let mut parser = crate::build::builder::create_parser();
     let tree = parser.parse(child_src, None).unwrap();
-    let fa = crate::build::builder::build(&tree, child_src.as_bytes());
+    // The child is a project file like any other: the parent's `new` runs
+    // `$self->init` on the child, whose parents the index answers.
+    let fa = idx.insert_workspace_for_test(
+        std::path::PathBuf::from("/fake/Child.pm"),
+        crate::build::builder::build(&tree, child_src.as_bytes()),
+    );
 
     let t = fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point { row: 11, column: 0 }), Some(&idx));
-    assert_eq!(t, Some(InferredType::ClassName("My::Conn".into())));
+    // A slot is open to writes no file in hand makes.
+    assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName("My::Conn".into())))));
 }
 
 /// Deterministic cost pin: every class's read of a key the build filed
@@ -2698,7 +2704,7 @@ fn reads_of_a_filed_key_resolve_its_writes_once() {
         let before = materialize_reads();
         for i in 0..classes {
             let at = crate::model::witnesses::ReadPoint::position(Point { row: 5 * i + 4, column: 0 });
-            assert_eq!(fa.inferred_type_via_bag_ctx("$x", at, None), Some(InferredType::ClassName("My::Conn".into())), "class P{i}");
+            assert_eq!(fa.inferred_type_via_bag_ctx("$x", at, None), Some(InferredType::Open(Box::new(InferredType::ClassName("My::Conn".into())))), "class P{i}");
         }
         materialize_reads() - before
     };
@@ -2750,7 +2756,61 @@ fn ref_of_the_invocant_names_its_class() {
         Some("Doc"),
     );
     assert_eq!(fa.inferred_type_via_bag_ctx("$self", crate::model::witnesses::ReadPoint::position(Point { row: 10, column: 0 }), None), Some(InferredType::ClassName("Doc".into())));
-    assert_eq!(fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point { row: 16, column: 0 }), None), Some(InferredType::Numeric));
+    assert_eq!(fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point { row: 16, column: 0 }), None), Some(InferredType::Open(Box::new(InferredType::Numeric))));
+}
+
+/// A `shift` in one arm of a construct that runs one arm is not seen from
+/// its other arm; past the construct it may have run, so the window is
+/// unknown there.
+#[test]
+fn a_shift_in_one_arm_is_not_seen_from_the_other() {
+    let fa = build_fa_from_source(
+        "package Doc;\nsub new {\n    my $x = ref $_[0] ? do { shift; undef } : shift; bless {}, $x;\n    my $y = shift;\n    return $x;\n}\n1;\n",
+    );
+    let names = |var: &str| -> Vec<String> {
+        fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row: 4, column: 0 }), None)
+            .map(|t| t.receiver_arms().iter().filter_map(|a| a.dispatch_name().map(str::to_string)).collect())
+            .unwrap_or_default()
+    };
+    assert_eq!(names("$x"), vec!["Doc".to_string()]);
+    assert!(names("$y").is_empty(), "{:?}", names("$y"));
+}
+
+/// A call handed a variable declared in its own arguments writes that
+/// variable, though its name is bound only past the statement.
+#[test]
+fn a_call_writes_the_variable_declared_in_its_arguments() {
+    let fa = build_fa_from_source("sub f {\n    my $file = shift;\n    open(my $fh, '<', $file) or die;\n    return $fh;\n}\n1;\n");
+    let t = fa.inferred_type_via_bag_ctx("$fh", crate::model::witnesses::ReadPoint::position(Point { row: 3, column: 11 }), None);
+    assert_ne!(t, Some(InferredType::Undef));
+}
+
+/// A sub handed a reference may write through it however it was written:
+/// `$$r = ...` on a shifted parameter names no argument of its own.
+#[test]
+fn a_sub_handed_a_reference_may_write_through_it() {
+    let fa = build_fa_from_source(
+        "sub fill {\n    my $r = shift;\n    $$r = {};\n    return;\n}\n\
+         sub f {\n    fill(\\my $v);\n    return $v;\n}\n1;\n",
+    );
+    let t = fa.inferred_type_via_bag_ctx("$v", crate::model::witnesses::ReadPoint::position(Point { row: 7, column: 4 }), None);
+    assert_ne!(t, Some(InferredType::Undef));
+}
+
+/// A string eval runs in the scope it is written in: it may write a lexical
+/// its text names, or any lexical when the text is not all there.
+#[test]
+fn a_string_eval_may_write_the_lexicals_it_can_reach() {
+    let fa = build_fa_from_source(
+        "sub f {\n    my $a = undef;\n    my $b = undef;\n    eval '$a = 1';\n    return;\n}\n\
+         sub g {\n    my ($code) = @_;\n    my $c = undef;\n    eval $code;\n    return;\n}\n\
+         sub h {\n    my $d = undef;\n    eval { 1 };\n    return;\n}\n1;\n",
+    );
+    let at = |var: &str, row| fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row, column: 4 }), None);
+    assert_ne!(at("$a", 4), Some(InferredType::Undef));
+    assert_eq!(at("$b", 4), Some(InferredType::Undef));
+    assert_ne!(at("$c", 10), Some(InferredType::Undef));
+    assert_eq!(at("$d", 15), Some(InferredType::Undef));
 }
 
 #[test]
@@ -3095,7 +3155,7 @@ fn a_fluent_chain_past_the_resolve_cap_does_not_abort() {
 #[test]
 fn binding_owner_restamp_drops_stale_symbol_link() {
     let mut r = Ref {
-        kind: RefKind::HashKeyAccess { var_text: "$cfg".to_string(), dies_on_undef: false },
+        kind: RefKind::HashKeyAccess { var_text: "$cfg".to_string(), dies_on_undef: false, literal: false },
         span: Span { start: Point { row: 0, column: 0 }, end: Point { row: 0, column: 4 } },
         scope: ScopeId(0),
         target_name: "host".to_string(),
@@ -4140,7 +4200,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     impl CrossFileLookup for Holds {
         crate::model::file_analysis::lookup_defaults!(
             identity, resolution_epoch, restamp_owed, closedness_certificate,
-            store_closedness_certificate, callable_ends, member_ends, get_cached_scoped,
+            store_closedness_certificate, callable_ends, callable_never_completes, member_ends, get_cached_scoped,
             def_candidates, leaf_def_candidates, module_member_target, visible_def_candidates,
             visible_def_candidates_widening, candidate_defining_sub,
             candidate_defining_sub_in_package, bag_present, enriched_present, serves_enriched,
@@ -4251,6 +4311,271 @@ fn where_a_list_is_a_map_a_list_joins_a_keyed_shape() {
     assert_eq!(format_type_shape(&joined), "{ 0: Hopefully<Numeric>, k: Hopefully<String> }");
     // Elsewhere a list and a map stay two arms.
     assert!(matches!(join(&list, &map, &Unordered), InferredType::Union(_)));
+}
+
+/// The levels on a deep write's path are autovivified, never read: each
+/// fills its key while the key holds nothing, so the first write of a new
+/// top-level key is no read of a key the shape lacks (FHEM 24_TPLinkHS110).
+/// A plain read of a missing key still is.
+#[test]
+fn a_deep_write_fills_the_levels_on_its_path() {
+    let fa = build_fa_from_source(
+        "sub f { my %m = (); $m{'1.0'}{sys}{info} = 'a'; $m{'2.0'}{sys} = 1; return $m{'3.0'} }\n",
+    );
+    let typos: Vec<String> = fa.closed_shape_key_typos(None).into_iter().map(|t| t.key).collect();
+    assert_eq!(typos, ["3.0"]);
+}
+
+/// An escape inside a loop opens what the loop head settles to, though the
+/// head is still being solved when the body is read.
+#[test]
+fn an_escape_in_a_loop_reaches_past_it() {
+    for body in [
+        "for (0,1) { perform(1, $d) }",
+        "for (0,1) { push @R::x, $d; $d = $d }",
+        "while (rand) { perform(1, $d) }",
+    ] {
+        let src = format!("sub perform {{ my ($s, $d) = @_; $d->{{ok}} = 1; return 0; }}\nsub lo {{\n    my $d = {{}};\n    {body}\n    return $d->{{ok}};\n}}\n1;\n");
+        let fa = build_fa_from_source(&src);
+        let t = fa.inferred_type_via_bag_ctx("$d", crate::model::witnesses::ReadPoint::position(Point { row: 4, column: 12 }), None);
+        assert!(t.as_ref().is_some_and(|t| t.closed_keys_lacking("ok").is_none()), "{body}: {t:?}");
+    }
+}
+
+/// `defined` on a value still being solved is the solver's to strip: kept
+/// whole, the strip was lost once the loop head read `Optional`, and the
+/// answer depended on which read solved the loop first.
+#[test]
+fn a_guard_on_a_loop_value_strips_alike_whichever_read_comes_first() {
+    let src = "my $r;\nfor (my $i = 0; $i < 9; $i += 1) {\n    if ($r || ($r = ($i eq 'x'))) { f() }\n    my $z = $r;\n}\n";
+    let at = |row, column| crate::model::witnesses::ReadPoint::position(Point { row, column });
+    let after_if_first = {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        fa.inferred_type_via_bag_ctx("$r", at(3, 13), None)
+    };
+    let head_first = {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        let _ = fa.inferred_type_via_bag_ctx("$r", at(2, 4), None);
+        fa.inferred_type_via_bag_ctx("$r", at(3, 13), None)
+    };
+    assert_eq!(after_if_first, Some(InferredType::Bool));
+    assert_eq!(head_first, after_if_first);
+}
+
+/// A wrapper over what a rewrite made a wrapped value is one wrapper:
+/// a held name inside `Open` solved to an open value is `Open(T)`, never
+/// `Open(Open(T))`, so an answer's spelling never says which read solved
+/// the name first.
+#[test]
+fn a_rewrite_into_a_wrapper_spells_one_wrapper() {
+    let held = InferredType::Open(Box::new(InferredType::pending(7, None)));
+    let solved = InferredType::Open(Box::new(InferredType::String));
+    let out = held
+        .rewrite(&mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| solved.clone()))
+        .expect("the name was rewritten");
+    assert_eq!(out, solved);
+    let maybe = InferredType::Optional(Box::new(InferredType::pending(7, None)));
+    let out = maybe
+        .rewrite(&mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| InferredType::Optional(Box::new(InferredType::String))))
+        .expect("the name was rewritten");
+    assert_eq!(out, InferredType::Optional(Box::new(InferredType::String)));
+}
+
+/// A question asked first answers with every name it opened closed: a
+/// string eval's write join over a file lexical that a `||= do {}` grows
+/// leaves no pass behind, asked alone or after the rest.
+#[test]
+fn a_string_eval_write_join_asked_alone_names_no_pass() {
+    let src = "package T;\nmy $b;\nsub perlcode { $b ||= do { my $t = 1; $t } }\nsub build {\n\tif ( $_[0] ) { return eval \"$_[0]\"; }\n\tif ( $_[1] ) { return eval \"$_[1]\"; }\n\treturn eval \"\\$b\";\n}\n1;\n";
+    let fa = build_fa_from_source(src);
+    let joins: Vec<_> = fa
+        .witnesses
+        .attachments()
+        .filter(|a| matches!(a, crate::model::witnesses::WitnessAttachment::Join { of, .. } if of.start.row == 6))
+        .collect();
+    assert!(!joins.is_empty(), "the eval lays a write join");
+    let reg = crate::model::witnesses::ReducerRegistry::with_defaults();
+    let ctx = fa.bag_context(None);
+    for att in joins {
+        let _pass = fa.query_pass(None);
+        let q = crate::model::witnesses::ReducerQuery::new(&att, Some(&ctx));
+        if let crate::model::witnesses::ReducedValue::Type(t) = reg.query(&fa.witnesses, &q) {
+            assert!(!t.names_a_pass(), "{att:?} answered {t:?}");
+        }
+    }
+}
+
+/// Two unknowns that name each other (a call on a recursion's own value,
+/// and an operation on that call's answer) are solved in one system:
+/// every question over the file ends with no unknown left unsolved (the
+/// engine's scope asserts it in test builds).
+#[test]
+fn unknowns_that_name_each_other_are_solved_together() {
+    let src = "package S;\nuse Mojo::Base -base;\nhas app => sub { shift->build_app('H') };\nsub build_app {\n  my ($self, $app) = (shift, shift);\n  return $self->app($app->new(@_))->app unless my $e = load_class $app;\n  die 'x';\n}\n1;\n";
+    let fa = build_fa_from_source(src);
+    let _ = fa.equivalence_dump();
+}
+
+/// A call on the loop's topic written back to the topic: every question
+/// over the loop closes the call's unknowns (the engine's scope asserts
+/// it in test builds).
+#[test]
+fn a_call_written_back_to_the_loop_topic_leaves_nothing_unsolved() {
+    let src = "sub hidden {\n    my($self,@value) = @_;\n    for (@value) { $_ = $self->esc($_) }\n}\n";
+    let fa = build_fa_from_source(src);
+    let _ = fa.equivalence_dump();
+}
+
+/// An arm nothing types counts as untyped whether its chase met an outer
+/// loop or the answer came from an earlier question: a ternary with a call
+/// nothing resolves reads `String|…` asked alone or after the call.
+#[test]
+fn an_untyped_arm_counts_whichever_question_came_first() {
+    let src = "sub hidden {\n    my($self,@value) = @_;\n    for (@value) {\n\t$_ = defined($_) ? $self->esc($_,1) : '';\n    }\n}\n";
+    use crate::model::witnesses::{ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
+    let ask = |first: bool| {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        let reg = ReducerRegistry::with_defaults();
+        let ctx = fa.bag_context(None);
+        let atts: Vec<_> = fa.witnesses.attachments().collect();
+        if first {
+            for att in atts.iter().filter(|a| matches!(a, WitnessAttachment::Expression(_))) {
+                let _ = reg.query(&fa.witnesses, &ReducerQuery::new(att, Some(&ctx)));
+            }
+        }
+        let arm = atts.iter().find(|a| matches!(a, WitnessAttachment::BranchArm(_))).expect("the ternary's arms");
+        let answer = match reg.query(&fa.witnesses, &ReducerQuery::new(arm, Some(&ctx))) {
+            ReducedValue::Type(t) => Some(t),
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        };
+        answer
+    };
+    let alone = ask(false);
+    assert_eq!(alone, Some(InferredType::Open(Box::new(InferredType::String))));
+    assert_eq!(ask(true), alone);
+}
+
+/// A statement-modifier loop's exit reads the place where its test ends,
+/// not where the exit lands: read there, the exit was its own value, and
+/// answered nothing when an enclosing join was asked first.
+#[test]
+fn a_modifier_loop_exit_reads_its_test_not_itself() {
+    let src = "sub f {\n    my @p = split /\\//, $_[0];\n    if ($X) {\n        shift @p while @p && $p[0] =~ /^\\.\\.?$/;\n    }\n    return join(\"/\", @p);\n}\n";
+    use crate::model::witnesses::{JoinRole, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
+    let ask = |first: bool| {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        let reg = ReducerRegistry::with_defaults();
+        let ctx = fa.bag_context(None);
+        let atts: Vec<_> = fa.witnesses.attachments().collect();
+        let role = |r: JoinRole| atts.iter().find(|a| matches!(a, WitnessAttachment::Join { role, .. } if *role == r)).cloned();
+        if first {
+            let after = role(JoinRole::After).expect("the if's after join");
+            let _ = reg.query(&fa.witnesses, &ReducerQuery::new(&after, Some(&ctx)));
+        }
+        let exit = role(JoinRole::Exit).expect("the loop's exit join");
+        let answer = match reg.query(&fa.witnesses, &ReducerQuery::new(&exit, Some(&ctx))) {
+            ReducedValue::Type(t) => Some(t),
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        };
+        answer
+    };
+    let alone = ask(false);
+    assert!(alone.is_some(), "the exit holds what the loop leaves");
+    assert_eq!(ask(true), alone);
+}
+
+/// `$h{k} ||= {}` is the left once it passed the test, or the fallback:
+/// a left still being solved in a loop is stripped by the solver's term, so
+/// the value reads alike whether or not the left was read first.
+#[test]
+fn a_fallback_on_a_loop_value_strips_alike_whichever_read_comes_first() {
+    let src = "my %p;\nfor my $c (f()) {\n    if ($c) {\n        $p{cb} ||= {};\n        $p{cb} = { %{$p{cb}}, a => 1 };\n    }\n}\n";
+    let lhs = Span { start: Point { row: 3, column: 8 }, end: Point { row: 3, column: 14 } };
+    let whole = Span { start: Point { row: 3, column: 8 }, end: Point { row: 3, column: 21 } };
+    let alone = {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        fa.expr_type_at_span(whole, None)
+    };
+    let left_first = {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        let _ = fa.expr_type_at_span(lhs, None);
+        fa.expr_type_at_span(whole, None)
+    };
+    assert!(alone.as_ref().is_some_and(|t| !matches!(t, InferredType::Hopefully(_))), "{alone:?}");
+    assert_eq!(alone, left_first);
+}
+
+/// `ProjectionStep::Constructed` builds each arm's object: an object keeps
+/// its class, a `ref` string builds the class it spells.
+#[test]
+fn a_constructed_value_is_each_arms_new_object() {
+    use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+    let mut fa = build_fa_from_source("sub t { }\n");
+    let sid = fa.symbols().iter().find(|s| s.name == "t").map(|s| s.id).expect("t");
+    let at = Point::new(5, 0);
+    let class_of = Span { start: at, end: at };
+    let tag = InferredType::RefTagOf {
+        subject: None,
+        site: class_of,
+        via: RefTagFn::Ref,
+        of: None,
+        names: Some(Box::new(InferredType::ClassName("B".into()))),
+    };
+    let arms = [InferredType::ClassName("A".into()), tag]
+        .into_iter()
+        .reduce(|a, b| join(&a, &b, &Perl))
+        .expect("arms");
+    fa.witnesses.push(Witness {
+        attachment: WitnessAttachment::Expr(class_of),
+        source: WitnessSource::Builder("test".into()),
+        payload: WitnessPayload::InferredType(arms),
+        span: class_of,
+    });
+    fa.witnesses.push(Witness {
+        attachment: WitnessAttachment::Symbol(sid),
+        source: WitnessSource::Builder("test".into()),
+        payload: WitnessPayload::Projected { base: WitnessAttachment::Expr(class_of), step: ProjectionStep::Constructed },
+        span: class_of,
+    });
+    let t = fa.sub_return_type_at_arity("t", None).expect("typed");
+    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "A|B");
+}
+
+/// `ref $x` of a value a loop writes, read inside the loop: the string
+/// spells the class the loop's value is once it is solved, not the class
+/// of whatever the loop held when the string was asked.
+#[test]
+fn a_ref_of_a_loop_value_spells_its_class() {
+    let fa = build_fa_from_source(
+        "package A;\nsub new { my $c = shift; bless {}, $c }\nsub walk {\n    my $x = A->new;\n    while (@_) {\n        my $class = ref $x;\n        $x = $class->new;\n    }\n    return $x;\n}\n1;\n",
+    );
+    let t = fa.inferred_type_via_bag("$class", Point::new(6, 8)).expect("typed");
+    match t {
+        InferredType::RefTagOf { names: Some(c), .. } => assert_eq!(c.class_name(), Some("A")),
+        other => panic!("not a tag naming A: {other:?}"),
+    }
+}
+
+/// A list op over a loop-written value is a solver step: `grep` over
+/// `keys` of a slot the loop writes reads a list whichever question is
+/// asked first.
+#[test]
+fn a_list_op_over_a_loop_value_reads_a_list_in_any_order() {
+    let src = "package Y;\nsub like {\n  my ($arg, $re) = @_;\n  while ($re) {\n    my @exports  = keys %{ $arg->{c} };\n    my @matching = grep { $_ =~ $re } @exports;\n    push @{ $arg->{i} }, [ @matching ];\n  }\n  1;\n}\n1;\n";
+    let alone = build_fa_from_source(src);
+    let first = alone.inferred_type_via_bag("@matching", Point::new(6, 24)).expect("typed alone");
+    let after = build_fa_from_source(src);
+    let _ = after.inferred_type_via_bag("$arg", Point::new(6, 14));
+    let _ = after.inferred_type_via_bag("@exports", Point::new(5, 40));
+    let second = after.inferred_type_via_bag("@matching", Point::new(6, 24)).expect("typed after");
+    assert!(matches!(first.without_hope(), InferredType::Sequence(_)), "not a list: {first:?}");
+    assert_eq!(first, second);
 }
 
 /// A bare sigil completes Perl's own variables too (`perlvar`), in the forms

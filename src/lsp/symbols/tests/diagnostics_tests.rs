@@ -458,7 +458,7 @@ sub f {
 #[test]
 fn d1_a_postfix_condition_reads_none_of_its_statements_writes() {
     // `$c->ping` runs before the statement writes `$c`: its receiver is the
-    // `my $c` the analysis holds no value for, never the `Foo` written.
+    // undef `my $c` starts with, never the `Foo` written.
     // TODO(narrowing-cutoff-read-order): with `return if defined $c` ahead,
     // the exit's `Undef` region is cut at the statement's write, which
     // precedes the read in the source, so the die still goes unreported.
@@ -477,7 +477,8 @@ sub f {
         .filter(|s| matches!(&s.form, crate::model::file_analysis::DerefForm::Method(m) if m == "ping"))
         .map(|s| s.receiver_ty)
         .collect();
-    assert!(typed.is_empty(), "{typed:?}");
+    // A bare `my $c` holds undef until the statement writes it.
+    assert_eq!(typed, vec![crate::model::file_analysis::InferredType::Undef], "{typed:?}");
 }
 
 // D8 — extend `unresolved-method` to cross-file-resolvable classes. A
@@ -686,6 +687,34 @@ sub use_it {
 }
 
 #[test]
+fn an_assignment_tested_for_truth_narrows_what_it_wrote() {
+    // The test reads the value the assignment stored: where it held, the
+    // scalar it wrote is defined, a `my` declared in the test included.
+    let src = r#"
+package Foo;
+sub new { return rand() ? bless({}, shift) : undef }
+sub name { "foo" }
+package P;
+sub use_it {
+    my $l = Foo->new or die;
+    $l->name;
+    my $m;
+    $m = Foo->new or die;
+    $m->name;
+    (my $n = Foo->new) || die;
+    $n->name;
+    if (my $p = Foo->new) { $p->name }
+    my $q = Foo->new;
+    $q->name;
+}
+1;
+"#;
+    let diags = optional_deref_diags(src);
+    let messages: Vec<&String> = diags.iter().map(|d| &d.message).collect();
+    assert!(messages.len() == 1 && messages[0].contains("'$q'"), "only the untested `$q` warns: {messages:?}");
+}
+
+#[test]
 fn d2_quick_fix_inserts_defined_guard() {
     let analysis = parse_analysis(OPTIONAL_SRC);
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
@@ -770,6 +799,49 @@ sub g {
 }
 
 #[test]
+fn defined_guard_on_open_value_is_no_verdict() {
+    // A string or number use reads an open value as `String|…`/`Numeric|…`;
+    // the `…` may still be undef, so neither guard is decided.
+    let src = r#"
+package Main;
+sub g {
+    my ($c) = @_;
+    my $out = $c;
+    my $y = $out . "a";
+    if (!defined($out)) { return 1; }
+    my $z = $c + 1;
+    return 2 unless defined $c;
+    return 3;
+}
+1;
+"#;
+    let diags = guard_diags(src);
+    assert!(diags.is_empty(), "an open value proves nothing: {:?}", diags);
+}
+
+#[test]
+fn a_guessed_invocant_proves_nothing_to_a_guard() {
+    // `default_sorter` is a sort callback, called through a code ref with
+    // plain values: its first parameter is no `T`, whatever the package says.
+    let src = r#"
+package T;
+sub new { my ($c) = @_; return bless { sorter => \&default_sorter }, $c }
+sub sort_rows { my ($self, $a, $b) = @_; my $f = $self->{sorter}; return &$f($a, $b) }
+sub default_sorter {
+    my ($value1, $value2) = @_;
+    if (ref($value1) && $value1->isa("T::Action")) { return 0 }
+    return 1 if defined $value1;
+    return lc($value1) cmp lc($value2);
+}
+package T::Action;
+sub new { bless {}, shift }
+1;
+"#;
+    let diags = guard_diags(src);
+    assert!(diags.is_empty(), "a guessed invocant proves nothing: {:?}", diags);
+}
+
+#[test]
 fn d3_isa_redundant_same_and_subclass() {
     let src = r#"
 package Base;
@@ -850,9 +922,9 @@ sub g {
     );
 }
 
-// D6 — hash deref on a guard-narrowed array/code-shaped receiver. Reads the
-// guard's rep specifically (the deref self-infers HashRef otherwise), so it
-// fires only when a `ref…eq` guard proved the non-hash rep.
+// D6 — a deref whose receiver holds nothing the deref takes dies there. The
+// value the deref reads is the receiver's before the use, so a guard's proof
+// and a literal both say what it holds.
 fn deref_shape_diags(source: &str) -> Vec<String> {
     let analysis = parse_analysis(source);
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
@@ -879,7 +951,7 @@ sub g {
 "#;
     let diags = deref_shape_diags(src);
     assert_eq!(diags.len(), 1, "hash deref on a ref-eq-ARRAY-narrowed receiver fires: {:?}", diags);
-    assert!(diags[0].contains("array ref"), "{}", diags[0]);
+    assert!(diags[0].contains("ArrayRef") && diags[0].contains("hash deref"), "{}", diags[0]);
 }
 
 #[test]
@@ -897,13 +969,11 @@ sub g {
 "#;
     let diags = deref_shape_diags(src);
     assert_eq!(diags.len(), 1, "{:?}", diags);
-    assert!(diags[0].contains("code ref"), "{}", diags[0]);
+    assert!(diags[0].contains("CodeRef") && diags[0].contains("hash deref"), "{}", diags[0]);
 }
 
 #[test]
-fn d6_no_guard_does_not_fire() {
-    // Not guard-narrowed → D6 stays silent (the literal's rep is masked by the
-    // deref's own HashRef belief; firing here is out of scope by design).
+fn d6_a_hash_deref_of_an_array_literal_fires() {
     let src = r#"
 package Main;
 sub g {
@@ -912,7 +982,9 @@ sub g {
 }
 1;
 "#;
-    assert!(deref_shape_diags(src).is_empty(), "non-guard deref is the documented residual");
+    let diags = deref_shape_diags(src);
+    assert_eq!(diags.len(), 1, "{:?}", diags);
+    assert!(diags[0].contains("hash deref"), "{}", diags[0]);
 }
 
 #[test]
@@ -969,10 +1041,14 @@ sub f {
 }
 1;
 "#;
+    // The element read vivifies `$x` into an array, so the call dies on an
+    // array, not on undef.
     let diags = undef_deref_diags(src);
-    assert_eq!(diags.len(), 1, "the code deref fires; the array deref autovivifies: {:?}",
+    assert!(diags.is_empty(), "the array deref autovivifies: {:?}",
         diags.iter().map(|d| &d.message).collect::<Vec<_>>());
-    assert!(diags[0].message.contains("call"), "{}", diags[0].message);
+    let shape = deref_shape_diags(src);
+    assert_eq!(shape.len(), 1, "{shape:?}");
+    assert!(shape[0].contains("call"), "{}", shape[0]);
 }
 
 #[test]
@@ -1041,7 +1117,7 @@ sub g {
 "#;
     let diags = deref_shape_diags(src);
     assert_eq!(diags.len(), 1, "array deref on a HASH-narrowed receiver fires: {:?}", diags);
-    assert!(diags[0].contains("hash ref") && diags[0].contains("array deref"), "{}", diags[0]);
+    assert!(diags[0].contains("HashRef") && diags[0].contains("array deref"), "{}", diags[0]);
 }
 
 #[test]
@@ -1584,6 +1660,43 @@ fn a_read_past_a_stored_list_or_hash_is_not_a_proven_miss() {
     assert_eq!(found, [("undef-deref".to_string(), 13)]);
 }
 
+/// A slice write through a variable declared bare (`my $h; @$h{qw(a b)} =
+/// …`) vivifies a hash that may hold any key, so a later key write does not
+/// make the keys the slice wrote misses.
+#[test]
+fn a_slice_write_through_an_undef_variable_vivifies_an_open_hash() {
+    let src = "package P;\nsub f {\n    my ($b, $h);\n    @$h{qw(a b)} = (1, 2);\n    $h->{c} = 3;\n    return $h->{a};\n}\n1;\n";
+    let analysis = parse_analysis(src);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = collect_diagnostics(&analysis, &module_index, Default::default());
+    let found: Vec<&Diagnostic> = diags.iter().filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unknown-hash-key")).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// `my $x->{k} = …` writes through what it declares: no bare undef, and the
+/// key it writes is no miss. `state $s;` holds what the last call left.
+#[test]
+fn a_declaration_written_through_or_kept_across_calls_is_not_undef() {
+    let src = "package P;\nsub a { my $x->{k} = 1; $x->{j} = 2; return $x->{k}; }\nsub b { state $s; if ($s) { $s->go } $s = P->new; }\n1;\n";
+    let analysis = parse_analysis(src);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = collect_diagnostics(&analysis, &module_index, Default::default());
+    let found: Vec<&Diagnostic> = diags.iter().filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unknown-hash-key" || c == "undef-deref")).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// A list assignment's target off a list that may lack its position is
+/// open beside the arms that have it, never just the typed arm.
+#[test]
+fn an_untyped_arm_keeps_a_join_open() {
+    let src = "package P;\nsub m1 { my ($p) = @_; my $fh = ext(); if ($p) { return ($fh, $p); } return (); }\nsub u { my ($fh, $t) = m1('x'); $fh->close; }\n1;\n";
+    let analysis = parse_analysis(src);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = collect_diagnostics(&analysis, &module_index, Default::default());
+    let found: Vec<&Diagnostic> = diags.iter().filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unknown-hash-key" || c == "undef-deref")).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
 /// An untyped entry whose syntax can give a list — of a list written out or
 /// of a call's arguments — leaves the positions after it unknown, so no
 /// index past it reads a proven `undef`; one whose syntax gives one value
@@ -1611,4 +1724,139 @@ sub t17 { my ($s) = @_; my $r = third($s, User->new); $r->name }
 "#;
     let lines: Vec<u32> = undef_deref_diags(src).iter().map(|d| d.range.start.line).collect();
     assert_eq!(lines, [13, 17], "only the reads past `($s, User->new)` are undef");
+}
+
+/// A call that may write a scalar it is handed writes it as an assignment
+/// does: the write stays in its arm, so the arm's narrowing does not leak
+/// past an early return or into a sibling arm.
+#[test]
+fn a_call_write_in_an_arm_stays_in_its_arm() {
+    let src = "package E;\nsub f { my ($a) = @_; return 1 }\nsub r1 { my ($self, $arg) = @_; if (!defined($arg)) { f($arg); return; } $arg->Identity; }\nsub r2 { my ($self, $t, $arg) = @_; if (!defined($arg)) { f($arg); } elsif ($t) { $arg->Identity; } }\n1;\n";
+    let analysis = parse_analysis(src);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = collect_diagnostics(&analysis, &module_index, Default::default());
+    let found: Vec<&Diagnostic> = diags.iter().filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "undef-deref")).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// A callable written inside an arm runs where it is called: a `die` in
+/// its body neither ends the arm nor unwinds the `try` around it.
+#[test]
+fn a_death_in_a_callable_written_in_a_try_is_its_own() {
+    let src = "package E;\nsub r1 { my ($ses) = @_; my $bib; try { local $SIG{ALRM} = sub { die \"T\\n\" }; $bib = $ses->r; } catch { 1 }; return unless $bib; $bib->m; }\n\
+               sub r2 { my ($ses) = @_; my $bib; eval { my $f = sub { die 'x' }; $bib = $ses->r; }; return unless $bib; $bib->m; }\n\
+               sub r3 { my ($ses, $x) = @_; my $bib; if ($x) { my $f = sub { if ($ses) { return 1 } else { return 2 } }; $bib = $ses->r; } return unless $bib; $bib->m; }\n1;\n";
+    let analysis = parse_analysis(src);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = collect_diagnostics(&analysis, &module_index, Default::default());
+    let found: Vec<&Diagnostic> = diags.iter().filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "undef-deref")).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn d6_a_string_or_number_use_says_nothing_about_refs() {
+    // A reference stringifies and numifies without dying (an object may
+    // overload both), so neither use makes the value a non-reference.
+    let src = r#"
+package Main;
+sub s {
+    my ($c, $x) = @_;
+    return if $c eq $x;
+    return $x->{k};
+}
+sub n {
+    my ($x) = @_;
+    my $addr = $x + 0;
+    return $x->[0];
+}
+1;
+"#;
+    assert!(deref_shape_diags(src).is_empty(), "{:?}", deref_shape_diags(src));
+}
+
+#[test]
+fn d6_a_topic_holds_nothing_of_another_binding() {
+    // Each `map`/`grep`/`for` binds `$_` afresh and restores it at its
+    // end: a use of one binding says nothing of the next, nested or not.
+    let src = r#"
+package Main;
+sub f {
+    my ($rows, $frames) = @_;
+    my @pre = map $_->[1], @$rows;
+    my @keys = map { join(',', $_->@{qw(a b)}) } @$frames;
+    my @ids = map { my $r = $_; grep { $_->{id} } @{ $r->[0] } } @$rows;
+    for (@$frames) { $_->{seen} = 1 }
+    my @found = map { my $id = $_; grep { $_->{id} eq $id } @{ $rows->[0]{items} } } qw(a b);
+    return (@pre, @keys, @ids, @found);
+}
+1;
+"#;
+    assert!(deref_shape_diags(src).is_empty(), "{:?}", deref_shape_diags(src));
+}
+
+#[test]
+fn d6_a_use_its_own_statement_rebinds_holds_nothing_past_it() {
+    // The use reads `$item` as an array, and the statement then rebinds it
+    // to a hash: past the statement `$item` is what the rebind wrote. Under
+    // a modifier, the path that skips the statement never saw its guard,
+    // and the literal's key `label` is the new hash's, no deref of the
+    // array.
+    let src = r#"
+package Main;
+sub g {
+    my ($item) = @_;
+    $item = { label => $item->[0] };
+    return $item->{label};
+}
+sub m {
+    my ($item) = @_;
+    $item = { label => $item->[0] } if ref($item) eq 'ARRAY';
+    return $item->{label};
+}
+sub h {
+    my ($n) = @_;
+    $n = $n->[0];
+    return $n->{k};
+}
+1;
+"#;
+    assert!(deref_shape_diags(src).is_empty(), "{:?}", deref_shape_diags(src));
+}
+
+/// `new Form::Thing(1)` inside a class with its own `new`, under a bare
+/// `use`: Perl reads a method call where `Form::Thing` is a package, which
+/// only the index knows, and the call `new(Form::Thing(1))` where a `use`
+/// exported a sub named like the class.
+#[test]
+fn an_indirect_site_only_the_index_reads_takes_the_reading_it_decides() {
+    let src = r#"
+package Page;
+use Lib;
+sub new {
+    my $form = new Form::Thing(1);
+    $form->set_input(2);
+    my $gadget = new Gizmo(3);
+    $gadget->set_input(4);
+    return bless {}, shift;
+}
+1;
+"#;
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.insert_cache("Form::Thing", Some(cached_class("Form::Thing", &["new", "set_input"])));
+    idx.insert_cache(
+        "Lib",
+        Some(std::sync::Arc::new(crate::index::module_index::CachedModule::new(
+            crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from("/fake/Lib.pm")),
+            std::sync::Arc::new(parse_analysis(
+                "package Lib;\nuse Exporter 'import';\nour @EXPORT = qw(Gizmo);\nsub Gizmo { 1 }\n1;\n",
+            )),
+        ))),
+    );
+    let opts = DiagnosticOptions { unresolved_method_cross_file: true, ..Default::default() };
+    let lines: Vec<u32> = collect_diagnostics(&parse_analysis(src), &idx, opts)
+        .into_iter()
+        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unresolved-method"))
+        .map(|d| d.range.start.line)
+        .collect();
+    assert_eq!(lines, [7], "only `$gadget`, which `new(Gizmo(3))` makes a Page: {lines:?}");
 }

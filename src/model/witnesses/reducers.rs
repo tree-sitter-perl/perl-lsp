@@ -63,6 +63,11 @@ pub struct ReducerQuery<'a> {
     /// it. Carried only along hops whose answer is the whole value read
     /// (`ReducerQuery::whole_as`); a derived question is a full one.
     identity: bool,
+    /// The question forces what it answers: every lazy right side in the
+    /// value is typed before it is handed back (`LazyRhs`), inside this
+    /// frame, so a right side that reaches the frame again closes the cycle
+    /// here as the eager lay did.
+    forcing: bool,
 }
 
 /// A set of a query's binders (`ReducerQuery`).
@@ -142,6 +147,7 @@ impl<'a> ReducerQuery<'a> {
             passed: Binders::NONE,
             reads: std::cell::Cell::new(Binders::NONE),
             identity: false,
+            forcing: false,
         }
     }
 
@@ -162,6 +168,7 @@ impl<'a> ReducerQuery<'a> {
             passed: Binders::ALL,
             reads: std::cell::Cell::new(Binders::NONE),
             identity: false,
+            forcing: false,
         }
     }
 
@@ -201,6 +208,15 @@ impl<'a> ReducerQuery<'a> {
         self
     }
 
+    /// The same question with its receiver and arguments as `receiver` and
+    /// `args`, standing for the same values (forced: no term of the asker's
+    /// bag in them), so the binders it was handed stay handed.
+    pub(super) fn with_values_handed(mut self, receiver: Option<InferredType>, args: CallArgs) -> Self {
+        self.receiver = receiver;
+        self.args = args;
+        self
+    }
+
     pub fn with_args(mut self, args: CallArgs) -> Self {
         self.args = args;
         self.passed = self.passed.without(Binders::ARGS);
@@ -237,6 +253,16 @@ impl<'a> ReducerQuery<'a> {
         self.identity
     }
 
+    /// This question forcing its answer (`ReducerQuery::forcing`).
+    pub(super) fn forced(mut self) -> Self {
+        self.forcing = true;
+        self
+    }
+
+    pub(super) fn forcing(&self) -> bool {
+        self.forcing
+    }
+
     pub fn with_context<'b>(self, context: Option<&'b BagContext<'b>>) -> ReducerQuery<'b>
     where
         'a: 'b,
@@ -253,6 +279,7 @@ impl<'a> ReducerQuery<'a> {
             passed: q.passed,
             reads: std::cell::Cell::new(q.reads.take()),
             identity: q.identity,
+            forcing: q.forcing,
         }
     }
 
@@ -407,6 +434,16 @@ impl CallArgs {
     pub fn passed(types: Vec<InferredType>, arity: Option<u32>) -> Self {
         let whole = arity == Some(types.len() as u32);
         CallArgs(Frame::Passed(ArgTypes(types.into(), whole)))
+    }
+
+    /// These arguments, each value as `f` reads it, in the same frame.
+    pub(super) fn map_types(&self, mut f: impl FnMut(&InferredType) -> InferredType) -> CallArgs {
+        let map = |t: &ArgTypes, f: &mut dyn FnMut(&InferredType) -> InferredType| ArgTypes(t.0.iter().map(f).collect(), t.1);
+        CallArgs(match &self.0 {
+            Frame::None => Frame::None,
+            Frame::Passed(t) => Frame::Passed(map(t, &mut f)),
+            Frame::Bound(t, at) => Frame::Bound(map(t, &mut f), *at),
+        })
     }
 
     /// Are these every value the call passed (`ArgTypes`)?
@@ -564,6 +601,17 @@ pub struct BagContext<'a> {
     pub iteration: &'a crate::model::conventions::IterationProtocol,
 }
 
+/// A deferred question is decided by the same isa graph and index a join
+/// reads, so a read through the index records what decided it.
+impl crate::model::file_analysis::DecideFacts for BagContext<'_> {
+    fn parents(&self) -> &dyn crate::model::file_analysis::LocalParents {
+        self.package_parents
+    }
+    fn index(&self) -> Option<&dyn crate::model::file_analysis::CrossFileLookup> {
+        self.index.lookup()
+    }
+}
+
 /// A bag's context is the order its joins read: its isa graph (local
 /// parents plus the cross-file graph) and its language's rules. Read in
 /// place, so a join asks it without building anything.
@@ -585,7 +633,7 @@ impl crate::model::file_analysis::TypeOrder for BagContext<'_> {
         use crate::model::file_analysis::SymKind;
         let declared = |c: &str| {
             self.symbols.iter().any(|s| matches!(s.kind, SymKind::Class | SymKind::Package) && s.name == c)
-                || self.index.lookup().is_some_and(|idx| idx.get_cached(c).is_some() || !idx.def_candidates(c).is_empty())
+                || self.index.lookup().is_some_and(|idx| idx.holds_class(c))
         };
         crate::model::file_analysis::ancestry_closed(class, self.package_parents, self.index.lookup(), &declared)
     }
@@ -668,7 +716,8 @@ pub trait WitnessReducer: Send + Sync {
 /// 3. `BlessTarget(Rep)` pins the rep axis.
 /// 4. Rep observations with no class evidence project to flat
 ///    `HashRef` / `ArrayRef` / `CodeRef`.
-/// 5. `NumericUse` / `StringUse` / `RegexpUse` project to their types.
+/// 5. `NumericUse` / `StringUse` / `RegexpUse` project to their types,
+///    left open: a reference takes each of those uses too.
 pub struct FrameworkAwareTypeFold;
 
 /// The class-identity axis of `FrameworkAwareTypeFold`: the standing
@@ -798,7 +847,7 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                 .max();
             // The narrowest region wins. Regions that tie are arms of one
             // value (a member's class-wide writes), so they join.
-            let mut narrow: Option<u64> = None;
+            let mut narrow: Option<(std::cmp::Reverse<Point>, Point)> = None;
             let mut tied: Vec<&Witness> = Vec::new();
             for w in ws {
                 if let WitnessPayload::InferredType(_) = w.payload {
@@ -807,7 +856,7 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                         && window.admits(w)
                         && latest_point_fact.is_none_or(|p| p <= w.span.start)
                     {
-                        let area = span_area(&w.span);
+                        let area = crate::model::file_analysis::inner_first(&w.span);
                         match narrow {
                             Some(a) if area > a => {}
                             Some(a) if a == area => tied.push(*w),
@@ -861,8 +910,6 @@ impl WitnessReducer for FrameworkAwareTypeFold {
         // dominates a bare `ClassName` of the same class (the walk's own
         // typing of the assignment) instead of losing its marks to it.
         let mut branded: Option<InferredType> = None;
-        let mut rep_obs: Option<Rep> = None;
-        let mut rep_obs_at: Option<Point> = None;
         let mut bless_rep: Option<Rep> = None;
         let mut num = false;
         let mut str_ = false;
@@ -946,20 +993,7 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                     }
                 }
                 WitnessPayload::Observation(obs) => {
-                    // Rep evidence that disagrees goes to the use latest in
-                    // source: the window keeps only the latest use of each
-                    // kind (`WitnessPayload::repeated_use`), so the answer
-                    // can't hang on an earlier one.
-                    let mut rep = |r: Rep| {
-                        if rep_obs_at.is_none_or(|at| w.span.start >= at) {
-                            rep_obs = Some(r);
-                            rep_obs_at = Some(w.span.start);
-                        }
-                    };
                     match obs {
-                        TypeObservation::HashRefAccess => rep(Rep::Hash),
-                        TypeObservation::ArrayRefAccess => rep(Rep::Array),
-                        TypeObservation::CodeRefInvocation => rep(Rep::Code),
                         TypeObservation::BlessTarget(r) => bless_rep = Some(*r),
                         TypeObservation::NumericUse => num = true,
                         TypeObservation::StringUse => str_ = true,
@@ -972,16 +1006,46 @@ impl WitnessReducer for FrameworkAwareTypeFold {
         }
         // An `Unknown` on the plain axis (a reset the RHS never typed, a
         // join approximation), or an open one whose `…` it could name, yields
-        // to rep and scalar-context evidence that
-        // lands at or after it: `$r = f(); $r->{k}` reads the hash, and a
-        // loop's test reads the value its head join lands right where the
-        // test starts. A write lands past its RHS, so no use in the RHS ties
-        // it.
-        if matches!(plain_type, Some(InferredType::Unknown | InferredType::Open(_)))
-            && last_observation_at.is_some()
-            && last_observation_at >= plain_type_at
-        {
-            plain_type = None;
+        // to scalar-context evidence that lands at or after it: `$n = f(); $n
+        // + 1` reads a number, and a loop's test reads the value its head
+        // join lands right where the test starts. A write lands past its RHS,
+        // so no use in the RHS ties it. A use as a reference is no evidence
+        // here: it is a guard (`ProjectionStep::Admits`).
+        // What the uses say the value is: a bless target's rep, else what a
+        // scalar context makes of it.
+        let used_as = bless_rep
+            .map(|r| match r {
+                Rep::Hash => InferredType::HashRef,
+                Rep::Array => InferredType::ArrayRef,
+                Rep::Code => InferredType::CodeRef { return_edge: None },
+                Rep::Scalar => InferredType::String,
+            })
+            .or_else(|| {
+                // Any reference stringifies, numifies and matches without
+                // complaint (an object may overload each), so a scalar use
+                // never says the value is no reference: what it makes of
+                // the value stays open.
+                (re.then_some(InferredType::Regexp))
+                    .or_else(|| num.then_some(InferredType::Numeric))
+                    .or_else(|| str_.then_some(InferredType::String))
+                    .map(|t| InferredType::Open(Box::new(t)))
+            });
+        // Only the `…` yields: the arms an open value names stay standing
+        // beside what the use makes of the rest (a bless target's rep; a
+        // scalar use's answer is open itself). An object stays open: a use says what it is
+        // made of, never which class blessed it (`C|…` read as a hash, where
+        // C's unseen parent made it, is still `C|…`).
+        if last_observation_at.is_some() && last_observation_at >= plain_type_at {
+            match &plain_type {
+                Some(InferredType::Unknown) => plain_type = None,
+                Some(InferredType::Open(known)) if **known == InferredType::Unknown => plain_type = None,
+                Some(open @ InferredType::Open(known)) => {
+                    let object = known.receiver_arms().iter().any(|a| a.class_name().is_some());
+                    let rest = if object { open } else { &**known };
+                    plain_type = used_as.as_ref().map(|u| crate::model::file_analysis::join(rest, u, class_order(q)));
+                }
+                _ => {}
+            }
         }
 
         if let Some(b) = branded {
@@ -1029,25 +1093,9 @@ impl WitnessReducer for FrameworkAwareTypeFold {
             return ReducedValue::Type(t);
         }
 
-        // No class evidence, no plain type — project rep observations.
-        if let Some(r) = rep_obs.or(bless_rep) {
-            return ReducedValue::Type(match r {
-                Rep::Hash => InferredType::HashRef,
-                Rep::Array => InferredType::ArrayRef,
-                Rep::Code => InferredType::CodeRef { return_edge: None },
-                Rep::Scalar => InferredType::String,
-            });
-        }
-
-        // Scalar-context observations.
-        if re {
-            return ReducedValue::Type(InferredType::Regexp);
-        }
-        if num {
-            return ReducedValue::Type(InferredType::Numeric);
-        }
-        if str_ {
-            return ReducedValue::Type(InferredType::String);
+        // No class evidence, no plain type — project the uses.
+        if let Some(t) = used_as {
+            return ReducedValue::Type(t);
         }
 
         // A write that retired something and was never displaced is the
@@ -1065,17 +1113,6 @@ fn span_contains(span: &Span, point: tree_sitter::Point) -> bool {
 
 fn span_is_zero(span: &Span) -> bool {
     span.start == span.end
-}
-
-/// "Area" measure — rows * many + cols. Used only for picking the
-/// narrowest span; overflow isn't a concern for Perl source.
-fn span_area(span: &Span) -> u64 {
-    let rows = span.end.row.saturating_sub(span.start.row) as u64;
-    if rows == 0 {
-        span.end.column.saturating_sub(span.start.column) as u64
-    } else {
-        rows * 10_000 + (span.end.column as u64)
-    }
 }
 
 // ---- Branch-arm fold reducer (ternary `$c ? A : B`) ----
@@ -1101,7 +1138,7 @@ impl WitnessReducer for BranchArmFold {
         match &w.payload {
             WitnessPayload::InferredType(_) => true,
             WitnessPayload::Fact { family, .. } => {
-                family == tags::FACT_UNDEF_ARM || family == tags::FACT_SHORT_CIRCUIT
+                family == tags::FACT_UNDEF_ARM || family == tags::FACT_SHORT_CIRCUIT || family == tags::FACT_UNTYPED_ARM
             }
             _ => false,
         }
@@ -1113,6 +1150,7 @@ impl WitnessReducer for BranchArmFold {
         // a distinct source at emission so this fold can prefer them.
         let mut fallback: Vec<InferredType> = Vec::new();
         let mut undef_arms = 0usize;
+        let mut untyped_arms = 0usize;
         // Whether this is a short-circuit, whether or not its arms typed.
         let mut short_circuit = false;
         for w in ws {
@@ -1122,6 +1160,9 @@ impl WitnessReducer for BranchArmFold {
                 WitnessPayload::InferredType(t) if is_fallback => fallback.push(t.clone()),
                 WitnessPayload::InferredType(t) => typed.push(t.clone()),
                 WitnessPayload::Fact { family, .. } if family == tags::FACT_UNDEF_ARM => undef_arms += 1,
+                // An arm nothing types is an arm: the registry leaves the
+                // join open beside it (`X|…`).
+                WitnessPayload::Fact { family, .. } if family == tags::FACT_UNTYPED_ARM => untyped_arms += 1,
                 WitnessPayload::Fact { family, .. } if family == tags::FACT_SHORT_CIRCUIT => short_circuit = true,
                 _ => {}
             }
@@ -1140,10 +1181,10 @@ impl WitnessReducer for BranchArmFold {
             // Writing a fallback says the author expects it to run, so the
             // operator is a hint and both arms count, whatever the LHS's
             // truthiness: the value is `left ⊔ right`, the left minus its
-            // undef half. With no typed left the RHS floor stands in for an
-            // arm the join can't see: that is what lets `$ENV{X} || 10` type
-            // to `Numeric`, and why `$opts // {}` is an open hash, not an
-            // empty one. An untyped RHS answers nothing.
+            // undef half. A left nothing types is an arm nothing types: the
+            // join stays open beside the floor (`$ENV{X} || 10` is
+            // `Numeric|…`, `$opts // {}` is `{}|…`). An untyped RHS answers
+            // nothing.
             // TODO(dead-fallback-lint): an LHS that can't be false (a
             // reference, an object without `bool` overloading) makes the
             // fallback dead; that belongs in a diagnostic, not in the type.
@@ -1157,14 +1198,16 @@ impl WitnessReducer for BranchArmFold {
                 // A fallback that leaves (`X // fatal()`) is `Never`, the
                 // join's identity; with no left in sight that says nothing.
                 Some(t) if t.is_never() && unseen_left => ReducedValue::None,
-                Some(t) if unseen_left => ReducedValue::Type(t.joined_with_unseen()),
+                Some(t) if unseen_left => {
+                    ReducedValue::Type(crate::model::file_analysis::join(&t, &InferredType::Unknown, class_order(_q)))
+                }
                 Some(t) => ReducedValue::Type(t),
                 None => ReducedValue::None,
             };
         }
         // Both arms must have contributed — the ≥2 rule guards a single
         // materialized arm from masquerading as agreement.
-        if typed.len() + undef_arms < 2 {
+        if typed.len() + undef_arms + untyped_arms < 2 || typed.is_empty() && undef_arms == 0 {
             return ReducedValue::None;
         }
         // The arms' join; an `undef` arm makes it `Optional`.
@@ -1793,8 +1836,8 @@ pub(crate) fn arms_genuinely_agree(
     order: &dyn crate::model::file_analysis::TypeOrder,
 ) -> Option<InferredType> {
     use crate::model::file_analysis::{Subsumption, TypeOrder};
-    /// `order`, less the merges that are not agreement: an object absorbing
-    /// a hash, and widening many classes to a common one.
+    /// `order`, less the merge that is not agreement: widening many
+    /// classes to a common one.
     struct Agreement<'a>(&'a dyn TypeOrder);
     impl TypeOrder for Agreement<'_> {
         fn isa(&self, child: &str, ancestor: &str) -> bool {
@@ -1804,7 +1847,7 @@ pub(crate) fn arms_genuinely_agree(
             None
         }
         fn holds(&self, rule: Subsumption) -> bool {
-            rule != Subsumption::ObjectAbsorbsHash && self.0.holds(rule)
+            self.0.holds(rule)
         }
     }
     match crate::model::file_analysis::join_all(types, &Agreement(order))? {
@@ -1837,11 +1880,14 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         // A class's name stands for the class: `bless {}, ref $x` is `$x`'s
         // class. A string that spells no class known here names no value.
         ReturnExpr::New(inner) => {
-            eval_return_expr(inner, q).map(InferredType::into_invocant).filter(|t| !t.is_string()).and_then(InferredType::constructed)
+            eval_return_expr(inner, q).and_then(InferredType::new_object)
         }
-        ReturnExpr::StoredDefault(inner) => {
-            eval_return_expr(inner, q).filter(|t| !t.is_undef()).map(|t| super::read_from_store(t, class_order(q)))
-        }
+        // A slot is open until the whole program vouches for every writer,
+        // as a `$self->{k}` read of it is: what the writes seen hold AND `…`.
+        ReturnExpr::StoredDefault(inner) => Some(match eval_return_expr(inner, q).filter(|t| !t.is_undef()) {
+            Some(t) => crate::model::file_analysis::join(&super::read_from_store(t, class_order(q)), &InferredType::Unknown, class_order(q)),
+            None => InferredType::Unknown,
+        }),
         ReturnExpr::Constrained(inner) => eval_return_expr(inner, q).and_then(|t| t.constrained_inner().cloned()),
         ReturnExpr::Operator(op) => match op {
             ParametricOp::RowOf(inner) => {
@@ -1896,15 +1942,15 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             // only when the guarded branches agree: whether they agree is a
             // fact about their values, read here with the asker's index
             // rather than at build.
+            // The arms before `Unguarded` vote; a band's fall-through past
+            // its guard sits after it (it reads the arm join itself, which
+            // says nothing about whether the arms agree).
             let otherwise = || {
-                let (_, rest) = branches.iter().find(|(g, _)| matches!(g, ArgGuard::Unguarded))?;
-                let guarded: Option<Vec<InferredType>> = branches
-                    .iter()
-                    .filter(|(g, _)| !matches!(g, ArgGuard::Unguarded))
-                    .map(|(_, sub)| eval_return_expr(sub, q))
-                    .collect();
+                let at = branches.iter().position(|(g, _)| matches!(g, ArgGuard::Unguarded))?;
+                let guarded: Option<Vec<InferredType>> =
+                    branches[..at].iter().map(|(_, sub)| eval_return_expr(sub, q)).collect();
                 arms_genuinely_agree(&guarded?, class_order(q))?;
-                eval_return_expr(rest, q)
+                eval_return_expr(&branches[at].1, q)
             };
             // A concrete hint picks the first guard that admits it; every
             // arm under that same guard can return there (`return undef

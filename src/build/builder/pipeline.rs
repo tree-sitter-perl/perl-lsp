@@ -222,7 +222,7 @@ pub(super) fn flow_capture_table(
         .capture_names()
         .iter()
         .map(|n| match Capture::parse(n) {
-            Ok(c @ Capture::Flow(FlowCap::Target | FlowCap::Clear | FlowCap::Rebind | FlowCap::Source)) => Ok(c),
+            Ok(c @ Capture::Flow(FlowCap::Target | FlowCap::Clear | FlowCap::Rebind | FlowCap::Pass | FlowCap::Source)) => Ok(c),
             _ => Err(format!("`@{n}` is not a capture the flow minter reads")),
         })
         .collect()
@@ -356,11 +356,54 @@ fn reparse_for_prototypes(
     })
 }
 
-fn build_once(
+/// One build, read again once when the walk finds prototypes the file's
+/// own `use` lines did not bring: a kit plugin's `use` (`use Clove::Test`
+/// standing for `use Test2::V0`) arrives during the walk, after the reparse
+/// phase read the tree, so the calls it makes block-first or unary read as
+/// written until the file is reparsed with that module in force. Once is
+/// enough: the second walk makes the same `use`s.
+fn build_once(tree: &Tree, source: &[u8], plugins: Arc<PluginRegistry>, entry: Entry) -> FileAnalysis {
+    let fa = build_pass(tree, source, plugins.clone(), entry, &[]);
+    let walked: Vec<String> = fa
+        .symbols()
+        .iter()
+        .filter(|s| s.kind == SymKind::Module && matches!(s.namespace, Namespace::Framework { .. }))
+        .map(|s| s.name.clone())
+        .filter(|m| plugins.prototypes().any(|p| &p.module == m))
+        .collect();
+    if walked.is_empty() {
+        return fa;
+    }
+    // The tree as parsed, before the reparse phase's text.
+    let fresh;
+    let first = match entry.as_read {
+        false => tree,
+        true => match super::with_fragment_parser(|p| p.parse(source, None)) {
+            Some(t) => {
+                fresh = t;
+                &fresh
+            }
+            None => return fa,
+        },
+    };
+    let mut plain = super::prototypes::PrototypeSurvey::default();
+    survey(first.root_node(), |n| plain.visit(n, source));
+    let mut kit = super::prototypes::PrototypeSurvey::default();
+    survey(first.root_node(), |n| kit.visit(n, source));
+    kit.add_modules(&walked);
+    if kit.plan(source, &plugins) == plain.plan(source, &plugins) {
+        return fa;
+    }
+    crate::util::ghost_stats::count_by("prototype_reparse_after_walk", 1);
+    build_pass(first, source, plugins, Entry { as_read: false, ..entry }, &walked)
+}
+
+fn build_pass(
     tree: &Tree,
     source: &[u8],
     plugins: Arc<PluginRegistry>,
     entry: Entry,
+    walked: &[String],
 ) -> FileAnalysis {
     let Entry { as_read, extra_re_fold } = entry;
     // Cheap structural bound, measured iteratively so it is safe on exactly
@@ -375,6 +418,7 @@ fn build_once(
         }
         prototypes.visit(n, source);
     });
+    prototypes.add_modules(walked);
     if depth > MAX_CST_DEPTH {
         return too_deep_analysis(tree, depth);
     }
@@ -441,6 +485,7 @@ fn build_once(
         sub_tail: std::collections::HashMap::new(),
         slot_write_rhs_span: std::collections::HashMap::new(),
         literal_slot_writes: Vec::new(),
+        setter_writes: Vec::new(),
         call_bindings: Vec::new(),
         pod_texts: Vec::new(),
         package_parents: Default::default(),
@@ -498,9 +543,14 @@ fn build_once(
         gated_emissions: Vec::new(),
         method_call_invocant: std::collections::HashMap::new(),
         attr_projections: Vec::new(),
-        escape_recorded: std::collections::HashSet::new(),
-        escape_in_leaving_arm: std::collections::HashSet::new(),
-        leaving_arms: std::collections::HashMap::new(),
+        escape_recorded: std::collections::HashMap::new(),
+        whole_escapes: std::collections::HashSet::new(),
+        lexical_copies: Vec::new(),
+        place_copies: Vec::new(),
+        other_copy_outs: std::collections::HashSet::new(),
+        alias_groups: std::collections::HashMap::new(),
+        alias_writes: Vec::new(),
+        alias_part_writes: Vec::new(),
         stored_aliases: std::collections::HashMap::new(),
         stored_writes: Vec::new(),
         role_requires: std::collections::HashMap::new(),
@@ -520,6 +570,13 @@ fn build_once(
         reassigning_refs: Vec::new(),
         key_writes: Vec::new(),
         part_writes: Vec::new(),
+        escape_writes: Default::default(),
+        call_writes: Vec::new(),
+        name_writes: Vec::new(),
+        element_aliases: Vec::new(),
+        references: Vec::new(),
+        escapes: Vec::new(),
+        topic_rebinds: Vec::new(),
         method_call_args: std::collections::HashMap::new(),
         method_call_demand: std::collections::HashMap::new(),
         call_refs: std::collections::HashMap::new(),
@@ -531,6 +588,9 @@ fn build_once(
         tag_narrowings: Vec::new(),
         ref_tag_sites: Vec::new(),
         pending_narrowings: Vec::new(),
+        walk_clock: 0,
+        narrowing_at: None,
+        partition_guards: Vec::new(),
         place_disturbances: None,
         untaken_proofs: Vec::new(),
         guard_seeds: Vec::new(),
@@ -673,15 +733,24 @@ fn build_once(
     // SHAPES) and mint FlowEdges with the builder's own scope. Provenance-only
     // for now (no lowering) — the shapes' types still come from the walk; this
     // proves the query path before it subsumes the manual minting.
+    bphase!("alias_groups", b.close_alias_groups());
     bphase!("flow_query", b.mint_flow_edges_via_query());
 
     // Narrowing cutoffs: now that the FlowEdges exist, truncate each recognized
     // narrowed region at the first edge that rebinds its subject (the
     // edge-driven replacement for the `cst::rebinds_scalar` walk) and emit.
+    // A loop or pass alias written writes what its list hands on; its
+    // writes cut narrowings as any write does.
+    b.lay_conditional_target_writes();
+    b.lay_reference_writes();
+    b.lay_call_argument_part_writes();
+    b.lay_untraced_writes();
+    b.lay_element_alias_writes();
     bphase!("narrowing_cutoffs", b.apply_narrowing_cutoffs());
 
     // Where paths rejoin, a rebound variable holds every path's value: the
     // joins, minted once from the control document and the bound writes.
+    b.record_argument_aliases();
     bphase!("assemble_joins", b.assemble_joins());
 
     // Export-list member refs: a `@EXPORT` / `@EXPORT_OK` / `%EXPORT_TAGS`
@@ -723,9 +792,8 @@ fn build_once(
     bphase!("apply_type_overrides", b.apply_type_overrides());
 
     // Post-walk bag-population pass: ref-derived facts that don't
-    // need walk-time visibility — `HashRefAccess` observations from
-    // `$v->{k}` refs and invocant-mutation facts from hash-key
-    // writes. Variable witnesses for TCs and walk-time idiom witnesses
+    // need walk-time visibility — invocant-mutation facts from
+    // hash-key writes. Variable witnesses for TCs and walk-time idiom witnesses
     // (branch arms, arity gating) are already in `b.bag` — pushed
     // live during the walk.
     bphase!("populate_witness_bag", b.populate_witness_bag());
@@ -943,12 +1011,18 @@ impl<'a> Builder<'a> {
     pub(crate) fn binding_of(&self, name: &str, at: Point, scope: ScopeId) -> (crate::model::file_analysis::Binding, ScopeId) {
         use crate::model::file_analysis::Binding;
         let binding = self.binding_key_in(name, at, scope);
-        let home = match &binding {
+        let home = self.home_of(&binding, scope);
+        (binding, home)
+    }
+
+    /// The scope `binding`, named from `scope`, lives in.
+    pub(crate) fn home_of(&self, binding: &crate::model::file_analysis::Binding, scope: ScopeId) -> ScopeId {
+        use crate::model::file_analysis::Binding;
+        match binding {
             Binding::Lexical(sym) | Binding::Receiver(sym) => self.symbols[sym.0 as usize].scope,
             Binding::Arguments(callable) => *callable,
             Binding::Package(..) => crate::model::file_analysis::outermost_scope(&self.scopes, scope),
-        };
-        (binding, home)
+        }
     }
 
     pub(super) fn push_type_constraint_from(
@@ -1035,8 +1109,7 @@ impl<'a> Builder<'a> {
     }
 
     /// Post-walk pass: ref-derived facts that don't need walk-time
-    /// visibility — `HashRefAccess` observations from `$v->{k}` refs
-    /// and invocant-mutation facts on hash-key writes. Variable
+    /// visibility — invocant-mutation facts on hash-key writes. Variable
     /// witnesses for TCs and walk-time idiom witnesses (branch arms,
     /// arity gating) are already in the bag — pushed live during the
     /// walk via `push_type_constraint` and `bag.push` from the emit
@@ -1102,8 +1175,8 @@ impl<'a> Builder<'a> {
                 }
                 let Some(root) = self.stored_aliases.get(sym) else { continue };
                 let hops = root.hops.iter().cloned().chain(std::iter::once(w.key.clone())).chain(w.path.iter().cloned()).collect();
-                let value = w.rhs_span.map(|s| crate::model::witnesses::WrittenValue { expr: WitnessAttachment::Expr(s), slot: w.rhs_slot });
-                filed.push((root.clone(), KeyExtension { hops, value, replaces: w.replaces }, w.span));
+                let value = w.rhs.clone().map(|expr| crate::model::witnesses::WrittenValue { expr, slot: w.rhs_slot });
+                filed.push((root.clone(), KeyExtension { hops, value, replaces: w.replaces, weak: false, written_by: w.written_by.clone().map(Box::new) }, w.span));
             }
         }
         for (root, ext, span) in filed {
@@ -1131,6 +1204,24 @@ impl<'a> Builder<'a> {
             &self.scopes,
             &self.key_writes,
             &bindings,
+            false,
+        );
+        // A closed alias group's writes, laid on its other members weakly.
+        let aliased: Vec<_> = std::mem::take(&mut self.alias_writes);
+        let (laid, laid_bindings): (Vec<_>, Vec<_>) = aliased
+            .into_iter()
+            .map(|(w, b)| {
+                let home = self.home_of(&b, w.scope);
+                (w, (b, home))
+            })
+            .unzip();
+        crate::model::witnesses::emit_mutation_extension_witnesses(
+            &mut self.bag,
+            crate::model::conventions::PERL_CONVENTIONS.member_spaces.values,
+            &self.scopes,
+            &laid,
+            &laid_bindings,
+            true,
         );
 
         self.emit_stored_writes(&bindings);
@@ -1169,6 +1260,17 @@ impl<'a> Builder<'a> {
                 attachment: WitnessAttachment::holds_of(class, crate::model::conventions::PERL_CONVENTIONS.member_spaces.values, key),
                 source: WitnessSource::Builder("slot_write".into()),
                 payload: WitnessPayload::Edge(WitnessAttachment::Expr(rhs_span)),
+                span,
+            });
+        }
+        for (key, span, rhs_span, receiver) in std::mem::take(&mut self.setter_writes) {
+            self.bag.push(Witness {
+                attachment: WitnessAttachment::SlotWrites { space: crate::model::file_analysis::NamespaceId::CALLABLES, name: key },
+                source: WitnessSource::Builder("setter_write".into()),
+                payload: WitnessPayload::SlotWrite {
+                    receiver,
+                    value: crate::model::witnesses::SlotValue::Holds(WitnessAttachment::Expr(rhs_span)),
+                },
                 span,
             });
         }

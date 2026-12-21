@@ -4,6 +4,7 @@
 
 use super::types::merge_seqs;
 use super::{join, join_all, Held, InferredType, KeyRest, ListForm, ListValues, Seq, SharedKeys, SharedSeq, Subsumption, TypeOrder, Unordered};
+use crate::model::witnesses::{RefRep, UndefAtUse, UseNeeds};
 
 fn value(h: &Held) -> InferredType {
     h.open().into_owned()
@@ -63,8 +64,7 @@ impl Seq {
 
     /// Any of the values it holds: the join of every slot.
     pub fn any_element(&self, order: &dyn TypeOrder) -> Option<InferredType> {
-        let values: Vec<InferredType> = self.slots().iter().map(present).collect();
-        join_all(&values, order)
+        self.slots().joined_once(order, |slots, order| join_all(&slots.iter().map(present).collect::<Vec<_>>(), order))
     }
 
     /// The list from index `n` on (`my ($a, @rest) = …`). Past the prefix
@@ -145,6 +145,13 @@ impl Seq {
         let mut suffix: Vec<Held> = Vec::new();
         let mut spliced = false;
         for t in entries {
+            // A value the solver still holds by name may be a list of any
+            // length: a caller that can hold the list as a term builds it
+            // with `InferredType::listed`, every other reads it so.
+            let t = match t.holds_solver_name() {
+                true => InferredType::list_of(InferredType::Unknown, ListForm::Values),
+                false => t,
+            };
             let Some(s) = t.spread(order) else {
                 (if rest.is_empty() { &mut prefix } else { &mut suffix }).push(Held::new(t));
                 continue;
@@ -200,24 +207,53 @@ impl InferredType {
             // A spread reads the list, and a read into a pass still being
             // solved reads it as far as it is solved: a pass among the
             // values this may be gives the values it has so far, and one
-            // not solved at all gives none yet. Taken for one value, the
-            // list's values would be held in a slot by the pass's name.
+            // not solved at all any number of values, as its other reads
+            // read it top (`so_far`). Taken for one value, the list's
+            // values would be held in a slot by the pass's name; taken for
+            // none, the read would depend on whether an earlier query had
+            // solved the pass.
             InferredType::Pending { so_far: Some(_), .. } => self.so_far().spread(order),
+            // a list that may be absent or undef: `@{undef}` gives no values
+            // (or dies, under strict), never an undef value
+            InferredType::Hopefully(inner) | InferredType::Optional(inner) => {
+                let s = inner.spread(order)?;
+                let none = Seq::tuple(SharedSeq::new(Vec::new()), ListForm::Values);
+                Some(match merge_seqs(&[&s, &none], order, &mut |_| {}) {
+                    InferredType::Sequence(m) => m,
+                    _ => Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], Vec::new(), ListForm::Values),
+                })
+            }
+            // A list beside `…` is that list or another of any length.
+            InferredType::Open(known) => {
+                let s = known.spread(order)?;
+                let any = Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], Vec::new(), ListForm::Values);
+                Some(match merge_seqs(&[&s, &any], order, &mut |_| {}) {
+                    InferredType::Sequence(m) => m,
+                    _ => any,
+                })
+            }
             InferredType::Pending { pass, so_far: None, .. } => {
-                super::recursion::asked_unsolved(*pass);
-                None
+                super::recursion::asked_unsolved_at(*pass, "spread");
+                Some(Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], Vec::new(), ListForm::Values))
             }
             InferredType::Union(arms) => {
-                let unsolved = |a: &&InferredType| match a {
-                    InferredType::Pending { pass, so_far: None, .. } => {
-                        super::recursion::asked_unsolved(*pass);
-                        true
+                // the arms that are lists splice; the rest are one value
+                // together, as they would be alone
+                let mut spreads: Vec<Seq> = Vec::new();
+                let mut ones: Vec<&InferredType> = Vec::new();
+                for a in arms.iter() {
+                    match a.spread(order) {
+                        Some(s) => spreads.push(s),
+                        None => ones.push(a),
                     }
-                    _ => false,
-                };
-                let spreads: Vec<Seq> = arms.iter().filter(|a| !unsolved(a)).map(|a| a.spread(order)).collect::<Option<_>>()?;
+                }
                 if spreads.is_empty() {
                     return None;
+                }
+                if !ones.is_empty() {
+                    let ones: Vec<InferredType> = ones.into_iter().cloned().collect();
+                    let one = join_all(&ones, order).unwrap_or(InferredType::Unknown);
+                    spreads.push(Seq::tuple(SharedSeq::new(vec![Held::new(one)]), ListForm::Values));
                 }
                 let refs: Vec<&Seq> = spreads.iter().collect();
                 Some(match merge_seqs(&refs, order, &mut |_| {}) {
@@ -227,6 +263,37 @@ impl InferredType {
             }
             _ => None,
         }
+    }
+
+    /// Whether this is, or has as an arm, a value the solver holds bare
+    /// by name: how many values it gives is known only once it is solved.
+    pub(crate) fn holds_solver_name(&self) -> bool {
+        let held = |a: &InferredType| matches!(a, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && crate::model::witnesses::solver::engine::solves(*pass));
+        match self {
+            InferredType::Union(arms) => arms.iter().any(held),
+            InferredType::Optional(inner) | InferredType::Open(inner) | InferredType::Hopefully(inner) => inner.holds_solver_name(),
+            t => held(t),
+        }
+    }
+
+    /// The list `entries` give, read as values (`Seq::measured`). From the
+    /// first entry the solver holds by name on, each entry is a push onto
+    /// the list so far, a term its system solves (an `Extend` aux), so the
+    /// entry splices or is one value as its solved value says.
+    pub fn listed(entries: Vec<InferredType>, form: ListForm, order: &dyn TypeOrder) -> InferredType {
+        let Some(first) = entries.iter().position(InferredType::holds_solver_name) else {
+            return InferredType::Sequence(Seq::measured(entries, form, order));
+        };
+        let mut entries = entries;
+        let pushed = entries.split_off(first);
+        let mut list = InferredType::Sequence(Seq::measured(entries, form, order));
+        for e in pushed {
+            list = crate::model::witnesses::solver::engine::mint_aux(
+                list,
+                crate::model::witnesses::solver::engine::AuxOp::Extend { hops: vec![super::WriteKey::Append], value: Some(e), replaces: false },
+            );
+        }
+        list
     }
 
     /// What an entry of a list written out gives, `self` being what its
@@ -271,7 +338,7 @@ impl InferredType {
     /// no list, or a slot nothing types.
     pub fn element(&self, i: i32, order: &dyn TypeOrder) -> Option<InferredType> {
         match self {
-            InferredType::Sequence(seq) => Some(seq.element_at(i, order)).filter(|t| !matches!(t, InferredType::Unknown)),
+            InferredType::Sequence(seq) => Some(seq.element_at(i, order)).filter(InferredType::is_known),
             InferredType::Hopefully(inner) => inner.element(i, order).map(InferredType::hoped),
             _ => None,
         }
@@ -309,6 +376,11 @@ impl InferredType {
     pub fn any_element(&self, order: &dyn TypeOrder) -> Option<InferredType> {
         match self {
             InferredType::Sequence(seq) => seq.any_element(order),
+            // A shape whose keys are all its keys joins as its key list,
+            // kept on the list (`Shared::joined_once`).
+            InferredType::HashWithKeys { keys, rest: None, .. } => keys.joined_once(order, |keys, order| {
+                join_all(&keys.iter().map(|(_, v)| v.as_ref().map_or(InferredType::Unknown, present)).collect::<Vec<_>>(), order)
+            }),
             InferredType::HashWithKeys { keys, rest, .. } => {
                 let values: Vec<InferredType> = keys
                     .iter()
@@ -318,8 +390,16 @@ impl InferredType {
                 join_all(&values, order)
             }
             InferredType::Hopefully(inner) => inner.any_element(order),
+            // A collection beside `…` may hold anything more.
+            InferredType::Open(known) if known.is_collection() => {
+                Some(known.any_element(order).map_or(InferredType::Unknown, |e| join(&e, &InferredType::Unknown, order)))
+            }
             _ => None,
         }
+    }
+
+    fn is_collection(&self) -> bool {
+        matches!(self.without_hope(), InferredType::Sequence(_) | InferredType::HashWithKeys { .. })
     }
 
     /// Any of a collection's keys: a list's are its positions, a keyed
@@ -345,6 +425,12 @@ impl InferredType {
     pub fn spread_keys(&self, order: &dyn TypeOrder) -> Option<(Vec<(String, Option<Held>)>, Option<KeyRest>)> {
         match self.without_hope() {
             InferredType::HashWithKeys { keys, rest, .. } => Some((keys.to_vec(), rest.clone())),
+            // Beside `…` every known key may be missing and any other there.
+            InferredType::Open(known) => {
+                let (keys, _) = known.spread_keys(order)?;
+                let hoped = keys.into_iter().map(|(k, v)| (k, Some(Held::new(InferredType::hoped(v.as_ref().map_or(InferredType::Unknown, present)))))).collect();
+                Some((hoped, Some(KeyRest { key: Held::new(InferredType::Unknown), value: Held::new(InferredType::Unknown) })))
+            }
             InferredType::Sequence(seq) if order.holds(Subsumption::ListIntoMap) => seq.as_keyed(order).spread_keys(order),
             InferredType::Sequence(seq) => {
                 let slots: Vec<InferredType> = seq.slots().iter().map(present).collect();
@@ -409,7 +495,7 @@ impl InferredType {
             // container as far as it is solved, as a spread reads it.
             InferredType::Pending { so_far: Some(_), .. } => self.so_far().referenced(hash),
             InferredType::Pending { pass, so_far: None, .. } => {
-                super::recursion::asked_unsolved(*pass);
+                super::recursion::asked_unsolved_at(*pass, "referenced");
                 None
             }
             _ => None,
@@ -428,9 +514,84 @@ impl InferredType {
             InferredType::HashWithKeys { keys, rest, .. } if hash => {
                 Some(InferredType::HashWithKeys { keys: keys.clone(), rest: rest.clone(), form: ListForm::Values })
             }
+            // A bare reference holds a container of any length and values.
+            InferredType::ArrayRef if !hash => {
+                Some(InferredType::Sequence(Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], Vec::new(), ListForm::Values)))
+            }
+            InferredType::HashRef if hash => Some(InferredType::HashWithKeys {
+                keys: SharedKeys::in_order(vec![]),
+                rest: Some(KeyRest { key: Held::new(InferredType::Unknown), value: Held::new(InferredType::Unknown) }),
+                form: ListForm::Values,
+            }),
             InferredType::Open(inner) => inner.dereferenced(hash).map(|t| InferredType::Open(Box::new(t))),
             InferredType::Hopefully(inner) => inner.dereferenced(hash).map(InferredType::hoped),
             _ => None,
+        }
+    }
+
+    /// The container `@$r` / `%$r` reads where `$r` holds no reference
+    /// (undef, or not there at all): an rvalue deref of nothing is the
+    /// empty list or hash. A write through it autovivifies instead, so
+    /// only the read takes this.
+    pub fn empty_container(hash: bool) -> InferredType {
+        match hash {
+            true => InferredType::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: None, form: ListForm::Values },
+            false => InferredType::Sequence(Seq::new(vec![], vec![], vec![], ListForm::Values)),
+        }
+    }
+
+    /// What a use as a reference leaves of this past the use
+    /// (`ProjectionStep::Admits`): each arm the use admits, an undef or
+    /// absent value as the use makes it, and nothing of the arms it dies on;
+    /// [`InferredType::Never`] when it dies on every one. A meet, so it is
+    /// monotone and idempotent; the solver's `PStep::Admits` reads the same.
+    /// What nothing names becomes the reference the use takes, unless a
+    /// string may name a package variable there.
+    pub fn admitted(&self, needs: UseNeeds, order: &dyn TypeOrder) -> InferredType {
+        self.admitted_by(needs, order, &mut |t| t.clone())
+    }
+
+    /// [`Self::admitted`], with `held` answering for the value of a pass
+    /// still being solved (an arm the solver meets once it closes).
+    pub fn admitted_by(&self, needs: UseNeeds, order: &dyn TypeOrder, held: &mut dyn FnMut(&InferredType) -> InferredType) -> InferredType {
+        use InferredType as T;
+        let bare = || match needs.rep {
+            RefRep::Hash => T::HashRef,
+            RefRep::Array => T::ArrayRef,
+            RefRep::Code => T::CodeRef { return_edge: None },
+        };
+        let unset = || match (needs.undef, needs.rep) {
+            (UndefAtUse::Vivifies, RefRep::Hash) => T::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: None, form: ListForm::Ref },
+            (UndefAtUse::Vivifies, RefRep::Array) => T::Sequence(Seq::new(vec![], vec![], vec![], ListForm::Ref)),
+            (UndefAtUse::Vivifies, RefRep::Code) | (UndefAtUse::Fails, _) => T::Never,
+            (UndefAtUse::Stays, _) => T::Undef,
+        };
+        let meet = |kept: bool| if kept { self.clone() } else { T::Never };
+        let join2 = |a: T, b: T| join(&a, &b, order);
+        match self {
+            T::Unknown if needs.strings => T::Unknown,
+            T::Unknown => bare(),
+            T::Open(known) => join2(known.admitted_by(needs, order, held), T::Unknown.admitted(needs, order)),
+            T::Hopefully(inner) if needs.undef == UndefAtUse::Stays => T::hoped(inner.admitted_by(needs, order, held)),
+            T::Hopefully(inner) | T::Optional(inner) => join2(inner.admitted_by(needs, order, held), unset()),
+            T::Undef => unset(),
+            T::Union(arms) => arms.iter().fold(T::Never, |acc, a| join2(acc, a.admitted_by(needs, order, held))),
+            T::HashRef => meet(needs.rep == RefRep::Hash),
+            T::ArrayRef => meet(needs.rep == RefRep::Array),
+            T::CodeRef { .. } => meet(needs.rep == RefRep::Code),
+            T::HashWithKeys { form: ListForm::Ref, .. } => meet(needs.rep == RefRep::Hash),
+            T::Sequence(seq) if seq.form == ListForm::Ref => meet(needs.rep == RefRep::Array),
+            // A container by value is no scalar a use could hold.
+            T::HashWithKeys { form: ListForm::Values, .. } | T::Sequence(_) => self.clone(),
+            T::ClassName(_) | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) => meet(needs.objects),
+            T::String | T::Numeric | T::Bool | T::RefTagOf { .. } => meet(needs.strings),
+            // A compiled pattern is a blessed scalar: no container is in it.
+            T::Regexp => T::Never,
+            T::Never => T::Never,
+            T::Pending { .. } => held(self),
+            // Held values, lazy sides and marked values say nothing yet of
+            // their arms: they stand.
+            T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => self.clone(),
         }
     }
 
@@ -586,7 +747,19 @@ impl InferredType {
     /// The list a list operator or view makes of this value, where this is
     /// what it is given; `None` where this says nothing of what it holds.
     pub fn list_op(&self, op: ListOp, pass: Option<&InferredType>, order: &dyn TypeOrder) -> Option<InferredType> {
-        let values = || self.without_hope().spread(order);
+        // `T|…` is `T ⊔ Unknown`: the operator applies to each, and what it
+        // makes of the unknown is a list too.
+        if let InferredType::Open(known) = self.without_hope() {
+            let made = known.list_op(op, pass, order)?;
+            let of_unknown = InferredType::Unknown.list_op(op, pass, order)?;
+            return Some(join(&made, &of_unknown, order));
+        }
+        // A list op makes a list whatever it is given: of a value that says
+        // nothing of what it holds, a list of any length of unknowns.
+        let values = || match self.without_hope() {
+            InferredType::Unknown => Some(Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], Vec::new(), ListForm::Values)),
+            other => other.spread(order),
+        };
         let seq = match op {
             ListOp::Map => {
                 let pass = pass?;
@@ -600,7 +773,7 @@ impl InferredType {
             // leaves untyped may be a list of any length, so it says nothing.
             ListOp::Repeat(times) => match values() {
                 Some(seq) => seq,
-                None if matches!(self, InferredType::Unknown) || self.is_open() => return None,
+                None if self.is_open() => return None,
                 None => Seq::tuple(SharedSeq::new(vec![Held::new(self.clone())]), ListForm::Values),
             }
             .repeated(times, order),
@@ -612,6 +785,20 @@ impl InferredType {
             }
         };
         Some(InferredType::Sequence(seq))
+    }
+
+    /// [`ProjectionStep::List`](crate::model::witnesses::ProjectionStep::List)
+    /// on this value: the list op, where `map`'s base is the pair
+    /// `[list, pass]`.
+    pub fn list_step(&self, op: ListOp, order: &dyn TypeOrder) -> Option<InferredType> {
+        match op {
+            ListOp::Map => {
+                let InferredType::Sequence(pair) = self.without_hope() else { return InferredType::Unknown.list_op(op, Some(&InferredType::Unknown), order) };
+                let [list, pass] = &pair.slots()[..] else { return InferredType::Unknown.list_op(op, Some(&InferredType::Unknown), order) };
+                present(list).list_op(op, Some(&present(pass)), order)
+            }
+            _ => self.list_op(op, None, order),
+        }
     }
 
     /// `keys` / `values` of a container read whole (`keys %h`, `values
@@ -629,6 +816,7 @@ impl InferredType {
                 let one = if keys { Some(InferredType::Numeric) } else { seq.any_element(order) };
                 (seq.is_exact().then(|| seq.slots().len()), one)
             }
+            InferredType::Unknown => (None, None),
             _ => return None,
         };
         let one = Held::new(one.unwrap_or(InferredType::Unknown));
@@ -640,7 +828,7 @@ impl InferredType {
 }
 
 /// A list operator or view: what `Composite::Transform` applies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum ListOp {
     Map,
     Grep,

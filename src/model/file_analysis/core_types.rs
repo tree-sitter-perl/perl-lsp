@@ -200,6 +200,10 @@ pub enum LexicalHint {
     /// A vivification an on `NoVivify` category avoids dies instead
     /// (`no autovivification 'strict'`).
     VivifyStrict,
+    /// A string used as a reference names a package variable (`no strict
+    /// 'refs'`). Off everywhere else, even where no `use strict` is in
+    /// force: code that wants symbolic references says so.
+    SymbolicRefs,
 }
 
 /// An autovivification category: how an element access reaches through
@@ -301,6 +305,13 @@ pub fn namespace_range_at(ranges: &[NamespaceRange], point: Point) -> Option<&Na
         .iter()
         .filter(|r| contains_point(&r.span, point))
         .max_by_key(|r| (r.span.start, std::cmp::Reverse(r.span.end)))
+}
+
+/// Orders spans that hold one point innermost first: the latest start, then
+/// the earliest end. Nested spans order by containment whatever their size
+/// in rows, so two spans ending on one row never tie.
+pub fn inner_first(span: &Span) -> (std::cmp::Reverse<Point>, Point) {
+    (std::cmp::Reverse(span.start), span.end)
 }
 
 /// The innermost scope containing `point`, over a bare slice — the one
@@ -427,14 +438,6 @@ impl Span {
     pub fn contains(&self, other: &Span) -> bool {
         (self.start.row, self.start.column) <= (other.start.row, other.start.column)
             && (other.end.row, other.end.column) <= (self.end.row, self.end.column)
-    }
-
-    /// Sort key that puts a span before any span enclosing it. Passes that
-    /// visit nested calls inner-first sort on it, so each outer call finds
-    /// its receiver already answered.
-    pub fn nesting_key(&self) -> (usize, usize) {
-        let rows = self.end.row - self.start.row;
-        (rows, if rows == 0 { self.end.column - self.start.column } else { self.end.column })
     }
 }
 
@@ -804,6 +807,11 @@ bitflags::bitflags! {
         /// `DESTROY`, `BUILDARGS`, `import`; python's `__eq__`; php's
         /// `__get`): code rarely writes the call itself.
         const HOOK = 1 << 30;
+        /// A callable that may assign the arguments it is handed (Perl's
+        /// `$_[0] = …`, `for (@_)`; a by-reference parameter): a caller's
+        /// scalar passed to it may hold anything after the call. Minted from
+        /// the body that makes the write, never spelled as an attribute.
+        const WRITES_ARGS = 1 << 31;
     }
 }
 
@@ -1389,14 +1397,19 @@ impl FlowEdge {
 /// rebind, a disturbance, a reset — or to its end. `None` when a cut lands
 /// at or before the start, so nothing holds. Every cutoff site in Perl and
 /// the packs goes through here; only where its cuts come from differs.
+///
+/// A region's end is inclusive, but a cut is not: a read at the cut's own
+/// point already sees what cut it (a write lands at its point), so the fact
+/// ends just short of it — also when the cut falls on the region's last
+/// point, as a write ending a modified statement does.
 pub fn cut_region(region: Span, cuts: impl IntoIterator<Item = Option<Point>>) -> Option<Span> {
     let key = |p: &Point| (p.row, p.column);
-    let end = cuts
-        .into_iter()
-        .flatten()
-        .filter(|p| key(p) < key(&region.end))
-        .min_by_key(key)
-        .unwrap_or(region.end);
+    let end = match cuts.into_iter().flatten().filter(|p| key(p) <= key(&region.end)).min_by_key(key) {
+        Some(cut) if cut.column > 0 => Point { row: cut.row, column: cut.column - 1 },
+        Some(cut) if cut.row > 0 => Point { row: cut.row - 1, column: usize::MAX },
+        Some(_) => return None,
+        None => region.end,
+    };
     (key(&region.start) < key(&end)).then_some(Span { start: region.start, end })
 }
 
@@ -2870,6 +2883,17 @@ impl ReceiverClasses {
         }
     }
 
+    /// The one class the receiver names, also when some path holds a
+    /// value nothing names (`Foo|…`): a hope, for a feature that offers
+    /// what the class would answer (an owner key, a rename's kind, a
+    /// slot's subject). Never proof: a diagnostic asks [`Self::single`].
+    pub fn hoped(&self) -> Option<&str> {
+        match self.0.as_slice() {
+            [one] => Some(one),
+            _ => None,
+        }
+    }
+
     pub fn push(&mut self, class: String) {
         if !self.contains(&class) {
             self.0.push(class);
@@ -3242,6 +3266,11 @@ pub enum RefKind {
         /// under the `autovivification` hints in force here.
         #[serde(default)]
         dies_on_undef: bool,
+        /// A key a literal assigned to the variable spells (`$h = { k => 1 }`):
+        /// it becomes the new value's key where the write lands, and nothing
+        /// is reached through the variable, so it is no dereference.
+        #[serde(default)]
+        literal: bool,
     },
     /// The container variable in `$hash{key}`, `@arr[0]`, etc.
     ContainerAccess,

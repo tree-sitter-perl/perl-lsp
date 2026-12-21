@@ -101,14 +101,22 @@ fn a_frame_the_meter_stopped_is_shared_with_no_later_query() {
     let fa = analyze(RECURSIVE);
     let (whole, _, cost) = ask(&fa, Budgets::UNBOUNDED);
     let _scope = FoldMemoScope::enter();
-    let (cut, effect, _) = ask(&fa, work(cost.work / 2));
+    let (cut, effect, cut_spent) = ask(&fa, work(cost.work / 2));
     assert!(effect.cut && is_open(&cut));
     // Every frame under the cut is the cut query's: the next query, with
-    // room to finish, answers whole, and pays for the whole walk.
+    // room to finish, answers whole, and pays at least the whole walk. A
+    // question the cut query finished reaches it inside a shared answer and
+    // is asked again, where a cold walk serves it from its own memo: the
+    // overcharge `docs/adr/answer-memo.md` §Query budgets bounds by the
+    // stored walks handed over.
     let (again, effect, spent) = ask(&fa, Budgets::UNBOUNDED);
     assert!(!effect.cut);
     assert_eq!(again, whole);
-    assert_eq!(spent, cost, "nothing a stopped frame reached served the second query");
+    assert!(spent.work >= cost.work && spent.bytes >= cost.bytes, "never less than the cold walk: {spent:?} vs {cost:?}");
+    assert!(
+        spent.work <= cost.work + cut_spent.work && spent.bytes <= cost.bytes + cut_spent.bytes,
+        "at most the cold walk and what the cut query stored: {spent:?} vs {cost:?} + {cut_spent:?}"
+    );
 }
 
 /// A whole query's answer cut by its own budget is a function of the
@@ -294,4 +302,18 @@ fn a_join_merges_a_pair_of_nested_lists_once() {
     let (value, effect, cost) = ask_returns(&fa, "T", "_recurse_parse", work(2_000_000));
     assert!(!effect.cut, "answered inside the budget: {cost:?}");
     assert!(matches!(value, ReducedValue::Type(_)), "{value:?}");
+}
+
+/// Wherever the meter stops a query, every frame it set aside is closed by
+/// the time the query ends (the scope's drop asserts it in test builds): a
+/// closed name read as the top takes the names beside it with it, and the
+/// frame holding them is then its own system.
+#[test]
+fn no_budget_leaves_a_frame_set_aside() {
+    let fa = analyze(RECURSIVE);
+    let (_, _, cost) = ask(&fa, Budgets::UNBOUNDED);
+    for w in (1..cost.work).step_by(3) {
+        let fa = analyze(RECURSIVE);
+        let _ = ask(&fa, work(w));
+    }
 }

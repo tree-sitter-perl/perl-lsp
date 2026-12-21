@@ -273,11 +273,11 @@ impl FileAnalysis {
                     }
                     if let Some(sym_id) = r.resolved_symbol() {
                         let sym = self.symbol(sym_id);
-                        return Some(self.format_symbol_hover_at(sym, source, r.read_point(), module_index));
+                        return Some(self.format_operand_hover(sym, r, source, module_index));
                     }
                     // Unresolved variable — try resolve ourselves
                     if let Some(sym) = self.resolve_variable(&r.target_name, point) {
-                        return Some(self.format_symbol_hover_at(sym, source, r.read_point(), module_index));
+                        return Some(self.format_operand_hover(sym, r, source, module_index));
                     }
                 }
                 RefKind::FunctionCall | RefKind::ImportedName => {
@@ -548,6 +548,22 @@ impl FileAnalysis {
         text
     }
 
+    /// Hover on a variable mention. The operand of a use as a reference
+    /// (`@{$records}`, `$cb->()`) shows what the use demands of it, since
+    /// the program dies there on anything else: the value read at the
+    /// mention met with the use's needs. The use's own verdict reads the
+    /// value that flows in (`deref_receiver_sites`).
+    fn format_operand_hover(&self, sym: &Symbol, r: &Ref, source: &str, module_index: Option<&dyn CrossFileLookup>) -> String {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        let scope = self.scope_at(r.span.start).unwrap_or(ScopeId(0));
+        let place = Place::variable(self.variable_binding_of(&r.target_name, r.span.start, scope).0);
+        let needs = self.witnesses.iter_attachment(&WitnessAttachment::PlaceUses(Box::new(place))).find_map(|w| match &w.payload {
+            WitnessPayload::Used { needs, operand } if operand.start <= r.span.start && r.span.end <= operand.end => Some(*needs),
+            _ => None,
+        });
+        self.symbol_hover_with(sym, source, r.read_point(), needs, module_index)
+    }
+
     pub(super) fn format_symbol_hover(
         &self,
         sym: &Symbol,
@@ -564,6 +580,17 @@ impl FileAnalysis {
         at: crate::model::witnesses::ReadPoint,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> String {
+        self.symbol_hover_with(sym, source, at, None, module_index)
+    }
+
+    fn symbol_hover_with(
+        &self,
+        sym: &Symbol,
+        source: &str,
+        at: crate::model::witnesses::ReadPoint,
+        demanded: Option<crate::model::witnesses::UseNeeds>,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> String {
         let line = source_line_at(source, sym.span.start.row);
         let mut text = format!("```perl\n{}\n```", line.trim());
 
@@ -572,9 +599,12 @@ impl FileAnalysis {
         // a role-contract param type (`$c` in a Catalyst action) resolve
         // through cross-file ancestry via the `ReceiverGated` gate.
         if matches!(sym.kind, SymKind::Variable | SymKind::Field) {
-            if let Some(it) = self
-                .inferred_type_via_bag_ctx(&sym.name, at, module_index)
-                .filter(InferredType::is_known)
+            let read = self.inferred_type_via_bag_ctx(&sym.name, at, module_index);
+            let read = match demanded {
+                Some(needs) => Some(read.unwrap_or(InferredType::Unknown).admitted(needs, &super::Unordered)),
+                None => read,
+            };
+            if let Some(it) = read.filter(InferredType::is_known)
             {
                 text.push_str(&format!("\n\n*type: {}*", markdown_prose(&self.render_type(&it))));
                 text.push_str(&formal_line(self.render_type_formal(&it).as_deref()));

@@ -37,7 +37,194 @@ pub struct TypeConstraint {
 /// `Debug`, serde, `Drop`) are where the derived walks re-enter, so each
 /// grows the stack there (`with_stack_headroom`).
 #[derive(Clone)]
-pub struct Shared<T>(std::mem::ManuallyDrop<std::sync::Arc<Vec<T>>>);
+pub struct Shared<T>(std::mem::ManuallyDrop<std::sync::Arc<SharedList<T>>>);
+
+/// A shared list and what its walkers have learned of it once: whether it
+/// nests shared lists, and whether any node below it is a pass's hold or a
+/// method's invocant. A list is immutable once shared (`to_mut` copies or
+/// forgets), so each fact is its whole subtree's, found at most once per
+/// allocation instead of once per walk (a 4,000-key literal was walked
+/// whole by every frame that returned it).
+pub struct SharedList<T> {
+    items: Vec<T>,
+    facts: std::sync::atomic::AtomicU8,
+    /// What is made once of this list ([`ListMemo`]), boxed so a list
+    /// nothing asks it of spends one word on it.
+    memo: std::sync::OnceLock<Box<ListMemo<T>>>,
+}
+
+/// Values made of a [`SharedList`] once, as each is a function of the
+/// list and of what its maker asked the class order: a stored value is
+/// opened, and a list's elements joined, by every read of it, and a copy per
+/// read held one literal once per reader (a 4,300-key package hash whose
+/// every key reads it took 8 GB). A kept value carries the order's answers
+/// it was made from ([`OrderLog`]) and serves only an order that gives them
+/// again, as the same allocation may be read under another order.
+struct ListMemo<T> {
+    /// The list as an escape leaves it ([`Shared::opened_once`]).
+    opened: std::sync::OnceLock<Kept<Opened<T>>>,
+    /// Any one of its items, joined ([`Shared::joined_once`]).
+    joined: std::sync::OnceLock<Kept<Option<InferredType>>>,
+}
+
+/// A value made once, with the order's answers it was made from.
+struct Kept<V> {
+    value: V,
+    answers: Vec<Asked>,
+}
+
+/// What [`Shared::opened_once`] made of a list: the layout it was opened
+/// under, and the list it became (`None`: opening changed nothing).
+struct Opened<T> {
+    layout: u64,
+    list: Option<Shared<T>>,
+}
+
+impl<T> SharedList<T> {
+    fn fresh(items: Vec<T>) -> Self {
+        SharedList { items, facts: std::sync::atomic::AtomicU8::new(0), memo: std::sync::OnceLock::new() }
+    }
+
+    fn memo(&self) -> &ListMemo<T> {
+        self.memo.get_or_init(|| Box::new(ListMemo { opened: std::sync::OnceLock::new(), joined: std::sync::OnceLock::new() }))
+    }
+}
+
+/// One question a [`TypeOrder`] was asked, with its answer.
+#[derive(Clone, PartialEq)]
+enum Asked {
+    Isa(String, String, bool),
+    Common(Vec<String>, Option<String>),
+    Holds(Subsumption, bool),
+    Closed(String, bool),
+    Merges(bool),
+}
+
+impl Asked {
+    fn holds_under(&self, order: &dyn TypeOrder) -> bool {
+        match self {
+            Asked::Isa(c, a, yes) => order.isa(c, a) == *yes,
+            Asked::Common(cs, out) => order.common_class(&cs.iter().map(String::as_str).collect::<Vec<_>>()) == *out,
+            Asked::Holds(rule, yes) => order.holds(*rule) == *yes,
+            Asked::Closed(c, yes) => order.ancestry_closed(c) == *yes,
+            Asked::Merges(yes) => order.merges_lists() == *yes,
+        }
+    }
+}
+
+/// More questions than this and a value is made afresh: replaying them
+/// would cost about what making it does.
+const KEPT_ANSWERS: usize = 16;
+
+/// A class order that writes down what it is asked: a value made through
+/// it is the same under every order that answers the same.
+pub(crate) struct OrderLog<'a> {
+    order: &'a dyn TypeOrder,
+    asked: std::cell::RefCell<Vec<Asked>>,
+}
+
+impl<'a> OrderLog<'a> {
+    pub(crate) fn new(order: &'a dyn TypeOrder) -> Self {
+        OrderLog { order, asked: std::cell::RefCell::new(Vec::new()) }
+    }
+
+    fn note(&self, a: Asked) {
+        let mut asked = self.asked.borrow_mut();
+        if asked.len() <= KEPT_ANSWERS && !asked.contains(&a) {
+            asked.push(a);
+        }
+    }
+
+    /// The answers given, or `None` when too many were asked to keep.
+    fn answers(self) -> Option<Vec<Asked>> {
+        let asked = self.asked.into_inner();
+        (asked.len() <= KEPT_ANSWERS).then_some(asked)
+    }
+}
+
+impl TypeOrder for OrderLog<'_> {
+    fn isa(&self, child: &str, ancestor: &str) -> bool {
+        let yes = self.order.isa(child, ancestor);
+        self.note(Asked::Isa(child.to_string(), ancestor.to_string(), yes));
+        yes
+    }
+
+    fn common_class(&self, classes: &[&str]) -> Option<String> {
+        let out = self.order.common_class(classes);
+        self.note(Asked::Common(classes.iter().map(|c| c.to_string()).collect(), out.clone()));
+        out
+    }
+
+    fn holds(&self, rule: Subsumption) -> bool {
+        let yes = self.order.holds(rule);
+        self.note(Asked::Holds(rule, yes));
+        yes
+    }
+
+    fn ancestry_closed(&self, class: &str) -> bool {
+        let yes = self.order.ancestry_closed(class);
+        self.note(Asked::Closed(class.to_string(), yes));
+        yes
+    }
+
+    fn merges_lists(&self) -> bool {
+        let yes = self.order.merges_lists();
+        self.note(Asked::Merges(yes));
+        yes
+    }
+}
+
+impl<T: Clone> Clone for SharedList<T> {
+    fn clone(&self) -> Self {
+        SharedList::fresh(self.items.clone())
+    }
+}
+
+impl<T> std::ops::Deref for SharedList<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
+        &self.items
+    }
+}
+
+/// A fact of a whole subtree a [`SharedList`] remembers: (known bit, holds bit).
+#[derive(Clone, Copy)]
+pub(crate) enum NodeMark {
+    /// A pass's hold (`Pending`).
+    Pass,
+    /// A method's own invocant (`FirstParam`).
+    Invocant,
+    /// A shared list (`HoldsShared`), one level down.
+    Nests,
+    /// A lazy right side (`Lazy`), which no answer leaving the registry holds.
+    Lazy,
+}
+
+impl NodeMark {
+    fn bits(self) -> (u8, u8) {
+        match self {
+            NodeMark::Pass => (1, 2),
+            NodeMark::Invocant => (4, 8),
+            NodeMark::Nests => (16, 32),
+            NodeMark::Lazy => (64, 128),
+        }
+    }
+}
+
+impl<T> SharedList<T> {
+    /// The fact `m` of this list, found by `find` the first time asked.
+    fn fact(&self, m: NodeMark, find: impl FnOnce(&[T]) -> bool) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (known, holds) = m.bits();
+        let now = self.facts.load(Relaxed);
+        if now & known != 0 {
+            return now & holds != 0;
+        }
+        let yes = find(&self.items);
+        self.facts.fetch_or(known | if yes { holds } else { 0 }, Relaxed);
+        yes
+    }
+}
 
 impl<T> Drop for Shared<T> {
     fn drop(&mut self) {
@@ -118,6 +305,12 @@ impl From<SeqWire> for Seq {
     }
 }
 
+/// Where a list ends early: its first slot that may be missing and holds
+/// nothing (`Seq::new`).
+fn absent_at(slots: &[Held]) -> Option<usize> {
+    slots.iter().position(|h| h.is_hoped() && h.term().is_never())
+}
+
 impl Seq {
     /// Whether this is a reference to a list of any length of values
     /// nothing names: what `ArrayRef` spells. A slot only hoped for is not
@@ -129,22 +322,93 @@ impl Seq {
 
     /// An exact tuple of `slots`.
     pub fn tuple(slots: SharedSeq, form: ListForm) -> Seq {
-        Seq { slots, rest: 0, suffix: 0, form }
+        match absent_at(&slots) {
+            Some(i) => Seq { slots: SharedSeq::new(slots[..i].to_vec()), rest: 0, suffix: 0, form },
+            None => Seq { slots, rest: 0, suffix: 0, form },
+        }
     }
 
     /// A prefix, a rest group (empty for none) and a suffix.
+    ///
+    /// A slot that may be missing and holds nothing is missing, and a list
+    /// is contiguous, so the list ends there: in the prefix, it and every
+    /// slot after it go; in the rest group, no lap is whole, so the list is
+    /// the prefix and at most the group's slots before it (each maybe
+    /// missing); in the suffix, it and the suffix after it go.
     pub fn new(prefix: Vec<Held>, rest: Vec<Held>, suffix: Vec<Held>, form: ListForm) -> Seq {
+        if let Some(i) = absent_at(&prefix) {
+            let mut prefix = prefix;
+            prefix.truncate(i);
+            return Seq::new(prefix, Vec::new(), Vec::new(), form);
+        }
+        if let Some(j) = absent_at(&rest) {
+            let lap = rest.into_iter().take(j).map(|h| h.hoped(true));
+            return Seq::new(prefix.into_iter().chain(lap).collect(), Vec::new(), Vec::new(), form);
+        }
+        if let Some(k) = absent_at(&suffix) {
+            let mut suffix = suffix;
+            suffix.truncate(k);
+            return Seq::new(prefix, rest, suffix, form);
+        }
         // With no rest the length is exact and every slot is the prefix:
         // one layout per list, so a read or edit from the front finds them.
-        let (r, s) = (rest.len() as u32, if rest.is_empty() { 0 } else { suffix.len() as u32 });
-        let slots = prefix.into_iter().chain(rest).chain(suffix).collect::<Vec<_>>();
-        Seq { slots: SharedSeq::new(slots), rest: r, suffix: s, form }
+        if rest.is_empty() {
+            let slots = prefix.into_iter().chain(suffix).collect::<Vec<_>>();
+            return Seq { slots: SharedSeq::new(slots), rest: 0, suffix: 0, form };
+        }
+        if !suffix.is_empty() {
+            return Seq::folded(prefix, rest.into_iter().chain(suffix), form);
+        }
+        let r = rest.len() as u32;
+        let slots = prefix.into_iter().chain(rest).collect::<Vec<_>>();
+        Seq { slots: SharedSeq::new(slots), rest: r, suffix: 0, form }
+    }
+
+    /// An open list keeps a prefix and a repeated part, no suffix: what
+    /// follows the prefix is one repeated slot of any of `tail`. A list of
+    /// that family has a least join with any other (the solver's L5, Lean
+    /// `Lists5.lean`): `[a, b…]` and `[c…, d]` have no least common layout.
+    fn folded(prefix: Vec<Held>, tail: impl Iterator<Item = Held>, form: ListForm) -> Seq {
+        let one = tail
+            .map(|h| h.open().into_owned())
+            .reduce(|a, b| join(&a, &b, &Unordered))
+            .expect("an open list repeats a slot");
+        let slots = prefix.into_iter().chain([Held::new(one)]).collect::<Vec<_>>();
+        Seq { slots: SharedSeq::new(slots), rest: 1, suffix: 0, form }
+    }
+
+    /// `slots` laid out as a group of `rest` slots and `suffix` slots after
+    /// it, the rest the prefix: for a walker that made the slots of a
+    /// layout it knows (an escape's opening, kept once per allocation).
+    pub fn laid_out(slots: SharedSeq, rest: u32, suffix: u32, form: ListForm) -> Seq {
+        debug_assert!((rest + suffix) as usize <= slots.len() && (rest > 0 || suffix == 0));
+        if absent_at(&slots).is_some() {
+            return Seq::split(&slots, rest, suffix, form);
+        }
+        if suffix > 0 {
+            let p = slots.len() - (rest + suffix) as usize;
+            return Seq::folded(slots[..p].to_vec(), slots[p..].iter().cloned(), form);
+        }
+        Seq { slots, rest, suffix, form }
     }
 
     /// This sequence's layout over other slots, in the same order.
     pub fn with_slots(&self, slots: SharedSeq) -> Seq {
         debug_assert_eq!(slots.len(), self.slots.len());
+        if absent_at(&slots).is_some() {
+            return Seq::split(&slots, self.rest, self.suffix, self.form);
+        }
         Seq { slots, rest: self.rest, suffix: self.suffix, form: self.form }
+    }
+
+    /// `slots` read as a prefix, a `rest` group and a `suffix`, through
+    /// [`Seq::new`].
+    fn split(slots: &[Held], rest: u32, suffix: u32, form: ListForm) -> Seq {
+        let (n, r, x) = (slots.len(), rest as usize, suffix as usize);
+        let p = if r == 0 { n } else { n - r - x };
+        let (prefix, tail) = slots.split_at(p);
+        let (group, suffix) = tail.split_at(if r == 0 { 0 } else { r });
+        Seq::new(prefix.to_vec(), group.to_vec(), suffix.to_vec(), form)
     }
 
     /// Every slot: prefix, rest group, suffix.
@@ -330,20 +594,35 @@ impl Held {
     }
 
     /// Change the value the slot holds in place.
+    ///
+    /// A write proves nothing present, so the mark stays: through the value
+    /// alone it would not, as a slot that may only be missing opens as
+    /// `Never`, which carries no mark.
     pub fn edit<R>(&mut self, f: impl FnOnce(&mut InferredType) -> R) -> R {
-        let mut value = std::mem::replace(self, Held::raw(InferredType::Unknown)).into_open();
-        let out = f(&mut value);
-        *self = Held::new(value);
+        self.map(|value| {
+            let mut value = value.clone();
+            let out = f(&mut value);
+            (value, out)
+        })
+    }
+
+    /// The slot holding what `f` makes of its value, the mark kept (see [`Self::edit`]).
+    pub fn map<R>(&mut self, f: impl FnOnce(&InferredType) -> (InferredType, R)) -> R {
+        let hoped = self.hoped;
+        let (value, out) = f(&self.open());
+        let new = Held::new(value);
+        let hoped = hoped || new.hoped;
+        *self = new.hoped(hoped);
         out
     }
 }
 
 impl<T> Shared<T> {
     pub fn new(v: Vec<T>) -> Self {
-        Shared::of(std::sync::Arc::new(v))
+        Shared::of(std::sync::Arc::new(SharedList::fresh(v)))
     }
 
-    fn of(list: std::sync::Arc<Vec<T>>) -> Self {
+    fn of(list: std::sync::Arc<SharedList<T>>) -> Self {
         Shared(std::mem::ManuallyDrop::new(list))
     }
 
@@ -354,6 +633,43 @@ impl<T> Shared<T> {
     /// The allocation's identity, what a walker memoizes by.
     pub fn addr(&self) -> usize {
         std::sync::Arc::as_ptr(&self.0) as usize
+    }
+}
+
+impl<T: Clone> Shared<T> {
+    /// This list as an escape leaves it, under `layout` (what besides the
+    /// items the opening reads: a list's group bounds) and `order`. `open`
+    /// answers the opened items, or `None` when opening changes nothing.
+    /// Kept on the list ([`ListMemo`]), so every holder of the allocation
+    /// opens to one allocation too.
+    pub fn opened_once(&self, layout: u64, order: &dyn TypeOrder, open: impl FnOnce(&[T], &dyn TypeOrder) -> Option<Vec<T>>) -> Option<Shared<T>> {
+        let kept = self.0.memo.get().and_then(|m| m.opened.get());
+        if let Some(done) = kept.filter(|k| k.value.layout == layout && k.answers.iter().all(|a| a.holds_under(order))) {
+            crate::util::ghost_stats::count("list_memo.opened.hit");
+            return done.value.list.clone();
+        }
+        let log = OrderLog::new(order);
+        let list = open(&self.0.items, &log).map(Shared::new);
+        if let (None, Some(answers)) = (kept, log.answers()) {
+            let _ = self.0.memo().opened.set(Kept { value: Opened { layout, list: list.clone() }, answers });
+        }
+        list
+    }
+
+    /// Any one of this list's items, as `join` makes it under `order`,
+    /// kept on the list ([`ListMemo`]).
+    pub fn joined_once(&self, order: &dyn TypeOrder, join: impl FnOnce(&[T], &dyn TypeOrder) -> Option<InferredType>) -> Option<InferredType> {
+        let kept = self.0.memo.get().and_then(|m| m.joined.get());
+        if let Some(done) = kept.filter(|k| k.answers.iter().all(|a| a.holds_under(order))) {
+            crate::util::ghost_stats::count("list_memo.joined.hit");
+            return done.value.clone();
+        }
+        let log = OrderLog::new(order);
+        let joined = join(&self.0.items, &log);
+        if let (None, Some(answers)) = (kept, log.answers()) {
+            let _ = self.0.memo().joined.set(Kept { value: joined.clone(), answers });
+        }
+        joined
     }
 }
 
@@ -415,7 +731,11 @@ impl<T: Clone> Shared<T> {
     /// Copy-on-write access for the one mutation path (shape extension).
     /// Clones the list only when the allocation is shared.
     pub fn to_mut(&mut self) -> &mut Vec<T> {
-        std::sync::Arc::make_mut(&mut self.0)
+        let list = std::sync::Arc::make_mut(&mut self.0);
+        // What it holds is about to change: every fact found is void.
+        *list.facts.get_mut() = 0;
+        list.memo = std::sync::OnceLock::new();
+        &mut list.items
     }
 }
 
@@ -554,9 +874,40 @@ impl HoldsShared for (String, Option<Held>) {
     }
 }
 
+/// What a list's element says of mark `m` below it.
+pub(crate) trait HoldsMark {
+    fn holds_mark_below(&self, m: NodeMark) -> bool;
+}
+
+impl HoldsMark for InferredType {
+    fn holds_mark_below(&self, m: NodeMark) -> bool {
+        self.holds_mark(m)
+    }
+}
+
+impl HoldsMark for Held {
+    fn holds_mark_below(&self, m: NodeMark) -> bool {
+        self.holds_mark(m)
+    }
+}
+
+impl HoldsMark for (String, Option<Held>) {
+    fn holds_mark_below(&self, m: NodeMark) -> bool {
+        self.1.as_ref().is_some_and(|h| h.holds_mark(m))
+    }
+}
+
+impl<T: HoldsMark> Shared<T> {
+    /// Whether any node below this list is of mark `m`, found once per
+    /// allocation.
+    pub(crate) fn holds_mark(&self, m: NodeMark) -> bool {
+        self.0.fact(m, |items| items.iter().any(|t| t.holds_mark_below(m)))
+    }
+}
+
 impl<T: HoldsShared> Shared<T> {
     fn nests(&self) -> bool {
-        self.0.iter().any(HoldsShared::holds_shared)
+        self.0.fact(NodeMark::Nests, |items| items.iter().any(HoldsShared::holds_shared))
     }
 }
 
@@ -609,14 +960,14 @@ impl<T: PartialEq + HoldsShared> PartialEq for Shared<T> {
             return false;
         }
         if !self.nests() && !other.nests() {
-            return **self.0 == **other.0;
+            return self.0.items == other.0.items;
         }
         let pair = (self.addr(), other.addr());
         shared_walk::within(shared_walk::Kind::Eq, |t| {
             if t.equal.borrow().contains(&pair) {
                 return true;
             }
-            let eq = with_stack_headroom(|| **self.0 == **other.0);
+            let eq = with_stack_headroom(|| self.0.items == other.0.items);
             if eq {
                 t.equal.borrow_mut().insert(pair);
             }
@@ -655,7 +1006,7 @@ impl<T: Serialize + HoldsShared> Serialize for Shared<T> {
             if let Some(n) = t.written.borrow().get(&self.addr()) {
                 return s.serialize_newtype_variant("SharedWire", 1, "Ref", n);
             }
-            let out = with_stack_headroom(|| s.serialize_newtype_variant("SharedWire", 0, "Def", &**self.0))?;
+            let out = with_stack_headroom(|| s.serialize_newtype_variant("SharedWire", 0, "Def", &self.0.items))?;
             let mut written = t.written.borrow_mut();
             let n = written.len() as u32;
             written.insert(self.addr(), n);
@@ -668,7 +1019,7 @@ impl<'de, T: serde::Deserialize<'de> + Send + Sync + 'static> serde::Deserialize
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         shared_walk::within(shared_walk::Kind::De, |t| match with_stack_headroom(|| SharedWire::<T>::deserialize(d))? {
             SharedWire::Def(v) => {
-                let arc = std::sync::Arc::new(v);
+                let arc = std::sync::Arc::new(SharedList::fresh(v));
                 t.read.borrow_mut().push(arc.clone());
                 Ok(Shared::of(arc))
             }
@@ -676,7 +1027,7 @@ impl<'de, T: serde::Deserialize<'de> + Send + Sync + 'static> serde::Deserialize
                 .read
                 .borrow()
                 .get(n as usize)
-                .and_then(|a| a.clone().downcast::<Vec<T>>().ok())
+                .and_then(|a| a.clone().downcast::<SharedList<T>>().ok())
                 .map(Shared::of)
                 .ok_or_else(|| serde::de::Error::custom("a shared list referred to before it was written")),
         })
@@ -931,6 +1282,12 @@ pub enum InferredType {
     /// (`docs/adr/sequence-types.md` §Proven and hoped-for slots). Kept at
     /// the END for bincode variant-index stability.
     Hopefully(Box<InferredType>),
+    /// The right side of a slot write, typed only when a read opens the
+    /// slot (`docs/adr/lazy-right-sides.md`): the write's expression under
+    /// the binders of the query that laid it. Never leaves the registry:
+    /// every answer it hands out is forced (`ReducerRegistry::query`). Kept
+    /// at the END for bincode variant-index stability.
+    Lazy(Box<crate::model::witnesses::LazyRhs>),
 }
 
 /// Which builtin minted a [`InferredType::RefTagOf`] — what its string can
@@ -1516,27 +1873,6 @@ impl InferredType {
         });
     }
 
-    /// This value joined with an arm the join can't see. The seen arm keeps
-    /// what it says about the value's kind (the author wrote it as the
-    /// value they expect), but a literal shape's keys and length are
-    /// complete only for the literal: the unseen arm may hold any keys or
-    /// values, so every shape in the value opens.
-    pub fn joined_with_unseen(self) -> Self {
-        let opened = self.rewrite(&mut |_| None, &mut |t| match t {
-            InferredType::HashWithKeys { keys, rest: None, form } => {
-                Some(InferredType::HashWithKeys { keys: keys.clone(), rest: Some(KeyRest::unknown()), form: *form })
-            }
-            InferredType::Sequence(seq) if seq.is_exact() => Some(InferredType::Sequence(Seq::new(
-                seq.slots().to_vec(),
-                vec![Held::new(InferredType::Unknown)],
-                Vec::new(),
-                seq.form,
-            ))),
-            _ => None,
-        });
-        opened.unwrap_or(self)
-    }
-
     /// Extract the class name if this is an object type
     /// (ClassName, FirstParam, or Parametric — the latter
     /// delegates to the flavor's `class_name()`). For the row
@@ -1563,6 +1899,29 @@ impl InferredType {
             Some(t) => std::slice::from_ref(t),
             None => &[],
         }
+    }
+
+    /// Whether a receiver holding this may be a value nothing types: open,
+    /// or with an arm that is.
+    pub fn receiver_is_open(&self) -> bool {
+        match self.defined_part() {
+            Some(InferredType::Open(_) | InferredType::Unknown) => true,
+            Some(InferredType::Union(arms)) => arms.iter().any(|a| matches!(a, InferredType::Open(_) | InferredType::Unknown)),
+            Some(_) | None => false,
+        }
+    }
+
+    /// Whether a method called on this may dispatch to a class nothing
+    /// here names: the receiver may be untyped, or a bare `HashRef` /
+    /// `ArrayRef` / `CodeRef`, which says what the referent is and never
+    /// that it is unblessed (a use as a hash takes a blessed hash). A
+    /// literal's shape (`{..}`, `[..]`) is known unblessed.
+    pub fn dispatches_open(&self) -> bool {
+        self.is_open()
+            || self.receiver_is_open()
+            || self.receiver_arms().iter().any(|a| {
+                matches!(a.without_hope(), InferredType::HashRef | InferredType::ArrayRef | InferredType::CodeRef { return_edge: None })
+            })
     }
 
     /// The value once it is defined: an `Optional<T>`'s `T` (however
@@ -1594,12 +1953,53 @@ impl InferredType {
         matches!(self, InferredType::Never)
     }
 
+    /// A container that needs a part which never has a value: a key proven
+    /// present, or a list slot outside its repeated group, holding `Never`
+    /// or such a container. None is ever built (composites are strict, as
+    /// the solver's are, `graph.rs` `Arm::strict_slots`), so a join drops
+    /// it as it drops `Never`. A slot that may be missing, a key past the
+    /// named ones and a repeated group may hold nothing.
+    pub fn holds_never_part(&self) -> bool {
+        self.never_part().is_some()
+    }
+
+    /// The `Never` a container that holds a never part holds
+    /// ([`Self::holds_never_part`]). As deep as the value, so each level
+    /// grows the stack it needs.
+    fn never_part(&self) -> Option<&InferredType> {
+        with_stack_headroom(|| self.never_part_here())
+    }
+
+    fn never_part_here(&self) -> Option<&InferredType> {
+        fn strict(h: &Held) -> Option<&InferredType> {
+            if h.is_hoped() {
+                return None;
+            }
+            match h.term() {
+                t if t.is_never() => Some(t),
+                t => t.never_part(),
+            }
+        }
+        match self {
+            InferredType::HashWithKeys { keys, .. } => keys.iter().find_map(|(_, v)| v.as_ref().and_then(strict)),
+            InferredType::Sequence(s) => s.prefix().iter().chain(s.suffix()).find_map(strict),
+            InferredType::Union(arms) => {
+                let mut never = None;
+                for a in arms.iter() {
+                    never = Some(a.never_part()?);
+                }
+                never
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the value is known to be possibly undef: an `Optional` or
     /// `Undef` itself. `Unknown` says nothing either way, and neither does an
     /// open union: an undef arm beside one nothing names says only that the
     /// value may be absent, never what it is.
     pub fn may_be_undef(&self) -> bool {
-        matches!(self, InferredType::Optional(_) | InferredType::Undef)
+        matches!(self.without_hope(), InferredType::Optional(_) | InferredType::Undef)
     }
 
     /// Whether a `defined` test says something of this value: it may be
@@ -1608,20 +2008,27 @@ impl InferredType {
         self.may_be_undef() || matches!(self, InferredType::Hopefully(_))
     }
 
-    /// `t` as a slot not proven present holds it ([`InferredType::Hopefully`]):
-    /// nothing to mark on a value nothing names or one already undef-able
-    /// (`Optional` says more), and the mark goes inside an open union's
-    /// known part, the way an `Optional` does.
+    /// `t` as a slot not proven present holds it ([`InferredType::Hopefully`]).
+    /// Absence is its own fact beside every other (`docs/adr/order-free-solver.md`
+    /// §The lattice): the mark goes outermost, over an open value, an undef
+    /// one and `Unknown` alike, so neither `…` nor `Optional` swallows it.
     pub fn hoped(t: InferredType) -> InferredType {
         match t {
-            InferredType::Unknown
-            | InferredType::Never
-            | InferredType::Undef
-            | InferredType::Optional(_)
-            | InferredType::Hopefully(_)
-            | InferredType::Pending { .. } => t,
-            InferredType::Open(known) => InferredType::Open(Box::new(InferredType::hoped(*known))),
+            // TODO(hoped-hold): a hold of a frame keeps no mark of its own
+            // yet; `close_pass` reads `Hopefully(Pending)` as no hold. The
+            // mark belongs on the hold (Lean review of the solver port, item 8).
+            InferredType::Never | InferredType::Hopefully(_) | InferredType::Pending { .. } => t,
             t => InferredType::Hopefully(Box::new(t)),
+        }
+    }
+
+    /// The value with its absence mark taken off, and whether it had one:
+    /// the one place the join reads absence, so it joins the rest and puts
+    /// the mark back once.
+    fn split_absence(&self) -> (bool, &InferredType) {
+        match self {
+            InferredType::Hopefully(inner) => (true, inner),
+            t => (false, t),
         }
     }
 
@@ -1637,7 +2044,11 @@ impl InferredType {
     /// Whether some path holds a value nothing could name (`X | …`): the
     /// known arms are possibilities, never the whole story.
     pub fn is_open(&self) -> bool {
-        matches!(self, InferredType::Open(_))
+        match self {
+            InferredType::Open(_) => true,
+            InferredType::Hopefully(inner) => inner.is_open(),
+            _ => false,
+        }
     }
 
     /// `f` over each value a receiver may be (`receiver_arms`), joined
@@ -1698,6 +2109,18 @@ impl InferredType {
     /// the distinction is for future diagnostics.
     /// Hash-shaped rep, regardless of key knowledge — the predicate
     /// every "is this a hashref" gate asks instead of `== HashRef`.
+    /// A hash nothing is known of: `HashRef`, or a shape with no keys whose
+    /// rest takes any key to any value.
+    pub fn is_any_hash(&self) -> bool {
+        match self {
+            InferredType::HashRef => true,
+            InferredType::HashWithKeys { keys, rest: Some(r), .. } => {
+                keys.is_empty() && !r.key.is_hoped() && !r.value.is_hoped() && *r.key.term() == InferredType::Unknown && *r.value.term() == InferredType::Unknown
+            }
+            _ => false,
+        }
+    }
+
     pub fn is_hash_shaped(&self) -> bool {
         matches!(
             self,
@@ -1738,17 +2161,20 @@ impl InferredType {
     }
 
     /// What `->{key}` reads off this value: `None` for a value that is no
-    /// keyed shape or has no such key, `Some(None)` for a key nothing types.
-    /// A key the shape does not name reads its rest's value, hoped for; a
-    /// key read through a shape that may be absent is hoped for too.
+    /// keyed shape, `Some(None)` for a key nothing types. A key the shape
+    /// does not name reads its rest's value, hoped for; a key a closed shape
+    /// lacks is absent, which reads `undef` (as the solver reads it); a key
+    /// read through a shape that may be absent is hoped for too.
     pub fn key_value(&self, key: &str) -> Option<Option<InferredType>> {
         match self {
             InferredType::HashWithKeys { keys, rest, .. } => match keys.iter().find(|(k, _)| k == key) {
                 Some((_, t)) => Some(t.as_ref().map(|s| s.open().into_owned())),
-                None => rest
-                    .as_ref()
-                    .filter(|r| !matches!(*r.value.open(), InferredType::Unknown))
-                    .map(|r| Some(InferredType::hoped(r.value.open().into_owned()))),
+                None => match rest {
+                    None => Some(Some(InferredType::Undef)),
+                    // A rest nothing types holds the key untyped.
+                    Some(r) => Some((!matches!(*r.value.open(), InferredType::Unknown))
+                        .then(|| InferredType::hoped(r.value.open().into_owned()))),
+                },
             },
             InferredType::Hopefully(inner) => inner.key_value(key).map(|v| v.map(InferredType::hoped)),
             _ => None,
@@ -1778,6 +2204,30 @@ impl InferredType {
             other if other.class_name().is_some() || other.as_parametric().is_some() => Some(other),
             _ => None,
         }
+    }
+
+    /// The object a constructor makes when handed this one value as the
+    /// class to make it in (`bless {}, ref $self`): a class name string or
+    /// an object stands for its class ([`Self::into_invocant`]); any other
+    /// string names a class nothing here knows, so builds no value named.
+    /// The string `ref` / `reftype` / `blessed` makes of this value at
+    /// `site`: it spells the class where the defined part is exactly one
+    /// class (its marks ride along, so `(ref $self)->new` builds on the
+    /// class the call was made on), else it is a bare tag. An operand with
+    /// no value makes none.
+    pub fn ref_tag(&self, via: RefTagFn, site: Span, subject: Option<String>) -> InferredType {
+        if matches!(self, InferredType::Never) {
+            return self.clone();
+        }
+        let names = match self.so_far().receiver_arms() {
+            [one] => one.class_name().map(|c| Box::new(InferredType::branded(InferredType::ClassName(c.to_string()), one.class_marks()))),
+            _ => None,
+        };
+        InferredType::RefTagOf { subject, site, via, of: None, names }
+    }
+
+    pub fn new_object(self) -> Option<InferredType> {
+        Some(self.into_invocant()).filter(|t| !t.is_string()).and_then(InferredType::constructed)
     }
 
     pub fn branded(base: InferredType, marks: Vec<Mark>) -> InferredType {
@@ -1816,6 +2266,9 @@ impl InferredType {
     pub fn marks(&self) -> &[Mark] {
         match self {
             InferredType::Branded { marks, .. } => marks,
+            // a value that may also be one nothing types carries the marks
+            // of the instance it names (`Route<controller=x>|…`)
+            InferredType::Open(known) => known.marks(),
             _ => &[],
         }
     }
@@ -1925,7 +2378,7 @@ impl InferredType {
     /// Whether the value is, or holds, a method's own invocant: a value
     /// that stands for whatever object the method is called on.
     pub fn names_invocant(&self) -> bool {
-        self.any_node(&mut |t| matches!(t, InferredType::FirstParam { .. }))
+        self.holds_mark(NodeMark::Invocant)
     }
 
     /// The value with each invocant it holds replaced by what `f` says a
@@ -1998,7 +2451,7 @@ impl InferredType {
     /// verdicts that need a CONFIDENT type ask this instead of matching the
     /// variant, so "no information" is spelled once.
     pub fn is_known(&self) -> bool {
-        !matches!(self, InferredType::Unknown)
+        !matches!(self.without_hope(), InferredType::Unknown)
     }
 
     /// A closed hash shape that has no `key`: its known keys, which a read
@@ -2049,6 +2502,9 @@ impl InferredType {
             // Several shapes the value may be are structure too: a write
             // that grew each of them is a different value, and wins as latest.
             (a @ InferredType::Union(_), b @ InferredType::Union(_)) => a == b,
+            // A name is a value of its own: a write over a pass (an aux
+            // unknown) is not the pass, and wins as latest.
+            (a @ InferredType::Pending { .. }, b @ InferredType::Pending { .. }) => a == b,
             // Identity dominates rep: a blessed object accessed as
             // `$self->{field}` / `$self->[i]` / `$self->()` reveals its
             // internal REPRESENTATION, it does not narrow the object's TYPE
@@ -2135,9 +2591,6 @@ pub const UNION_WIDTH_CAP: usize = 4;
 /// Closed so a new rule makes every language decide whether it holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Subsumption {
-    /// An object absorbs a hash shape: the object IS the hash (Perl's
-    /// blessed hashref, read by `$obj->{k}`).
-    ObjectAbsorbsHash,
     /// `Bool` folds into `Numeric`: truth is a number (Perl's `1`/`''`,
     /// Python's `bool <: int`, C++ integral promotion).
     BoolIntoNumeric,
@@ -2266,7 +2719,7 @@ pub fn fit(value: &InferredType, bound: &InferredType, order: &dyn TypeOrder) ->
         return Fit::Undecided;
     }
     let top = join(bound, bound, order);
-    let within = |v: &InferredType| join(v, bound, order) == top;
+    let within = |v: &InferredType| join(v, bound, order) == top || refines(v, bound, order);
     if within(value) || refines(value, bound, order) {
         return Fit::Yes;
     }
@@ -2294,6 +2747,9 @@ fn refines(value: &InferredType, bound: &InferredType, order: &dyn TypeOrder) ->
     // Every key or index of a declared container is one it may lack.
     let fits = |v: &InferredType, b: &InferredType| fit(v.without_hope(), b.without_hope(), order) == Fit::Yes;
     match (value, bound) {
+        // Absence is its own fact: a hoped value under a hoped bound fits
+        // as what each holds.
+        (InferredType::Hopefully(v), InferredType::Hopefully(b)) => refines(v, b, order) || fits(v, b),
         (InferredType::HashWithKeys { keys, rest, form }, InferredType::HashWithKeys { keys: bk, rest: Some(br), form: bf })
             if bk.is_empty() && form == bf =>
         {
@@ -2307,6 +2763,11 @@ fn refines(value: &InferredType, bound: &InferredType, order: &dyn TypeOrder) ->
             let elem = b.rest()[0].open();
             s.slots().iter().all(|v| fits(&v.open(), &elem))
         }
+        // A shaped hash is a hash: it sits under a bare `HashRef` though the
+        // join keeps it beside one (its keys stay readable). So is a list
+        // where every list is a map.
+        (InferredType::HashWithKeys { .. }, InferredType::HashRef) => true,
+        (InferredType::Sequence(_) | InferredType::ArrayRef, InferredType::HashRef) => order.holds(Subsumption::ListIntoMap),
         // An instance of the class a generic bound names, its arguments
         // unwritten, is one of the bound's.
         (v, InferredType::Parametric(ParametricType::Instance { base, .. }))
@@ -2358,6 +2819,13 @@ fn join_exact(
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening),
 ) -> InferredType {
+    // A container holding a never part is never (`holds_never_part`).
+    match (a.never_part(), b.never_part()) {
+        (Some(never), Some(_)) => return never.clone(),
+        (Some(_), None) => return b.clone(),
+        (None, Some(_)) => return a.clone(),
+        (None, None) => {}
+    }
     if a == b {
         return a.clone();
     }
@@ -2366,6 +2834,10 @@ fn join_exact(
     }
     if b.is_never() {
         return a.clone();
+    }
+    let ((ha, a), (hb, b)) = (a.split_absence(), b.split_absence());
+    if ha || hb {
+        return InferredType::hoped(join_exact(a, b, order, trace));
     }
     join_arms(a, b, order, trace)
 }
@@ -2571,7 +3043,8 @@ impl InferredType {
                 *absent = (*absent).max(Absence::Unproven);
                 inner.collect_arms(arms, absent, open);
             }
-            InferredType::Union(us) => arms.extend(us.iter().cloned()),
+            InferredType::Union(us) => arms.extend(us.iter().filter(|a| !a.holds_never_part()).cloned()),
+            t if t.holds_never_part() => {}
             t => arms.push(t.clone()),
         }
     }
@@ -2608,8 +3081,13 @@ fn insert_arm(
 /// How many arms count against [`UNION_WIDTH_CAP`]. An arm that is the
 /// value's own name (a pass's seed, a callable's cycle on itself) is no arm
 /// of its own once the pass closes: it adds no width.
+/// Each list form counts once (its lists merge only past the cap, L8).
 fn width(arms: &[InferredType]) -> usize {
-    arms.iter().filter(|t| !t.is_pending()).count()
+    let forms = [ListForm::Ref, ListForm::Values]
+        .iter()
+        .filter(|f| arms.iter().any(|t| matches!(t, InferredType::Sequence(s) if s.form == **f)))
+        .count();
+    forms + arms.iter().filter(|t| !t.is_pending() && !matches!(t, InferredType::Sequence(_))).count()
 }
 
 /// The canonical type over `arms` (none a union, `Optional`, `Hopefully`,
@@ -2627,7 +3105,7 @@ fn from_arms(
     for t in arms {
         insert_arm(&mut out, t, order, trace);
     }
-    if width(&out) > UNION_WIDTH_CAP {
+    if over_cap(&out) {
         ONE_JOIN.with(|(_, wide)| wide.set(true));
     }
     out.sort();
@@ -2644,43 +3122,35 @@ fn from_arms(
     }
 }
 
-/// Arms past [`UNION_WIDTH_CAP`], widened: their classes to the one class
-/// above them all, then their lists merged, then `Unknown`.
+/// Arms past [`UNION_WIDTH_CAP`], widened: the lists of a form merged once there are more than the
+/// cap of them, and only those; `Unknown` once the kinds (each list form
+/// counting once, [`width`]) pass the cap. Exact lists of two lengths sit
+/// under nothing but lists of their length or an open list, so a bigger
+/// value has at least as many or is already merged: monotone (L8). No
+/// class widens to an ancestor: the pick is monotone only where the class
+/// graph is a tree, and it arrives late from the index.
 fn capped(
     mut out: Vec<InferredType>,
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening),
 ) -> InferredType {
     if width(&out) > UNION_WIDTH_CAP {
-        let classes: Vec<&str> = out.iter().filter_map(|t| t.class_name()).collect();
-        if let Some(common) = (classes.len() > 1).then(|| order.common_class(&classes)).flatten() {
-            trace(&|| {
-                let mut members = out.clone();
-                members.sort();
-                Widening::CommonClass { members, to: common.clone() }
-            });
-            out.retain(|t| t.class_name().is_none());
-            insert_arm(&mut out, InferredType::ClassName(common), order, trace);
-        }
-    }
-    if width(&out) > UNION_WIDTH_CAP {
-        merge_sequence_arms(&mut out, order, trace);
-        out = std::mem::take(&mut out)
-            .into_iter()
-            .fold(Vec::new(), |mut acc, t| {
-                insert_arm(&mut acc, t, order, trace);
-                acc
-            });
-    }
-    out.sort();
-    if width(&out) > UNION_WIDTH_CAP {
+        out.sort();
         trace(&|| Widening::Top { members: out.clone() });
         return InferredType::Unknown;
     }
+    merge_sequence_arms(&mut out, order, trace);
+    out.sort();
     match out.len() {
         1 => out.pop().expect("one arm"),
         _ => InferredType::Union(UnionArms(out)),
     }
+}
+
+/// More arms than [`UNION_WIDTH_CAP`], counting each list: a value
+/// [`capped`] has work to do on.
+fn over_cap(arms: &[InferredType]) -> bool {
+    arms.iter().filter(|t| !t.is_pending()).count() > UNION_WIDTH_CAP
 }
 
 thread_local! {
@@ -2698,8 +3168,13 @@ impl InferredType {
         use InferredType as T;
         let trace = std::cell::RefCell::new(trace);
         let narrow = self.rewrite(&mut |_| None, &mut |t| match t {
-            T::Union(arms) if width(arms) > UNION_WIDTH_CAP => {
+            T::Union(arms) if over_cap(arms) => {
                 let capped = capped(arms.to_vec(), order, &mut **trace.borrow_mut());
+                // Within the cap as it stands (more lists than kinds, none
+                // past the cap of its form): its arms widen on their own.
+                if matches!(&capped, T::Union(c) if c.0 == arms.0) {
+                    return None;
+                }
                 // Lists merged here hold joins of their own. Widening them
                 // can meet this very value again (a recursion read back over
                 // the union it was merged from), and from there it would
@@ -2719,8 +3194,9 @@ impl InferredType {
                 let _pop = Pop;
                 Some(capped.widened(order, &mut **trace.borrow_mut()))
             }
-            // Nothing names the value now, so nothing says it may be absent.
-            T::Optional(t) | T::Open(t) | T::Hopefully(t) if **t == T::Unknown => Some(T::Unknown),
+            // `Unknown` swallows undef and `…`, never absence: a value
+            // nothing names may still be missing (`hoped`).
+            T::Optional(t) | T::Open(t) if **t == T::Unknown => Some(T::Unknown),
             // A list whose every slot was cut to `Unknown` is an array
             // nothing is known of.
             T::Sequence(seq) if seq.is_any_array() => Some(T::ArrayRef),
@@ -2754,8 +3230,7 @@ fn merge_sequence_arms(
             _ => true,
         });
         match seqs.len() {
-            0 => {}
-            1 => out.extend(seqs),
+            n if n <= UNION_WIDTH_CAP => out.extend(seqs),
             _ => {
                 seqs.sort();
                 let refs: Vec<&Seq> = seqs
@@ -2780,8 +3255,6 @@ fn merge_sequence_arms(
 /// has one:
 /// - equal → that type
 /// - a class and one of its ancestors → the ancestor
-/// - an object over a hash shape → the object, where the language declares
-///   [`Subsumption::ObjectAbsorbsHash`]
 /// - two keyed hashes → every key either holds, sorted by key so the join
 ///   is commutative and its bytes don't depend on arm order; each key's
 ///   values [`join`]ed. Other hash shapes → `HashRef`
@@ -2819,12 +3292,9 @@ fn join_precise(
         (Some(x), Some(y)) if order.isa(x, y) => return Some(b.clone()),
         (Some(x), Some(y)) if order.isa(y, x) => return Some(a.clone()),
         (Some(_), Some(_)) => return None,
-        (Some(_), None) if b.is_hash_shaped() && order.holds(Subsumption::ObjectAbsorbsHash) => {
-            return Some(a.clone())
-        }
-        (None, Some(_)) if a.is_hash_shaped() && order.holds(Subsumption::ObjectAbsorbsHash) => {
-            return Some(b.clone())
-        }
+        // An object and a hash overlap without either holding the other: an
+        // object may be no hash (`bless [], C`, a core `class`), and a bare
+        // `HashRef` may be blessed into any class. Two arms.
         (Some(_), None) | (None, Some(_)) => return None,
         (None, None) => {}
     }
@@ -2893,7 +3363,12 @@ fn join_precise(
                 form: *form,
             })
         }
-        _ if a.is_hash_shaped() && b.is_hash_shaped() => Some(T::HashRef),
+        // `HashRef` beside a shaped hash: the shape's keys stay readable,
+        // the bare hash's part answers anything.
+        // A shape with no keys whose rest takes anything is `HashRef`, spelled
+        // the other way.
+        (T::HashRef, h) | (h, T::HashRef) if h.is_any_hash() => Some(T::HashRef),
+        (T::HashRef, T::HashWithKeys { .. }) | (T::HashWithKeys { .. }, T::HashRef) => None,
         // Tuples of two lengths stay arms with their lengths intact
         // (`(A, B) | (A, B, C)`); past the union cap [`from_arms`] merges
         // them. A list of no known length takes in every list it meets,
@@ -2980,30 +3455,51 @@ fn join_keys(
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening),
 ) -> SharedKeys {
-    let held = |v: &Option<Held>| v.clone().unwrap_or_else(|| Held::raw(InferredType::Unknown));
+    // Borrowed, never copied: a slot's term is boxed, and a copy per key
+    // per join was most of a join's cost.
+    let unknown = Held::raw(InferredType::Unknown);
+    fn slot_or<'a>(v: &'a Option<Held>, unknown: &'a Held) -> &'a Held {
+        v.as_ref().unwrap_or(unknown)
+    }
     // On the slot, so a placeholder of the graph settling a recursion
     // carries the mark too.
     let one_sided = |v: &Option<Held>,
                      other_rest: Option<&KeyRest>,
                      trace: &mut dyn FnMut(&dyn Fn() -> Widening)| {
-        let v = held(v);
+        let v = slot_or(v, &unknown);
         match other_rest {
-            Some(r) => super::recursion::join_slots(&v, &r.value, order, trace),
-            None => v,
+            Some(r) => super::recursion::join_slots(v, &r.value, order, trace),
+            None => v.clone(),
         }
         .hoped(true)
     };
+    // Both sides hold their keys in `key_order`: one walk over the two
+    // gives every key once, already in order.
     let mut keys: Vec<(String, Option<Held>)> = Vec::with_capacity(ka.len().max(kb.len()));
-    for (k, va) in ka.iter() {
-        let joined = match kb.place(k) {
-            Ok(i) => super::recursion::join_slots(&held(va), &held(&kb[i].1), order, trace),
-            Err(_) => one_sided(va, rb, trace),
+    let (mut i, mut j) = (0, 0);
+    while i < ka.len() || j < kb.len() {
+        let side = match (ka.get(i), kb.get(j)) {
+            (Some((x, _)), Some((y, _))) => key_order(x, y),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, _) => std::cmp::Ordering::Greater,
         };
-        keys.push((k.clone(), Some(joined)));
-    }
-    for (k, vb) in kb.iter() {
-        if ka.place(k).is_err() {
-            keys.push((k.clone(), Some(one_sided(vb, ra, trace))));
+        match side {
+            std::cmp::Ordering::Equal => {
+                let ((k, va), (_, vb)) = (&ka[i], &kb[j]);
+                keys.push((k.clone(), Some(super::recursion::join_slots(slot_or(va, &unknown), slot_or(vb, &unknown), order, trace))));
+                i += 1;
+                j += 1;
+            }
+            std::cmp::Ordering::Less => {
+                let (k, va) = &ka[i];
+                keys.push((k.clone(), Some(one_sided(va, rb, trace))));
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                let (k, vb) = &kb[j];
+                keys.push((k.clone(), Some(one_sided(vb, ra, trace))));
+                j += 1;
+            }
         }
     }
     SharedKeys::in_order(keys)
@@ -3013,23 +3509,6 @@ fn join_keys(
 /// with no value says.
 fn untyped(slot: &Held) -> bool {
     !slot.is_hoped() && *slot.term() == InferredType::Unknown
-}
-
-/// The layout [`merge_seqs`] gives `seqs` (prefix, rest group and suffix
-/// lengths, `Seq::layout`), and whether the rest merges group slot by
-/// group slot. Read off the sides' layouts alone.
-fn merged_layout(seqs: &[&Seq]) -> ((usize, usize, usize), bool) {
-    let n0 = seqs[0].slots().len();
-    if seqs.iter().all(|s| s.is_exact() && s.slots().len() == n0) {
-        return ((n0, 0, 0), false);
-    }
-    let p = seqs.iter().map(|s| s.prefix().len()).min().unwrap_or(0);
-    let x = seqs.iter().map(|s| s.suffix().len()).min().unwrap_or(0);
-    let mut holding = seqs.iter().filter(|s| s.slots().len() > p + x);
-    let group = holding.clone().next().map_or(0, |s| s.rest().len());
-    let groupwise = group > 0
-        && holding.all(|s| s.rest().len() == group && s.prefix().len() == p && s.suffix().len() == x);
-    ((p, if groupwise { group } else { 1 }, x), groupwise)
 }
 
 /// Arms that are all lists of one form, merged structurally at once
@@ -3091,14 +3570,15 @@ impl TypeOrder for LoopHead<'_> {
 /// order-free in its inputs, so a fold over arms answers the same in any
 /// order.
 ///
-/// - exact tuples of one length merge slot by slot;
-/// - otherwise the common prefix and the common suffix merge slot by slot,
-///   and everything between (a longer side's extra slots, every rest) is the
-///   rest: group slot by group slot where every side holding anything there
-///   is a rest of one group size over the same prefix and suffix, else one
-///   slot joining all of it;
-/// - a rest of one unknown slot and nothing else is `ArrayRef`, the one
-///   spelling of an array nothing is known about.
+/// Exact tuples of one length merge slot by slot. Otherwise the merge is the
+/// least list of the open family holding every side (the solver's L7, Lean
+/// Lists5.lean `lj_least`): the prefix is the shortest prefix; the repeated
+/// group's length is the gcd of every side's group length and every side's
+/// overhang past that prefix; group slot `k` joins every position `i` past
+/// the prefix with `(i - p) mod g = k`, an open side's taken over its
+/// overhang and one lap of its group, which covers it. A rest of one unknown
+/// slot and nothing else is `ArrayRef`, the one spelling of an array nothing
+/// is known about.
 ///
 /// The sides share one [`ListForm`]; the join never merges two forms.
 pub(super) fn merge_seqs(
@@ -3115,45 +3595,33 @@ pub(super) fn merge_seqs(
             super::recursion::join_slots(&acc, s, order, trace)
         })
     };
-    let ((p, group, x), groupwise) = merged_layout(seqs);
-    if group == 0 {
-        let slots: Vec<Held> = (0..p)
-            .map(|i| fold(&mut seqs.iter().map(|s| &s.slots()[i]), trace))
-            .collect();
-        return InferredType::Sequence(Seq::tuple(SharedSeq::new(slots), form));
-    }
-    fn middle<'s>(s: &'s Seq, p: usize, x: usize) -> &'s [Held] {
-        &s.slots()[p..s.slots().len() - x]
-    }
-    let holding: Vec<&Seq> = seqs
+    // (slots, prefix length, group length); an open list holds no suffix
+    // (`Seq::new`), so its slots are its prefix and one lap of its group.
+    let sides: Vec<(&[Held], usize, usize)> = seqs
         .iter()
-        .copied()
-        .filter(|s| !middle(s, p, x).is_empty())
+        .map(|s| {
+            let slots: &[Held] = &s.slots()[..];
+            if s.is_exact() { (slots, slots.len(), 0) } else { (slots, s.prefix().len(), slots.len() - s.prefix().len()) }
+        })
         .collect();
-    let prefix: Vec<Held> = (0..p)
-        .map(|i| fold(&mut seqs.iter().map(|s| &s.slots()[i]), trace))
-        .collect();
-    let rest: Vec<Held> = if groupwise {
-        (0..group)
-            .map(|i| fold(&mut holding.iter().map(|s| &middle(s, p, x)[i]), trace))
-            .collect()
-    } else {
-        vec![fold(
-            &mut holding.iter().flat_map(|s| middle(s, p, x).iter()),
-            trace,
-        )]
-    };
-    let suffix: Vec<Held> = (0..x)
-        .map(|j| {
-            fold(
-                &mut seqs.iter().map(|s| &s.slots()[s.slots().len() - x + j]),
-                trace,
-            )
+    fn gcd(a: usize, b: usize) -> usize {
+        if b == 0 { a } else { gcd(b, a % b) }
+    }
+    let p = sides.iter().map(|s| s.1).min().unwrap_or(0);
+    let g = sides.iter().fold(0, |acc, s| gcd(gcd(acc, s.2), s.1 - p));
+    let prefix: Vec<Held> = (0..p).map(|i| fold(&mut sides.iter().map(|s| &s.0[i]), trace)).collect();
+    if g == 0 {
+        return InferredType::Sequence(Seq::tuple(SharedSeq::new(prefix), form));
+    }
+    let rest: Vec<Held> = (0..g)
+        .map(|k| {
+            let mut parts = sides.iter().flat_map(|&(slots, _, _)| (p..slots.len()).filter(move |i| (i - p) % g == k).map(move |i| &slots[i]));
+            fold(&mut parts, trace)
         })
         .collect();
     // `ArrayRef` is a reference to a list of anything; a list of values
     // read nowhere is still values, never a reference to them.
-    let merged = Seq::new(prefix, rest, suffix, form);
+    let merged = Seq::new(prefix, rest, Vec::new(), form);
     if merged.is_any_array() {
         return InferredType::ArrayRef;
     }
@@ -3188,9 +3656,16 @@ struct Rewrite<'f> {
     /// By the shared list a node holds: each node met holding it (a node is
     /// more than its list, so the node is the key's second half) and what it
     /// rewrote to.
-    done: std::collections::HashMap<usize, Vec<(InferredType, Option<InferredType>)>, crate::model::witnesses::FixedState>,
+    /// Keyed by whether the node stood inside a recursion's defs, where
+    /// its unions are gathered, not joined (`in_defs`).
+    done: std::collections::HashMap<(usize, bool), Vec<(InferredType, Option<InferredType>)>, crate::model::witnesses::FixedState>,
     /// Each recursion rewritten, by its defs: what each def is now.
     recursions: std::collections::HashMap<usize, Option<Vec<InferredType>>, crate::model::witnesses::FixedState>,
+    /// How many recursions' defs the rewrite stands inside: a def's arms
+    /// may hold its back-references, free there, which no join outside the
+    /// recursion's graph can read, so they are gathered as they are and
+    /// the defs settled again whole (`recanon`).
+    in_defs: u32,
 }
 
 impl Held {
@@ -3201,7 +3676,10 @@ impl Held {
                 if !rw.recursions.contains_key(&defs.addr()) {
                     // Shapes the rewrite made alike are one shape, so the
                     // recursion is settled again.
-                    let now = rewrite_all(defs, rw).map(|defs| super::recursion::recanon(&Shared::new(defs), r));
+                    rw.in_defs += 1;
+                    let now = rewrite_all(defs, rw);
+                    rw.in_defs -= 1;
+                    let now = now.map(|defs| super::recursion::recanon(&Shared::new(defs), r));
                     rw.recursions.insert(defs.addr(), now);
                 }
                 let hoped = self.hoped;
@@ -3226,6 +3704,24 @@ impl Held {
             t => t.any_node_in(f, seen),
         }
     }
+
+    fn any_node_marked_in(
+        &self,
+        m: NodeMark,
+        f: &mut dyn FnMut(&InferredType) -> bool,
+        seen: &mut std::collections::HashSet<usize, crate::model::witnesses::FixedState>,
+    ) -> bool {
+        match self.term() {
+            t @ InferredType::Rec(r) => {
+                f(t) || r.defs().holds_mark(m) && seen.insert(r.defs().addr()) && r.defs().iter().any(|d| d.any_node_marked_in(m, f, seen))
+            }
+            t => t.any_node_marked_in(m, f, seen),
+        }
+    }
+
+    fn holds_mark(&self, m: NodeMark) -> bool {
+        self.any_node_marked_in(m, &mut |t| t.is_mark(m), &mut Default::default())
+    }
 }
 
 impl InferredType {
@@ -3236,7 +3732,7 @@ impl InferredType {
         pre: &mut dyn FnMut(&InferredType) -> Option<InferredType>,
         post: &mut dyn FnMut(&InferredType) -> Option<InferredType>,
     ) -> Option<InferredType> {
-        self.rewrite_in(&mut Rewrite { pre, post, done: Default::default(), recursions: Default::default() })
+        self.rewrite_in(&mut Rewrite { pre, post, done: Default::default(), recursions: Default::default(), in_defs: 0 })
     }
 
     fn rewrite_in(&self, rw: &mut Rewrite) -> Option<InferredType> {
@@ -3266,7 +3762,8 @@ impl InferredType {
             T::HashWithKeys { keys, .. } if keys.nests() => Some(keys.addr()),
             T::Sequence(seq) if seq.slots().nests() => Some(seq.slots().addr()),
             _ => None,
-        };
+        }
+        .map(|k| (k, rw.in_defs > 0));
         if let Some(done) = shared.and_then(|k| rw.done.get(&k)).and_then(|met| met.iter().find(|(node, _)| node == self)) {
             return done.1.clone();
         }
@@ -3295,9 +3792,21 @@ impl InferredType {
                 rewrite_all(args, rw).map(|args| T::Parametric(ParametricType::Instance { base: base.clone(), args }))
             }
             // Two arms the rewrite made alike are one arm.
-            T::Union(arms) => rewrite_all(arms, rw).map(|arms| join_all(&arms, &Unordered).unwrap_or(InferredType::Unknown)),
-            T::Optional(t) => t.rewrite_in(rw).map(|t| T::Optional(Box::new(t))),
-            T::Open(t) => t.rewrite_in(rw).map(|t| T::Open(Box::new(t))),
+            T::Union(arms) => rewrite_all(arms, rw).map(|arms| match rw.in_defs {
+                0 => join_all(&arms, &Unordered).unwrap_or(InferredType::Unknown),
+                _ => gathered_arms(arms),
+            }),
+            // A wrapper over what the rewrite made a wrapped value is one
+            // wrapper, spelled as the join spells it (`Open(Open(T))` is
+            // `Open(T)`), as a union's alike arms are one arm.
+            T::Optional(t) => t.rewrite_in(rw).map(|t| match rw.in_defs {
+                0 => join(&t, &T::Undef, &Unordered),
+                _ => T::Optional(Box::new(t)),
+            }),
+            T::Open(t) => t.rewrite_in(rw).map(|t| match rw.in_defs {
+                0 => join(&t, &T::Unknown, &Unordered),
+                _ => T::Open(Box::new(t)),
+            }),
             T::Hopefully(t) => t.rewrite_in(rw).map(InferredType::hoped),
             T::TypeConstraintOf(Some(t)) => t
                 .rewrite_in(rw)
@@ -3333,6 +3842,9 @@ impl InferredType {
             | T::Never
             | T::Rec(_)
             | T::RecVar(_)
+            // A term names no pass (none is laid over a pending binder), so
+            // nothing settles inside it.
+            | T::Lazy(_)
             | T::Pending { so_far: None, .. } => None,
         };
         let out = match (rw.post)(parts.as_ref().unwrap_or(self)) {
@@ -3357,6 +3869,140 @@ impl InferredType {
     /// returns.
     pub fn any_node(&self, f: &mut dyn FnMut(&InferredType) -> bool) -> bool {
         self.any_node_in(f, &mut Default::default())
+    }
+
+    /// Whether any node of this value is of mark `m` (`any_node` with that
+    /// test), each shared list below answered by what it remembers.
+    pub(crate) fn holds_mark(&self, m: NodeMark) -> bool {
+        self.any_node_marked(m, &mut |t| t.is_mark(m))
+    }
+
+    fn is_mark(&self, m: NodeMark) -> bool {
+        match m {
+            NodeMark::Pass => matches!(self, InferredType::Pending { .. }),
+            NodeMark::Invocant => matches!(self, InferredType::FirstParam { .. }),
+            NodeMark::Nests => self.holds_shared(),
+            NodeMark::Lazy => matches!(self, InferredType::Lazy(_)),
+        }
+    }
+
+    /// `any_node` where `f` can only answer `true` on a node of mark `m`: a
+    /// shared list holding none is passed over without a walk.
+    pub(crate) fn any_node_marked(&self, m: NodeMark, f: &mut dyn FnMut(&InferredType) -> bool) -> bool {
+        self.any_node_marked_in(m, f, &mut Default::default())
+    }
+
+    fn any_node_marked_in(
+        &self,
+        m: NodeMark,
+        f: &mut dyn FnMut(&InferredType) -> bool,
+        seen: &mut std::collections::HashSet<usize, crate::model::witnesses::FixedState>,
+    ) -> bool {
+        use InferredType as T;
+        if f(self) {
+            return true;
+        }
+        with_stack_headroom(|| match self {
+            T::HashWithKeys { keys, rest, .. } => {
+                rest.as_ref().is_some_and(|r| r.key.any_node_marked_in(m, f, seen) || r.value.any_node_marked_in(m, f, seen))
+                    || keys.holds_mark(m)
+                        && (!keys.nests() || seen.insert(keys.addr()))
+                        && keys.iter().filter_map(|(_, v)| v.as_ref()).any(|s| s.any_node_marked_in(m, f, seen))
+            }
+            T::Sequence(seq) => {
+                let elems = seq.slots();
+                elems.holds_mark(m) && (!elems.nests() || seen.insert(elems.addr())) && elems.iter().any(|s| s.any_node_marked_in(m, f, seen))
+            }
+            T::Parametric(ParametricType::Instance { args, .. }) => args.iter().any(|t| t.any_node_marked_in(m, f, seen)),
+            T::Union(arms) => arms.iter().any(|t| t.any_node_marked_in(m, f, seen)),
+            T::Optional(t)
+            | T::Open(t)
+            | T::Hopefully(t)
+            | T::TypeConstraintOf(Some(t))
+            | T::Pending {
+                so_far: Some(t), ..
+            } => t.any_node_marked_in(m, f, seen),
+            T::Branded { base, .. } => base.any_node_marked_in(m, f, seen),
+            // A recursion is settled from shapes no pass names any more, but
+            // a slot in it may still hold a lazy right side.
+            T::Rec(r) if matches!(m, NodeMark::Lazy) => {
+                let defs = r.defs();
+                defs.holds_mark(m) && seen.insert(defs.addr()) && defs.iter().any(|d| d.any_node_marked_in(m, f, seen))
+            }
+            _ => false,
+        })
+    }
+
+    /// Does any part of this value hold a lazy right side? No answer that
+    /// leaves the registry does.
+    pub fn holds_lazy(&self) -> bool {
+        self.holds_mark(NodeMark::Lazy)
+    }
+
+    /// Nodes this value has written out as a tree, a shared list counted
+    /// at every place it stands (as the wire's `Ref`s expand); saturates.
+    /// Linear in the value as held: a shared list is sized once.
+    pub fn expanded_nodes(&self) -> u64 {
+        type Sizes = std::collections::HashMap<usize, u64, crate::model::witnesses::FixedState>;
+        fn held(h: &Held, sizes: &mut Sizes) -> u64 {
+            match h.term() {
+                InferredType::Rec(r) => {
+                    let defs = r.defs();
+                    if let Some(n) = sizes.get(&defs.addr()) {
+                        return *n;
+                    }
+                    sizes.insert(defs.addr(), 1);
+                    let n = defs.iter().fold(1u64, |n, d| n.saturating_add(go(d, sizes)));
+                    sizes.insert(defs.addr(), n);
+                    n
+                }
+                t => go(t, sizes),
+            }
+        }
+        fn go(t: &InferredType, sizes: &mut Sizes) -> u64 {
+            use InferredType as T;
+            1u64.saturating_add(with_stack_headroom(|| match t {
+                T::HashWithKeys { keys, rest, .. } => {
+                    let r = rest.as_ref().map_or(0, |r| held(&r.key, sizes).saturating_add(held(&r.value, sizes)));
+                    let k = match keys.nests().then(|| sizes.get(&keys.addr()).copied()).flatten() {
+                        Some(n) => n,
+                        None => {
+                            let n = keys.iter().filter_map(|(_, v)| v.as_ref()).fold(0u64, |n, s| n.saturating_add(1).saturating_add(held(s, sizes)));
+                            if keys.nests() {
+                                sizes.insert(keys.addr(), n);
+                            }
+                            n
+                        }
+                    };
+                    r.saturating_add(k)
+                }
+                T::Sequence(seq) => {
+                    let elems = seq.slots();
+                    match elems.nests().then(|| sizes.get(&elems.addr()).copied()).flatten() {
+                        Some(n) => n,
+                        None => {
+                            let n = elems.iter().fold(0u64, |n, s| n.saturating_add(held(s, sizes)));
+                            if elems.nests() {
+                                sizes.insert(elems.addr(), n);
+                            }
+                            n
+                        }
+                    }
+                }
+                T::Parametric(ParametricType::Instance { args, .. }) => args.iter().fold(0u64, |n, t| n.saturating_add(go(t, sizes))),
+                T::Union(arms) => arms.iter().fold(0u64, |n, t| n.saturating_add(go(t, sizes))),
+                T::Optional(t)
+                | T::Open(t)
+                | T::Hopefully(t)
+                | T::TypeConstraintOf(Some(t))
+                | T::Pending {
+                    so_far: Some(t), ..
+                } => go(t, sizes),
+                T::Branded { base, .. } => go(base, sizes),
+                _ => 0,
+            }))
+        }
+        go(self, &mut Sizes::default())
     }
 
     fn any_node_in(
@@ -3399,6 +4045,26 @@ const REWRITTEN_NODE_BYTES: u64 = 64;
 /// it rewrote to, and the list's slot in the map.
 const REWRITE_MEMO_ENTRY_BYTES: u64 = (std::mem::size_of::<(InferredType, Option<InferredType>)>()
     + std::mem::size_of::<(usize, Vec<(InferredType, Option<InferredType>)>)>()) as u64;
+
+/// Arms gathered into one union without joining them: nested unions
+/// flattened, equal arms once. Only for a recursion's def, which `recanon`
+/// settles whole after.
+fn gathered_arms(arms: Vec<InferredType>) -> InferredType {
+    let mut out: Vec<InferredType> = Vec::new();
+    for a in arms {
+        match a {
+            InferredType::Union(inner) => out.extend(inner.0),
+            a => out.push(a),
+        }
+    }
+    out.sort();
+    out.dedup();
+    match out.len() {
+        0 => InferredType::Unknown,
+        1 => out.pop().expect("one arm"),
+        _ => InferredType::Union(UnionArms(out)),
+    }
+}
 
 fn rewrite_all(ts: &[InferredType], rw: &mut Rewrite) -> Option<Vec<InferredType>> {
     let new: Vec<Option<InferredType>> = ts.iter().map(|t| t.rewrite_in(rw)).collect();

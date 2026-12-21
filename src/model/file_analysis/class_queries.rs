@@ -866,7 +866,7 @@ impl FileAnalysis {
         let (class, name) = match &r.kind {
             RefKind::MethodCall { .. } | RefKind::FieldAccess { .. } => {
                 // A subject is one owner's slot; a union receiver reads several.
-                let class = self.receiver_classes(r, module_index, ReceiverPolicy::Navigate).single()?.to_string();
+                let class = self.receiver_classes(r, module_index, ReceiverPolicy::Navigate).hoped()?.to_string();
                 (class, r.unqualified_target_name(self.names()).to_string())
             }
             RefKind::HashKeyAccess { .. } => {

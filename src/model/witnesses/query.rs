@@ -101,7 +101,7 @@ pub fn query_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Opt
 pub fn query_expr_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Option<&BagContext>) -> Ends {
     let q = ReducerQuery::new(attachment, context);
     let mut state = QueryState::new();
-    let ends = ReducerRegistry::with_defaults().expr_ends(bag, &q, &mut state, attachment);
+    let ends = ReducerRegistry::with_defaults().expr_ends(bag, &q, &mut state, attachment, super::registry::EndsAsk::Ends);
     match state.cut_short() {
         true => {
             super::registry::note_cut(attachment);
@@ -138,13 +138,26 @@ pub fn query_place_type(
     place: &crate::model::file_analysis::Place,
     point: ReadPoint,
 ) -> Option<InferredType> {
+    query_place_value(bag, ctx, place, point).map(|t| super::registry::settle_invocant(t, &None, Some(ctx)))
+}
+
+/// `query_place_type` with each method invocant it holds left as the
+/// invocant (`FirstParam`): the object some caller will pass, which only a
+/// caller can name. For a reader judging the value as a proof, to which the
+/// class the package guesses is no proof.
+pub fn query_place_value(
+    bag: &WitnessBag,
+    ctx: &BagContext,
+    place: &crate::model::file_analysis::Place,
+    point: ReadPoint,
+) -> Option<InferredType> {
     if place.path.is_empty() {
-        return query_variable_place(bag, ctx, place, point);
+        return query_variable_place_value(bag, ctx, place, point);
     }
     let att = WitnessAttachment::Place(Box::new(place.clone()));
     let q = ReducerQuery::new(&att, Some(ctx))
         .at(Some(point));
-    match ReducerRegistry::with_defaults().query(bag, &q) {
+    match ReducerRegistry::with_defaults().query_value(bag, &q) {
         ReducedValue::Type(t) => Some(t),
         ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
     }
@@ -157,12 +170,22 @@ pub fn query_variable_place(
     place: &crate::model::file_analysis::Place,
     point: ReadPoint,
 ) -> Option<InferredType> {
+    query_variable_place_value(bag, ctx, place, point).map(|t| super::registry::settle_invocant(t, &None, Some(ctx)))
+}
+
+fn query_variable_place_value(
+    bag: &WitnessBag,
+    ctx: &BagContext,
+    place: &crate::model::file_analysis::Place,
+    point: ReadPoint,
+) -> Option<InferredType> {
     let reg = ReducerRegistry::with_defaults();
     let mut state = QueryState::new();
     let t = reg.query_variable_place(bag, ctx, place, Some(point), None, &mut state);
     state
         .answer_type(t, &crate::model::file_analysis::Unordered, "Variable")
-        .map(|t| super::registry::settle_invocant(state.leaving(t), &None, Some(ctx)))
+        .map(|t| reg.force_all(bag, Some(ctx), &mut state, t))
+        .map(|t| state.leaving(t))
 }
 
 /// Walk the scope chain from `scope` upward, folding every Variable
@@ -185,5 +208,6 @@ pub fn query_variable_type(
     let t = reg.query_variable_with_visited(bag, ctx, var, scope, point, None, &mut state);
     state
         .answer_type(t, &crate::model::file_analysis::Unordered, "Variable")
+        .map(|t| reg.force_all(bag, Some(ctx), &mut state, t))
         .map(|t| super::registry::settle_invocant(state.leaving(t), &None, Some(ctx)))
 }

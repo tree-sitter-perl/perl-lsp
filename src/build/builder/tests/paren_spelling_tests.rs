@@ -37,12 +37,12 @@ fn hash_literal_type_in_parens() {
 #[test]
 fn array_literal_type_in_parens() {
     let fa = build_fa("package Foo;\nsub f { my $a = [ (1, 'x') ]; $a }\n1;\n");
-    // Returned, the list is handed on, which opens it.
+    // Returned, the list is moved to the caller, which leaves it closed.
     assert_eq!(
         fa.sub_return_type_at_arity("f", None),
         Some(InferredType::Sequence(crate::model::file_analysis::Seq::new(
             vec![crate::model::file_analysis::Held::new(InferredType::Numeric), crate::model::file_analysis::Held::new(InferredType::String)],
-            vec![crate::model::file_analysis::Held::new(InferredType::Unknown)],
+            Vec::new(),
             Vec::new(),
             crate::model::file_analysis::ListForm::Ref,
         )))
@@ -175,10 +175,10 @@ fn a_paren_around_the_argument_array_binds_the_same_params() {
 /// assignment `$a = ('x')` holds the string.
 #[test]
 fn a_list_assignments_paren_is_its_list() {
-    // `\\@a` hands the list on, so what follows its one slot is open.
+    // Returned, `\\@a` is moved to the caller: nothing else holds it.
     let one = crate::model::file_analysis::Seq::new(
         vec![crate::model::file_analysis::Held::new(InferredType::String)],
-        vec![crate::model::file_analysis::Held::new(InferredType::Unknown)],
+        Vec::new(),
         Vec::new(),
         crate::model::file_analysis::ListForm::Ref,
     );

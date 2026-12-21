@@ -30,15 +30,22 @@ fn an_assignment_is_worth_the_value_it_stores() {
         "my $s; return $s //= Bar->new;",
         "my $s = 1; return $s &&= Bar->new;",
         "my $h = shift; return $h->{k} = Bar->new;",
-        // The memoized accessor reads the member it writes: a cycle, not an
-        // untyped member.
-        "my $self = shift; return $self->{k} ||= Bar->new;",
-        "my $self = shift; my $o = $self->{k} //= Bar->new; return $o;",
-        "return cache->{k} ||= Bar->new;",
-        "return cache->{k} //= Bar->new;",
-        "cache->{k} ||= Bar->new",
         "my $s; $s = Bar->new",
     ] {
+        assert_eq!(class(returns(body)).as_deref(), Some("Bar"), "{body}");
+    }
+    // The memoized accessor reads the member it writes: a cycle, not an
+    // untyped member. The slot is open to writes no file in hand makes, so
+    // what it held before may be any true value.
+    for body in [
+        "my $self = shift; return $self->{k} ||= Bar->new;",
+        "my $self = shift; my $o = $self->{k} //= Bar->new; return $o;",
+    ] {
+        assert_eq!(returns(body), Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))), "{body}");
+    }
+    // `cache` answers `{}`, and a key a closed hash lacks reads absent,
+    // which `||` and `//` drop, leaving the floor.
+    for body in ["return cache->{k} ||= Bar->new;", "return cache->{k} //= Bar->new;", "cache->{k} ||= Bar->new"] {
         assert_eq!(class(returns(body)).as_deref(), Some("Bar"), "{body}");
     }
     for (op, want) in [
@@ -188,6 +195,7 @@ fn element_writes_extend_an_empty_hash() {
         ("my $h = {}; $h->{k} = Bar->new; return $h->{k};", Some("Bar")),
         ("my %h; $h{k} = Bar->new; return $h{k};", Some("Bar")),
         ("my %h = (); $h{k} = Bar->new; return $h{k};", Some("Bar")),
+        // A key `{}` lacks reads absent, so `||=` and `//=` take the RHS.
         ("my $h = {}; $h->{k} ||= Bar->new; return $h->{k};", Some("Bar")),
         ("my $h = {}; $h->{k} //= Bar->new; return $h->{k};", Some("Bar")),
         // A write the walk can't pin to one key may be to any key.
@@ -292,7 +300,7 @@ fn a_call_returning_undef_is_an_undef_arm() {
     assert_eq!(probe("my ($c) = @_; return err() unless $c; return err();"), Some(InferredType::Undef));
     // Webmin Convert/TNEF.pm `_build_data`: the untyped `$fd` arm may return
     // a value, so the undef call arm doesn't answer for the sub.
-    assert_eq!(probe("my ($s, $fd) = @_; return err() unless $fd; return $fd;"), None);
+    assert_eq!(probe("my ($s, $fd) = @_; return err() unless $fd; return $fd;"), Some(InferredType::Unknown));
 }
 
 /// A write through a computed key (`$self->{types}{$n} = …`) says the slot
@@ -302,7 +310,7 @@ fn a_nested_computed_key_write_types_the_slot_as_a_hash() {
     let src = "package Lib;\nsub new { bless {}, shift }\nsub add { my ($self, $n, $t) = @_; $self->{types}{$n} = $t; }\nsub probe { my $self = shift; return $self->{types} ||= {}; }\n1;\n";
     let t = build_fa(src).sub_return_type_at_arity("probe", None);
     assert!(
-        matches!(t, Some(InferredType::HashWithKeys { rest: Some(_), .. })),
+        matches!(t.as_ref().map(|t| match t { InferredType::Open(inner) => &**inner, t => t }), Some(InferredType::HashWithKeys { rest: Some(_), .. })),
         "{t:?}"
     );
 }
@@ -329,10 +337,11 @@ fn a_reset_operator_writes_what_assigning_undef_writes() {
             assert_eq!(class(returns(&body)), None, "{body}");
         }
     }
-    // A write that does not store a value keeps the key's type.
+    // A reference to the key is a second name for it: whatever it may write
+    // nobody follows, so the key is what it held, or a value nothing names.
     assert_eq!(
-        class(returns("my $h = {}; $h->{k} = Bar->new; my $r = \\$h->{k}; return $h->{k};")).as_deref(),
-        Some("Bar"),
+        returns("my $h = {}; $h->{k} = Bar->new; my $r = \\$h->{k}; return $h->{k};"),
+        Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))),
     );
     // A reset in a branch may not run, so the key is what it held, or a
     // value nothing names.
@@ -340,4 +349,43 @@ fn a_reset_operator_writes_what_assigning_undef_writes() {
         returns("my $h = {}; $h->{k} = Bar->new; delete $h->{k} if $_[0]; return $h->{k};"),
         Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))),
     );
+}
+
+// A key handed to a sub is aliased to its `$_[0]`: the call writes it
+// only where the sub may write the arguments it is handed.
+#[test]
+fn a_key_handed_to_a_sub_is_written_only_by_a_sub_that_writes_its_arguments() {
+    let keeps = "sub keep { my ($v) = @_; return 1 } my %h; $h{k} = Bar->new; keep($h{k}); return $h{k};";
+    assert_eq!(returns(keeps), Some(InferredType::ClassName("Bar".into())), "{keeps}");
+    let puts = "sub put { $_[0] = 1; return } my %h; $h{k} = Bar->new; put($h{k}); return $h{k};";
+    assert_eq!(returns(puts), Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))), "{puts}");
+}
+
+#[test]
+fn a_write_through_a_loop_alias_lands_what_it_wrote() {
+    let src = "my $x = Bar->new; for my $a ($x) { $a = Baz->new } return $x;";
+    assert_eq!(returns(src), Some(either("Bar", "Baz")), "{src}");
+    let topic = "my $x = Bar->new; $_ = Baz->new for $x; return $x;";
+    assert_eq!(returns(topic), Some(either("Bar", "Baz")), "{topic}");
+}
+
+#[test]
+fn a_place_whose_second_name_escapes_opens_at_each_later_untraced_write() {
+    let open = |src: &str| matches!(returns(src), Some(InferredType::Open(_)));
+    let pre = "my @stash; sub keep { push @stash, $_[0]; return } sub poke { ${ $stash[0] } = Bar->new; return } sub hi { return 1 }";
+    // A write through a reference may be the second name.
+    let deref = format!("{pre} my $x; my $r = \\$x; $x = 1; $$r = Bar->new; return $x;");
+    assert!(open(&deref), "{deref}");
+    // A call may run whatever holds it.
+    let call = format!("{pre} my $x; keep(\\$x); $x = 1; poke(); return $x;");
+    assert!(open(&call), "{call}");
+    // A loop runs a call written before the escape after it.
+    let looped = format!("{pre} my $x = 1; while (hi()) {{ hi(); keep(\\$x); $x = 2; }} return $x;");
+    assert!(open(&looped), "{looped}");
+    // A write the file follows, with nothing untraced past it, closes it.
+    let followed = format!("{pre} my $x; keep(\\$x); $x = 1; my $y = $x + 1; return $x;");
+    assert!(!open(&followed), "{followed}");
+    // Nothing escaped: a call writes nothing it was not handed.
+    let kept = format!("{pre} my $x = 1; hi(); return $x;");
+    assert!(!open(&kept), "{kept}");
 }

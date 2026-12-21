@@ -429,7 +429,8 @@ impl AssignOp {
     }
 }
 
-/// Where an assignment's write lands: after the whole expression, so every
+/// Where an assignment's write lands (or an in-place edit's,
+/// [`scalar_edit_target`]): after the whole expression, so every
 /// read inside it — the RHS of `$n = $n->parent`, the implicit read of
 /// `$x ||= …` — sees the value being replaced. A declaration is the
 /// exception: its RHS can't name the variable it declares, and the facts a
@@ -440,6 +441,29 @@ pub(crate) fn assignment_write_point(assign: Node) -> tree_sitter::Point {
         Some(left) if left.is(Kind::VariableDeclaration) => left.start_position(),
         _ => value_end(assign),
     }
+}
+
+/// The scalar an increment or decrement writes in place (`$x++`, `--$x`):
+/// an edit whose value is its own expression, written where the expression
+/// ends, as an assignment's is ([`assignment_write_point`]). `None` for any
+/// other node, and for an element (`$h{k}++`), which is a part write.
+pub(crate) fn scalar_edit_target(node: Node) -> Option<Node> {
+    if !matches!(node.kind_of(), Kind::PostincExpression | Kind::PreincExpression) {
+        return None;
+    }
+    node.field(Field::Operand).filter(|o| o.is(Kind::Scalar))
+}
+
+/// The one scalar an assignment stores (`$x = …`, `my $x = …`, `$h{k} = …`),
+/// whose new value is the assignment's own value. `None` for any other
+/// node and for a list assignment (`my ($x) = …`, `($a, $b) = …`).
+pub(crate) fn scalar_assign_target(node: Node) -> Option<Node> {
+    if !node.is(Kind::AssignmentExpression) {
+        return None;
+    }
+    let left = node.field(Field::Left)?;
+    let target = if left.is(Kind::VariableDeclaration) { left.field(Field::Variable)? } else { left };
+    matches!(target.kind_of(), Kind::Scalar | Kind::HashElementExpression | Kind::ArrayElementExpression).then_some(target)
 }
 
 /// The operator of an `assignment_expression`. `None` for any other kind, or
@@ -1167,13 +1191,22 @@ pub(crate) fn deref_operand_expr<'a>(node: Node<'a>) -> Option<Node<'a>> {
 }
 
 /// The deref `node` is the operand of (`@$r`, `@{ $r }`, `$r->@*`), if
-/// any.
+/// any. Only an ancestor that can hold a deref operand is asked for one
+/// (one reached through its `varname`, or a code/glob deref): asking every
+/// ancestor scans each one's children, which on a long list or a big
+/// block is a scan per variable inside it (XML::Twig: 47 s).
 pub(crate) fn deref_of<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> Option<Node<'t>> {
-    syn.ancestors(node).take(4).find(|&a| {
-        deref_operand_expr(a) == Some(node)
-            || (matches!(a.kind_of(), Kind::ArrayDerefExpression | Kind::HashDerefExpression)
-                && a.elements().next() == Some(node))
-    })
+    let mut below = node;
+    for a in syn.ancestors(node).take(4) {
+        let holds = below.is(Kind::Varname) || matches!(a.kind_of(), Kind::CodeDerefExpression | Kind::GlobDerefExpression);
+        if (holds && deref_operand_expr(a) == Some(node))
+            || (matches!(a.kind_of(), Kind::ArrayDerefExpression | Kind::HashDerefExpression) && a.elements().next() == Some(node))
+        {
+            return Some(a);
+        }
+        below = a;
+    }
+    None
 }
 
 /// Binds the variable spellings a place is written with. The reader knows
@@ -1243,6 +1276,13 @@ fn access_base(node: Node) -> Option<(Node, bool)> {
 /// named container (`$a[0]`, `$h{k}`).
 pub(crate) fn element_deref_base(node: Node) -> Option<Node> {
     access_base(node).and_then(|(base, through_ref)| through_ref.then_some(base))
+}
+
+/// The operand an element or slice access subscripts: the named container
+/// (`%h` of `$h{k}`) or the expression holding the reference (`$x` of
+/// `$x->[0]`).
+pub(crate) fn element_base(node: Node) -> Option<Node> {
+    access_base(node).map(|(base, _)| base)
 }
 
 /// A scalar variable read as itself (`$x`), not through a deref (`$$x`).
@@ -1919,6 +1959,30 @@ pub(crate) fn element_arrow_deref(element: Node, src: &[u8]) -> bool {
         .is_some_and(|gap| gap.windows(2).any(|w| w == b"->"))
 }
 
+/// `node` is a value its callable hands to the caller: the operand of a
+/// `return`, or the value of the body's last statement, itself, a
+/// reference to it (`return \%h`), one of a returned list's values, or a
+/// value of a literal the return builds (`return [$n->{a}, $n->{b}]`).
+/// The frame ends there, so nothing in it holds the value afterwards.
+pub(crate) fn is_returned_value<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> bool {
+    let mut at = node;
+    while let Some(p) = syn.parent(at) {
+        match p.kind_of() {
+            Kind::ReturnExpression => return true,
+            Kind::RefgenExpression | Kind::ListExpression | Kind::AnonymousArrayExpression | Kind::AnonymousHashExpression => at = p,
+            Kind::ExpressionStatement => {
+                return syn.parent(p).is_some_and(|body| {
+                    body.is(Kind::Block)
+                        && syn.is_last_element(body, p)
+                        && syn.parent(body).is_some_and(|c| is_callable_boundary(c.kind_of()))
+                })
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// True when this node is the *container* of an element access —
 /// `$c` in `$c->{k}` / `$c->[0]` / `$foo{k}` / `$foo[0]`. The element
 /// expressions put the key/index in a named field; the container is the
@@ -1951,23 +2015,6 @@ pub(crate) fn is_element_access_base<'t>(syn: &SyntaxForest<'t>, node: Node<'t>)
         }),
         _ => false,
     }
-}
-
-/// `Class->new(...)` — a constructor call with a class-shaped invocant.
-/// Returns the invocant (`Foo::Bar` or `__PACKAGE__`); `None` for
-/// non-constructor methods and variable/positional invocants, whose class
-/// comes from inference. The caller resolves `__PACKAGE__` — the enclosing
-/// package is builder state this layer doesn't hold.
-pub(crate) fn constructor_invocant<'a>(node: Node<'a>, src: &'a [u8]) -> Option<Node<'a>> {
-    let call = MethodCall::cast(node)?;
-    if !call
-        .method()?
-        .text(src)
-        .is_some_and(crate::model::conventions::is_constructor_name)
-    {
-        return None;
-    }
-    class_invocant(node, src)
 }
 
 /// `Class->m(...)` — a method call whose invocant names a class (`Foo::Bar`

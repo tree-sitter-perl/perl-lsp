@@ -106,19 +106,44 @@ impl<'a> Builder<'a> {
             // and the mutation-extension pass widens the shape from that
             // point on — temporal, so reads BEFORE the first escape keep
             // their closed shape. One site per variable suffices
-            // (`first_escape_of`: one outside an arm that always leaves).
+            // (`first_escape_of`: one per scope it opens).
             // A deref reads or edits the referent where it stands: the
             // reference escapes only when the deref is itself taken a
             // reference of (`\@$r`).
             let derefs_in_place = crate::cst::deref_of(self.syntax, node)
                 .is_some_and(|d| !self.syntax.parent(d).is_some_and(|p| p.is(Kind::RefgenExpression)));
+            // A deref that flattens copies the referent's values out
+            // (`for (@$rows)`), each to a second name.
+            if let Some(tail) = crate::cst::deref_of(self.syntax, node)
+                .filter(|d| !self.syntax.parent(*d).is_some_and(|p| p.is(Kind::RefgenExpression)))
+                .and_then(|d| self.deref_copies(d))
+            {
+                let mut hops = tail.into_iter();
+                if let Some(key) = hops.next() {
+                    self.record_copy_out(text.to_string(), key, hops.collect(), node);
+                }
+            }
+            // A returned owned lexical is moved, not shared (`moves_out`).
             if access == AccessKind::Read
                 && text.starts_with('$')
                 && !crate::cst::is_element_access_base(self.syntax, node)
                 && !derefs_in_place
-                && self.first_escape_of(self.binding_key_here(text, node.start_position()), node)
             {
-                self.record_escape_write(text.to_string(), node);
+                let binding = self.binding_key_here(text, node.start_position());
+                if !self.moves_out(&binding, node) {
+                    let copy = self.lexical_copy_target(node);
+                    let at = self.key_writes.len();
+                    let recorded = self.first_escape_of(binding.clone(), node);
+                    if recorded {
+                        self.record_escape_write(text.to_string(), node);
+                    }
+                    match copy {
+                        Some(to) => self.lexical_copies.push(super::aliases::LexicalCopy { to, from: binding, escape: recorded.then_some(at) }),
+                        None => {
+                            self.whole_escapes.insert(binding);
+                        }
+                    }
+                }
             }
             // Write with the variable itself as assignment target =
             // reassignment. An element write (`$v->{k} = …`, where this
@@ -132,11 +157,27 @@ impl<'a> Builder<'a> {
             // `\@a`): a bare `%h` in a call or list FLATTENS TO COPIES — the
             // callee can't add keys to the original, so it's not an
             // escape (unlike a scalar, whose value IS the shared ref).
+            // Read whole, an array or hash copies each value out
+            // (`for (@rows)`, `my ($a) = @rows`, `values %h`).
+            if (text.starts_with('%') || text.starts_with('@'))
+                && access == AccessKind::Read
+                && !self.syntax.parent(node).is_some_and(|p| p.is(Kind::RefgenExpression))
+                && !crate::cst::is_element_access_base(self.syntax, node)
+                && self.copies_values_out(node)
+            {
+                let each = match text.starts_with('@') {
+                    true => crate::model::file_analysis::WriteKey::AnyIndex,
+                    false => crate::model::file_analysis::WriteKey::AnyKey,
+                };
+                self.record_copy_out(text.to_string(), each, vec![crate::model::file_analysis::WriteKey::Unknown], node);
+            }
             if (text.starts_with('%') || text.starts_with('@'))
                 && self.syntax.parent(node).is_some_and(|p| p.is(Kind::RefgenExpression))
-                && self.first_escape_of(self.binding_key_here(text, node.start_position()), node)
             {
-                self.record_escape_write(text.to_string(), node);
+                let binding = self.binding_key_here(text, node.start_position());
+                if !self.moves_out(&binding, node) && self.first_escape_of(binding, node) {
+                    self.record_escape_write(text.to_string(), node);
+                }
             }
             // Fully-qualified read (`$Foo::Bar::x`): the span is the bare
             // tail (rule #7) so rename rewrites only `x` and the qualifier
@@ -150,6 +191,7 @@ impl<'a> Builder<'a> {
                     self.add_qualifier_ref(node, raw);
                 }
             }
+            self.record_call_out_write(text, node, |b| b.binding_key_here(text, node.start_position()));
             if reassigns {
                 self.reassigning_refs.push(self.refs.len());
             }
@@ -1269,9 +1311,10 @@ impl<'a> Builder<'a> {
                 path: Vec::new(),
                 scope,
                 span,
-                rhs_span: v.map(node_to_span),
+                rhs: v.map(|v| crate::model::witnesses::WitnessAttachment::Expr(node_to_span(v))),
                 rhs_slot: None,
                 replaces: false,
+                written_by: None,
             });
         }
         self.part_writes.push((call, var_text.to_string()));

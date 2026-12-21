@@ -1,0 +1,111 @@
+{
+ "ir_version": 0,
+ "path": null,
+ "note": "",
+ "unknowns": [
+  {
+   "id": 1,
+   "label": "X",
+   "attachment": "X",
+   "scc": 0
+  },
+  {
+   "id": 2,
+   "label": "Y",
+   "attachment": "Y",
+   "scc": 0
+  }
+ ],
+ "sccs": [
+  {
+   "id": 0,
+   "unknowns": [
+    1,
+    2
+   ],
+   "canonical_order": [
+    1,
+    2
+   ]
+  }
+ ],
+ "equations": [
+  {
+   "x": 1,
+   "term": {
+    "join": [
+     {
+      "read": [
+       {
+        "x": 2
+       },
+       [
+        {
+         "key": "k"
+        }
+       ]
+      ]
+     },
+     {
+      "ty": "String"
+     }
+    ]
+   }
+  },
+  {
+   "x": 2,
+   "term": {
+    "hash": {
+     "keys": {
+      "k": {
+       "x": 1
+      }
+     },
+     "rest": null
+    }
+   }
+  }
+ ],
+ "constants": [],
+ "asks": [
+  {
+   "x": 1,
+   "equiv_key": "X"
+  },
+  {
+   "x": 2,
+   "equiv_key": "Y"
+  }
+ ],
+ "answers": {
+  "engine": [],
+  "oracle": []
+ },
+ "expect": [
+  [
+   "X",
+   {
+    "type": "String"
+   }
+  ],
+  [
+   "Y",
+   {
+    "type": {
+     "HashWithKeys": {
+      "form": 0,
+      "keys": {
+       "Def": [
+        [
+         "k",
+         "String"
+        ]
+       ]
+      },
+      "rest": null
+     }
+    }
+   }
+  ]
+ ]
+}

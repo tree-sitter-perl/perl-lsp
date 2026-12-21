@@ -3,7 +3,7 @@
 //! record on trust, so each place a read is recorded off the straight path is pinned
 //! here, and the read audit runs over shapes that reach all of them.
 
-use super::registry::{passes_named_by_binders, QueryState};
+use super::registry::QueryState;
 use super::*;
 use crate::model::file_analysis::{FileAnalysis, InferredType};
 
@@ -103,26 +103,6 @@ fn a_bare_method_call_reads_its_receiver_at_the_window() {
     let fa = analyze("package C;\nsub me { my ($self) = @_; return $self }\n1;\n");
     let (_, reads) = traced(&fa, "C", "me", called_on("D"));
     assert!(reads.contains(Binders::RECEIVER), "read {reads:?}");
-}
-
-/// A binder that names an open pass nests the frame in that pass whatever
-/// the answer does with the value.
-#[test]
-fn naming_a_pass_is_a_read_of_the_binder_that_names_it() {
-    let att = WitnessAttachment::returns_of("C".to_string(), "m".to_string());
-    let pending = InferredType::pending(3, None);
-
-    let by_receiver = ReducerQuery::new(&att, None).with_receiver(Some(pending.clone()));
-    assert_eq!(passes_named_by_binders(&by_receiver), vec![3]);
-    assert_eq!(by_receiver.take_reads(), Binders::RECEIVER);
-
-    let by_args = ReducerQuery::new(&att, None).with_args(CallArgs::passed(vec![pending], Some(1)));
-    assert_eq!(passes_named_by_binders(&by_args), vec![3]);
-    assert_eq!(by_args.take_reads(), Binders::ARGS);
-
-    let by_neither = ReducerQuery::new(&att, None).with_receiver(class("C"));
-    assert!(passes_named_by_binders(&by_neither).is_empty());
-    assert_eq!(by_neither.take_reads(), Binders::NONE);
 }
 
 /// A candidate file's answer is remembered per demand, as it is asked.

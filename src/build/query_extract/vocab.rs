@@ -244,6 +244,10 @@ spelled! {
         /// A rebind with no direct inflowing value: a loop variable, which
         /// takes each element of the `Source` beside it in turn.
         Rebind = "rebind",
+        /// The body a `Rebind` is bound through: each pass binds it where
+        /// the body starts, so the list beside it reads the name around
+        /// the loop (Perl's `for my $x (LIST) BLOCK`).
+        Pass = "pass",
         /// The collection a loop iterates: its `Rebind` takes an element of
         /// it each pass (`foreach ($xs as $x)`, `for x in xs`).
         Element = "element",
@@ -397,6 +401,9 @@ spelled! {
         Loop = "loop",
         /// A loop whose body runs once before its first test (`do … while`).
         LoopOnce = "loop.once",
+        /// A loop no jump in it leaves: a `last` or `next` goes to the loop
+        /// around (Perl's `map`/`grep`/`sort` callbacks).
+        LoopThrough = "loop.through",
         /// What a loop runs each time its test holds.
         LoopBody = "loop.body",
         /// What a loop iterates (a `foreach` list): run once, ahead of its
@@ -410,6 +417,8 @@ spelled! {
         /// (Perl's bare block, a loop that runs once; php's `switch`).
         Block = "block",
         BlockNext = "block.next",
+        /// A block that runs once and that no jump leaves (Perl's `do {}`).
+        BlockThrough = "block.through",
         /// A construct that runs its body and, where the body unwinds, a
         /// handler (`try`); `try.quiet` when an unwinding body lands past
         /// it with no handler (Perl's `eval`).

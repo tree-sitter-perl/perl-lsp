@@ -997,10 +997,15 @@ pub struct KeyWrite {
     #[serde(default)]
     pub path: Vec<WriteKey>,
     pub scope: ScopeId,
-    /// Key-node span — temporal anchor and per-var ordering.
+    /// Where the write lands, past the read of its target and ahead of the
+    /// value it stores (`Builder::record_key_write_through`): its temporal
+    /// anchor and per-var ordering.
     pub span: Span,
-    /// RHS expression span — types the extended key's value.
-    pub rhs_span: Option<Span>,
+    /// What types the value written: the right-hand side's expression, or
+    /// the arms a second name of the place may have stored
+    /// (`Builder::lay_second_name_write`). `None`: the write stores nothing
+    /// a type names.
+    pub rhs: Option<crate::model::witnesses::WitnessAttachment>,
     /// A list-assignment slot (`($v->{k}, $x) = f()`): the value is element
     /// N of the RHS, not the RHS itself.
     #[serde(default)]
@@ -1011,10 +1016,14 @@ pub struct KeyWrite {
     /// for a write that changes the value it finds (`$h{k}++`, `\$h{k}`).
     #[serde(default)]
     pub replaces: bool,
+    /// The call that writes through an alias of the place
+    /// (`KeyExtension::written_by`); `None` for a write the source states.
+    #[serde(default)]
+    pub written_by: Option<crate::model::witnesses::WitnessAttachment>,
 }
 
 /// What a `KeyWrite` lands on.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WriteKey {
     /// Static hash key — extends/retypes the named entry on a
     /// `HashWithKeys` shape.
@@ -1482,6 +1491,20 @@ impl DerefForm {
             DerefForm::Method(_) => "a method call",
         }
     }
+}
+
+/// What a deref makes of the receiver it reaches, arm by arm
+/// ([`super::FileAnalysis::use_verdict`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum UseVerdict {
+    /// Every arm takes the use, or the value is open and nothing is claimed.
+    Takes,
+    /// These arms die on it; others go on.
+    MayDie(Vec<InferredType>),
+    /// Every arm dies on it: these are the arms.
+    Dies(Vec<InferredType>),
+    /// No value reaches the use: an earlier use or guard left none.
+    NeverRuns,
 }
 
 /// The container rep of a value — what `ref()` reports. The D6 axis: a deref

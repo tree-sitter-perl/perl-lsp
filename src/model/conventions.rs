@@ -346,7 +346,7 @@ pub fn perl_carriers(kind: CarrierKind) -> Option<CarrierSpelling> {
 /// Its subsumption rules: an object is a blessed hash, and truth is a number
 /// (`1` / `''`).
 pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
-    lattice: LatticeRules::new(&[Subsumption::ObjectAbsorbsHash, Subsumption::BoolIntoNumeric, Subsumption::ClassNameIsClass]),
+    lattice: LatticeRules::new(&[Subsumption::BoolIntoNumeric, Subsumption::ClassNameIsClass]),
     special_variable: is_special_variable,
     runtime_variables: crate::model::builtins::PERL_VARIABLES,
     runtime_functions: perl_runtime_functions,
@@ -610,6 +610,14 @@ fn use_version(version: &str) -> Option<(u32, u32)> {
 pub fn prototype_is_unary(proto: &str) -> bool {
     let slots: String = proto.chars().filter(|c| !c.is_whitespace()).collect();
     matches!(slots.strip_prefix(';').unwrap_or(&slots), "$" | "_")
+}
+
+/// Whether a prototype takes a block first (`&`, `&;$`, `&@`): a parenless
+/// call's first argument written `{ … }` is then an anonymous sub, and what
+/// follows it is the rest of the arguments with no comma between
+/// (`try_ok { … } 'name'`). `proto` is the text between the parentheses.
+pub fn prototype_takes_block(proto: &str) -> bool {
+    proto.trim_start().starts_with('&')
 }
 
 /// `use strict 'vars'` exempts these from declaration on top of the special

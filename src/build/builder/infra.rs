@@ -70,37 +70,53 @@ impl<'a> Builder<'a> {
     }
 
     /// A bare `shift` consumes `@_`'s head: from the call's end the window
-    /// is the tail. Recorded here and laid by `seed_arg_window`, which
-    /// knows the window it opened. Only a shift that certainly ran, in no
-    /// arm of its sub (`control::arm_around`), keeps the window known; any
-    /// other opens it, so later reads answer unknown.
+    /// is the tail. Recorded here with the arms it lies in and laid by
+    /// `seed_arg_window`, which knows the window it opened.
     pub(super) fn consume_arg_head(&mut self, node: Node<'a>) {
         let Some(scope) = self.enclosing_sub_scope() else { return };
-        let conditional = super::control::arm_around(self.syntax, self.source, node, super::control::ArmBound::Sub).is_some();
-        self.arg_head_consumes.push((scope, node.end_position(), conditional));
+        let arms = super::control::arms_around(self.syntax, self.source, node);
+        self.arg_head_consumes.push((scope, node.end_position(), arms));
     }
 
     /// Seed `scope`'s argument window at `span` with `window`, then the
-    /// window after each of the scope's shifts: each consumes the head of
-    /// the window it follows. The window's values are the builder's own,
-    /// so its tails are computed here, never read back from the bag.
+    /// window wherever a shift changes it. A shift is counted at a point
+    /// after it when the point lies in every arm the shift does; it is not
+    /// counted in another arm of a construct that runs one arm only (the
+    /// `else` of `ref $_[0] ? ref shift : shift`); anywhere else it may or
+    /// may not have run, so the window is unknown. The window's values are
+    /// the builder's own, so its tails are computed here, never read back
+    /// from the bag.
     // TODO(source-order-fold): evaluate making the variable fold latest-wins
     // by source position (on the whole-program branch, design/whole-program-residuals.md);
     // a late seed would then lose to the shifts below it and this replay goes.
     pub(super) fn seed_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<InferredType>) {
         self.push_arg_window(scope, span, window.clone(), Some(0));
-        let consumes: Vec<(Point, bool)> = self
-            .arg_head_consumes
+        let consumes: Vec<(Point, Vec<super::control::ArmAround>)> =
+            self.arg_head_consumes.iter().filter(|(s, ..)| *s == scope).map(|(_, at, arms)| (*at, arms.clone())).collect();
+        // Where the window may change: after each shift, and where each arm
+        // and construct around one ends.
+        let mut points: Vec<Point> = consumes
             .iter()
-            .filter(|(s, ..)| *s == scope)
-            .map(|(_, at, conditional)| (*at, *conditional))
+            .flat_map(|(at, arms)| std::iter::once(*at).chain(arms.iter().flat_map(|a| [a.arm.end, a.construct.end])))
             .collect();
-        let mut window = window;
-        let mut from = Some(0u32);
-        for (at, conditional) in consumes {
-            window = if conditional { Vec::new() } else { window.into_iter().skip(1).collect() };
-            from = from.filter(|_| !conditional).map(|k| k + 1);
-            self.push_arg_window(scope, Span { start: at, end: at }, window.clone(), from);
+        points.sort();
+        points.dedup();
+        let inside = |s: Span, p: Point| s.start <= p && p < s.end;
+        for p in points {
+            let mut counted: Option<u32> = Some(0);
+            for (at, arms) in consumes.iter().filter(|(at, _)| *at <= p) {
+                let _ = at;
+                match arms.iter().take_while(|a| !inside(a.arm, p)).last() {
+                    None => counted = counted.map(|k| k + 1),
+                    Some(a) if a.exclusive && inside(a.construct, p) => {}
+                    Some(_) => counted = None,
+                }
+            }
+            let (tail, from) = match counted {
+                Some(k) => (window.iter().skip(k as usize).cloned().collect(), Some(k)),
+                None => (Vec::new(), None),
+            };
+            self.push_arg_window(scope, Span { start: p, end: p }, tail, from);
         }
     }
 
@@ -169,7 +185,7 @@ impl<'a> Builder<'a> {
 
     /// The order fact a ref or deref site minted for `node` carries.
     pub(super) fn evaluated_before(&self, node: Node<'a>) -> Option<Box<Span>> {
-        self.runs_before(node).map(Box::new)
+        self.skipped_statement(node).map(Box::new)
     }
 
     /// As [`Self::evaluated_before`], for a site that holds only its span (a
@@ -181,7 +197,7 @@ impl<'a> Builder<'a> {
 
     /// Where a read of `node` asks.
     pub(super) fn read_point_of(&self, node: Node<'a>) -> crate::model::witnesses::ReadPoint {
-        crate::model::witnesses::ReadPoint { at: node.start_position(), skips: self.runs_before(node) }
+        crate::model::witnesses::ReadPoint { at: node.start_position(), skips: self.skipped_statement(node) }
     }
 
     /// Innermost scope containing `point`: `innermost_scope_at` over the
@@ -214,10 +230,10 @@ impl<'a> Builder<'a> {
 
     /// Push the body scope of callable `owner`, recording the pairing both
     /// ways (`Scope::owner`, `owner_scope`).
-    pub(super) fn push_callable_scope(&mut self, kind: ScopeKind, span: Span, owner: SymbolId) -> ScopeId {
-        let id = self.push_scope(kind, span, None);
+    pub(super) fn push_callable_scope(&mut self, kind: ScopeKind, decl: Node<'a>, owner: SymbolId) -> ScopeId {
+        let id = self.push_scope(kind, node_to_span(decl), None);
         self.scopes[id.0 as usize].owner = Some(owner);
-        self.owner_scope.insert(owner, id);
+        self.owner_scope.insert(owner, (id, decl));
         id
     }
 

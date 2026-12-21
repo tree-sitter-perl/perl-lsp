@@ -172,28 +172,13 @@ impl Read {
     }
 }
 
-/// What the round under way of one open pass has asked of the pass's value
-/// (`docs/adr/cfg-tier.md` §When the rounds stop). A round's
-/// answer is a term in the pass's name and in what these questions showed,
-/// so a pass whose next value shows every one of them the same would be
-/// answered the same term again.
+/// What the chase of one open pass has asked of the pass's value: whether
+/// its answer is an equation the solver can take (`round_opaque`).
 #[derive(Default)]
 struct Asked {
-    /// Which `round_begins` opened the log: a name two queries share on
-    /// one thread is opened by each, and neither reads the other's.
-    round: u64,
-    /// The parts of the value a reader opened (`InferredType::so_far`): it
-    /// saw that part's head, each shape beneath by its name alone.
-    parts: std::collections::HashSet<Vec<Read>>,
     /// A read found the pass with no value yet, and read nothing known: a
     /// round that hands one out answers otherwise.
     unsolved: bool,
-    /// An arm of a join was dropped while the pass's frame waited to be
-    /// asked again: a round that seeds the frame chases the arm.
-    awaited: bool,
-    /// Whether a pass was taken turned on how many were open, one short of
-    /// the bound, while the pass's frame waited: seeded, it counts.
-    how_deep: bool,
 }
 
 thread_local! {
@@ -208,7 +193,7 @@ pub fn round_begins(pass: u32) -> u64 {
         r.set(r.get() + 1);
         r.get()
     });
-    ASKED.with(|a| a.borrow_mut().insert(pass, Asked { round, ..Asked::default() }));
+    ASKED.with(|a| a.borrow_mut().insert(pass, Asked::default()));
     round
 }
 
@@ -227,142 +212,33 @@ fn asked(pass: u32, note: impl FnOnce(&mut Asked)) {
 
 /// A read of `pass` that found it with no value yet.
 pub fn asked_unsolved(pass: u32) {
+    asked_unsolved_at(pass, "other");
+}
+
+/// `asked_unsolved`, counted by the read that met the name (`site`).
+pub fn asked_unsolved_at(pass: u32, site: &str) {
+    crate::util::ghost_stats::count(&format!("solver.unsolved.{site}"));
     asked(pass, |a| a.unsolved = true);
 }
 
-/// A join dropped an arm because the frame of `pass` waits to be asked
-/// again.
-pub fn asked_while_awaited(pass: u32) {
-    asked(pass, |a| a.awaited = true);
-}
-
-/// Whether a pass was taken was decided one short of the nesting bound
-/// while the frame of `pass` waited to be asked again.
-pub fn asked_how_deep(pass: u32) {
-    asked(pass, |a| a.how_deep = true);
-}
-
-/// What a round asked of its pass, against the value the round leaves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RoundAsked {
-    /// Nothing: the round's answer is a term in the pass's name alone.
-    Nothing,
-    /// Every part it opened shows the same in the value it leaves.
-    TheSame,
-    /// Something the next round is shown otherwise, by what (a counter tag).
-    Otherwise(&'static str),
-}
-
-/// The values `t` may be, each alone: what a reader that takes a value arm
-/// by arm sees.
-fn each_arm(t: &InferredType, out: &mut std::collections::BTreeSet<InferredType>) {
-    match t {
-        InferredType::Union(arms) => arms.iter().for_each(|a| each_arm(a, out)),
-        InferredType::Optional(t) => {
-            out.insert(InferredType::Undef);
-            each_arm(t, out);
-        }
-        InferredType::Open(t) => {
-            out.insert(InferredType::Unknown);
-            each_arm(t, out);
-        }
-        InferredType::Hopefully(t) => each_arm(t, out),
-        t => {
-            out.insert(t.clone());
-        }
-    }
-}
-
-/// The part of `t` the reads `part` take, as each value it may be.
-fn arms_at(t: &InferredType, part: &[Read], order: &dyn TypeOrder) -> std::collections::BTreeSet<InferredType> {
-    let mut at = std::collections::BTreeSet::new();
-    each_arm(t, &mut at);
-    for read in part {
-        let mut next = std::collections::BTreeSet::new();
-        at.iter().filter_map(|arm| read.of(arm, order)).for_each(|t| each_arm(&t, &mut next));
-        at = next;
-    }
-    at
-}
-
-/// What the round of `pass` marked `round` asked, where it read `read`
-/// (the value the round was handed; `None` for a round handed none) and
-/// leaves `left`.
-///
-/// A round handed no value read nothing known wherever it read, so only
-/// one that asked nothing at all would be answered the same. A round
-/// handed one is answered the same when every part it opened shows the
-/// same head in `left` as in `read`, and the two name the same passes
-/// (a value is asked which passes it names wherever it is remembered).
-pub fn round_asked(pass: u32, round: u64, read: Option<&InferredType>, left: Option<&InferredType>, order: &dyn TypeOrder) -> RoundAsked {
-    // Taken out of the log before anything is read: a read below never
-    // finds the log borrowed.
-    let asked = ASKED.with(|a| {
+/// Why the round marked `round` of `pass` is no equation the solver can
+/// take whole: a reader found the pass with no value and read nothing
+/// (an operation with no term). `None`: every operation on the
+/// pass's name is in the answer as a term.
+pub fn round_opaque(pass: u32, round: u64) -> Option<&'static str> {
+    ASKED.with(|a| {
         let a = a.borrow();
-        let asked = a.get(&pass).filter(|asked| asked.round == round)?;
-        Some((asked.awaited, asked.how_deep, asked.unsolved, asked.parts.iter().cloned().collect::<Vec<_>>()))
-    });
-    let Some((awaited, how_deep, unsolved, parts)) = asked else {
-        return RoundAsked::Otherwise("log_lost");
-    };
-    if awaited {
-        return RoundAsked::Otherwise("awaited");
-    }
-    if how_deep {
-        return RoundAsked::Otherwise("how_deep");
-    }
-    let Some(read) = read else {
-        return match unsolved || !parts.is_empty() {
-            true => RoundAsked::Otherwise("unsolved"),
-            false => RoundAsked::Nothing,
+        let Some(asked) = a.get(&pass) else {
+            return Some("log_gone");
         };
-    };
-    if parts.is_empty() {
-        return RoundAsked::Nothing;
-    }
-    let Some(left) = left else {
-        return RoundAsked::Otherwise("no_value");
-    };
-    if read == left {
-        return RoundAsked::TheSame;
-    }
-    let names = |t: &InferredType| {
-        let mut names = t.passes_named();
-        names.sort_unstable();
-        names
-    };
-    if names(read) != names(left) {
-        return RoundAsked::Otherwise("passes_named");
-    }
-    let views = |t: &InferredType, part: &[Read]| -> std::collections::BTreeSet<InferredType> {
-        arms_at(t, part, order).iter().map(|arm| arm.head_view(pass, part)).collect()
-    };
-    match parts.iter().all(|part| views(read, part) == views(left, part)) {
-        true => RoundAsked::TheSame,
-        false => RoundAsked::Otherwise("view"),
-    }
-}
-
-/// Does every part of `pass` that `holds` carry a copy of show the same
-/// in `left` as in `read`, the value the copies were taken from? A part
-/// held with its copy is joined into the pass's value when the pass closes
-/// (`Graph::closing`), so the next round's copy has to be this one's.
-pub fn held_parts_the_same(pass: u32, holds: &[&InferredType], read: &InferredType, left: &InferredType, order: &dyn TypeOrder) -> bool {
-    if read == left {
-        return true;
-    }
-    let mut parts: Vec<Vec<Read>> = Vec::new();
-    for held in holds {
-        held.any_node(&mut |t| {
-            if let InferredType::Pending { pass: p, so_far: Some(_), part } = t {
-                if *p == pass && !part.is_empty() && !parts.contains(part) {
-                    parts.push(part.clone());
-                }
-            }
-            false
-        });
-    }
-    parts.iter().all(|part| arms_at(read, part, order) == arms_at(left, part, order))
+        // A later round of the same pass (a loop head's rounds) logs over
+        // the first: the log is of the chase that made the value at hand.
+        let _ = round;
+        match () {
+            _ if asked.unsolved => Some("unsolved"),
+            _ => None,
+        }
+    })
 }
 
 impl InferredType {
@@ -376,13 +252,6 @@ impl InferredType {
     /// it is read in turn.
     fn opened_as(&self, pass: u32, part: &[Read]) -> InferredType {
         self.opened(pass, part, true)
-    }
-
-    /// What [`Self::opened_as`] shows a reader before it reads further: the
-    /// head, each shape beneath it by the part's name alone. Two values of
-    /// a pass with one view are one value to a reader that opens this far.
-    fn head_view(&self, pass: u32, part: &[Read]) -> InferredType {
-        self.opened(pass, part, false)
     }
 
     fn opened(&self, pass: u32, part: &[Read], copies: bool) -> InferredType {
@@ -494,6 +363,17 @@ impl Recursion {
 }
 
 impl InferredType {
+    /// A recursion's root shape, one level read (`Recursion::open`); `None`
+    /// for any value that is no recursion.
+    pub fn unrolled(&self) -> Option<InferredType> {
+        match self {
+            InferredType::Rec(r) => Some(r.open()),
+            _ => None,
+        }
+    }
+}
+
+impl InferredType {
     /// Each slot of this value's head, in the order [`Self::map_slots`]
     /// rebuilds them.
     pub(super) fn for_each_slot<'a>(&'a self, f: &mut dyn FnMut(&'a Held)) {
@@ -569,13 +449,13 @@ impl InferredType {
     /// Does any part of this value name a pass (`Pending`)? No answer that
     /// leaves a query does.
     pub fn names_a_pass(&self) -> bool {
-        self.any_node(&mut |t| t.is_pending())
+        self.holds_mark(super::types::NodeMark::Pass)
     }
 
     /// The passes this value names, each once.
     pub fn passes_named(&self) -> Vec<u32> {
         let mut passes = Vec::new();
-        self.any_node(&mut |t| {
+        self.any_node_marked(super::types::NodeMark::Pass, &mut |t| {
             if let InferredType::Pending { pass, .. } = t {
                 if !passes.contains(pass) {
                     passes.push(*pass);
@@ -593,11 +473,10 @@ impl InferredType {
         use std::borrow::Cow;
         match self {
             InferredType::Pending { pass, so_far: Some(t), part } => {
-                asked(*pass, |a| drop(a.parts.insert(part.clone())));
                 Cow::Owned(t.opened_as(*pass, part))
             }
             InferredType::Pending { pass, so_far: None, .. } => {
-                asked_unsolved(*pass);
+                asked_unsolved_at(*pass, "so_far");
                 Cow::Owned(InferredType::Unknown)
             }
             InferredType::Union(arms) if arms.iter().any(InferredType::is_pending) => {
@@ -627,11 +506,13 @@ impl InferredType {
         match self {
             // A pass solved inside another stands on what the outer one holds so far.
             InferredType::Pending { pass, so_far: Some(t), part } => {
-                asked(pass, |a| drop(a.parts.insert(part.clone())));
                 t.opened_as(pass, &part).standing(order)
             }
+            // A name the solver holds stands for itself: what a write does
+            // to it is an operation on the unknown (an aux).
+            InferredType::Pending { pass, so_far: None, ref part } if part.is_empty() && crate::model::witnesses::solver::engine::solves(pass) => Some(self),
             InferredType::Pending { pass, so_far: None, .. } => {
-                asked_unsolved(pass);
+                asked_unsolved_at(pass, "standing");
                 None
             }
             InferredType::Union(arms) if arms.iter().any(InferredType::is_pending) => {
@@ -646,9 +527,13 @@ impl InferredType {
     /// what a value grown from [`Self::standing`] still may be. The grown
     /// shape holds a copy of each pass's answer so far, and a copy says
     /// nothing of the pass: without the name beside it, the next pass holds
-    /// that copy one level deeper and no two passes agree.
+    /// that copy one level deeper and no two passes agree. A name the
+    /// solver holds stands as itself ([`Self::standing`]): the write is an
+    /// operation on it, so the name is not beside the grown shape too (it
+    /// would read the place as maybe never written).
     pub fn passes_standing(&self) -> Option<InferredType> {
         let named = |t: &InferredType| match t {
+            InferredType::Pending { pass, so_far: None, part } if part.is_empty() && crate::model::witnesses::solver::engine::solves(*pass) => None,
             InferredType::Pending { pass, part, .. } => Some(InferredType::Pending { pass: *pass, so_far: None, part: part.clone() }),
             _ => None,
         };
@@ -668,6 +553,12 @@ impl InferredType {
     }
 
     /// [`Self::so_far`], owned.
+    /// A frame still being solved, held by name with no copy of its value:
+    /// what an operation on it must leave to the solver.
+    pub fn is_unsolved_name(&self) -> bool {
+        matches!(self, InferredType::Pending { so_far: None, part, .. } if part.is_empty())
+    }
+
     pub fn into_so_far(self) -> InferredType {
         match self.so_far() {
             std::borrow::Cow::Owned(t) => t,
@@ -998,6 +889,38 @@ pub fn close_pass(
     let value = Some(read.value(settled.class[root])).filter(|t| *t != nothing());
     let holders = held.iter().map(|&h| Some(read.value(settled.class[h])).filter(|t| *t != nothing())).collect();
     Closed { value, holders }
+}
+
+/// Close several passes at once, each over a value that names none of
+/// them: every holder is read once, on one graph, instead of once per pass
+/// it holds. The values are the solver's answers for its aux unknowns.
+pub fn close_passes(passes: &[(u32, Option<InferredType>)], holders: &[&InferredType], names: &Naming, order: &dyn TypeOrder) -> Vec<Option<InferredType>> {
+    // Each body is a solution: closed, so no body waits on another pass of
+    // the batch, and the order the batch is written in says nothing.
+    if cfg!(any(test, debug_assertions)) {
+        assert!(
+            passes.iter().all(|(_, body)| body.as_ref().is_none_or(|b| b.passes_named().iter().all(|p| passes.iter().all(|(q, _)| q != p)))),
+            "a body of a batch names a pass of the batch"
+        );
+    }
+    let mut ignore = |_: &dyn Fn() -> Widening| {};
+    let mut g = Graph::new(order, &mut ignore);
+    let mut roots = Vec::new();
+    for (pass, body) in passes {
+        let node = g.push(Source::Term(body.clone().unwrap_or_else(nothing), None));
+        g.env.insert(*pass, node);
+        roots.push(node);
+    }
+    let held: Vec<usize> = holders.iter().map(|h| g.term_node(h, None)).collect();
+    for (&h, name) in held.iter().zip(&names.holders) {
+        g.name(h, name.as_ref());
+    }
+    roots.extend(&held);
+    let Some(settled) = g.settle(&roots) else {
+        return vec![Some(InferredType::Unknown); held.len()];
+    };
+    let mut read = Readback::new(&g, &settled);
+    held.iter().map(|&h| Some(read.value(settled.class[h])).filter(|t| *t != nothing())).collect()
 }
 
 /// The canonical recursion of each def of `defs`, which a rewrite changed:

@@ -864,6 +864,7 @@ fn enriched_present_default_is_the_raw_bag() {
             store_closedness_certificate,
             conclusions_for,
             callable_ends,
+            callable_never_completes,
             member_ends,
             get_cached_scoped,
             def_candidates,
@@ -1131,7 +1132,7 @@ fn cross_file_slot_type_primary_resolves_hop1() {
         Some(&idx),
     );
     assert_eq!(
-        t.as_ref().and_then(|t| t.class_name().map(|s| s.to_string())).as_deref(),
+        t.as_ref().and_then(|t| match t.receiver_arms() { [one] => one.class_name().map(|s| s.to_string()), _ => None }).as_deref(),
         Some("Conn"),
         "read narrows via Store's own slot write (cross-file Field primary): {t:?}"
     );
@@ -2954,6 +2955,55 @@ fn a_module_name_s_ends_row_speaks_for_every_file_under_it() {
         let ends = edges.callable_ends("bail").expect("a never-returning declarer is recorded");
         assert!(ends.contains(Ends::COMPLETES), "the returning declaration was dropped: {ends:?}");
     }
+}
+
+#[test]
+fn a_callable_that_writes_its_arguments_is_not_one_that_never_comes_back() {
+    // A sub writing `$_[0]` has a row as a never-returning one does, so a
+    // row's presence does not say a call may not come back: asked of the
+    // writer alone it is no, and one never-returning declarer among
+    // returning ones is still yes.
+    use crate::index::module_index::ModuleEdgeIndexes;
+    let bump = build_fa("package Pkg;\nsub bump { $_[0] = 5 }\n1;\n");
+    let dies = build_fa("package Die;\nsub bump { die 'x' }\n1;\n");
+    let edges = ModuleEdgeIndexes::new();
+    edges.feed("Pkg", &PathBuf::from("/fake/pkg.pm"), &bump);
+    assert!(edges.callable_ends("bump").is_some(), "the writer has a row");
+    assert!(!edges.callable_never_completes("bump"));
+    edges.feed("Die", &PathBuf::from("/fake/die.pm"), &dies);
+    assert!(edges.callable_never_completes("bump"));
+}
+
+#[test]
+fn a_module_s_row_says_which_of_its_subs_write_their_arguments() {
+    // Whether a sub writes the scalars it is handed is its own body's
+    // syntax: the row holds it for a whole copy and its stripped replay
+    // alike, and a declarer with no row writes none.
+    use crate::index::module_index::ModuleEdgeIndexes;
+    use crate::model::file_analysis::MemberEnds;
+    use crate::model::witnesses::Ends;
+    let mut fa = build_fa("package Pkg;\nsub bump { $_[0] = 5 }\nsub pure { my ($v) = @_; 1 }\n1;\n");
+    let path = PathBuf::from("/fake/pkg.pm");
+    let edges = ModuleEdgeIndexes::new();
+    edges.feed("Pkg", &path, &fa);
+    let writes = |edges: &ModuleEdgeIndexes, name: &str| match edges.member_ends("Pkg", name) {
+        MemberEnds::Declared(e) => e.contains(Ends::WRITES_ARGS),
+        other => panic!("{name} is declared: {other:?}"),
+    };
+    assert!(writes(&edges, "bump"));
+    assert!(!writes(&edges, "pure"));
+    fa.evict_to(crate::model::file_analysis::Residency::Skeleton);
+    edges.purge_module("Pkg");
+    edges.feed("Pkg", &path, &fa);
+    assert!(writes(&edges, "bump"), "the stripped replay lost the write");
+    assert!(!writes(&edges, "pure"));
+    // A copy whose bag is gone (a warm start's) still spells it.
+    let mut fa = build_fa("package Pkg;\nsub bump { $_[0] = 5 }\nsub pure { my ($v) = @_; 1 }\n1;\n");
+    fa.evict_to(crate::model::file_analysis::Residency::RowsOnly);
+    let edges = ModuleEdgeIndexes::new();
+    edges.feed("Pkg", &path, &fa);
+    assert!(writes(&edges, "bump"), "a bag-less copy lost the write");
+    assert!(!writes(&edges, "pure"));
 }
 
 /// Candidate order is path order whatever order the files registered in,

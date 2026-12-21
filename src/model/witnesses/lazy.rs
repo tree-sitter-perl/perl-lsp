@@ -1,0 +1,132 @@
+//! Lazy right sides (`docs/adr/lazy-right-sides.md`): a slot write's value
+//! as a term, typed only when a read opens the slot.
+
+use super::{CallArgs, CallDemand, ReadPoint, WitnessAttachment};
+use crate::model::file_analysis::InferredType;
+
+/// A slot write's right side under the binders of the query that laid it:
+/// forcing it is the query the eager lay would have made, so a forced term
+/// answers what laying eagerly would have. The binders travel with the term,
+/// so a question asked under other binders lays another term.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LazyRhs {
+    /// The bag the write is in (`registry::lazy_bag_key`): only a chase
+    /// over that bag, unchanged since, can force the term.
+    pub bag: (usize, u64),
+    pub expr: WitnessAttachment,
+    /// The element of the right side the slot takes (a list assignment's
+    /// n-th value).
+    pub slot: Option<i32>,
+    pub point: Option<ReadPoint>,
+    pub arity: Option<u32>,
+    pub demand: Option<CallDemand>,
+    pub receiver: Option<InferredType>,
+    pub args: CallArgs,
+}
+
+impl LazyRhs {
+    /// What the term is told apart by, cheaply: everything but the
+    /// arguments, which compare only on a tie.
+    fn key(&self) -> ((usize, u64), &WitnessAttachment, Option<i32>, Option<(tree_sitter::Point, Option<crate::model::file_analysis::Span>)>, Option<u32>, Option<u8>, &Option<InferredType>) {
+        (
+            self.bag,
+            &self.expr,
+            self.slot,
+            self.point.map(|p| (p.at, p.skips)),
+            self.arity,
+            self.demand.map(|d| d as u8),
+            &self.receiver,
+        )
+    }
+}
+
+impl Eq for LazyRhs {}
+
+impl std::hash::Hash for LazyRhs {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // Equal terms have equal keys; the arguments only refine equality.
+        self.key().hash(state);
+    }
+}
+
+impl PartialOrd for LazyRhs {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for LazyRhs {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.key().cmp(&other.key()).then_with(|| {
+            if self.args == other.args {
+                std::cmp::Ordering::Equal
+            } else {
+                format!("{:?}", self.args).cmp(&format!("{:?}", other.args))
+            }
+        })
+    }
+}
+
+// A term never leaves the registry, so it is never stored. Inside a query
+// the solver spells it (`ty::Ty::of_inferred` reads the serde form) as an
+// opaque atom: the term's number in this thread's table, which lives while
+// a query does (`engine::Scope`), so a solved system hands the same term
+// back. Anywhere else serializing one is a bug the encoder reports.
+thread_local! {
+    static SPELLED: std::cell::RefCell<Spelled> = Default::default();
+}
+
+#[derive(Default)]
+struct Spelled {
+    depth: u32,
+    terms: Vec<LazyRhs>,
+    ids: std::collections::HashMap<LazyRhs, u32>,
+}
+
+/// A query opens: its terms may be spelled for the solver.
+pub(crate) fn spelling_opens() {
+    SPELLED.with(|s| s.borrow_mut().depth += 1);
+}
+
+/// A query closes; the outermost one forgets every term it spelled.
+pub(crate) fn spelling_closes() {
+    SPELLED.with(|s| {
+        let mut s = s.borrow_mut();
+        s.depth = s.depth.saturating_sub(1);
+        if s.depth == 0 {
+            s.terms.clear();
+            s.ids.clear();
+        }
+    });
+}
+
+impl serde::Serialize for LazyRhs {
+    fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        let id = SPELLED.with(|s| {
+            let mut s = s.borrow_mut();
+            if s.depth == 0 {
+                return None;
+            }
+            if let Some(id) = s.ids.get(self) {
+                return Some(*id);
+            }
+            let id = s.terms.len() as u32;
+            s.terms.push(self.clone());
+            s.ids.insert(self.clone(), id);
+            Some(id)
+        });
+        match id {
+            Some(id) => ser.serialize_u32(id),
+            None => Err(serde::ser::Error::custom("a lazy right side never leaves the registry")),
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for LazyRhs {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let id = <u32 as serde::Deserialize>::deserialize(de)?;
+        SPELLED
+            .with(|s| s.borrow().terms.get(id as usize).cloned())
+            .ok_or_else(|| serde::de::Error::custom("a lazy right side is never stored"))
+    }
+}

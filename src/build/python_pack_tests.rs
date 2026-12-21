@@ -281,7 +281,7 @@ fn a_value_inside_the_right_hand_side_is_not_the_variables() {
     let src = "class Widget:\n    pass\n\nw = Widget()[0]\np = (Widget())\nq = ((p))\n";
     let fa = py_in(src, None);
     let widget = Some(InferredType::ClassName("Widget".to_string()));
-    assert_eq!(fa.inferred_type_via_bag("w", Point::new(6, 0)), None);
+    assert_eq!(fa.inferred_type_via_bag("w", Point::new(6, 0)), Some(InferredType::Unknown));
     assert_eq!(fa.inferred_type_via_bag("p", Point::new(6, 0)), widget);
     assert_eq!(fa.inferred_type_via_bag("q", Point::new(6, 0)), widget, "parentheses hold a variable's value too");
 }
@@ -2777,8 +2777,8 @@ def f(a: list[int], b: dict[str, int], c: tuple[int, str], d: tuple[int, ...], *
     assert_eq!(shown("b"), "dict[String, Numeric]");
     assert_eq!(shown("c"), "tuple[Numeric, String]");
     assert_eq!(shown("d"), "list[Numeric]");
-    assert_eq!(shown("args"), "list[String]");
-    assert_eq!(shown("kw"), "dict[String, Numeric]");
+    assert_eq!(shown("args"), "list[String|…]");
+    assert_eq!(shown("kw"), "dict[String|…, Numeric|…]");
 }
 
 
@@ -2850,7 +2850,8 @@ def f(b: list[int]):
     assert_eq!(shown("x"), "Numeric");
     assert_eq!(shown("y"), "String");
     assert_eq!(shown("z"), "String");
-    assert_eq!(shown("u"), "String");
+    // `[*b, 'q']` is an open list: the 'q' joins its repeated slot.
+    assert_eq!(shown("u"), "Hopefully<Numeric|String>");
     assert_eq!(shown("n"), "Numeric");
     assert_eq!(shown("w"), "");
     assert_eq!(shown("t"), "tuple[Numeric, String]");
@@ -2882,7 +2883,7 @@ class Item: pass
     let fa = py_in(src, None);
     let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(16, 4)).map(|t| fa.render_type(&t)).unwrap_or_default();
     let got: Vec<String> = ["c", "q", "l", "m", "e", "t"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["{ host: Item|String, port: Numeric }", "list[Item]", "tuple[Numeric]", "{ a: Numeric|String, … }", "{ a: Numeric, … }", "tuple[Item, String]"]);
+    assert_eq!(got, ["{ host: Item|String, port: Numeric }", "list[Item]", "tuple[Numeric]", "{ a: Numeric|String, … }", "{ a: Hopefully<Numeric|…>, … }", "tuple[Item, String]"]);
 }
 
 #[test]
@@ -2903,7 +2904,7 @@ class A:
     let shown = fa.inferred_type_via_bag("o", Point::new(9, 8)).map(|t| fa.render_type(&t)).unwrap_or_default();
     // `set` may not have run: `b` is hoped for, and a read out of a member
     // is open to writes this file does not see.
-    assert_eq!(shown, "{ a: Numeric, b: Hopefully<String>, … }");
+    assert_eq!(shown, "{ a: Hopefully<Numeric|…>, b: Hopefully<String|…>, … }");
 }
 
 #[test]
@@ -2986,7 +2987,7 @@ class A:
 ";
     let fa = py_in(src, None);
     let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(8, 8)).map(|t| fa.render_type(&t)).unwrap_or_default();
-    assert_eq!((shown("p"), shown("o")), ("tuple[String, Numeric, …]".to_string(), "{ a: Numeric, … }".to_string()));
+    assert_eq!((shown("p"), shown("o")), ("tuple[String|…, Numeric|…, …]".to_string(), "{ a: Hopefully<Numeric|…>, … }".to_string()));
 }
 
 /// A name's spelling states its role: a leading underscore marks a method

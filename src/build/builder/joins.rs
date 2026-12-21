@@ -5,7 +5,7 @@
 //! query time.
 
 use super::*;
-use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, ControlKind, JoinPlan, Place, Proofs, Reach, Written};
+use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, ControlKind, JoinPlan, Place, Proofs, Reach, Writes, Written};
 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
 use std::collections::{HashMap, HashSet};
 
@@ -22,23 +22,28 @@ impl<'a> Builder<'a> {
         // arm's value is the place at its end, its deltas laid over what
         // came in.
         let parts = std::mem::take(&mut self.part_writes);
-        let assignments: Vec<(Node<'a>, String)> = self
-            .syntax
-            .file_nodes_of_kind(&[Kind::AssignmentExpression])
+        // A call's write lands in the variable as a weak arm at the call
+        // (`record_call_out_write`) and joins as any rebind does.
+        let call_writes = std::mem::take(&mut self.call_writes);
+        // A second name's write lands as a call's does, with no call to gate.
+        let name_writes = std::mem::take(&mut self.name_writes);
+        // Each with the binding it writes where the write names it itself
+        // (a call handed `my $buf`, bound before its name is in scope).
+        let assignments: Vec<(Node<'a>, String, Option<Binding>)> = self
+            .variable_write_sites()
             .into_iter()
-            .map(|n| n.ts())
-            .filter_map(|n| {
-                let left = n.field(Field::Left).filter(|l| !l.is(Kind::VariableDeclaration))?;
-                Some((n, self.get_var_text_from_lhs(left)?))
-            })
-            .chain(parts.iter().cloned())
+            .map(|(n, var)| (n, var, None))
+            .chain(parts.iter().map(|(n, var)| (*n, var.clone(), None)))
+            .chain(call_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()))))
+            .chain(self.alias_part_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()))))
+            .chain(name_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()))))
             .collect();
         let seeds = std::mem::take(&mut self.guard_seeds);
         let main = self.syntax.main().root().ts();
         let mut seen: HashSet<usize> = HashSet::new();
         let around: Vec<Node<'a>> = assignments
             .iter()
-            .map(|&(n, _)| n)
+            .map(|&(n, ..)| n)
             .chain(seeds.iter().map(|g| g.construct))
             .filter(|&n| self.syntax.root_of(n) == Some(main))
             .flat_map(|n| std::iter::once(n).chain(self.syntax.ancestors(n)))
@@ -57,7 +62,7 @@ impl<'a> Builder<'a> {
             .symbols
             .iter()
             .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
-            .filter_map(|s| Some((s.id, self.callable_body(s.id, main)?)))
+            .filter_map(|s| Some((s.id, self.callable_body(s.id)?)))
             .collect();
         crate::util::ghost_stats::count_by("effect.bodies", bodies.len() as u64);
         for &(_, body) in &bodies {
@@ -92,9 +97,28 @@ impl<'a> Builder<'a> {
             // body the variable may be what the write left.
             .chain(parts.iter().filter_map(|&(node, ref var)| {
                 let at = crate::cst::assignment_write_point(node);
-                let scope = self.innermost_scope_id_at(node.start_position());
+                let scope = self.scope_at_point(node.start_position());
                 match self.binding_of(var, at, scope).0 {
                     Binding::Lexical(sym) => Some(BoundWrite { sym, at, scope, reassigns: false, value: None, part: true }),
+                    _ => None,
+                }
+            }))
+            .collect();
+        // Its gate asks the call how it ends, so the call is named as a
+        // gating statement's is.
+        let named: HashSet<usize> = self.gate_calls.iter().map(|n| n.id()).collect();
+        let unnamed: Vec<Node<'a>> = call_writes.iter().map(|(call, ..)| *call).filter(|c| !named.contains(&c.id())).collect();
+        let mut seen_calls: HashSet<usize> = HashSet::new();
+        self.gate_calls.extend(unnamed.into_iter().filter(|c| seen_calls.insert(c.id())));
+        // A call's write reaches past a later-running body as a part write
+        // does.
+        let writes: Vec<BoundWrite> = writes
+            .into_iter()
+            .chain(call_writes.iter().chain(name_writes.iter()).filter_map(|(call, _, binding)| {
+                let at = node_to_span(*call).end;
+                let scope = self.scope_at_point(call.start_position());
+                match binding {
+                    Binding::Lexical(sym) => Some(BoundWrite { sym: *sym, at, scope, reassigns: false, value: None, part: true }),
                     _ => None,
                 }
             }))
@@ -114,28 +138,43 @@ impl<'a> Builder<'a> {
         }
         let mut minted: HashSet<(Place, Span, JoinRole)> = HashSet::new();
         let mut witnesses: Vec<Witness> = Vec::new();
-        let mut markers: Vec<(String, ScopeId, Point)> = Vec::new();
+        // Each loop's head join for each place it carries, for the
+        // partitioned heads below.
+        // In write order, so what they mint is in source order.
+        let mut heads: Vec<(Span, Place, BranchJoin)> = Vec::new();
 
         let assignments: Vec<_> = assignments
             .into_iter()
-            .map(|(node, var)| {
+            .map(|(node, var, written)| {
                 let span = node_to_span(node);
                 let at = crate::cst::assignment_write_point(node);
-                let sid = self.innermost_scope_id_at(span.start);
-                let (binding, home) = self.binding_of(&var, at, sid);
+                let sid = self.scope_at_point(span.start);
+                let (binding, home) = match written {
+                    Some(b) => {
+                        let home = self.home_of(&b, sid);
+                        (b, home)
+                    }
+                    None => self.binding_of(&var, at, sid),
+                };
                 (node, var, span, at, sid, binding, home)
             })
             .collect();
         // Where each variable is written: the points a try's body may
         // unwind from.
         let mut writes_of: HashMap<Binding, Vec<Written>> = HashMap::new();
-        for (_, _, span, at, _, binding, _) in &assignments {
+        // What each variable is given: an escape opens what it holds and
+        // leaves what it is, so no test of it sees one.
+        let mut defined_by: HashMap<Binding, Vec<Written>> = HashMap::new();
+        for (node, _, span, at, _, binding, _) in &assignments {
             writes_of.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span });
+            if !self.escape_writes.contains(&node.id()) {
+                defined_by.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span });
+            }
         }
         for (node, var, span, at, sid, binding, home) in assignments {
             let reach = self.reach(sid, home);
             let place = Place::variable(binding.clone());
-            let writes = &writes_of[&binding];
+            let writes = Writes { at: &writes_of[&binding], kindless: self.escape_writes.contains(&node.id()).then_some(span) };
 
             // Innermost first, inside the reach.
             // An arm ending where the write lands (`$x = $c ? 1 : 2`'s `2`)
@@ -144,12 +183,19 @@ impl<'a> Builder<'a> {
                 Binding::Lexical(sym) => Some(self.symbols[sym.0 as usize].span.start),
                 _ => None,
             };
+            // An escape holds to the end of its scope (`mutation_extension`):
+            // a branch inside that scope needs no join to carry it, and one
+            // would carry out the kind a test gave the place in an arm, which
+            // an escape never changes. A loop inside still joins: the escape
+            // reaches the reads before it on the next pass round the back edge.
+            let held = self.escape_writes.contains(&node.id()).then(|| self.scopes[self.scope_at_point(node.start_position()).0 as usize].span);
             let holding: Vec<&Construct> = plan
                 .arms_holding(at)
                 .filter(|(_, a)| contains(a.span, span))
                 .take_while(|(_, a)| contains(reach.within, a.span))
                 .filter(|(c, _)| contains(reach.within, c.span))
                 .filter(|(c, _)| born.is_none_or(|b| !plan.binds_each_pass(c, b)))
+                .filter(|(c, _)| held.is_none_or(|h| matches!(c.kind, ControlKind::Loop { .. }) || !contains(h, c.span)))
                 .map(|(c, _)| c)
                 .collect();
             for c in &holding {
@@ -162,30 +208,30 @@ impl<'a> Builder<'a> {
                     ControlKind::Branch => plan.branch_joins(c, None, self.scopes[sid.0 as usize].span, span, writes),
                     ControlKind::Loop { .. } => plan.loop_joins(c, None, writes),
                     ControlKind::Try { .. } => plan.try_joins(c, None, writes),
-                    ControlKind::Block { .. } => continue,
+                    ControlKind::Block { .. } => plan.block_joins(c, None, writes),
                 };
-                // Held to the scope around the construct, so a sibling arm
-                // never sees them.
-                let scope = reach.joins_scope(&self.scopes, c.span, &joins);
-                self.mint(&var, scope, &place, joins, &proofs, &mut minted, &mut witnesses);
-            }
-
-            // A block no construct runs conditionally (a bare block, `eval`,
-            // a `map` callback) still bounds the write; past it the
-            // variable is unknown, as no join says what the block left.
-            let upto = |end: ScopeId| reach.chain.iter().copied().take_while(move |&s| s != end).zip(reach.chain.iter().copied().skip(1));
-            for (level, parent) in upto(reach.stop) {
-                let block = self.scopes[level.0 as usize].span;
-                // A block a construct joins (its arm, or the construct when it
-                // is the scope, as `for my $i` is) is already accounted for.
-                if !holding.iter().any(|c| c.span == block || c.arms.iter().any(|a| a.span == block)) {
-                    markers.push((var.clone(), parent, self.statement_end_holding(node, block)));
+                if matches!(c.kind, ControlKind::Loop { .. }) {
+                    if let Some(h) = joins.iter().find(|j| j.role == JoinRole::Head) {
+                        if !heads.iter().any(|(of, p, _)| *of == c.span && *p == place) {
+                            heads.push((c.span, place.clone(), h.clone()));
+                        }
+                    }
+                }
+                // Each join held to the scope around its own construct, so a
+                // sibling arm never sees it: a branch closing one of `c`'s
+                // arms lands inside that arm, and held to `c`'s scope its
+                // landing would stand for the next arm's test.
+                for join in joins {
+                    let scope = reach.joins_scope(&self.scopes, join.of, std::slice::from_ref(&join));
+                    self.mint(&var, scope, &place, vec![join], &proofs, &mut minted, &mut witnesses);
                 }
             }
 
             // A write in a callable to a variable outside it reaches the
             // variable past the callable as a `MayBe` (`body_joins`).
         }
+
+        witnesses.extend(self.partitioned_heads(&plan, &heads, &defined_by, &proofs));
 
         // A test changes nothing a place holds, so its joins never replace
         // a value: each holds as a region past its construct, and where it
@@ -222,9 +268,78 @@ impl<'a> Builder<'a> {
         for w in witnesses.into_iter().chain(body_facts) {
             self.push_witness(w);
         }
-        for (variable, scope, at) in markers {
-            self.push_reset_marker(variable, scope, at);
+    }
+
+    /// Trace partitioning on a loop-carried key's definedness (formalisms
+    /// `Solver/Partition.lean`): where a guard proves a variable `$g` the
+    /// loop carries defined, and neither `$g` nor another carried `$v` was
+    /// written in the pass before the guard, `$v` there reads only its
+    /// head's arms on which `$g` may be defined. A `$v` written inside the
+    /// region reads the partitioned head and flows round the loop into its
+    /// own arms: the two halves of its head would be one system, which the
+    /// per-place head does not take, so such a region keeps the whole head.
+    fn partitioned_heads(
+        &mut self,
+        plan: &JoinPlan<'_>,
+        heads: &[(Span, Place, BranchJoin)],
+        writes_of: &HashMap<Binding, Vec<Written>>,
+        proofs: &Proofs<'_>,
+    ) -> Vec<Witness> {
+        let guards = std::mem::take(&mut self.partition_guards);
+        let mut out = Vec::new();
+        let written_in = |p: &Place, over: Span| {
+            self.rebinds.earliest_in(p, over).is_some()
+                || writes_of.get(&p.root).is_some_and(|ws| ws.iter().any(|w| w.at >= over.start && w.at < over.end))
+        };
+        for (g, region) in &guards {
+            let Some(c) = plan
+                .arms_holding(region.start)
+                .map(|(c, _)| c)
+                .find(|c| matches!(c.kind, ControlKind::Loop { .. }) && contains(c.span, *region))
+            else {
+                continue;
+            };
+            if !heads.iter().any(|(of, p, _)| *of == c.span && p == g) {
+                continue;
+            }
+            // From the construct's start, not the head's land: a test or a
+            // C-style step that writes the key runs before the body the
+            // head lands at, and the key at the guard is then that write.
+            let before = Span { start: c.span.start, end: region.start };
+            if written_in(g, before) {
+                crate::util::ghost_stats::count("partition.skip.key_written");
+                continue;
+            }
+            for (_, v, vh) in heads.iter().filter(|(of, v, _)| *of == c.span && v != g) {
+                if written_in(v, before) {
+                    crate::util::ghost_stats::count("partition.skip.var_written");
+                    continue;
+                }
+                if written_in(v, Span { start: region.start, end: Point { row: region.end.row, column: region.end.column + 1 } })
+                    || writes_of.get(&v.root).is_some_and(|ws| ws.iter().any(|w| contains(*region, w.tokens)))
+                {
+                    crate::util::ghost_stats::count("partition.skip.var_written_inside");
+                    continue;
+                }
+                let hd = WitnessAttachment::Join { place: Box::new(v.clone()), of: c.span, role: JoinRole::HeadDefined };
+                let key = WitnessAttachment::Place(Box::new(g.clone()));
+                for mut w in join_arms(&hd, v, &vh.arms, proofs) {
+                    if matches!(w.payload, WitnessPayload::Edge(_)) {
+                        let arm = std::mem::replace(&mut w.payload, WitnessPayload::Reset);
+                        w.payload = WitnessPayload::KeyedArm { key: key.clone(), arm: Box::new(arm) };
+                    }
+                    out.push(w);
+                }
+                out.push(Witness {
+                    attachment: WitnessAttachment::Place(Box::new(v.clone())),
+                    source: WitnessSource::Builder(JOIN_SOURCE.into()),
+                    payload: WitnessPayload::Edge(hd),
+                    span: *region,
+                });
+                crate::util::ghost_stats::count("partition.minted");
+            }
         }
+        out
     }
 
     /// The file's subs by name, for [`Self::local_callee`].
@@ -252,12 +367,14 @@ impl<'a> Builder<'a> {
     /// language says does not come back (`die`, `exit`), whose call states
     /// how it ends on itself.
     fn gate_callee(&self, local: &HashMap<String, Vec<(SymbolId, Option<String>)>>, node: Node<'a>) -> bool {
-        if node.is(Kind::MethodCallExpression) {
+        // An indirect-object site may be a method call, which gates like
+        // one written with an arrow.
+        if node.is(Kind::MethodCallExpression) || self.indirect_reading(node).is_some() {
             return true;
         }
         let name = match node.kind_of() {
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
-                if !self.is_bless_call(node) && self.indirect_method_call(node).is_none() =>
+                if !self.is_bless_call(node) =>
             {
                 self.forward_callee_name(node)
             }
@@ -275,9 +392,8 @@ impl<'a> Builder<'a> {
     }
 
     /// The body block of the sub `sid` declares, where `root`'s tree holds it.
-    fn callable_body(&self, sid: SymbolId, root: Node<'a>) -> Option<Node<'a>> {
-        let scope = &self.scopes[self.owner_scope.get(&sid)?.0 as usize];
-        let decl = root.descendant_for_point_range(scope.span.start, scope.span.end)?;
+    fn callable_body(&self, sid: SymbolId) -> Option<Node<'a>> {
+        let (_, decl) = self.owner_scope.get(&sid)?;
         decl.field(Field::Body).filter(|b| b.is(Kind::Block))
     }
 
@@ -336,15 +452,6 @@ impl<'a> Builder<'a> {
         reach.holding_scope(&self.scopes, span)
     }
 
-    /// The scope a binding lives in, as `binding_of` answers it.
-    fn home_of(&self, binding: &Binding, scope: ScopeId) -> ScopeId {
-        match binding {
-            Binding::Lexical(sym) | Binding::Receiver(sym) => self.symbols[sym.0 as usize].scope,
-            Binding::Arguments(callable) => *callable,
-            Binding::Package(..) => crate::model::file_analysis::outermost_scope(&self.scopes, scope),
-        }
-    }
-
     /// One witness on the variable at a join point, held to `scope` so a
     /// sibling arm never sees it.
     fn join_point(&self, var: &str, scope: ScopeId, at: Point, payload: WitnessPayload) -> Witness {
@@ -355,17 +462,35 @@ impl<'a> Builder<'a> {
             span: Span { start: at, end: at },
         }
     }
-
-    /// The end of the statement that holds `block`, seen from `node` inside
-    /// it: where the block rejoins its parent.
-    fn statement_end_holding(&self, node: Node<'a>, block: Span) -> Point {
-        self.syntax
-            .ancestors(node)
-            .find(|a| a.kind().ends_with("_statement") && a.start_position() <= block.start && a.end_position() >= block.end)
-            .map_or(block.end, crate::cst::value_end)
-    }
 }
 
 fn contains(outer: Span, inner: Span) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
+}
+
+impl<'a> Builder<'a> {
+    /// Every assignment and increment with each variable it rebinds: a list
+    /// assignment rebinds each variable it lists (`($c, $x) = f()`).
+    pub(super) fn variable_write_sites(&self) -> Vec<(Node<'a>, String)> {
+        self.syntax
+            .file_nodes_of_kind(&[Kind::AssignmentExpression, Kind::PostincExpression, Kind::PreincExpression])
+            .into_iter()
+            .map(|n| n.ts())
+            .flat_map(|n| {
+                // An increment rebinds the scalar it edits in place.
+                let left = n
+                    .field(Field::Left)
+                    .or_else(|| crate::cst::scalar_edit_target(n))
+                    .filter(|l| !l.is(Kind::VariableDeclaration));
+                let vars: Vec<String> = match left {
+                    None => Vec::new(),
+                    Some(left) => match self.get_var_text_from_lhs(left) {
+                        Some(var) => vec![var],
+                        None => self.lhs_list_targets(left).into_iter().flatten().map(|(var, _)| var).collect(),
+                    },
+                };
+                vars.into_iter().map(move |var| (n, var))
+            })
+            .collect()
+    }
 }

@@ -29,7 +29,10 @@ pub use reducers::*;
 pub(crate) mod registry;
 pub use registry::*;
 mod mutation_extension;
+mod lazy;
+pub use lazy::LazyRhs;
 pub mod safe_cuts;
+pub mod solver;
 pub(crate) use mutation_extension::*;
 mod query;
 pub use query::*;
@@ -846,8 +849,6 @@ mod live_window_tests;
 
 #[cfg(test)]
 mod join_tests;
-#[cfg(test)]
-mod loop_stops_tests;
 #[cfg(test)]
 mod effect_tests;
 #[cfg(test)]

@@ -194,6 +194,12 @@ pub enum WitnessAttachment {
     /// key only narrows the read; every site is checked the same way. Kept
     /// at the END for bincode variant-index stability.
     CallableArgs { callable: Option<SymbolId> },
+    /// The uses of `place` as a reference, each a `Used` region: past it
+    /// the place holds only what the use takes. Kept beside the place, as
+    /// its writes are, since only the meet after the fold reads them
+    /// (`registry::meet_uses`) and a read of the place never folds them.
+    /// Kept at the END for bincode variant-index stability.
+    PlaceUses(Box<crate::model::file_analysis::Place>),
 }
 
 impl WitnessAttachment {
@@ -217,6 +223,7 @@ impl WitnessAttachment {
             WitnessAttachment::PlaceWrites(_) => "PlaceWrites",
             WitnessAttachment::KeyValue(_) => "KeyValue",
             WitnessAttachment::CallableArgs { .. } => "CallableArgs",
+            WitnessAttachment::PlaceUses(_) => "PlaceUses",
         }
     }
 }
@@ -249,6 +256,12 @@ pub enum JoinRole {
     /// the place holds what it held where the body was made, its parts
     /// open. Kept at the END for bincode variant-index stability.
     WritesOpen,
+    /// A loop head read where a guard proves another loop-carried variable
+    /// defined: only the head's arms on which that variable may be defined
+    /// (each a `WitnessPayload::KeyedArm`), trace partitioning on the key's
+    /// definedness (formalisms `Solver/Partition.lean`). Kept at the END
+    /// for bincode variant-index stability.
+    HeadDefined,
 }
 
 /// The question a `Member` attachment asks of its member.
@@ -279,6 +292,10 @@ bitflags::bitflags! {
         const UNWINDS = 1 << 1;
         /// It leaves and nothing catches it (`exit`, `abort`, `exec`).
         const EXITS = 1 << 2;
+        /// It may assign the scalars it was handed: Perl passes a sub its
+        /// arguments by alias (`$_[0] = …`, `for (@_) { s/x// }`). Not a
+        /// way of ending; carried here so one effect lane answers both.
+        const WRITES_ARGS = 1 << 3;
     }
 }
 
@@ -386,7 +403,7 @@ impl WitnessAttachment {
         self.is_temporal()
             || matches!(
                 self,
-                WitnessAttachment::SymbolReturnArm(_) | WitnessAttachment::Member { aspect: MemberAspect::Holds, .. }
+                WitnessAttachment::SymbolReturnArm(_) | WitnessAttachment::BranchArm(_) | WitnessAttachment::Member { aspect: MemberAspect::Holds, .. }
             )
     }
     /// Whether this names the evaluation of an expression (its value as it
@@ -550,6 +567,7 @@ impl WitnessPayload {
             | WitnessPayload::Composite(_)
             | WitnessPayload::Observation(_) => true,
             WitnessPayload::ReturnExpr(_)
+            | WitnessPayload::Used { .. }
             | WitnessPayload::Projected { .. }
             | WitnessPayload::Invoke { .. }
             | WitnessPayload::Tuple(_)
@@ -571,7 +589,8 @@ impl WitnessPayload {
             | WitnessPayload::Receives { .. }
             | WitnessPayload::MayBe(_) => false,
             WitnessPayload::Gated { arm, .. } => arm.as_ref().is_some_and(|a| a.is_windowed()),
-            WitnessPayload::WhereIsa { arm, .. } => arm.is_windowed(),
+            WitnessPayload::Where { then, otherwise, .. } => then.is_windowed() || otherwise.as_ref().is_some_and(|a| a.is_windowed()),
+            WitnessPayload::ArgWritten { arm, .. } | WitnessPayload::KeyedArm { arm, .. } => arm.is_windowed(),
             WitnessPayload::Demanded(d) => d.arm.is_windowed(),
             WitnessPayload::ScalarOf { .. } => true,
         }
@@ -590,6 +609,7 @@ impl WitnessPayload {
             | WitnessPayload::ScalarOf { of: t, .. }
             | WitnessPayload::MayBe(t) => f(t),
             WitnessPayload::Bound { ty: BoundType::Type(t), .. } => t.for_each_attachment_mut(f),
+            WitnessPayload::Used { .. } => {}
             WitnessPayload::Tuple(ts) => ts.iter_mut().for_each(|t| f(&mut t.value)),
             WitnessPayload::SlotWrite { receiver, value } => {
                 f(receiver);
@@ -598,7 +618,7 @@ impl WitnessPayload {
             WitnessPayload::MarksFrom { from, .. } => f(from),
             WitnessPayload::TagGuard(g) => {
                 f(&mut g.tag);
-                g.ty.for_each_attachment_mut(f);
+                g.proves.for_each_attachment_mut(f);
             }
             WitnessPayload::Composite(c) => c.for_each_attachment_mut(f),
             WitnessPayload::Extend(x) => x.for_each_attachment_mut(f),
@@ -627,7 +647,16 @@ impl WitnessPayload {
                     a.for_each_attachment_mut(f);
                 }
             }
-            WitnessPayload::WhereIsa { arm, .. } => arm.for_each_attachment_mut(f),
+            WitnessPayload::Where { then, otherwise, .. } => {
+                then.for_each_attachment_mut(f);
+                if let Some(a) = otherwise {
+                    a.for_each_attachment_mut(f);
+                }
+            }
+            WitnessPayload::ArgWritten { call: key, arm } | WitnessPayload::KeyedArm { key, arm } => {
+                f(key);
+                arm.for_each_attachment_mut(f);
+            }
             WitnessPayload::Demanded(d) => d.arm.for_each_attachment_mut(f),
             WitnessPayload::PassedIn(p) => {
                 f(&mut p.value);
@@ -671,14 +700,24 @@ impl WitnessPayload {
     /// new payload carries can't be skipped by a span rewrite.
     pub fn for_each_span_mut(&mut self, f: &mut dyn FnMut(&mut crate::model::file_analysis::Span)) {
         match self {
+            WitnessPayload::Used { operand, .. } => f(operand),
             WitnessPayload::EvaluatedBefore(s) => f(s),
-            WitnessPayload::TagGuard(g) => f(&mut g.site),
+            WitnessPayload::TagGuard(g) => {
+                f(&mut g.site);
+                g.proves.for_each_span_mut(f);
+            }
             WitnessPayload::Gated { arm, .. } => {
                 if let Some(arm) = arm {
                     arm.for_each_span_mut(f)
                 }
             }
-            WitnessPayload::WhereIsa { arm, .. } => arm.for_each_span_mut(f),
+            WitnessPayload::Where { then, otherwise, .. } => {
+                then.for_each_span_mut(f);
+                if let Some(a) = otherwise {
+                    a.for_each_span_mut(f);
+                }
+            }
+            WitnessPayload::ArgWritten { arm, .. } | WitnessPayload::KeyedArm { arm, .. } => arm.for_each_span_mut(f),
             WitnessPayload::Demanded(d) => {
                 if let ScalarReads::Of(s) = &mut d.reads {
                     f(s);
@@ -971,14 +1010,17 @@ pub enum WitnessPayload {
     /// (`docs/adr/cfg-tier.md` §Unbinding). Kept at the END for bincode
     /// variant-index stability.
     Unbind,
-    /// `arm`, holding only where `class` isa `ancestor` as the reader's
-    /// context sees it: a plugin's role-contract param type
-    /// (`register($self, $app)` types `$app` only in a Mojolicious::Plugin),
-    /// whose ancestry may run through files the builder cannot see. The
-    /// registry opens it per query, so an index reader and an index-free
-    /// one each get their own verdict. Kept at the END for bincode
-    /// variant-index stability.
-    WhereIsa { class: String, ancestor: String, arm: Box<WitnessPayload> },
+    /// `then` where `question` holds as the reader's context decides it,
+    /// else `otherwise` (no witness when there is none): a fact whose
+    /// meaning turns on files the builder cannot see (a role contract's
+    /// ancestry, an indirect-object site's reading). The registry opens it
+    /// per query, so an index reader and an index-free one each get their
+    /// own verdict. Kept at the END for bincode variant-index stability.
+    Where {
+        question: Box<crate::model::file_analysis::Question>,
+        then: Box<WitnessPayload>,
+        otherwise: Option<Box<WitnessPayload>>,
+    },
     /// The plugin `ns`'s marks the value at `from` carries, laid over this
     /// attachment's value when it is an `on_class` instance: the value
     /// inherits them as a `BrandOverlay` would set them. An edge for marks
@@ -1023,6 +1065,25 @@ pub enum WitnessPayload {
     /// `reads` to the value of `of` at every read. Kept at the END for
     /// bincode variant-index stability.
     ScalarOf { of: WitnessAttachment, reads: ScalarReads },
+    /// What a call handed a scalar may leave in it (`$_[0] = …` in the
+    /// callee): `arm` where the call's callee may write the arguments it is
+    /// handed (`Ends::WRITES_ARGS`, the top where nothing says how it
+    /// ends), no witness where it writes none. Kept at the END for bincode
+    /// variant-index stability.
+    ArgWritten { call: WitnessAttachment, arm: Box<WitnessPayload> },
+    /// Over its span the attachment's value went through a use as a
+    /// reference: whatever its facts fold to there, only the arms the use
+    /// admits stand (`InferredType::admitted`). A meet after the fold, so
+    /// writes past the use still land. `operand` is where the use reads its
+    /// subject; a reader that asks what the use demands of it (hover) reads
+    /// there as past the use. Kept at the END for bincode variant-index
+    /// stability.
+    Used { needs: UseNeeds, operand: crate::model::file_analysis::Span },
+    /// `arm`, standing only where `key` read at the witness's point may be
+    /// defined: an arm on which it is surely undef cannot reach the region
+    /// a `defined key` guard decides. Kept at the END for bincode
+    /// variant-index stability.
+    KeyedArm { key: WitnessAttachment, arm: Box<WitnessPayload> },
 }
 
 /// What a caller does with a call's value: Perl's context. Closed, and
@@ -1107,6 +1168,12 @@ pub enum OneValueKind {
     Numeric,
     String,
     Bool,
+    /// A number, or undef where the builtin finds nothing (`pos` with no
+    /// match, `fileno` of a closed handle, a `getpw*` lookup that misses).
+    NumericOrUndef,
+    /// A string, or undef at the end or on failure (`readline` at EOF,
+    /// `readlink`, `substr` past the end, `readdir` exhausted).
+    StringOrUndef,
 }
 
 impl OneValueKind {
@@ -1116,6 +1183,8 @@ impl OneValueKind {
             OneValueKind::Numeric => InferredType::Numeric,
             OneValueKind::String => InferredType::String,
             OneValueKind::Bool => InferredType::Bool,
+            OneValueKind::NumericOrUndef => InferredType::Optional(Box::new(InferredType::Numeric)),
+            OneValueKind::StringOrUndef => InferredType::Optional(Box::new(InferredType::String)),
         }
     }
 }
@@ -1246,12 +1315,13 @@ impl Composite {
     }
 }
 
-/// A `WitnessPayload::TagGuard`'s condition and value.
+/// A `WitnessPayload::TagGuard`'s condition and what holds where it holds:
+/// a type, or the meet a reftype token proves of the tag's operand.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TagGuard {
     pub tag: WitnessAttachment,
     pub site: crate::model::file_analysis::Span,
-    pub ty: InferredType,
+    pub proves: WitnessPayload,
 }
 
 /// The type a bound states: a type, or an edge into the alias graph
@@ -1393,6 +1463,18 @@ pub struct KeyExtension {
     /// unknown one leaves the key untyped rather than as it was.
     #[serde(default)]
     pub replaces: bool,
+    /// The write may land on what this place holds, or on a container
+    /// another name holds instead (a closed alias group's member,
+    /// `build/builder/aliases.rs`): the place keeps what it had, joined.
+    #[serde(default)]
+    pub weak: bool,
+    /// The call that writes through an alias of the place its callee is
+    /// handed (`f($h{k})`, `$_[0] = …` in `f`): the write lands only where
+    /// that callee may write the arguments it is handed
+    /// (`Ends::WRITES_ARGS`), as a scalar's `ArgWritten` arm does.
+    /// Boxed: a witness carries this inline (`row_types_keep_their_size`).
+    #[serde(default)]
+    pub written_by: Option<Box<WitnessAttachment>>,
 }
 
 /// The value a write stores: the right-hand side, or one element of it for
@@ -1439,6 +1521,9 @@ impl KeyExtension {
     fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         if let Some(v) = &mut self.value {
             f(&mut v.expr);
+        }
+        if let Some(call) = &mut self.written_by {
+            f(&mut **call);
         }
     }
 }
@@ -1586,19 +1671,121 @@ pub enum ProjectionStep {
     /// a list and nothing else. Kept at the END for bincode variant-index
     /// stability (bump `EXTRACT_VERSION`).
     Slot(u32),
+    /// What a use of the base as a reference leaves standing past it
+    /// (`$x->{k}`, `@$x`, `$x->()`, `ref $x eq 'HASH'`): the base's arms
+    /// the use admits, the others dropped, since on their paths the use
+    /// dies. A meet with what the use needs (`docs/adr/uses-are-guards.md`).
+    /// Kept at the END for bincode variant-index stability (bump
+    /// `EXTRACT_VERSION`).
+    Admits(UseNeeds),
+    /// A new object of the class the base names (`bless {}, ref $self`,
+    /// `ref($class) || $class`): per arm, an object or class gives a fresh
+    /// one of its class, a `ref` string the class it spells; an arm naming
+    /// no class (a plain string, a container, undef) is an object of a
+    /// class nothing here names, the top. Kept at the END for bincode
+    /// variant-index stability (bump `EXTRACT_VERSION`).
+    Constructed,
+    /// The string `ref` / `reftype` / `blessed` makes of the base, minted at
+    /// `site` ([`InferredType::ref_tag`], the one rule): the class it
+    /// spells where the base's defined part is exactly one class, else a
+    /// bare tag; no value where the base has none. The term for a `ref` of
+    /// a value the solver holds by name. Kept at the END for bincode
+    /// variant-index stability (bump `EXTRACT_VERSION`).
+    RefTag {
+        via: crate::model::file_analysis::RefTagFn,
+        site: crate::model::file_analysis::Span,
+        subject: Option<String>,
+    },
+    /// A list operator over the base (`grep`, `sort`, `keys`, `x N`, ...,
+    /// [`InferredType::list_op`]); for `map` the base is the pair
+    /// `[list, pass]`. The term for a list op over a value the solver holds
+    /// by name. Kept at the END for bincode variant-index stability (bump
+    /// `EXTRACT_VERSION`).
+    List(crate::model::file_analysis::ListOp),
+}
+
+/// What a use needs of a value it treats as a reference
+/// ([`ProjectionStep::Admits`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct UseNeeds {
+    pub rep: RefRep,
+    /// A string names a package variable here (outside `strict refs`).
+    pub strings: bool,
+    pub undef: UndefAtUse,
+    /// A blessed value passes: a deref reaches through the blessing, a
+    /// `ref` test sees the class instead.
+    pub objects: bool,
+}
+
+/// The kind of reference a use takes its value as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RefRep {
+    Hash,
+    Array,
+    Code,
+}
+
+/// What an undef (or absent) value becomes at a use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum UndefAtUse {
+    /// The use makes it an empty container (`$x->{k}` on undef `$x`).
+    Vivifies,
+    /// It passes unchanged (`no autovivification`).
+    Stays,
+    /// The use fails on it (`$x->()`, `ref $x eq 'HASH'`).
+    Fails,
 }
 
 impl ProjectionStep {
+    /// A step the order-free solver reads the way the registry does
+    /// (`solver::term::proj_step`); any other read out of a value held by
+    /// name answers the top.
+    pub fn solver_reads(&self) -> bool {
+        matches!(
+            self,
+            ProjectionStep::HashKey(_)
+                | ProjectionStep::ArrayIndex(_)
+                | ProjectionStep::Slot(_)
+                | ProjectionStep::Deref { .. }
+                | ProjectionStep::Element
+                | ProjectionStep::Values
+                | ProjectionStep::Defined
+                | ProjectionStep::Admits(_)
+        )
+    }
+
+    /// Whether the step reads a part of the value rather than the value
+    /// itself, as a guard's proof does (`Defined`, `Admits`, a constraint's
+    /// inner type). Only a part may have been written out of sight.
+    pub(super) fn reads_a_part(&self) -> bool {
+        !matches!(
+            self,
+            ProjectionStep::Defined | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::RefTag { .. } | ProjectionStep::List(_)
+        )
+    }
+
     /// Whether the step reads a part `t` holds and nothing types: a key
     /// the shape names, a position the list has. Unlike a part `t` lacks,
     /// it is a value the read may give.
     pub(super) fn lands_untyped(&self, t: &InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> bool {
+        // A part read off a value nothing says the parts of (a bare hash or
+        // array, a class whose member answers nothing, the top) is the top
+        // that may be missing, never no arm (the solver reads them so).
+        let bare = |t: &InferredType| matches!(t, InferredType::HashRef | InferredType::ArrayRef | InferredType::Unknown) || t.class_name().is_some();
         match self {
-            ProjectionStep::HashKey(k) => t.key_value(k) == Some(None),
+            ProjectionStep::HashKey(k) => t.key_value(k) == Some(None) || (t.key_value(k).is_none() && bare(t.without_hope())),
             ProjectionStep::ArrayIndex(i) => match t.without_hope() {
-                InferredType::Sequence(seq) => seq.element_at(*i, order) == InferredType::Unknown,
-                _ => false,
+                InferredType::Sequence(seq) => !seq.element_at(*i, order).is_known(),
+                other => bare(other),
             },
+            // A list assignment's `n`-th target off a list whose `n`-th value
+            // nothing types (`my ($fh) = cond ? ($x, 1) : ()`).
+            ProjectionStep::Slot(n) => match t.without_hope().spread(order) {
+                Some(seq) => !seq.element_at(*n as i32, order).is_known(),
+                None => matches!(t.without_hope(), InferredType::Unknown),
+            },
+            // The container a bare reference holds is one nothing types.
+            ProjectionStep::Deref { .. } => t.dereferenced(matches!(self, ProjectionStep::Deref { hash: true })).is_none() && bare(t.without_hope()),
             _ => false,
         }
     }
@@ -1645,7 +1832,8 @@ pub enum ReturnExpr {
     /// hint-less query the `Any` branch is preferred, falling back to
     /// `Empty` (so a Mojo `has` getter+writer pair surfaces its primary).
     /// Branch order matters when the hint is concrete — narrow guards
-    /// (`Empty`, `Exact`, `AtLeast`) before `Any`.
+    /// (`Empty`, `Exact`, `AtLeast`) before `Any`. A branch after
+    /// `Unguarded` joins its guard's band without voting on agreement.
     UnionOnArgs { branches: Vec<(ArgGuard, ReturnExpr)> },
     /// The call's `n`-th argument type — the positional mirror of
     /// `Receiver`. A parametric identity/projection macro (`#define ID(x)
@@ -1695,7 +1883,8 @@ pub enum ReturnExpr {
     /// A slot's initial value read as its getter's return: the inner value
     /// unless it is `undef` (Mojo `has parent => undef` starts empty and is
     /// set later, so its `undef` is no claim about what the getter returns),
-    /// and open, since the slot is a stored place (`read_from_store`).
+    /// open inside (`read_from_store`) and open itself (`T|…`), since the
+    /// slot is a stored place no one file sees every writer of.
     ///
     /// Kept at the END for bincode variant-index stability.
     StoredDefault(Box<ReturnExpr>),
@@ -1869,12 +2058,8 @@ impl ArgGuard {
 /// not the payload, so Hash on the observation isn't needed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TypeObservation {
-    /// `$v->{k}`, `%$v`, `@$v{...}` — hashref-like access.
-    HashRefAccess,
-    /// `$v->[i]`, `@$v`.
-    ArrayRefAccess,
-    /// `$v->()`, `&$v`.
-    CodeRefInvocation,
+    // A use as a reference is a guard, not an observation
+    // (`ProjectionStep::Admits`).
     NumericUse,
     StringUse,
     RegexpUse,

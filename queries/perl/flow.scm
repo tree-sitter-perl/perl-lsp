@@ -10,6 +10,7 @@
 ;   @flow.clear    a bind with no value (`my $x;`, `local $x`, `undef $x`):
 ;                  the name resets to undef
 ;   @flow.rebind   a loop variable, rebound to each element of its source
+;   @flow.pass     the body a rebind is bound through, from its start
 ;
 ; Names are the shared capture vocabulary (`query_extract::vocab::FlowCap`),
 ; read through `Capture::parse`: a misspelt capture fails the compile.
@@ -36,6 +37,17 @@
   left: (parenthesized_expression) @flow.target
   right: (_) @flow.source)
 
+; `$x++` / `++$x` / `$x--` / `--$x` — the scalar holds what the operator
+; makes; the write lands where the expression ends.
+; TODO(magic-increment): `++` on a string that matches /^[a-zA-Z]*[0-9]*$/
+; makes a string (`"aa"++` is "ab"), which the operator's value (Numeric,
+; `infer_expression_result_type`) does not say. Rule: the value of `++` is
+; Numeric joined with String where the operand may be a string, read at
+; query time with the operand (order-free for a loop counter the solver
+; holds). Owner: the perf-recovery thread.
+(postinc_expression operand: (scalar) @flow.target) @flow.source
+(preinc_expression operand: (scalar) @flow.target) @flow.source
+
 ; --- binding shapes (no inflowing value) — the rebind coverage the narrowing
 ; --- cutoff needs, plus a real type where the bind clears the var. ---
 
@@ -59,7 +71,9 @@
 (undef_expression
   (parenthesized_expression [(scalar) (array) (hash)] @flow.clear))
 
-; `foreach my $x (LIST)` — the loop var rebinds per element (element type TBD).
+; `foreach my $x (LIST) BLOCK` — the loop var rebinds per element as each
+; pass enters the block; the list reads the name around the loop.
 (for_statement
   variable: (scalar) @flow.rebind
-  list: (_) @flow.source)
+  list: (_) @flow.source
+  block: (_)? @flow.pass)

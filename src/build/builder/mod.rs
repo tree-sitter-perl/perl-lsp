@@ -52,6 +52,7 @@ pub use crate::build::plugin::default_plugin_registry;
 mod narrowing;
 pub(crate) mod control;
 mod joins;
+mod aliases;
 
 /// Query-declared plugin capture (`docs/adr/plugin-system.md`):
 /// runs plugin-declared tree-sitter patterns post-walk and dispatches
@@ -191,6 +192,9 @@ struct ReturnInfo {
     /// The arm returns `undef` (`return;`, `return undef`, `return ()`):
     /// a value no `Expr` witness states, the same three the arm fold marks.
     undef: bool,
+    /// Another test sits between the arity guard and the return, so a call
+    /// in the guard's band may pass it and return later.
+    may_pass: bool,
 }
 
 
@@ -283,18 +287,20 @@ struct Builder<'a> {
     scopes: Vec<Scope>,
     symbols: Vec<Symbol>,
     /// Callable symbol → the scope that is its body (`Scope::owner`'s
-    /// inverse), recorded where the Sub/Method scope is pushed.
-    owner_scope: std::collections::HashMap<SymbolId, ScopeId>,
+    /// inverse) and the node declaring it, recorded where the Sub/Method
+    /// scope is pushed. The node, not the scope's span: a declaration and
+    /// its body can share a span (`try_ok { … }`, whose `sub` the prototype
+    /// reparse adds at zero width).
+    owner_scope: std::collections::HashMap<SymbolId, (ScopeId, Node<'a>)>,
     refs: Vec<Ref>,
     deferred_var_holds: Vec<DeferredVarHolds>,
     /// Plugin `callback_contracts()`, by the name of the callable each
     /// addresses, with the plugin stating it.
     callback_contracts: std::collections::HashMap<String, Vec<(String, plugin::CallbackContract)>>,
     method_or_helper_subs: Vec<MethodOrHelperSub>,
-    /// Each straight-line or conditional `shift` of `@_` the walk saw, in
-    /// source order: `(sub scope, point after it, conditional)`, replayed
-    /// by `seed_arg_window`.
-    arg_head_consumes: Vec<(ScopeId, Point, bool)>,
+    /// Each `shift` of `@_` the walk saw, in source order: `(sub scope,
+    /// point after it, the arms it lies in)`, replayed by `seed_arg_window`.
+    arg_head_consumes: Vec<(ScopeId, Point, Vec<control::ArmAround>)>,
     /// The argument windows the walk saw a head for (a declared invocant):
     /// `(sub scope, where the window opens, its values)`, laid with the
     /// rest by `seed_arg_windows`.
@@ -355,6 +361,9 @@ struct Builder<'a> {
     /// `(key, key span, value span, the object written)`, filed like an
     /// `$obj->{k} = v` write whose object is not typed yet.
     literal_slot_writes: Vec<(String, Span, Span, crate::model::witnesses::WitnessAttachment)>,
+    /// One-argument member calls (`$o->m($x)`): a write of `$x` to the slot
+    /// `m` keeps, if `m` is a slot's accessor.
+    setter_writes: Vec<(String, Span, Span, crate::model::witnesses::WitnessAttachment)>,
     /// Values that are what a call returns (assignments, `return other()`).
     call_bindings: Vec<CallBinding>,
     /// Raw POD text blocks collected during the walk (for tail-POD post-pass).
@@ -577,20 +586,34 @@ struct Builder<'a> {
     /// `FileAnalysis.attr_accessors`.
     attr_projections: Vec<crate::model::file_analysis::AttrProjection>,
 
-    /// Variables whose escape is already recorded as an open-switching
-    /// `KeyWrite` (walk-local dedup — one escape write per variable is
-    /// enough: it widens the shape from that point on, and the
-    /// mutation-extension pass charges one bag query per record). Keyed by
-    /// binding: two subs' `my $p` are two variables.
-    escape_recorded: std::collections::HashSet<crate::model::file_analysis::Binding>,
-    /// Escapes recorded inside an arm that always leaves (`{ …; return
-    /// \%h }`), by variable and arm. The join past the arm drops what the
-    /// arm did, the escape with it, so such an escape is no stand-in for a
-    /// later one and stays out of `escape_recorded`.
-    escape_in_leaving_arm: std::collections::HashSet<(crate::model::file_analysis::Binding, usize)>,
-    /// Whether an arm always leaves, by arm node id: many escapes in one
-    /// long arm read its last statement once.
-    leaving_arms: std::collections::HashMap<usize, bool>,
+    /// Places whose escape is already recorded as an open-switching
+    /// `KeyWrite`, with the scopes it is recorded in (walk-local dedup: one
+    /// escape write opens the place from that point on through its scope,
+    /// and the mutation-extension pass charges one bag query per record).
+    /// Keyed by binding and the hops below it (none for the variable's own
+    /// value): two subs' `my $p` are two variables.
+    escape_recorded: std::collections::HashMap<EscapedPlace, Vec<crate::model::file_analysis::ScopeId>>,
+
+    /// Variables whose value is handed to something other than a lexical
+    /// copy (`f($h)`, `$o->{k} = $h`, `\$h`, a string eval naming it):
+    /// their alias group (`aliases.rs`) stays open.
+    whole_escapes: std::collections::HashSet<crate::model::file_analysis::Binding>,
+    /// Each plain copy of a lexical into a lexical (`my $r = $h`), with the
+    /// escape it recorded, if it was the first.
+    lexical_copies: Vec<aliases::LexicalCopy<'a>>,
+    /// Each plain copy of a value under a lexical into a lexical
+    /// (`my $o = $args{options}`), with the escape it recorded.
+    place_copies: Vec<aliases::PlaceCopy<'a>>,
+    /// Places under a lexical whose value is copied out to anything but a
+    /// lexical (`f($args{options})`), by the place copied.
+    other_copy_outs: std::collections::HashSet<EscapedPlace>,
+    /// Each closed alias group's members by member (`aliases.rs`).
+    alias_groups: std::collections::HashMap<SymbolId, std::rc::Rc<Vec<SymbolId>>>,
+    /// The part writes of a closed alias group laid on its other members,
+    /// weakly, with the member each lands on.
+    alias_writes: Vec<(crate::model::file_analysis::KeyWrite, crate::model::file_analysis::Binding)>,
+    /// The same writes as the joins see them (`part_writes` with the member).
+    alias_part_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Binding)>,
 
     /// Scalars declared holding a value read out of an object's storage
     /// (`my $h = $self->{s}`, `my $l = $self->items`): a write through one
@@ -616,6 +639,33 @@ struct Builder<'a> {
     /// `assemble_joins` plans a join past every construct holding one, as
     /// for a rebind.
     part_writes: Vec<(Node<'a>, String)>,
+    /// The part writes that are escapes: they open what the variable holds
+    /// and never what it is, so no test of the variable sees them.
+    escape_writes: std::collections::HashSet<usize>,
+
+    /// Each call that may write a scalar it is handed, with the variable
+    /// and what it binds to: `assemble_joins` joins it as it joins a rebind.
+    call_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Binding)>,
+
+    /// Each write a second name makes of a scalar (a reference taken to it,
+    /// a loop or `map`/`grep` alias of it written, a ternary target arm),
+    /// with the variable and what it binds to: joined as a call's write.
+    name_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Binding)>,
+    /// Each loop and `map`/`grep` pass whose alias is each element of its
+    /// list (`aliases.rs`).
+    element_aliases: Vec<aliases::ElementAlias<'a>>,
+    /// Each `\EXPR` met, laid once the walk has declared every name it
+    /// can reach (`\my $v` declares the name it refers to).
+    references: Vec<Node<'a>>,
+    /// Second names the file stops following: every later write the file
+    /// cannot trace may land through one (`lay_untraced_writes`).
+    escapes: Vec<aliases::Escape<'a>>,
+
+    /// Each construct that binds a topic (`$_` in a `map`/`grep` pass or a
+    /// loop with no variable, `$a`/`$b` in a `sort` block), with where its
+    /// pass starts: the topic is rebound there and restored where the
+    /// construct ends, so nothing known of one binding holds in another.
+    topic_rebinds: Vec<(Node<'a>, Point, &'static [&'static str])>,
 
     /// Per-role `requires` lists. Flushed into
     /// `FileAnalysis.role_requires`.
@@ -731,11 +781,19 @@ struct Builder<'a> {
     tag_narrowings: Vec<narrowing::TagNarrowing>,
     /// Every tag computed of a variable (`ref $x`): its site, the variable
     /// and the builtin. A guard may compare any of them.
-    ref_tag_sites: Vec<(Span, String, crate::model::file_analysis::RefTagFn)>,
+    ref_tag_sites: Vec<(Span, String, crate::model::file_analysis::RefTagFn, Span)>,
     /// Recognized narrowings whose region cutoff resolves post-walk against the
     /// minted FlowEdges (`apply_narrowing_cutoffs`) — the edge-driven rebind
     /// truncation that replaced the `cst::rebinds_scalar` grammar scan.
     pending_narrowings: Vec<narrowing::PendingNarrow>,
+    /// Counts the constructs that state narrowing facts, in walk order.
+    walk_clock: u32,
+    /// The walk-order stamp of the construct whose guard is being read.
+    narrowing_at: Option<u32>,
+    /// Regions where a guard proves a variable defined (`defined $g`, a
+    /// truth test), with the variable's place: the loop heads read there
+    /// are partitioned on it (`assemble_joins`).
+    partition_guards: Vec<(crate::model::file_analysis::Place, crate::model::file_analysis::Span)>,
     /// Every rebind, as a write of the whole variable it binds; built with
     /// the narrowing cutoffs, once the FlowEdges are minted.
     rebinds: crate::model::file_analysis::PlaceDisturbanceIndex,
@@ -857,6 +915,9 @@ mod tests;
 #[cfg(test)]
 #[path = "type_inference_invariants_tests.rs"]
 mod invariants_tests;
+
+/// A place an escape opens: a variable and the hops below it.
+pub(super) type EscapedPlace = (crate::model::file_analysis::Binding, Vec<crate::model::file_analysis::WriteKey>);
 
 /// Where a value read out of an object's storage lives: the object (as the
 /// edge a read of it takes), the slot, and the hops below the slot.

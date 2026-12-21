@@ -1,0 +1,244 @@
+{
+ "asks": [
+  {
+   "engine": null,
+   "key": "frame2",
+   "x": 0
+  },
+  {
+   "engine": null,
+   "key": "aux1073741824",
+   "x": 1
+  }
+ ],
+ "equations": [
+  {
+   "term": {
+    "join": [
+     {
+      "ty": {
+       "Sequence": {
+        "form": 1,
+        "layout": null,
+        "slots": {
+         "Def": []
+        }
+       }
+      }
+     },
+     {
+      "ty": {
+       "HashWithKeys": {
+        "form": 0,
+        "keys": {
+         "Def": [
+          [
+           "field",
+           "String"
+          ],
+          [
+           "regex",
+           "String"
+          ],
+          [
+           "source",
+           null
+          ]
+         ]
+        },
+        "rest": {
+         "key": "Unknown",
+         "value": "Unknown"
+        }
+       }
+      }
+     },
+     {
+      "x": 0
+     },
+     {
+      "x": 1
+     }
+    ]
+   },
+   "x": 0
+  },
+  {
+   "term": {
+    "project": {
+     "base": {
+      "x": 0
+     },
+     "step": "Values"
+    }
+   },
+   "x": 1
+  }
+ ],
+ "ir_version": 2,
+ "path": "Foswiki/core/lib/Foswiki/Query/HoistREs.pm",
+ "sccs": [
+  {
+   "canonical_order": [
+    0,
+    1
+   ],
+   "heads": [],
+   "id": 0,
+   "unknowns": [
+    0,
+    1
+   ]
+  }
+ ],
+ "unknowns": [
+  {
+   "engine": null,
+   "engine_known": false,
+   "id": 0,
+   "label": "frame2",
+   "scc": 0
+  },
+  {
+   "engine": null,
+   "engine_known": false,
+   "id": 1,
+   "label": "aux1073741824",
+   "scc": 0
+  }
+ ],
+ "note": "Foswiki Query/HoistREs.pm: a frame joining an empty list, a hash and the values it holds spun without end in Store::rounds; least solution: x0 = H | () | (H), x1 = () | (H) (the reference's one value)",
+ "expect": [
+  [
+   "frame2",
+   {
+    "type": {
+     "Union": [
+      {
+       "HashWithKeys": {
+        "form": 0,
+        "keys": {
+         "Def": [
+          [
+           "field",
+           "String"
+          ],
+          [
+           "regex",
+           "String"
+          ],
+          [
+           "source",
+           null
+          ]
+         ]
+        },
+        "rest": {
+         "key": "Unknown",
+         "value": "Unknown"
+        }
+       }
+      },
+      {
+       "Sequence": {
+        "form": 1,
+        "layout": null,
+        "slots": {
+         "Def": []
+        }
+       }
+      },
+      {
+       "Sequence": {
+        "form": 1,
+        "layout": null,
+        "slots": {
+         "Def": [
+          {
+           "HashWithKeys": {
+            "form": 0,
+            "keys": {
+             "Def": [
+              [
+               "field",
+               "String"
+              ],
+              [
+               "regex",
+               "String"
+              ],
+              [
+               "source",
+               null
+              ]
+             ]
+            },
+            "rest": {
+             "key": "Unknown",
+             "value": "Unknown"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ]
+    }
+   }
+  ],
+  [
+   "aux1073741824",
+   {
+    "type": {
+     "Union": [
+      {
+       "Sequence": {
+        "form": 1,
+        "layout": null,
+        "slots": {
+         "Def": []
+        }
+       }
+      },
+      {
+       "Sequence": {
+        "form": 1,
+        "layout": null,
+        "slots": {
+         "Def": [
+          {
+           "HashWithKeys": {
+            "form": 0,
+            "keys": {
+             "Def": [
+              [
+               "field",
+               "String"
+              ],
+              [
+               "regex",
+               "String"
+              ],
+              [
+               "source",
+               null
+              ]
+             ]
+            },
+            "rest": {
+             "key": "Unknown",
+             "value": "Unknown"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ]
+    }
+   }
+  ]
+ ]
+}

@@ -298,7 +298,7 @@ impl FileAnalysis {
             // builtins at 30) or the rank-then-cut cap deletes the asker's
             // own variables in favor of the workspace firehose. The old
             // `min(scope_size, 255)` spelling saturated to 255 for any
-            // multi-line scope (span_size counts rows*10000), which parked
+            // multi-line scope (its size counted rows*10000), which parked
             // every real lexical BELOW all of those tiers — invisible while
             // completion was uncapped, candidate loss the day it wasn't.
             // Innermost-shadow selection still rides the scope-depth sort
@@ -1318,17 +1318,6 @@ pub(crate) fn contains_point(span: &Span, point: Point) -> bool {
         && (point.row < span.end.row || (point.row == span.end.row && point.column <= span.end.column))
 }
 
-pub(super) fn span_size(span: &Span) -> usize {
-    // Use row difference as primary size metric; column as tiebreaker
-    let rows = span.end.row.saturating_sub(span.start.row);
-    let cols = if rows == 0 {
-        span.end.column.saturating_sub(span.start.column)
-    } else {
-        0
-    };
-    rows * 10000 + cols
-}
-
 /// Strip the implicit invocant param from a handler signature so hover
 /// and sig help don't include the `$self` the user never types.
 pub(super) fn display_handler_params(params: &[ParamInfo]) -> Vec<String> {
@@ -1970,7 +1959,7 @@ impl<'v> TypeRender<'v> {
             ),
             InferredType::Undef => self.tag_label("Undef"),
             InferredType::Bool => self.tag_label("Bool"),
-            InferredType::Unknown | InferredType::Pending { .. } => self.tag_label("unknown"),
+            InferredType::Unknown | InferredType::Pending { .. } | InferredType::Lazy(_) => self.tag_label("unknown"),
             InferredType::Never => self.tag_label("never"),
             InferredType::Union(arms) => {
                 let arms: Vec<TypeLabel> = arms.iter().map(|a| self.fmt(a)).collect();

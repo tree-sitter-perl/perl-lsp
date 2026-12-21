@@ -1862,7 +1862,7 @@ fn a_variables_value_flows_from_its_last_write() {
     assert_eq!(recv("$b->tick"), clock, "a declared return");
     assert_eq!(recv("$d->tick"), clock, "through another variable");
     assert_eq!(recv("$b->stop"), Some(T::ClassName("Lib\\Timer".into())), "the later write replaces the earlier");
-    assert_eq!(fa.inferred_type_via_bag("i", at(VARS, "    }\n}", 0)), None, "a subscripted call is not its value");
+    assert_eq!(fa.inferred_type_via_bag("i", at(VARS, "    }\n}", 0)), Some(InferredType::Unknown), "a subscripted call is not its value");
     // the closure reads the captured variable's value where it is written
     assert_eq!(fa.inferred_type_via_bag("e", at(VARS, "return $e", 7)), Some(T::ClassName("Lib\\Timer".into())));
 }
@@ -6211,7 +6211,7 @@ class Item {}
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 18, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["c", "l", "q", "m", "n", "r", "t"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["array{host: Item|string, port: int|float}", "array{int|float, string}", "list<Item>", "array{a: int|float|string, …}", "array{int|float, string}", "array{a: int|float, …}", "array{a: array{b: int|float, c: string}}"]);
+    assert_eq!(got, ["array{host: Item|string, port: int|float}", "array{int|float, string}", "list<Item>", "array{a: int|float|string, …}", "array{int|float, string}", "array{a: Hopefully<int|float|…>, …}", "array{a: array{b: int|float, c: string}}"]);
 }
 
 #[cfg(feature = "php")]
@@ -6228,8 +6228,9 @@ class A {
     let shown = fa.inferred_type_via_bag("o", tree_sitter::Point { row: 4, column: 40 }).map(|t| fa.render_type(&t)).unwrap_or_default();
     // `set` may not have run: `b` is hoped for, and the declaration
     // leaves room for writes this file does not see, as a read out of
-    // any property does.
-    assert_eq!(shown, "array{a: int|float, b: Hopefully<string>, …}|…");
+    // any property does. A write on a value that may be anything makes
+    // what it wrote there too, so even `a` may be missing.
+    assert_eq!(shown, "array{a: Hopefully<int|float|…>, b: Hopefully<string|…>, …}|…");
 }
 
 #[cfg(feature = "php")]
@@ -6283,5 +6284,5 @@ class F {
     // A property is written by code this file need not hold, and its open
     // tuple ends as an open shape does.
     let open: Vec<String> = ["s", "b", "m"].iter().map(|v| shown(v)).collect();
-    assert_eq!(open, ["array{string, string, …}", "array{string, string, …}", "array{k: int|float, …}"]);
+    assert_eq!(open, ["array{string|…, string|…, …}", "array{string|…, string|…, …}", "array{k: Hopefully<int|float|…>, …}"]);
 }

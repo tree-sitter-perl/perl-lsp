@@ -65,25 +65,39 @@ impl<'a> Builder<'a> {
             // operator's right side); a statement-level exit guard refines
             // the rest of the block.
             Kind::ConditionalStatement => {
-                self.narrow_block_guard(node);
-                self.queue_children(node);
+                self.narrow_after_children(node, Builder::narrow_block_guard);
             }
             Kind::PostfixConditionalExpression | Kind::PostfixLoopExpression => {
-                self.narrow_postfix(node);
-                self.queue_children(node);
+                self.narrow_after_children(node, Builder::narrow_postfix);
             }
             Kind::LoopStatement | Kind::CstyleForStatement => {
-                self.narrow_loop(node);
-                self.queue_children(node);
+                self.narrow_after_children(node, Builder::narrow_loop);
             }
             Kind::LowprecLogicalExpression => {
-                self.narrow_logical_rhs(node);
-                self.record_logical_exit_guard(node);
+                self.narrow_after_children(node, |b, node| {
+                    b.narrow_logical_rhs(node);
+                    b.record_logical_exit_guard(node);
+                });
+            }
+            Kind::MapGrepExpression | Kind::SortExpression => {
+                let names: &'static [&'static str] = match node.kind_of() {
+                    Kind::MapGrepExpression => &[crate::model::conventions::TOPIC_VARIABLE],
+                    _ => &crate::model::conventions::SORT_OPERANDS,
+                };
+                if let Some(pass) = node.field(Field::Callback) {
+                    self.topic_rebinds.push((node, pass.start_position(), names));
+                    if let (Kind::MapGrepExpression, Some(list)) = (node.kind_of(), node.field(Field::List)) {
+                        self.element_aliases.push(super::aliases::ElementAlias { name: crate::model::conventions::TOPIC_VARIABLE.to_string(), list, region: pass });
+                    }
+                }
+                self.queue_children(node);
+            }
+            Kind::EvalExpression => {
+                self.record_string_eval_writes(node);
                 self.queue_children(node);
             }
             Kind::ConditionalExpression => {
-                self.narrow_ternary(node);
-                self.queue_children(node);
+                self.narrow_after_children(node, Builder::narrow_ternary);
             }
 
             // Variable references. The `scalar` keyword token of
@@ -139,7 +153,7 @@ impl<'a> Builder<'a> {
 
             // Dereference expressions → rep observations on the operand
             Kind::ArrayElementExpression => {
-                self.infer_deref_type(node, TypeObservation::ArrayRefAccess);
+                self.infer_deref_type(node, crate::model::witnesses::RefRep::Array);
                 self.record_positional_element_write(node);
                 // The direct `$arr[i]` indexes the named array; only a
                 // subscript through a reference has a receiver.
@@ -151,7 +165,7 @@ impl<'a> Builder<'a> {
             Kind::CoderefCallExpression => {
                 // The call's value is the expr arm's `Invoke` on the
                 // operand; here only the operand's rep is observed.
-                self.infer_deref_type(node, TypeObservation::CodeRefInvocation);
+                self.infer_deref_type(node, crate::model::witnesses::RefRep::Code);
                 if let Some(operand) = crate::cst::NodeExt::elements(&node).next() {
                     self.record_arrow_deref(node, operand, crate::model::file_analysis::DerefForm::Call);
                 }
@@ -164,19 +178,18 @@ impl<'a> Builder<'a> {
                 self.queue_children(node);
             }
             Kind::ArrayDerefExpression => {
-                self.infer_deref_type(node, TypeObservation::ArrayRefAccess);
+                self.infer_deref_type(node, crate::model::witnesses::RefRep::Array);
                 self.queue_children(node);
             }
             Kind::HashDerefExpression => {
-                self.infer_deref_type(node, TypeObservation::HashRefAccess);
+                self.infer_deref_type(node, crate::model::witnesses::RefRep::Hash);
                 self.queue_children(node);
             }
 
             // Binary operators → type constraints on variable operands
             Kind::BinaryExpression => {
-                self.narrow_logical_rhs(node);
                 self.infer_binary_op_type(node);
-                self.queue_children(node);
+                self.narrow_after_children(node, Builder::narrow_logical_rhs);
             }
             Kind::EqualityExpression | Kind::RelationalExpression => {
                 self.infer_comparison_type(node);
@@ -212,12 +225,13 @@ impl<'a> Builder<'a> {
                 let undef = body.is_none_or(|b| matches!(b.kind_of(), Kind::UndefExpression | Kind::StubExpression));
                 let scope = self.enclosing_sub_scope();
                 if let Some(scope) = scope {
-                    let arity_branch = Some(self.arity_branch_at(node));
+                    let (arity_branch, may_pass) = self.arity_branch_at(node);
                     self.return_infos.push(ReturnInfo {
                         scope,
-                        arity_branch,
+                        arity_branch: Some(arity_branch),
                         body_span,
                         undef,
+                        may_pass,
                     });
                 }
                 self.queue_children_then(node, move |b| {
@@ -725,7 +739,7 @@ impl<'a> Builder<'a> {
         } else {
             ScopeKind::Sub { name: name.clone() }
         };
-        self.push_callable_scope(scope_kind, node_to_span(node), sub_id);
+        self.push_callable_scope(scope_kind, node, sub_id);
 
         // Record signature params as Variable symbols in the sub scope
         self.record_signature_params(node, &params, Some(HashKeyOwner::named_input(package.clone(), &name)));
@@ -813,9 +827,8 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        let span = node_to_span(node);
         let sub_id = self.ensure_anon_sub_symbol(node, &params);
-        self.push_callable_scope(ScopeKind::Sub { name: "(anon)".into() }, span, sub_id);
+        self.push_callable_scope(ScopeKind::Sub { name: "(anon)".into() }, node, sub_id);
         let input = HashKeyOwner::AnonInput { callable: sub_id, slot: crate::model::file_analysis::InputSlot::Named };
         self.record_signature_params(node, &params, Some(input));
         self.detect_first_param_type(&params, node, self.current_package.clone());
@@ -1323,7 +1336,7 @@ impl<'a> Builder<'a> {
     /// Apply plugin `param_types()` rules to a sub declaration: for every rule
     /// whose `method` matches (or is `None` = any method) and whose named param
     /// is present, assert the param's type in the bag, holding only where the
-    /// enclosing package isa the rule's `in_role` (`WitnessPayload::WhereIsa`).
+    /// enclosing package isa the rule's `in_role` (`WitnessPayload::Where`).
     /// The builder cannot check that gate (the ancestor may be reachable only
     /// cross-file), so each query opens it with the ancestry its reader sees.
     /// Called inside the sub scope (like `detect_first_param_type`).
@@ -1383,10 +1396,10 @@ impl<'a> Builder<'a> {
             self.push_witness(crate::model::witnesses::Witness {
                 attachment: crate::model::witnesses::WitnessAttachment::Variable { name: variable, scope },
                 source: crate::model::witnesses::WitnessSource::Builder("param_types".into()),
-                payload: crate::model::witnesses::WitnessPayload::WhereIsa {
-                    class: package,
-                    ancestor: in_role,
-                    arm: Box::new(crate::model::witnesses::WitnessPayload::InferredType(InferredType::ClassName(class))),
+                payload: crate::model::witnesses::WitnessPayload::Where {
+                    question: Box::new(crate::model::file_analysis::Question::Isa { class: package, ancestor: in_role }),
+                    then: Box::new(crate::model::witnesses::WitnessPayload::InferredType(InferredType::ClassName(class))),
+                    otherwise: None,
                 },
                 span: Span { start: span.start, end: span.start },
             });
@@ -1553,7 +1566,9 @@ impl<'a> Builder<'a> {
 
         // Collect all declared variables
         let vars = self.collect_vars_from_decl(node);
-        let assigned = self.syntax.parent(node).is_some_and(|p| p.is(Kind::AssignmentExpression) && p.field(Field::Left) == Some(node));
+        // `my $x = …` and `(my $x, $y) = …` store into what they declare,
+        // and `my $x->{k} = …` writes through it as it declares it.
+        let assigned = crate::cst::is_assignment_target(self.syntax, node) || crate::cst::is_element_access_base(self.syntax, node);
         for (name, var_span) in &vars {
             let sigil = name.chars().next().unwrap_or('$');
             let sym_kind = if decl_kind == DeclKind::Field { SymKind::Field } else { SymKind::Variable };
@@ -1590,10 +1605,17 @@ impl<'a> Builder<'a> {
                 name.clone(),
                 AccessKind::Declaration,
             );
-            // A lexical array or hash declared bare starts empty, so the
-            // writes that follow grow it from nothing.
-            if matches!(decl_kind, DeclKind::My | DeclKind::State) && !assigned {
+            // `read($fh, my $buf, 10)`: declared where a call is handed it.
+            if vars.len() == 1 {
+                self.record_call_out_write(name, node, |_| crate::model::file_analysis::Binding::Lexical(sym_id));
+            }
+            // A lexical declared bare starts empty, so the writes that
+            // follow grow it from nothing: an array or hash with nothing in
+            // it, a scalar undef. A `state` one holds what the last call
+            // left, so only its first run starts empty.
+            if decl_kind == DeclKind::My && !assigned {
                 let empty = match sigil {
+                    '$' => Some(InferredType::Undef),
                     '@' => Some(InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), Vec::new(), ListForm::Values))),
                     '%' => Some(InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: None, form: ListForm::Values }),
                     _ => None,
@@ -1724,16 +1746,8 @@ impl<'a> Builder<'a> {
             if let Ok(var_text) = var_node.utf8_text(self.source) {
                 let var_name = var_text.to_string();
 
-                // Find the body block
-                let body_span = node.field(Field::Body)
-                    .map(|b| node_to_span(b))
-                    .unwrap_or(node_to_span(node));
-
-                self.push_scope(
-                    ScopeKind::ForLoop { var: var_name.clone() },
-                    body_span,
-                    None,
-                );
+                let body = node.field(Field::Block).or_else(|| node.field(Field::Body)).unwrap_or(node);
+                self.push_scope(ScopeKind::ForLoop { var: var_name.clone() }, node_to_span(body), None);
 
                 let sigil = var_name.chars().next().unwrap_or('$');
                 self.add_symbol(
@@ -1782,8 +1796,11 @@ impl<'a> Builder<'a> {
                             }
                         }
                     }
-                    self.write_iteration(&var_name, list_node, values);
-                    self.bind_element(&var_name, list_node, var_node.start_position());
+                    // Each pass binds the name where its scope starts: the
+                    // list is read outside it.
+                    self.write_iteration(&var_name, body.start_position(), values);
+                    self.bind_element(&var_name, list_node, body.start_position());
+                    self.element_aliases.push(super::aliases::ElementAlias { name: var_name.clone(), list: list_node, region: body });
                 }
 
                 self.queue_children_then(node, |b| { b.pop_scope(); });
@@ -1794,8 +1811,10 @@ impl<'a> Builder<'a> {
         // No loop variable: the body iterates with `$_`.
         if let (Some(list_node), Some(body)) = (node.field(Field::List), node.field(Field::Block).or_else(|| node.field(Field::Body))) {
             let topic = crate::model::conventions::TOPIC_VARIABLE;
+            self.topic_rebinds.push((node, body.start_position(), &[crate::model::conventions::TOPIC_VARIABLE]));
             self.push_scope(ScopeKind::ForLoop { var: topic.to_string() }, node_to_span(body), None);
             self.bind_element(topic, list_node, body.start_position());
+            self.element_aliases.push(super::aliases::ElementAlias { name: topic.to_string(), list: list_node, region: body });
             self.queue_children_then(node, |b| { b.pop_scope(); });
             return;
         }
@@ -1839,6 +1858,15 @@ impl<'a> Builder<'a> {
         };
         self.emit_expr_witness(iterable);
         let scope = self.current_scope();
+        // Each pass binds the name afresh: an element nothing types is
+        // still this binding, never the one around it (`$_` of an outer
+        // `map` inside an inner `grep` over untyped rows).
+        self.push_witness(Witness {
+            attachment: WitnessAttachment::Variable { name: name.to_string(), scope },
+            source: WitnessSource::Builder("iteration".into()),
+            payload: WitnessPayload::Reset,
+            span: Span { start: at, end: at },
+        });
         self.push_witness(Witness {
             attachment: WitnessAttachment::Variable { name: name.to_string(), scope },
             source: WitnessSource::Builder("iteration".into()),
@@ -1880,6 +1908,10 @@ impl<'a> Builder<'a> {
         // source) to its end, where the outer topic resumes.
         if !topic_values.is_empty() {
             self.with_topic(node, topic_values);
+        }
+        self.topic_rebinds.push((node, node.start_position(), &[crate::model::conventions::TOPIC_VARIABLE]));
+        if let (Some(region), Some(list)) = (crate::cst::nth_element(node, 0), crate::cst::nth_element(node, 1)) {
+            self.element_aliases.push(super::aliases::ElementAlias { name: crate::model::conventions::TOPIC_VARIABLE.to_string(), list, region });
         }
         self.queue_children(node);
     }

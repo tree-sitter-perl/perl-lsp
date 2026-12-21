@@ -1343,7 +1343,7 @@ sub to  { my $self = shift; return $self; }
     // `Mojolicious::Routes->new` is lifted as the return type.
     let routes_rt = app_fa.find_method_return_type("Mojolicious", "routes", Some(&idx), None);
     assert_eq!(
-        routes_rt.as_ref().and_then(|t| t.class_name()),
+        routes_rt.as_ref().and_then(|t| t.receiver_arms().iter().find_map(|a| a.class_name())),
         Some("Mojolicious::Routes"),
         "hop 2: `Mojolicious::routes` must resolve cross-file to the real Mojo::Base \
              accessor and return Mojolicious::Routes. got: {:?}",
@@ -2283,10 +2283,10 @@ sub startup ($self) {
     let fa = build_fa(src);
     let class = |s: &str| Some(InferredType::ClassName(s.into()));
     assert_eq!(first_param_type(&fa, "$c", 6, 8), class("Mojolicious::Controller"));
-    assert_eq!(first_param_type(&fa, "$next", 6, 8), None, "a position the table leaves out stays untyped");
+    assert_eq!(first_param_type(&fa, "$next", 6, 8), Some(InferredType::Unknown), "a position the table leaves out stays untyped");
     assert_eq!(first_param_type(&fa, "$tx", 9, 8), class("Mojo::Transaction::HTTP"));
     assert_eq!(first_param_type(&fa, "$app", 9, 8), class("Mojolicious"));
-    assert_eq!(first_param_type(&fa, "$c", 12, 8), None, "a hook the table doesn't list types nothing");
+    assert_eq!(first_param_type(&fa, "$c", 12, 8), Some(InferredType::Unknown), "a hook the table doesn't list types nothing");
 }
 
 /// The Lite verb and a named-sub callback read the same table.
@@ -2352,8 +2352,8 @@ post '/other' => $other;
 fn mojo_base_default_builder_by_reference_or_variable() {
     let src = "package Foo;\nuse Mojo::Base -base;\nsub build_n { 42 }\nmy $mk = sub { 'text' };\nhas n => \\&build_n;\nhas s => $mk;\n1;\n";
     let fa = build_fa(src);
-    assert_eq!(fa.sub_return_type_at_arity("n", Some(0)), Some(InferredType::Numeric));
-    assert_eq!(fa.sub_return_type_at_arity("s", Some(0)), Some(InferredType::String));
+    assert_eq!(fa.sub_return_type_at_arity("n", Some(0)), Some(InferredType::Open(Box::new(InferredType::Numeric))));
+    assert_eq!(fa.sub_return_type_at_arity("s", Some(0)), Some(InferredType::Open(Box::new(InferredType::String))));
 }
 
 // ---- callback contracts: a callable that reaches a slot, however it got there ----
@@ -2391,7 +2391,7 @@ post '/login' => $login;
     let fa = build_fa(src);
     assert_eq!(first_param_type(&fa, "$c", 4, 4), class("Mojolicious::Controller"));
     assert_eq!(receiver_class_on(&fa, 4, "render").as_deref(), Some("Mojolicious::Controller"));
-    assert_eq!(first_param_type(&fa, "$c", 7, 4), None, "a callable no route is handed");
+    assert_eq!(first_param_type(&fa, "$c", 7, 4), Some(InferredType::Unknown), "a callable no route is handed");
 }
 
 /// The handler may sit anywhere among a route verb's arguments, and may
@@ -2456,10 +2456,10 @@ $other->add_task(nope => sub ($job) {
     let fa = build_fa(src);
     assert_eq!(first_param_type(&fa, "$job", 9, 4), class("Minion::Job"), "held by a variable");
     assert_eq!(receiver_class_on(&fa, 9, "finish").as_deref(), Some("Minion::Job"));
-    assert_eq!(first_param_type(&fa, "$to", 9, 4), None, "a position the contract states no type at");
+    assert_eq!(first_param_type(&fa, "$to", 9, 4), Some(InferredType::Unknown), "a position the contract states no type at");
     assert_eq!(first_param_type(&fa, "$job", 15, 4), class("Minion::Job"), "named by reference");
     assert_eq!(first_param_type(&fa, "$job", 20, 4), class("Minion::Job"), "a subclass inherits the slot");
-    assert_eq!(first_param_type(&fa, "$job", 25, 4), None, "another class's `add_task`");
+    assert_eq!(first_param_type(&fa, "$job", 25, 4), Some(InferredType::Unknown), "another class's `add_task`");
 }
 
 /// A hook's contract is chosen by the name the call writes: a held
@@ -2488,9 +2488,9 @@ sub startup ($self) {
 "#;
     let fa = build_fa(src);
     assert_eq!(first_param_type(&fa, "$c", 6, 8), class("Mojolicious::Controller"));
-    assert_eq!(first_param_type(&fa, "$c", 9, 8), None, "a hook name with no contract");
+    assert_eq!(first_param_type(&fa, "$c", 9, 8), Some(InferredType::Unknown), "a hook name with no contract");
     assert_eq!(first_param_type(&fa, "$c", 12, 8), class("Mojolicious::Controller"), "the second value `around_dispatch` passes");
-    assert_eq!(first_param_type(&fa, "$next", 12, 8), None);
+    assert_eq!(first_param_type(&fa, "$next", 12, 8), Some(InferredType::Unknown));
 }
 
 /// A helper's callback held by a variable or named by reference is typed
@@ -2554,7 +2554,7 @@ helper(thing => sub ($c) {
 });
 "#;
     let fa = build_fa(src);
-    assert_eq!(first_param_type(&fa, "$c", 5, 4), None);
+    assert_eq!(first_param_type(&fa, "$c", 5, 4), Some(InferredType::Unknown));
 }
 
 /// A `when` literal written as a plain-comma string reads as the
@@ -2589,5 +2589,5 @@ sub setup {
 }
 "#;
     let fa = build_fa(src);
-    assert_eq!(first_param_type(&fa, "$job", 6, 8), None);
+    assert_eq!(first_param_type(&fa, "$job", 6, 8), Some(InferredType::Unknown));
 }

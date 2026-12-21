@@ -12,7 +12,7 @@ impl FileAnalysis {
         // `Ref::is_cursor_companion`) yields to the token's own ref.
         self.refs.iter()
             .filter(|r| contains_point(&r.span, point))
-            .min_by_key(|r| (span_size(&r.span), r.is_cursor_companion(&self.pack) as u8))
+            .min_by_key(|r| (inner_first(&r.span), r.is_cursor_companion(&self.pack) as u8))
     }
 
     /// Where the write whose target token holds `point` lands — the point
@@ -52,7 +52,7 @@ impl FileAnalysis {
             .filter(|s| {
                 matches!(s.kind, SymKind::Sub | SymKind::Method) && contains_point(&s.span, point)
             })
-            .min_by_key(|s| span_size(&s.span))
+            .min_by_key(|s| inner_first(&s.span))
     }
 
     /// The method whose object the code at `point` runs on: the innermost
@@ -1221,7 +1221,7 @@ impl FileAnalysis {
                         // One class names one kind; a union member's arms are
                         // grouped by the CandidateSet, which asks per arm.
                         if let Some(class) =
-                            self.receiver_classes(r, module_index, ReceiverPolicy::Navigate).single().map(str::to_string)
+                            self.receiver_classes(r, module_index, ReceiverPolicy::Navigate).hoped().map(str::to_string)
                         {
                             // FQ `$o->Foo::Bar::m` renames the bare `m` tail; the
                             // qualifier scopes the class (same as Function above).

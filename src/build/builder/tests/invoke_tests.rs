@@ -75,12 +75,23 @@ fn a_spread_argument_leaves_the_arity_unknown() {
     assert_eq!(class(returns("my $k = Kid->new; my @v; return $k->name(@v);")), None);
 }
 
+/// A parent constructor nothing here declares returns what it returns: the
+/// receiver's class, or anything.
 #[test]
-fn a_constructor_whose_parent_is_unseen_still_builds_its_receiver() {
-    let src = "package Orphan;\nour @ISA = ('Unseen::Base');\nsub new {\n  my $self = shift->SUPER::new;\n  return $self;\n}\n1;\n";
-    let fa = build_fa(src);
-    let t = fa.sub_return_type_at_arity("new", None);
-    assert_eq!(class(t).as_deref(), Some("Orphan"));
+fn a_constructor_whose_parent_is_unseen_builds_its_receiver_or_anything() {
+    for src in [
+        "package Orphan;\nour @ISA = ('Unseen::Base');\nsub new {\n  my $self = shift->SUPER::new;\n  return $self;\n}\n1;\n",
+        "package Orphan;\nsub new {\n  my ($class, %p) = @_;\n  my $self = $class->SUPER::new(%p);\n  return $self;\n}\n1;\n",
+        // A use as a hash says what the object is made of, never which
+        // class blessed it: past it the rest is a hash ref that may be
+        // blessed (`Orphan|HashRef`), which still dispatches open.
+        "package Orphan;\nour @ISA = ('Unseen::Base');\nsub new {\n  my $self = shift->SUPER::new;\n  $self->{k} = 1;\n  return $self;\n}\n1;\n",
+    ] {
+        let fa = build_fa(src);
+        let t = fa.sub_return_type_at_arity("new", None).expect("typed");
+        assert!(t.dispatches_open(), "{t:?}");
+        assert!(t.receiver_arms().iter().any(|a| a.class_name() == Some("Orphan")), "{t:?}");
+    }
 }
 
 #[test]
@@ -234,13 +245,15 @@ fn a_parameter_with_no_call_site_answers_as_before() {
     let mut fa = build_fa(&format!("{PARAMS}1;\n"));
     let subs = ["ident", "copy_of", "second", "by_shift", "by_slot", "by_sig", "named", "shifted", "slot", "outer"];
     let vars = ["$o", "$obj", "$b", "$first", "$p", "$q", "$x"];
+    // `unknown` and no answer say the same: nothing types the value.
+    let said = |t: Option<InferredType>| t.filter(|t| !matches!(t, InferredType::Unknown));
     let probe = |fa: &FileAnalysis| {
-        let returns: Vec<_> = subs.iter().map(|s| fa.sub_return_type_at_arity(s, None)).collect();
+        let returns: Vec<_> = subs.iter().map(|s| said(fa.sub_return_type_at_arity(s, None))).collect();
         let reads: Vec<_> = vars
             .iter()
             .map(|v| {
                 let at = fa.symbols().iter().find(|s| s.name == *v).unwrap().selection_span.end;
-                fa.inferred_type_via_bag(v, at)
+                said(fa.inferred_type_via_bag(v, at))
             })
             .collect();
         (returns, reads)

@@ -4,7 +4,7 @@
 
 use crate::build::query_extract::{Capture, CtlCap};
 use crate::cst::{Kind, NodeExt};
-use crate::model::file_analysis::{Arm, ArmRole, CallableBody, Construct, ControlKind, ControlView, Leave, LeaveKind, LeaveTarget, Span};
+use crate::model::file_analysis::{Arm, ArmRole, CallableBody, Catches, Construct, ControlKind, ControlView, Leave, LeaveKind, LeaveTarget, Span};
 use std::collections::HashMap;
 use tree_sitter::{Node, Point, Query};
 
@@ -59,10 +59,12 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
         let construct = m.iter().find_map(|&(cap, id, span, _, tail)| {
             let kind = match cap {
                 CtlCap::Branch => ControlKind::Branch,
-                CtlCap::Loop => ControlKind::Loop { once: false },
-                CtlCap::LoopOnce => ControlKind::Loop { once: true },
-                CtlCap::Block => ControlKind::Block { next: false },
-                CtlCap::BlockNext => ControlKind::Block { next: true },
+                CtlCap::Loop => ControlKind::Loop { once: false, catches: Catches::Both },
+                CtlCap::LoopOnce => ControlKind::Loop { once: true, catches: Catches::Both },
+                CtlCap::LoopThrough => ControlKind::Loop { once: false, catches: Catches::Nothing },
+                CtlCap::Block => ControlKind::Block { catches: Catches::Break },
+                CtlCap::BlockNext => ControlKind::Block { catches: Catches::Both },
+                CtlCap::BlockThrough => ControlKind::Block { catches: Catches::Nothing },
                 CtlCap::Try => ControlKind::Try { quiet: false },
                 CtlCap::TryQuiet => ControlKind::Try { quiet: true },
                 _ => return None,
@@ -94,7 +96,7 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
             view.constructs.len() - 1
         });
         // A body that runs before its first test says so in one pattern.
-        if kind == (ControlKind::Loop { once: true }) {
+        if matches!(kind, ControlKind::Loop { once: true, .. }) {
             view.constructs[ix].kind = kind;
         }
         for &(cap, _, span, text, tail) in &m {
@@ -170,8 +172,11 @@ fn captured<'t, 's>(caps: impl IntoIterator<Item = (CtlCap, Node<'t>)>, source: 
             // `do`, as `field` would hand it over.
             let n = crate::cst::ungrouped(n);
             let span = super::node_to_span(n);
+            // An arm ends with its last statement; a bare block is its own
+            // arm, and as a construct it ends where it does.
             let tail = match n.kind_of() {
                 Kind::Block => n.elements().last().map_or(span.end, crate::cst::value_end),
+                Kind::BlockStatement if c.is_arm() => n.elements().last().map_or(span.end, crate::cst::value_end),
                 _ => crate::cst::value_end(n),
             };
             let text = match c {
@@ -309,24 +314,20 @@ pub(super) enum ArmBound {
 /// not the file's. Scope-crossing conditionality (a write inside a closure
 /// relative to an outer variable's scope) is the caller's check.
 pub(super) fn arm_around<'t>(syn: &crate::cst::SyntaxForest<'t>, source: &[u8], node: Node<'t>, bound: ArmBound) -> Option<Node<'t>> {
-    find_arm_around(syn, source, node, bound, |_| true)
-}
-
-/// The innermost arm around `node`, up to `bound`, that `pick` takes: the
-/// climb of [`arm_around`] past every arm `pick` refuses.
-pub(super) fn find_arm_around<'t>(
-    syn: &crate::cst::SyntaxForest<'t>,
-    source: &[u8],
-    node: Node<'t>,
-    bound: ArmBound,
-    mut pick: impl FnMut(Node<'t>) -> bool,
-) -> Option<Node<'t>> {
     use tree_sitter::StreamingIterator;
     let (query, caps) = ctl_query();
     let mut cursor = tree_sitter::QueryCursor::new();
     cursor.set_max_start_depth(Some(0));
     // The climb so far: an arm lies on it when it is one of these nodes.
     let mut path = std::collections::HashSet::from([node.id()]);
+    // A construct that is its own arm (a bare block) holds itself.
+    let mut it = cursor.matches(query, node, source);
+    while let Some(m) = it.next() {
+        let own = m.captures.iter().find(|c| caps[c.index as usize].is_arm() && c.node.id() == node.id());
+        if let Some(c) = own {
+            return Some(c.node);
+        }
+    }
     for p in syn.ancestors(node) {
         let kind: Kind = p.kind_of();
         if crate::cst::is_callable_boundary(kind) || kind == Kind::SourceFile || (bound == ArmBound::Block && kind == Kind::Block) {
@@ -336,15 +337,105 @@ pub(super) fn find_arm_around<'t>(
         while let Some(m) = it.next() {
             // The climb skips a redundant paren, so the arm is its value.
             let mut arms = m.captures.iter().filter(|c| caps[c.index as usize].is_arm()).map(|c| crate::cst::ungrouped(c.node));
-            if let Some(arm) = arms.find(|a| path.contains(&a.id())) {
-                if pick(arm) {
-                    return Some(arm);
-                }
+            if let Some(arm) = arms.find(|a| path.contains(&a.id()) || a.id() == p.id()) {
+                return Some(arm);
             }
         }
         path.insert(p.id());
     }
     None
+}
+
+/// Where control goes on once `node` has run: the end of the innermost
+/// head on the climb that its construct runs ahead of every arm it holds (a
+/// condition, a loop's list), or else of the statement around `node`. A
+/// point inside that unit may run before `node` (a modifier's condition, an
+/// assignment's right side, a loop's step), so only past it does every path
+/// that goes on carry what `node` did. `None` inside nothing that runs in
+/// order (a callable's boundary reached first).
+// TODO(ctl-node-facts): mint the ctl roles once as a node fact (one query
+// pass, with evaluation order inside expressions: `&&`/`||` left first, an
+// assignment's right side before its target) and read them here and in
+// `arm_around` instead of matching the query at every ancestor. Owner:
+// the perf-recovery thread.
+pub(super) fn runs_on_past<'t>(syn: &crate::cst::SyntaxForest<'t>, source: &[u8], node: Node<'t>) -> Option<tree_sitter::Point> {
+    use tree_sitter::StreamingIterator;
+    let (query, caps) = ctl_query();
+    let mut cursor = tree_sitter::QueryCursor::new();
+    cursor.set_max_start_depth(Some(0));
+    let mut path = std::collections::HashSet::from([node.id()]);
+    for p in syn.ancestors(node) {
+        let kind: Kind = p.kind_of();
+        if crate::cst::is_callable_boundary(kind) || kind == Kind::SourceFile || kind == Kind::Block {
+            return None;
+        }
+        let mut head: Option<Node<'t>> = None;
+        let mut first_arm: Option<tree_sitter::Point> = None;
+        let mut it = cursor.matches(query, p, source);
+        while let Some(m) = it.next() {
+            for c in m.captures {
+                let cap = caps[c.index as usize];
+                let n = crate::cst::ungrouped(c.node);
+                if matches!(cap, CtlCap::Cond | CtlCap::LoopList) && path.contains(&n.id()) {
+                    head = Some(n);
+                } else if cap.is_arm() {
+                    first_arm = Some(first_arm.map_or(n.start_position(), |a| a.min(n.start_position())));
+                }
+            }
+        }
+        if let Some(head) = head {
+            if first_arm.is_none_or(|a| a >= head.end_position()) {
+                return Some(head.end_position());
+            }
+        }
+        if syn.parent(p).is_none_or(|q| matches!(q.kind_of(), Kind::Block | Kind::SourceFile)) {
+            return Some(p.end_position());
+        }
+        path.insert(p.id());
+    }
+    None
+}
+
+/// An arm a node lies in, with the construct holding it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ArmAround {
+    pub arm: Span,
+    pub construct: Span,
+    /// The construct runs exactly one of its arms (a branch's then and
+    /// else), so a point in another of its arms never sees this one run.
+    pub exclusive: bool,
+}
+
+/// Every arm around `node` up to its callable, innermost first.
+pub(super) fn arms_around<'t>(syn: &crate::cst::SyntaxForest<'t>, source: &[u8], node: Node<'t>) -> Vec<ArmAround> {
+    use tree_sitter::StreamingIterator;
+    let (query, caps) = ctl_query();
+    let mut cursor = tree_sitter::QueryCursor::new();
+    cursor.set_max_start_depth(Some(0));
+    let mut path = std::collections::HashSet::from([node.id()]);
+    let mut out: Vec<ArmAround> = Vec::new();
+    for p in syn.ancestors(node) {
+        let kind: Kind = p.kind_of();
+        if crate::cst::is_callable_boundary(kind) || kind == Kind::SourceFile {
+            break;
+        }
+        let mut it = cursor.matches(query, p, source);
+        while let Some(m) = it.next() {
+            for c in m.captures {
+                let cap = caps[c.index as usize];
+                let arm = crate::cst::ungrouped(c.node);
+                if !cap.is_arm() || !path.contains(&arm.id()) {
+                    continue;
+                }
+                let found = ArmAround { arm: crate::cst::node_to_span(arm), construct: crate::cst::node_to_span(p), exclusive: matches!(cap, CtlCap::Then | CtlCap::Else) };
+                if !out.contains(&found) {
+                    out.push(found);
+                }
+            }
+        }
+        path.insert(p.id());
+    }
+    out
 }
 
 /// One arm of an `if`/`unless` chain.

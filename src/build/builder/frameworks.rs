@@ -234,11 +234,20 @@ impl<'a> Builder<'a> {
     fn slot_getter_return(
         &mut self,
         name: &str,
+        declared: Span,
         default: Option<(crate::model::witnesses::WitnessAttachment, Span)>,
     ) -> Option<(crate::model::witnesses::ArgGuard, crate::model::witnesses::ReturnExpr)> {
         use crate::model::witnesses::{ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let class = self.current_package.clone()?;
-        let holds = WitnessAttachment::holds_of(class, crate::model::conventions::PERL_CONVENTIONS.member_spaces.values, name.to_string());
+        let holds = WitnessAttachment::holds_of(class.clone(), crate::model::conventions::PERL_CONVENTIONS.member_spaces.values, name.to_string());
+        // The accessor's one-argument calls (`$o->name($x)`) store in its
+        // slot: their writes, filed under the callable, are an arm of it.
+        self.push_witness(Witness {
+            attachment: holds.clone(),
+            source: WitnessSource::Builder("slot_setter".into()),
+            payload: WitnessPayload::Edge(WitnessAttachment::holds_of(class, crate::model::file_analysis::NamespaceId::CALLABLES, name.to_string())),
+            span: declared,
+        });
         if let Some((value, span)) = default {
             self.push_witness(Witness {
                 attachment: holds.clone(),
@@ -433,7 +442,7 @@ impl<'a> Builder<'a> {
                     // A getter with no `isa` returns what the slot holds.
                     let getter_arm = match return_type.clone() {
                         Some(t) => Some((crate::model::witnesses::ArgGuard::Empty, t)),
-                        None => self.slot_getter_return(name, None),
+                        None => self.slot_getter_return(name, *sel_span, None),
                     };
                     self.record_framework_accessor_witness(
                         getter_id,
@@ -584,7 +593,7 @@ impl<'a> Builder<'a> {
                         },
                     );
                     accessor_ids.push((name.clone(), getter_id));
-                    let getter_arm = self.slot_getter_return(name, default_value.clone());
+                    let getter_arm = self.slot_getter_return(name, *sel_span, default_value.clone());
                     self.record_framework_accessor_witness(
                         getter_id,
                         name,

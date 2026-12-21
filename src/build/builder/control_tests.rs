@@ -182,7 +182,7 @@ fn constructs_carry_their_roles_and_leaves_their_kinds() {
     let roles = |r: usize| -> Vec<ArmRole> { row(r).flat_map(|c| c.arms.iter().map(|a| a.role)).collect() };
     assert_eq!(roles(3), vec![ArmRole::When(true), ArmRole::When(false), ArmRole::When(true), ArmRole::When(false)], "if / elsif / else");
     assert_eq!(roles(4)[..2], [ArmRole::When(false), ArmRole::When(true)], "unless runs its block where the test fails");
-    assert!(row(13).any(|c| c.kind == ControlKind::Loop { once: true }), "do … while runs its body first");
+    assert!(row(13).any(|c| matches!(c.kind, ControlKind::Loop { once: true, .. })), "do … while runs its body first");
     assert!(row(5).any(|c| c.arms.iter().any(|a| a.role == ArmRole::Step)), "a continue block is the loop's step");
     let kinds: Vec<LeaveKind> = view.leaves.iter().map(|l| l.kind).collect();
     assert_eq!(

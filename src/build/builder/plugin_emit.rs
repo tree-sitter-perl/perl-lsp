@@ -474,7 +474,7 @@ impl<'a> Builder<'a> {
                 // for HashKeyAccess → HashKeyDef by name+owner) pairs these
                 // refs to both in-file and cross-file defs automatically.
                 self.refs.push(Ref {
-                    kind: RefKind::HashKeyAccess { var_text, dies_on_undef: false },
+                    kind: RefKind::HashKeyAccess { var_text, dies_on_undef: false, literal: false },
                     span,
                     scope: self.current_scope(),
                     target_name: name,

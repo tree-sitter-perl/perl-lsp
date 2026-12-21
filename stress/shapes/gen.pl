@@ -101,3 +101,19 @@ for my $n (2, 3, 60) {
     my $n = 12000;
     emit('ManyCalls', "sub f { return \$_[0] }\nsub body { my \$self = shift;\n" . join('', map { "    f($_);\n" } 1 .. $n) . "    return f(0);\n}\n");
 }
+
+# A file lexical shared by named subs (FHEM 49_SSCam.pm's `%owndata`): one
+# sub stores decoded data under it, each of K others reads R deep parts of it
+# in a loop, writes parts beside them and hands a part to a call. Any named
+# sub may run before any other, so a read sees what all of them may write.
+{
+    my ($k, $r) = (20, 10);
+    my $out = "my %own;\nsub parse { my (\$hash, \$j) = \@_;\n    \$own{TMPDA} = decode_json(\$j);\n    my \$ok = \$own{TMPDA}->{success};\n    delete \$own{TMPDA} if !\$ok;\n    return \$ok;\n}\n";
+    for my $i (1 .. $k) {
+        $out .= "sub h$i { my (\$hash, \$tac, \$sn) = \@_;\n    my \$i = 0;\n    while (\$own{TMPDA}->{data}{list$i}[\$i]) {\n";
+        $out .= "        my \$v$_ = \$own{TMPDA}->{data}{list$i}[\$i]{f$_};\n" for 1 .. $r;
+        $out .= "        \$own{SENDRECS}{\$tac}{\$sn}{f$_} = \$v$_;\n" for 1 .. 2;
+        $out .= "        \$i++;\n    }\n    send_data(\$hash, \$own{SENDRECS}{\$tac});\n    delete \$own{TMPDA};\n    return \$own{TMPDA}->{data}{id$i};\n}\n";
+    }
+    emit('SharedLexical', $out);
+}

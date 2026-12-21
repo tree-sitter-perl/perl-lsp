@@ -921,20 +921,21 @@ fn slot_type_write_then_extract_resolves_method() {
         line.find("my $h").unwrap() + "my $h = $self->{helper}; ".len(),
     );
     let ty = fa.inferred_type_via_bag("$h", probe);
+    // The slot is open (`Helper|…`): the class is its one known arm.
     assert_eq!(
-        ty.as_ref().and_then(|t| t.class_name()),
+        ty.as_ref().and_then(|t| match t.receiver_arms() { [one] => one.class_name(), _ => None }),
         Some("Helper"),
         "$h must type as Helper via the consumed slot value; got {:?}",
         ty
     );
 
-    let def = fa.find_definition(
-        tree_sitter::Point::new(5, line.rfind("do_thing").unwrap() + 1),
-        None);
-    assert!(
-        matches!(&def, Some(d) if d.start.row == 2),
-        "$h->do_thing must resolve to Helper::do_thing on row 2; got {:?}",
-        def
+    // An open receiver freezes no single edge; navigation reads its known
+    // class through the receiver answer (goto-def resolves via the index).
+    let call = fa.refs().iter().find(|r| r.target_name == "do_thing").expect("call ref");
+    assert_eq!(
+        fa.receiver_classes(call, None, crate::model::file_analysis::ReceiverPolicy::Navigate).hoped(),
+        Some("Helper"),
+        "$h->do_thing must dispatch on Helper"
     );
 }
 
@@ -1179,7 +1180,7 @@ fn shift_consumes_the_argument_window() {
     assert_eq!(class("$late", 7), None, "a conditional shift opens the window");
     assert_eq!(class("$s", 10).as_deref(), Some("Foo"));
     assert_eq!(class("$x", 10), None, "an anon sub has its own @_");
-    assert!(fa.sub_return_type_at_arity("greet", None).is_none(), "greet returns arg 1, not Foo");
+    assert_eq!(fa.sub_return_type_at_arity("greet", None), Some(InferredType::Unknown), "greet returns arg 1, not Foo");
 }
 
 /// A sub body shares its Sub scope whether the sub is named or anonymous:

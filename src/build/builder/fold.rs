@@ -224,6 +224,7 @@ impl<'a> Builder<'a> {
                 kind: RefKind::HashKeyAccess {
                     var_text: String::new(),
                     dies_on_undef: false,
+                    literal: false,
                 },
                 span,
                 scope: self.scope_at_point(span.start),
@@ -363,7 +364,7 @@ impl<'a> Builder<'a> {
         // Zero / Exact arm are arity-discriminated.
         let mut by_scope: std::collections::HashMap<
             ScopeId,
-            Vec<(ArityBranch, Span, bool)>,
+            Vec<(ArityBranch, Span, bool, bool)>,
         > = std::collections::HashMap::new();
         // A `Vec` + membership set rather than a bare `HashSet`: the emission
         // loop below walks this in order, and a `HashSet` would walk it in
@@ -392,7 +393,7 @@ impl<'a> Builder<'a> {
                 }
             }
             if let Some(span) = ri.body_span {
-                by_scope.entry(ri.scope).or_default().push((branch, span, ri.undef));
+                by_scope.entry(ri.scope).or_default().push((branch, span, ri.undef, ri.may_pass));
             }
         }
 
@@ -416,11 +417,11 @@ impl<'a> Builder<'a> {
                     _ => None,
                 })
                 .collect();
-            let arms: Vec<(ArityBranch, Span, bool)> = arms
+            let arms: Vec<(ArityBranch, Span, bool, bool)> = arms
                 .iter()
-                .map(|&(b, s, u)| match b {
-                    ArityBranch::AtLeast(k) if (0..k).all(|i| points.contains(&i)) => (ArityBranch::Default, s, u),
-                    b => (b, s, u),
+                .map(|&(b, s, u, p)| match b {
+                    ArityBranch::AtLeast(k) if (0..k).all(|i| points.contains(&i)) => (ArityBranch::Default, s, u, p),
+                    b => (b, s, u, p),
                 })
                 .collect();
             let arms = &arms;
@@ -435,7 +436,7 @@ impl<'a> Builder<'a> {
             // Pass 1a: exact-match guards (Empty / Exact) — most specific,
             // must precede the magnitude bands so a point arity claims its own
             // arm first (`unless @_` before `unless @_ > 1` at arity 0).
-            for &(branch, body_span, undef) in arms {
+            for &(branch, body_span, undef, _) in arms {
                 match branch {
                     ArityBranch::Zero => {
                         sorted.push((ArgGuard::Empty, arm(body_span, undef)));
@@ -448,7 +449,7 @@ impl<'a> Builder<'a> {
             }
             // Pass 1b: magnitude bands (AtMost / AtLeast) — narrower than the
             // fluent Any arm, broader than an exact point.
-            for &(branch, body_span, undef) in arms {
+            for &(branch, body_span, undef, _) in arms {
                 match branch {
                     ArityBranch::AtMost(n) => {
                         sorted.push((ArgGuard::AtMost(n), arm(body_span, undef)));
@@ -482,7 +483,7 @@ impl<'a> Builder<'a> {
             let default_arm: Option<(Span, bool)> = arms
                 .iter()
                 .filter(|(branch, ..)| matches!(branch, ArityBranch::Default))
-                .map(|&(_, body_span, undef)| (body_span, undef))
+                .map(|&(_, body_span, undef, _)| (body_span, undef))
                 .last();
             if let Some((body_span, undef)) = default_arm {
                 let guard = match atmost_ceiling {
@@ -500,6 +501,26 @@ impl<'a> Builder<'a> {
             // guarded arms agree. So the arity-blind arm join beside it is
             // retracted.
             sorted.push((ArgGuard::Unguarded, ReturnExpr::Of(WitnessAttachment::SymbolReturnArm(sym_id))));
+            // A band whose return another test may skip falls through past
+            // it: what the sub returns later joins under the same guard.
+            // After `Unguarded`, which never admits an arity, so it joins
+            // its band without voting on whether the guarded arms agree.
+            let mut passed: Vec<ArgGuard> = Vec::new();
+            for &(branch, .., may_pass) in arms {
+                let guard = match branch {
+                    ArityBranch::Zero => ArgGuard::Empty,
+                    ArityBranch::Exact(n) => ArgGuard::Exact(n),
+                    ArityBranch::AtMost(n) => ArgGuard::AtMost(n),
+                    ArityBranch::AtLeast(n) => ArgGuard::AtLeast(n),
+                    ArityBranch::Default => continue,
+                };
+                if may_pass && !passed.contains(&guard) {
+                    passed.push(guard);
+                }
+            }
+            for guard in passed {
+                sorted.push((guard, ReturnExpr::Of(WitnessAttachment::SymbolReturnArm(sym_id))));
+            }
             authoritative_syms.push(sym_id);
             let return_expr = ReturnExpr::UnionOnArgs { branches: sorted };
             // The Symbol attachment carries it for in-file Symbol-
@@ -986,7 +1007,7 @@ impl<'a> Builder<'a> {
     /// hash literals write, is marked `returns_own_keys`: the answer the key
     /// chase would walk its bag for (`FileAnalysis::returned_keys_owner`).
     pub(super) fn bind_returned_keys(&mut self) {
-        use crate::model::witnesses::{Composite, TypeObservation, WitnessAttachment, WitnessPayload};
+        use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
         let mut returned: std::collections::HashMap<HashKeyOwner, HashKeyOwner> = std::collections::HashMap::new();
         let mut groups: Vec<(SymbolId, HashKeyOwner)> = Vec::new();
         // Per sub: whether every value arm seen so far is its own literal.
@@ -1040,7 +1061,7 @@ impl<'a> Builder<'a> {
                         any = true;
                         is_literal(&self.bag, value)
                     }
-                    WitnessPayload::Reset | WitnessPayload::Observation(TypeObservation::HashRefAccess) => true,
+                    WitnessPayload::Reset => true,
                     _ => false,
                 });
                 all && any

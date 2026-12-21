@@ -132,7 +132,7 @@ impl<'a> Builder<'a> {
     /// Say of each parameter a callable binds which position it is.
     fn note_callable_params(&mut self) {
         // Symbol order, so the bag does not depend on the map's.
-        let mut callables: Vec<(SymbolId, ScopeId)> = self.owner_scope.iter().map(|(sym, scope)| (*sym, *scope)).collect();
+        let mut callables: Vec<(SymbolId, ScopeId)> = self.owner_scope.iter().map(|(sym, (scope, _))| (*sym, *scope)).collect();
         callables.sort_unstable_by_key(|(sym, _)| sym.0);
         for (callable, scope) in callables {
             let SymbolDetail::Sub { params, .. } = &self.symbols[callable.0 as usize].detail else { continue };

@@ -48,6 +48,7 @@ impl CrossFileLookup for World {
         store_closedness_certificate,
         conclusions_for,
         callable_ends,
+        callable_never_completes,
         member_ends,
         get_cached_scoped,
         def_candidates,

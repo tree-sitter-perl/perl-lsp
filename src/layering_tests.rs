@@ -547,7 +547,7 @@ fn the_build_reads_no_type() {
 #[test]
 fn never_is_made_only_by_the_registry() {
     const SITES: &[(&str, usize, &str)] = &[
-        ("model/witnesses/registry.rs", 3, "an expression that states it leaves; a call whose callee cannot come back; a read of a name a write unbound"),
+        ("model/witnesses/registry.rs", 4, "an expression that states it leaves; a call whose callee cannot come back; a read of a name a write unbound; the solver's least value an equation set aside reads for a name that answered nothing"),
         ("model/file_analysis/queries.rs", 1, "the call arms of `expr_type_at_span`, which read a call's return beside the registry"),
     ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -1962,6 +1962,7 @@ fn the_chase_reads_the_index_through_its_handle() {
         ("model/witnesses/session.rs", 15, "resolution sessions keyed by the index's identity; the consult \
           passes the handle's `lookup()`"),
         ("model/witnesses/closedness.rs", 5, "certificates built and checked by the consult, from the handle"),
+        ("model/witnesses/reducers.rs", 1, "the facts a deferred question is decided by: the handle's own `lookup()`"),
     ];
     let drift = allowlist_drift("raw index in the witnesses module", &seen, allow);
     assert!(drift.is_empty(), "{}", drift.join("\n"));
@@ -2145,7 +2146,6 @@ fn node_kinds_are_read_by_id() {
     let allow: &[(&str, usize, &str)] = &[
         ("build/builder/extract.rs", 1, "the declarator keyword (`my` / `our` / `state` / `field`): a token"),
         ("build/builder/frameworks.rs", 1, "the kind's name, handed to a plugin as text"),
-        ("build/builder/joins.rs", 1, "a suffix every statement kind's name shares: legacy"),
         ("build/builder/narrowing.rs", 1, "the `until` keyword: a token"),
         ("build/builder/visit_decl.rs", 1, "the `sub` keyword: a token"),
         ("build/cpp_reparse/defs.rs", 11, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
@@ -2351,23 +2351,24 @@ fn raw_scope_climbs_are_containment_only() {
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 
-/// A size is not a depth: two nested scopes with the same extent tie on
-/// size, and the answer then rides push order. Scope lookups go through
-/// `innermost_scope_at` (containment) and rank by `scope_depth`; the
-/// remaining `span_size` readers pick the narrowest ref or symbol.
+/// A size is not a depth: measured in rows, a file without a trailing
+/// newline and the sub it ends with tie, and the answer then rides push
+/// order. What holds a point innermost is decided by containment
+/// (`inner_first`, `innermost_scope_at`), never by a row-difference size.
 #[test]
-fn span_size_never_picks_a_scope() {
+fn innermost_is_containment_not_size() {
     let files: Vec<(String, String)> =
         layer_files(&[Layer::Util, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp])
             .into_iter()
             .filter(|(rel, _)| !rel.contains("/tests/") && !rel.ends_with("_tests.rs"))
             .map(|(rel, text)| (rel, without_test_modules(&code_only(&text))))
             .collect();
-    let seen = count_lines(&files, &|l| l.contains("span_size(") && !l.contains("fn span_size"));
-    let allow: &[(&str, usize, &str)] = &[
-        ("model/file_analysis/cursor_queries.rs", 2, "the narrowest ref at a point, the narrowest enclosing callable symbol"),
-    ];
-    let drift = allowlist_drift("span_size readers (a scope lookup is containment + depth)", &seen, allow);
+    let seen = count_lines(&files, &|l| {
+        let rows = (l.contains("end.row") && l.contains("start.row")) && (l.contains("saturating_sub") || l.contains(" - "));
+        rows || l.contains("span_size(")
+    });
+    let allow: &[(&str, usize, &str)] = &[];
+    let drift = allowlist_drift("row-difference sizes (innermost is containment)", &seen, allow);
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 

@@ -198,7 +198,12 @@ impl<'a> Builder<'a> {
             let subject = self.ref_tag_call(node)
                 .and_then(|(_, operand)| crate::cst::canonical_var_name(operand, self.source));
             if let Some(subject) = &subject {
-                self.ref_tag_sites.push((node_to_span(node), subject.clone(), via));
+                // A guard on the tag meets the operand's value at the tag.
+                let read = WitnessAttachment::Expr(node_to_span(operand));
+                if self.bag.for_attachment(&read).is_empty() {
+                    self.emit_expr_witness(operand);
+                }
+                self.ref_tag_sites.push((node_to_span(node), subject.clone(), via, node_to_span(operand)));
             }
             let of = via.can_name_a_class().then(|| {
                 let att = WitnessAttachment::Expr(node_to_span(operand));
@@ -222,6 +227,7 @@ impl<'a> Builder<'a> {
                 Some(WitnessPayload::InferredType(InferredType::String))
             }
             Kind::Number => Some(WitnessPayload::InferredType(InferredType::Numeric)),
+            Kind::UndefExpression => Some(WitnessPayload::InferredType(InferredType::Undef)),
             Kind::AnonymousHashExpression => {
                 Some(self.hash_literal_payload(node, crate::model::file_analysis::ListForm::Ref))
             }
@@ -361,10 +367,18 @@ impl<'a> Builder<'a> {
             }
             // A `do` / `eval` block's value is its last statement's, read as
             // the demand on the block hands it down (`block_value_holder`).
-            Kind::DoExpression | Kind::EvalExpression => {
+            Kind::DoExpression => {
                 let last = self.block_value(node)?;
                 self.emit_expr_witness(last);
                 Some(WitnessPayload::Edge(WitnessAttachment::Expr(node_to_span(last))))
+            }
+            // An `eval` block's value is its last statement's, or what a die
+            // inside it leaves: undef, the empty list where a list is asked.
+            // Two arms, folded as a ternary's are.
+            Kind::EvalExpression => {
+                let last = self.block_value(node)?;
+                self.emit_expr_witness(last);
+                Some(self.eval_arms(node, last))
             }
 
             // `map` / `grep` / `sort` over a list, `keys` / `values` /
@@ -414,16 +428,11 @@ impl<'a> Builder<'a> {
                 }))
             }
 
-            // Method call — constructor pattern is closed under
-            // syntax (`Foo->new` → `ClassName("Foo")`), bake. Otherwise
-            // Edge to the call's `Expression(refidx)` attachment;
-            // `emit_method_call_return_edges` re-emits
-            // `Edge(Member{package, method})` there once
-            // `invocant_class` is filled, so the chase resolves through.
+            // Method call: an Edge to the call's `Expression(refidx)`,
+            // whose `Invoke` the registry dispatches. A constructor's class
+            // is what its dispatch answers (a `new` no class declares still
+            // blesses into the class it dispatched on), never the build's.
             Kind::MethodCallExpression => {
-                if let Some(class) = self.extract_constructor_class(node) {
-                    return Some(WitnessPayload::InferredType(InferredType::ClassName(class)));
-                }
                 // A named method, or a `$obj->$m` whose `$m` folded to one
                 // name: the call's ref carries its `Invoke`.
                 if let Some(&[idx]) = self.call_refs.get(&node.id()).map(Vec::as_slice) {
@@ -469,17 +478,17 @@ impl<'a> Builder<'a> {
             // variable to promote; the variable form is additionally
             // promoted via `visit_bless_call`'s TC. Honest-miss (fall
             // through) when the class isn't determinable.
-            // `new Foo(...)` read as `Foo->new(...)`: a constructor bakes
-            // like `Foo->new`; any other method is the call's `Invoke`.
-            Kind::AmbiguousFunctionCallExpression if self.indirect_method_call(node).is_some() => {
-                let io = self.indirect_method_call(node)?;
-                let method = io.method.utf8_text(self.source).ok()?;
-                if crate::model::conventions::is_constructor_name(method) {
-                    let class = io.class.utf8_text(self.source).ok()?;
-                    return Some(WitnessPayload::InferredType(InferredType::ClassName(class.to_string())));
+            // `new Foo(...)` read as `Foo->new(...)`; a site only the index
+            // decides holds the function reading too, once the callee it
+            // would call is in the symbol table.
+            Kind::AmbiguousFunctionCallExpression if self.indirect_reading(node).is_some() => {
+                match self.indirect_reading(node)? {
+                    super::visit_method::IndirectReading::Method(io) => self.indirect_method_payload(node, io),
+                    super::visit_method::IndirectReading::Held(io, site) => {
+                        let function = self.local_function_payload(node)?;
+                        self.held_indirect_payload(node, io, site, function)
+                    }
                 }
-                let &[idx] = self.call_refs.get(&node.id())?.as_slice() else { return None };
-                Some(WitnessPayload::Edge(WitnessAttachment::Expression(RefIdx(idx as u32))))
             }
 
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
@@ -523,24 +532,7 @@ impl<'a> Builder<'a> {
 
             Kind::FunctionCallExpression
             | Kind::AmbiguousFunctionCallExpression
-            | Kind::Bareword => {
-                let called = self.forward_callee_name(node)?;
-                // Type::Tiny constraint constructor (`InstanceOf['Foo']`): the
-                // call is a *value* of type `TypeConstraintOf(inner)` — you
-                // call `->check` on it, not Foo's methods. Its spelling is
-                // folded through the plugin's vocabulary (`fold_constraint`),
-                // which returns the whole constraint value: it is the half
-                // that knows whether a name it owns has an expressible inner.
-                if let Some(c) = self.fold_constraint(node, self.source, super::frameworks::Spelled::Written) {
-                    return Some(WitnessPayload::InferredType(c));
-                }
-                // A callee this file doesn't define yet answers None here, so
-                // the node queues for `resolve_forward_expr_witnesses`: a sub
-                // defined further down resolves locally there, and only what
-                // is still unresolved is looked up across files.
-                let sid = self.find_callee_symbol(&called)?;
-                Some(self.call_invoke(node, called, Some(sid)))
-            }
+            | Kind::Bareword => self.local_function_payload(node),
 
             // `$arr[N]` projects off `@arr` at the read's own point, so
             // `$_[N]` reads `@_`'s argument window as the shifts before it
@@ -1002,13 +994,93 @@ impl<'a> Builder<'a> {
         })))
     }
 
+    /// The statement a read of `node` runs before though the source places
+    /// it inside: what the read, and anything it does, skips.
+    pub(super) fn skipped_statement(&self, node: Node<'a>) -> Option<Span> {
+        self.runs_before(node).or_else(|| self.write_run_before(node))
+    }
+
+    /// The write a read of `node` runs before, though the write's own
+    /// expression holds the read: an edit of what it reads (`shift @q`), or
+    /// a write through the variable it reads (`push @a, [@a]`).
+    pub(super) fn write_run_before(&self, node: Node<'a>) -> Option<Span> {
+        self.edited_after_read(node).or_else(|| self.written_after_read(node))
+    }
+
     /// The call that edits the array `node` hands it (`shift @q`): the
     /// call reads its operand before its own edit lands, so the read skips
     /// the call.
     fn edited_after_read(&self, node: Node<'a>) -> Option<Span> {
-        let call = self.syntax.parent(node)?;
-        let edits = self.builtin_call_name(call).is_some_and(|n| crate::model::builtins::modifies_its_array_argument(&n));
-        (edits && crate::cst::nth_element(call, 0) == Some(node)).then(|| node_to_span(call))
+        let (call, name) = self.edit_call(node)?;
+        crate::model::builtins::modifies_its_array_argument(name).then(|| node_to_span(call))
+    }
+
+    /// The write a read of `node` runs before, though the write lands
+    /// first in the source: a part write or an edit through the variable
+    /// `node` reads (`$h->{l} = [ @{$h->{l}}, 1 ]`, `push @$r, @$r`,
+    /// `push @a, [@a]`) evaluates its value before it stores it, so a read of
+    /// the variable's contents there sees the variable as it was. A whole
+    /// read of the reference is not one: the value it hands on is the place
+    /// written, which holds the write by the time anything reads through it
+    /// (`$n->{tail} = $n` is a recursion).
+    fn written_after_read(&self, node: Node<'a>) -> Option<Span> {
+        let hands_on_reference = match node.kind_of() {
+            Kind::Scalar => self.reads_the_reference(node),
+            // `\@a` hands on the array itself, not what it holds.
+            Kind::Array | Kind::Hash => self.syntax.parent(node).is_some_and(|up| up.is(Kind::RefgenExpression)),
+            _ => false,
+        };
+        if hands_on_reference {
+            return None;
+        }
+        let name = self.root_name(node)?;
+        let same_root = |n: Node<'a>| self.read_root(n).and_then(|r| self.root_name(r)).as_deref() == Some(name.as_str());
+        let mut below = node;
+        while let Some(up) = self.syntax.parent(below) {
+            if up.is(Kind::AssignmentExpression) && up.field(Field::Right) == Some(below) {
+                // A whole reassignment resets the variable where it lands,
+                // after its right-hand side, so only a part write needs this.
+                let part = |l: &Node<'a>| matches!(l.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression | Kind::SliceExpression);
+                return up.field(Field::Left).filter(|l| part(l) && same_root(*l)).map(|_| node_to_span(up));
+            }
+            if let Some((first, _)) = self.first_handed(up).filter(|(_, name)| crate::model::builtins::modifies_its_array_argument(name)) {
+                return (!first.byte_range().contains(&node.start_byte()) && same_root(first)).then(|| node_to_span(up));
+            }
+            below = up;
+        }
+        None
+    }
+
+    /// The variable a part write or an edit of `node` goes through: the
+    /// base under its element and deref steps.
+    fn read_root(&self, node: Node<'a>) -> Option<Node<'a>> {
+        let mut n = node;
+        loop {
+            n = match n.kind_of() {
+                Kind::HashElementExpression | Kind::ArrayElementExpression | Kind::SliceExpression => crate::cst::element_base(n)?,
+                _ => match crate::cst::deref_operand_expr(n) {
+                    Some(operand) => operand,
+                    None => return self.root_name(n).map(|_| n),
+                },
+            }
+        }
+    }
+
+    /// The variable `node` names when it is one read as itself: `$x`, or a
+    /// named container (`@a`, `%h`, the `@a` of `$a[0]`).
+    fn root_name(&self, node: Node<'a>) -> Option<String> {
+        match node.kind_of() {
+            Kind::Scalar | Kind::Array | Kind::Hash if crate::cst::deref_operand(node).is_none() => node.utf8_text(self.source).ok().map(str::to_string),
+            Kind::ContainerVariable => crate::cst::canonical_container_name(self.syntax, node, self.source),
+            _ => None,
+        }
+    }
+
+    /// Whether a read of scalar `node` hands on the reference it holds, not
+    /// what it refers to: no element, deref or method call reads through it.
+    fn reads_the_reference(&self, node: Node<'a>) -> bool {
+        let invocant = self.syntax.parent(node).is_some_and(|up| up.is(Kind::MethodCallExpression) && up.field(Field::Invocant) == Some(node));
+        !(invocant || crate::cst::is_element_access_base(self.syntax, node) || crate::cst::deref_of(self.syntax, node).is_some())
     }
 
     /// A `shift` / `pop` of a named array and the index of the slot it
@@ -1185,7 +1257,10 @@ impl<'a> Builder<'a> {
             });
             // A read the source places after a statement it runs before
             // must not see that statement's writes (`$x = f($x) if defined $x`).
-            if let Some(stmt) = reads_binding.then(|| self.runs_before(node).or_else(|| self.edited_after_read(node))).flatten() {
+            if let Some(stmt) = reads_binding
+                .then(|| self.skipped_statement(node))
+                .flatten()
+            {
                 self.push_witness(Witness {
                     attachment: WitnessAttachment::Expr(span),
                     source: WitnessSource::Builder("evaluation_order".into()),
@@ -1226,6 +1301,34 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The arms of `eval`'s value on `BranchArm(eval)`: the block's `last`
+    /// value, and the die path's undef. Once per span, like every
+    /// expression witness.
+    fn eval_arms(&mut self, eval: Node<'a>, last: Node<'a>) -> crate::model::witnesses::WitnessPayload {
+        use crate::model::witnesses::{tags, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let arm_att = WitnessAttachment::BranchArm(node_to_span(eval));
+        if self.bag.for_attachment(&arm_att).is_empty() {
+            let payload = self.slot_value(last);
+            self.push_witness(Witness {
+                attachment: arm_att.clone(),
+                source: WitnessSource::Builder("branch_arm".into()),
+                payload,
+                span: node_to_span(last),
+            });
+            self.push_witness(Witness {
+                attachment: arm_att.clone(),
+                source: WitnessSource::Builder(tags::FACT_UNDEF_ARM.into()),
+                payload: WitnessPayload::Fact {
+                    family: tags::FACT_UNDEF_ARM.into(),
+                    key: String::new(),
+                    value: tags::UndefArm::EmptyList.as_fact_value(),
+                },
+                span: node_to_span(eval),
+            });
+        }
+        WitnessPayload::Edge(arm_att)
+    }
+
     /// Type `Expr(span)` as a short-circuit of `lhs` and `rhs`. The RHS is
     /// the guaranteed FLOOR (`$ENV{X} || 10` returns the literal default
     /// whenever the env var is unset), so it rides a distinct `fallback_arm`
@@ -1242,7 +1345,16 @@ impl<'a> Builder<'a> {
             return;
         }
         self.emit_expr_witness(lhs);
-        let payload = self.slot_value(lhs);
+        // The left arm's value is the left once it passed the test: the
+        // `Defined` projection every guard reads, so a left still being
+        // solved is stripped by the solver's term, not kept whole.
+        let payload = match self.slot_value(lhs) {
+            WitnessPayload::Edge(base) => WitnessPayload::Projected {
+                base,
+                step: crate::model::witnesses::ProjectionStep::Defined,
+            },
+            scalar => scalar,
+        };
         self.push_witness(Witness {
             attachment: arm_att.clone(),
             source: WitnessSource::Builder("branch_arm".into()),
@@ -1279,6 +1391,77 @@ impl<'a> Builder<'a> {
 
     /// A free call's `Invoke`: the callee as written, the local sub it
     /// resolved to (`None` = look it up across files), and its arguments.
+    /// A free call's value where the callee is a sub of this file: its
+    /// `Invoke`. A callee this file doesn't define yet answers None, so the
+    /// node queues for `resolve_forward_expr_witnesses`: a sub defined
+    /// further down resolves locally there, and only what is still
+    /// unresolved is looked up across files.
+    fn local_function_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+        let called = self.forward_callee_name(node)?;
+        // Type::Tiny constraint constructor (`InstanceOf['Foo']`): the
+        // call is a *value* of type `TypeConstraintOf(inner)` — you
+        // call `->check` on it, not Foo's methods. Its spelling is
+        // folded through the plugin's vocabulary (`fold_constraint`),
+        // which returns the whole constraint value: it is the half
+        // that knows whether a name it owns has an expressible inner.
+        if let Some(c) = self.fold_constraint(node, self.source, super::frameworks::Spelled::Written) {
+            return Some(crate::model::witnesses::WitnessPayload::InferredType(c));
+        }
+        let sid = self.find_callee_symbol(&called)?;
+        Some(self.call_invoke(node, called, Some(sid)))
+    }
+
+    /// `meth Class(ARGS)` read as `Class->meth(ARGS)`: a constructor bakes
+    /// like `Class->new`; any other method is the `Invoke` of `meth` on
+    /// `Class`, the call's own `MethodCall` ref's where the refs took the
+    /// method reading.
+    fn indirect_method_payload(
+        &mut self,
+        node: Node<'a>,
+        io: crate::cst::IndirectObjectCall<'a>,
+    ) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::{Callee, Lookup, WitnessAttachment, WitnessPayload};
+        let method = io.method.utf8_text(self.source).ok()?.to_string();
+        let class = io.class.utf8_text(self.source).ok()?.to_string();
+        if crate::model::conventions::is_constructor_name(&method) {
+            return Some(WitnessPayload::InferredType(InferredType::ClassName(class)));
+        }
+        let method_ref = self.call_refs.get(&node.id()).and_then(|refs| {
+            refs.iter().copied().find(|&i| matches!(self.refs[i].kind, RefKind::MethodCall { .. }))
+        });
+        if let Some(idx) = method_ref {
+            return Some(WitnessPayload::Edge(WitnessAttachment::Expression(RefIdx(idx as u32))));
+        }
+        let args: Vec<Node<'a>> = match io.arguments {
+            Some(a) if crate::cst::is_list_literal(a) => crate::cst::NodeExt::elements(&a).collect(),
+            Some(a) => vec![a],
+            None => Vec::new(),
+        };
+        Some(WitnessPayload::Invoke {
+            callee: Callee::Method { name: method, lookup: Lookup::Named(class), constructs: false },
+            receiver: None,
+            args: Some(self.call_operands(&args)),
+            demand: self.call_demand(node),
+        })
+    }
+
+    /// A site only the index reads (`Question::IndirectCall`): the method
+    /// reading where the question holds, else `function`.
+    fn held_indirect_payload(
+        &mut self,
+        node: Node<'a>,
+        io: crate::cst::IndirectObjectCall<'a>,
+        site: crate::model::file_analysis::IndirectSite,
+        function: crate::model::witnesses::WitnessPayload,
+    ) -> Option<crate::model::witnesses::WitnessPayload> {
+        let method = self.indirect_method_payload(node, io)?;
+        Some(crate::model::witnesses::WitnessPayload::Where {
+            question: Box::new(crate::model::file_analysis::Question::IndirectCall(Box::new(site))),
+            then: Box::new(method),
+            otherwise: Some(Box::new(function)),
+        })
+    }
+
     fn call_invoke(
         &mut self,
         node: Node<'a>,
@@ -1302,10 +1485,21 @@ impl<'a> Builder<'a> {
     fn imported_call_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         if !matches!(node.kind_of(), Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression)
             || self.is_bless_call(node)
-            || self.indirect_method_call(node).is_some()
         {
             return None;
         }
+        match self.indirect_reading(node) {
+            Some(super::visit_method::IndirectReading::Method(_)) => None,
+            Some(super::visit_method::IndirectReading::Held(io, site)) => {
+                let function = self.imported_function_payload(node)?;
+                self.held_indirect_payload(node, io, site, function)
+            }
+            None => self.imported_function_payload(node),
+        }
+    }
+
+    /// A free call's value where the callee is no sub of this file.
+    fn imported_function_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         let called = self.forward_callee_name(node)?;
         let (qualifier, leaf) =
             crate::model::file_analysis::split_qualified(&called, &crate::model::conventions::PERL_SPELLINGS);
@@ -1541,9 +1735,9 @@ impl<'a> Builder<'a> {
     /// Infer a type on the first named child (the operand) of a dereference expression.
     /// An arrow deref (`$x->{k}`, `$x->[0]`, `$x->()`, `$x->@*`) observes
     /// its operand's representation.
-    pub(super) fn infer_deref_type(&mut self, node: Node<'a>, rep: TypeObservation) {
+    pub(super) fn infer_deref_type(&mut self, node: Node<'a>, rep: crate::model::witnesses::RefRep) {
         if let Some(operand) = node.named_child(0) {
-            self.observe(operand, node, rep);
+            self.use_as_reference(operand, node, rep);
         }
     }
 
