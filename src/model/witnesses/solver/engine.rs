@@ -1359,8 +1359,7 @@ pub fn write_closed(
     // a value written once is written again at every read that lays it: the
     // solve memo keeps the answer by the inputs themselves, so a write laid
     // before costs a hash of them, never the wire.
-    let key = solve_memo::WriteInputs { base, hops, value, replaces, rules };
-    solve_memo::written(&key, size, || lay_closed(base, value, hops, replaces, rules))
+    lay_closed(base, value, hops, replaces, rules)
 }
 
 /// The asker's language rules as the solver reads them: the one
@@ -1385,35 +1384,18 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
     // write stays the registry's.
     use crate::model::file_analysis::printed_size;
     let budget = printed_size(base) + value.map_or(0, printed_size) + path.len() + crate::solver::graph::PRINT_BUDGET;
-    let cfg = crate::solver::graph::SolveConfig { width_cap: usize::MAX, print_budget: budget, rules, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
-    let mut store = crate::solver::graph::Store::with_config(cfg);
-    let (bn, vn) = {
-        let mut lower = Lower::new(&mut store);
-        let bn = lower.closed(base);
-        let vn = match value {
-            Some(v) => lower.closed(v),
-            None => lower.store.novalue,
-        };
-        if lower.refused {
+    let cfg = crate::solver::graph::SolveConfig { width_cap: usize::MAX, rules, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
+    use crate::solver::value::store::{charge, ValueStores, Written};
+    let written = crate::model::witnesses::registry::with_scope_held(|stores: &mut ValueStores<crate::model::file_analysis::EngineKinds>| stores.with(cfg, |store| store.write(base, path, value, budget)));
+    let out = match written {
+        Written::Value(v) => v,
+        Written::Refused => return None,
+        Written::Cut => {
+            crate::util::ghost_stats::count("extend.native_print_cut");
             return None;
         }
-        (bn, vn)
     };
-    let n = store.extend(bn, path, vn);
-    store.settle();
-    if store.spent() {
-        crate::util::ghost_stats::count("extend.native_spent");
-        return None;
-    }
-    let out = store.read_back::<crate::model::file_analysis::EngineKinds>(&[n], &[None], None).pop().flatten();
-    if store.spent() {
-        crate::util::ghost_stats::count("extend.native_spent");
-        return None;
-    }
-    if store.stats.print_cut > 0 {
-        crate::util::ghost_stats::count("extend.native_print_cut");
-        return None;
-    }
+    charge(&[base].into_iter().chain(value).collect::<Vec<_>>(), out.as_ref());
     out
 }
 
@@ -1517,7 +1499,6 @@ mod solve_memo {
     #[derive(Default)]
     struct Memo {
         solved: HashMap<SysKey, (Every, Charged)>,
-        written: HashMap<u64, Vec<(OwnedWrite, Option<InferredType>, Charged)>>,
         bytes: usize,
     }
 
@@ -1560,74 +1541,6 @@ mod solve_memo {
         g.bytes += held;
         g.solved.insert(k.clone(), (Arc::clone(&e), cost));
         Ok(e)
-    }
-
-    /// A closed write's inputs (`write_closed`).
-    #[derive(Hash)]
-    pub(super) struct WriteInputs<'a> {
-        pub base: &'a InferredType,
-        pub hops: &'a [crate::model::file_analysis::WriteKey],
-        pub value: Option<&'a InferredType>,
-        pub replaces: bool,
-        pub rules: super::LangRules,
-    }
-
-    struct OwnedWrite {
-        base: InferredType,
-        hops: Vec<crate::model::file_analysis::WriteKey>,
-        value: Option<InferredType>,
-        replaces: bool,
-        rules: super::LangRules,
-    }
-
-    impl OwnedWrite {
-        fn is(&self, k: &WriteInputs<'_>) -> bool {
-            self.replaces == k.replaces
-                && self.rules == k.rules
-                && self.hops == k.hops
-                && self.value.as_ref() == k.value
-                && &self.base == k.base
-        }
-    }
-
-    /// A closed write's answer (`write_closed`), by its inputs. Every write
-    /// is kept: one write is laid at each read past it, so nearly every
-    /// write is one laid before. `size` is the inputs' type nodes, what the
-    /// entry holds.
-    pub(super) fn written(key: &WriteInputs<'_>, size: u64, lay: impl FnOnce() -> Option<InferredType>) -> Option<InferredType> {
-        use std::hash::{Hash, Hasher};
-        let Some(m) = memo() else { return lay() };
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        key.hash(&mut h);
-        let h = h.finish();
-        let hit = m.lock().unwrap_or_else(|e| e.into_inner()).written.get(&h).and_then(|es| es.iter().find(|(w, ..)| w.is(key)).map(|(_, t, b)| (t.clone(), *b)));
-        if let Some((t, _)) = hit.filter(|(_, cost)| replay(*cost)) {
-            crate::util::ghost_stats::count("solver.memo.write_hit");
-            return t;
-        }
-        crate::util::ghost_stats::count("solver.memo.write_miss");
-        let (t, cost) = crate::util::query_budget::measure(lay);
-        // A write the budget stopped is this query's, not the write's; outside
-        // a query nothing is charged, so the charge a hit replays is unknown.
-        if crate::util::query_budget::spent().is_some() || !crate::util::query_budget::metering() {
-            return t;
-        }
-        // A type node held in a key: about a key string and a slot.
-        let bytes = (size as usize).saturating_mul(48);
-        let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
-        if g.bytes + bytes > MAX_KEY_BYTES {
-            *g = Memo::default();
-        }
-        g.bytes += bytes;
-        let owned = OwnedWrite {
-            base: key.base.clone(),
-            hops: key.hops.to_vec(),
-            value: key.value.cloned(),
-            replaces: key.replaces,
-            rules: key.rules,
-        };
-        g.written.entry(h).or_default().push((owned, t.clone(), cost));
-        t
     }
 }
 
