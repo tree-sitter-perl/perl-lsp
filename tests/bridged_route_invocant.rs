@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_perl-lsp");
+/// Stand-in Mojolicious, installed on `PERL5LIB`: a route's value types through
+/// the plugin facts that live in these classes' own files.
+const MOJO_STUB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mojo-stub/lib");
 
 const APP_PL: &str = "\
 package Some::App;
@@ -39,12 +42,6 @@ sub list { my $c = shift; }
 sub orphan { my $c = shift; }
 1;
 ";
-
-const MOJO_STUBS: &[(&str, &str)] = &[
-    ("lib/Mojolicious.pm", "package Mojolicious;\nsub routes {}\n1;\n"),
-    ("lib/Mojolicious/Routes.pm", "package Mojolicious::Routes;\nuse parent 'Mojolicious::Routes::Route';\n1;\n"),
-    ("lib/Mojolicious/Routes/Route.pm", "package Mojolicious::Routes::Route;\nsub get {}\nsub to {}\n1;\n"),
-];
 
 fn unique_root() -> PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -79,6 +76,7 @@ fn fan_in_from_app(root: &Path, line: usize, col: usize) -> usize {
         ])
         .current_dir(root)
         .env("XDG_CACHE_HOME", &cache)
+        .env("PERL5LIB", MOJO_STUB)
         .output()
         .expect("run perl-lsp --references");
     let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
@@ -101,12 +99,6 @@ fn route_targeted_action_is_live_orphan_is_dead() {
     let root = unique_root();
     write(&root.join("app.pl"), APP_PL);
     write(&root.join("lib/Some/App/Controller/Users.pm"), USERS_PM);
-    // Bodiless stand-ins for installed Mojolicious: a route's value types
-    // through the plugin facts that live in these classes' own files.
-    for (path, src) in MOJO_STUBS {
-        write(&root.join(path), src);
-    }
-
     // `list` is targeted by `->to('users#list')` — real fan-in, alive.
     let list_fan_in = fan_in_from_app(&root, 2, 4);
     assert!(
