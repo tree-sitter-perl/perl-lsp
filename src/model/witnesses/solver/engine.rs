@@ -8,10 +8,10 @@
 //! of the unknown, and the join and the wrappers are the solver's operators.
 //! A hold that carries a copy (`so_far`) is a later pass's, not an equation's.
 
-pub use super::graph::LangRules;
-use super::ir;
-use super::ty::Ty;
-use super::graph::N;
+pub use crate::solver::graph::LangRules;
+use crate::solver::ir;
+use crate::solver::ty::Ty;
+use crate::solver::graph::N;
 use crate::model::file_analysis::{DefName, InferredType, KTerm, Keyer, Lower, Unlowered};
 use std::collections::HashMap;
 
@@ -30,7 +30,7 @@ pub enum Unspelled {
 
 /// A store's meter over the asker's query budget: each cell charges the
 /// bytes lane, and the store stops once the query is spent.
-fn query_meter() -> super::graph::CellMeter {
+fn query_meter() -> crate::solver::graph::CellMeter {
     Box::new(|bytes| {
         crate::util::query_budget::charge_bytes(bytes);
         crate::util::query_budget::spent().is_none()
@@ -1116,22 +1116,22 @@ impl From<Unlowered> for Unspelled {
 
 /// An engine write's hops as the solver lays them (`replaces` closing the
 /// path, as `lay_closed` reads one).
-fn write_path(hops: &[crate::model::file_analysis::WriteKey], replaces: bool) -> Vec<super::graph::Step> {
+fn write_path(hops: &[crate::model::file_analysis::WriteKey], replaces: bool) -> Vec<crate::solver::graph::Step> {
     write_path_spelled(hops, replaces).0
 }
 
 /// `write_path`, and whether every hop has a spelling of its own (one the
 /// solver has none for is laid as a write of anything).
-fn write_path_spelled(hops: &[crate::model::file_analysis::WriteKey], replaces: bool) -> (Vec<super::graph::Step>, bool) {
+fn write_path_spelled(hops: &[crate::model::file_analysis::WriteKey], replaces: bool) -> (Vec<crate::solver::graph::Step>, bool) {
     let mut spelled = true;
     let mut path = Vec::with_capacity(hops.len() + 1);
     for h in hops {
         let (hop, own) = crate::model::file_analysis::solver_write_hop(h);
         spelled &= own;
-        path.push(super::graph::Step::W(hop));
+        path.push(crate::solver::graph::Step::W(hop));
     }
     if replaces {
-        path.push(super::graph::Step::W(super::graph::Hop::Replaces));
+        path.push(crate::solver::graph::Step::W(crate::solver::graph::Hop::Replaces));
     }
     (path, spelled)
 }
@@ -1140,7 +1140,7 @@ impl SysKey {
     /// The system of `eqs` (`lab/IR.md`: one SCC of every equation).
     pub fn of(eqs: &[Equation<'_>], rules: LangRules) -> Result<SysKey, Unspelled> {
         use crate::model::file_analysis::SolverConst as C;
-        use super::graph::{Guard, PStep, Step};
+        use crate::solver::graph::{Guard, PStep, Step};
         let names: HashMap<u32, u32> = eqs.iter().enumerate().map(|(i, e)| (e.name, i as u32)).collect();
         let mut k = Keyer::new(&names);
         let mut out = Vec::with_capacity(eqs.len());
@@ -1213,10 +1213,10 @@ impl SysKey {
 
     /// The system solved: every unknown's answer by its position, each cell
     /// the store makes charged to `meter`.
-    fn run(&self, meter: super::graph::CellMeter) -> Result<Vec<(u32, Option<Ty>)>, ir::Refusal> {
-        use super::solve::{solve_system, Solver, System};
-        let cfg = super::graph::SolveConfig { rules: self.rules, ..Default::default() };
-        let mut store = super::graph::Store::with_config(cfg).metered(meter);
+    fn run(&self, meter: crate::solver::graph::CellMeter) -> Result<Vec<(u32, Option<Ty>)>, ir::Refusal> {
+        use crate::solver::solve::{solve_system, Solver, System};
+        let cfg = crate::solver::graph::SolveConfig { rules: self.rules, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
+        let mut store = crate::solver::graph::Store::with_config(cfg).metered(meter);
         let mut sys = System::default();
         let mut labels = HashMap::new();
         {
@@ -1343,9 +1343,9 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
     // print the budget cuts would lose what the registry holds whole, so that
     // write stays the registry's.
     use crate::model::file_analysis::printed_size;
-    let budget = printed_size(base) + value.map_or(0, printed_size) + path.len() + super::graph::PRINT_BUDGET;
-    let cfg = super::graph::SolveConfig { width_cap: usize::MAX, print_budget: budget, rules, ..Default::default() };
-    let mut store = super::graph::Store::with_config(cfg).metered(query_meter());
+    let budget = printed_size(base) + value.map_or(0, printed_size) + path.len() + crate::solver::graph::PRINT_BUDGET;
+    let cfg = crate::solver::graph::SolveConfig { width_cap: usize::MAX, print_budget: budget, rules, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
+    let mut store = crate::solver::graph::Store::with_config(cfg).metered(query_meter());
     let (bn, vn) = {
         let mut lower = Lower::new(&mut store);
         let bn = lower.closed(base);
@@ -1608,7 +1608,7 @@ pub enum Compared {
 
 /// `a` against `b`: `Wider` when `a` sits above `b`.
 pub fn compare(a: &InferredType, b: &InferredType) -> Compared {
-    let mut s = super::graph::Store::new();
+    let mut s = crate::solver::graph::Store::new(&crate::model::file_analysis::SOLVER_RULES);
     let (x, y) = {
         let mut lower = Lower::new(&mut s);
         let xy = (lower.closed(a), lower.closed(b));

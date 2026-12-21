@@ -18,8 +18,9 @@
 //! the rounds end without a cap.
 
 use super::ty::Ty;
-type HashMap<K, V> = std::collections::HashMap<K, V, crate::model::witnesses::FixedState>;
-type HashSet<K> = std::collections::HashSet<K, crate::model::witnesses::FixedState>;
+use super::FixedState;
+type HashMap<K, V> = std::collections::HashMap<K, V, FixedState>;
+type HashSet<K> = std::collections::HashSet<K, FixedState>;
 
 pub type N = u32;
 
@@ -210,11 +211,32 @@ pub enum TagArm<'a> {
     NoObject,
 }
 
-/// The engine's rules for the values it hands the solver whole.
-// TODO(solver-layer): the model registers its rules when the solver is its
-// own layer; until then the solver names them. Owner: the unification stack.
-pub(super) fn rules() -> &'static dyn EngineRules {
-    &crate::model::file_analysis::SOLVER_RULES
+/// Rules for a solve that holds no engine values (a lab document, a law):
+/// it builds nothing on an atom, spells no tag, and reads no spelling.
+pub struct NoRules;
+
+impl EngineRules for NoRules {
+    fn new_object(&self, _: &super::ty::OpaqueValue) -> Option<(Vec<Made>, bool)> {
+        None
+    }
+    fn ref_tag(&self, _: &[TagArm<'_>], _: bool, _: bool, _: &super::ty::Opaque) -> Option<super::ty::Opaque> {
+        None
+    }
+    fn code_ref(&self) -> super::ty::Opaque {
+        super::ty::Opaque::spelled("CodeRef".into())
+    }
+    fn kind(&self, _: &super::ty::OpaqueValue) -> WholeKind {
+        WholeKind::Other
+    }
+    fn invocant_class(&self, _: &super::ty::OpaqueValue) -> Option<String> {
+        None
+    }
+    fn is_lazy(&self, _: &super::ty::OpaqueValue) -> bool {
+        false
+    }
+    fn read_spelled(&self, _: &str) -> Option<super::ty::OpaqueValue> {
+        None
+    }
 }
 
 impl Arm {
@@ -426,6 +448,27 @@ impl Step {
     }
 }
 
+/// How many slots a list made from other lists keeps by position before
+/// the rest takes them (pick 7): a written literal keeps every slot, a
+/// computed one this many.
+pub const COMPUTED_SLOTS: usize = 64;
+
+/// A list operator or view (`map`, `grep`, `sort`, `reverse`; `keys`,
+/// `values`, `each`), each over a list of values: what the engine's
+/// `Composite::Transform` applies and `PStep::List` reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum ListOp {
+    Map,
+    Grep,
+    Sort,
+    Reverse,
+    Keys,
+    Values,
+    Each,
+    /// `(LIST) x N`, with `N` where it is written as a number.
+    Repeat(Option<u32>),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PStep {
     HashKey(String),
@@ -453,7 +496,7 @@ pub enum PStep {
     RefTag(super::ty::Opaque),
     /// `ProjectionStep::List`: a list op over the base
     /// (`InferredType::list_op`); for `map` the base is `[list, pass]`.
-    List(crate::model::file_analysis::ListOp),
+    List(ListOp),
     Other(String),
 }
 
@@ -851,6 +894,14 @@ pub struct SolveConfig {
     pub print_budget: usize,
     /// The language's own lattice rules, Perl's by default.
     pub rules: LangRules,
+    /// The engine's rules for the values it hands over whole.
+    pub engine: &'static dyn EngineRules,
+}
+
+impl std::fmt::Debug for dyn EngineRules {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EngineRules")
+    }
 }
 
 /// The language's lattice rules the solver reads (`Subsumption`): every
@@ -882,8 +933,10 @@ impl LangRules {
     }
 }
 
-impl Default for SolveConfig {
-    fn default() -> Self {
+impl SolveConfig {
+    /// The production solve, under the engine's rules `engine`: a solve
+    /// always names whose values it holds, so none runs by another's rules.
+    pub fn new(engine: &'static dyn EngineRules) -> SolveConfig {
         SolveConfig {
             width_cap: UNION_WIDTH_CAP,
             chaos: None,
@@ -891,6 +944,7 @@ impl Default for SolveConfig {
             check_mono: false,
             print_budget: PRINT_BUDGET,
             rules: LangRules::PERL,
+            engine,
         }
     }
 }
@@ -903,11 +957,6 @@ fn kinds_of(arms: &[Arm]) -> usize {
 }
 
 
-impl Default for Store {
-    fn default() -> Self {
-        Store::new()
-    }
-}
 
 
 impl Store {
@@ -943,8 +992,8 @@ impl Store {
         }
     }
 
-    pub fn new() -> Store {
-        Store::with_config(SolveConfig::default())
+    pub fn new(engine: &'static dyn EngineRules) -> Store {
+        Store::with_config(SolveConfig::new(engine))
     }
 
     /// This store with each cell it makes charged to `meter`.
@@ -961,8 +1010,7 @@ impl Store {
 
     pub fn with_config(cfg: SolveConfig) -> Store {
         let chaos = cfg.chaos.map(|seed| super::solve::Rng(0x9E3779B97F4A7C15 ^ seed.wrapping_mul(0x2545F4914F6CDD1D) | 1));
-        let mut core = Core::new();
-        core.cfg = cfg;
+        let core = Core::new(cfg);
         Store { core, vals: vec![], settled: 0, seen: (0, 0), chaos }
     }
 
@@ -1540,7 +1588,7 @@ fn changed_keys(old: &Val, new: &Val) -> Option<Vec<String>> {
 }
 
 impl Core {
-    fn new() -> Core {
+    fn new(cfg: SolveConfig) -> Core {
         let mut s = Core {
             ops: vec![],
             meter: None,
@@ -1575,7 +1623,7 @@ impl Core {
             never: 0,
             top: 0,
             novalue: 0,
-            cfg: SolveConfig::default(),
+            cfg,
             unknown: 0,
             hope: 0,
             undef: 0,
@@ -1896,9 +1944,9 @@ impl Core {
         }
         // A lab atom the rules cannot read is still held whole, by its
         // spelling alone: no rule answers anything of it.
-        let v = o.value.clone().or_else(|| rules().read_spelled(&o.text));
+        let v = o.value.clone().or_else(|| self.cfg.engine.read_spelled(&o.text));
         let name: Name = o.text.as_str().into();
-        if v.as_ref().is_some_and(|v| rules().is_lazy(v)) {
+        if v.as_ref().is_some_and(|v| self.cfg.engine.is_lazy(v)) {
             self.lazy.insert(name.clone());
         }
         self.opaque.insert(name, v);
@@ -3242,7 +3290,7 @@ impl Core {
         for a in &v.arms {
             let made = match a {
                 Arm::Class(c) => Some((vec![Made::Class(c.to_string())], false)),
-                Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).and_then(|value| rules().new_object(value)),
+                Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).and_then(|value| self.cfg.engine.new_object(value)),
                 _ => None,
             };
             let Some((made, open)) = made else {
@@ -3292,7 +3340,7 @@ impl Core {
                     _ => TagArm::NoObject,
                 })
                 .collect();
-            rules().ref_tag(&arms, v.top, v.open, step)
+            self.cfg.engine.ref_tag(&arms, v.top, v.open, step)
         };
         match tag {
             Some(o) => {
@@ -3311,8 +3359,8 @@ impl Core {
     // `keys`/`values` and `map` read here as lists of any length, where the
     // engine counts a hash whose every key is proven and repeats `map`'s
     // pass over an exact list: wider, never narrower.
-    fn list_op(&mut self, v: &Val, op: crate::model::file_analysis::ListOp, base: N) -> Val {
-        use crate::model::file_analysis::ListOp as L;
+    fn list_op(&mut self, v: &Val, op: ListOp, base: N) -> Val {
+        use ListOp as L;
         if v.top {
             return v.clone();
         }
@@ -3413,7 +3461,7 @@ impl Core {
                                 Arm::Seq { form: 1, slots: back, rest, suffix: p as u32 }
                             }
                             L::Repeat(Some(0)) => empty(),
-                            L::Repeat(Some(k)) if r == 0 && n.saturating_mul(k as usize) <= crate::model::file_analysis::COMPUTED_SLOTS => {
+                            L::Repeat(Some(k)) if r == 0 && n.saturating_mul(k as usize) <= COMPUTED_SLOTS => {
                                 let rep: Vec<Slot> = (0..k).flat_map(|_| slots.iter().copied()).collect();
                                 Arm::Seq { form: 1, slots: rep, rest: 0, suffix: 0 }
                             }
@@ -3444,7 +3492,7 @@ impl Core {
             NeedRep::Hash => Arm::Atom("HashRef".into()),
             NeedRep::Array => Arm::Atom("ArrayRef".into()),
             NeedRep::Code => {
-                let code = rules().code_ref();
+                let code = self.cfg.engine.code_ref();
                 self.keep_opaque(&code);
                 Arm::Atom(code.text.as_str().into())
             }
@@ -3473,7 +3521,7 @@ impl Core {
                 Arm::Loc { hash, .. } => n.rep == if *hash { NeedRep::Hash } else { NeedRep::Array },
                 Arm::Class(_) => n.objects,
                 Arm::Atom(x) => match self.opaque.get(&**x) {
-                    Some(value) => match value.as_ref().map_or(WholeKind::Other, |v| rules().kind(v)) {
+                    Some(value) => match value.as_ref().map_or(WholeKind::Other, |v| self.cfg.engine.kind(v)) {
                         WholeKind::Code => n.rep == NeedRep::Code,
                         WholeKind::String => n.strings,
                         WholeKind::Object => n.objects,
@@ -4882,7 +4930,7 @@ impl Store {
 /// Type nodes (heads and slots, back-references included) one answer may
 /// print. A graph prints as a tree, so a DAG of n nodes can print as 2^n:
 /// past the budget the rest prints as `…`.
-pub(super) const PRINT_BUDGET: usize = 128;
+pub const PRINT_BUDGET: usize = 128;
 
 struct Writer<'a> {
     left: std::cell::Cell<usize>,

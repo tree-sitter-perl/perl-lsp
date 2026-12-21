@@ -1117,7 +1117,7 @@ impl<'a> Builder<'a> {
         self.expr_type_depth += 1;
         // A nested literal re-enters here once per level, and a debug
         // build's `expr_payload` frame is tens of KiB.
-        let out = crate::model::stack::with_stack_headroom(|| self.emit_expr_witness_inner(node));
+        let out = crate::util::stack::with_stack_headroom(|| self.emit_expr_witness_inner(node));
         self.expr_type_depth -= 1;
         out
     }

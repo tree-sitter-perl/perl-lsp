@@ -106,6 +106,7 @@ src/index/   Cross-file       module_index/_resolver/_cache, resolve
 src/build/   Builder          builder, plugins, packs → produces FileAnalysis
 src/cst.rs   Typed CST view
 src/model/   Data model       file_analysis           → FileAnalysis (serde, bincode-cacheable)
+src/solver/  Type solver      graph, solve, term, ty  → least fixed points of equation systems (names only util; enforced)
 src/util/    Neutral leaf     timings                 → std-only instrumentation (no crate imports; enforced)
 ```
 

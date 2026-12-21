@@ -2,7 +2,9 @@
 //! `ParametricType` + template matching, `TypeProvenance`, return-arm joins.
 
 use super::*;
-use crate::model::stack::with_stack_headroom;
+use crate::util::stack::with_stack_headroom;
+pub use crate::solver::shared::{HoldsShared, Shared};
+pub(crate) use crate::solver::shared::{HoldsMark, NodeMark, OrderLog};
 
 // ---- Type constraints ----
 
@@ -12,225 +14,6 @@ pub struct TypeConstraint {
     pub scope: ScopeId,
     pub constraint_span: Span,
     pub inferred_type: InferredType,
-}
-
-/// A shared list of a shape's parts: [`SharedKeys`] for
-/// [`InferredType::HashWithKeys`], [`SharedSeq`] for
-/// [`InferredType::Sequence`]. Clone is a refcount.
-///
-/// The by-value spelling cost Znuny 33s and 7.3GB: rule #10's rich-type
-/// returns are the right contract, but every consumer that queried a
-/// variable typed by a 4.8k-key generated literal took delivery of the
-/// whole key list — N sites x O(S), in three separate consumers. Sharing
-/// deletes the product; what remains is O(S) once, linear in the input.
-///
-/// A shape held twice (`{ a => $x, b => $x }`) is ONE allocation referenced
-/// twice, so a chain of such holds is a DAG linear in its source, and every
-/// walker here is linear in the DAG, never in the tree it unfolds to:
-/// equality, ordering, `Debug` and serde remember the allocations they have
-/// been through (`shared_walk`), and a rewrite memoizes by allocation
-/// (`InferredType::rewrite`). The wire form names an allocation the first
-/// time it is written and refers to it after.
-///
-/// A chain of holds is as deep as its source is long, and every walker
-/// passes through a list at each level: the ones written here (comparison,
-/// `Debug`, serde, `Drop`) are where the derived walks re-enter, so each
-/// grows the stack there (`with_stack_headroom`).
-#[derive(Clone)]
-pub struct Shared<T>(std::mem::ManuallyDrop<std::sync::Arc<SharedList<T>>>);
-
-/// A shared list and what its walkers have learned of it once: whether it
-/// nests shared lists, and whether any node below it is a pass's hold or a
-/// method's invocant. A list is immutable once shared (`to_mut` copies or
-/// forgets), so each fact is its whole subtree's, found at most once per
-/// allocation instead of once per walk (a 4,000-key literal was walked
-/// whole by every frame that returned it).
-pub struct SharedList<T> {
-    items: Vec<T>,
-    facts: std::sync::atomic::AtomicU8,
-    /// What is made once of this list ([`ListMemo`]), boxed so a list
-    /// nothing asks it of spends one word on it.
-    memo: std::sync::OnceLock<Box<ListMemo<T>>>,
-}
-
-/// Values made of a [`SharedList`] once, as each is a function of the
-/// list and of what its maker asked the class order: a stored value is
-/// opened, and a list's elements joined, by every read of it, and a copy per
-/// read held one literal once per reader (a 4,300-key package hash whose
-/// every key reads it took 8 GB). A kept value carries the order's answers
-/// it was made from ([`OrderLog`]) and serves only an order that gives them
-/// again, as the same allocation may be read under another order.
-struct ListMemo<T> {
-    /// The list as an escape leaves it ([`Shared::opened_once`]).
-    opened: std::sync::OnceLock<Kept<Opened<T>>>,
-    /// Any one of its items, joined ([`Shared::joined_once`]).
-    joined: std::sync::OnceLock<Kept<Option<InferredType>>>,
-}
-
-/// A value made once, with the order's answers it was made from.
-struct Kept<V> {
-    value: V,
-    answers: Vec<Asked>,
-}
-
-/// What [`Shared::opened_once`] made of a list: the layout it was opened
-/// under, and the list it became (`None`: opening changed nothing).
-struct Opened<T> {
-    layout: u64,
-    list: Option<Shared<T>>,
-}
-
-impl<T> SharedList<T> {
-    fn fresh(items: Vec<T>) -> Self {
-        SharedList { items, facts: std::sync::atomic::AtomicU8::new(0), memo: std::sync::OnceLock::new() }
-    }
-
-    fn memo(&self) -> &ListMemo<T> {
-        self.memo.get_or_init(|| Box::new(ListMemo { opened: std::sync::OnceLock::new(), joined: std::sync::OnceLock::new() }))
-    }
-}
-
-/// One question a [`TypeOrder`] was asked, with its answer.
-#[derive(Clone, PartialEq)]
-enum Asked {
-    Isa(String, String, bool),
-    Common(Vec<String>, Option<String>),
-    Holds(Subsumption, bool),
-    Closed(String, bool),
-    Merges(bool),
-}
-
-impl Asked {
-    fn holds_under(&self, order: &dyn TypeOrder) -> bool {
-        match self {
-            Asked::Isa(c, a, yes) => order.isa(c, a) == *yes,
-            Asked::Common(cs, out) => order.common_class(&cs.iter().map(String::as_str).collect::<Vec<_>>()) == *out,
-            Asked::Holds(rule, yes) => order.holds(*rule) == *yes,
-            Asked::Closed(c, yes) => order.ancestry_closed(c) == *yes,
-            Asked::Merges(yes) => order.merges_lists() == *yes,
-        }
-    }
-}
-
-/// More questions than this and a value is made afresh: replaying them
-/// would cost about what making it does.
-const KEPT_ANSWERS: usize = 16;
-
-/// A class order that writes down what it is asked: a value made through
-/// it is the same under every order that answers the same.
-pub(crate) struct OrderLog<'a> {
-    order: &'a dyn TypeOrder,
-    asked: std::cell::RefCell<Vec<Asked>>,
-}
-
-impl<'a> OrderLog<'a> {
-    pub(crate) fn new(order: &'a dyn TypeOrder) -> Self {
-        OrderLog { order, asked: std::cell::RefCell::new(Vec::new()) }
-    }
-
-    fn note(&self, a: Asked) {
-        let mut asked = self.asked.borrow_mut();
-        if asked.len() <= KEPT_ANSWERS && !asked.contains(&a) {
-            asked.push(a);
-        }
-    }
-
-    /// The answers given, or `None` when too many were asked to keep.
-    fn answers(self) -> Option<Vec<Asked>> {
-        let asked = self.asked.into_inner();
-        (asked.len() <= KEPT_ANSWERS).then_some(asked)
-    }
-}
-
-impl TypeOrder for OrderLog<'_> {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        let yes = self.order.isa(child, ancestor);
-        self.note(Asked::Isa(child.to_string(), ancestor.to_string(), yes));
-        yes
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        let out = self.order.common_class(classes);
-        self.note(Asked::Common(classes.iter().map(|c| c.to_string()).collect(), out.clone()));
-        out
-    }
-
-    fn holds(&self, rule: Subsumption) -> bool {
-        let yes = self.order.holds(rule);
-        self.note(Asked::Holds(rule, yes));
-        yes
-    }
-
-    fn ancestry_closed(&self, class: &str) -> bool {
-        let yes = self.order.ancestry_closed(class);
-        self.note(Asked::Closed(class.to_string(), yes));
-        yes
-    }
-
-    fn merges_lists(&self) -> bool {
-        let yes = self.order.merges_lists();
-        self.note(Asked::Merges(yes));
-        yes
-    }
-}
-
-impl<T: Clone> Clone for SharedList<T> {
-    fn clone(&self) -> Self {
-        SharedList::fresh(self.items.clone())
-    }
-}
-
-impl<T> std::ops::Deref for SharedList<T> {
-    type Target = Vec<T>;
-    fn deref(&self) -> &Vec<T> {
-        &self.items
-    }
-}
-
-/// A fact of a whole subtree a [`SharedList`] remembers: (known bit, holds bit).
-#[derive(Clone, Copy)]
-pub(crate) enum NodeMark {
-    /// A pass's hold (`Pending`).
-    Pass,
-    /// A method's own invocant (`FirstParam`).
-    Invocant,
-    /// A shared list (`HoldsShared`), one level down.
-    Nests,
-    /// A lazy right side (`Lazy`), which no answer leaving the registry holds.
-    Lazy,
-}
-
-impl NodeMark {
-    fn bits(self) -> (u8, u8) {
-        match self {
-            NodeMark::Pass => (1, 2),
-            NodeMark::Invocant => (4, 8),
-            NodeMark::Nests => (16, 32),
-            NodeMark::Lazy => (64, 128),
-        }
-    }
-}
-
-impl<T> SharedList<T> {
-    /// The fact `m` of this list, found by `find` the first time asked.
-    fn fact(&self, m: NodeMark, find: impl FnOnce(&[T]) -> bool) -> bool {
-        use std::sync::atomic::Ordering::Relaxed;
-        let (known, holds) = m.bits();
-        let now = self.facts.load(Relaxed);
-        if now & known != 0 {
-            return now & holds != 0;
-        }
-        let yes = find(&self.items);
-        self.facts.fetch_or(known | if yes { holds } else { 0 }, Relaxed);
-        yes
-    }
-}
-
-impl<T> Drop for Shared<T> {
-    fn drop(&mut self) {
-        // SAFETY: the one drop of the field, which nothing reads after.
-        with_stack_headroom(|| unsafe { std::mem::ManuallyDrop::drop(&mut self.0) })
-    }
 }
 
 pub type SharedKeys = Shared<(String, Option<Held>)>;
@@ -637,61 +420,6 @@ impl Held {
     }
 }
 
-impl<T> Shared<T> {
-    pub fn new(v: Vec<T>) -> Self {
-        Shared::of(std::sync::Arc::new(SharedList::fresh(v)))
-    }
-
-    fn of(list: std::sync::Arc<SharedList<T>>) -> Self {
-        Shared(std::mem::ManuallyDrop::new(list))
-    }
-
-    pub fn as_slice(&self) -> &[T] {
-        &self.0
-    }
-
-    /// The allocation's identity, what a walker memoizes by.
-    pub fn addr(&self) -> usize {
-        std::sync::Arc::as_ptr(&self.0) as usize
-    }
-}
-
-impl<T: Clone> Shared<T> {
-    /// This list as an escape leaves it, under `layout` (what besides the
-    /// items the opening reads: a list's group bounds) and `order`. `open`
-    /// answers the opened items, or `None` when opening changes nothing.
-    /// Kept on the list ([`ListMemo`]), so every holder of the allocation
-    /// opens to one allocation too.
-    pub fn opened_once(&self, layout: u64, order: &dyn TypeOrder, open: impl FnOnce(&[T], &dyn TypeOrder) -> Option<Vec<T>>) -> Option<Shared<T>> {
-        let kept = self.0.memo.get().and_then(|m| m.opened.get());
-        if let Some(done) = kept.filter(|k| k.value.layout == layout && k.answers.iter().all(|a| a.holds_under(order))) {
-            crate::util::ghost_stats::count("list_memo.opened.hit");
-            return done.value.list.clone();
-        }
-        let log = OrderLog::new(order);
-        let list = open(&self.0.items, &log).map(Shared::new);
-        if let (None, Some(answers)) = (kept, log.answers()) {
-            let _ = self.0.memo().opened.set(Kept { value: Opened { layout, list: list.clone() }, answers });
-        }
-        list
-    }
-
-    /// Any one of this list's items, as `join` makes it under `order`,
-    /// kept on the list ([`ListMemo`]).
-    pub fn joined_once(&self, order: &dyn TypeOrder, join: impl FnOnce(&[T], &dyn TypeOrder) -> Option<InferredType>) -> Option<InferredType> {
-        let kept = self.0.memo.get().and_then(|m| m.joined.get());
-        if let Some(done) = kept.filter(|k| k.answers.iter().all(|a| a.holds_under(order))) {
-            crate::util::ghost_stats::count("list_memo.joined.hit");
-            return done.value.clone();
-        }
-        let log = OrderLog::new(order);
-        let joined = join(&self.0.items, &log);
-        if let (None, Some(answers)) = (kept, log.answers()) {
-            let _ = self.0.memo().joined.set(Kept { value: joined.clone(), answers });
-        }
-        joined
-    }
-}
 
 /// The one order a shape's keys are held in. The order keys were written
 /// in is no part of a shape, and two spellings of one shape are two values
@@ -747,120 +475,8 @@ impl SharedKeys {
     }
 }
 
-impl<T: Clone> Shared<T> {
-    /// Copy-on-write access for the one mutation path (shape extension).
-    /// Clones the list only when the allocation is shared.
-    pub fn to_mut(&mut self) -> &mut Vec<T> {
-        let list = std::sync::Arc::make_mut(&mut self.0);
-        // What it holds is about to change: every fact found is void.
-        *list.facts.get_mut() = 0;
-        list.memo = std::sync::OnceLock::new();
-        &mut list.items
-    }
-}
-
-impl<T> std::ops::Deref for Shared<T> {
-    type Target = [T];
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl<T> From<Vec<T>> for Shared<T> {
-    fn from(v: Vec<T>) -> Self {
-        Shared::new(v)
-    }
-}
-
-impl<T> FromIterator<T> for Shared<T> {
-    fn from_iter<I: IntoIterator<Item = T>>(i: I) -> Self {
-        Shared::new(i.into_iter().collect())
-    }
-}
-
-impl<'a, T> IntoIterator for &'a Shared<T> {
-    type Item = &'a T;
-    type IntoIter = std::slice::Iter<'a, T>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
-    }
-}
-
-/// What the structural walks over shared lists remember within one
-/// outermost walk, per thread: a comparison of two DAGs meets the same pair
-/// of allocations once per path to it, and a write of one meets the same
-/// allocation likewise. Each table lives from the outermost entry to its
-/// exit (`Walk`), so an address in it is of an allocation the walk holds.
-mod shared_walk {
-    use std::cell::{Cell, RefCell};
-    use std::collections::{HashMap, HashSet};
-
-    #[derive(Default)]
-    pub(super) struct Tables {
-        depth: Cell<u32>,
-        /// Pairs found equal.
-        pub equal: RefCell<HashSet<(usize, usize), crate::model::witnesses::FixedState>>,
-        /// Allocations written, by the number the wire form names them.
-        pub written: RefCell<HashMap<usize, u32, crate::model::witnesses::FixedState>>,
-        /// Allocations read back, by that number.
-        pub read: RefCell<Vec<std::sync::Arc<dyn std::any::Any + Send + Sync>>>,
-        /// Allocations printed.
-        pub printed: RefCell<HashSet<usize, crate::model::witnesses::FixedState>>,
-    }
-
-    thread_local! {
-        static EQ: Tables = Tables::default();
-        static SER: Tables = Tables::default();
-        static DE: Tables = Tables::default();
-        static FMT: Tables = Tables::default();
-    }
-
-    #[derive(Clone, Copy)]
-    pub(super) enum Kind {
-        Eq,
-        Ser,
-        De,
-        Fmt,
-    }
-
-    /// Run `f` inside the walk of `kind`, clearing its tables when the
-    /// outermost one ends (an unwind included: a table outliving its walk
-    /// would name freed allocations).
-    pub(super) fn within<R>(kind: Kind, f: impl FnOnce(&Tables) -> R) -> R {
-        let key = match kind {
-            Kind::Eq => &EQ,
-            Kind::Ser => &SER,
-            Kind::De => &DE,
-            Kind::Fmt => &FMT,
-        };
-        key.with(|t| {
-            struct Leave<'a>(&'a Tables);
-            impl Drop for Leave<'_> {
-                fn drop(&mut self) {
-                    let d = self.0.depth.get() - 1;
-                    self.0.depth.set(d);
-                    if d == 0 {
-                        self.0.equal.borrow_mut().clear();
-                        self.0.written.borrow_mut().clear();
-                        self.0.read.borrow_mut().clear();
-                        self.0.printed.borrow_mut().clear();
-                    }
-                }
-            }
-            t.depth.set(t.depth.get() + 1);
-            let _leave = Leave(t);
-            f(t)
-        })
-    }
-}
-
-/// Whether a list's parts can themselves be shared lists: only then can a
-/// walk meet it more than once per path, and only then is it remembered.
-pub trait HoldsShared {
-    fn holds_shared(&self) -> bool;
-}
-
 impl HoldsShared for InferredType {
+    type Joined = InferredType;
     fn holds_shared(&self) -> bool {
         !matches!(
             self,
@@ -883,21 +499,19 @@ impl HoldsShared for InferredType {
 }
 
 impl HoldsShared for Held {
+    type Joined = InferredType;
     fn holds_shared(&self) -> bool {
         self.term.holds_shared()
     }
 }
 
 impl HoldsShared for (String, Option<Held>) {
+    type Joined = InferredType;
     fn holds_shared(&self) -> bool {
         self.1.as_ref().is_some_and(HoldsShared::holds_shared)
     }
 }
 
-/// What a list's element says of mark `m` below it.
-pub(crate) trait HoldsMark {
-    fn holds_mark_below(&self, m: NodeMark) -> bool;
-}
 
 impl HoldsMark for InferredType {
     fn holds_mark_below(&self, m: NodeMark) -> bool {
@@ -917,145 +531,6 @@ impl HoldsMark for (String, Option<Held>) {
     }
 }
 
-impl<T> Shared<T> {
-    /// Whether any node below this list is of mark `m`, found once per
-    /// allocation.
-    pub(crate) fn holds_mark(&self, m: NodeMark) -> bool
-    where
-        T: HoldsMark,
-    {
-        self.0.fact(m, |items| items.iter().any(|t| t.holds_mark_below(m)))
-    }
-}
-
-impl<T: HoldsShared> Shared<T> {
-    fn nests(&self) -> bool {
-        self.0.fact(NodeMark::Nests, |items| items.iter().any(HoldsShared::holds_shared))
-    }
-}
-
-impl<T: Ord + HoldsShared> PartialOrd for Shared<T> {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl<T: Ord + HoldsShared> Ord for Shared<T> {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        if std::sync::Arc::ptr_eq(&self.0, &other.0) {
-            return std::cmp::Ordering::Equal;
-        }
-        if !self.nests() && !other.nests() {
-            return self.0.cmp(&other.0);
-        }
-        let pair = (self.addr(), other.addr());
-        shared_walk::within(shared_walk::Kind::Eq, |t| {
-            if t.equal.borrow().contains(&pair) {
-                return std::cmp::Ordering::Equal;
-            }
-            let ord = with_stack_headroom(|| self.0.cmp(&other.0));
-            if ord.is_eq() {
-                t.equal.borrow_mut().insert(pair);
-            }
-            ord
-        })
-    }
-}
-
-/// Consistent with `PartialEq`: by content, except that a list nesting
-/// shared lists hashes only its length, since hashing through shared parts
-/// would walk a shape once per path to it.
-impl<T: std::hash::Hash + HoldsShared> std::hash::Hash for Shared<T> {
-    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
-        self.0.len().hash(h);
-        if !self.nests() {
-            self.0.hash(h)
-        }
-    }
-}
-
-impl<T: PartialEq + HoldsShared> PartialEq for Shared<T> {
-    fn eq(&self, other: &Self) -> bool {
-        if std::sync::Arc::ptr_eq(&self.0, &other.0) {
-            return true;
-        }
-        if self.0.len() != other.0.len() {
-            return false;
-        }
-        if !self.nests() && !other.nests() {
-            return self.0.items == other.0.items;
-        }
-        let pair = (self.addr(), other.addr());
-        shared_walk::within(shared_walk::Kind::Eq, |t| {
-            if t.equal.borrow().contains(&pair) {
-                return true;
-            }
-            let eq = with_stack_headroom(|| self.0.items == other.0.items);
-            if eq {
-                t.equal.borrow_mut().insert(pair);
-            }
-            eq
-        })
-    }
-}
-
-impl<T: Eq + HoldsShared> Eq for Shared<T> {}
-
-impl<T: std::fmt::Debug + HoldsShared> std::fmt::Debug for Shared<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if !self.nests() {
-            return self.0.fmt(f);
-        }
-        shared_walk::within(shared_walk::Kind::Fmt, |t| {
-            if !t.printed.borrow_mut().insert(self.addr()) {
-                return f.write_str("<shared>");
-            }
-            with_stack_headroom(|| self.0.fmt(f))
-        })
-    }
-}
-
-/// The wire form: a list in full the first time a value holds it, its
-/// number after.
-#[derive(Deserialize)]
-enum SharedWire<T> {
-    Def(Vec<T>),
-    Ref(u32),
-}
-
-impl<T: Serialize + HoldsShared> Serialize for Shared<T> {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        shared_walk::within(shared_walk::Kind::Ser, |t| {
-            if let Some(n) = t.written.borrow().get(&self.addr()) {
-                return s.serialize_newtype_variant("SharedWire", 1, "Ref", n);
-            }
-            let out = with_stack_headroom(|| s.serialize_newtype_variant("SharedWire", 0, "Def", &self.0.items))?;
-            let mut written = t.written.borrow_mut();
-            let n = written.len() as u32;
-            written.insert(self.addr(), n);
-            Ok(out)
-        })
-    }
-}
-
-impl<'de, T: serde::Deserialize<'de> + Send + Sync + 'static> serde::Deserialize<'de> for Shared<T> {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        shared_walk::within(shared_walk::Kind::De, |t| match with_stack_headroom(|| SharedWire::<T>::deserialize(d))? {
-            SharedWire::Def(v) => {
-                let arc = std::sync::Arc::new(SharedList::fresh(v));
-                t.read.borrow_mut().push(arc.clone());
-                Ok(Shared::of(arc))
-            }
-            SharedWire::Ref(n) => t
-                .read
-                .borrow()
-                .get(n as usize)
-                .and_then(|a| a.clone().downcast::<SharedList<T>>().ok())
-                .map(Shared::of)
-                .ok_or_else(|| serde::de::Error::custom("a shared list referred to before it was written")),
-        })
-    }
-}
 
 /// One plugin-owned fact on a [`InferredType::Branded`] value. `ns` is the
 /// owning plugin's id, so two plugins' keys never collide; `value` is the
@@ -2643,24 +2118,6 @@ pub enum TypeProvenance {
 /// the lattice's height, which a fixpoint over cycles needs.
 pub const UNION_WIDTH_CAP: usize = 4;
 
-/// A language's claim that one family of types sits above another in a
-/// join. The lattice's core (equality, unions, undef, the cap, structural
-/// shape merges) is the same in every language; these are what differ.
-/// Closed so a new rule makes every language decide whether it holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Subsumption {
-    /// `Bool` folds into `Numeric`: truth is a number (Perl's `1`/`''`,
-    /// Python's `bool <: int`, C++ integral promotion).
-    BoolIntoNumeric,
-    /// A string naming a class is that class wherever one meets the
-    /// other: Perl calls methods on, and blesses into, a class's name, so
-    /// `ref $proto || $proto` is `$proto`'s class.
-    ClassNameIsClass,
-    /// A list is a map keyed by position: PHP's one `array`. A sequence
-    /// meeting a keyed shape joins as the keyed shape its positions make
-    /// (`Seq::as_keyed`), so `[1, 2]` and `['k' => 2]` are one array.
-    ListIntoMap,
-}
 
 /// The subsumption rules one language declares (`LangPack::lattice`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2676,30 +2133,6 @@ impl LatticeRules {
     }
 }
 
-/// What a join reads beyond the types themselves: the class order and the
-/// language's subsumption rules. The lattice knows neither inheritance nor
-/// languages; it asks.
-pub trait TypeOrder {
-    /// `child` is `ancestor` or inherits from it.
-    fn isa(&self, child: &str, ancestor: &str) -> bool;
-    /// The one least class every class in `classes` is an instance of;
-    /// `None` when there is none or it is not unique.
-    fn common_class(&self, classes: &[&str]) -> Option<String>;
-    /// The language whose values are joined declares `rule`.
-    fn holds(&self, rule: Subsumption) -> bool;
-    /// Does the order see every class `class` inherits from, so that an
-    /// `isa` it answers no to is no? An order that holds no declarations
-    /// sees none.
-    fn ancestry_closed(&self, _class: &str) -> bool {
-        false
-    }
-    /// Two lists join as their structural merge ([`merge_seqs`]) rather
-    /// than staying arms: a loop head's join, where each pass's list is one
-    /// value seen at another length.
-    fn merges_lists(&self) -> bool {
-        false
-    }
-}
 
 /// A language's rules with no class graph in hand: a class is an instance
 /// only of itself, and a family absorbs another as the language declares.
@@ -2717,24 +2150,7 @@ impl TypeOrder for LatticeRules {
     }
 }
 
-/// No inheritance and no language rules in hand: a class is an instance
-/// only of itself, and no family absorbs another.
-pub struct Unordered;
 
-impl TypeOrder for Unordered {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        child == ancestor
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        let (first, rest) = classes.split_first()?;
-        rest.iter().all(|c| c == first).then(|| first.to_string())
-    }
-
-    fn holds(&self, _: Subsumption) -> bool {
-        false
-    }
-}
 
 /// The least upper bound of two types: the one value-flow join every fold
 /// reads (return arms, ternary and `||` arms, slot writes, hash-key values).

@@ -18,6 +18,6 @@ const STACK_SEGMENT: usize = 1024 * 1024;
 /// re-entry point, so its depth is a work budget and not a function of the
 /// thread's stack size or the build profile. `f` runs on the same thread, so
 /// thread-locals are unaffected.
-pub(crate) fn with_stack_headroom<R>(f: impl FnOnce() -> R) -> R {
+pub fn with_stack_headroom<R>(f: impl FnOnce() -> R) -> R {
     stacker::maybe_grow(STACK_RED_ZONE, STACK_SEGMENT, f)
 }

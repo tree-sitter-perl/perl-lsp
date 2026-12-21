@@ -240,7 +240,7 @@ pub(crate) fn extend_in_place(
     }
     // Entered from deep inside a query chase, and its own frame is large in
     // a debug build.
-    let changed = crate::model::stack::with_stack_headroom(|| extend_on_stack(shape, hops, vtype, replaces, order));
+    let changed = crate::util::stack::with_stack_headroom(|| extend_on_stack(shape, hops, vtype, replaces, order));
     // What the write built is strict too: a reorder can move a slot that may
     // be missing to one proven present.
     if changed && shape.holds_never_part() {

@@ -7,7 +7,8 @@
 //! minimal (no two of its shapes are the same value) and written in one
 //! order, so two values are the same type exactly when they are equal.
 
-use super::types::{as_one_join, join_all_traced_by, join_traced, InferredType, KeyRest, ListForm, ParametricType, Shared, Held, TypeOrder, UnionArms, Unordered, Widening};
+use super::types::{as_one_join, join_all_traced_by, join_traced, InferredType, KeyRest, ListForm, ParametricType, Shared, Held, UnionArms, Widening};
+use crate::solver::order::{TypeOrder, Unordered};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -95,6 +96,7 @@ fn add_name(names: &mut Vec<DefName>, name: &DefName) {
 struct DefNames(Option<Shared<Option<DefName>>>);
 
 impl super::types::HoldsShared for Option<DefName> {
+    type Joined = ();
     fn holds_shared(&self) -> bool {
         false
     }
@@ -774,7 +776,7 @@ pub(super) fn join_slots(
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening),
 ) -> Held {
-    crate::model::stack::with_stack_headroom(|| join_held(x, y, order, trace))
+    crate::util::stack::with_stack_headroom(|| join_held(x, y, order, trace))
 }
 
 fn join_held(x: &Held, y: &Held, order: &dyn TypeOrder, trace: &mut dyn FnMut(&dyn Fn() -> Widening)) -> Held {
@@ -1243,7 +1245,7 @@ impl<'o, 't> Graph<'o, 't> {
 
     /// Does `v` hold a recursion, or a pass being closed over, at any depth?
     fn is_recursive(&mut self, v: &InferredType) -> bool {
-        crate::model::stack::with_stack_headroom(|| self.holds_a_recursion(v))
+        crate::util::stack::with_stack_headroom(|| self.holds_a_recursion(v))
     }
 
     fn holds_a_recursion(&mut self, v: &InferredType) -> bool {
@@ -1387,7 +1389,7 @@ impl<'o, 't> Graph<'o, 't> {
         if self.nodes[id].skel.is_some() || self.nodes[id].expanding {
             return;
         }
-        crate::model::stack::with_stack_headroom(|| self.expand_node(id))
+        crate::util::stack::with_stack_headroom(|| self.expand_node(id))
     }
 
     fn expand_node(&mut self, id: usize) {
@@ -1751,7 +1753,7 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
         if let Some(t) = &self.terms[class as usize] {
             return t.clone();
         }
-        let t = crate::model::stack::with_stack_headroom(|| {
+        let t = crate::util::stack::with_stack_headroom(|| {
             if self.is_atom(class) {
                 self.skel(class).clone()
             } else if self.cyclic[class as usize] {

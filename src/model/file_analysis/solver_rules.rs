@@ -7,8 +7,8 @@
 
 use std::sync::Arc;
 
-use crate::model::witnesses::solver::graph::{EngineRules, Made, TagArm, WholeKind};
-use crate::model::witnesses::solver::ty::{Opaque, OpaqueValue};
+use crate::solver::graph::{EngineRules, Made, TagArm, WholeKind};
+use crate::solver::ty::{Opaque, OpaqueValue};
 use crate::model::witnesses::ProjectionStep;
 
 use super::{join, join_all, opaque_text, InferredType, Unordered};

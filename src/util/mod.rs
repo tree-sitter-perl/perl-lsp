@@ -10,6 +10,7 @@ pub mod json_sink;
 #[cfg(test)]
 mod nextest_only;
 pub mod qual_dump;
+pub mod stack;
 pub mod query_budget;
 #[cfg(all(target_os = "wasi", target_feature = "atomics"))]
 mod shared_memory_refresh;

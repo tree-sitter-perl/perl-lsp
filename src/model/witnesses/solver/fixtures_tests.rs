@@ -2,14 +2,15 @@
 //! solution (compared as regular trees), with no re-evaluation, and the
 //! same answers under shuffled elimination orders.
 use serde_json::Value;
-use super::{graph, ir, ty};
+use crate::solver::{graph, ir, ty};
+use crate::model::file_analysis::SOLVER_RULES;
 
 const FX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/model/witnesses/solver/fixtures");
 
 /// A TYPE in canonical spelling: two TYPEs denote the same regular tree
 /// exactly when their canonical spellings are equal.
 fn canonical(t: &ty::Ty) -> Option<ty::Ty> {
-    let mut s = graph::Store::new();
+    let mut s = graph::Store::new(&SOLVER_RULES);
     let n = s.from_ty(t);
     s.finalize(&[n]).pop().flatten()
 }
@@ -27,7 +28,7 @@ fn load(name: &str) -> Value {
 
 fn check(name: &str, resist: usize) {
     let doc = load(name);
-    let o = ir::run(&doc, None).unwrap();
+    let o = ir::run(&doc, None, &SOLVER_RULES).unwrap();
     assert_eq!(o.solve.equations_read, doc["equations"].as_array().unwrap().len() as u64);
     let n_res = o.solve.resist.len() + o.graph.resist.len();
     assert_eq!(n_res, resist, "{name}: resist {:?} {:?}", o.solve.resist, o.graph.resist);
@@ -46,7 +47,7 @@ fn check(name: &str, resist: usize) {
     }
     let base = ir::every_json(&o);
     for seed in 1..=16u64 {
-        let o2 = ir::run(&doc, Some(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1)).unwrap();
+        let o2 = ir::run(&doc, Some(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1), &SOLVER_RULES).unwrap();
         assert_eq!(ir::every_json(&o2), base, "{name}: order dependence under seed {seed}");
     }
 }
@@ -130,9 +131,9 @@ fn fable_no_silent_bottom() {
 /// `Arm::key_cmp` orders arms exactly as their printed keys do.
 #[test]
 fn arm_key_cmp_is_key_order() {
-    use super::graph::{Arm, Slot};
+    use crate::solver::graph::{Arm, Slot};
     let s = |n| Slot { n };
-    let keys = |ks: &[&str]| ks.iter().map(|k| (super::graph::Name::from(*k), s(1))).collect::<Vec<_>>();
+    let keys = |ks: &[&str]| ks.iter().map(|k| (crate::solver::graph::Name::from(*k), s(1))).collect::<Vec<_>>();
     let mut arms = vec![
         Arm::Atom("Numeric".into()), Arm::Atom("HashRef".into()), Arm::Atom("{\"x\":1}".into()), Arm::Class("Foo".into()), Arm::Class("Bar::Baz".into()),
         Arm::Hash { form: 0, keys: keys(&[]), rest: None }, Arm::Hash { form: 0, keys: keys(&["a"]), rest: None },
@@ -159,7 +160,7 @@ fn arm_key_cmp_is_key_order() {
 // must not (a check that can only say yes proves nothing).
 
 fn le(a: &str, b: &str) -> bool {
-    let mut s = graph::Store::new();
+    let mut s = graph::Store::new(&SOLVER_RULES);
     let p = |s: &mut graph::Store, j: &str| {
         let v: serde_json::Value = serde_json::from_str(j).unwrap();
         s.from_ty(&answer_ty(&serde_json::json!({ "type": v })).unwrap())
@@ -269,7 +270,7 @@ fn values_of_a_list_holding_its_own_first_value_close() {
 #[test]
 fn a_lazy_term_is_carried_and_reads_anything() {
     use graph::Step;
-    let mut s = graph::Store::new();
+    let mut s = graph::Store::new(&SOLVER_RULES);
     // A lazy right side is never spelled outside the query that laid it, so
     // the solver holds it only as the engine hands it over, value and all.
     let term = crate::model::witnesses::LazyRhs {
@@ -340,7 +341,7 @@ fn constructed_builds_each_arms_object() {
             { "key": "x3", "x": 3, "engine": null },
         ],
     });
-    let o = ir::run(&doc, None).unwrap();
+    let o = ir::run(&doc, None, &SOLVER_RULES).unwrap();
     let got = |k: &str| o.answers.iter().find(|(kk, _)| kk == k).and_then(|(_, t)| t.clone()).map(|t| t.to_json());
     assert_eq!(got("x1"), Some(serde_json::json!({ "Union": [{ "ClassName": "A" }, { "ClassName": "B" }] })));
     assert_eq!(got("x3"), Some(serde_json::json!({ "Open": { "ClassName": "A" } })));
@@ -382,7 +383,7 @@ fn a_ref_tag_spells_the_class_of_a_held_value() {
             { "key": "x2", "x": 2, "engine": null },
         ],
     });
-    let o = ir::run(&doc, None).unwrap();
+    let o = ir::run(&doc, None, &SOLVER_RULES).unwrap();
     let got = |k: &str| o.answers.iter().find(|(kk, _)| kk == k).and_then(|(_, t)| t.clone()).map(|t| t.to_json());
     assert_eq!(got("x0"), Some(serde_json::json!({ "ClassName": "A" })));
     let spelled = InferredType::ClassName("A".into()).ref_tag(RefTagFn::Ref, site, None);
@@ -422,7 +423,7 @@ fn a_self_store_through_a_held_value_is_a_recursion() {
             ],
             "asks": [{ "key": "aux0", "x": 0, "engine": null }],
         });
-        let o = ir::run(&doc, None).unwrap();
+        let o = ir::run(&doc, None, &SOLVER_RULES).unwrap();
         let got = o.answers.iter().find(|(k, _)| k == "aux0").and_then(|(_, t)| t.clone()).map(|t| t.to_json());
         let got = got.expect("a value");
         let tail = &got["HashWithKeys"]["keys"]["Def"][1];
@@ -457,7 +458,7 @@ fn a_self_store_through_later_writes_is_a_recursion() {
         ],
         "asks": [{ "key": "frame0", "x": 0, "engine": null }],
     });
-    let o = ir::run(&doc, None).unwrap();
+    let o = ir::run(&doc, None, &SOLVER_RULES).unwrap();
     let got = o.answers.iter().find(|(k, _)| k == "frame0").and_then(|(_, t)| t.clone()).map(|t| t.to_json());
     let got = got.expect("a value");
     assert!(got.to_string().contains("twig") && got.to_string().contains("RecVar"), "{got}");
@@ -493,7 +494,7 @@ fn a_self_store_through_a_guard_step_is_a_recursion() {
         ],
         "asks": [{ "key": "frame0", "x": 0, "engine": null }],
     });
-    let o = ir::run(&doc, None).unwrap();
+    let o = ir::run(&doc, None, &SOLVER_RULES).unwrap();
     let got = o.answers.iter().find(|(k, _)| k == "frame0").and_then(|(_, t)| t.clone()).map(|t| t.to_json());
     let got = got.expect("a value");
     assert!(got.to_string().contains("twig") && got.to_string().contains("RecVar"), "{got}");
@@ -509,13 +510,17 @@ fn an_escape_over_a_recursive_hash_settles() {
 #[test]
 fn a_spent_meter_stops_the_store() {
     let doc = load("clique4");
-    let whole = ir::every_json(&ir::run(&doc, None).unwrap());
+    let whole = ir::every_json(&ir::run(&doc, None, &SOLVER_RULES).unwrap());
     let count = std::rc::Rc::new(std::cell::Cell::new(0u64));
     let c = count.clone();
-    let open = ir::run_metered(&doc, Box::new(move |_| {
-        c.set(c.get() + 1);
-        true
-    }))
+    let open = ir::run_metered(
+        &doc,
+        Box::new(move |_| {
+            c.set(c.get() + 1);
+            true
+        }),
+        &SOLVER_RULES,
+    )
     .unwrap();
     assert_eq!(ir::every_json(&open), whole);
     let made = count.get();
@@ -529,6 +534,6 @@ fn a_spent_meter_stops_the_store() {
                 true
             }
         });
-        assert!(matches!(ir::run_metered(&doc, meter), Err(ir::Refusal::Spent)), "meter allowing {allowed} of {made} cells");
+        assert!(matches!(ir::run_metered(&doc, meter, &SOLVER_RULES), Err(ir::Refusal::Spent)), "meter allowing {allowed} of {made} cells");
     }
 }

@@ -727,10 +727,7 @@ impl InferredType {
     }
 }
 
-/// How many slots a list made from other lists keeps by position before
-/// the rest takes them (pick 7): a written literal keeps every slot, a
-/// computed one this many.
-pub const COMPUTED_SLOTS: usize = 64;
+pub use crate::solver::graph::{ListOp, COMPUTED_SLOTS};
 
 /// The list operators (`map`, `grep`, `sort`, `reverse`) and views (`keys`,
 /// `values`, `each`), each over a list of values.
@@ -887,16 +884,3 @@ impl InferredType {
     }
 }
 
-/// A list operator or view: what `Composite::Transform` applies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-pub enum ListOp {
-    Map,
-    Grep,
-    Sort,
-    Reverse,
-    Keys,
-    Values,
-    Each,
-    /// `(LIST) x N`, with `N` where it is written as a number.
-    Repeat(Option<u32>),
-}

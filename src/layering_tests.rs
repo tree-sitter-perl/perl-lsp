@@ -22,11 +22,12 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Layer {
     Util = 0,
-    Model = 1,
-    Cst = 2,
-    Build = 3,
-    Index = 4,
-    Lsp = 5,
+    Solver = 1,
+    Model = 2,
+    Cst = 3,
+    Build = 4,
+    Index = 5,
+    Lsp = 6,
 }
 
 /// Top-level path segment → layer. `crate::build::builder::…` resolves
@@ -34,6 +35,7 @@ enum Layer {
 fn layer_of_segment(seg: &str) -> Option<Layer> {
     Some(match seg {
         "util" => Layer::Util,
+        "solver" => Layer::Solver,
         "model" => Layer::Model,
         "cst" => Layer::Cst,
         "build" => Layer::Build,
@@ -69,7 +71,7 @@ fn source_files() -> Vec<(PathBuf, Layer, String)> {
             "cst" => Layer::Cst,
             _ => panic!(
                 "unassigned module src/{stem}.rs — place it in a layer directory \
-                 (util/ model/ cst build/ index/ lsp/)"
+                 (util/ solver/ model/ cst build/ index/ lsp/)"
             ),
         };
         out.push((path, layer, stem));
@@ -161,6 +163,26 @@ fn util_tier_is_std_only() {
     assert!(violations.is_empty(), "util-tier violations:\n{}", violations.join("\n"));
 }
 
+/// The solver's charter is stricter than down-only too: it names no crate
+/// module but itself and util, so the engine's types never leak into it
+/// and what it needs of the engine arrives through `EngineRules`.
+#[test]
+fn solver_layer_names_only_util() {
+    let mut violations = Vec::new();
+    for (f, layer, _module) in source_files() {
+        if layer != Layer::Solver {
+            continue;
+        }
+        let text = fs::read_to_string(&f).expect("read source");
+        for target in crate_refs(&text) {
+            if !matches!(target.as_str(), "solver" | "util") {
+                violations.push(format!("{} names crate::{target} — the solver names only itself and util", f.display()));
+            }
+        }
+    }
+    assert!(violations.is_empty(), "solver-layer violations:\n{}", violations.join("\n"));
+}
+
 /// Rule: every `crate::X` reference points at the same layer or lower.
 #[test]
 fn imports_flow_down_only() {
@@ -193,7 +215,7 @@ fn imports_flow_down_only() {
 fn model_layer_cannot_walk_trees() {
     let mut violations = Vec::new();
     for (f, layer, _module) in source_files() {
-        if layer != Layer::Model {
+        if !matches!(layer, Layer::Model | Layer::Solver) {
             continue;
         }
         let text = fs::read_to_string(&f).expect("read source");
@@ -1418,7 +1440,7 @@ fn every_reduced_value_match_names_its_variants() {
 /// set replaced, has no reader.
 #[test]
 fn key_owner_stamps_are_read_through_the_ladder() {
-    let files = layer_files(&[Layer::Model, Layer::Index, Layer::Lsp]);
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| l.contains(".hash_key_owner()"));
     let drift = allowlist_drift(
         "key-owner stamp read outside the ladder",
@@ -1432,7 +1454,7 @@ fn key_owner_stamps_are_read_through_the_ladder() {
         ],
     );
     assert!(drift.is_empty(), "{}", drift.join("\n"));
-    let all = layer_files(&[Layer::Util, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp]);
+    let all = layer_files(&[Layer::Util, Layer::Solver, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp]);
     let bound = count_lines(&all, &|l| l.contains("bound_call(") || l.contains("fn bound_call"));
     assert!(bound.is_empty(), "`bound_call` is retired; read the owners with `key_owner`: {bound:?}");
 }
@@ -1577,7 +1599,7 @@ fn allowlist_drift(what: &str, seen: &HashMap<String, usize>, allow: &[(&str, us
 fn language_spellings_have_one_home() {
     // Half one: the separator and sigil literals, in the tiers that serve
     // every language.
-    let files = layer_files(&[Layer::Model, Layer::Index, Layer::Lsp]);
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| {
         l.contains("'\\\\'") || l.contains("\"\\\\\"") || l.contains("'$'")
     });
@@ -1602,7 +1624,7 @@ fn language_spellings_have_one_home() {
     // someone adds. `Build` is in scope because that is where the strings
     // are minted: the half of the round trip a model-only probe never sees.
     let twinned = flag_twinned_spellings();
-    let files = layer_files(&[Layer::Model, Layer::Index, Layer::Lsp, Layer::Build]);
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Index, Layer::Lsp, Layer::Build]);
     let seen = count_lines(&files, &|l| twinned.iter().any(|a| l.contains(a.as_str())));
     let allow: &[(&str, usize, &str)] = &[
         ("build/cpp_reparse/defs.rs", 5, "the C++ keyword table: grammar vocabulary in the pack's own tier"),
@@ -1623,7 +1645,7 @@ fn language_spellings_have_one_home() {
     // have a flag, so an attribute with no twin is invisible to it, which
     // is where the next leak lives. Every attribute literal a consumer
     // compares either has a twin or is named in `UNTWINNED_ATTRIBUTES`.
-    for (rel, text) in layer_files(&[Layer::Model, Layer::Index, Layer::Lsp]) {
+    for (rel, text) in layer_files(&[Layer::Solver, Layer::Model, Layer::Index, Layer::Lsp]) {
         for lit in attribute_literals(&text) {
             let ok = twinned.iter().any(|t| t.trim_matches('"') == lit)
                 || UNTWINNED_ATTRIBUTES.contains(&lit.as_str());
@@ -1721,7 +1743,7 @@ fn packs_do_not_borrow_perls_current_package_token() {
 /// with the lookup about which section is in force.
 #[test]
 fn namespace_lane_is_written_through_open_sections() {
-    let files = layer_files(&[Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]);
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| l.contains("NamespaceRange {") || l.contains("namespace_ranges.push("));
     let allow: &[(&str, usize, &str)] = &[(
         "model/file_analysis/core_types.rs",
@@ -1739,7 +1761,7 @@ fn namespace_lane_is_written_through_open_sections() {
 /// A line pairing a string literal with a flag constant is a second table.
 #[test]
 fn one_table_maps_spellings_to_flags() {
-    let files = layer_files(&[Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]);
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| {
         l.trim_start().starts_with('"') && l.contains("=> SymbolFlags::")
     });
@@ -1755,7 +1777,7 @@ fn one_table_maps_spellings_to_flags() {
 /// the walks take.
 #[test]
 fn app_surface_edge_has_one_speller() {
-    let files = layer_files(&[Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]);
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| {
         l.contains("consumers") && (l.contains(".any(") || l.contains(".contains("))
     });
@@ -1772,7 +1794,7 @@ fn app_surface_edge_has_one_speller() {
 /// language with another separator is never split on Perl's.
 #[test]
 fn qualified_names_split_through_the_spellings() {
-    let files = layer_files(&[Layer::Model, Layer::Build, Layer::Index, Layer::Lsp, Layer::Cst]);
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Build, Layer::Index, Layer::Lsp, Layer::Cst]);
     let seen = count_lines(&files, &|l| l.contains("\"::\""));
     let allow: &[(&str, usize, &str)] = &[
         ("model/conventions.rs", 1, "`PERL_SEP`: Perl's home"),
@@ -1855,7 +1877,7 @@ fn name_slot_writes_move_the_epoch() {
 /// (a deleted file rejoins through its parent).
 #[test]
 fn query_paths_never_canonicalize() {
-    let files: Vec<(String, String)> = layer_files(&[Layer::Model, Layer::Index])
+    let files: Vec<(String, String)> = layer_files(&[Layer::Solver, Layer::Model, Layer::Index])
         .into_iter()
         .filter(|(rel, _)| rel.starts_with("model/") || rel.starts_with("index/resolve/"))
         .collect();
@@ -1877,7 +1899,7 @@ fn query_paths_never_canonicalize() {
     let seen = count_lines(&files, &|l| l.contains("canonicalize("));
     drift.extend(allowlist_drift("raw canonicalize beside CanonicalPath::resolve", &seen, &[]));
 
-    let files = layer_files(&[Layer::Util, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp]);
+    let files = layer_files(&[Layer::Util, Layer::Solver, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| l.contains("CanonicalPath::from_stored("));
     let allow: &[(&str, usize, &str)] = &[
         ("index/module_index/lookup.rs", 4, "ref-row retrieval hands back the paths registration shredded the rows under; \
@@ -1898,7 +1920,7 @@ fn query_paths_never_canonicalize() {
 /// one place).
 #[test]
 fn file_roles_are_read_from_the_record() {
-    let files = layer_files(&[Layer::Model, Layer::Index, Layer::Lsp]);
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| l.contains("role_of(") || l.contains(".file_role("));
     let allow: &[(&str, usize, &str)] = &[
         ("index/module_index/file_records.rs", 1, "the accessor"),
@@ -1935,7 +1957,7 @@ fn file_roles_are_read_from_the_record() {
 /// every mention is allowlisted with what it receives.
 #[test]
 fn the_chase_reads_the_index_through_its_handle() {
-    let files: Vec<(String, String)> = layer_files(&[Layer::Model])
+    let files: Vec<(String, String)> = layer_files(&[Layer::Solver, Layer::Model])
         .into_iter()
         .filter(|(rel, _)| rel.starts_with("model/witnesses/"))
         .collect();
@@ -1964,7 +1986,7 @@ fn the_chase_reads_the_index_through_its_handle() {
 /// being split is a violation.
 #[test]
 fn rendered_strings_are_not_reparsed() {
-    let files = layer_files(&[Layer::Model, Layer::Lsp]);
+    let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Lsp]);
     let fns = [".split(", ".rsplit(", ".split_once(", ".rsplit_once(", ".splitn(", ".rsplitn("];
     let seen = count_lines(&files, &|l| fns.iter().any(|f| l.contains(f)));
     let allow: &[(&str, usize, &str)] = &[
@@ -1986,7 +2008,7 @@ fn rendered_strings_are_not_reparsed() {
 /// reading a kind that belongs on the payload or the attachment.
 #[test]
 fn source_tags_are_provenance_only() {
-    let files = layer_files(&[Layer::Model]);
+    let files = layer_files(&[Layer::Solver, Layer::Model]);
     let seen = count_lines(&files, &|l| {
         l.contains("_SOURCE") && (l.contains("==") || l.contains("!=")) && !l.contains("remove_by_source_tag")
     });
@@ -2109,7 +2131,7 @@ fn callables_are_read_through_passed_callable() {
 /// Shrink-only.
 #[test]
 fn tree_fields_are_read_by_id() {
-    let files = layer_files(&[Layer::Build, Layer::Cst, Layer::Lsp, Layer::Index, Layer::Model]);
+    let files = layer_files(&[Layer::Build, Layer::Cst, Layer::Lsp, Layer::Index, Layer::Solver, Layer::Model]);
     let seen = count_lines(&files, &|l| {
         l.contains("child_by_field_name(") || l.contains("children_by_field_name(") || l.contains("field_id_for_name(")
     });
@@ -2129,7 +2151,7 @@ fn tree_fields_are_read_by_id() {
 /// document or another grammar names. Shrink-only.
 #[test]
 fn node_kinds_are_read_by_id() {
-    let files = layer_files(&[Layer::Build, Layer::Cst, Layer::Lsp, Layer::Index, Layer::Model]);
+    let files = layer_files(&[Layer::Build, Layer::Cst, Layer::Lsp, Layer::Index, Layer::Solver, Layer::Model]);
     let seen = count_lines(&files, &|l| l.contains(".kind()") && !l.contains("ErrorKind"));
     let allow: &[(&str, usize, &str)] = &[
         ("build/builder/extract.rs", 1, "the declarator keyword (`my` / `our` / `state` / `field`): a token"),
@@ -2291,7 +2313,7 @@ fn tree_steps_go_through_the_syntax_tree() {
 #[test]
 fn import_names_are_read_through_a_scope() {
     let files: Vec<(String, String)> =
-        layer_files(&[Layer::Util, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp])
+        layer_files(&[Layer::Util, Layer::Solver, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp])
             .into_iter()
             .filter(|(rel, _)| rel != "model/file_analysis/imports.rs")
             .filter(|(rel, _)| !rel.contains("/tests/") && !rel.ends_with("_tests.rs"))
@@ -2314,7 +2336,7 @@ fn import_names_are_read_through_a_scope() {
 #[test]
 fn raw_scope_climbs_are_containment_only() {
     let files: Vec<(String, String)> =
-        layer_files(&[Layer::Util, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp])
+        layer_files(&[Layer::Util, Layer::Solver, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp])
             .into_iter()
             .filter(|(rel, _)| rel != "model/file_analysis/dispatch.rs")
             .collect();
@@ -2346,7 +2368,7 @@ fn raw_scope_climbs_are_containment_only() {
 #[test]
 fn innermost_is_containment_not_size() {
     let files: Vec<(String, String)> =
-        layer_files(&[Layer::Util, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp])
+        layer_files(&[Layer::Util, Layer::Solver, Layer::Model, Layer::Cst, Layer::Build, Layer::Index, Layer::Lsp])
             .into_iter()
             .filter(|(rel, _)| !rel.contains("/tests/") && !rel.ends_with("_tests.rs"))
             .map(|(rel, text)| (rel, without_test_modules(&code_only(&text))))
@@ -2744,7 +2766,7 @@ fn source_files_are_read_through_read_source() {
 fn recursive_bag_walks_grow_their_own_stack() {
     let mut unguarded = Vec::new();
     for (path, layer, _stem) in source_files() {
-        if layer != Layer::Model {
+        if !matches!(layer, Layer::Model | Layer::Solver) {
             continue;
         }
         let text = fs::read_to_string(&path).unwrap();
