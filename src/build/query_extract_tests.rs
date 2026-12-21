@@ -2729,6 +2729,7 @@ fn every_call_on_a_reassignment_chain_has_its_receiver() {
     }
     src.push_str("}\n");
     let fa = cpp_fa(&src);
+    let _pass = fa.query_pass(None);
     let receivers: Vec<Vec<String>> = fa
         .refs()
         .iter()

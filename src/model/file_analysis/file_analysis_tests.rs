@@ -3152,6 +3152,9 @@ fn fluent_chain_return_on_small_stack(n: usize) -> Option<InferredType> {
                 .max_by_key(|(_, r)| (r.span.end.row, r.span.end.column))
                 .map(|(i, _)| i)
                 .expect("the chain emits `step` call refs");
+            // Inside one pass, as every production reader asks: the chain is
+            // linear there, and quadratic with nothing remembered.
+            let _pass = fa.query_pass(None);
             fa.method_call_return_type_via_bag(outermost, None)
         })
         .expect("spawn")
