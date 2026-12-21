@@ -427,7 +427,11 @@ asker's budget.
   not paid for: a node it holds already, or a question it paid for under
   another top-level query (its own memo would serve the second ask), is
   skipped, while two nodes of one question under one origin are two walks
-  (a pass's rounds) and both count. A hit the asker cannot afford is walked
+  (a pass's rounds) and both count. Only a walk that answered its question
+  whole (`Walk::Whole`) pays the question: one inside a cycle, beneath a cut
+  or under the depth cap (`Walk::Assumed`) is kept only while its path is
+  open, so a cold walk asks the question again and a whole walk of it under
+  another origin is still charged. A hit the asker cannot afford is walked
   instead and stops where a cold walk stops. The charge is exact where a
   question's first walk answered each question once (SQL::Abstract::Tree,
   below) and an overcharge where that walk repeated one in a cycle:

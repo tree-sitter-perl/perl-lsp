@@ -1737,7 +1737,7 @@ pub(crate) fn key_owners_remember(
         return;
     }
     let no_effect = std::sync::Arc::new(ChaseTrace::default());
-    let paid = Paid::of(slot.frame.close(cost_key(&slot.key)));
+    let paid = Paid::of(slot.frame.close(cost_key(&slot.key), crate::util::query_budget::Walk::Whole));
     fold_memo_insert(&slot.stamp, slot.key, MemoAnswer::KeyOwners(std::sync::Arc::new(entry)), &no_effect, paid);
 }
 
@@ -4345,15 +4345,18 @@ impl ReducerRegistry {
             },
             _ => (result, effect),
         };
-        let node = cost_frame.close(cost_key(&memo_key));
-        let paid = Paid::of(node.clone());
+        // A cut whole query answers opened, and opening it is part of the
+        // walk whose node a hit on the filed answer charges.
         let own_cut = lane_owner && cut_here;
-        // The own lane filed the answer under its own walk.
-        let fold_key = fold_key.filter(|_| !re_asked);
         let result = match own_cut {
             true => std::sync::Arc::new(opened(q, (*result).clone())),
             false => result,
         };
+        let walk = if taint == Taint::CLEAN { crate::util::query_budget::Walk::Whole } else { crate::util::query_budget::Walk::Assumed };
+        let node = cost_frame.close(cost_key(&memo_key), walk);
+        let paid = Paid::of(node.clone());
+        // The own lane filed the answer under its own walk.
+        let fold_key = fold_key.filter(|_| !re_asked);
         // A cycle closed at this frame or beneath it is part of this key's
         // own answer: a fresh query of the key cuts in the same place.
         state.promote_solved(q, taint, solved_mark);
@@ -5157,7 +5160,7 @@ impl ReducerRegistry {
             if prefilter_denied {
                 crate::util::ghost_stats::count("consult.prefilter_skip");
                 let read = state.open_reads_since_aside(q, keyed);
-                state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)))), &ReducedValue::None, read, None);
+                state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)), &ReducedValue::None, read, None);
                 continue;
             }
             if !super::session::spend_consult(idx) {
@@ -5215,7 +5218,7 @@ impl ReducerRegistry {
                 if let Some(v) = answered {
                     crate::util::ghost_stats::count("consult.stored_answer");
                     let read = state.open_reads_since_aside(q, keyed);
-                    state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)))), &v, read, None);
+                    state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)), &v, read, None);
                     match rungs.offer(ladder, v) {
                         Some(v) => return Some(v),
                         None => continue,
@@ -5279,7 +5282,7 @@ impl ReducerRegistry {
                 None => v,
             };
             let read = state.open_reads_since_aside(q, keyed);
-            state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)))), &v, read, walk_effect);
+            state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)), &v, read, walk_effect);
             if let Some(v) = rungs.offer(ladder, v) {
                 return Some(v);
             }
@@ -5493,7 +5496,8 @@ impl ReducerRegistry {
                 let cuts_before = crate::util::query_budget::cuts();
                 let frame = crate::util::query_budget::open_frame();
                 let built = slot_owners_building(&fk, || self.slot_owners(bag, q, &bucket_att));
-                let node = frame.close(cost_key(&key));
+                let walk = if built.2 == Taint::CLEAN { crate::util::query_budget::Walk::Whole } else { crate::util::query_budget::Walk::Assumed };
+                let node = frame.close(cost_key(&key), walk);
                 // Cut in what the reader had left: the bucket is asked again
                 // as a question of its own, and kept under the budget.
                 let (owners, effect, kept) = match built.2 {
@@ -5899,7 +5903,6 @@ impl ReducerRegistry {
         }
         if let Some((stamp, fk)) = shared {
             let effect = state.pop_effect(Some(q));
-            let node = cost_frame.and_then(|f| f.close(cost_key(&MemoKey::WriteFold(fk.clone()))));
             let settled = !own_read
                 && passes.is_none()
                 && !on_head
@@ -5907,6 +5910,8 @@ impl ReducerRegistry {
                 && query_rec_truncations() == truncations_before
                 && effect.cuts.is_empty()
                 && laid.len() > start;
+            let walk = if settled { crate::util::query_budget::Walk::Whole } else { crate::util::query_budget::Walk::Assumed };
+            let node = cost_frame.and_then(|f| f.close(cost_key(&MemoKey::WriteFold(fk.clone())), walk));
             if let (true, Some(&last)) = (settled, delta_sites.last()) {
                 let fold = WriteFold {
                     seen: write_fold_seen(raw, last),
