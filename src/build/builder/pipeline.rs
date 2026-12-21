@@ -1015,7 +1015,6 @@ impl<'a> Builder<'a> {
     /// What `name`, written at `at` in `scope`, binds to, and the scope
     /// that binding lives in.
     pub(crate) fn binding_of(&self, name: &str, at: Point, scope: ScopeId) -> (crate::model::file_analysis::Binding, ScopeId) {
-        use crate::model::file_analysis::Binding;
         let binding = self.binding_key_in(name, at, scope);
         let home = self.home_of(&binding, scope);
         (binding, home)

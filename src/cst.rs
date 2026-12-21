@@ -32,8 +32,6 @@ mod syntax;
 pub(crate) use perl::{Field, Kind};
 pub(crate) use syntax::{Injection, NodeFacts, NodeId, Structure, SyntaxForest, SyntaxNode};
 
-pub(crate) use crate::model::conventions::is_conventional_invocant_name;
-
 /// Ergonomic accessors every tree consumer wants; `use crate::cst::NodeExt`
 /// instead of re-spelling `utf8_text(..).ok()` chains.
 /// A field of some grammar's vocabulary (`perl::Field`, `pod::Field`): the
@@ -2260,15 +2258,3 @@ pub(crate) fn entry_gives<'a>(node: Node<'a>, builtin_one: &dyn Fn(Node<'a>) -> 
     }
 }
 
-/// True when `node` is a `scalar` whose bare varname is a conventional
-/// invocant (`$self` / `$class` / `$this` / `$proto`), matching braced
-/// spellings (`${self}`) and rejecting derefs (`${$ref}`) by reading the
-/// canonical varname child instead of raw text. The node-level half of
-/// "is this potentially the receiver" — position-based receiver detection
-/// (`$_[0]`, `shift`) stays with the builder, which knows the sub context.
-pub(crate) fn is_conventional_invocant_scalar<'a>(node: Node<'a>, src: &'a [u8]) -> bool {
-    node.is(Kind::Scalar)
-        && varname_child(node)
-            .and_then(|v| v.text(src))
-            .is_some_and(is_conventional_invocant_name)
-}

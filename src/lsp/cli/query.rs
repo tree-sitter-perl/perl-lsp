@@ -1607,9 +1607,6 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
                 .unwrap_or_default()
                 .iter()
                 .map(|w| match w {
-                    file_analysis::Widening::CommonClass { members, to } => {
-                        serde_json::json!({ "kind": "CommonClass", "members": fmt(members), "to": to })
-                    }
                     file_analysis::Widening::Top { members } => {
                         serde_json::json!({ "kind": "Top", "members": fmt(members) })
                     }
