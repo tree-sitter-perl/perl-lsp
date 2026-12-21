@@ -18,7 +18,7 @@
 //! the rounds end without a cap.
 
 use super::ty::Ty;
-type FixedState = std::hash::BuildHasherDefault<ahash::AHasher>;
+use super::FixedState;
 type HashMap<K, V> = std::collections::HashMap<K, V, FixedState>;
 type HashSet<K> = std::collections::HashSet<K, FixedState>;
 

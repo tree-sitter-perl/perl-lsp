@@ -126,13 +126,7 @@ impl Lane {
     }
 }
 
-/// The solver's hasher, for a query's own tables: seeded the same in every
-/// process, so a table whose order reaches the work a query does walks it
-/// the same way every run and a budget cuts the same query in the same
-/// place (`util::query_budget`). The fold memo keys attachments by it too:
-/// it lives for one memo scope under its byte cap, so a collision a source
-/// file aims at slows that scope's lookups, not the bag's.
-pub(crate) type FixedState = std::hash::BuildHasherDefault<ahash::AHasher>;
+pub(crate) use crate::solver::FixedState;
 
 pub(crate) type QueryMap<K, V> = HashMap<K, V, FixedState>;
 

@@ -4108,13 +4108,13 @@ impl ReducerRegistry {
         if let WitnessAttachment::Symbol(sid) = q.attachment {
             if let Some(entered) = q.entering(bag, *sid) {
                 state.push_effect(Some(q));
-                let v = crate::model::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, &entered, state));
+                let v = crate::util::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, &entered, state));
                 state.pop_effect(Some(q));
                 state.answered_beneath(&v);
                 return v;
             }
         }
-        let v = crate::model::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, q, state));
+        let v = crate::util::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, q, state));
         state.answered_beneath(&v);
         v
     }
@@ -4378,7 +4378,7 @@ impl ReducerRegistry {
         }
         // The rounds' own frame is a large one, and each round re-enters
         // the chase beneath it.
-        crate::model::stack::with_stack_headroom(|| self.pass_rounds(bag, q, pos, first, state))
+        crate::util::stack::with_stack_headroom(|| self.pass_rounds(bag, q, pos, first, state))
     }
 
     /// A frame that recurred: its body chased once is its equation, and the
@@ -5660,7 +5660,7 @@ impl ReducerRegistry {
     ) -> Vec<(usize, InferredType)> {
         // The fold and the writes it lays (`extend_in_place`, a frame per
         // hop of a nested write) are the deepest leaf of a chase's hop.
-        crate::model::stack::with_stack_headroom(|| self.lower_extensions_on_stack(bag, q, state, raw))
+        crate::util::stack::with_stack_headroom(|| self.lower_extensions_on_stack(bag, q, state, raw))
     }
 
     #[inline(never)]
@@ -7166,7 +7166,7 @@ impl ReducerRegistry {
             }
         }
         if !recurring.is_empty() {
-            crate::model::stack::with_stack_headroom(|| self.rechase_recurring(bag, q, state, recurring, read, sole_witness, &mut out));
+            crate::util::stack::with_stack_headroom(|| self.rechase_recurring(bag, q, state, recurring, read, sole_witness, &mut out));
         }
         if !silent_joins.is_empty() {
             out.retain(|w| !(matches!(w.payload, WitnessPayload::Reset) && silent_joins.contains(&w.span.start)));
@@ -8076,7 +8076,7 @@ impl ReducerRegistry {
         if !state.ends_path.insert(key.clone()) {
             return EndsWalk::Top;
         }
-        let walked = crate::model::stack::with_stack_headroom(|| self.ends_walk_body(bag, q, state, att, ask));
+        let walked = crate::util::stack::with_stack_headroom(|| self.ends_walk_body(bag, q, state, att, ask));
         state.ends_path.remove(&key);
         walked
     }

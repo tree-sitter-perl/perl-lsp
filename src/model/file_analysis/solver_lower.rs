@@ -5,7 +5,7 @@
 
 use super::recursion::Read;
 use super::types::{Held, InferredType, NodeMark, ParametricType, SharedKeys, SharedSeq};
-use crate::model::stack::with_stack_headroom;
+use crate::util::stack::with_stack_headroom;
 use crate::solver::graph::{Guard, Hop, NeedRep, NeedUndef, Needs, PStep, SlotAt, Slot, Step, Store, N};
 use crate::solver::term::{self, Term, T};
 use crate::solver::ty::Opaque;

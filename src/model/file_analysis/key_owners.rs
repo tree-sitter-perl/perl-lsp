@@ -535,7 +535,7 @@ impl FileAnalysis {
             return KeyOwners::of(HashKeyOwner::Class(class));
         }
         chase.through.push(at);
-        let owners = crate::model::stack::with_stack_headroom(|| {
+        let owners = crate::util::stack::with_stack_headroom(|| {
             let mut out = KeyOwners::none();
             for payload in stated {
                 let found = match payload {
@@ -722,7 +722,7 @@ impl FileAnalysis {
             return KeyOwners::none();
         }
         chase.held.push((owner.clone(), key.to_string()));
-        let held = crate::model::stack::with_stack_headroom(|| {
+        let held = crate::util::stack::with_stack_headroom(|| {
             let here = match (module_index, self.content_generation()) {
                 (Some(idx), Some(content)) => {
                     let question = KeyOwnersQuestion::WrittenHere { content, owner: owner.clone(), key: key.to_string() };

@@ -1664,7 +1664,7 @@ impl<'v> TypeRender<'v> {
 
     /// Count what the rendering will go through, each one's parts once.
     fn count(&mut self, ty: &InferredType) {
-        crate::model::stack::with_stack_headroom(|| self.count_node(ty))
+        crate::util::stack::with_stack_headroom(|| self.count_node(ty))
     }
 
     fn count_node(&mut self, ty: &InferredType) {
@@ -1832,7 +1832,7 @@ impl<'v> TypeRender<'v> {
     }
 
     fn fmt(&mut self, ty: &InferredType) -> TypeLabel {
-        crate::model::stack::with_stack_headroom(|| self.fmt_node(ty))
+        crate::util::stack::with_stack_headroom(|| self.fmt_node(ty))
     }
 
     fn fmt_node(&mut self, ty: &InferredType) -> TypeLabel {
