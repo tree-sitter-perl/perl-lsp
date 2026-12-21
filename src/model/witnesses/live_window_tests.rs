@@ -217,11 +217,8 @@ fn bound(ty: InferredType, enforcement: Enforcement, extent: Extent, start: Poin
 
 fn read(bag: &WitnessBag, p: Point) -> ReducedValue {
     let att = var();
-    ReducerRegistry::with_defaults().query(
-        bag,
-        &ReducerQuery::new(&att, None)
-            .at(Some(ReadPoint::position(p))),
-    )
+    let q = ReducerQuery::new(&att, None).at(Some(ReadPoint::position(p)));
+    ReducerRegistry::with_defaults().query(bag, &q)
 }
 
 /// A region is a write unless its producer says it is a guard's proof: the
@@ -252,10 +249,8 @@ fn a_region_reads_by_the_write_rule_unless_it_is_a_proof() {
 
 fn read_anywhere(bag: &WitnessBag) -> ReducedValue {
     let att = var();
-    ReducerRegistry::with_defaults().query(
-        bag,
-        &ReducerQuery::new(&att, None),
-    )
+    let q = ReducerQuery::new(&att, None);
+    ReducerRegistry::with_defaults().query(bag, &q)
 }
 
 /// An advisory bound holds no value to it: a known value stands, and the

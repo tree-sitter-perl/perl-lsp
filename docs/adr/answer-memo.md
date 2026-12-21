@@ -92,22 +92,113 @@ poisons, as it would fresh. The bake reads the top-level effect from
 classes reading one inherited slot hold N entries, one per receiver, even
 where all N answers agree. Measured on real code that costs nothing (Cost).
 
-**The shape for a receiver-free answer, if one is wanted.** An answer that
-never consumes its receiver's value is the same for every receiver, so it
-could be filed once with the receiver blanked (a memo whose key depends on
-which inputs the answer read). The `Effect` is where that goes: a
-`reads_receiver` bit set wherever the receiver's value is consumed (a
-`Receiver` / `ReceiverOr` substitution, a fresh dispatch derived from it,
-the first-parameter-is-the-receiver fold, a baked conclusion evaluated
-against it, a session or sweep candidate-memo hit, since those are keyed
-by the receiver and record no read), carried on each `EffectFrame` with the
-frame's receiver so a sub-query's read counts for its parent only under the
-same receiver, plus a `cuts` bit, since where a cycle closes depends on the
-receivers along the path. The probe then tries the blanked key after the
-exact one. A read site that forgets its mark serves one receiver's answer
-to another, so the equivalence net must run against it. Built and measured
-once: 1000 classes sharing one base went from 23.5 s to 15.1 s, and no real
-corpus moved, so it was taken out.
+## What an answer read
+
+An effect also names the binders of its own question the answer turned on
+(`ChaseTrace::reads`, a `Binders` set: point, arity, receiver, arguments,
+demand, and the unsupplied invocant). The conclusion bake reads it: an
+answer that read a binder its caller sets is `OpenReason::BinderDependent`,
+and one that read none is served to every caller. A read that goes
+unrecorded therefore serves one caller's answer to another, so recording is
+structural, not a list of sites:
+
+- **The accessors mark.** `ReducerQuery::receiver()` / `arity_hint()` /
+  `demand()` / `args()` / `point()` record the read on the query;
+  `keyed()` reads the same fields to build a key and records nothing. A
+  frame takes its query's marks when it closes, and a parent takes a
+  child's reads only for the binders it handed down unchanged
+  (`passed`).
+- **A question no frame owns is asked through `QueryState::asking`.** A
+  query derived from the open frame's and put to the reducers in place (the
+  base a write extends, a slot bucket's walk) has no frame to collect what
+  it reads; `asking` gives it one. A `ReducerQuery` dropped still holding a
+  read of a handed binder is a lost read, and the audit counts it.
+- **A bare call's window is the receiver's.** A call that passes no
+  argument binds its callee's argument window only when it has a receiver,
+  so `CallArgs::key` / `types_key` take that fact and the window's reader
+  reads the receiver with the arguments.
+- **Naming an open pass is a read.** A receiver or an argument that names
+  a pass nests the frame inside that pass whatever the answer does with
+  the value (`passes_named_by_binders`).
+- **A remembered candidate answer keeps its reads.** The session's
+  candidate memo and the sweep's verdict store hold, with each answer, the
+  binders of its key the consult read; a hit records exactly those. Both
+  are keyed by demand. A candidate list served from the session still logs
+  its exit (`IndexReads::asked_of`).
+- **The cycle guard is asked before any memo.** A question already on the
+  path is that frame's recurrence whatever a memo holds for its key
+  (`QueryState::on_path`, the per-query memo, this memo and the fan-out
+  memo alike). A memo keyed more finely than the guard (by arguments, by
+  demand) otherwise answers the recurrence with a value computed off the
+  path, and the answer turns on which was asked first:
+
+  ```perl
+  sub parse { my ($s) = @_; my $tokens = [];
+              foreach my $t (split //, $s) { push @$tokens, $t }
+              return $tokens }
+  ```
+
+  asked first as its body states and then as a call, the loop's
+  recurrence met the uncalled entry and the pushes never reached the list.
+- **An answer cut at a frame above owes that frame's effect.** Its trace
+  carries the debt (`CutRead`: the frame, and the binders that reached the
+  meeting question unchanged); when the frame closes, what it read of
+  those binders, its exits and its poison are the promoted answer's
+  (`ClosedFrame`, `absorb_cut`). A candidate answer remembered beneath an
+  unpaid debt records every binder of its key as read.
+
+A read into a pass still being solved is recorded on the pass, not on a
+binder (`recursion::asked`), and the same rule holds there: `\@a` taken
+while `@a` is a pass holds the list as far as it is solved
+(`InferredType::referenced`), as a spread reads it. Left as a bare
+`ArrayRef` the answer named no pass, was kept when the recursion closed,
+and differed from what a later question computed.
+
+**The unsupplied invocant over-records, on purpose.** An answer that turns
+a `FirstParam` invocant into something else records `INVOCANT`, and a frame
+with a receiver in hand settles that as a receiver read
+(`settle_invocant_read`) even where the receiver supplied is the class the
+invocant already named. Telling the two apart needs the value the callee
+would have computed for another receiver, which is the question itself.
+The cost is an answer filed as its receiver's that every receiver shares.
+
+**The read audit.** `PERL_LSP_READ_AUDIT=1` checks the record on real
+code, sharing nothing: where this memo holds an answer for the same
+attachment, point and bag under other binders, the question is solved
+afresh and scored against it. A different value or effect where the stored
+reads name none of the differing binders is `read_audit.differs` /
+`effect_differs` (logged, with both keys); a difference in the reads alone
+is `reads_differ`; a query dropped holding a read is `lost_read`. An answer
+cut by the path is one path's and is only counted (`cut_same` /
+`cut_differs`). `read_marks_tests.rs` runs the same scoring in the suite.
+
+One difference the audit reports is not a read some site forgot, and in
+every case measured it leaves the value alone. The cycle guard's key
+carries the arity and the receiver, and a body expression is asked under
+its callable's arity from the callable and under none from a slot it is
+written to:
+
+```perl
+sub cursor { my $self = shift; return $self->{_cursor} ||= do { $self->build } }
+```
+
+Asked with no arity, the `||=` meets itself through the slot and the cycle
+closes above the slot's frame; asked as a call (arity 0) the inner
+expression is another question, the cycle closes at the slot, and the
+slot's class ladder is consulted where the first walk never reached it.
+The exits and the poison differ by arity and no accessor read it. Recording
+where a cycle closes as a read of the binders its key compares is the
+sound answer and makes every such callable its caller's; it is not done
+(`TODO(cycle-close-binders)`, owned by the array-types stack).
+The audit scores within one bag address for a second reason of the same
+kind: a `Bound` argument frame carries the address, so two addresses of
+one bag hold separate entries computed on separate paths.
+
+**Filing by what was read.** An answer that read no receiver is the same
+for every receiver, so it could be filed once with the receiver blanked and
+probed after the exact key. Built and measured once: 1000 classes sharing
+one base went from 23.5 s to 15.1 s, and no real corpus moved, so it was
+taken out. The audit is the net such a memo must run against.
 
 ## Slot owners
 

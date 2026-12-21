@@ -17,7 +17,13 @@ use super::*;
 /// with `derive` hands its binders down unchanged (`passed`); a `with_*` sets
 /// one afresh, and a read of it is then the new query's own. Memo keys read
 /// the binders through `keyed`, which marks nothing.
-#[derive(Clone)]
+///
+/// A mark reaches the chase only through an effect frame opened for the
+/// query that carries it (`QueryState::push_effect`): `query_rec` opens one,
+/// and a query read without going through it is read under
+/// `QueryState::asking`. A query dropped with a mark on a binder it was
+/// handed is a read the chase lost, which `PERL_LSP_READ_AUDIT` counts
+/// (`read_audit.lost_read`).
 pub struct ReducerQuery<'a> {
     pub attachment: &'a WitnessAttachment,
     point: Option<ReadPoint>,
@@ -86,12 +92,17 @@ impl Binders {
         self.0 & other.0 == other.0
     }
 
-    pub fn union(self, other: Binders) -> Binders {
+    pub const fn union(self, other: Binders) -> Binders {
         Binders(self.0 | other.0)
     }
 
     pub fn intersect(self, other: Binders) -> Binders {
         Binders(self.0 & other.0)
+    }
+
+    /// The binder at bit `i`.
+    pub(super) fn nth(i: usize) -> Binders {
+        Binders(1 << i)
     }
 
     pub(crate) fn without(self, other: Binders) -> Binders {
@@ -213,8 +224,12 @@ impl<'a> ReducerQuery<'a> {
 
     /// This question asking for the whole value: a drill into a part
     /// reads its container's parts.
+    /// Every binder is this query's own, so a question derived from the
+    /// whole one hands its reads straight back here.
     pub(super) fn whole(&self) -> Self {
-        ReducerQuery { identity: false, ..self.clone() }
+        let mut whole = self.derive(self.attachment).at(self.point);
+        whole.passed = Binders::ALL;
+        whole
     }
 
     /// Whether only what the value is as a whole is asked.
@@ -226,7 +241,19 @@ impl<'a> ReducerQuery<'a> {
     where
         'a: 'b,
     {
-        ReducerQuery { context, ..self }
+        let mut q = self;
+        ReducerQuery {
+            attachment: q.attachment,
+            point: q.point,
+            arity_hint: q.arity_hint,
+            demand: q.demand,
+            receiver: q.receiver.take(),
+            args: std::mem::take(&mut q.args),
+            context,
+            passed: q.passed,
+            reads: std::cell::Cell::new(q.reads.take()),
+            identity: q.identity,
+        }
     }
 
     fn mark(&self, b: Binders) {
@@ -289,12 +316,26 @@ impl<'a> ReducerQuery<'a> {
     /// hands all its reads to this one (`passed`).
     pub(super) fn entering(&self, bag: &WitnessBag, sid: crate::model::file_analysis::SymbolId) -> Option<Self> {
         let args = self.args.entering(bag, sid, self.receiver.is_some())?;
-        Some(ReducerQuery {
-            args,
-            passed: Binders::ALL,
-            reads: std::cell::Cell::new(Binders::NONE),
-            ..self.clone()
-        })
+        let mut entered = self.derive(self.attachment).at(self.point);
+        entered.args = args;
+        entered.passed = Binders::ALL;
+        entered.identity = self.identity;
+        Some(entered)
+    }
+
+    /// A read of `b` made on this query's behalf by code that holds the
+    /// binders some other way (a memo keyed by them).
+    pub(super) fn read(&self, b: Binders) {
+        self.mark(b);
+    }
+}
+
+impl Drop for ReducerQuery<'_> {
+    fn drop(&mut self) {
+        let lost = self.reads.get().intersect(self.passed);
+        if !lost.is_empty() {
+            super::read_audit::lost_read(self.attachment, lost);
+        }
     }
 }
 
@@ -396,21 +437,40 @@ impl CallArgs {
         }
     }
 
-    /// The memo key: `None` for no arguments bound to no callable.
-    pub(super) fn key(&self) -> Option<CallArgsKey> {
+    /// The memo key: `None` where no frame stands. A call that passed
+    /// nothing stands as one only beside a receiver (`entering`), so a
+    /// question about what the body states never answers such a call.
+    pub(super) fn key(&self, has_receiver: bool) -> Option<CallArgsKey> {
         let bound = match &self.0 {
             Frame::Bound(_, at) => Some(*at),
             _ => None,
         };
-        let types = self.types().cloned().unwrap_or_default();
-        (!types.0.is_empty() || bound.is_some()).then_some(CallArgsKey { types, bound })
+        let types = self.types_key(has_receiver)?;
+        Some(CallArgsKey { types, bound })
     }
 
     /// The memo key of a question asked of another file: the types alone.
     /// That file's callables bind them as the chase enters them, and no
     /// window there answers a binding made here.
-    pub(super) fn types_key(&self) -> Option<ArgTypes> {
-        self.types().filter(|t| !t.0.is_empty()).cloned()
+    pub(super) fn types_key(&self, has_receiver: bool) -> Option<ArgTypes> {
+        match &self.0 {
+            Frame::None => None,
+            Frame::Passed(t) if t.0.is_empty() && !has_receiver => None,
+            Frame::Passed(t) | Frame::Bound(t, _) => Some(t.clone()),
+        }
+    }
+}
+
+impl KeyedBinders<'_> {
+    /// The arguments' memo key (`CallArgs::key`).
+    pub(super) fn args_key(&self) -> Option<CallArgsKey> {
+        self.args.key(self.receiver.is_some())
+    }
+
+    /// The arguments' key for a question asked of another file
+    /// (`CallArgs::types_key`).
+    pub(super) fn args_types_key(&self) -> Option<ArgTypes> {
+        self.args.types_key(self.receiver.is_some())
     }
 }
 

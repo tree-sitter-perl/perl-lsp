@@ -46,10 +46,8 @@ fn ask_every_read_in_open_scope(bag: &WitnessBag, links: usize) -> (Vec<ReducedV
     let answers = (0..=links)
         .map(|i| {
             let att = expr(i, 0);
-            reg.query(
-                bag,
-                &ReducerQuery::new(&att, None),
-            )
+            let q = ReducerQuery::new(&att, None);
+            reg.query(bag, &q)
         })
         .collect();
     (answers, query_rec_bodies() - before)
@@ -103,7 +101,7 @@ fn frame_taint(st: &mut QueryState, inner: impl FnOnce(&mut QueryState)) -> u32 
 fn a_fan_out_cycle_beneath_a_frame_leaves_it_clean() {
     let mut st = QueryState::new();
     let taint = frame_taint(&mut st, |st| {
-        st.fan_out_node(None, fan_out("f"), &CallArgs::default(), None, |st, _| st.fan_out_node(None, fan_out("f"), &CallArgs::default(), None, |_, _| unreachable!()));
+        st.fan_out_node(None, fan_out("f"), None, None, |st, _| st.fan_out_node(None, fan_out("f"), None, None, |_, _| unreachable!()));
     });
     assert_eq!(taint, Taint::CLEAN);
 }
@@ -114,9 +112,9 @@ fn a_fan_out_cycle_beneath_a_frame_leaves_it_clean() {
 fn a_fan_out_cycle_above_a_frame_taints_it() {
     let mut st = QueryState::new();
     let mut inner = None;
-    st.fan_out_node(None, fan_out("f"), &CallArgs::default(), None, |st, _| {
+    st.fan_out_node(None, fan_out("f"), None, None, |st, _| {
         inner = Some(frame_taint(st, |st| {
-            st.fan_out_node(None, fan_out("f"), &CallArgs::default(), None, |_, _| unreachable!());
+            st.fan_out_node(None, fan_out("f"), None, None, |_, _| unreachable!());
         }));
         None
     });
@@ -124,7 +122,7 @@ fn a_fan_out_cycle_above_a_frame_taints_it() {
     // The fan-out's own answer closed its cycle itself, and a later reach of
     // it replays that: the enclosing frame stays clean.
     let taint = frame_taint(&mut st, |st| {
-        st.fan_out_node(None, fan_out("f"), &CallArgs::default(), None, |_, _| unreachable!());
+        st.fan_out_node(None, fan_out("f"), None, None, |_, _| unreachable!());
     });
     assert_eq!(taint, Taint::CLEAN);
 }
@@ -135,14 +133,14 @@ fn a_fan_out_cycle_above_a_frame_taints_it() {
 #[test]
 fn a_memoized_fan_out_settles_with_its_frame() {
     let mut st = QueryState::new();
-    st.fan_out_node(None, fan_out("g"), &CallArgs::default(), None, |st, _| {
-        st.fan_out_node(None, fan_out("f"), &CallArgs::default(), None, |st, _| st.fan_out_node(None, fan_out("g"), &CallArgs::default(), None, |_, _| unreachable!()));
+    st.fan_out_node(None, fan_out("g"), None, None, |st, _| {
+        st.fan_out_node(None, fan_out("f"), None, None, |st, _| st.fan_out_node(None, fan_out("g"), None, None, |_, _| unreachable!()));
         None
     });
     let mut replayed = None;
     let root = frame_taint(&mut st, |st| {
         replayed = Some(frame_taint(st, |st| {
-            st.fan_out_node(None, fan_out("f"), &CallArgs::default(), None, |_, _| unreachable!());
+            st.fan_out_node(None, fan_out("f"), None, None, |_, _| unreachable!());
         }));
     });
     assert_eq!(replayed, Some(Taint::CLEAN));
@@ -155,10 +153,10 @@ fn a_memoized_fan_out_settles_with_its_frame() {
 fn a_memoized_fan_out_replays_its_frames_cut() {
     let mut st = QueryState::new();
     let mut replayed = None;
-    st.fan_out_node(None, fan_out("g"), &CallArgs::default(), None, |st, _| {
-        st.fan_out_node(None, fan_out("f"), &CallArgs::default(), None, |st, _| st.fan_out_node(None, fan_out("g"), &CallArgs::default(), None, |_, _| unreachable!()));
+    st.fan_out_node(None, fan_out("g"), None, None, |st, _| {
+        st.fan_out_node(None, fan_out("f"), None, None, |st, _| st.fan_out_node(None, fan_out("g"), None, None, |_, _| unreachable!()));
         replayed = Some(frame_taint(st, |st| {
-            st.fan_out_node(None, fan_out("f"), &CallArgs::default(), None, |_, _| unreachable!());
+            st.fan_out_node(None, fan_out("f"), None, None, |_, _| unreachable!());
         }));
         None
     });

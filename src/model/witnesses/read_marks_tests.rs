@@ -1,0 +1,217 @@
+//! A binder an answer turns on is among the reads its effect records
+//! (`ChaseEffect::reads`): the memo and the conclusion layer take that
+//! record on trust, so each place a read is recorded off the straight path is pinned
+//! here, and the read audit runs over shapes that reach all of them.
+
+use super::registry::{passes_named_by_binders, QueryState};
+use super::*;
+use crate::model::file_analysis::{FileAnalysis, InferredType};
+
+fn analyze(src: &str) -> FileAnalysis {
+    let mut parser = crate::build::builder::create_parser();
+    let tree = parser.parse(src, None).expect("parse");
+    crate::build::builder::build(&tree, src.as_bytes())
+}
+
+fn class(name: &str) -> Option<InferredType> {
+    Some(InferredType::ClassName(name.to_string()))
+}
+
+/// The binders a question is asked under.
+#[derive(Default, Clone)]
+struct Ask {
+    receiver: Option<InferredType>,
+    arity: Option<u32>,
+    demand: Option<CallDemand>,
+    args: Option<Vec<InferredType>>,
+}
+
+/// A method call on `receiver` that passes nothing else.
+fn called_on(receiver: &str) -> Ask {
+    Ask { receiver: class(receiver), args: Some(Vec::new()), ..Ask::default() }
+}
+
+/// A call passing one string.
+fn called() -> Ask {
+    Ask { args: Some(vec![InferredType::String]), ..Ask::default() }
+}
+
+/// What `class`'s method `name` returns asked under `ask`, and the binders
+/// the answer read.
+fn traced(fa: &FileAnalysis, class: &str, name: &str, ask: Ask) -> (ReducedValue, Binders) {
+    let ctx = fa.bag_context(None);
+    let att = WitnessAttachment::returns_of(class.to_string(), name.to_string());
+    let q = ReducerQuery::new(&att, Some(&ctx)).with_receiver(ask.receiver).with_arity(ask.arity).with_demand(ask.demand);
+    let q = match ask.args {
+        Some(args) => q.with_args(CallArgs::passed(args)),
+        None => q,
+    };
+    let (value, _, effect) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
+    (value, effect.reads)
+}
+
+/// A query dropped holding a read of a binder it was handed has served an
+/// answer whose effect does not name that binder: the audit counts it, and
+/// a question put to the reducers through `QueryState::asking` is counted
+/// for nothing.
+#[test]
+fn a_read_no_frame_collects_is_reported() {
+    let att = WitnessAttachment::returns_of("C".to_string(), "m".to_string());
+    let asker = ReducerQuery::new(&att, None).with_receiver(class("C"));
+
+    let (_, tally) = read_audit::with_audit(|| {
+        let derived = asker.derive(&att);
+        derived.receiver();
+    });
+    assert_eq!(tally.lost, 1, "a handed binder read on an unframed query is a lost read");
+
+    let (_, tally) = read_audit::with_audit(|| {
+        let own = ReducerQuery::new(&att, None).with_receiver(class("C"));
+        own.receiver();
+    });
+    assert_eq!(tally.lost, 0, "a binder the query set itself is nobody else's read");
+
+    let (_, tally) = read_audit::with_audit(|| {
+        let mut state = QueryState::new();
+        let derived = asker.derive(&att);
+        state.asking(&derived, |_| {
+            derived.receiver();
+        });
+    });
+    assert_eq!(tally.lost, 0, "`asking` hands the read to the open frame");
+    asker.take_reads();
+}
+
+/// The base a write extends is asked through a question of its own
+/// (`extension_base`): what it reads of the receiver is the extended
+/// value's read.
+#[test]
+fn an_extended_value_reads_what_its_base_reads() {
+    let fa = analyze(
+        "package C;\nsub tagged { my $self = shift; my $h = { owner => $self }; $h->{n} = 1; return $h }\npackage D;\nour @ISA = ('C');\n1;\n",
+    );
+    let (value, reads) = traced(&fa, "C", "tagged", called_on("D"));
+    assert!(format!("{value:?}").contains("\"D\""), "control: the base holds the receiver; got {value:?}");
+    assert!(reads.contains(Binders::RECEIVER), "the base's read of the receiver was dropped; read {reads:?}");
+}
+
+/// A call that passes no argument binds its callee's window to the
+/// receiver alone, so the window's value is read from the receiver and
+/// from the arguments' frame.
+#[test]
+fn a_bare_method_call_reads_its_receiver_at_the_window() {
+    let fa = analyze("package C;\nsub me { my ($self) = @_; return $self }\n1;\n");
+    let (_, reads) = traced(&fa, "C", "me", called_on("D"));
+    assert!(reads.contains(Binders::RECEIVER), "read {reads:?}");
+}
+
+/// A binder that names an open pass nests the frame in that pass whatever
+/// the answer does with the value.
+#[test]
+fn naming_a_pass_is_a_read_of_the_binder_that_names_it() {
+    let att = WitnessAttachment::returns_of("C".to_string(), "m".to_string());
+    let pending = InferredType::pending(3, None);
+
+    let by_receiver = ReducerQuery::new(&att, None).with_receiver(Some(pending.clone()));
+    assert_eq!(passes_named_by_binders(&by_receiver), vec![3]);
+    assert_eq!(by_receiver.take_reads(), Binders::RECEIVER);
+
+    let by_args = ReducerQuery::new(&att, None).with_args(CallArgs::passed(vec![pending]));
+    assert_eq!(passes_named_by_binders(&by_args), vec![3]);
+    assert_eq!(by_args.take_reads(), Binders::ARGS);
+
+    let by_neither = ReducerQuery::new(&att, None).with_receiver(class("C"));
+    assert!(passes_named_by_binders(&by_neither).is_empty());
+    assert_eq!(by_neither.take_reads(), Binders::NONE);
+}
+
+/// A candidate file's answer is remembered per demand, as it is asked.
+#[test]
+fn a_candidate_verdict_is_keyed_by_demand() {
+    let att = WitnessAttachment::returns_of("C".to_string(), "m".to_string());
+    let key = |demand| ConsultVerdictKey::of(&ReducerQuery::new(&att, None).with_demand(Some(demand)));
+    assert!(key(CallDemand::List) != key(CallDemand::Scalar));
+}
+
+/// A loop that grows a list through a reference, in a sub asked both as a
+/// call and as what its body states.
+const GROWS_IN_A_LOOP: &str = "package T;\n\
+    sub parse {\n    my ($s) = @_;\n    my $tokens = [];\n    foreach my $t (split //, $s) {\n        push @$tokens, $t;\n    }\n    return $tokens;\n}\n1;\n";
+
+/// A question the cycle guard would meet on the path is its frame's
+/// recurrence whatever the memo holds: the answer to a call must not turn
+/// on whether the uncalled body was asked first.
+#[test]
+fn an_answer_does_not_turn_on_what_the_memo_held() {
+    let fa = analyze(GROWS_IN_A_LOOP);
+    let fresh_called = traced(&fa, "T", "parse", called()).0;
+    let fresh_plain = traced(&fa, "T", "parse", Ask::default()).0;
+    assert_eq!(fresh_called, ReducedValue::Type(InferredType::ArrayRef), "control: the list the loop grows is no empty tuple");
+    {
+        let _scope = FoldMemoScope::enter();
+        assert_eq!(traced(&fa, "T", "parse", Ask::default()).0, fresh_plain);
+        assert_eq!(traced(&fa, "T", "parse", called()).0, fresh_called, "asked after the uncalled body");
+    }
+    {
+        let _scope = FoldMemoScope::enter();
+        assert_eq!(traced(&fa, "T", "parse", called()).0, fresh_called);
+        assert_eq!(traced(&fa, "T", "parse", Ask::default()).0, fresh_plain, "asked after the call");
+    }
+}
+
+/// Shapes whose answers reach every place a read is recorded off the
+/// straight path: a write's base, tail calls that forward the caller's
+/// demand, a loop join, and an inherited method.
+const AUDITED: &str = "package C;\n\
+    sub new { my $class = shift; return bless {}, $class }\n\
+    sub me { my ($self) = @_; return $self }\n\
+    sub tagged { my $self = shift; my $h = { owner => $self }; $h->{n} = 1; return $h }\n\
+    sub group { my $self = shift; return wantarray ? ($self) : $self }\n\
+    sub siblings { my $self = shift; return defined $self->{pos} ? $self->group->me : $self->group }\n\
+    sub before { my $self = shift; return $self->siblings }\n\
+    sub parse {\n    my ($self, $s) = @_;\n    my $tokens = [];\n    foreach my $t (split //, $s) {\n        push @$tokens, $t;\n    }\n    return $tokens;\n}\n\
+    package D;\nour @ISA = ('C');\n1;\n";
+
+/// Every answer the fold memo holds, found again by a question that differs
+/// only in binders the answer says it did not read, is that question's
+/// answer too, in value and in effect; and no read is lost on the way.
+#[test]
+fn recorded_reads_cover_every_binder_an_answer_turns_on() {
+    let fa = analyze(AUDITED);
+    let names = ["new", "me", "tagged", "group", "siblings", "before", "parse"];
+    let (_, tally) = read_audit::with_audit(|| {
+        let _scope = FoldMemoScope::enter();
+        for owner in ["C", "D"] {
+            for name in names {
+                for receiver in [None, class("C"), class("D")] {
+                    for arity in [None, Some(0), Some(1)] {
+                        for demand in [None, Some(CallDemand::Scalar), Some(CallDemand::List)] {
+                            for args in [None, Some(Vec::new()), Some(vec![InferredType::String])] {
+                                traced(&fa, owner, name, Ask { receiver: receiver.clone(), arity, demand, args });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+    assert!(tally.same > 0, "control: the audit found answers to score; {tally:?}");
+    assert_eq!((tally.lost, tally.differs), (0, 0), "{tally:?}");
+}
+
+/// A reference taken to a container a pass is still solving holds the
+/// container as far as it is solved: left as a bare reference, the answer
+/// names no pass, is kept when the recursion closes, and differs from what
+/// a question asked after it computes.
+#[test]
+fn a_reference_to_a_pass_holds_what_the_pass_has_so_far() {
+    use crate::model::file_analysis::ListForm;
+    let list = InferredType::tuple_of(vec![InferredType::String], None, ListForm::Values);
+    let solving = InferredType::pending(7, Some(list));
+    assert!(
+        matches!(solving.referenced(false), Some(InferredType::Sequence(seq)) if seq.form == ListForm::Ref),
+        "got {:?}",
+        solving.referenced(false)
+    );
+    assert_eq!(InferredType::pending(7, None).referenced(false), None);
+}

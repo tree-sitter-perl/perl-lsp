@@ -490,12 +490,8 @@ fn residuals_for(fa: &FileAnalysis, class: &str, name: &str) -> Option<Vec<Concl
     };
     let att = WitnessAttachment::returns_of(class.to_string(), name.to_string());
     let _bake = BakeScope::enter();
-    registry
-        .query_with_residuals(
-            &fa.witnesses,
-            &ReducerQuery::new(&att, Some(&ctx)),
-        )
-        .1
+    let q = ReducerQuery::new(&att, Some(&ctx));
+    registry.query_with_residuals(&fa.witnesses, &q).1
 }
 
 /// An exit reached through a CALL frame must not be residualized.
@@ -820,11 +816,9 @@ fn returns_under(fa: &FileAnalysis, class: &str, name: &str, receiver: &str) -> 
         iteration: &crate::model::conventions::conventions_of(&fa.language).iteration,
     };
     let att = WitnessAttachment::returns_of(class.to_string(), name.to_string());
-    registry.query(
-        &fa.witnesses,
-        &ReducerQuery::new(&att, Some(&ctx))
-            .with_receiver(Some(crate::model::file_analysis::InferredType::ClassName(receiver.to_string()))),
-    )
+    let q = ReducerQuery::new(&att, Some(&ctx))
+        .with_receiver(Some(crate::model::file_analysis::InferredType::ClassName(receiver.to_string())));
+    registry.query(&fa.witnesses, &q)
 }
 
 /// The memo files an answer under the receiver it was asked with, so one

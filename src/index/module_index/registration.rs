@@ -56,7 +56,7 @@ pub(super) struct SweepAnswers {
     stamp: std::sync::atomic::AtomicU64,
     map: DashMap<
         (std::path::PathBuf, crate::model::witnesses::ConsultVerdictKey),
-        Arc<crate::model::witnesses::ReducedValue>,
+        (Arc<crate::model::witnesses::ReducedValue>, crate::model::witnesses::Binders),
     >,
 }
 
@@ -78,19 +78,20 @@ impl SweepAnswers {
         &self,
         path: &std::path::Path,
         key: &crate::model::witnesses::ConsultVerdictKey,
-    ) -> Option<Arc<crate::model::witnesses::ReducedValue>> {
+    ) -> Option<(Arc<crate::model::witnesses::ReducedValue>, crate::model::witnesses::Binders)> {
         self.map
             .get(&(path.to_path_buf(), key.clone()))
-            .map(|e| Arc::clone(e.value()))
+            .map(|e| e.value().clone())
     }
     pub(super) fn insert(
         &self,
         path: &std::path::Path,
         key: &crate::model::witnesses::ConsultVerdictKey,
         value: &crate::model::witnesses::ReducedValue,
+        read: crate::model::witnesses::Binders,
     ) {
         self.map
-            .insert((path.to_path_buf(), key.clone()), Arc::new(value.clone()));
+            .insert((path.to_path_buf(), key.clone()), (Arc::new(value.clone()), read));
     }
 }
 
