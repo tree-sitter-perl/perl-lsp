@@ -792,22 +792,22 @@ impl PartialOrd for Receiver {
     }
 }
 
-/// Every receiver `t` names (`invocants::dispatch_class_of` dispatches on
-/// each of these kinds).
+/// Every receiver `t` names, keyed as the solver's send guards tell them
+/// apart (`dispatched_in`): a class by its name, any other atom whole, so
+/// a case filled for it is the case the solver reads. Each is dispatched
+/// on as the invocant it is (`into_invocant`: `ref($self)`'s call runs on
+/// the class it names), under the key of the value itself.
 pub fn receivers_in(t: &InferredType, out: &mut Receivers) {
-    t.any_node(&mut |n| {
-        match n {
-            InferredType::ClassName(c) => {
-                out.entry(Receiver::Class(c.clone())).or_insert_with(|| n.clone());
-            }
-            InferredType::FirstParam { .. } | InferredType::Parametric(_) | InferredType::Branded { .. } => {
-                if let Some(atom) = crate::model::file_analysis::opaque_text(n) {
-                    out.entry(Receiver::Whole(atom)).or_insert_with(|| n.clone());
-                }
-            }
-            _ => {}
+    use crate::solver::value::lower::Dispatched;
+    crate::solver::value::lower::dispatched_in(t, &mut |d| match d {
+        Dispatched::Class(c) => {
+            out.entry(Receiver::Class(c.to_string())).or_insert_with(|| InferredType::ClassName(c.to_string()));
         }
-        false
+        Dispatched::Atom(n) => {
+            if let Some(atom) = crate::model::file_analysis::opaque_text(n) {
+                out.entry(Receiver::Whole(atom)).or_insert_with(|| n.clone().into_invocant());
+            }
+        }
     });
 }
 
