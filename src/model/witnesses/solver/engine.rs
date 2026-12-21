@@ -1521,14 +1521,6 @@ mod solve_memo {
         bytes: usize,
     }
 
-    /// `f`'s answer and what it charged the meter.
-    fn charged<R>(f: impl FnOnce() -> R) -> (R, Charged) {
-        let before = crate::util::query_budget::used();
-        let r = f();
-        let after = crate::util::query_budget::used();
-        (r, Charged { work: after.work.saturating_sub(before.work), bytes: after.bytes.saturating_sub(before.bytes) })
-    }
-
     /// A hit's charge, replayed where the query can pay it; where it cannot,
     /// the hit is no hit and the solve runs, stopping where a cold one does
     /// (`query_budget::affords`).
@@ -1553,7 +1545,7 @@ mod solve_memo {
             return Ok(e);
         }
         crate::util::ghost_stats::count("solver.memo.miss");
-        let (e, cost) = charged(solve);
+        let (e, cost) = crate::util::query_budget::measure(solve);
         let e = Arc::new(e?);
         // Outside a query nothing is charged, so the charge a hit replays is unknown.
         if !crate::util::query_budget::metering() {
@@ -1614,7 +1606,7 @@ mod solve_memo {
             return t;
         }
         crate::util::ghost_stats::count("solver.memo.write_miss");
-        let (t, cost) = charged(lay);
+        let (t, cost) = crate::util::query_budget::measure(lay);
         // A write the budget stopped is this query's, not the write's; outside
         // a query nothing is charged, so the charge a hit replays is unknown.
         if crate::util::query_budget::spent().is_some() || !crate::util::query_budget::metering() {
