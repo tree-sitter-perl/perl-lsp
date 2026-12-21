@@ -187,6 +187,13 @@ pub trait EngineRules: Sync {
     fn is_lazy(&self, v: &super::ty::OpaqueValue) -> bool;
     /// A lab document's atom read from its spelling.
     fn read_spelled(&self, text: &str) -> Option<super::ty::OpaqueValue>;
+    /// The class the value is an object of (`InferredType::class_name`):
+    /// the join absorbs it under an ancestor by the class order.
+    fn class_name(&self, v: &super::ty::OpaqueValue) -> Option<String>;
+    /// The class a string tag names (`RefTagOf`'s class), where the
+    /// language takes a class's name for the class
+    /// (`LangRules::class_name_is_class`).
+    fn names_class(&self, v: &super::ty::OpaqueValue) -> Option<String>;
 }
 
 /// One object `EngineRules::new_object` builds.
@@ -235,6 +242,12 @@ impl EngineRules for NoRules {
         false
     }
     fn read_spelled(&self, _: &str) -> Option<super::ty::OpaqueValue> {
+        None
+    }
+    fn class_name(&self, _: &super::ty::OpaqueValue) -> Option<String> {
+        None
+    }
+    fn names_class(&self, _: &super::ty::OpaqueValue) -> Option<String> {
         None
     }
 }
@@ -811,6 +824,15 @@ pub struct Core {
     /// joins over its copies are joins over the same cells.
     rec_memo: HashMap<(Vec<super::ty::Ty>, Vec<N>), Vec<N>>,
     class_memo: HashMap<String, N>,
+    /// The class order the join absorbs by: `(child, ancestor)` for each
+    /// strict pair the holder answered yes (`Core::order_classes`). Only
+    /// grows, and only before a join meets both classes, so no memo entry
+    /// was made under a different answer.
+    isa: HashSet<(Name, Name)>,
+    /// Every pair of classes the holder has answered, either way.
+    isa_asked: HashMap<(Name, Name), bool>,
+    /// The class each opaque atom is an object of (`EngineRules::class_name`).
+    opaque_class: HashMap<Name, Option<Name>>,
     /// Every static write by its cell: what a `Below` of it lays.
     sites: HashMap<N, (N, Vec<Step>, N)>,
     below_memo: HashMap<Site, N>,
@@ -916,21 +938,34 @@ pub struct LangRules {
     /// key write on a list names a position or makes it a map, and a list
     /// write on a map lands on some key.
     pub list_into_map: bool,
+    /// A string naming a class joins into that class's objects
+    /// (`Subsumption::ClassNameIsClass`).
+    pub class_name_is_class: bool,
 }
 
 impl LangRules {
-    pub const PERL: LangRules = LangRules { bool_into_numeric: true, list_into_map: false };
+    /// The rules an order holds (`TypeOrder::holds`).
+    pub fn of(order: &dyn super::order::TypeOrder) -> LangRules {
+        use super::order::Subsumption;
+        LangRules {
+            bool_into_numeric: order.holds(Subsumption::BoolIntoNumeric),
+            list_into_map: order.holds(Subsumption::ListIntoMap),
+            class_name_is_class: order.holds(Subsumption::ClassNameIsClass),
+        }
+    }
+
+    pub const PERL: LangRules = LangRules { bool_into_numeric: true, list_into_map: false, class_name_is_class: false };
 
     /// The rules as the system document spells them (`ir::run_in` reads
     /// them back), so a memo keyed by the document keys by the rules too.
     pub fn to_json(self) -> serde_json::Value {
-        serde_json::json!({ "bool_into_numeric": self.bool_into_numeric, "list_into_map": self.list_into_map })
+        serde_json::json!({ "bool_into_numeric": self.bool_into_numeric, "list_into_map": self.list_into_map, "class_name_is_class": self.class_name_is_class })
     }
 
     /// The rules a document names; one that names none is Perl's.
     pub fn from_json(v: Option<&serde_json::Value>) -> LangRules {
         let flag = |k: &str, d: bool| v.and_then(|v| v.get(k)).and_then(|b| b.as_bool()).unwrap_or(d);
-        LangRules { bool_into_numeric: flag("bool_into_numeric", true), list_into_map: flag("list_into_map", false) }
+        LangRules { bool_into_numeric: flag("bool_into_numeric", true), list_into_map: flag("list_into_map", false), class_name_is_class: flag("class_name_is_class", false) }
     }
 }
 
@@ -1627,6 +1662,9 @@ impl Core {
             const_memo: HashMap::default(),
             rec_memo: HashMap::default(),
             class_memo: HashMap::default(),
+            isa: HashSet::default(),
+            isa_asked: HashMap::default(),
+            opaque_class: HashMap::default(),
             sites: HashMap::default(),
             below_memo: HashMap::default(),
             below_cap: None,
@@ -2806,15 +2844,98 @@ impl Core {
         Slot { n: self.join(&[a.n, b.n]) }
     }
 
+    /// The class `a` is an object of: its own, or an opaque atom's
+    /// (`EngineRules::class_name`, asked once per atom).
+    fn class_of(&mut self, a: &Arm) -> Option<Name> {
+        match a {
+            Arm::Class(c) => Some(c.clone()),
+            Arm::Atom(x) if self.opaque.contains_key(&**x) => {
+                if let Some(c) = self.opaque_class.get(x) {
+                    return c.clone();
+                }
+                let c = self.opaque.get(&**x).and_then(Option::as_ref).and_then(|v| self.cfg.engine.class_name(v)).map(|c| Name::from(c.as_str()));
+                self.opaque_class.insert(x.clone(), c.clone());
+                c
+            }
+            _ => None,
+        }
+    }
+
+    /// The class a string tag names (`EngineRules::names_class`).
+    fn names_class(&self, a: &Arm) -> Option<Name> {
+        let Arm::Atom(x) = a else { return None };
+        let v = self.opaque.get(&**x)?.as_ref()?;
+        self.cfg.engine.names_class(v).map(|c| Name::from(c.as_str()))
+    }
+
+    /// A string: `String`, or an atom the engine holds as one (a tag).
+    fn is_string_arm(&self, a: &Arm) -> bool {
+        match a {
+            Arm::Atom(x) if &**x == "String" => true,
+            Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).is_some_and(|v| matches!(self.cfg.engine.kind(v), WholeKind::String)),
+            _ => false,
+        }
+    }
+
+    /// Takes the holder's answers for every pair of `classes` it has not
+    /// answered yet (`isa(child, ancestor)`), and checks the ones it has.
+    /// `false` when an answer differs from the one this store joined by:
+    /// its memos then hold joins made under another order.
+    pub fn order_classes(&mut self, classes: &[String], isa: &mut dyn FnMut(&str, &str) -> bool) -> bool {
+        for x in classes {
+            for y in classes {
+                if x == y {
+                    continue;
+                }
+                let key = (Name::from(x.as_str()), Name::from(y.as_str()));
+                let answer = isa(x, y);
+                match self.isa_asked.get(&key) {
+                    Some(&was) if was != answer => return false,
+                    Some(_) => {}
+                    None => {
+                        self.isa_asked.insert(key.clone(), answer);
+                        if answer {
+                            self.isa.insert(key);
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// `types.rs::join_precise` for the language's rules
     /// (`LangRules::bool_into_numeric`), with no class graph (a class is
     /// only itself).
     fn precise(&mut self, a: &Arm, b: &Arm) -> Option<Arm> {
         use Arm::*;
+        if a == b {
+            return Some(a.clone());
+        }
+        if self.cfg.rules.class_name_is_class {
+            for (tag, other) in [(a, b), (b, a)] {
+                if let (Some(named), Some(class)) = (self.names_class(tag), self.class_of(other)) {
+                    if named == class {
+                        return Some(other.clone());
+                    }
+                }
+            }
+        }
+        // One class spelled two ways (a parametric flavor, a mark) stays two
+        // arms, as in `types.rs::join_precise` (TODO(brand-join)).
+        match (self.class_of(a), self.class_of(b)) {
+            (Some(x), Some(y)) if x == y => return None,
+            (Some(x), Some(y)) if self.isa.contains(&(x.clone(), y.clone())) => return Some(b.clone()),
+            (Some(x), Some(y)) if self.isa.contains(&(y.clone(), x.clone())) => return Some(a.clone()),
+            (Some(_), Some(_)) | (Some(_), None) | (None, Some(_)) => return None,
+            (None, None) => {}
+        }
+        // Tags naming different subjects (or a tag and a literal) are all
+        // strings: what one arm's tag says of its subject the join can't keep.
+        if self.is_string_arm(a) && self.is_string_arm(b) {
+            return Some(Atom("String".into()));
+        }
         match (a, b) {
-            (Atom(x), Atom(y)) if x == y => Some(a.clone()),
-            (Class(x), Class(y)) if x == y => Some(a.clone()),
-            (Class(_), Class(_)) => None,
             // one location is itself; two are two containers
             (Loc { .. }, _) | (_, Loc { .. }) => (a == b).then(|| a.clone()),
             // an object and a hash overlap, neither holding the other: two arms
@@ -5448,8 +5569,18 @@ impl Store {
             }
         }
         match (x, y) {
-            (Arm::Atom(p), Arm::Atom(q)) => p == q || (self.cfg.rules.bool_into_numeric && p == "Bool" && q == "Numeric"),
-            (Arm::Class(p), Arm::Class(q)) => p == q,
+            _ if x == y => true,
+            // the join's own absorptions, read as order: a tag naming a
+            // class under that class's objects, a class under its ancestor,
+            // every string under `String`
+            (Arm::Atom(_), _) if self.cfg.rules.class_name_is_class && self.names_class(x).is_some_and(|c| self.class_of(y) == Some(c)) => true,
+            (Arm::Atom(_) | Arm::Class(_), Arm::Atom(_) | Arm::Class(_)) if self.class_of(x).is_some() || self.class_of(y).is_some() => match (self.class_of(x), self.class_of(y)) {
+                (Some(p), Some(q)) => p != q && self.isa.contains(&(p, q)),
+                _ => false,
+            },
+            (Arm::Atom(_), Arm::Atom(q)) if q == "String" && self.is_string_arm(x) => true,
+            (Arm::Atom(p), Arm::Atom(q)) => self.cfg.rules.bool_into_numeric && p == "Bool" && q == "Numeric",
+            (Arm::Class(_), Arm::Class(_)) => false,
             // the join's own absorptions, read as order: `ArrayRef` is a
             // list of anything. A class and a hash overlap, neither under
             // the other (an object may be no hash, a hash ref any class's)
