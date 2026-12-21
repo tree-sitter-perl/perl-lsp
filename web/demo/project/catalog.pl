@@ -16,4 +16,9 @@ while ( my $product = $products->next ) {
     # Column accessors come from add_columns, relationships from has_many.
     print '  costs ', $product->price, "\n";
     my $reviews = $product->reviews;
+
+    # all() gives every row of the relationship: each one is a review.
+    for my $review ( $product->reviews->all ) {
+        print '  ', $review->stars, ' stars: ', $review->body, "\n";
+    }
 }
