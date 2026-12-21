@@ -1526,6 +1526,28 @@ fn unchecked_reads_fire_only_when_enabled_and_unguarded() {
     assert_eq!(key[0].range.start.line, 25);
 }
 
+#[test]
+fn an_unchecked_read_is_found_through_a_copy() {
+    // `my $y = $x` hands on the value read at the index, so the deref of
+    // the copy is the same unguarded read.
+    let src = r#"
+package Foo;
+sub new { bless {}, shift }
+sub name { "foo" }
+package P;
+sub use_it {
+    my @u = map { Foo->new } @_;
+    my $x = $u[3];
+    my $y = $x;
+    my $z = $y;
+    $z->name;
+}
+1;
+"#;
+    let index = unchecked_diags(src, DiagnosticOptions { unchecked_index: true, ..Default::default() });
+    assert_eq!(index.iter().map(|d| d.range.start.line).collect::<Vec<_>>(), vec![10]);
+}
+
 /// A list or hash read out of a stored place is open to writes no file in
 /// hand makes: its length is a lower bound, its keys a subset.
 const STORED_READS_SRC: &str = r#"package Basket;
