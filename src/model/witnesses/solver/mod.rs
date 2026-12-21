@@ -1,25 +1,13 @@
-//! The order-free solver: the value lattice (L1-L8; absence and undef as two
-//! flags on a value, never a wrapper) and the synchronous rounds that compute
-//! the least fixed point of a system of equations over it. Proved order
-//! independent in Lean (formalisms, `Full.lean`); the answer of a cyclic group
-//! is the same whatever order its cells are evaluated in.
-//!
-//! `graph` is the lattice and the rounds (a store of cells: constants, joins,
-//! reads, writes, guards), `term` the equation terms and their build into
-//! cells, `solve` the driver (strongly connected groups, one settle each),
-//! `ty` the TYPE spelling a value prints as, which is `InferredType`'s serde
-//! form. Design: docs/adr/order-free-solver.md.
+//! The engine's side of the solver (`crate::solver`): the systems the
+//! registry sets aside and hands it (`engine`), the stored equations
+//! dependencies answer with (`stored`), and the one readback from its
+//! answers to the engine's types.
 
 pub mod engine;
-pub mod graph;
-pub mod ir;
-pub mod solve;
 pub mod stored;
-pub mod term;
-pub mod ty;
 
 use crate::model::file_analysis::InferredType;
-
+use crate::solver::ty;
 impl ty::Ty {
     /// The TYPE an engine type spells, through its serde form (the lab's
     /// `Ty` reads exactly what `--equiv-dump` writes).
@@ -67,7 +55,5 @@ impl ty::Ty {
     }
 }
 
-#[cfg(test)]
-mod laws_tests;
 #[cfg(test)]
 mod fixtures_tests;

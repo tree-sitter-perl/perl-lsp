@@ -1,6 +1,6 @@
 //! Load one `<n>.eq.json` (lab/IR.md), solve it, write its answers.
 
-use super::graph::{CellMeter, Store};
+use super::graph::{CellMeter, EngineRules, Store};
 use super::solve::{solve_system, Rng, SolveStats, Solver, System};
 use super::term::{Members, ParseStats, Parser};
 use super::ty::Ty;
@@ -108,8 +108,13 @@ fn relabel(doc: &mut Value, rng: &mut Rng) -> HashMap<u64, u64> {
     map
 }
 
-pub fn run(doc: &Value, seed: Option<u64>) -> Result<Outcome, String> {
-    run_with(doc, seed, true)
+/// Run a lab document under the engine's rules `engine` (`seed`: shuffle
+/// its equations and names first, for the order check).
+pub fn run(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules) -> Result<Outcome, String> {
+    run_in(doc, seed, engine, None).map_err(|r| match r {
+        Refusal::Refused(m) => m,
+        Refusal::Spent => "spent".to_string(),
+    })
 }
 
 /// Why a run gave no outcome.
@@ -133,21 +138,12 @@ impl From<&str> for Refusal {
     }
 }
 
-/// `every`: also print every unknown (the unknown-level order check and the
-/// out file). Off, only the asks print, as an editor would.
-pub fn run_with(doc: &Value, seed: Option<u64>, every: bool) -> Result<Outcome, String> {
-    run_in(doc, seed, every, None).map_err(|r| match r {
-        Refusal::Refused(m) => m,
-        Refusal::Spent => "spent".to_string(),
-    })
-}
-
 /// `run`, every cell the store makes charged to `meter`.
-pub fn run_metered(doc: &Value, meter: CellMeter) -> Result<Outcome, Refusal> {
-    run_in(doc, None, true, Some(meter))
+pub fn run_metered(doc: &Value, meter: CellMeter, engine: &'static dyn EngineRules) -> Result<Outcome, Refusal> {
+    run_in(doc, None, engine, Some(meter))
 }
 
-fn run_in(doc: &Value, seed: Option<u64>, every: bool, meter: Option<CellMeter>) -> Result<Outcome, Refusal> {
+fn run_in(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules, meter: Option<CellMeter>) -> Result<Outcome, Refusal> {
     // a shuffled run edits its own copy; an unshuffled one reads the caller's
     let mut rng = seed.map(Rng);
     // new id -> the id the file gave, so every unknown compares across orders
@@ -160,7 +156,7 @@ fn run_in(doc: &Value, seed: Option<u64>, every: bool, meter: Option<CellMeter>)
     });
     let doc: &Value = owned.as_ref().unwrap_or(doc);
     // the asker's language rules, which the document carries
-    let cfg = super::graph::SolveConfig { rules: super::graph::LangRules::from_json(doc.get("rules")), ..Default::default() };
+    let cfg = super::graph::SolveConfig { rules: super::graph::LangRules::from_json(doc.get("rules")), ..super::graph::SolveConfig::new(engine) };
     let mut store = match meter {
         Some(m) => Store::with_config(cfg).metered(m),
         None => Store::with_config(cfg),
@@ -275,7 +271,7 @@ fn run_in(doc: &Value, seed: Option<u64>, every: bool, meter: Option<CellMeter>)
     }
     let mut roots: Vec<u32> = asks.iter().map(|(x, _)| sol.get(x).copied().unwrap_or(store.unknown)).collect();
     roots.extend(urows.iter().map(|(x, _, _)| sol.get(x).copied().unwrap_or(store.unknown)));
-    let mut every_ids: Vec<u32> = if every { sys.unknowns.iter().copied().collect() } else { vec![] };
+    let mut every_ids: Vec<u32> = sys.unknowns.iter().copied().collect();
     every_ids.sort();
     roots.extend(every_ids.iter().map(|x| sol.get(x).copied().unwrap_or(store.unknown)));
     // Each unknown printed is the value of its own root: what names a def
@@ -287,7 +283,7 @@ fn run_in(doc: &Value, seed: Option<u64>, every: bool, meter: Option<CellMeter>)
     let mut every: Vec<(u32, Option<Ty>)> = every_ids.iter().map(|x| *original.get(x).unwrap_or(x)).zip(etys).collect();
     every.sort_by_key(|e| e.0);
     let utys = tys.split_off(asks.len());
-    let answers = asks.into_iter().zip(tys).map(|((_, k), t)| (k, t.map(Ty::settled))).collect();
+    let answers = asks.into_iter().zip(tys).map(|((_, k), t)| (k, t.map(|t| t.settled(engine)))).collect();
     let unknown_rows = urows.into_iter().zip(utys).map(|((x, e, c), t)| (x, t, e, c)).collect();
     store.stats.max_cell_evals = store.max_cell_evals();
     store.stats.cells_by_kind = store.cell_kinds();

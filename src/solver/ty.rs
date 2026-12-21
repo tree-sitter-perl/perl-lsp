@@ -481,13 +481,12 @@ impl Ty {
     /// The answer a bare query hands out (`registry::settle_invocant` with no
     /// receiver): each method invocant `FirstParam { package }` is the class
     /// `package`, and a union whose arms that makes equal holds one of them.
-    pub fn settled(self) -> Ty {
-        fn fp(s: &Opaque) -> Option<String> {
-            let rules = super::graph::rules();
+    pub fn settled(self, rules: &dyn super::graph::EngineRules) -> Ty {
+        let fp = |s: &Opaque| -> Option<String> {
             let v = s.value.clone().or_else(|| rules.read_spelled(&s.text))?;
             rules.invocant_class(&v)
-        }
-        let b = |t: Box<Ty>| Box::new(t.settled());
+        };
+        let b = |t: Box<Ty>| Box::new(t.settled(rules));
         match self {
             Ty::Other(s) => match fp(&s) {
                 Some(p) => Ty::Class(p),
@@ -495,15 +494,15 @@ impl Ty {
             },
             Ty::Hash { form, keys, rest } => Ty::Hash {
                 form,
-                keys: keys.into_iter().map(|(k, t)| (k, t.map(Ty::settled))).collect(),
+                keys: keys.into_iter().map(|(k, t)| (k, t.map(|t| t.settled(rules)))).collect(),
                 rest: rest.map(|(k, v)| (b(k), b(v))),
             },
-            Ty::Seq { form, slots, layout } => Ty::Seq { form, slots: slots.into_iter().map(Ty::settled).collect(), layout },
+            Ty::Seq { form, slots, layout } => Ty::Seq { form, slots: slots.into_iter().map(|t| t.settled(rules)).collect(), layout },
             Ty::Optional(t) => Ty::Optional(b(t)),
             Ty::Hopefully(t) => Ty::Hopefully(b(t)),
             Ty::Open(t) => Ty::Open(b(t)),
             Ty::Union(arms) => {
-                let mut arms: Vec<Ty> = arms.into_iter().map(Ty::settled).collect();
+                let mut arms: Vec<Ty> = arms.into_iter().map(|t| t.settled(rules)).collect();
                 arms.sort();
                 arms.dedup();
                 match arms.len() {
@@ -511,7 +510,7 @@ impl Ty {
                     _ => Ty::Union(arms),
                 }
             }
-            Ty::Rec { defs, root, of } => Ty::Rec { defs: defs.into_iter().map(Ty::settled).collect(), root, of },
+            Ty::Rec { defs, root, of } => Ty::Rec { defs: defs.into_iter().map(|t| t.settled(rules)).collect(), root, of },
             t => t,
         }
     }

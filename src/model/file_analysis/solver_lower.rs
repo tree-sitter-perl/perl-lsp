@@ -6,9 +6,9 @@
 use super::recursion::Read;
 use super::types::{Held, InferredType, NodeMark, ParametricType, SharedKeys, SharedSeq};
 use crate::model::stack::with_stack_headroom;
-use crate::model::witnesses::solver::graph::{Guard, Hop, NeedRep, NeedUndef, Needs, PStep, SlotAt, Slot, Step, Store, N};
-use crate::model::witnesses::solver::term::{self, Term, T};
-use crate::model::witnesses::solver::ty::Opaque;
+use crate::solver::graph::{Guard, Hop, NeedRep, NeedUndef, Needs, PStep, SlotAt, Slot, Step, Store, N};
+use crate::solver::term::{self, Term, T};
+use crate::solver::ty::Opaque;
 use std::sync::Arc;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -491,7 +491,7 @@ fn unit_name(t: &InferredType) -> Option<&'static str> {
 /// `None` where the value has no serde form here (a lazy right side
 /// outside a query).
 pub fn opaque_text(t: &InferredType) -> Option<String> {
-    use crate::model::witnesses::solver::ty;
+    use crate::solver::ty;
     serde_json::to_value(t).ok().and_then(|v| ty::expand_shared(&v).ok()).map(|v| v.to_string())
 }
 

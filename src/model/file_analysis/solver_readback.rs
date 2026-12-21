@@ -4,7 +4,7 @@
 
 use super::recursion::{DefIndex, DefName, Recursion};
 use super::types::{Held, InferredType, KeyRest, ListForm, Seq, Shared, UnionArms};
-use crate::model::witnesses::solver::ty::Ty;
+use crate::solver::ty::Ty;
 
 /// What names a recursion's def by the unknowns it is the value of.
 pub type DefNameOf<'a> = &'a dyn Fn(&[u32]) -> Option<DefName>;

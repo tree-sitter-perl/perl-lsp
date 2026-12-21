@@ -3,6 +3,7 @@ mod cst;
 mod index;
 mod lsp;
 mod model;
+mod solver;
 mod util;
 
 #[cfg(test)]

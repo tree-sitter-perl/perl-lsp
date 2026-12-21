@@ -4,7 +4,7 @@ A cyclic group of type questions (a loop's variables, mutually recursive
 subs, a slot written from its own read) has to be answered without the
 answer depending on which question was asked first. Asking order showed up
 as different answers for the same file in a shared and an unshared dump.
-The solver (`model/witnesses/solver/`) computes the **least fixed point** of
+The solver (`src/solver/`, a layer of its own below the model) computes the **least fixed point** of
 the group's equations by **synchronous rounds**. Within a round every cell
 reads only the values the previous round committed, so the order a round
 evaluates its cells in cannot change what it commits. The Lean development
@@ -116,3 +116,17 @@ make (bounded by `SolveConfig::max_cells`, which no measured input reaches),
 and it is dropped with the group's solve. The minimise step before printing
 (a bisimulation refinement) is the hot part, measured in the lab at about
 half of a solve.
+
+## The layer
+
+`src/solver/` names nothing above it but `util`
+(`layering_tests::solver_layer_names_only_util`). The engine's side lives in
+`model/witnesses/solver/`: `engine` (the systems the registry sets aside),
+`stored` (stored equations) and the readback. A value the solver has no
+shape for rides as an opaque atom carrying the engine's value
+(`ty::Opaque`), and what the solver needs to know of one (what `new` builds
+on it, the string `ref` makes of it, which uses may hold it, whether it is
+a lazy right side) it asks the `graph::EngineRules` that every solve is
+handed (`SolveConfig::new`); the model's are `file_analysis::SOLVER_RULES`.
+There is no default: a solve names whose values it holds, and a law or lab
+run that holds none says `graph::NoRules`.

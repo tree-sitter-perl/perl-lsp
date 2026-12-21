@@ -236,7 +236,7 @@ fn run_laws(count: u64, seed: u64) -> Laws {
     let cs = closures();
     let rs = reads();
     for _ in 0..count {
-        let mut s = Store::new();
+        let mut s = Store::new(&super::graph::NoRules);
         let a = value(&mut s, &mut r, 3);
         let b = value(&mut s, &mut r, 2);
         let vals = [s.atom("Numeric"), s.atom("String"), s.class("Bar")];
