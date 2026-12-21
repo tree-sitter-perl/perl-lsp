@@ -448,10 +448,10 @@ fn subs_that_hold_each_other_round_a_loop() {
 fn a_shape_grown_from_a_pass_is_still_the_pass() {
     let n = InferredType::pending(7, Some(tower(1, InferredType::Numeric)));
     assert_eq!(n.passes_standing(), Some(InferredType::pending(7, None)));
-    let either = InferredType::Union(UnionArms::of(vec![tower(1, InferredType::String), n.clone(), InferredType::pending(9, None)]));
+    let either = InferredType::Union(UnionArms::unjoined(vec![tower(1, InferredType::String), n.clone(), InferredType::pending(9, None)]));
     assert_eq!(
         either.passes_standing(),
-        Some(InferredType::Union(UnionArms::of(vec![InferredType::pending(7, None), InferredType::pending(9, None)]))),
+        Some(InferredType::Union(UnionArms::unjoined(vec![InferredType::pending(7, None), InferredType::pending(9, None)]))),
     );
     assert_eq!(tower(1, InferredType::Numeric).passes_standing(), None);
     // What stands is every arm as far as it is solved.
@@ -467,7 +467,7 @@ fn a_shape_grown_from_a_pass_is_still_the_pass() {
     assert_eq!(InferredType::pending(7, Some(one.clone())).spread(&Unordered).as_ref(), Some(seq));
     let any = Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], Vec::new(), ListForm::Values);
     assert_eq!(InferredType::pending(7, None).spread(&Unordered), Some(any.clone()));
-    let unsolved = InferredType::Union(UnionArms::of(vec![one.clone(), InferredType::pending(7, None)]));
+    let unsolved = InferredType::Union(UnionArms::unjoined(vec![one.clone(), InferredType::pending(7, None)]));
     let spread = unsolved.spread(&Unordered).expect("an arm that may be a list spreads");
     assert!(!spread.is_exact(), "{spread:?}");
 }
@@ -489,7 +489,7 @@ fn a_part_several_reads_deep_closes_the_same_from_either_end() {
         let whole = path.iter().rev().fold(leaf.clone(), |under, key| hash(key, under));
         let reads: Vec<Read> = path.iter().map(|k| Read::Key(k.to_string())).collect();
         let part = InferredType::Pending { pass: 7, so_far: Some(Box::new(leaf.clone())), part: reads.clone() };
-        let body = InferredType::Union(UnionArms::of(vec![whole.clone(), part.clone()]));
+        let body = InferredType::Union(UnionArms::unjoined(vec![whole.clone(), part.clone()]));
         let alone = close_pass(7, Some(&body), &[], &Default::default(), &Unordered);
         let held = close_pass(7, Some(&body), &[&part], &Default::default(), &Unordered);
         let value = alone.value.expect("closed");
@@ -498,7 +498,7 @@ fn a_part_several_reads_deep_closes_the_same_from_either_end() {
         // A part the reader took no copy of adds nothing to the pass, and
         // reads the finished pass from either end.
         let bare = InferredType::Pending { pass: 7, so_far: None, part: reads };
-        let body = InferredType::Union(UnionArms::of(vec![whole.clone(), bare.clone()]));
+        let body = InferredType::Union(UnionArms::unjoined(vec![whole.clone(), bare.clone()]));
         let alone = close_pass(7, Some(&body), &[], &Default::default(), &Unordered);
         let holder = hash("x", InferredType::pending(7, None));
         let pass_first = close_pass(7, Some(&body), &[&bare, &holder], &Default::default(), &Unordered);
@@ -527,7 +527,7 @@ fn a_part_joined_into_the_head_it_reads_closes_the_same_from_either_end() {
     let key = |k: &str| Read::Key(k.to_string());
     let copy = hash("b", InferredType::String);
     let part = InferredType::Pending { pass: 7, so_far: Some(Box::new(copy)), part: vec![key("a"), key("b")] };
-    let body = InferredType::Union(UnionArms::of(vec![
+    let body = InferredType::Union(UnionArms::unjoined(vec![
         hash("a", part),
         hash("a", hash("b", hash("b", InferredType::Numeric))),
     ]));
@@ -552,7 +552,7 @@ fn a_part_among_its_passes_values_closes_the_same_from_either_end() {
         form: crate::model::file_analysis::ListForm::Ref,
     };
     let part = InferredType::Pending { pass: 7, so_far: Some(Box::new(leaf.clone())), part: vec![Read::Key("prev".to_string())] };
-    let body = InferredType::Union(UnionArms::of(vec![whole.clone(), part.clone()]));
+    let body = InferredType::Union(UnionArms::unjoined(vec![whole.clone(), part.clone()]));
     let alone = close_pass(7, Some(&body), &[], &Default::default(), &Unordered);
     let held = close_pass(7, Some(&body), &[&part], &Default::default(), &Unordered);
     let value = alone.value.expect("closed");
@@ -573,7 +573,7 @@ fn recursions_through_a_list_join_by_its_layout() {
             Some((
                 "kids".to_string(),
                 Some(Held::new(InferredType::Sequence(Seq::tuple(
-                    vec![Held::raw(InferredType::pending(pass, None))].into(),
+                    vec![Held::unfolded(InferredType::pending(pass, None))].into(),
                     ListForm::Ref,
                 )))),
             )),
@@ -845,7 +845,7 @@ fn a_slot_joined_with_a_value_the_lattice_supplies_stays_in_the_graph() {
         rest: Some(KeyRest { key: Held::new(InferredType::Numeric), value: Held::new(InferredType::pending(7, None)) }),
         form: ListForm::Ref,
     };
-    let each = InferredType::Union(UnionArms::of(vec![hash, InferredType::pending(7, None)]));
+    let each = InferredType::Union(UnionArms::unjoined(vec![hash, InferredType::pending(7, None)]));
     let body = InferredType::Sequence(Seq::new(vec![], vec![Held::new(each)], vec![], ListForm::Ref));
     let php = LatticeRules::new(&[Subsumption::ListIntoMap]);
     let closed = close_pass(7, Some(&body), &[], &Default::default(), &php).value.expect("closed");
@@ -899,7 +899,7 @@ fn a_closed_shape_is_named_by_the_one_value_it_is() {
     let list = |pass: u32| InferredType::HashWithKeys {
         keys: vec![
             ("head".to_string(), Some(Held::new(InferredType::Numeric))),
-            ("tail".to_string(), Some(Held::raw(InferredType::pending(pass, None)))),
+            ("tail".to_string(), Some(Held::unfolded(InferredType::pending(pass, None)))),
         ]
         .into(),
         rest: None,

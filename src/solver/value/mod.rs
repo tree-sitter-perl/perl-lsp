@@ -13,7 +13,36 @@ pub trait Kinds: Serialize + Clone + std::fmt::Debug + PartialEq + Eq + std::has
     type Attachment: Clone + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
     type Lazy: Clone + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
     type Site: Clone + Copy + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
+
+    /// Whether the system under way solves `name`: a pending read of it is
+    /// an unknown the solver settles, not a cycle a recursion closes.
+    fn solver_holds(name: u32) -> bool;
+
+    /// Whether `name` is a free unknown: one a caller supplies at the
+    /// system's edge.
+    fn is_free(name: u32) -> bool;
 }
+
+/// Values as written, past the canonical constructors: tests build them to
+/// check that a read or a join canonicalises what it is handed.
+#[cfg(test)]
+impl<K: Kinds> UnionArms<K> {
+    pub(crate) fn unjoined(arms: Vec<Value<K>>) -> Self {
+        Self::of(arms)
+    }
+}
+
+#[cfg(test)]
+impl<K: Kinds> Held<K> {
+    pub(crate) fn unfolded(term: Value<K>) -> Self {
+        Self::raw(term)
+    }
+}
+
+pub mod join;
+pub mod list;
+pub mod readback;
+pub mod recursion;
 
 pub type SharedKeys<K> = Shared<(String, Option<Held<K>>)>;
 pub type SharedSeq<K> = Shared<Held<K>>;
@@ -56,9 +85,9 @@ impl TryFrom<u8> for ListForm {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(into = "SeqWire<K>", from = "SeqWire<K>")]
 pub struct Seq<K: Kinds> {
-    pub(crate) slots: SharedSeq<K>,
-    pub(crate) rest: u32,
-    pub(crate) suffix: u32,
+    slots: SharedSeq<K>,
+    rest: u32,
+    suffix: u32,
     pub form: ListForm,
 }
 
@@ -87,7 +116,7 @@ impl<K: Kinds> From<SeqWire<K>> for Seq<K> {
 impl<K: Kinds> Seq<K> {
     /// A sequence as its wire form spells it (`SeqWire`): built as it
     /// stands, no slot read.
-    pub(crate) fn from_wire_parts(slots: SharedSeq<K>, layout: Option<(u32, u32)>, form: ListForm) -> Self {
+    fn from_wire_parts(slots: SharedSeq<K>, layout: Option<(u32, u32)>, form: ListForm) -> Self {
         // A layout past its slots is no layout this code wrote: read it exact
         // rather than slice out of bounds.
         let (rest, suffix) = layout.filter(|(r, s)| *r > 0 && (*r as usize) + (*s as usize) <= slots.len()).unwrap_or((0, 0));
@@ -120,8 +149,8 @@ pub struct KeyRest<K: Kinds> {
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(into = "HeldWire<K>", from = "HeldWire<K>")]
 pub struct Held<K: Kinds> {
-    pub(crate) term: Box<Value<K>>,
-    pub(crate) hoped: bool,
+    term: Box<Value<K>>,
+    hoped: bool,
 }
 
 /// [`Held`] on the wire: its term, a hoped-for one wrapped as `Hopefully`.
@@ -149,7 +178,7 @@ impl<K: Kinds> From<HeldWire<K>> for Held<K> {
 impl<K: Kinds> Held<K> {
     /// A slot as its wire form spells it (`HeldWire`): a `Hopefully` term
     /// is the mark, anything else the term as it stands.
-    pub(crate) fn from_wire(t: Value<K>) -> Self {
+    fn from_wire(t: Value<K>) -> Self {
         match t {
             Value::Hopefully(term) => Held { term, hoped: true },
             t => Held { term: Box::new(t), hoped: false },
@@ -488,11 +517,11 @@ impl RefTagFn {
 /// way in is [`join`].
 #[derive(Debug, Clone, PartialEq, Hash, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct UnionArms<K: Kinds>(pub(crate) Vec<Value<K>>);
+pub struct UnionArms<K: Kinds>(Vec<Value<K>>);
 
 impl<K: Kinds> UnionArms<K> {
     /// Arms already in canonical form, from a constructor that made them so.
-    pub(crate) fn of(arms: Vec<Value<K>>) -> Self {
+    fn of(arms: Vec<Value<K>>) -> Self {
         UnionArms(arms)
     }
 }
@@ -576,15 +605,15 @@ pub enum RowSource {
 /// outside this module can make one, or read into one without opening it.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Recursion<K: Kinds> {
-    pub(crate) defs: Shared<Value<K>>,
-    pub(crate) root: u32,
-    pub(crate) names: DefNames<K>,
+    defs: Shared<Value<K>>,
+    root: u32,
+    names: DefNames<K>,
 }
 
 impl<K: Kinds> Recursion<K> {
     /// A recursion as its wire form spells it: built as it stands, as its
     /// serde form is.
-    pub(crate) fn from_wire_parts(defs: Vec<Value<K>>, root: u32, names: Vec<Option<DefName<K>>>) -> Self {
+    fn from_wire_parts(defs: Vec<Value<K>>, root: u32, names: Vec<Option<DefName<K>>>) -> Self {
         Recursion { defs: Shared::new(defs), root, names: DefNames::of(names) }
     }
 }
@@ -639,7 +668,7 @@ impl<K: Kinds> DefName<K> {
 /// however many terms hold it.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
-pub(crate) struct DefNames<K: Kinds>(pub(crate) Option<Shared<Option<DefName<K>>>>);
+struct DefNames<K: Kinds>(Option<Shared<Option<DefName<K>>>>);
 
 impl<K: Kinds> HoldsShared for Option<DefName<K>> {
     type Joined = ();
@@ -649,11 +678,11 @@ impl<K: Kinds> HoldsShared for Option<DefName<K>> {
 }
 
 impl<K: Kinds> DefNames<K> {
-    pub(crate) fn of(names: Vec<Option<DefName<K>>>) -> Self {
+    fn of(names: Vec<Option<DefName<K>>>) -> Self {
         DefNames(names.iter().any(Option::is_some).then(|| Shared::new(names)))
     }
 
-    pub(crate) fn get(&self, i: u32) -> Option<&DefName<K>> {
+    fn get(&self, i: u32) -> Option<&DefName<K>> {
         self.0.as_ref()?.get(i as usize)?.as_ref()
     }
 }
@@ -709,11 +738,11 @@ pub struct DefIndex(u32);
 
 impl DefIndex {
     /// The index as its wire form spells it.
-    pub(crate) fn from_wire(i: u32) -> DefIndex {
+    fn from_wire(i: u32) -> DefIndex {
         DefIndex(i)
     }
 
-    pub(crate) fn get(self) -> u32 {
+    pub fn get(self) -> u32 {
         self.0
     }
 }
