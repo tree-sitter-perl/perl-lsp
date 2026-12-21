@@ -449,7 +449,7 @@ fn test_extract_hashref_literal() {
 fn test_extract_arrayref_literal() {
     let fa = build_fa("my $aref = [];");
     let ty = fa.inferred_type_via_bag("$aref", Point::new(0, 14));
-    assert_eq!(ty, Some(InferredType::ArrayRef), "empty array ref literal");
+    assert_eq!(ty, Some(super::empty_list_shape()), "empty array ref literal");
 
     let fa = build_fa("my $aref = [1, 2, 3];");
     let ty = fa.inferred_type_via_bag("$aref", Point::new(0, 21));
@@ -744,7 +744,7 @@ fn test_extract_reassignment_type_change() {
     assert_eq!(ty, Some(empty_hash_shape()), "initial hashref");
     // After line 1 → ArrayRef
     let ty = fa.inferred_type_via_bag("$x", Point::new(1, 8));
-    assert_eq!(ty, Some(InferredType::ArrayRef), "reassigned to arrayref");
+    assert_eq!(ty, Some(super::empty_list_shape()), "reassigned to arrayref");
 }
 
 #[test]

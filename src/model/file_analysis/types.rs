@@ -1435,14 +1435,20 @@ impl InferredType {
 
     /// This value joined with an arm the join can't see. The seen arm keeps
     /// what it says about the value's kind (the author wrote it as the
-    /// value they expect), but a literal shape's key set is complete only
-    /// for the literal: the unseen arm may hold any keys, so every shape in
-    /// the value opens.
+    /// value they expect), but a literal shape's keys and length are
+    /// complete only for the literal: the unseen arm may hold any keys or
+    /// values, so every shape in the value opens.
     pub fn joined_with_unseen(self) -> Self {
         let opened = self.rewrite(&mut |_| None, &mut |t| match t {
             InferredType::HashWithKeys { keys, rest: None, form } => {
                 Some(InferredType::HashWithKeys { keys: keys.clone(), rest: Some(KeyRest::unknown()), form: *form })
             }
+            InferredType::Sequence(seq) if seq.is_exact() => Some(InferredType::Sequence(Seq::new(
+                seq.slots().to_vec(),
+                vec![Held::new(InferredType::Unknown)],
+                Vec::new(),
+                seq.form,
+            ))),
             _ => None,
         });
         opened.unwrap_or(self)

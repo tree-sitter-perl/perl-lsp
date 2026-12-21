@@ -14,6 +14,21 @@ fn empty_hash_shape() -> InferredType {
     InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: None, form: crate::model::file_analysis::ListForm::Ref }
 }
 
+/// `[]`: the empty list.
+fn empty_list_shape() -> InferredType {
+    InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), Vec::new(), crate::model::file_analysis::ListForm::Ref))
+}
+
+/// `[]` after it escaped: anything may have been added.
+fn escaped_empty_list_shape() -> InferredType {
+    InferredType::Sequence(crate::model::file_analysis::Seq::new(
+        Vec::new(),
+        vec![crate::model::file_analysis::Held::new(InferredType::Unknown)],
+        Vec::new(),
+        crate::model::file_analysis::ListForm::Ref,
+    ))
+}
+
 /// `{}` after it escaped: any key may have been written.
 fn escaped_empty_hash_shape() -> InferredType {
     InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: Some(crate::model::file_analysis::KeyRest::unknown()), form: crate::model::file_analysis::ListForm::Ref }
