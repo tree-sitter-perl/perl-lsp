@@ -2037,6 +2037,7 @@ impl InferredType {
             // TODO(hoped-hold): a hold of a frame keeps no mark of its own
             // yet; `close_pass` reads `Hopefully(Pending)` as no hold. The
             // mark belongs on the hold (Lean review of the solver port, item 8).
+            // Owner: the solver port.
             InferredType::Never | InferredType::Hopefully(_) | InferredType::Pending { .. } => t,
             t => InferredType::Hopefully(Box::new(t)),
         }
@@ -2240,6 +2241,9 @@ impl InferredType {
             return self.clone();
         }
         let names = match self.so_far().receiver_arms() {
+            // The invocant's class is still the invocant's: `ref $self` names
+            // whatever class the call was made on.
+            [InferredType::FirstParam { package }] => Some(Box::new(InferredType::FirstParam { package: package.clone() })),
             [one] => one.class_name().map(|c| Box::new(InferredType::branded(InferredType::ClassName(c.to_string()), one.class_marks()))),
             _ => None,
         };
@@ -3793,7 +3797,9 @@ impl InferredType {
                 let new_rest = rest.as_ref().map(|r| (r.key.rewrite_in(rw), r.value.rewrite_in(rw)));
                 let rest_changed = new_rest.as_ref().is_some_and(|(k, v)| k.is_some() || v.is_some());
                 (rest_changed || new.iter().any(Option::is_some)).then(|| T::HashWithKeys {
-                    keys: keys.iter().zip(new).map(|((k, v), n)| (k.clone(), n.or_else(|| v.clone()))).collect(),
+                    // A slot rewritten to a value nothing names is a key nothing
+                    // types, spelled the one way (`SharedKeys::in_order`).
+                    keys: keys.iter().zip(new).map(|((k, v), n)| (k.clone(), match n { Some(n) => (!untyped(&n)).then_some(n), None => v.clone() })).collect(),
                     rest: rest.as_ref().zip(new_rest).map(|(r, (k, v))| KeyRest {
                         key: k.unwrap_or_else(|| r.key.clone()),
                         value: v.unwrap_or_else(|| r.value.clone()),
@@ -3827,7 +3833,13 @@ impl InferredType {
                 0 => join(&t, &T::Unknown, &Unordered),
                 _ => T::Open(Box::new(t)),
             }),
-            T::Hopefully(t) => t.rewrite_in(rw).map(InferredType::hoped),
+            // A read of a part not proven present that nothing types reads
+            // untyped, unmarked (the registry's part read): so does one whose
+            // held value the rewrite found untyped.
+            T::Hopefully(t) => t.rewrite_in(rw).map(|t| match t {
+                T::Unknown => T::Unknown,
+                t => InferredType::hoped(t),
+            }),
             T::TypeConstraintOf(Some(t)) => t
                 .rewrite_in(rw)
                 .map(|t| T::TypeConstraintOf(Some(Box::new(t)))),

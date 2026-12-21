@@ -14,6 +14,7 @@ pub mod engine;
 pub mod graph;
 pub mod ir;
 pub mod solve;
+pub mod stored;
 pub mod term;
 pub mod ty;
 

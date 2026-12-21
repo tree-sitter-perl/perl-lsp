@@ -192,8 +192,8 @@ pub struct FileAnalysis {
     pub witnesses: crate::model::witnesses::WitnessBag,
 
     /// Slice-2 residency flag: the resident pack-index copy of a workspace
-    /// file has its witness bag evicted after the fold bakes its conclusions
-    /// into pinned fields (`docs/adr/memory-slice-2-lru.md`). Set by
+    /// file has its witness bag evicted once persisted
+    /// (`docs/adr/memory-slice-2-lru.md`). Set by
     /// `evict_witness_bag`, `#[serde(skip)]` so the on-disk blob (which keeps
     /// the FULL bag) always deserializes with the flag `false` — a rehydrated
     /// analysis is bag-present and indistinguishable from a never-evicted one.
@@ -211,6 +211,13 @@ pub struct FileAnalysis {
     /// calls stay idempotent.
     #[serde(default)]
     base_witness_count: usize,
+
+    /// The content fingerprint of the sealed bag (`base_witness_count`
+    /// witnesses): what a stored row of this file is stamped with. Sealed
+    /// with the baseline, so enrichment never moves it; `None` on an
+    /// analysis no build sealed, which keeps no rows.
+    #[serde(default)]
+    equations_stamp: Option<u64>,
 
     /// Build-time dispatch candidates, each gated on its receiver's class.
     /// The builder records one per call matching a plugin `DispatchVerb`,

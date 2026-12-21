@@ -239,9 +239,9 @@ states, exactly as before.
   fan-out, session, sweep) by value — `ArgTypes`, shared, hashed as the
   types themselves, never a rendering — but not in the cycle keys, so a recursive call
   with new argument types still terminates on the frame. Calls passing
-  different argument types no longer share an answer. The conclusion bake
-  probes the binder with one argument too, so an argument-dependent
-  answer is stored `BinderDependent`, never `Value`.
+  different argument types no longer share an answer. A stored system
+  keeps each argument a free unknown (`docs/adr/stored-equations.md`), so
+  an argument-dependent answer is solved per reader, never stored as a value.
 - **Limits.** A closure reading its outer sub's parameter does not get the
   outer call's arguments: the call binds the closure. Slurpy parameters
   (`@rest`, `%opts`) and `@_` aliasing are not minted —

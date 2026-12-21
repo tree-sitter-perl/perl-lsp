@@ -3446,7 +3446,7 @@ impl Core {
         }
         let mut out = Val { open: v.open, abs: v.abs, arms: vec![], never: v.never, top: false };
         // an open value counts as one value beside its lists, as an entry
-        // that says nothing does (TODO(unmeasured-call-entries))
+        // that says nothing does (docs/adr/sequence-types.md, "Measuring")
         let ones = xv.top || xv.open || xv.never || xv.arms.iter().any(|a| !matches!(a, Arm::Seq { form: 1, .. }));
         // absence or undef beside lists: `@{undef}` gives no values (or
         // dies, under strict), so the write may leave the list as it was

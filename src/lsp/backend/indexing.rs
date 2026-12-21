@@ -67,12 +67,6 @@ impl Backend {
             // — collect the dirty closure while the records are in hand and
             // hand it back for the open-doc republish below.
             let mut dirty_all: std::collections::HashSet<PathBuf> = Default::default();
-            // Each changed file's fresh map, and where the refresh wave
-            // starts. They differ for a DELETED file: it has no map and
-            // nothing to evaluate, so it enters the wave as its direct
-            // consumers instead.
-            let mut fresh: Vec<crate::index::conclusion_flush::FreshBake> = Vec::new();
-            let mut frontier: Vec<PathBuf> = Vec::new();
             // The persisted generation (blob + ref rows) is now stale for
             // these paths; drop it so warm starts re-parse and the
             // relational retrieval can't serve outdated spans. The fresh
@@ -103,10 +97,6 @@ impl Backend {
                         // Consumers of the departed file's packages, BEFORE
                         // the record (and its provided names) are removed.
                         dirty_all.extend(module_index.dirty_consumers(&canon));
-                        // Consumers that answered through the departed file
-                        // now resolve to nothing — a move, and the wave
-                        // carries it onward from them.
-                        frontier.extend(module_index.dirty_consumers(&canon));
                         // The hub's path/name registrations must go too, or
                         // the dead file stays a retrieval candidate and a
                         // phantom module in name lookups.
@@ -138,68 +128,10 @@ impl Backend {
                                 let sd = module_index
                                     .register_workspace_resident(canon.clone(), arc.clone());
                                 dirty_all.extend(sd.dirty);
-                                // The caller bakes: the analysis is in hand
-                                // and its blob was just invalidated, so the
-                                // flush has nothing to decode it from.
-                                fresh.push(
-                                    crate::index::conclusion_flush::FreshBake {
-                                        path: canon.clone(),
-                                        map: crate::index::module_cache::bake_conclusion_map(
-                                            &arc,
-                                            &arc.witnesses,
-                                        ),
-                                        // Projected from the SAME analysis the
-                                        // map was baked from. For a path that
-                                        // is ALSO open, the freshness index
-                                        // holds the buffer's fingerprint
-                                        // instead, so this row reads absent —
-                                        // correctly, since consumers of an
-                                        // open file read its buffer.
-                                        source_fingerprint:
-                                            crate::model::surface::surface_fingerprint(
-                                                &crate::model::surface::Surface::project(&arc),
-                                            ),
-                                    },
-                                );
-                                frontier.push(canon.clone());
                             }
                         }
                     }
                 }
-            }
-            // The refresh wave. `dirty_consumers` names DIRECT consumers only,
-            // so a change two hops away has never refreshed anything — the
-            // wave carries it as far as the answers actually move and stops
-            // there, which is the bound a transitive closure would not have.
-            // Additive to the one-hop set rather than replacing it: a file
-            // whose surface did not move can still need re-enrichment for
-            // reasons this layer does not model.
-            if let Some(ref conn) = conn {
-                let candidates_of = |class: &str| -> Vec<PathBuf> {
-                    use crate::model::file_analysis::CrossFileLookup;
-                    module_index
-                        .visible_def_candidates(class)
-                        .iter()
-                        .map(|c| c.path.to_path_buf())
-                        .collect()
-                };
-                let consumers_of = |p: &std::path::Path| -> Vec<PathBuf> {
-                    module_index.dirty_consumers(p).into_iter().collect()
-                };
-                let out = crate::util::timings::phase("flush.wave", || {
-                    crate::index::conclusion_flush::flush_refresh_set(
-                        conn,
-                        fresh,
-                        frontier,
-                        &consumers_of,
-                        &candidates_of,
-                    )
-                });
-                crate::util::ghost_stats::count_by(
-                    "flush.refresh_set",
-                    out.changed.len() as u64,
-                );
-                dirty_all.extend(out.changed.into_iter().map(|(p, _)| p));
             }
             dirty_all
         })

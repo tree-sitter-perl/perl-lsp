@@ -262,8 +262,8 @@ impl Drop for SweepProbeGuard {
 /// in-flight set. One shared, byte-budgeted, stamp-guarded map decodes each
 /// provider once per sweep and keeps it resident once. When open it
 /// REPLACES the per-file memo's role entirely (same shield, deduplicated);
-/// eviction over budget is unspecified-order, the conclusion cache's
-/// precedent — near-uniform entries under a near-uniform access pattern.
+/// eviction over budget is unspecified-order: near-uniform entries under a
+/// near-uniform access pattern.
 pub(super) struct SweepProviders {
     stamp: std::sync::atomic::AtomicU64,
     /// Keyed by (path, want_bag): the two rehydrate lanes return DIFFERENT
@@ -733,7 +733,7 @@ impl ModuleIndex {
         self.core.open_doc_paths.remove(canon.as_path());
         // Either tier's copy: a landed dependency is recorded like a project
         // file, so an installed module opened and closed hands its record
-        // back to the disk state its row and conclusions describe.
+        // back to the disk state its row describes.
         self.core.records.role_of(&canon)?;
         let cm = self.core.all_files.get(&canon).map(|e| e.value().clone())?;
         let whole = crate::model::file_analysis::CrossFileLookup::whole_present(self, &cm);
@@ -1351,21 +1351,15 @@ impl ModuleIndex {
         Some(cache.raise_cap(cap))
     }
 
-    pub fn set_conclusion_cache(
-        &self,
-        cache: Arc<crate::index::conclusion_cache::ConclusionCache>,
-    ) {
-        if let Ok(mut g) = self.core.conclusion_cache.write() {
-            *g = Some(cache);
+    pub fn set_stored_rows(&self, rows: Arc<crate::index::stored_rows::StoredRows>) {
+        if let Ok(mut g) = self.core.stored_rows.write() {
+            *g = Some(rows);
         }
     }
 
-    pub(super) fn conclusion_cache_ref(
-        &self,
-    ) -> Option<Arc<crate::index::conclusion_cache::ConclusionCache>> {
-        self.core.conclusion_cache.read().ok().and_then(|g| g.clone())
+    pub(super) fn stored_rows_ref(&self) -> Option<Arc<crate::index::stored_rows::StoredRows>> {
+        self.core.stored_rows.read().ok().and_then(|g| g.clone())
     }
-
 
     /// Install the relational ref index's read-connection opener (once).
     /// Callable post-`Arc` (interior `OnceLock`) because the index is shared
@@ -1383,23 +1377,12 @@ impl ModuleIndex {
 
     /// Drop `path`'s rehydrated analysis from this index's LRU (a
     /// changed/saved file's copy is stale).
-    /// Drop every resident copy DERIVED from a path's blob — the decoded bag
-    /// and the baked conclusion map together.
-    ///
-    /// One call rather than two because they are void for the same reason and
-    /// at the same moment, and dropping only one is silently wrong in
-    /// different ways: a stale bag costs a wrong reference walk, a stale map
-    /// costs a wrong ANSWER (the cross-file primary consults it before it
-    /// decodes anything, and an `Outcome::Answer` short-circuits the chase).
-    /// The conclusion half went unwired for exactly as long as it was a
-    /// separate method someone had to remember. The store-side twin is
-    /// `module_cache::invalidate_generation`.
+    /// Drop every resident copy DERIVED from a path's blob. The store-side
+    /// twin is `module_cache::invalidate_generation`; a stored system needs
+    /// neither, since it is read against its file's stamp.
     pub fn invalidate_derived_copies(&self, path: &std::path::Path) {
         if let Some(bc) = self.bag_cache_ref() {
             bc.invalidate(path);
-        }
-        if let Some(c) = self.conclusion_cache_ref() {
-            c.invalidate(path);
         }
     }
 

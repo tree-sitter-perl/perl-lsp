@@ -582,10 +582,10 @@ impl WitnessPayload {
             | WitnessPayload::Unbind
             | WitnessPayload::InferredType(_)
             | WitnessPayload::Composite(_)
-            | WitnessPayload::Observation(_) => true,
+            | WitnessPayload::Observation(_)
+            | WitnessPayload::Projected { .. } => true,
             WitnessPayload::ReturnExpr(_)
             | WitnessPayload::Used { .. }
-            | WitnessPayload::Projected { .. }
             | WitnessPayload::Invoke { .. }
             | WitnessPayload::Tuple(_)
             | WitnessPayload::Extend(_)
@@ -1582,6 +1582,14 @@ pub enum Callee {
     Package { package: String, name: String },
 }
 
+impl Callee {
+    /// Does the call name its callee the same in every file (by name, by
+    /// class), so a reader without the calling file's bag can dispatch it?
+    pub fn is_portable(&self) -> bool {
+        !matches!(self, Callee::Value(_) | Callee::Function { local: Some(_), .. })
+    }
+}
+
 /// Where a named method's lookup starts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Lookup {
@@ -1768,6 +1776,7 @@ impl ProjectionStep {
                 | ProjectionStep::Values
                 | ProjectionStep::Defined
                 | ProjectionStep::Admits(_)
+                | ProjectionStep::Constructed
         )
     }
 
@@ -1951,6 +1960,23 @@ impl ReturnExpr {
             | ReturnExpr::ReceiverOr(_)
             | ReturnExpr::Passed { .. }
             | ReturnExpr::Called(_) => self.clone(),
+        }
+    }
+
+    /// Whether the expression says what it says without the file that
+    /// states it: no attachment to read, no call to read it under, and no
+    /// value naming one of the file's unknowns. Only such a contract goes
+    /// into a stored row for a reader to apply.
+    pub fn stands_alone(&self) -> bool {
+        match self {
+            ReturnExpr::Of(_) | ReturnExpr::Called(_) | ReturnExpr::Passed { .. } => false,
+            ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) => t.passes_named().is_empty(),
+            ReturnExpr::Receiver | ReturnExpr::Arg(_) => true,
+            ReturnExpr::UnionOnArgs { branches } => branches.iter().all(|(_, e)| e.stands_alone()),
+            ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.stands_alone(),
+            ReturnExpr::Operator(ParametricOp::RowOf(r) | ParametricOp::ParamOf { of: r, .. } | ParametricOp::ListOf(r)) => r.stands_alone(),
+            ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().all(ReturnExpr::stands_alone),
+            ReturnExpr::Operator(ParametricOp::MonikerRows { schema, .. }) => schema.stands_alone(),
         }
     }
 

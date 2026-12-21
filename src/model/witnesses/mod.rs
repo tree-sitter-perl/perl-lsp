@@ -38,10 +38,8 @@ mod query;
 pub use query::*;
 mod session;
 pub use session::*;
-mod conclusions;
-pub use conclusions::*;
-mod closedness;
-pub use closedness::*;
+mod keys;
+pub use keys::*;
 mod index_reads;
 pub use index_reads::IndexReads;
 pub(crate) mod read_audit;
@@ -626,10 +624,8 @@ impl WitnessBag {
         &self.witnesses
     }
 
-    /// Every attachment the bag holds witnesses for — the enumeration the
-    /// conclusion bake walks. Reading the index rather than scanning the
-    /// witness vec is what makes "absent means None" checkable: the index IS
-    /// the set of keys the bag could answer.
+    /// Every attachment the bag holds witnesses for: the index IS the set of
+    /// keys the bag could answer.
     ///
     /// In bag order (each attachment at its first witness), not the index's:
     /// the bake asks them under one memo, and the order a memo fills in

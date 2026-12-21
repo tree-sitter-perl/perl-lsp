@@ -47,12 +47,10 @@ Three seams landed for other reasons and are exactly the right carriers:
   shredded in the same transaction as the blob (cannot drift — the failure
   that retired the RAM-side parallel reverse indexes), version-gated, indexed
   by name/key/file. `container` is the symbol's package attribution.
-- **The conclusion layer** (`docs/adr/conclusion-layer.md`): the registry
-  chase partially evaluated per file; cross-file answers residualize as
-  `Link` (an ordered MRO ladder as data), never as baked values — so there is
-  nothing to taint.
-- **The flush worklist**: change-driven propagation with a movement cutoff —
-  the declarative fixpoint the per-file recursive enrichment never was.
+- **Stored equations** (`docs/adr/stored-equations.md`): per asked key, the
+  registry chase solved as far as the file decides it; what other files
+  answer stays an `Ask` unknown the reader fills, never a baked value — so
+  there is nothing to taint.
 
 The migration is therefore mostly re-pointing walkers at relations that are
 already maintained, not building new infrastructure.
@@ -167,26 +165,9 @@ the relation that answers it, and the soundness constraint.
    at ~1.5 candidates per escalation (so candidate-set narrowing is NOT the
    lever; the fan-out was never large). Three levers, separable:
    - **Don't decode to learn nothing** — RETIRED as a new probe by the
-     consult decomposition (12k real-CPAN corpus: `baked_open` 59.9%,
-     `not_local` 12.1%, `absent_but_inherits` 0.3%). The conclusion map's
-     `NotLocal` verdict IS the symbol-absence skip, already live and
-     carrying an eighth of consults; adding a rows probe beside it would be
-     a third absence oracle where the leak is elsewhere. The leak:
-     the OpenReason distribution, which is CORPUS-SHAPED — substrate-era
-     prior: `AbsentNotClosed` 70.3% of decodes; 12k real-CPAN reading:
-     `no_answer_linkable` 49.7%, `no_answer_self_only` 25.5%,
-     `absent_not_closed` 22.8%. Two levers, both conclusion-layer roadmap,
-     ranked by that reading: (a) **`Link` minting** — built, flag-gated
-     (`PERL_LSP_MINT_LINKS`), parked on a substrate measurement (decodes
-     4,103→4,104; "a follow abandons at the first rung whose own map says
-     Decode") that predates knowing the linkable population is half of all
-     open reasons on real CPAN — unparked-by-corpus is one A/B away, and a
-     follow's win is bounded by TARGET-side closedness, so score
-     `baked_follow` vs `baked_follow_incomplete` in both arms, not just
-     decode count; (b) **world-level closedness** (the flush evaluates
-     against a world; its product can stamp classes whose full ancestry
-     enumeration is known) — converts the `absent_not_closed` fifth and
-     raises every follow's completion odds, so it compounds (a).
+     consult decomposition. Absence is now a stored row (`StoredRow::Nothing`)
+     answering every caller with that key's shape, so a rows probe beside it
+     would be a second absence oracle.
    - **`main` is program-scoped**: an empty package resolves to `"main"`
      (`resolve/collect.rs`), and two scripts never share a stash, so a
      workspace-relation answer for a script's `main` is cross-program
@@ -201,16 +182,16 @@ the relation that answers it, and the soundness constraint.
      cost read directly from `consult.enriched` accumulated ns.
 
 5. **The `MethodCall` stamp as a `Link`.** The frozen `MethodTarget` exists so
-   an answer cannot depend on which verb asked; a conclusion `Link` is
-   verb-independent by construction and cheap to evaluate. If the stamp's
-   product were the ladder rather than the resolved value, the enrichment
-   re-stamp collapses into the flush worklist's cutoff.
+   an answer cannot depend on which verb asked; a stored system's `Ask` is
+   verb-independent by construction. If the stamp's product were the
+   question rather than the resolved value, the enrichment re-stamp
+   collapses into the reader's fill.
 
-6. **Return-type consults through conclusions.** `MethodOnClass` is 96.0% of
-   measured cross-file consults; serving them from the conclusion map removes
-   the chase's bag decodes and the transitive overlay recursion behind them.
-   This is the conclusion layer's own roadmap; listed here because it retires
-   the `enriched_present` fallback that makes enrichment recursive.
+6. **Return-type consults through stored systems.** `MethodOnClass` is 96.0%
+   of measured cross-file consults; serving them from stored rows
+   (`docs/adr/stored-equations.md`) removes the chase's bag decodes and the
+   transitive overlay recursion behind them, and retires the
+   `enriched_present` fallback that makes enrichment recursive.
 
 7. **Residency policy for digests.** The export gate won because
    `export`/`export_ok` happen to be non-evictable axes; per-package

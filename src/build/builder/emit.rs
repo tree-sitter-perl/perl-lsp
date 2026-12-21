@@ -417,9 +417,10 @@ impl<'a> Builder<'a> {
                 self.deref_payload(node)
             }
             Kind::Scalar | Kind::Array | Kind::Hash => {
-                let name = node.utf8_text(self.source).ok()?;
+                // `${name}` is `$name`.
+                let name = crate::cst::canonical_var_name(node, self.source)?;
                 Some(WitnessPayload::Edge(WitnessAttachment::Variable {
-                    name: name.to_string(),
+                    name,
                     // `expr_payload` re-runs post-walk (forward-ref recovery,
                     // nested-constraint param typing) when the live scope stack
                     // is gone; recover the scope from the node's position.
@@ -496,29 +497,16 @@ impl<'a> Builder<'a> {
             {
                 let args = self.extract_call_args(node);
                 match args.get(1) {
-                    // Receiver-polymorphic: `bless X, $class` / `bless X, ref
-                    // $self || $self` returns the class it was CALLED ON, so
-                    // inherited ctors and `SUPER::new` chains type to the actual
-                    // subclass. Fall back to the enclosing class for bare
-                    // (no-call-site) queries.
-                    Some(c) if self.bless_class_is_receiver(*c) => {
-                        let re = match self.current_package.clone() {
-                            Some(pkg) => crate::model::witnesses::ReturnExpr::ReceiverOr(
-                                InferredType::ClassName(pkg),
-                            ),
-                            None => crate::model::witnesses::ReturnExpr::Receiver,
-                        };
-                        Some(WitnessPayload::ReturnExpr(crate::model::witnesses::ReturnExpr::New(Box::new(re))))
-                    }
-                    // Fixed class: string / bareword / __PACKAGE__ / `ref` of a
-                    // non-invocant. A class held as a value is also read under
-                    // the call (`push_bless_class_read`).
+                    // A spelled class is source text; any other class
+                    // argument is a value, and the object is a new one of
+                    // the class it names, read at query time (`$class`,
+                    // `shift`, `ref $self || $self` all read the receiver
+                    // through `@_`).
                     Some(c) => {
                         let c = *c;
-                        self.push_bless_class_read(node, c);
                         Some(match self.bless_class_spelled(c) {
                             Some(class) => WitnessPayload::InferredType(InferredType::ClassName(class)),
-                            None => WitnessPayload::ReturnExpr(self.bless_class_value(c)),
+                            None => self.bless_class_value(c),
                         })
                     }
                     // One-arg `bless {}` blesses into the CURRENT package (not the
@@ -1070,7 +1058,7 @@ impl<'a> Builder<'a> {
     /// named container (`@a`, `%h`, the `@a` of `$a[0]`).
     fn root_name(&self, node: Node<'a>) -> Option<String> {
         match node.kind_of() {
-            Kind::Scalar | Kind::Array | Kind::Hash if crate::cst::deref_operand(node).is_none() => node.utf8_text(self.source).ok().map(str::to_string),
+            Kind::Scalar | Kind::Array | Kind::Hash if crate::cst::deref_operand(node).is_none() => crate::cst::canonical_var_name(node, self.source),
             Kind::ContainerVariable => crate::cst::canonical_container_name(self.syntax, node, self.source),
             _ => None,
         }

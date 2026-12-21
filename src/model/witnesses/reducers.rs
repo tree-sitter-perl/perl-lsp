@@ -10,10 +10,10 @@ use super::*;
 /// witness).
 ///
 /// The four BINDERS — `point`, `arity_hint`, `receiver`, `args` — are what a
-/// caller supplies and a stored conclusion cannot know, so they are private:
+/// caller supplies and a stored system leaves free, so they are private:
 /// a read goes through an accessor that marks it (`reads`), and the chase
 /// carries the marks up to the question that supplied the binder
-/// (`docs/adr/conclusion-layer.md` §Effects). A query built from another
+/// (`docs/adr/stored-equations.md`). A query built from another
 /// with `derive` hands its binders down unchanged (`passed`); a `with_*` sets
 /// one afresh, and a read of it is then the new query's own. Memo keys read
 /// the binders through `keyed`, which marks nothing.
@@ -379,7 +379,72 @@ pub struct Handed {
 /// a rendering. `whole`: they are every value the call passes; otherwise a
 /// spread nothing measured follows them, so the list goes on past them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool);
+pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool, Option<u32>);
+
+/// The values a call passes, one per place as the call counted them: a
+/// place whose syntax gives one value holds one, even a value the solver
+/// still holds by name. `lists_from`: the first place that may give a list
+/// whose length nothing knows yet (`CallArg::MayGiveList` holding a name
+/// the solver holds), from which on the places a window counts are unknown.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct PassedArgs {
+    values: Vec<InferredType>,
+    lists_from: Option<u32>,
+}
+
+impl PassedArgs {
+    /// Places that each hold one value, or the list their type says.
+    pub fn new(values: Vec<InferredType>) -> Self {
+        PassedArgs { values, lists_from: None }
+    }
+
+    /// Places as a stored system spelled them (`solver::stored`).
+    pub fn from_places(values: Vec<InferredType>, lists_from: Option<u32>) -> Self {
+        PassedArgs { values, lists_from }
+    }
+
+    pub fn push_one(&mut self, t: InferredType) {
+        self.values.push(t);
+    }
+
+    pub fn extend(&mut self, ts: impl IntoIterator<Item = InferredType>) {
+        self.values.extend(ts);
+    }
+
+    /// A place that may give a list: what its value gives, once solved.
+    pub fn push_list(&mut self, t: InferredType) {
+        if self.lists_from.is_none() && t.holds_solver_name() {
+            self.lists_from = Some(self.values.len() as u32);
+        }
+        self.values.push(t);
+    }
+
+    /// The first place, taken off as a receiver (`$cb->($obj, …)`).
+    pub fn take_first(&mut self) -> Option<InferredType> {
+        if self.values.is_empty() {
+            return None;
+        }
+        self.lists_from = self.lists_from.and_then(|n| n.checked_sub(1));
+        Some(self.values.remove(0))
+    }
+
+    pub fn lists_from(&self) -> Option<u32> {
+        self.lists_from
+    }
+}
+
+impl std::ops::Deref for PassedArgs {
+    type Target = [InferredType];
+    fn deref(&self) -> &[InferredType] {
+        &self.values
+    }
+}
+
+impl std::ops::DerefMut for PassedArgs {
+    fn deref_mut(&mut self) -> &mut [InferredType] {
+        &mut self.values
+    }
+}
 
 impl ArgTypes {
     /// The bytes a memo entry holding these accounts for.
@@ -432,13 +497,29 @@ impl CallArgs {
     /// counted: `arity` is how many it passes, when that is known, so a
     /// call whose arity is their number passed exactly these.
     pub fn passed(types: Vec<InferredType>, arity: Option<u32>) -> Self {
-        let whole = arity == Some(types.len() as u32);
-        CallArgs(Frame::Passed(ArgTypes(types.into(), whole)))
+        CallArgs::passed_args(PassedArgs::new(types), arity)
+    }
+
+    /// `passed`, each place as the call counted it (`PassedArgs`).
+    pub fn passed_args(args: PassedArgs, arity: Option<u32>) -> Self {
+        let whole = arity == Some(args.values.len() as u32);
+        CallArgs(Frame::Passed(ArgTypes(args.values.into(), whole, args.lists_from)))
+    }
+
+    /// The values passed, each place as the call counted it.
+    pub(super) fn passed_values(&self) -> PassedArgs {
+        PassedArgs { values: self.types().map_or_else(Vec::new, |t| t.0.to_vec()), lists_from: self.lists_from() }
+    }
+
+    /// The first place that may give a list of a length nothing knows yet
+    /// (`PassedArgs::lists_from`).
+    pub(super) fn lists_from(&self) -> Option<u32> {
+        self.types().and_then(|t| t.2)
     }
 
     /// These arguments, each value as `f` reads it, in the same frame.
     pub(super) fn map_types(&self, mut f: impl FnMut(&InferredType) -> InferredType) -> CallArgs {
-        let map = |t: &ArgTypes, f: &mut dyn FnMut(&InferredType) -> InferredType| ArgTypes(t.0.iter().map(f).collect(), t.1);
+        let map = |t: &ArgTypes, f: &mut dyn FnMut(&InferredType) -> InferredType| ArgTypes(t.0.iter().map(f).collect(), t.1, t.2);
         CallArgs(match &self.0 {
             Frame::None => Frame::None,
             Frame::Passed(t) => Frame::Passed(map(t, &mut f)),
@@ -1825,10 +1906,49 @@ impl WitnessReducer for ReturnExprReducer {
         let WitnessPayload::ReturnExpr(re) = &w.payload else {
             return ReducedValue::None;
         };
+        // A stated contract that reads the shape of a stored system's free
+        // receiver or argument (`RowOf(Receiver)` on the resultset a reader
+        // will fill in) has no answer yet: the contract itself is the exit,
+        // applied by the reader once it fills the value in. It is never
+        // applied to the free value here, since a reader may pass anything.
+        if projects_free_value(re, q) {
+            let call = super::solver::engine::AskCall {
+                question: super::solver::engine::Question::Stated(Box::new(re.clone())),
+                args: q.args().passed_values(),
+                exact: true,
+                demand: Handed { demand: q.keyed().demand, forwarded: false },
+                on_receiver: q.receiver().is_some(),
+                answer: None,
+                otherwise: None,
+            };
+            let base = q.receiver().clone().unwrap_or(InferredType::Unknown);
+            return ReducedValue::Type(super::solver::engine::mint_aux(base, super::solver::engine::AuxOp::Ask(Box::new(call))));
+        }
         match eval_return_expr(re, q) {
             Some(t) => ReducedValue::Type(t),
             None => ReducedValue::None,
         }
+    }
+}
+
+/// Whether `re` projects a part of a value a stored system holds free (an
+/// operator over the receiver or an argument a reader fills in), which
+/// `eval_return_expr` cannot see into.
+fn projects_free_value(re: &ReturnExpr, q: &ReducerQuery) -> bool {
+    let free = |inner: &ReturnExpr| {
+        matches!(eval_return_expr(inner, q), Some(InferredType::Pending { pass, .. }) if super::solver::engine::is_free(pass))
+    };
+    match re {
+        ReturnExpr::Operator(ParametricOp::RowOf(inner) | ParametricOp::ParamOf { of: inner, .. }) | ReturnExpr::New(inner) => {
+            free(inner) || projects_free_value(inner, q)
+        }
+        ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().any(|a| projects_free_value(a, q)),
+        ReturnExpr::Operator(ParametricOp::MonikerRows { schema, .. }) => free(schema) || projects_free_value(schema, q),
+        ReturnExpr::Operator(ParametricOp::ListOf(inner)) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) | ReturnExpr::Called(inner) => {
+            projects_free_value(inner, q)
+        }
+        ReturnExpr::UnionOnArgs { branches } => branches.iter().any(|(_, sub)| projects_free_value(sub, q)),
+        ReturnExpr::Concrete(_) | ReturnExpr::Receiver | ReturnExpr::ReceiverOr(_) | ReturnExpr::Arg(_) | ReturnExpr::Of(_) | ReturnExpr::Passed { .. } => false,
     }
 }
 

@@ -219,12 +219,9 @@ Non-negotiable for every Phase C commit:
    design.
 3. **The prefilters already exist — use them, do not rebuild them.**
    The relational row store (`adr/relational-ref-index.md`)
-   SOUND-pre-prunes provably-unreferenced names; the closedness
-   certificate (`index/closedness_store.rs`,
-   `model/witnesses/closedness.rs`) makes a bake's silence a trusted
-   `None` instead of a decode, and it *self-validates against the live
-   index* so a stale certificate costs a failed validation, never a
-   wrong answer. A candidate sweep that decodes providers the store
+   SOUND-pre-prunes provably-unreferenced names; a stored row
+   (`docs/adr/stored-equations.md`) answers a key, absence included,
+   without a decode. A candidate sweep that decodes providers the store
    could have answered is the regression this epic is most likely to
    ship.
 4. `scaling-limits.md` names the honest fix for the sweep level —

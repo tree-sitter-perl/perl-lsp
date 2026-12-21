@@ -2,8 +2,7 @@
 //! rehydration store (`docs/adr/memory-slice-2-lru.md`).
 //!
 //! After a pack workspace is indexed, every resident pack-index copy of a
-//! `FileAnalysis` has its witness bag evicted (the fold already baked its
-//! conclusions into pinned fields). The FULL bag stays on disk in the per-lang
+//! `FileAnalysis` has its witness bag evicted. The FULL bag stays on disk in the per-lang
 //! SQLite blob. When a TYPE query reaches into an evicted file's bag, the pack
 //! `ModuleIndex` asks this cache for a bag-present copy: hit → the retained
 //! Arc; miss → a keyed single-file decode from SQLite into the LRU.

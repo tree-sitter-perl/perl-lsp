@@ -129,10 +129,10 @@ a loss the rule can win back on its own.
 
 An effect also names the binders of its own question the answer turned on
 (`ChaseTrace::reads`, a `Binders` set: point, arity, receiver, arguments,
-demand, and the unsupplied invocant). The conclusion bake reads it: an
-answer that read a binder its caller sets is `OpenReason::BinderDependent`,
-and one that read none is served to every caller. A read that goes
-unrecorded therefore serves one caller's answer to another, so recording is
+demand, and the unsupplied invocant). The memo files an answer by it: an
+answer that read none of its caller's binders is served to every caller. A
+read that goes unrecorded therefore serves one caller's answer to another,
+so recording is
 structural, not a list of sites:
 
 - **The accessors mark.** `ReducerQuery::receiver()` / `arity_hint()` /
@@ -381,8 +381,9 @@ asker's budget.
   WHOLE query cut by its own budget is the answer to (question, budgets):
   it is filed like any whole answer, served only to the same question asked
   afresh as a whole query under the same budgets (`Paid::cut_under`), and
-  baked. The budgets are in `conclusion_fingerprint`, so a run under other
-  budgets clears the conclusion rows rather than reading them.
+  stored. The budgets are in `derivation_fingerprint`, so a run under other
+  budgets clears the stored rows rather than reading them; a row its own
+  budget cut (`Unstorable::Spent`) is never kept.
 - **A hit charges a cold walk.** Each frame that answers a question
   (`query_rec`, a slot-owner or key-owner build, a cross-file candidate, an
   overlay copy) closes a `CostNode`: the work and bytes it spent itself, and
@@ -461,29 +462,28 @@ asker's budget.
   each graph node once across its verdicts (`CostNode::graph_bytes`), under
   a cap of its own (`cache_policy::sweep_answers_cap`, 512 MiB or half of
   RAM): past it a verdict is not kept and is walked again by its next asker.
-- **What charges nothing.** A conclusion row, a persisted Surface's return,
+- **What charges nothing.** A persisted Surface's return
   and the resolve memo carry no node: their hit is a lookup, so the meter
   misses the walk it replaces but not any work the query does. The persisted
-  Surface and the warm stubs are keyed by the budgets as the conclusion rows
+  Surface and the warm stubs are keyed by the budgets as the stored rows
   are (`schema::answer_steering`): a Surface projected under
   `--query-work 1000` holds returns its budget cut, and a run under other
   budgets re-projects instead of reading them. Re-projecting under unbounded
   budgets instead would make every persist pay what the budget exists to
   stop.
 - **Determinism.** The solver's own tables use a fixed-seed hasher
-  (`FixedState`), and the bake walks a bag's attachments in bag order, so
-  the same file costs the same, run to run and at any thread count. The
+  (`FixedState`), so the same file costs the same, run to run and at any thread count. The
   bag's indexes are point lookups by source names and stay seeded per
   process (`BagMap`). The exception is the overcharge above: where it cuts
-  a query, the sweep tier's fill order can move the cut. Whether a baked
-  row is there yet turns on the persist writer's timing, so across a
+  a query, the sweep tier's fill order can move the cut. Whether a stored
+  row is there yet turns on which ask reached its key first, so across a
   whole-project run some queries cost differently run to run.
 - **Tuning.** `--query-work N` / `--query-bytes N` (`unbounded` for either),
   or `PERL_LSP_QUERY_WORK` / `PERL_LSP_QUERY_BYTES` beneath them. Both
   `unbounded` is the layer off, the A/B control. Every switch that steers
   an answer (`PERL_LSP_SAFE_CUTS`, `PERL_LSP_RECV_CLASS`,
   `PERL_LSP_READ_ARGS`, `PERL_LSP_LOOP_STOPS`, `PERL_LSP_BUDGET_COLD`) is in
-  the keys of the conclusion rows, the persisted Surfaces and the warm
+  the keys of the stored rows, the persisted Surfaces and the warm
   stubs, and `SAFE_CUTS`, whose `callbacks` cut the builder reads, in the
   blobs' extract version, so an A/B run against a warm cache neither reads
   the default run's stores nor leaves its own for the default run. `budget.cut.<lane>.<kind>`
@@ -506,7 +506,7 @@ asker's budget.
 
 `PERL_LSP_FOLD_MEMO_EQUIV=1 cargo test` rebuilds every file the suite
 touches with the memo off and asserts the analyses agree, and re-asks the
-bake and the Surface at encode time with a memo open and with none
+Surface at encode time with a memo open and with none
 (`without_fold_memo` sets an enclosing scope's memo aside, or the control
 would read the answers it checks). The two passes over a
 finished analysis — the receiver stamp and diagnostics, the latter under the
@@ -515,9 +515,7 @@ module index — re-run with no memo and no resolution session and compare
 that hits the depth cap is incomplete and is skipped
 (`pass_control_truncated`). On a
 real run the encode-time check counts `fold_memo.equiv.agree` /
-`fold_memo.equiv.differ` and logs a difference; run it with
-`PERL_LSP_MINT_LINKS` both unset and set, since `OpenReason` and
-`Link.targets` are where a lost rung shows.
+`fold_memo.equiv.differ` and logs a difference.
 
 ## Cost
 

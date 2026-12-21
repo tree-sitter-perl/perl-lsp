@@ -1608,14 +1608,6 @@ impl<'a> Builder<'a> {
             // returns only `$a`) as the whole RHS.
         } else if let Some(it) = inferred {
             if let Some(vt) = self.get_var_text_from_lhs(left) {
-                // `my $self = bless {}, $class` — the eager TC below
-                // bakes the RHS's MATERIALIZED type (the no-receiver
-                // fallback, i.e. the enclosing class); the deferred
-                // witness keeps the ctor receiver-polymorphic at
-                // call sites (wins via reducer order).
-                if op == Some(crate::cst::AssignOp::Plain) {
-                    self.push_receiver_bless_witness(&vt, right);
-                }
                 self.push_value_witness(vt, self.current_scope(), at, it);
             }
         }

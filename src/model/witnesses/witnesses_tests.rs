@@ -824,11 +824,10 @@ fn isa_chain(n: usize) -> String {
 
 /// The fold must not depend on map iteration order — a gate, not a note.
 ///
-/// Today nothing relies on this. Once conclusions are baked into the cache
-/// (`docs/adr/conclusion-layer.md`) it becomes a correctness precondition:
-/// a fold that varies by iteration order produces a stale answer that
-/// MATCHES ITS OWN FINGERPRINT, which is a perfect mechanism protecting a
-/// broken premise. So it fails a build here instead.
+/// Stored systems (`docs/adr/stored-equations.md`) make this a correctness
+/// precondition: a fold that varies by iteration order records a row that
+/// MATCHES ITS OWN STAMP, which is a perfect mechanism protecting a broken
+/// premise. So it fails a build here instead.
 ///
 /// The lever is that `RandomState` seeds per instance, so two independently
 /// built analyses of the same source carry maps with different iteration

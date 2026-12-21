@@ -24,38 +24,12 @@ exhausting CLOSED ones, stay silent; if every namespace on the chain is
 closed and the name still does not resolve, warn.* Then use the trust
 gained to flip diagnostic flags default-on per the promotion path.
 
-## The vocabulary collision, up front
-
-**There is already a `closedness` concept in this codebase, and it is
-NOT this one.** Read both before naming anything:
-
-- `model/witnesses/closedness.rs` + `index/closedness_store.rs` — a
-  per-class **certificate** that a class's ancestry was fully
-  enumerable at mint time, used to turn a conclusion bake's *silence*
-  about a member into a trusted `None` instead of a full blob decode.
-  It is a performance instrument on the type-chase path, it
-  self-validates against the live index, and correctness never depends
-  on it (`docs/adr/conclusion-layer.md` §"World-level closedness").
-- This epic's **openness verdict** — a diagnostics-suppression
-  question: may a name legitimately exist that this analysis cannot
-  see?
-
-They ask overlapping questions of the same graph and they are not
-interchangeable: a class can be perfectly enumerable (certificate
-valid) and still be Open to arbitrary method names because it has an
-`AUTOLOAD`. Reuse the certificate as an *input* where it helps — a
-class whose ancestry failed to certify is a strong `UnresolvedAncestor`
-signal, and it is already computed — but do not fold the two verdicts
-into one type. Name yours distinctly and say why in the ADR.
-
 ## Read first, in this order
 
 1. `CLAUDE.md` — rule #10 (this epic exists because of it), the
    resolution CandidateSet paragraph, "Inheritance & frameworks".
 2. `docs/adr/graph-walking.md` — `GraphView`, the closed `EdgeKind`,
    exhaustive `edges_from`, why file roles are NOT graph nodes.
-3. `docs/adr/conclusion-layer.md` §"World-level closedness" — the
-   collision above.
 4. `docs/prompt-graph-walking.md` — the deferred Scope-node taxonomy;
    note its warning that scope parent-climbing is a linked list, so
    `Node::Scope` must be *earned* by Openness, not ported for its own
@@ -81,7 +55,6 @@ into one type. Name yours distinctly and say why in the ADR.
 | Plugin namespaces / app surface | `plugin_facts.rs` | `for_each_entity_bridged_to`, `app_surface_consumers` |
 | Gated emissions (a class may gain content at query time) | `model/file_analysis/enrichment.rs` | `grep -n 'gated_emissions\|apply_gated_emissions' src/` — **landed**; a package with pending gated emissions is Open until its gate resolves |
 | Descendant fan-out | `children_index` via `GraphView` INHERITS_INV | reuse for "is this method overridden below me" |
-| The certificate (an input, not the verdict) | `index/closedness_store.rs` | `grep -n 'ClosednessCertificate' src/` |
 
 ## Non-goals — do NOT do these
 
@@ -97,7 +70,6 @@ into one type. Name yours distinctly and say why in the ADR.
   enumerates. `Node::Scope` is justified ONLY if the implementation
   genuinely needs lexical nodes — the expected outcome is that it does
   not. **Record the decision either way in the ADR.**
-- Do NOT merge with the closedness certificate (see above).
 
 ## Phase breakdown
 
@@ -211,8 +183,7 @@ can never pass" is wrong.
    gap in `gold-corpus/KNOWN-GAPS.md` is still open.
 4. Write `docs/adr/openness.md`: the verdict enum, the single
    `parents_of`-seam walk, what subsumed what, the `Node::Scope`
-   decision, the deliberate separation from the closedness certificate,
-   and the promotion results.
+   decision, and the promotion results.
 
 ## Language-pack beat
 
@@ -283,12 +254,6 @@ Where that bites, measured:
    pure over (class, analysis, index generation), so a per-pass memo is
    sound and is the difference between "one walk" and "one walk per
    reference".
-3. **Consult the closedness certificate before walking.** It already
-   exists, it is byte-bounded (`ClosednessStore`, 8 MiB default), and
-   its whole purpose is to answer "was this class's ancestry fully
-   enumerable" without a decode. A class that fails to certify is
-   `UnresolvedAncestor` — Open — with no walk at all. This turns the
-   expensive case into the *cheap* case, which is the right way round.
 4. **Measure on the right corpus.** Not `crm`. FHEM for the monoculture
    shape and Koha (3,554 files, the only corpus hitting DBIC and Mojo
    plugin paths together — minutes per round) for the normal shape.
@@ -307,10 +272,6 @@ Where that bites, measured:
 - `parents_of` stays the single ancestor-enumeration seam.
 - The CandidateSet stays the one resolution entry point — Phase C
   reuses its answers, never a parallel resolve.
-- The closedness certificate stays a performance instrument whose
-  staleness costs a validation, never a wrong answer. If this epic
-  makes a diagnostic depend on it for *correctness*, the design is
-  wrong.
 - Always-on `undef-deref` at exact parity in every audit re-run.
 - Every count that goes UP in the audit gets a per-site triage note in
   the PR.

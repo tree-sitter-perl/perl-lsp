@@ -1841,7 +1841,9 @@ sub k {
 /// `new Form::Thing(1)` inside a class with its own `new`, under a bare
 /// `use`: Perl reads a method call where `Form::Thing` is a package, which
 /// only the index knows, and the call `new(Form::Thing(1))` where a `use`
-/// exported a sub named like the class.
+/// exported a sub named like the class. `Page::new` blesses into its own
+/// package, so the call reading shows as a `Page`: `bless {}, shift` would
+/// bless into what `Gizmo(3)` returns.
 #[test]
 fn an_indirect_site_only_the_index_reads_takes_the_reading_it_decides() {
     let src = r#"
@@ -1852,7 +1854,7 @@ sub new {
     $form->set_input(2);
     my $gadget = new Gizmo(3);
     $gadget->set_input(4);
-    return bless {}, shift;
+    return bless {}, __PACKAGE__;
 }
 1;
 "#;

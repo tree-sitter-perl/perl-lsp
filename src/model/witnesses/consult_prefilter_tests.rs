@@ -26,13 +26,9 @@ struct RowsSay(bool);
 
 impl CrossFileLookup for RowsSay {
     crate::model::file_analysis::lookup_defaults!(
+        stored_rows,
         identity,
         resolution_epoch,
-        class_is_bridged_to,
-        surface_fingerprint_of,
-        closedness_certificate,
-        store_closedness_certificate,
-        conclusions_for,
         callable_ends,
         callable_never_completes,
         member_ends,

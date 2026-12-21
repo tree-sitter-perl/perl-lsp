@@ -512,71 +512,31 @@ pub trait CrossFileLookup {
     /// nothing to invalidate.
     fn resolution_epoch(&self) -> u64;
 
-    /// Does ANY file bridge plugin-synthesized entities onto `class`?
-    ///
-    /// The guard on every conclusion form that encodes "everything before the
-    /// bridge arm answered None" — trusted absence and `Link`. The live ladder
-    /// is local → primary → parents → bridges, so a baked `Value`/`ReturnOf`
-    /// came from an arm that beats bridges in every world and needs no guard;
-    /// the other two are exactly the set that could be contradicted by a
-    /// bridged answer they never saw.
-    ///
-    /// Asked HERE rather than baked, and that is the whole point. A bake-time
-    /// "no file bridges to C" is a negative GLOBAL fact stored in a map whose
-    /// invalidation covers the derivation code and the file's own stamp —
-    /// foreign registry state is covered by neither, by design. A newly indexed
-    /// file that starts bridging to C would change nothing about the consumer,
-    /// no re-bake would fire, and the stale map would durably skip the bridged
-    /// answer. Asking the index at trust time is self-healing in both
-    /// directions with no invalidation machinery at all.
-    ///
-    /// Defaults to `true` — the conservative answer. An index that cannot say
-    /// makes its callers decode rather than trust, which is slow and never
-    /// wrong.
-    fn class_is_bridged_to(&self, _class: &str) -> bool;
 
-    /// The surface fingerprint the freshness index currently records for
-    /// `path`, if any.
-    ///
-    /// The per-provider half of a closedness certificate's validity key
-    /// (`model/witnesses/closedness.rs`). `None` means the index cannot vouch
-    /// for this path — never recorded, or an impl with no freshness engine —
-    /// and the caller declines to certify. Defaulted for the same reason
-    /// `conclusions_for` is: an index without one simply never certifies,
-    /// which is the fail-open direction.
-    fn surface_fingerprint_of(&self, _path: &std::path::Path) -> Option<u64>;
 
-    /// This class's cached closedness certificate, if one was minted and is
-    /// still resident. `None` means "mint it if you want one" — never "this
-    /// class is not closed".
-    fn closedness_certificate(
+
+
+    /// The row `path`'s file keeps for `key` (`solver::stored`), while the
+    /// file is the one it was solved from: a row of any other state of the
+    /// file reads absent. Absent means solve the key, never "no answer".
+    fn stored_row(
         &self,
-        _class: &str,
-    ) -> Option<std::sync::Arc<crate::model::witnesses::ClosednessCertificate>>;
-
-    /// Remember a freshly minted certificate. Defaulted to a no-op: an impl
-    /// with nowhere to put it re-mints, which costs a walk the consult had
-    /// already paid for.
-    fn store_closedness_certificate(
+        path: &std::path::Path,
+        stamp: u64,
+        key: &crate::model::witnesses::solver::stored::StoredKey,
+    ) -> Option<std::sync::Arc<crate::model::witnesses::solver::stored::StoredRow>>;
+    /// Whether this ask is the one to solve `key` for `path`'s file: true
+    /// once per key while it is being solved, so other asks read the file
+    /// meanwhile instead of solving it again.
+    fn reserve_stored_row(&self, path: &std::path::Path, stamp: u64, key: &crate::model::witnesses::solver::stored::StoredKey) -> bool;
+    /// Keep the row a reserved ask solved, stamped with the file it came from.
+    fn record_stored_row(
         &self,
-        _class: &str,
-        _cert: std::sync::Arc<crate::model::witnesses::ClosednessCertificate>,
+        path: &std::path::Path,
+        stamp: u64,
+        key: &crate::model::witnesses::solver::stored::StoredKey,
+        row: crate::model::witnesses::solver::stored::StoredRow,
     );
-
-    /// This file's baked conclusions, if the store has them at the reader's
-    /// pinned generation.
-    ///
-    /// `None` means NOT BAKED — the caller decodes, exactly as before this
-    /// layer existed. It emphatically does not mean "no answer": that is what
-    /// a key being absent from a returned map means, and conflating the two
-    /// turns an unbaked file into a file that concludes nothing.
-    ///
-    /// Defaulted so an index with no store (tests, pack languages) is
-    /// unaffected and simply keeps decoding.
-    fn conclusions_for(
-        &self,
-        _path: &std::path::Path,
-    ) -> Option<std::sync::Arc<crate::model::witnesses::ConclusionMap>>;
     /// How a call to a callable named `name` defined in another indexed
     /// file ends, from what each declaring file alone says: `None` when
     /// none is known not to come back or to write its arguments (the top).
@@ -1002,38 +962,25 @@ macro_rules! lookup_defaults {
             0
         }
     };
-    (@one class_is_bridged_to) => {
-        fn class_is_bridged_to(&self, _class: &str) -> bool {
-            true
-        }
-    };
-    (@one surface_fingerprint_of) => {
-        fn surface_fingerprint_of(&self, _path: &std::path::Path) -> Option<u64> {
-            None
-        }
-    };
-    (@one closedness_certificate) => {
-        fn closedness_certificate(
-            &self,
-            _class: &str,
-        ) -> Option<std::sync::Arc<$crate::model::witnesses::ClosednessCertificate>> {
-            None
-        }
-    };
-    (@one store_closedness_certificate) => {
-        fn store_closedness_certificate(
-            &self,
-            _class: &str,
-            _cert: std::sync::Arc<$crate::model::witnesses::ClosednessCertificate>,
-        ) {
-        }
-    };
-    (@one conclusions_for) => {
-        fn conclusions_for(
+    (@one stored_rows) => {
+        fn stored_row(
             &self,
             _path: &std::path::Path,
-        ) -> Option<std::sync::Arc<$crate::model::witnesses::ConclusionMap>> {
+        _stamp: u64,
+            _key: &$crate::model::witnesses::solver::stored::StoredKey,
+        ) -> Option<std::sync::Arc<$crate::model::witnesses::solver::stored::StoredRow>> {
             None
+        }
+        fn reserve_stored_row(&self, _path: &std::path::Path, _stamp: u64, _key: &$crate::model::witnesses::solver::stored::StoredKey) -> bool {
+            false
+        }
+        fn record_stored_row(
+            &self,
+            _path: &std::path::Path,
+        _stamp: u64,
+            _key: &$crate::model::witnesses::solver::stored::StoredKey,
+            _row: $crate::model::witnesses::solver::stored::StoredRow,
+        ) {
         }
     };
     (@one callable_ends) => {
@@ -1778,33 +1725,26 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         candidate_defining_sub_in_package,
         parents_cached,
     );
-    // Facts about a file or a class, the same whoever asks. A certificate
-    // is checked against the reader's own view (`is_valid`), so one minted
-    // through a scope holds for any reader that sees the same providers.
-    fn class_is_bridged_to(&self, class: &str) -> bool {
-        self.inner.class_is_bridged_to(class)
-    }
-    fn surface_fingerprint_of(&self, path: &std::path::Path) -> Option<u64> {
-        self.inner.surface_fingerprint_of(path)
-    }
-    fn closedness_certificate(
-        &self,
-        class: &str,
-    ) -> Option<std::sync::Arc<crate::model::witnesses::ClosednessCertificate>> {
-        self.inner.closedness_certificate(class)
-    }
-    fn store_closedness_certificate(
-        &self,
-        class: &str,
-        cert: std::sync::Arc<crate::model::witnesses::ClosednessCertificate>,
-    ) {
-        self.inner.store_closedness_certificate(class, cert)
-    }
-    fn conclusions_for(
+    // Facts about a file, the same whoever asks.
+    fn stored_row(
         &self,
         path: &std::path::Path,
-    ) -> Option<std::sync::Arc<crate::model::witnesses::ConclusionMap>> {
-        self.inner.conclusions_for(path)
+        stamp: u64,
+        key: &crate::model::witnesses::solver::stored::StoredKey,
+    ) -> Option<std::sync::Arc<crate::model::witnesses::solver::stored::StoredRow>> {
+        self.inner.stored_row(path, stamp, key)
+    }
+    fn reserve_stored_row(&self, path: &std::path::Path, stamp: u64, key: &crate::model::witnesses::solver::stored::StoredKey) -> bool {
+        self.inner.reserve_stored_row(path, stamp, key)
+    }
+    fn record_stored_row(
+        &self,
+        path: &std::path::Path,
+        stamp: u64,
+        key: &crate::model::witnesses::solver::stored::StoredKey,
+        row: crate::model::witnesses::solver::stored::StoredRow,
+    ) {
+        self.inner.record_stored_row(path, stamp, key, row)
     }
     fn complete_module_names(&self, prefix: &str) -> Vec<(String, Option<FileRole>)> {
         self.inner.complete_module_names(prefix)

@@ -53,8 +53,8 @@ move on to Phases C/D. Do not leave it dormant for a third time.
    clone.
 4. `docs/adr/return-expr.md` — `ReturnExpr` variants; `UnionOnArgs`
    dispatching on `arity_hint` is the pattern Part 5a copies.
-5. `docs/adr/conclusion-layer.md` — new witness shapes must be
-   representable (or honestly `Open`) in a conclusion bake, or every
+5. `docs/adr/stored-equations.md` — new witness shapes must be
+   storable (or honestly refused, `Unstorable`) in a key's system, or every
    cross-file consult of them falls back to a full decode.
 6. `docs/prompt-long-distance.md` — A4 v2 already landed cross-file
    slot-read narrowing; Part 1 must NOT rebuild it.
@@ -262,12 +262,11 @@ regression is a warm-start regression for every user.
 **2. Part 2's chase is a graph walk with a cycle risk.**
 The `$a`/`$b` mutual-splice case is in the acceptance criteria for a
 reason. Use the existing `QueryState` visited set — do not add a second
-one. And note the interaction with the conclusion layer: a splice edge
-whose source is cross-file residualizes as a `Link`, which is the
-representable case; a splice that cannot be represented bakes as
-`Open`, which costs a full decode at every consult. `OpenReason`'s
-own tally exists to measure exactly this — check the bake's open-reason
-distribution before and after (`docs/adr/conclusion-layer.md`).
+one. And note the interaction with stored equations: a splice edge whose
+source is cross-file stays an `Ask` unknown, which is storable; a splice
+that names the file's own bag is refused (`stored.refused.*`), which costs
+a full decode at every consult. Check the refusal counts before and after
+(`docs/adr/stored-equations.md`).
 
 **3. Completion payload is a measured, previously-regressed axis.**
 `prompt-scale-validation-hitlist.md` Tier 1 #4: completion at 138k

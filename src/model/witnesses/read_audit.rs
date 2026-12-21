@@ -1,6 +1,6 @@
 //! `PERL_LSP_READ_AUDIT=1`: the check that every binder an answer turned on
-//! is in its recorded reads (`ChaseTrace::reads`), which the memo and the
-//! conclusion layer take on trust. A debug tool: off, nothing here runs.
+//! is in its recorded reads (`ChaseTrace::reads`), which the memo takes on
+//! trust. A debug tool: off, nothing here runs.
 //! The index it probes is not its own: every fold-memo answer is filed by
 //! the binders it recorded reading (`registry::ReadKeyed`), and with
 //! `PERL_LSP_READ_ARGS` on (the default) a miss is served from it.

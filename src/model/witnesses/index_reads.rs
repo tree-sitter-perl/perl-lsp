@@ -20,6 +20,9 @@ use crate::util::canonical_path::CanonicalPath;
 enum Reach<'a> {
     Live(&'a dyn CrossFileLookup),
     Withheld,
+    /// Withheld, and each exit is held as an unknown of the answer's
+    /// system: a question the reader's own index answers (`holds_exits`).
+    Residual,
     Absent,
 }
 
@@ -38,6 +41,18 @@ impl<'a> IndexReads<'a> {
     /// An index that holds nothing and logs every question: the bake's.
     pub fn withheld() -> Self {
         Self { reach: Reach::Withheld, log: Default::default() }
+    }
+
+    /// An index that holds nothing, under which each exit of the chase is
+    /// held as a question (`AuxOp::Ask`) the reader answers with its own
+    /// index: what a dependency's stored answer leaves open.
+    pub fn residual() -> Self {
+        Self { reach: Reach::Residual, log: Default::default() }
+    }
+
+    /// Is each exit held as a question rather than left unanswered?
+    pub fn holds_exits(&self) -> bool {
+        matches!(self.reach, Reach::Residual)
     }
 
     /// The index, read through this handle; `None` only when no index is in
@@ -139,11 +154,6 @@ impl CrossFileLookup for IndexReads<'_> {
             i.prefetch_refs(paths)
         }
     }
-    fn store_closedness_certificate(&self, class: &str, cert: Arc<crate::model::witnesses::ClosednessCertificate>) {
-        if let Some(i) = self.inner() {
-            i.store_closedness_certificate(class, cert)
-        }
-    }
     fn remember_sweep_consult(
         &self,
         path: &std::path::Path,
@@ -157,12 +167,27 @@ impl CrossFileLookup for IndexReads<'_> {
         }
     }
 
-    // A file already in hand: the question that found it logged its exit.
-    fn surface_fingerprint_of(&self, path: &std::path::Path) -> Option<u64> {
-        self.inner().and_then(|i| i.surface_fingerprint_of(path))
+    fn stored_row(
+        &self,
+        path: &std::path::Path,
+        stamp: u64,
+        key: &crate::model::witnesses::solver::stored::StoredKey,
+    ) -> Option<Arc<crate::model::witnesses::solver::stored::StoredRow>> {
+        self.inner().and_then(|i| i.stored_row(path, stamp, key))
     }
-    fn conclusions_for(&self, path: &std::path::Path) -> Option<Arc<crate::model::witnesses::ConclusionMap>> {
-        self.inner().and_then(|i| i.conclusions_for(path))
+    fn reserve_stored_row(&self, path: &std::path::Path, stamp: u64, key: &crate::model::witnesses::solver::stored::StoredKey) -> bool {
+        self.inner().is_some_and(|i| i.reserve_stored_row(path, stamp, key))
+    }
+    fn record_stored_row(
+        &self,
+        path: &std::path::Path,
+        stamp: u64,
+        key: &crate::model::witnesses::solver::stored::StoredKey,
+        row: crate::model::witnesses::solver::stored::StoredRow,
+    ) {
+        if let Some(i) = self.inner() {
+            i.record_stored_row(path, stamp, key, row)
+        }
     }
     fn bag_present(&self, cached: &Arc<CachedModule>) -> Arc<FileAnalysis> {
         self.inner().map_or_else(|| cached.analysis.clone(), |i| i.bag_present(cached))
@@ -199,15 +224,6 @@ impl CrossFileLookup for IndexReads<'_> {
         self.inner().and_then(|i| i.cached_by_path(path))
     }
 
-    // What the index holds under a class or module name.
-    fn class_is_bridged_to(&self, class: &str) -> bool {
-        self.named(class);
-        self.inner().is_some_and(|i| i.class_is_bridged_to(class))
-    }
-    fn closedness_certificate(&self, class: &str) -> Option<Arc<crate::model::witnesses::ClosednessCertificate>> {
-        self.named(class);
-        self.inner().and_then(|i| i.closedness_certificate(class))
-    }
     fn member_ends(&self, class: &str, name: &str) -> MemberEnds {
         self.named(class);
         self.inner().map_or(MemberEnds::Unknown, |i| i.member_ends(class, name))

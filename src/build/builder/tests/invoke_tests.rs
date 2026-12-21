@@ -259,7 +259,7 @@ fn a_parameter_with_no_call_site_answers_as_before() {
         (returns, reads)
     };
     let with = probe(&fa);
-    for tag in ["arg_window", "bless_class", "signature_param"] {
+    for tag in ["arg_window", "signature_param"] {
         assert!(fa.witnesses.remove_by_source_tag(tag) > 0, "{tag}");
     }
     assert_eq!(with, probe(&fa));

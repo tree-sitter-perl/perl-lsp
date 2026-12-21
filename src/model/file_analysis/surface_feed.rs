@@ -139,6 +139,7 @@ impl FileAnalysis {
             degraded: _degraded,
             use_map_pins: _use_map_pins, // sessional memo of a projection over the tables above
             base_witness_count: _base_witness_count,
+            equations_stamp: _equations_stamp, // stamps stored rows; the deps' surface carries its own
             instance: _instance, // sessional copy identity, not content
 
             // ---- Derived indices, rebuilt from the tables above.

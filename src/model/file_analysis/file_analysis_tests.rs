@@ -2825,7 +2825,8 @@ fn ref_of_an_unblessed_value_stays_a_string() {
 #[test]
 fn a_bless_into_a_string_that_names_no_class_builds_no_string() {
     // `ref $obj` of a plain parameter spells a class no one has named yet:
-    // the blessed value is unknown, never the string. A string that does
+    // the blessed value is an object of a class nothing names (`unknown`),
+    // never the string. A string that does
     // name one (`ref` of a value held here, or of the argument a call
     // passes) still builds that class.
     let fa = build_fa_from_source(
@@ -2836,11 +2837,11 @@ fn a_bless_into_a_string_that_names_no_class_builds_no_string() {
          my $c2 = copy_of(Cart->new);\nmy $c3 = copy_of();\n1;\n",
     );
     let at = |var: &str| fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row: 8, column: 0 }), None);
-    assert_eq!(fa.sub_return_type_at_arity("copy_of", None), None);
-    assert_eq!(fa.sub_return_type_at_arity("kind_of", None), None);
+    assert_eq!(fa.sub_return_type_at_arity("copy_of", None), Some(InferredType::Unknown));
+    assert_eq!(fa.sub_return_type_at_arity("kind_of", None), Some(InferredType::Unknown));
     assert_eq!(fa.sub_return_type_at_arity("twin", None), Some(InferredType::ClassName("Cart".into())));
     assert_eq!(at("$c2"), Some(InferredType::ClassName("Cart".into())), "the call's argument names the class");
-    assert_eq!(at("$c3"), None, "a call that passes nothing names no class");
+    assert_eq!(at("$c3"), Some(InferredType::Unknown), "a call that passes nothing names no class");
 }
 
 #[test]
@@ -4120,18 +4121,16 @@ fn returned_variable_keys_are_the_subs() {
     assert_eq!(keys("tail"), ["a", "b"]);
 }
 
-/// A scope answers a fact about a file or a class with its index's answer:
-/// another file's stored conclusions, its fingerprint. It
-/// answered for the index before, so a query through a scope never used a
-/// stored answer and decoded instead.
+/// A scope answers a fact about a file with its index's answer: another
+/// file's stored system for a key. A scope that answered for the index would
+/// never use a stored answer and would decode instead.
 #[test]
 fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     use std::sync::Arc;
     struct Holds;
     impl CrossFileLookup for Holds {
         crate::model::file_analysis::lookup_defaults!(
-            identity, resolution_epoch, closedness_certificate,
-            store_closedness_certificate, callable_ends, callable_never_completes, member_ends, get_cached_scoped,
+            identity, resolution_epoch, callable_ends, callable_never_completes, member_ends, get_cached_scoped,
             def_candidates, leaf_def_candidates, module_member_target, visible_def_candidates,
             visible_def_candidates_widening, candidate_defining_sub,
             candidate_defining_sub_in_package, bag_present, enriched_present, serves_enriched,
@@ -4143,17 +4142,24 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
             for_each_entity_bridged_to_named, for_each_handler_bridged_to,
             direct_specializations_of, includers_of, visible_defs_with_prefix, defs_with_prefix,
         );
-        fn class_is_bridged_to(&self, _class: &str) -> bool {
-            false
-        }
-        fn surface_fingerprint_of(&self, _path: &std::path::Path) -> Option<u64> {
-            Some(9)
-        }
-        fn conclusions_for(
+        fn stored_row(
             &self,
             _path: &std::path::Path,
-        ) -> Option<Arc<crate::model::witnesses::ConclusionMap>> {
-            Some(Arc::new(crate::model::witnesses::ConclusionMap::default()))
+            stamp: u64,
+            _key: &crate::model::witnesses::solver::stored::StoredKey,
+        ) -> Option<Arc<crate::model::witnesses::solver::stored::StoredRow>> {
+            (stamp == 9).then(|| Arc::new(crate::model::witnesses::solver::stored::StoredRow::Nothing))
+        }
+        fn reserve_stored_row(&self, _path: &std::path::Path, _stamp: u64, _key: &crate::model::witnesses::solver::stored::StoredKey) -> bool {
+            false
+        }
+        fn record_stored_row(
+            &self,
+            _path: &std::path::Path,
+            _stamp: u64,
+            _key: &crate::model::witnesses::solver::stored::StoredKey,
+            _row: crate::model::witnesses::solver::stored::StoredRow,
+        ) {
         }
         fn complete_module_names(&self, _prefix: &str) -> Vec<(String, Option<FileRole>)> {
             vec![("Shop::Cart".into(), Some(FileRole::Dependency))]
@@ -4194,9 +4200,15 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     let fa = build_fa_from_source("package Shop::Order;\nsub total { $_[0]->{cart}->total }\n");
     let scope = ScopedLookup::for_origin(&Holds, &fa, None, PackVisibility::Host);
     let other = std::path::Path::new("/lib/Shop/Cart.pm");
-    assert!(scope.conclusions_for(other).is_some(), "another file's stored answers");
-    assert_eq!(scope.surface_fingerprint_of(other), Some(9));
-    assert!(!scope.class_is_bridged_to("Shop::Cart"));
+    let key = crate::model::witnesses::solver::stored::StoredKey {
+        key: crate::model::witnesses::ConclusionKey::returns_of("Shop::Cart", "total"),
+        receiver: true,
+        nargs: 0,
+        lists_from: None,
+        arity: None,
+        demand: None,
+    };
+    assert!(scope.stored_row(other, 9, &key).is_some(), "another file's stored system");
     assert_eq!(scope.complete_module_names("Shop"), vec![("Shop::Cart".to_string(), Some(FileRole::Dependency))]);
 }
 

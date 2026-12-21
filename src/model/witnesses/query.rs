@@ -79,7 +79,7 @@ pub fn query_sub_return_type(
     let ctx = context?;
     let ask = super::registry::FreeAsk::Returns { constructs: None };
     let mut state = QueryState::new();
-    let t = reg.free_name_cross_file(ctx, &[sub_name], &ask, arity_hint, super::reducers::Handed { demand: None, forwarded: false }, receiver, &[], &mut state);
+    let t = reg.free_name_cross_file(ctx, &[sub_name], &ask, arity_hint, super::reducers::Handed { demand: None, forwarded: false }, receiver, &super::reducers::PassedArgs::default(), &mut state);
     state.answer_type(t, &crate::model::file_analysis::Unordered, "FreeName")
 }
 

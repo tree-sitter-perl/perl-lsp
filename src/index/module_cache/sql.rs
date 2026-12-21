@@ -150,12 +150,6 @@ registry! {
             name TEXT PRIMARY KEY,
             doc  TEXT NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS conclusions (
-            path       TEXT NOT NULL,
-            generation INTEGER NOT NULL,
-            map        BLOB NOT NULL,
-            PRIMARY KEY (path, generation)
-        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS stubs (
             path TEXT PRIMARY KEY,
             stub BLOB NOT NULL
@@ -186,8 +180,8 @@ registry! {
     SHAPE_HELD => NoScratch, "SELECT name_id, file_id FROM held LIMIT 1";
     SHAPE_REFS_DROPPED_COLUMN => Unplanned("shape probe that must FAIL to prepare on the current schema"),
         "SELECT qual_kind FROM refs LIMIT 1";
-    SHAPE_CONCLUSIONS => NoScratch,
-        "SELECT source_fingerprint, flush_generation FROM conclusions LIMIT 1";
+    SHAPE_STORED_ROWS => NoScratch,
+        "SELECT source_fingerprint, row FROM stored_systems LIMIT 1";
     ROWS_REBUILD => Unplanned("DDL batch, once per row-format change"),
         "DROP TABLE IF EXISTS refs;
          DROP TABLE IF EXISTS held;
@@ -231,27 +225,21 @@ registry! {
          CREATE INDEX idx_syms_key ON syms(key_id);
          CREATE INDEX idx_syms_file_name ON syms(file_id, name_id, container_id);
          CREATE INDEX idx_syms_file_key ON syms(file_id, key_id, container_id);";
-    CONCLUSIONS_REBUILD => Unplanned("DDL batch, once per conclusion-row format change"),
-        "DROP TABLE IF EXISTS conclusions;
-         CREATE TABLE conclusions (
+    CONCLUSIONS_DROP => Unplanned("DDL, once per writer open: the retired conclusions lane"),
+        "DROP TABLE IF EXISTS conclusions;";
+    STORED_ROWS_REBUILD => Unplanned("DDL batch, once per stored-row format change"),
+        "DROP TABLE IF EXISTS stored_systems;
+         CREATE TABLE stored_systems (
             path               TEXT NOT NULL,
-            generation         INTEGER NOT NULL,
-            map                BLOB NOT NULL,
+            key                BLOB NOT NULL,
             source_fingerprint INTEGER NOT NULL,
-            flush_generation   INTEGER NOT NULL,
-            PRIMARY KEY (path, generation)
+            row                BLOB NOT NULL,
+            PRIMARY KEY (path, key)
          ) WITHOUT ROWID;";
     MODULES_ADD_DEPS_STAMP => Unplanned("DDL, in-place migration once per writer open"),
         "ALTER TABLE modules ADD COLUMN deps_stamp INTEGER NOT NULL DEFAULT 0;";
     MODULES_ADD_BAG => Unplanned("DDL, in-place migration once per writer open"),
         "ALTER TABLE modules ADD COLUMN bag BLOB;";
-    CONCLUSIONS_CREATE_LEGACY => Unplanned("DDL, in-place migration once per writer open"),
-        "CREATE TABLE IF NOT EXISTS conclusions (
-            path       TEXT NOT NULL,
-            generation INTEGER NOT NULL,
-            map        BLOB NOT NULL,
-            PRIMARY KEY (path, generation)
-        ) WITHOUT ROWID;";
     MODULES_DROP => Unplanned("DDL, once per schema-version change"),
         "DROP TABLE IF EXISTS modules;";
     MODULES_CREATE => Unplanned("DDL batch, once per schema-version change"),
@@ -273,7 +261,6 @@ registry! {
         "DELETE FROM refs; DELETE FROM syms; DELETE FROM held; DELETE FROM files; DELETE FROM strings; \
          DELETE FROM stubs; DELETE FROM surfaces;";
     MODULES_CLEAR => NoScratch, "DELETE FROM modules";
-    CONCLUSIONS_CLEAR => NoScratch, "DELETE FROM conclusions";
     BUILTINS_CLEAR => NoScratch, "DELETE FROM builtins";
     BUILTINS_INSERT => NoScratch, "INSERT INTO builtins (name, doc) VALUES (?1, ?2)";
     BUILTINS_ALL => NoScratch, "SELECT name, doc FROM builtins";
@@ -321,7 +308,7 @@ registry! {
                 m.deps_stamp, s.stub, length(m.analysis) \
          FROM modules m LEFT JOIN stubs s ON s.path = m.path WHERE m.source = 'workspace'";
 
-    // ---- stubs, surfaces, conclusions ----
+    // ---- stubs, surfaces, stored systems ----
     STUBS_CLEAR => NoScratch, "DELETE FROM stubs";
     STUB_DELETE => NoScratch, "DELETE FROM stubs WHERE path = ?1";
     STUB_SAVE => NoScratch, "INSERT OR REPLACE INTO stubs (path, stub) VALUES (?1, ?2)";
@@ -340,43 +327,19 @@ registry! {
     DEPENDENCY_MAP_DELETE => NoScratch, "DELETE FROM dependency_maps WHERE root = ?1";
     SURFACE_LOAD => NoScratch,
         "SELECT surface FROM surfaces WHERE path = ?1 AND version = ?2";
-    /// The newest row at or below the pinned generation; the `(path,
-    /// generation)` key serves the ORDER BY.
-    CONCLUSIONS_LOAD => NoScratch,
-        "SELECT map, source_fingerprint, flush_generation FROM conclusions \
-         WHERE path = ?1 AND generation <= ?2 \
-         ORDER BY generation DESC LIMIT 1";
-    CONCLUSIONS_SAVE => NoScratch,
-        "INSERT OR REPLACE INTO conclusions \
-         (path, generation, map, source_fingerprint, flush_generation) \
-         VALUES (?1, ?2, ?3, ?4, ?5)";
-    CONCLUSIONS_DELETE_PATH => NoScratch, "DELETE FROM conclusions WHERE path = ?1";
-    CONCLUSIONS_PRUNE => Scratch("once per flush round, after the publish: a DELETE whose WHERE reads its own table collects the doomed keys first"),
-        "DELETE FROM conclusions WHERE generation < ?1 AND generation < (
-             SELECT MAX(c2.generation) FROM conclusions c2
-             WHERE c2.path = conclusions.path AND c2.generation <= ?1
-         )";
-    /// `?4`: whether a dependency row is baked (`PERL_LSP_EAGER_DEPS`); a
-    /// dependency otherwise keeps its equations and is owed no map.
-    REPAIR_FRONTIER => NoScratch,
+    STORED_ROWS_LOAD => NoScratch,
+        "SELECT source_fingerprint, row FROM stored_systems WHERE path = ?1 AND key = ?2";
+    STORED_ROWS_SAVE => NoScratch,
+        "INSERT OR REPLACE INTO stored_systems (path, key, source_fingerprint, row) VALUES (?1, ?2, ?3, ?4)";
+    STORED_ROWS_CLEAR => NoScratch, "DELETE FROM stored_systems";
+    STORED_ROWS_DELETE_PATH => NoScratch, "DELETE FROM stored_systems WHERE path = ?1";
+    /// `?1` the extract version, `?2` the surface version.
+    SURFACE_REPAIR_FRONTIER => NoScratch,
         "SELECT DISTINCT m.path FROM modules m \
          WHERE m.analysis IS NOT NULL AND m.extract_version = ?1 \
-           AND ((NOT EXISTS ( \
-                 SELECT 1 FROM conclusions c \
-                 WHERE c.path = m.path AND c.generation <= ?2 \
-               ) AND (m.source <> 'dependency' OR ?4)) \
-             OR NOT EXISTS ( \
-                 SELECT 1 FROM surfaces s \
-                 WHERE s.path = m.path AND s.version = ?3 \
-               ))";
-    /// Same bind list as `REPAIR_FRONTIER`; `?2` (the generation) does not
-    /// participate in a surface-only selection.
-    REPAIR_FRONTIER_SURFACES => NoScratch,
-        "SELECT DISTINCT m.path FROM modules m \
-         WHERE m.analysis IS NOT NULL AND m.extract_version = ?1 AND ?2 = ?2 AND ?4 = ?4 \
            AND NOT EXISTS ( \
                  SELECT 1 FROM surfaces s \
-                 WHERE s.path = m.path AND s.version = ?3 \
+                 WHERE s.path = m.path AND s.version = ?2 \
                )";
 
     // ---- the relational row store ----

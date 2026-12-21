@@ -132,10 +132,10 @@ pub fn index_workspace_with_index(
         );
         // Beside the plugin gate, and for the same reason: a cached artifact
         // that describes a derivation we no longer run. This one clears
-        // conclusions only — the blobs stay, because the repair is a re-bake.
-        let _ = module_cache::validate_conclusion_fingerprint(
+        // stored systems only — the blobs stay, and each key is solved again.
+        let _ = module_cache::validate_derivation_fingerprint(
             conn,
-            module_cache::conclusion_fingerprint(),
+            module_cache::derivation_fingerprint(),
         );
     }
     // Persistence and eviction are independent: blobs + rows are written
