@@ -1067,10 +1067,10 @@ fn value_hop_chases_the_field_subject_and_method_hop_the_package_symbol() {
                 name: "v".into(),
                 lookup: crate::model::witnesses::Lookup::Receiver,
                 constructs: false,
-                aspect: crate::model::witnesses::MemberAspect::Returns,
             },
             receiver: Some(var("$s")),
             args: Some(Vec::new()),
+            demand: None,
         },
     );
     let reg = ReducerRegistry::with_defaults();

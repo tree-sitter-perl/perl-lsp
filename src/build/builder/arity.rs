@@ -3,66 +3,6 @@
 
 use super::*;
 
-/// Inspect the `return_expression`'s parent. If it's a
-/// `postfix_conditional_expression` with `@_` as the condition, we
-/// look at the connector keyword (`if` vs `unless`) to decide. If
-/// it's a bare expression_statement, this is a default branch.
-///
-/// The condition classifies through `classify_arity_condition`, the same
-/// as an `if (COND) { return X }` arm: `return X unless @_;` → Zero,
-/// `return X if @_;` → AtLeast(1), a bare `return X;` → Default.
-pub(super) fn classify_arity_branch<'t>(
-    syn: &crate::cst::SyntaxForest<'t>,
-    return_node: tree_sitter::Node<'t>,
-    source: &[u8],
-) -> Option<ArityBranch> {
-    let Some(parent) = syn.parent(return_node) else { return None };
-    match parent.kind_of() {
-        Kind::ExpressionStatement => classify_bare_return_or_if_arm(syn, parent, source),
-        Kind::PostfixConditionalExpression => {
-            let cond = parent.field(Field::Condition)?;
-            let keyword = connector_keyword_between(return_node, cond, source)?;
-            classify_arity_condition(cond, source, &keyword)
-        }
-        _ => None,
-    }
-}
-
-/// `expression_statement` parent → either a bare `return X` at sub
-/// body level (Default), OR inside an `if (@_ == N) { return X }` arm
-/// where the conditional_statement's condition is an arity test (Exact).
-pub(super) fn classify_bare_return_or_if_arm<'t>(
-    syn: &crate::cst::SyntaxForest<'t>,
-    expr_stmt: tree_sitter::Node<'t>,
-    source: &[u8],
-) -> Option<ArityBranch> {
-    let Some(block) = syn.parent(expr_stmt) else { return None };
-    if !block.is(Kind::Block) {
-        return None;
-    }
-    let Some(outer) = syn.parent(block) else { return None };
-    match outer.kind_of() {
-        Kind::SubroutineDeclarationStatement
-        | Kind::MethodDeclarationStatement
-        | Kind::AnonymousSubroutineExpression => Some(ArityBranch::Default),
-        Kind::ConditionalStatement => {
-            // `if (condition) { return X }` — classify by condition.
-            // Arity-gated condition → Zero / Exact. Anything else
-            // (regular boolean predicate) is still a contributor to
-            // the default return shape: the arm runs whenever the
-            // condition holds, regardless of arity. Classify as
-            // Default so `emit_arity_return_witnesses` folds it into
-            // the union's `Any` arm.
-            // `unless (COND) { return X }` fires when COND fails, so the
-            // statement's own keyword decides, as for the postfix form.
-            let lead = super::control::branch_chain(source, outer).into_iter().next()?;
-            let keyword = if lead.enter { "if" } else { "unless" };
-            classify_arity_condition(lead.cond?, source, keyword).or(Some(ArityBranch::Default))
-        }
-        _ => None,
-    }
-}
-
 /// Classify an arity condition node. `keyword` is "if" or "unless".
 pub(super) fn classify_arity_condition(
     cond: tree_sitter::Node,

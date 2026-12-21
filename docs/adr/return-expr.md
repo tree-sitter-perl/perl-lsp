@@ -242,6 +242,35 @@ states, exactly as before.
   `Passed { from: None }` at a write to `@_` or a `local @_`, and a
   slurpy parameter is a `Passed` slice, never a consumer branch.
 
+## Demand
+
+A call carries the demand its caller puts on it (`CallDemand`: list,
+scalar or void), read off the construct that holds it
+(`Builder::call_demand`): a list assignment's right side, a call's
+arguments and an anonymous list are list; a scalar assignment, a
+condition, an operand and an invocant are scalar; a statement that is not
+the callable's last is void. A `return`, or a last statement, hands the
+call its own caller's demand (`SiteDemand::Caller`): a tail call forwards
+the demand it was asked under, and forwarding is not a read, so only a
+callee whose answer turns on it makes the caller binder-dependent.
+
+A return arm runs under the demands the conditions in force at it leave
+(`Builder::conditions_in_force`, read off `queries/perl/ctl.scm`):
+`wantarray` holding is list, failing is scalar or void; `defined
+wantarray` is list or scalar. An early `return … unless wantarray` leaves
+list holding below it. A returned choice whose test is the demand, or
+whose arms read otherwise as one value, is two arms. The arm also states
+what it gives where one value is asked (`ScalarReads`): an array is its
+count, a slice or a list its last value. Both ride the arm as
+`WitnessPayload::Demanded`; the registry opens it under the query's
+demand (`open_demanded`), dropping an arm that does not run under it. A
+query with no demand reads every arm, so it answers their join. The demand
+set is closed: there is one arm type, and a demand the set lacks is no arm.
+
+Arity guards read the same conditions (`Builder::arity_branch_at`): the
+innermost one in force that tests the argument count, so an early
+`return X unless @_;` guards the rest of the body as `AtLeast(1)`.
+
 ## Trade-offs
 
 **Cycle-guard cost.** Widening the cycle key to include the
@@ -268,7 +297,7 @@ lazily.
 ## Where this is going
 
 The receiver-relative shape is open under `ArgGuard`. New guard
-kinds (type-of-arg dispatch, truthiness, `wantarray` context)
+kinds (type-of-arg dispatch, truthiness)
 become new variants — `ReturnExprReducer` already handles the
 union evaluation. Effects on `Operator` (`Promise<X>`,
 `Try<X>`) compose by wrapping the inner evaluator. The

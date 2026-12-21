@@ -328,6 +328,13 @@ pub fn builtin_kind(name: &str) -> Option<BuiltinKind> {
     row(name).map(|r| r.1)
 }
 
+/// Whether the builtin `name` reports the demand its caller's caller puts
+/// on the callable it runs in (`wantarray`: true in list, false in scalar,
+/// undef in void).
+pub fn reports_call_demand(name: &str) -> bool {
+    name == "wantarray"
+}
+
 /// Where Perl keeps one of its own variables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VariableHome {
