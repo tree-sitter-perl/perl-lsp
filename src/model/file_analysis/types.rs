@@ -26,6 +26,14 @@ impl crate::solver::value::Kinds for EngineKinds {
     fn is_free(name: u32) -> bool {
         crate::model::witnesses::solver::engine::is_free(name)
     }
+
+    fn engine() -> &'static dyn crate::solver::graph::EngineRules {
+        &crate::model::file_analysis::SOLVER_RULES
+    }
+
+    fn with_value_stores<R>(f: impl FnOnce(&mut crate::solver::value::store::ValueStores<Self>) -> R) -> R {
+        crate::model::witnesses::registry::with_scope_held(f)
+    }
 }
 
 pub type InferredType = crate::solver::value::Value<EngineKinds>;

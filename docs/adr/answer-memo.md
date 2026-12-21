@@ -403,7 +403,12 @@ asker's budget.
   refusal is the question's, not the asker's: it is kept for the memo's
   generation (`lanes_refused`), so the lane is walked once whoever asks.
   Only a scope's memo files a lane, so with no scope open a cut frame
-  answers its asker's walk.
+  answers its asker's walk. Nor is a frame beneath a recurrence still open
+  above it asked again (`QueryState::beneath_a_recurrence`): its answer is
+  that path's on any lane, and a lane for each frame round the cycle walked
+  the cycle once per frame (`Tree::parse` cut at a third of its work: 768
+  frames on 51 lanes against 138 uncut). The recurrence's own frame is
+  asked again, and its lane walks the cycle once.
 
   A filed lane is read wherever its question is asked, inside a recursion
   too, where walking it in place would have met the cycle closing above
@@ -427,7 +432,11 @@ asker's budget.
   not paid for: a node it holds already, or a question it paid for under
   another top-level query (its own memo would serve the second ask), is
   skipped, while two nodes of one question under one origin are two walks
-  (a pass's rounds) and both count. A hit the asker cannot afford is walked
+  (a pass's rounds) and both count. Only a walk that answered its question
+  whole (`Walk::Whole`) pays the question: one inside a cycle, beneath a cut
+  or under the depth cap (`Walk::Assumed`) is kept only while its path is
+  open, so a cold walk asks the question again and a whole walk of it under
+  another origin is still charged. A hit the asker cannot afford is walked
   instead and stops where a cold walk stops. The charge is exact where a
   question's first walk answered each question once (SQL::Abstract::Tree,
   below) and an overcharge where that walk repeated one in a cycle:

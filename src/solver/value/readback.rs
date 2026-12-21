@@ -167,6 +167,10 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
     }
 
     fn slot(&self, s: Slot) -> Option<Value<K>> {
+        crate::util::stack::with_stack_headroom(|| self.slot_node(s))
+    }
+
+    fn slot_node(&self, s: Slot) -> Option<Value<K>> {
         let n = s.n as usize;
         if self.w.cyclic[n] {
             let t = self.w.slot(s, None);
@@ -209,7 +213,12 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
             }
             Arm::Seq { form, slots, rest, suffix } => {
                 let held = slots.iter().map(|s| self.held(*s)).collect::<Option<Vec<_>>>()?;
-                Value::Sequence(Seq::from_wire_parts(Shared::new(held), (*rest > 0).then_some((*rest, *suffix)), ListForm::try_from(*form).ok()?))
+                let seq = Seq::from_wire_parts(Shared::new(held), (*rest > 0).then_some((*rest, *suffix)), ListForm::try_from(*form).ok()?);
+                // the engine's canonical spelling of an untyped list ref
+                match seq.is_any_array() {
+                    true => Value::ArrayRef,
+                    false => Value::Sequence(seq),
+                }
             }
             // `minimised` opens every location to its cell's arms
             Arm::Loc { hash, .. } => match hash {

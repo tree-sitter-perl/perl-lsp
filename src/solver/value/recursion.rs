@@ -628,6 +628,12 @@ impl<K: Kinds> Default for Pairs<K> {
     }
 }
 
+/// A skeleton join is under way on this thread: the values its joins meet
+/// hold the graph's node placeholders (`placeholder_value`).
+pub(super) fn in_skeleton_join<K: Kinds>() -> bool {
+    with_pairs::<K, _>(|pairs| pairs.borrow().is_some())
+}
+
 fn with_pairs<K: Kinds, R>(f: impl FnOnce(&std::cell::RefCell<Option<Vec<Pair<K>>>>) -> R) -> R {
     f(&crate::solver::value::thread_scratch::<Pairs<K>>().0)
 }

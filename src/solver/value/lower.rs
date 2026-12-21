@@ -235,11 +235,14 @@ impl<'a, K: Kinds> Keyer<'a, K> {
 pub struct LowerMemo<K: Kinds> {
     slots: HashMap<(usize, Vec<N>), (SharedSeq<K>, Vec<Slot>)>,
     keys: HashMap<(usize, Vec<N>), (SharedKeys<K>, Vec<(String, Slot)>)>,
+    /// The cells a named recursion's defs were laid into, with their names
+    /// (a value read back names its recursions by them).
+    pub(super) names: Vec<(N, super::DefName<K>)>,
 }
 
 impl<K: Kinds> Default for LowerMemo<K> {
     fn default() -> Self {
-        LowerMemo { slots: HashMap::default(), keys: HashMap::default() }
+        LowerMemo { slots: HashMap::default(), keys: HashMap::default(), names: Vec::new() }
     }
 }
 
@@ -354,15 +357,29 @@ impl<'s, K: Kinds> Lower<'s, K> {
                 let holes: Vec<N> = defs.iter().map(|_| self.store.hole()).collect();
                 for (i, d) in defs.iter().enumerate() {
                     let n = self.closed_in(d, &holes);
-                    self.store.fill_hole(holes[i], n);
+                    self.store.fill_value_hole(holes[i], n);
                 }
                 self.store.seal(start);
+                for (i, &h) in holes.iter().enumerate() {
+                    if let Some(name) = r.name_of(i as u32) {
+                        let cell = self.store.resolve(h);
+                        self.memo.names.push((cell, name.clone()));
+                    }
+                }
                 match holes.get(r.root() as usize) {
                     Some(&h) => self.store.resolve(h),
                     None => self.store.bottom,
                 }
             }
-            I::RecVar(i) => env.get(i.get() as usize).copied().unwrap_or(self.store.unknown),
+            // a def's back-reference read outside its recursion names nothing
+            // the store holds: the value is not closed
+            I::RecVar(i) => match env.get(i.get() as usize) {
+                Some(&n) => n,
+                None => {
+                    self.refused = true;
+                    self.store.unknown
+                }
+            },
             t => match unit_name(t) {
                 Some(u) => self.store.atom(u),
                 None => match opaque_text(t) {
@@ -387,8 +404,14 @@ impl<'s, K: Kinds> Lower<'s, K> {
         if let Some((_, s)) = self.memo.slots.get(&key) {
             return s.clone();
         }
+        let refused = std::mem::replace(&mut self.refused, false);
         let s: Vec<Slot> = list.iter().map(|h| self.slot(h, env)).collect();
-        self.memo.slots.insert(key, (list.clone(), s.clone()));
+        // a list that named something the store does not hold is no
+        // lowering a later join may take whole
+        if !self.refused {
+            self.memo.slots.insert(key, (list.clone(), s.clone()));
+        }
+        self.refused |= refused;
         s
     }
 
@@ -397,6 +420,7 @@ impl<'s, K: Kinds> Lower<'s, K> {
         if let Some((_, s)) = self.memo.keys.get(&key) {
             return s.clone();
         }
+        let refused = std::mem::replace(&mut self.refused, false);
         let s: Vec<(String, Slot)> = list
             .iter()
             .map(|(k, h)| {
@@ -407,7 +431,10 @@ impl<'s, K: Kinds> Lower<'s, K> {
                 (k.clone(), s)
             })
             .collect();
-        self.memo.keys.insert(key, (list.clone(), s.clone()));
+        if !self.refused {
+            self.memo.keys.insert(key, (list.clone(), s.clone()));
+        }
+        self.refused |= refused;
         s
     }
 }
@@ -416,19 +443,29 @@ impl<'s, K: Kinds> Lower<'s, K> {
 /// slots and back-references, a shared list counted wherever it stands.
 /// Linear in the value as held: a shared list is sized once.
 pub fn printed_size<K: Kinds>(t: &Value<K>) -> usize {
-    fn go<K: Kinds>(t: &Value<K>, lists: &mut HashMap<usize, usize>) -> usize {
-        with_stack_headroom(|| go_node(t, lists))
+    sized(t, true)
+}
+
+/// Nodes `t` holds, a list it shares counted once: what lowering it lays
+/// and reading it back reads.
+pub fn held_size<K: Kinds>(t: &Value<K>) -> usize {
+    sized(t, false)
+}
+
+fn sized<K: Kinds>(t: &Value<K>, as_tree: bool) -> usize {
+    fn go<K: Kinds>(t: &Value<K>, lists: &mut HashMap<usize, usize>, tree: bool) -> usize {
+        with_stack_headroom(|| go_node(t, lists, tree))
     }
-    fn go_node<K: Kinds>(t: &Value<K>, lists: &mut HashMap<usize, usize>) -> usize {
+    fn go_node<K: Kinds>(t: &Value<K>, lists: &mut HashMap<usize, usize>, tree: bool) -> usize {
         use Value as I;
         let held = |h: &Held<K>, lists: &mut HashMap<usize, usize>| {
             let (hoped, t) = held_parts(h);
-            usize::from(hoped) + go(t, lists)
+            usize::from(hoped).saturating_add(go(t, lists, tree))
         };
-        1 + match t {
+        1usize.saturating_add(match t {
             I::HashWithKeys { keys, rest, .. } => {
                 let ks = match lists.get(&keys.addr()) {
-                    Some(n) => *n,
+                    Some(n) => if tree { *n } else { 0 },
                     None => {
                         let n: usize = keys.iter().filter_map(|(_, h)| h.as_ref()).map(|h| held(h, lists)).fold(0, usize::saturating_add);
                         lists.insert(keys.addr(), n);
@@ -438,27 +475,27 @@ pub fn printed_size<K: Kinds>(t: &Value<K>) -> usize {
                 ks.saturating_add(rest.as_ref().map_or(0, |r| held(&r.key, lists).saturating_add(held(&r.value, lists))))
             }
             I::Sequence(s) => match lists.get(&s.slots().addr()) {
-                Some(n) => *n,
+                Some(n) => if tree { *n } else { 0 },
                 None => {
                     let n = s.slots().iter().map(|h| held(h, lists)).fold(0, usize::saturating_add);
                     lists.insert(s.slots().addr(), n);
                     n
                 }
             },
-            I::Optional(x) | I::Hopefully(x) | I::Open(x) => go(x, lists),
-            I::Union(arms) => arms.iter().map(|a| go(a, lists)).fold(0, usize::saturating_add),
+            I::Optional(x) | I::Hopefully(x) | I::Open(x) => go(x, lists, tree),
+            I::Union(arms) => arms.iter().map(|a| go(a, lists, tree)).fold(0, usize::saturating_add),
             I::Rec(r) => match lists.get(&r.defs().addr()) {
-                Some(n) => *n,
+                Some(n) => if tree { *n } else { 0 },
                 None => {
-                    let n = r.defs().iter().map(|d| go(d, lists)).fold(0, usize::saturating_add);
+                    let n = r.defs().iter().map(|d| go(d, lists, tree)).fold(0, usize::saturating_add);
                     lists.insert(r.defs().addr(), n);
                     n
                 }
             },
             _ => 0,
-        }
+        })
     }
-    go(t, &mut HashMap::default())
+    go(t, &mut HashMap::default(), as_tree)
 }
 
 /// A sequence's layout as the solver reads one: past its slots is exact.
