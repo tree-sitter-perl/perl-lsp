@@ -1305,6 +1305,11 @@ pub enum ProjectionStep {
     /// (Python's `for k in d`): a list's element, a map's key. Kept at the
     /// END for bincode variant-index stability (bump `EXTRACT_VERSION`).
     ElementOrKey,
+    /// The values a spread entry of a literal gives (`[*xs, 1]`,
+    /// `[...$xs]`): a collection read as a list of its values, spliced in
+    /// where it stands. Kept at the END for bincode variant-index stability
+    /// (bump `EXTRACT_VERSION`).
+    Splice,
 }
 
 /// A sub's return type as a **deferred computation**, not a value:

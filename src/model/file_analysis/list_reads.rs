@@ -272,6 +272,25 @@ impl InferredType {
 }
 
 impl InferredType {
+    /// The values a spread gives where it stands in a literal: a list's
+    /// slots as written, a map's values at no known position, any other
+    /// value (a class a protocol iterates) values nothing counts.
+    pub fn splice(&self, order: &dyn TypeOrder) -> InferredType {
+        let values = |rest: Vec<InferredType>| {
+            let one = join_all(&rest, order).unwrap_or(InferredType::Unknown);
+            InferredType::Sequence(Seq::new(Vec::new(), vec![Held::new(one)], Vec::new(), ListForm::Values))
+        };
+        match self.without_hope() {
+            InferredType::Sequence(seq) => {
+                let mut seq = seq.clone();
+                seq.form = ListForm::Values;
+                InferredType::Sequence(seq)
+            }
+            InferredType::HashWithKeys { .. } => values(self.any_element(order).into_iter().collect()),
+            _ => values(Vec::new()),
+        }
+    }
+
     /// What a pass of a loop binds where a map iterates its keys: a map's
     /// key, any other container's element.
     pub fn any_entry(&self, order: &dyn TypeOrder) -> Option<InferredType> {

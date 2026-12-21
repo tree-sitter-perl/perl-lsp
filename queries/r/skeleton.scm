@@ -72,13 +72,42 @@
 (integer) @expr.lit.number
 (null) @expr.lit.null
 
-; ---- keyed shapes: list(a = 1, b = 2) / data.frame(age = ..., ...) ----
-; Named arguments of a shape constructor are the keys. Which callees
-; construct a $-accessible value is the predicate's; the driver groups
-; @shape.key by the enclosing @expr.shape span.
-(call
+; ---- keyed shapes: list(a = 1, 2) / data.frame(age = ..., ...) ----
+; One match per argument of a shape constructor: a named argument keys its
+; value, a positional one is an element. Which callees construct a
+; $-accessible value is the predicate's.
+((call
+  function: (identifier) @_ctor
+  arguments: (arguments)) @expr.shape.map
+ (#any-of? @_ctor "list" "data.frame" "tibble"))
+((call
   function: (identifier) @_ctor
   arguments: (arguments
     (argument
-      name: (identifier) @shape.key))
-  (#any-of? @_ctor "list" "data.frame" "tibble")) @expr.shape
+      name: (identifier) @shape.key
+      value: (_) @shape.value))) @expr.shape.map
+ (#any-of? @_ctor "list" "data.frame" "tibble"))
+((call
+  function: (identifier) @_ctor
+  arguments: (arguments
+    (argument
+      !name
+      value: (_) @shape.element))) @expr.shape.map
+ (#any-of? @_ctor "list" "data.frame" "tibble"))
+
+; TODO(r-vector-literals): `c(...)` concatenates, so each entry splices
+; (a scalar is a length-one vector, `c(xs, 4)` flattens xs). Owner: the
+; array-types stack's operations layer, with concatenation; until then a
+; `c(...)` is untyped.
+
+; ---- subscript reads: `x$k` and `x[["k"]]` key, `x[[1]]` counts from one ----
+(extract_operator
+  lhs: (_) @drill.base
+  operator: "$"
+  rhs: (identifier) @drill.key) @expr.drill
+(subset2
+  function: (_) @drill.base
+  arguments: (arguments . (argument value: (string content: (string_content) @drill.key)) .)) @expr.drill
+(subset2
+  function: (_) @drill.base
+  arguments: (arguments . (argument value: [(float) (integer)] @drill.ordinal) .)) @expr.drill

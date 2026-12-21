@@ -377,6 +377,30 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 ));
             }
         }
+        Capture::Expr(ExprCap::Drill) => {
+            // A subscript read edges to its collection with the step its
+            // literal key or index names; anything else drills nothing.
+            use crate::model::witnesses::ProjectionStep;
+            let part = |cap: DrillCap| ad.in_match(e.match_id, Capture::Drill(cap));
+            let step = if let Some(k) = part(DrillCap::Key) {
+                Some(ProjectionStep::HashKey(k.text.clone()))
+            } else if let Some(i) = part(DrillCap::Index) {
+                i.text.trim().parse::<i32>().ok().map(ProjectionStep::ArrayIndex)
+            } else {
+                part(DrillCap::Ordinal)
+                    .and_then(|i| i.text.trim().parse::<i32>().ok())
+                    .filter(|&n| n >= 1)
+                    .map(|n| ProjectionStep::ArrayIndex(n - 1))
+            };
+            if let (Some(step), Some(base)) = (step, part(DrillCap::Base)) {
+                out.witnesses.push(skeleton_witness(
+                    WitnessAttachment::Expr(e.span()),
+                    "skeleton-drill",
+                    WitnessPayload::Projected { base: WitnessAttachment::Expr(base.span()), step },
+                    e.span(),
+                ));
+            }
+        }
         Capture::Expr(ExprCap::Wrapper) => {
             // A wrapper's value is its content's: an edge, so a source or
             // receiver written in parens reads what it wraps.
@@ -453,40 +477,125 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     }
 }
 
-/// Keyed shapes → `HashWithKeys` witnesses. The document captures
-/// `@expr.shape` only on a constructor call, so every span is one; its keys
-/// are the `@shape.key`s of every match that tagged that node a shape.
-pub(super) fn emit_keyed_shapes(st: &mut ExtractState) {
+/// Container literals → `Composite` witnesses over their entries' own
+/// `Expr` edges, so a literal costs one edge per entry and no type until it
+/// is read. Each match on a `@expr.shape` node is one entry; a value one
+/// match keys and another doesn't is keyed.
+pub(super) fn emit_shapes(st: &mut ExtractState) {
+    use crate::model::witnesses::{Composite, ProjectionStep};
     let ad = st.adorned;
-    let shape = Capture::Expr(ExprCap::Shape);
+    let keys_positions = st.pack.lattice.holds(crate::model::file_analysis::Subsumption::ListIntoMap);
     let mut seen = std::collections::HashSet::new();
     for e in ad.events() {
-        if e.cap != shape || !seen.insert(e.site) {
+        let Capture::Expr(ExprCap::Shape(kind)) = e.cap else { continue };
+        if !seen.insert(e.site) {
             continue;
         }
-        let mut key_ixs: Vec<usize> = ad
-            .on(e)
-            .filter(|s| s.cap == shape)
-            .flat_map(|s| ad.of_match_ixs(s.match_id))
-            .filter(|&k| ad.events()[k].cap == Capture::Shape(ShapeCap::Key))
-            .collect();
-        key_ixs.sort_unstable();
-        key_ixs.dedup();
-        let mut keys: Vec<(String, Option<crate::model::file_analysis::Held>)> =
-            key_ixs.iter().map(|&k| (ad.events()[k].text.clone(), None)).collect();
-        keys.dedup_by(|a, b| a.0 == b.0);
+        // (start of the entry, entry)
+        let mut entries: Vec<(Point, Entry)> = Vec::new();
+        let mut keyed: HashMap<crate::cst::NodeId, String> = HashMap::new();
+        for mid in ad.on(e).filter(|s| matches!(s.cap, Capture::Expr(ExprCap::Shape(_)))).map(|s| s.match_id) {
+            let part = |cap: ShapeCap| ad.in_match(mid, Capture::Shape(cap));
+            let value = part(ShapeCap::Value);
+            let entry = if let Some(el) = part(ShapeCap::Element) {
+                Entry::Element(el.span())
+            } else if let (Some(sp), Some(v)) = (part(ShapeCap::Spread), value) {
+                Entry::Spread(sp.span(), v.span())
+            } else if let (Some(_), Some(_)) = (part(ShapeCap::Merge), value) {
+                Entry::Merge
+            } else if let Some(v) = value {
+                if let Some(k) = part(ShapeCap::Key) {
+                    keyed.insert(v.site, k.text.clone());
+                }
+                Entry::Value(v.site, v.span())
+            } else {
+                continue;
+            };
+            let at = match &entry {
+                Entry::Element(s) | Entry::Value(_, s) => s.start,
+                Entry::Spread(s, _) => s.start,
+                Entry::Merge => part(ShapeCap::Merge).map_or(e.span().start, |m| m.span().start),
+            };
+            entries.push((at, entry));
+        }
+        entries.sort_by_key(|(at, _)| *at);
+        entries.dedup_by(|a, b| a.1 == b.1);
         let span = e.span();
-        st.out.witnesses.push(skeleton_witness(
-            WitnessAttachment::Expr(span),
-            "skeleton-shape",
-            WitnessPayload::InferredType(InferredType::HashWithKeys {
-                keys: crate::model::file_analysis::SharedKeys::new(keys),
-                rest: None,
+        let expr = |s: Span| WitnessAttachment::Expr(s);
+        let any_keyed = entries.iter().any(|(_, en)| matches!(en, Entry::Value(..) | Entry::Merge));
+        let payload = if entries.is_empty() {
+            WitnessPayload::InferredType(match kind {
+                ShapeKind::List => InferredType::ArrayRef,
+                ShapeKind::Map => InferredType::HashRef,
+            })
+        } else if !any_keyed {
+            let parts = entries
+                .iter()
+                .map(|(_, en)| match en {
+                    Entry::Element(s) => expr(*s),
+                    Entry::Spread(outer, inner) => {
+                        st.out.witnesses.push(skeleton_witness(
+                            expr(*outer),
+                            "skeleton-shape",
+                            WitnessPayload::Projected { base: expr(*inner), step: ProjectionStep::Splice },
+                            *outer,
+                        ));
+                        expr(*outer)
+                    }
+                    Entry::Value(..) | Entry::Merge => unreachable!("a keyed entry makes a map"),
+                })
+                .collect();
+            WitnessPayload::Composite(Box::new(Composite::Array(parts)))
+        } else {
+            // A positional entry is keyed by the next index where a list is
+            // a map (PHP: one past the greatest integer key so far);
+            // elsewhere the keys it leaves out open the shape.
+            let mut keys: Vec<(String, WitnessAttachment)> = Vec::new();
+            let mut open = false;
+            let mut next: i64 = 0;
+            for (_, en) in &entries {
+                match en {
+                    Entry::Value(site, v) => match keyed.get(site) {
+                        Some(k) => {
+                            if let Ok(n) = k.parse::<i64>() {
+                                next = next.max(n + 1);
+                            }
+                            keys.push((k.clone(), expr(*v)));
+                        }
+                        None => open = true,
+                    },
+                    Entry::Element(s) if keys_positions => {
+                        keys.push((next.to_string(), expr(*s)));
+                        next += 1;
+                    }
+                    Entry::Element(_) | Entry::Spread(..) | Entry::Merge => open = true,
+                }
+            }
+            // A key written twice holds its last value.
+            let mut last: Vec<(String, WitnessAttachment)> = Vec::new();
+            for (k, v) in keys {
+                last.retain(|(seen, _)| *seen != k);
+                last.push((k, v));
+            }
+            WitnessPayload::Composite(Box::new(Composite::Hash {
+                keys: last,
+                open,
                 form: crate::model::file_analysis::ListForm::Ref,
-            }),
-            span,
-        ));
+            }))
+        };
+        st.out.witnesses.push(skeleton_witness(expr(span), "skeleton-shape", payload, span));
     }
+}
+
+/// One entry of a container literal.
+#[derive(Debug, PartialEq)]
+enum Entry {
+    Element(Span),
+    /// A value (its node and span), keyed where a match names its key.
+    Value(crate::cst::NodeId, Span),
+    /// The spread node and the collection it spreads.
+    Spread(Span, Span),
+    Merge,
 }
 
 /// Join flow captures into value-flow edges, then lower the edges to
