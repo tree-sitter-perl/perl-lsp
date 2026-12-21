@@ -274,6 +274,17 @@ impl InferredType {
     }
 }
 
+impl InferredType {
+    /// What a pass of a loop binds where a map iterates its keys: a map's
+    /// key, any other container's element.
+    pub fn any_entry(&self, order: &dyn TypeOrder) -> Option<InferredType> {
+        match self.without_hope() {
+            InferredType::HashWithKeys { .. } | InferredType::HashRef => self.any_key(order),
+            _ => self.any_element(order),
+        }
+    }
+}
+
 /// The containers a declaration states (`ArrayRef[Int]`, `list[int]`,
 /// `tuple[int, str]`, `dict[str, int]`, `Dict[a => Int]`).
 impl InferredType {

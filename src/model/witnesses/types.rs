@@ -1301,6 +1301,10 @@ pub enum ProjectionStep {
     /// (`my ($a, @rest) = f()`). Kept at the END for bincode variant-index
     /// stability (bump `EXTRACT_VERSION`).
     Tail(u32),
+    /// What one pass of a loop binds where iterating a map gives its keys
+    /// (Python's `for k in d`): a list's element, a map's key. Kept at the
+    /// END for bincode variant-index stability (bump `EXTRACT_VERSION`).
+    ElementOrKey,
 }
 
 /// A sub's return type as a **deferred computation**, not a value:

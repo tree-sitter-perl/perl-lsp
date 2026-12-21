@@ -28,6 +28,12 @@
   ["<-" "="]
   rhs: (_) @flow.source) @def.assigned @flow.assign
 
+; A loop variable is a variable of the function it runs in: each pass
+; rebinds it to an element of what the loop iterates.
+(for_statement
+  variable: (identifier) @def.assigned.name @flow.rebind
+  sequence: (_) @flow.element) @def.assigned @flow.assign
+
 (parameter
   name: (identifier) @def.var.name) @def.var
 
