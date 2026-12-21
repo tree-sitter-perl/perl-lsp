@@ -139,6 +139,10 @@ impl EngineRules for SolverRules {
         value_of(v)?.class_name().map(str::to_string)
     }
 
+    fn is_placeholder(&self, v: &OpaqueValue) -> bool {
+        value_of(v).is_some_and(InferredType::is_pending)
+    }
+
     fn names_class(&self, v: &OpaqueValue) -> Option<String> {
         match value_of(v)? {
             InferredType::RefTagOf { names: Some(c), .. } => c.class_name().map(str::to_string),

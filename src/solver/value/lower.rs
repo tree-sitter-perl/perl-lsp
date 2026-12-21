@@ -235,11 +235,14 @@ impl<'a, K: Kinds> Keyer<'a, K> {
 pub struct LowerMemo<K: Kinds> {
     slots: HashMap<(usize, Vec<N>), (SharedSeq<K>, Vec<Slot>)>,
     keys: HashMap<(usize, Vec<N>), (SharedKeys<K>, Vec<(String, Slot)>)>,
+    /// The cells a named recursion's defs were laid into, with their names
+    /// (a value read back names its recursions by them).
+    pub(super) names: Vec<(N, super::DefName<K>)>,
 }
 
 impl<K: Kinds> Default for LowerMemo<K> {
     fn default() -> Self {
-        LowerMemo { slots: HashMap::default(), keys: HashMap::default() }
+        LowerMemo { slots: HashMap::default(), keys: HashMap::default(), names: Vec::new() }
     }
 }
 
@@ -354,9 +357,15 @@ impl<'s, K: Kinds> Lower<'s, K> {
                 let holes: Vec<N> = defs.iter().map(|_| self.store.hole()).collect();
                 for (i, d) in defs.iter().enumerate() {
                     let n = self.closed_in(d, &holes);
-                    self.store.fill_hole(holes[i], n);
+                    self.store.fill_value_hole(holes[i], n);
                 }
                 self.store.seal(start);
+                for (i, &h) in holes.iter().enumerate() {
+                    if let Some(name) = r.name_of(i as u32) {
+                        let cell = self.store.resolve(h);
+                        self.memo.names.push((cell, name.clone()));
+                    }
+                }
                 match holes.get(r.root() as usize) {
                     Some(&h) => self.store.resolve(h),
                     None => self.store.bottom,
@@ -423,9 +432,9 @@ pub fn printed_size<K: Kinds>(t: &Value<K>) -> usize {
         use Value as I;
         let held = |h: &Held<K>, lists: &mut HashMap<usize, usize>| {
             let (hoped, t) = held_parts(h);
-            usize::from(hoped) + go(t, lists)
+            usize::from(hoped).saturating_add(go(t, lists))
         };
-        1 + match t {
+        1usize.saturating_add(match t {
             I::HashWithKeys { keys, rest, .. } => {
                 let ks = match lists.get(&keys.addr()) {
                     Some(n) => *n,
@@ -456,7 +465,7 @@ pub fn printed_size<K: Kinds>(t: &Value<K>) -> usize {
                 }
             },
             _ => 0,
-        }
+        })
     }
     go(t, &mut HashMap::default())
 }

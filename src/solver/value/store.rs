@@ -83,7 +83,10 @@ impl<K: Kinds> ValueStore<K> {
         crate::util::ghost_stats::count("value_store.read_miss");
         self.store.cfg.print_budget = budget;
         let cut_before = self.store.stats.print_cut;
-        let v = self.store.read_back::<K>(&[n], &[None], None).pop().flatten();
+        let names = &self.memo.names;
+        let cell_tags: Vec<(N, u32)> = names.iter().enumerate().map(|(i, (c, _))| (*c, i as u32)).collect();
+        let name = |tags: &[u32]| tags.first().and_then(|t| names.get(*t as usize)).map(|(_, n)| n.clone());
+        let v = self.store.read_back::<K>(&[n], &[None], &cell_tags, Some(&name)).pop().flatten();
         if self.store.stats.print_cut > cut_before {
             return None;
         }
@@ -91,6 +94,84 @@ impl<K: Kinds> ValueStore<K> {
         self.read.insert(n, (v.clone(), printed));
         Some(v)
     }
+}
+
+/// A join's answer (`ValueStore::join`).
+pub enum Joined<K: Kinds> {
+    Value(Value<K>),
+    /// A value had no spelling.
+    Refused,
+    /// The answer prints past the budget.
+    Cut,
+    /// The asker's class order answers a pair otherwise than the one the
+    /// store joined by: its memos hold joins of another order.
+    Reordered,
+}
+
+impl<K: Kinds> ValueStore<K> {
+    /// The join of `values` under `order`, read back within `budget`
+    /// printed nodes. The classes the values name are ordered first
+    /// (`Core::order_classes`), so the store's join absorbs a class under
+    /// its ancestor as the order says.
+    pub fn join(&mut self, values: &[&Value<K>], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Joined<K> {
+        let mut classes: Vec<String> = Vec::new();
+        for v in values {
+            v.for_each_class_name(&mut |c| {
+                if !classes.iter().any(|x| x == c) {
+                    classes.push(c.to_string());
+                }
+            });
+        }
+        if classes.len() > 1 && !self.store.order_classes(&classes, &mut |x, y| order.isa(x, y)) {
+            return Joined::Reordered;
+        }
+        let mut lower = Lower::with_memo(&mut self.store, std::mem::take(&mut self.memo));
+        let ns: Vec<N> = values.iter().map(|v| lower.closed(v)).collect();
+        let refused = lower.refused;
+        self.memo = lower.into_memo();
+        if refused {
+            return Joined::Refused;
+        }
+        let n = self.store.join(&ns);
+        self.store.settle();
+        match self.read(n, budget) {
+            Some(Some(v)) => Joined::Value(v),
+            Some(None) => Joined::Value(Value::Never),
+            None => Joined::Cut,
+        }
+    }
+}
+
+/// The join of `values` in a store of its own, with every widening its
+/// rounds made (`Core::widen_log`): a memo would answer a join it held
+/// without widening again, so a trace never reads a shared store.
+pub fn join_traced<K: Kinds>(values: &[&Value<K>], order: &dyn crate::solver::order::TypeOrder) -> Option<(Value<K>, Vec<super::join::Widening<K>>)> {
+    use crate::solver::graph::{Val, Widened};
+    let cfg = SolveConfig { rules: crate::solver::graph::LangRules::of(order), ..SolveConfig::new(K::engine()) };
+    let mut vs = ValueStore::<K>::new(cfg);
+    vs.store.widen_log = Some(Vec::new());
+    let budget = values.iter().map(|v| printed_size(*v)).fold(crate::solver::graph::PRINT_BUDGET, usize::saturating_add);
+    let v = match vs.join(values, order, budget) {
+        Joined::Value(v) => v,
+        Joined::Refused | Joined::Cut | Joined::Reordered => return None,
+    };
+    let log = vs.store.widen_log.take().unwrap_or_default();
+    let mut read = |arms: Vec<crate::solver::graph::Arm>| -> Option<Vec<Value<K>>> {
+        arms.into_iter()
+            .map(|a| {
+                let n = vs.store.done(Val { arms: vec![a], ..Val::default() });
+                vs.read(n, usize::MAX).flatten()
+            })
+            .collect()
+    };
+    let mut steps = Vec::with_capacity(log.len());
+    for w in log {
+        steps.push(match w {
+            Widened::Top(arms) => super::join::Widening::Top { members: read(arms)? },
+            Widened::Seqs(arms, to) => super::join::Widening::Sequences { members: read(arms)?, to: read(vec![to])?.pop()? },
+        });
+    }
+    Some((v, steps))
 }
 
 /// What a value store's question charges its query: the nodes it was
@@ -117,6 +198,24 @@ impl<K: Kinds> Default for ValueStores<K> {
 impl<K: Kinds> ValueStores<K> {
     /// `f` on the store for `cfg`'s lattice. A store past
     /// `VALUE_STORE_BYTES` starts afresh.
+    /// The join of `values` under `order`, in the store for its lattice; a
+    /// store whose class order the asker contradicts starts afresh.
+    /// `None` where the store cannot hold or print the answer.
+    pub fn join(&mut self, values: &[&Value<K>], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Option<Value<K>> {
+        let cfg = SolveConfig { rules: crate::solver::graph::LangRules::of(order), ..SolveConfig::new(K::engine()) };
+        for _ in 0..2 {
+            match self.with(cfg.clone(), |store| store.join(values, order, budget)) {
+                Joined::Value(v) => return Some(v),
+                Joined::Refused | Joined::Cut => return None,
+                Joined::Reordered => {
+                    crate::util::ghost_stats::count("value_store.order_reset");
+                    self.by.remove(&(cfg.rules, cfg.width_cap));
+                }
+            }
+        }
+        None
+    }
+
     pub fn with<R>(&mut self, cfg: SolveConfig, f: impl FnOnce(&mut ValueStore<K>) -> R) -> R {
         let key = (cfg.rules, cfg.width_cap);
         let store = self.by.entry(key).or_insert_with(|| ValueStore::new(cfg));

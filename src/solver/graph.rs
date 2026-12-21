@@ -194,6 +194,9 @@ pub trait EngineRules: Sync {
     /// language takes a class's name for the class
     /// (`LangRules::class_name_is_class`).
     fn names_class(&self, v: &super::ty::OpaqueValue) -> Option<String>;
+    /// Whether the value stands for one still being solved (a pass's
+    /// value): it names a value to come, so it counts toward no width.
+    fn is_placeholder(&self, v: &super::ty::OpaqueValue) -> bool;
 }
 
 /// One object `EngineRules::new_object` builds.
@@ -249,6 +252,9 @@ impl EngineRules for NoRules {
     }
     fn names_class(&self, _: &super::ty::OpaqueValue) -> Option<String> {
         None
+    }
+    fn is_placeholder(&self, _: &super::ty::OpaqueValue) -> bool {
+        false
     }
 }
 
@@ -829,10 +835,17 @@ pub struct Core {
     /// grows, and only before a join meets both classes, so no memo entry
     /// was made under a different answer.
     isa: HashSet<(Name, Name)>,
+    /// The cells a closed recursion was laid into (`fill_value_hole`): a
+    /// closed value's cycle is a heap cycle, inhabited (`$n = { kids => [$n] }`),
+    /// where an equation's cycle is a least solution.
+    heap: HashSet<N>,
     /// Every pair of classes the holder has answered, either way.
     isa_asked: HashMap<(Name, Name), bool>,
     /// The class each opaque atom is an object of (`EngineRules::class_name`).
     opaque_class: HashMap<Name, Option<Name>>,
+    /// The atoms that stand for a value still being solved
+    /// (`EngineRules::is_placeholder`): no width counts them.
+    placeholders: HashSet<Name>,
     /// Every static write by its cell: what a `Below` of it lays.
     sites: HashMap<N, (N, Vec<Step>, N)>,
     below_memo: HashMap<Site, N>,
@@ -850,6 +863,9 @@ pub struct Core {
     keys: HashSet<String>,
     l0: usize,
     pub stats: Stats,
+    /// Where asked (`ValueStore::join_traced`): each widening a round made,
+    /// as its arms stood before.
+    pub widen_log: Option<Vec<Widened>>,
     pub bottom: N,
     pub never: N,
     pub top: N,
@@ -941,6 +957,10 @@ pub struct LangRules {
     /// A string naming a class joins into that class's objects
     /// (`Subsumption::ClassNameIsClass`).
     pub class_name_is_class: bool,
+    /// Lists of one form merge whatever their layouts (a loop head's
+    /// order, `TypeOrder::merges_lists`): two tuples of different lengths
+    /// are one list, not two arms.
+    pub merges_lists: bool,
 }
 
 impl LangRules {
@@ -951,21 +971,22 @@ impl LangRules {
             bool_into_numeric: order.holds(Subsumption::BoolIntoNumeric),
             list_into_map: order.holds(Subsumption::ListIntoMap),
             class_name_is_class: order.holds(Subsumption::ClassNameIsClass),
+            merges_lists: order.merges_lists(),
         }
     }
 
-    pub const PERL: LangRules = LangRules { bool_into_numeric: true, list_into_map: false, class_name_is_class: false };
+    pub const PERL: LangRules = LangRules { bool_into_numeric: true, list_into_map: false, class_name_is_class: false, merges_lists: false };
 
     /// The rules as the system document spells them (`ir::run_in` reads
     /// them back), so a memo keyed by the document keys by the rules too.
     pub fn to_json(self) -> serde_json::Value {
-        serde_json::json!({ "bool_into_numeric": self.bool_into_numeric, "list_into_map": self.list_into_map, "class_name_is_class": self.class_name_is_class })
+        serde_json::json!({ "bool_into_numeric": self.bool_into_numeric, "list_into_map": self.list_into_map, "class_name_is_class": self.class_name_is_class, "merges_lists": self.merges_lists })
     }
 
     /// The rules a document names; one that names none is Perl's.
     pub fn from_json(v: Option<&serde_json::Value>) -> LangRules {
         let flag = |k: &str, d: bool| v.and_then(|v| v.get(k)).and_then(|b| b.as_bool()).unwrap_or(d);
-        LangRules { bool_into_numeric: flag("bool_into_numeric", true), list_into_map: flag("list_into_map", false), class_name_is_class: flag("class_name_is_class", false) }
+        LangRules { bool_into_numeric: flag("bool_into_numeric", true), list_into_map: flag("list_into_map", false), class_name_is_class: flag("class_name_is_class", false), merges_lists: flag("merges_lists", false) }
     }
 }
 
@@ -988,9 +1009,17 @@ impl SolveConfig {
 
 /// Each list form counts once (its lists merge past the cap); every other arm
 /// counts itself. Past `width_cap` kinds a value is Top.
-fn kinds_of(arms: &[Arm]) -> usize {
+fn kinds_of(arms: &[Arm], placeholder: &dyn Fn(&Name) -> bool) -> usize {
     let forms = [0u8, 1].iter().filter(|f| arms.iter().any(|a| matches!(a, Arm::Seq { form, .. } if form == *f))).count();
-    forms + arms.iter().filter(|a| !matches!(a, Arm::Seq { .. })).count()
+    forms + arms.iter().filter(|a| !matches!(a, Arm::Seq { .. }) && !matches!(a, Arm::Atom(x) if placeholder(x))).count()
+}
+
+impl Core {
+    /// `kinds_of`, an atom standing for a value still being solved counted
+    /// as none.
+    fn kinds_of(&self, arms: &[Arm]) -> usize {
+        kinds_of(arms, &|x| self.placeholders.contains(x))
+    }
 }
 
 
@@ -1509,6 +1538,10 @@ impl Store {
     /// The value of `n` once everything made so far is settled (laws, `le`,
     /// the printer).
     pub fn force(&mut self, n: N) -> Val {
+        crate::util::stack::with_stack_headroom(|| self.force_node(n))
+    }
+
+    fn force_node(&mut self, n: N) -> Val {
         self.settle();
         self.core.val(&self.vals, n)
     }
@@ -1533,7 +1566,7 @@ impl Store {
         let j = self.join_vals(a, b);
         let x = self.core.push(Op::Const, j, true);
         let y = self.core.push(Op::Const, b.clone(), true);
-        let (_, cls, _) = self.minimised_now(&[x, y], false);
+        let (_, cls, _, _) = self.minimised_now(&[x, y], false, &[]);
         cls[0] == cls[1]
     }
 
@@ -1663,8 +1696,10 @@ impl Core {
             rec_memo: HashMap::default(),
             class_memo: HashMap::default(),
             isa: HashSet::default(),
+            heap: HashSet::default(),
             isa_asked: HashMap::default(),
             opaque_class: HashMap::default(),
+            placeholders: HashSet::default(),
             sites: HashMap::default(),
             below_memo: HashMap::default(),
             below_cap: None,
@@ -1673,6 +1708,7 @@ impl Core {
             keys: HashSet::default(),
             l0: 0,
             stats: Stats::default(),
+            widen_log: None,
             bottom: 0,
             never: 0,
             top: 0,
@@ -1811,12 +1847,50 @@ impl Core {
         self.frozen[hole as usize] = true;
     }
 
+    /// `fill_hole` for a closed value's recursion: its cells are a heap
+    /// cycle, inhabited however its slots read (`minimised`'s emptiness).
+    pub fn fill_value_hole(&mut self, hole: N, to: N) {
+        self.fill_hole(hole, to);
+        let to = self.resolve(hole);
+        if to != self.bottom {
+            self.heap.insert(to);
+        }
+    }
+
+    fn has_heap(&self) -> bool {
+        !self.heap.is_empty()
+    }
+
+    /// Whether `n` holds a closed recursion's cells: one of them, or a join
+    /// with one among its members (a join holds every member's values).
+    fn holds_heap_cycle(&self, n: N, seen: &mut HashSet<N>) -> bool {
+        let n = self.resolve(n);
+        if self.heap.contains(&n) {
+            return true;
+        }
+        if !seen.insert(n) {
+            return false;
+        }
+        match &self.ops[n as usize] {
+            Op::Join(ns) => ns.clone().into_iter().any(|m| self.holds_heap_cycle(m, seen)),
+            _ => false,
+        }
+    }
+
     /// After the holes made from `start` on are filled: every equation
     /// names cells, not holes, and every join's set is its leaves (the
     /// members that are not joins, through joins and aliases; a join met
     /// again adds nothing, `X = X | B` being `B`), one cell per set. Two ids
     /// then never stand for one set, which the rounds' `==` relies on.
     pub fn seal(&mut self, start: N) {
+        self.seal_cells(start);
+        // a closed recursion's cells as sealing left them
+        if !self.heap.is_empty() {
+            self.heap = std::mem::take(&mut self.heap).into_iter().map(|h| self.resolve(h)).collect();
+        }
+    }
+
+    fn seal_cells(&mut self, start: N) {
         let n = self.ops.len();
         let first_fresh = n - self.fresh.len();
         let mut walked = (n - start as usize) as u64;
@@ -2018,6 +2092,9 @@ impl Core {
         let name: Name = o.text.as_str().into();
         if v.as_ref().is_some_and(|v| self.cfg.engine.is_lazy(v)) {
             self.lazy.insert(name.clone());
+        }
+        if v.as_ref().is_some_and(|v| self.cfg.engine.is_placeholder(v)) {
+            self.placeholders.insert(name.clone());
         }
         self.opaque.insert(name, v);
     }
@@ -2381,6 +2458,10 @@ impl Core {
     }
 
     fn eval(&mut self, vals: &[Val], c: N) -> Val {
+        crate::util::stack::with_stack_headroom(|| self.eval_cell(vals, c))
+    }
+
+    fn eval_cell(&mut self, vals: &[Val], c: N) -> Val {
         self.stats.evals += 1;
         self.cell_evals[c as usize] += 1;
         let op = self.ops[c as usize].clone();
@@ -2995,12 +3076,19 @@ impl Core {
                 }
                 None
             }
+            // `HashRef` is the hash with no keys whose rest takes anything to
+            // anything: one value, two spellings (`Value::is_any_hash`)
+            (Hash { form: 0, keys, rest: Some((k, v)) }, Atom(x)) | (Atom(x), Hash { form: 0, keys, rest: Some((k, v)) })
+                if x == "HashRef" && keys.is_empty() && k.n == self.unknown && v.n == self.unknown =>
+            {
+                Some(Atom("HashRef".into()))
+            }
             // `HashRef` beside a shaped hash: the shape's keys stay readable,
             // the atom's part answers anything
             (Hash { .. }, Atom(_)) | (Atom(_), Hash { .. }) => None,
             (Seq { form: fa, .. }, Seq { form: fb, .. }) if fa != fb => None,
             (Seq { form, slots: sa, rest: ra, suffix: xa }, Seq { slots: sb, rest: rb, suffix: xb, .. }) => {
-                if *ra == 0 && *rb == 0 && sa.len() != sb.len() {
+                if *ra == 0 && *rb == 0 && sa.len() != sb.len() && !self.cfg.rules.merges_lists {
                     return None;
                 }
                 Some(self.merge_seqs(*form, &[(sa.clone(), *ra, *xa), (sb.clone(), *rb, *xb)]))
@@ -4578,7 +4666,7 @@ impl Core {
                         let holes: Vec<N> = defs.iter().map(|_| self.hole()).collect();
                         for (i, d) in defs.iter().enumerate() {
                             let n = self.from_ty_in(d, &holes);
-                            self.fill_hole(holes[i], n);
+                            self.fill_value_hole(holes[i], n);
                         }
                         self.seal(start);
                         self.rec_memo.insert(key, holes.clone());
@@ -4672,7 +4760,7 @@ impl Core {
                 let holes: Vec<N> = items.iter().map(|_| self.hole()).collect();
                 for (i, (d, dd)) in items.iter().enumerate() {
                     let n = self.wire_ty(d, &holes, w, *dd);
-                    self.fill_hole(holes[i], n);
+                    self.fill_value_hole(holes[i], n);
                 }
                 self.seal(start);
                 holes.get(x["root"].as_u64().unwrap_or(0) as usize).map(|&h| self.resolve(h)).unwrap_or(self.bottom)
@@ -4788,7 +4876,7 @@ impl Core {
         if v.arms.len() <= self.cfg.width_cap {
             return v;
         }
-        let kinds = kinds_of(&v.arms);
+        let kinds = self.kinds_of(&v.arms);
         let mut arms: Vec<Arm> = Vec::new();
         for form in [0u8, 1] {
             let seqs: Vec<(Vec<Slot>, u32, u32)> = v
@@ -4801,7 +4889,15 @@ impl Core {
                 .collect();
             if seqs.len() > self.cfg.width_cap {
                 self.stats.widened_seqs += 1;
-                arms.push(self.merge_seqs(form, &seqs));
+                let merged = self.merge_seqs(form, &seqs);
+                if let Some(log) = &mut self.widen_log {
+                    let members = seqs.iter().map(|(slots, rest, suffix)| Arm::Seq { form, slots: slots.clone(), rest: *rest, suffix: *suffix }).collect();
+                    let step = Widened::Seqs(members, merged.clone());
+                    if !log.contains(&step) {
+                        log.push(step);
+                    }
+                }
+                arms.push(merged);
             } else {
                 arms.extend(seqs.into_iter().map(|(slots, rest, suffix)| Arm::Seq { form, slots, rest, suffix }));
             }
@@ -4809,6 +4905,12 @@ impl Core {
         let others: Vec<Arm> = v.arms.iter().filter(|a| !matches!(a, Arm::Seq { .. })).cloned().collect();
         if kinds > self.cfg.width_cap {
             self.stats.widened_top += 1;
+            if let Some(log) = &mut self.widen_log {
+                let step = Widened::Top(v.arms.clone());
+                if !log.contains(&step) {
+                    log.push(step);
+                }
+            }
             return Val { open: true, abs: v.abs.without_undef(), arms: vec![], never: false, top: true };
         }
         arms.extend(others);
@@ -4833,7 +4935,7 @@ impl Store {
         let mut w = Writer::new(&rep, self.cfg.print_budget, &self.opaque);
         for (&c, tag) in cls.iter().zip(tags) {
             if let Some(x) = tag {
-                let t = w.tags.entry(c).or_default();
+                let t = w.tags.entry(w.base[c]).or_default();
                 if !t.contains(x) {
                     t.push(*x);
                     t.sort_unstable();
@@ -4863,17 +4965,30 @@ impl Store {
     /// them (`Ty::hope_outermost`, `Ty::engine_top`). A node met again is
     /// one value, its lists shared, so a shape held in many places is read
     /// once.
+    /// `cell_tags` tags the cells it names as `tags` tags the roots: a
+    /// recursion laid from a named one names its defs by them.
     pub fn read_back<K: super::value::Kinds>(
         &mut self,
         roots: &[N],
         tags: &[Option<u32>],
+        cell_tags: &[(N, u32)],
         names: Option<super::value::readback::DefNameOf<'_, K>>,
     ) -> Vec<Option<super::value::Value<K>>> {
-        let (rep, cls, never_roots) = self.minimised(roots, true);
+        let cells: Vec<N> = cell_tags.iter().map(|(n, _)| *n).collect();
+        let (rep, cls, never_roots, at) = self.minimised_with(roots, &cells);
         let mut w = Writer::new(&rep, self.cfg.print_budget, &self.opaque);
+        for (c, (_, x)) in at.iter().zip(cell_tags) {
+            if let Some(c) = c {
+                let t = w.tags.entry(w.base[*c]).or_default();
+                if !t.contains(x) {
+                    t.push(*x);
+                    t.sort_unstable();
+                }
+            }
+        }
         for (&c, tag) in cls.iter().zip(tags) {
             if let Some(x) = tag {
-                let t = w.tags.entry(c).or_default();
+                let t = w.tags.entry(w.base[c]).or_default();
                 if !t.contains(x) {
                     t.push(*x);
                     t.sort_unstable();
@@ -4907,10 +5022,18 @@ impl Store {
     /// value, whatever a printer would make of them.
     pub fn minimised(&mut self, roots: &[N], want_graph: bool) -> (Vec<Val>, Vec<usize>, Vec<bool>) {
         self.settle();
-        self.minimised_now(roots, want_graph)
+        let (rep, cls, never, _) = self.minimised_now(roots, want_graph, &[]);
+        (rep, cls, never)
     }
 
-    fn minimised_now(&mut self, roots: &[N], want_graph: bool) -> (Vec<Val>, Vec<usize>, Vec<bool>) {
+    /// `minimised`, and the node each of `also` reads as where the roots
+    /// reach it.
+    fn minimised_with(&mut self, roots: &[N], also: &[N]) -> (Vec<Val>, Vec<usize>, Vec<bool>, Vec<Option<usize>>) {
+        self.settle();
+        self.minimised_now(roots, true, also)
+    }
+
+    fn minimised_now(&mut self, roots: &[N], want_graph: bool, also: &[N]) -> (Vec<Val>, Vec<usize>, Vec<bool>, Vec<Option<usize>>) {
         let t0 = std::time::Instant::now();
         // 1. every value reachable from the roots
         let mut vals: HashMap<N, Val> = HashMap::default();
@@ -4959,7 +5082,7 @@ impl Store {
         for (i, n) in order.iter().enumerate() {
             let v = &vals[n];
             let own = own[i];
-            if v.open || v.abs != Abs::Proven {
+            if v.open || v.abs != Abs::Proven || (self.core.has_heap() && self.core.holds_heap_cycle(*n, &mut HashSet::default())) {
                 if !inhabited[i] {
                     inhabited[i] = true;
                     queue.push(i);
@@ -5064,17 +5187,21 @@ impl Store {
             out.dedup();
             pruned.get_mut(&n).expect("located").arms = out;
         }
-        // 4. minimise (Moore refinement over the finite graph).
+        // 4. minimise (Moore refinement over the finite graph). Absence is
+        // read as a mark on the edge, as the engine keeps it on the slot
+        // (`Hopefully<T>` holds `T`): a node and its maybe-missing twin are
+        // one class, so a hoped back-edge closes the cycle it names.
         let mut nodes: Vec<N> = pruned.keys().copied().collect();
         nodes.sort_unstable();
         let idx: HashMap<N, usize> = nodes.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+        let absent: Vec<bool> = nodes.iter().map(|n| pruned[n].abs.absent()).collect();
         let base_sig: Vec<(bool, bool, Abs, Vec<Shape>)> = nodes
             .iter()
             .map(|n| {
                 let v = &pruned[n];
                 let mut ks: Vec<Shape> = v.arms.iter().map(|a| a.shape()).collect();
                 ks.sort();
-                (v.open, v.top, v.abs, ks)
+                (v.open, v.top, v.abs.without_absent(), ks)
             })
             .collect();
         let mut class: Vec<usize> = {
@@ -5092,10 +5219,10 @@ impl Store {
             .collect();
 
         loop {
-            let mut m: HashMap<(usize, Vec<usize>), usize> = HashMap::with_capacity_and_hasher(nodes.len(), Default::default());
+            let mut m: HashMap<(usize, Vec<(usize, bool)>), usize> = HashMap::with_capacity_and_hasher(nodes.len(), Default::default());
             let next: Vec<usize> = (0..nodes.len())
                 .map(|i| {
-                    let succ: Vec<usize> = succs[i].iter().map(|&j| class[j]).collect();
+                    let succ: Vec<(usize, bool)> = succs[i].iter().map(|&j| (class[j], absent[j])).collect();
                     let l = m.len();
                     *m.entry((class[i], succ)).or_insert(l)
                 })
@@ -5106,28 +5233,53 @@ impl Store {
                 break;
             }
         }
-        // representative graph over classes
-        // the stop test needs only the classes
-        let ncls = if want_graph { class.iter().max().map_or(0, |m| m + 1) } else { 0 };
+        // a class is node `class`; its maybe-missing twin a node past them
+        let ncls = class.iter().max().map_or(0, |m| m + 1);
+        let mut twin: HashMap<usize, usize> = HashMap::default();
+        let mut node_of = |i: usize, twin: &mut HashMap<usize, usize>| -> usize {
+            match absent[i] {
+                false => class[i],
+                true => {
+                    let l = ncls + twin.len();
+                    *twin.entry(class[i]).or_insert(l)
+                }
+            }
+        };
+        let cls: Vec<usize> = roots.iter().map(|r| node_of(idx[&self.resolve(*r)], &mut twin)).collect();
+        if !want_graph {
+            return (Vec::new(), cls, never_roots, Vec::new());
+        }
+        let also: Vec<Option<usize>> = also.iter().map(|&a| idx.get(&self.resolve(a)).map(|&i| node_of(i, &mut twin))).collect();
         let mut rep: Vec<Option<Val>> = vec![None; ncls];
-        for (i, n) in nodes.iter().enumerate().filter(|_| want_graph) {
-            if rep[class[i]].is_none() {
+        let mut twins: Vec<(usize, usize)> = Vec::new();
+        for (i, n) in nodes.iter().enumerate() {
+            let c = class[i];
+            if rep[c].is_none() {
                 let v = &pruned[n];
-                let mut arms: Vec<Arm> = v.arms.iter().map(|a| a.map_slots(&mut |s| Slot { n: class[idx[&s.n]] as N })).collect();
+                let mut arms: Vec<Arm> = v.arms.iter().map(|a| a.map_slots(&mut |s| Slot { n: node_of(idx[&s.n], &mut twin) as N })).collect();
                 arms.sort_by(|a, b| a.key_cmp(b));
-                rep[class[i]] = Some(Val { open: v.open, abs: v.abs, arms, never: false, top: v.top });
+                rep[c] = Some(Val { open: v.open, abs: v.abs.without_absent(), arms, never: false, top: v.top });
             }
         }
-        let rep: Vec<Val> = rep.into_iter().map(|v| v.unwrap_or_default()).collect();
-        let cls: Vec<usize> = roots.iter().map(|r| class[idx[&self.resolve(*r)]]).collect();
-        (rep, cls, never_roots)
+        for (&c, &t) in twin.iter() {
+            twins.push((t, c));
+        }
+        twins.sort_unstable();
+        let mut rep: Vec<Val> = rep.into_iter().map(|v| v.unwrap_or_default()).collect();
+        for (t, c) in twins {
+            debug_assert_eq!(t, rep.len());
+            let mut v = rep[c].clone();
+            v.abs = v.abs.join(Abs::Unproven);
+            rep.push(v);
+        }
+        (rep, cls, never_roots, also)
     }
 
     /// The kinds of a value (Top: past every count). A join never lowers it
     /// (law "kinds monotone"), which the Top cap's associativity rests on.
     pub fn kinds(&mut self, n: N) -> usize {
         let v = self.force(n);
-        if v.top { usize::MAX } else { kinds_of(&v.arms) }
+        if v.top { usize::MAX } else { self.core.kinds_of(&v.arms) }
     }
 }
 
@@ -5144,11 +5296,17 @@ pub(crate) struct Writer<'a> {
     pub(crate) cut: std::cell::Cell<bool>,
     pub(crate) budget: usize,
     pub(crate) g: &'a [Val],
+    /// Per node, its class's node: itself, or for a maybe-missing twin the
+    /// node it is the twin of.
+    base: Vec<usize>,
     scc: Vec<usize>,
     pub(crate) cyclic: Vec<bool>,
     members: Vec<Vec<usize>>,
     /// Per class, the unknowns whose value it is (`Ty::Rec`'s `of`).
     tags: HashMap<usize, Vec<u32>>,
+    /// Per recursion (strongly connected class), the defs it was first
+    /// written with.
+    entered: std::cell::RefCell<HashMap<usize, Vec<usize>>>,
     /// The values the opaque atoms hold, by spelling.
     pub(crate) opaque: &'a HashMap<Name, Option<super::ty::OpaqueValue>>,
 }
@@ -5156,7 +5314,19 @@ pub(crate) struct Writer<'a> {
 impl<'a> Writer<'a> {
     fn new(g: &'a [Val], budget: usize, opaque: &'a HashMap<Name, Option<super::ty::OpaqueValue>>) -> Writer<'a> {
         let n = g.len();
-        let succ = |v: usize| -> Vec<usize> { g[v].arms.iter().flat_map(|a| a.slots()).map(|s| s.n as usize).collect() };
+        // a maybe-missing node is its class's twin (`minimised_now`): a slot
+        // naming it holds the class, hoped for, so cycles run through the class
+        let base: Vec<usize> = {
+            let present: HashMap<&Val, usize> = g.iter().enumerate().filter(|(_, v)| !v.abs.absent()).map(|(i, v)| (v, i)).collect();
+            g.iter()
+                .enumerate()
+                .map(|(i, v)| match v.abs.absent() {
+                    true => present.get(&Val { abs: v.abs.without_absent(), ..v.clone() }).copied().unwrap_or(i),
+                    false => i,
+                })
+                .collect()
+        };
+        let succ = |v: usize| -> Vec<usize> { g[v].arms.iter().flat_map(|a| a.slots()).map(|s| base[s.n as usize]).collect() };
         // Tarjan, iterative.
         let mut index = vec![usize::MAX; n];
         let mut low = vec![0; n];
@@ -5213,8 +5383,8 @@ impl<'a> Writer<'a> {
         for v in 0..n {
             members[scc[v]].push(v);
         }
-        let cyclic = (0..n).map(|v| members[scc[v]].len() > 1 || succ(v).contains(&v)).collect();
-        Writer { left: std::cell::Cell::new(0), cut: std::cell::Cell::new(false), budget, g, scc, cyclic, members, tags: HashMap::default(), opaque }
+        let cyclic = (0..n).map(|v| members[scc[base[v]]].len() > 1 || succ(base[v]).contains(&base[v])).collect();
+        Writer { left: std::cell::Cell::new(0), cut: std::cell::Cell::new(false), budget, g, base, scc, cyclic, members, tags: HashMap::default(), entered: Default::default(), opaque }
     }
 
     fn top(&self, c: usize) -> Option<Ty> {
@@ -5239,7 +5409,7 @@ impl<'a> Writer<'a> {
             i += 1;
             for a in &self.g[v].arms {
                 for s in a.slots() {
-                    let w = s.n as usize;
+                    let w = self.base[s.n as usize];
                     if self.scc[w] == comp && met.insert(w) {
                         seen.push(w);
                     }
@@ -5256,11 +5426,25 @@ impl<'a> Writer<'a> {
             return Ty::Unit("Unknown".into());
         }
         self.left.set(self.left.get() - 1);
-        let w = s.n as usize;
+        let (w, hoped) = (self.base[s.n as usize], self.base[s.n as usize] != s.n as usize);
+        let hope = |t: Ty| if hoped { Ty::Hopefully(Box::new(t)) } else { t };
         let t = if let Some(defs) = ctx.filter(|d| d.contains(&w)) {
-            Ty::Back(defs.iter().position(|&d| d == w).unwrap() as u32)
+            hope(Ty::Back(defs.iter().position(|&d| d == w).unwrap() as u32))
         } else if self.cyclic[w] {
-            let defs = self.defs_from(w);
+            // one def order per recursion, from where the read first met it,
+            // so every slot into it holds the same recursion re-rooted
+            let first = self.entered.borrow().get(&self.scc[w]).cloned();
+            let (defs, root) = match first {
+                Some(defs) => {
+                    let root = defs.iter().position(|&d| d == w).expect("a member of its recursion") as u32;
+                    (defs, root)
+                }
+                None => {
+                    let defs = self.defs_from(w);
+                    self.entered.borrow_mut().insert(self.scc[w], defs.clone());
+                    (defs, 0)
+                }
+            };
             if defs.len() > self.left.get() {
                 self.cut.set(true);
                 self.left.set(0);
@@ -5268,9 +5452,9 @@ impl<'a> Writer<'a> {
             }
             let tys = defs.iter().map(|&d| self.head(d, Some(&defs))).collect();
             let of = super::ty::Tags(defs.iter().map(|d| self.tags.get(d).cloned().unwrap_or_default()).collect());
-            Ty::Rec { defs: tys, root: 0, of }
+            hope(Ty::Rec { defs: tys, root, of })
         } else {
-            self.head(w, None)
+            self.head(s.n as usize, None)
         };
         t
     }
@@ -5337,6 +5521,14 @@ fn arm_class(a: &Arm) -> Option<ArmClass> {
         Arm::Seq { form, .. } => Some(ArmClass::SeqOpen(*form)),
         _ => None,
     }
+}
+
+/// A widening a round made (`Core::widen_log`): the arms past the cap, and
+/// for lists the one they merged to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Widened {
+    Top(Vec<Arm>),
+    Seqs(Vec<Arm>, Arm),
 }
 
 /// What a read joins: flags and arms it knows inline, and the cells it names.
@@ -5488,7 +5680,7 @@ impl Store {
     }
 
     /// The value of `n` as the table holds it now (no settling).
-    fn peek(&self, n: N) -> Val {
+    pub(crate) fn peek(&self, n: N) -> Val {
         self.core.val(&self.vals, n)
     }
 
