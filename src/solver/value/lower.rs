@@ -228,22 +228,45 @@ impl<'a, K: Kinds> Keyer<'a, K> {
     }
 }
 
-/// One system's lowering into the solver's store.
+/// The shared lists a store holds lowered: each once per recursion
+/// environment, so a list held in many places (an unrolled iterate) is one
+/// list there too. An entry holds its list, so the address it is keyed by
+/// names that list for as long as the entry stands.
+pub struct LowerMemo<K: Kinds> {
+    slots: HashMap<(usize, Vec<N>), (SharedSeq<K>, Vec<Slot>)>,
+    keys: HashMap<(usize, Vec<N>), (SharedKeys<K>, Vec<(String, Slot)>)>,
+}
+
+impl<K: Kinds> Default for LowerMemo<K> {
+    fn default() -> Self {
+        LowerMemo { slots: HashMap::default(), keys: HashMap::default() }
+    }
+}
+
+/// One lowering into the solver's store: a system's, or a value store's
+/// (`store::ValueStore`), whose memo outlives it.
 pub struct Lower<'s, K: Kinds> {
     pub store: &'s mut Store,
-    /// A shared list is lowered once per recursion environment: a list held
-    /// in many places (an unrolled iterate) is one list here too.
-    slots: HashMap<(usize, Vec<N>), Vec<Slot>>,
-    keys: HashMap<(usize, Vec<N>), Vec<(String, Slot)>>,
+    memo: LowerMemo<K>,
     /// A value had no spelling (`opaque_text`): what was lowered is not
     /// the value asked about.
     pub refused: bool,
-    kinds: std::marker::PhantomData<K>,
 }
 
 impl<'s, K: Kinds> Lower<'s, K> {
     pub fn new(store: &'s mut Store) -> Lower<'s, K> {
-        Lower { store, slots: HashMap::default(), keys: HashMap::default(), refused: false, kinds: std::marker::PhantomData }
+        Lower::with_memo(store, LowerMemo::default())
+    }
+
+    /// A lowering into `store` that serves the lists `memo` already holds
+    /// lowered there.
+    pub fn with_memo(store: &'s mut Store, memo: LowerMemo<K>) -> Lower<'s, K> {
+        Lower { store, memo, refused: false }
+    }
+
+    /// The memo, for the next lowering into the same store.
+    pub fn into_memo(self) -> LowerMemo<K> {
+        self.memo
     }
 
     /// An equation's term, its closed parts as cells.
@@ -361,17 +384,17 @@ impl<'s, K: Kinds> Lower<'s, K> {
 
     fn seq_slots(&mut self, list: &SharedSeq<K>, env: &[N]) -> Vec<Slot> {
         let key = (list.addr(), env.to_vec());
-        if let Some(s) = self.slots.get(&key) {
+        if let Some((_, s)) = self.memo.slots.get(&key) {
             return s.clone();
         }
         let s: Vec<Slot> = list.iter().map(|h| self.slot(h, env)).collect();
-        self.slots.insert(key, s.clone());
+        self.memo.slots.insert(key, (list.clone(), s.clone()));
         s
     }
 
     fn key_slots(&mut self, list: &SharedKeys<K>, env: &[N]) -> Vec<(String, Slot)> {
         let key = (list.addr(), env.to_vec());
-        if let Some(s) = self.keys.get(&key) {
+        if let Some((_, s)) = self.memo.keys.get(&key) {
             return s.clone();
         }
         let s: Vec<(String, Slot)> = list
@@ -384,7 +407,7 @@ impl<'s, K: Kinds> Lower<'s, K> {
                 (k.clone(), s)
             })
             .collect();
-        self.keys.insert(key, s.clone());
+        self.memo.keys.insert(key, (list.clone(), s.clone()));
         s
     }
 }
