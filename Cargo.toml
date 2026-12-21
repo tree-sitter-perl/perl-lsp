@@ -127,3 +127,9 @@ tree-sitter-cpp = "0.23"
 tree-sitter-c = "0.24"
 tree-sitter-php = "0.24"
 
+
+# Dependencies build optimized even in dev and test builds: a debug
+# tree-sitter compiles the grammar queries every test process loads several
+# times slower, and nextest runs each test in a process of its own.
+[profile.dev.package."*"]
+opt-level = 2
