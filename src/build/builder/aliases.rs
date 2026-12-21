@@ -98,14 +98,25 @@ impl<'a> Builder<'a> {
                 })
             })
             .collect();
-        self.close_name_groups();
-        self.close_place_groups(&named);
+        // The copies name their escapes by position in `key_writes`, so
+        // nothing leaves it until both passes have chosen what to drop.
+        let mut dropped = std::collections::HashSet::new();
+        self.close_name_groups(&mut dropped);
+        self.close_place_groups(&named, &mut dropped);
+        if !dropped.is_empty() {
+            let mut i = 0;
+            self.key_writes.retain(|_| {
+                let keep = !dropped.contains(&i);
+                i += 1;
+                keep
+            });
+        }
     }
 
     /// Union the file's lexical copies into groups, keep the closed ones,
-    /// drop their copies' escapes and lay each member's part writes on the
-    /// others.
-    fn close_name_groups(&mut self) {
+    /// add their copies' escapes to `dropped` and lay each member's part writes
+    /// on the others.
+    fn close_name_groups(&mut self, dropped: &mut std::collections::HashSet<usize>) {
         let copies = std::mem::take(&mut self.lexical_copies);
         if copies.is_empty() {
             return;
@@ -181,21 +192,12 @@ impl<'a> Builder<'a> {
             return;
         }
         // A copy within a closed group hands the container to no one else.
-        let dropped: std::collections::HashSet<usize> =
-            edges.iter().filter(|(a, _)| closed.contains_key(a)).filter_map(|(_, e)| *e).collect();
-        if !dropped.is_empty() {
-            let mut i = 0;
-            self.key_writes.retain(|_| {
-                let keep = !dropped.contains(&i);
-                i += 1;
-                keep
-            });
-        }
+        dropped.extend(edges.iter().filter(|(a, _)| closed.contains_key(a)).filter_map(|(_, e)| *e));
         // A write lands on the other members that exist when it runs: one
         // declared later copies the container with the write in it.
         let declared = |b: &Self, m: SymbolId| b.symbols[m.0 as usize].selection_span.start;
         let mut laid = Vec::new();
-        for w in &self.key_writes {
+        for w in self.key_writes.iter().enumerate().filter(|(i, _)| !dropped.contains(i)).map(|(_, w)| w) {
             let Binding::Lexical(sid) = self.binding_of(&w.var_text, w.span.start, w.scope).0 else { continue };
             let Some(g) = closed.get(&sid) else { continue };
             for &m in g.iter().filter(|&&m| m != sid && declared(self, m) <= w.span.start) {
@@ -231,7 +233,7 @@ impl<'a> Builder<'a> {
     /// the root at or below the place lands below each member (an escape
     /// at or above it escapes each member), one through a member lands
     /// below the place and below every other member.
-    fn close_place_groups(&mut self, named: &std::collections::HashSet<SymbolId>) {
+    fn close_place_groups(&mut self, named: &std::collections::HashSet<SymbolId>, dropped: &mut std::collections::HashSet<usize>) {
         let copies = std::mem::take(&mut self.place_copies);
         if copies.is_empty() {
             return;
@@ -288,13 +290,7 @@ impl<'a> Builder<'a> {
         if closed.is_empty() {
             return;
         }
-        let dropped: std::collections::HashSet<usize> = closed.iter().flat_map(|g| g.3.iter().filter_map(|(_, e)| *e)).collect();
-        let mut i = 0;
-        self.key_writes.retain(|_| {
-            let keep = !dropped.contains(&i);
-            i += 1;
-            keep
-        });
+        dropped.extend(closed.iter().flat_map(|g| g.3.iter().filter_map(|(_, e)| *e)));
         let declared = |b: &Self, m: SymbolId| b.symbols[m.0 as usize].selection_span.start;
         let name = |b: &Self, m: SymbolId| b.symbols[m.0 as usize].name.clone();
         let lay = |w: &KeyWrite, var_text: String, hops: Vec<WriteKey>| -> Option<KeyWrite> {
@@ -303,7 +299,7 @@ impl<'a> Builder<'a> {
             Some(KeyWrite { var_text, key, path: hops.collect(), replaces: false, ..w.clone() })
         };
         let mut laid = Vec::new();
-        for w in &self.key_writes {
+        for w in self.key_writes.iter().enumerate().filter(|(i, _)| !dropped.contains(i)).map(|(_, w)| w) {
             let written = self.binding_of(&w.var_text, w.span.start, w.scope).0;
             let mut hops = vec![w.key.clone()];
             hops.extend(w.path.iter().cloned());
