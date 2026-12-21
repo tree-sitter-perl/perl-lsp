@@ -426,7 +426,8 @@ pub fn own_lane<R>(key: u64, f: impl FnOnce() -> R) -> OwnLane<R> {
         LIMIT.with(|l| l.set(limit));
         let frame = open_frame();
         let value = f();
-        let node = frame.close(key);
+        // A lane's answer is filed for every asker under its limits.
+        let node = frame.close(key, Walk::Whole);
         let lane = OwnLane { value, cut: SPENT.with(|s| s.get()).is_some(), node };
         drop(guard);
         lane
@@ -482,6 +483,8 @@ pub fn flush_trace() {
 pub struct CostNode {
     /// The question, hashed.
     key: u64,
+    /// Whether its walk answered the question whole (`Paid`'s key rule).
+    walk: Walk,
     own: Cost,
     /// `own` plus each dependency's bound (`tight`), saturating: the cold
     /// walk counted along every path, so a node two paths reach counts
@@ -629,6 +632,18 @@ impl Deps {
 /// One question being answered: what it spends until `close` is its own,
 /// less the answers it is handed. Dropped unclosed, what it spent and needed
 /// is its enclosing frame's.
+/// How a frame's walk answered its question: whether a cold walk of the
+/// query asks the question again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Walk {
+    /// Answered whole: the query's own memo serves every later ask of it.
+    Whole,
+    /// Answered under what the open path assumed (inside a cycle, beneath a
+    /// cut or the depth cap): kept only while that path is open, so a later
+    /// ask outside it walks the question again.
+    Assumed,
+}
+
 pub struct CostFrame {
     depth: Option<usize>,
 }
@@ -649,7 +664,7 @@ pub fn open_frame() -> CostFrame {
 
 impl CostFrame {
     /// The frame answered `key`: its node, which the answer is shared with.
-    pub fn close(mut self, key: u64) -> Option<Arc<CostNode>> {
+    pub fn close(mut self, key: u64, walk: Walk) -> Option<Arc<CostNode>> {
         let depth = self.depth.take()?;
         let frame = pop_to(depth)?;
         let now = charged();
@@ -659,7 +674,7 @@ impl CostFrame {
         let t1 = TICK.with(|t| t.replace(t.get() + 1));
         let log = LOG.with(|l| l.borrow().clone()).expect("a metered frame belongs to a query, which opened a log");
         log.record(t1, own);
-        let node = Arc::new(CostNode { key, own, bound, whole: Default::default(), deps: frame.deps.nodes.into_boxed_slice(), log, t0: frame.t0, t1, reach: Default::default() });
+        let node = Arc::new(CostNode { key, walk, own, bound, whole: Default::default(), deps: frame.deps.nodes.into_boxed_slice(), log, t0: frame.t0, t1, reach: Default::default() });
         LEDGER.with(|l| l.borrow_mut().log(Pending::Closed(Arc::clone(&node))));
         FRAMES.with(|f| {
             if let Some(parent) = f.borrow_mut().last_mut() {
@@ -765,6 +780,11 @@ impl Paid {
     fn mark(&mut self, n: &Arc<CostNode>) {
         if self.nodes.insert(Arc::as_ptr(n) as usize) {
             self.held.push(Arc::clone(n));
+        }
+        // A walk under an assumption is no answer a cold walk serves a later
+        // ask from: that ask walks the question again, and pays.
+        if n.walk == Walk::Assumed {
+            return;
         }
         let o = self.keys.entry(n.key).or_insert(n.log.id);
         if *o != n.log.id {
@@ -968,7 +988,7 @@ mod tests {
                         .collect();
                     let mut last = None;
                     while let Some(f) = frames.pop() {
-                        last = f.close(frames.len() as u64);
+                        last = f.close(frames.len() as u64, Walk::Whole);
                     }
                     last.expect("a metered frame closes to a node")
                 };
@@ -992,7 +1012,7 @@ mod tests {
             let _q = enter();
             let f = open_frame();
             charge_work(7);
-            f.close(1).expect("metered")
+            f.close(1, Walk::Whole).expect("metered")
         };
         let parent = {
             let _q = enter();
@@ -1001,7 +1021,7 @@ mod tests {
             assert!(hit(Some(&child)));
             reuse(Some(&child));
             assert_eq!(used().work, 7, "a node is paid once per query");
-            f.close(2).expect("metered")
+            f.close(2, Walk::Whole).expect("metered")
         };
         assert_eq!(parent.deps.len(), 1);
         let _q = enter();
@@ -1020,20 +1040,20 @@ mod tests {
             let shared = {
                 let c = open_frame();
                 charge_work(10);
-                c.close(1).expect("metered")
+                c.close(1, Walk::Whole).expect("metered")
             };
             let arms: Vec<_> = (2..4)
                 .map(|k| {
                     let f = open_frame();
                     assert!(hit(Some(&shared)));
-                    f.close(k).expect("metered")
+                    f.close(k, Walk::Whole).expect("metered")
                 })
                 .collect();
             assert_eq!(used().work, 10, "the second arm is handed a node the query paid for");
             for a in &arms {
                 assert!(hit(Some(a)));
             }
-            (Arc::clone(&shared), p.close(9).expect("metered"))
+            (Arc::clone(&shared), p.close(9, Walk::Whole).expect("metered"))
         };
         assert_eq!(top.bound.work, 30, "the bound counts the shared node on each of its three paths");
         for (limit, path) in [(UNBOUNDED, "by bound"), (25, "by its whole walk")] {
@@ -1069,14 +1089,14 @@ mod tests {
             let shared = {
                 let c = open_frame();
                 charge_work(10);
-                c.close(1).expect("metered")
+                c.close(1, Walk::Whole).expect("metered")
             };
             for k in 2..4 {
                 let f = open_frame();
                 assert!(hit(Some(&shared)));
-                f.close(k).expect("metered");
+                f.close(k, Walk::Whole).expect("metered");
             }
-            p.close(9).expect("metered")
+            p.close(9, Walk::Whole).expect("metered")
         };
         let pending = || LEDGER.with(|l| l.borrow().pending.len());
         with_budgets(Budgets { work: 1000, bytes: UNBOUNDED }, || {
@@ -1111,14 +1131,14 @@ mod tests {
             let shared = {
                 let f = open_frame();
                 charge_work(10);
-                f.close(1).expect("metered")
+                f.close(1, Walk::Whole).expect("metered")
             };
             charge_work(1);
-            let a = a.close(2).expect("metered");
+            let a = a.close(2, Walk::Whole).expect("metered");
             let b = open_frame();
             reuse(Some(&shared));
             charge_work(2);
-            (a, b.close(3).expect("metered"))
+            (a, b.close(3, Walk::Whole).expect("metered"))
         };
         assert_eq!(a.whole().work, 11);
         assert_eq!(b.whole().work, 12, "the shared answer closed before b opened, outside b's run");
@@ -1128,7 +1148,7 @@ mod tests {
             assert!(hit(Some(&a)));
             assert!(hit(Some(&b)));
             charge_work(3);
-            f.close(4).expect("metered")
+            f.close(4, Walk::Whole).expect("metered")
         };
         assert_eq!(top.whole().work, 16, "3 + 1 + 10 + 2: the shared answer once");
         assert_eq!(top.runs().len(), 2, "the other query's frames are one run, this query's frame another");
@@ -1143,8 +1163,8 @@ mod tests {
             let p = open_frame();
             let c = open_frame();
             charge_work(1);
-            let child = c.close(1).expect("metered");
-            (child, p.close(2).expect("metered"))
+            let child = c.close(1, Walk::Whole).expect("metered");
+            (child, p.close(2, Walk::Whole).expect("metered"))
         };
         let mut seen = HashSet::new();
         let whole = CostNode::graph_bytes(&parent, |p| seen.insert(p));
