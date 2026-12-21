@@ -850,6 +850,11 @@ pub enum HashKeyOwner {
         #[serde(default)]
         slot: InputSlot,
     },
+    /// The keys of the hash stored under `key` in `holder`'s hashes
+    /// (`{ options => { wrap => 1 } }`'s `wrap`, `$h->{options}{note}`):
+    /// one level down, so a level never shares the keys of the one that
+    /// holds it. Every value stored there carries them.
+    Held { holder: Box<HashKeyOwner>, key: Box<str> },
 }
 
 /// Where in a callable's input a key sits.
@@ -866,6 +871,21 @@ pub enum InputSlot {
 }
 
 impl HashKeyOwner {
+    /// The keys of what this owner's hashes hold under `key`.
+    pub fn held(&self, key: &str) -> Self {
+        HashKeyOwner::Held { holder: Box::new(self.clone()), key: key.into() }
+    }
+
+    /// The owner whose hashes hold this level, however deep: where its keys
+    /// are declared and who can reach them.
+    pub fn root(&self) -> &HashKeyOwner {
+        let mut root = self;
+        while let HashKeyOwner::Held { holder, .. } = root {
+            root = holder;
+        }
+        root
+    }
+
     /// The same callable's keys at `slot`; an owner that is no
     /// callable's input stays as it is.
     pub fn with_slot(self, slot: InputSlot) -> Self {
@@ -930,13 +950,15 @@ impl HashKeyOwner {
             HashKeyOwner::Variable { name, .. } | HashKeyOwner::Sub { name, .. } => name.clone(),
             HashKeyOwner::Input { name, .. } | HashKeyOwner::Handler { name, .. } => name.to_string(),
             HashKeyOwner::AnonInput { .. } => "an anonymous sub".to_string(),
+            HashKeyOwner::Held { holder, key } => format!("{}{{{}}}", holder.display_name(), key),
         }
     }
 
     /// Directional match: would a lookup with `lookup` owner reach a
     /// def with `self` owner? Strict equality, plus the broadening
     /// rule that a `Class(C)` lookup picks up `Sub{Some(C), _}` and
-    /// `Input{Some(C), _}` defs.
+    /// `Input{Some(C), _}` defs, and a level held under one key reaches the
+    /// level its holder's broadening reaches.
     ///
     /// Why: bless-inside-a-sub registers HashKeyDefs as `Sub{C,
     /// sub_name}` (the constructor sub). `has` does the same. But
@@ -950,6 +972,7 @@ impl HashKeyOwner {
         match (self, lookup) {
             (HashKeyOwner::Sub { package: Some(c1), .. }, HashKeyOwner::Class(c2)) => c1 == c2,
             (HashKeyOwner::Input { package: Some(c1), .. }, HashKeyOwner::Class(c2)) => **c1 == **c2,
+            (HashKeyOwner::Held { holder: h1, key: k1 }, HashKeyOwner::Held { holder: h2, key: k2 }) => k1 == k2 && h1.found_by(h2),
             _ => false,
         }
     }

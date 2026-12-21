@@ -45,9 +45,10 @@ struct Held {
 
 use crate::util::canonical_path::CanonicalPath;
 
-/// Whether `owner` names something only the file that minted it can read.
+/// Whether `owner` names something only the file that minted it can read:
+/// a level held under a key is as local as the owner it hangs from.
 fn file_local(owner: &HashKeyOwner) -> bool {
-    matches!(owner, HashKeyOwner::Variable { .. } | HashKeyOwner::AnonInput { .. })
+    matches!(owner.root(), HashKeyOwner::Variable { .. } | HashKeyOwner::AnonInput { .. })
 }
 
 impl KeyOwners {
@@ -590,8 +591,21 @@ impl FileAnalysis {
                         let read = self.read_at(value).unwrap_or(crate::model::witnesses::ReadPoint::position(value.start));
                         self.variable_key_owners(Some((**place).clone()), read, Some(&group), module_index, chase)
                     }
-                    WitnessPayload::Projected { base: WitnessAttachment::Expr(base), step: ProjectionStep::HashKey(key) } => {
-                        let of = self.value_key_owners(*base, holder, module_index, chase);
+                    WitnessPayload::Projected { base, step: ProjectionStep::HashKey(key) } => {
+                        // `$h{k}` projects off the hash variable's place,
+                        // `$x->{k}` off the expression: their owners, one
+                        // level down.
+                        let of = match base {
+                            WitnessAttachment::Expr(base) => self.value_key_owners(*base, holder, module_index, chase),
+                            WitnessAttachment::Place(place) if place.is_variable() => {
+                                let Binding::Lexical(sid) = place.root else { continue };
+                                let var = self.symbol(sid);
+                                let group = HashKeyOwner::Variable { name: var.name.clone(), def_scope: var.scope };
+                                let read = self.read_at(value).unwrap_or(crate::model::witnesses::ReadPoint::position(value.start));
+                                self.variable_key_owners(Some((**place).clone()), read, Some(&group), module_index, chase)
+                            }
+                            _ => continue,
+                        };
                         let mut each = KeyOwners::none();
                         for o in of.readable_here() {
                             each.union(self.held_key_owners(o, key, module_index, chase));
@@ -719,9 +733,9 @@ impl FileAnalysis {
             if !here.is_empty() {
                 return here;
             }
-            // Written in the file that declares the owner.
+            // Written in the file that declares the owner (a level's root).
             let Some(idx) = module_index else { return here };
-            let homes = match owner {
+            let homes = match owner.root() {
                 HashKeyOwner::Sub { package: Some(package), name } => {
                     idx.defining_module_cached(package, name).or_else(|| idx.candidate_defining_sub(package, name)).into_iter().collect()
                 }
@@ -740,6 +754,10 @@ impl FileAnalysis {
             out
         });
         chase.held.pop();
+        // The level under `key` is a group of its own: every value stored
+        // there carries its keys, a literal's and later writes alike.
+        let mut held = held;
+        held.hold(&[owner.held(key)]);
         held
     }
 
@@ -758,7 +776,7 @@ impl FileAnalysis {
                 _ => None,
             })
         };
-        let holder = [owner.clone()];
+        let holder = [owner.held(key)];
         let mut out = KeyOwners::none();
         let declared: Vec<Span> = self
             .symbols

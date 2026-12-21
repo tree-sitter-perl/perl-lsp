@@ -1511,6 +1511,12 @@ impl<'a> Builder<'a> {
                     self.emit_lexical_hash_literal_keys(&name, right);
                 }
             }
+            // A literal stored under a key (`$h->{opts} = {…}`) holds that
+            // key's level.
+            if crate::cst::peel_groups(left).is(Kind::HashElementExpression) {
+                let element = crate::cst::peel_groups(left).id();
+                self.hold_literal(Some(&crate::cst::Element::Node(right)), super::HoldingKey::Element(element));
+            }
         }
         // Every write RESETS its targets — a declaration and a plain
         // assignment alike: the marker lands now, before the walk types

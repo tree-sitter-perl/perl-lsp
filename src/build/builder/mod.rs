@@ -141,6 +141,14 @@ type CallSites<'a> = crate::cst::NodeFacts<CallSite<'a>>;
 
 
 
+/// The key a hash literal is stored under: a key ref already minted, or a
+/// hash element (`$h->{opts} = {…}`) whose key ref the element mints.
+#[derive(Clone, Copy)]
+enum HoldingKey {
+    Ref(usize),
+    Element(usize),
+}
+
 /// Which arity branch a `return_expression` represents. Computed
 /// from the shape of the return's parent in the CST.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -773,6 +781,12 @@ struct Builder<'a> {
     /// both refs exist (`bind_element_value_keys`). **Build-only**.
     element_key_refs: std::collections::HashMap<usize, usize>,
     element_value_keys: Vec<(usize, usize)>,
+
+    /// Each hash literal stored as the value of a key, with the key that
+    /// holds it: its keys are that key's level (`HashKeyOwner::Held`),
+    /// emitted once the holding key's ref exists (`emit_held_literal_keys`).
+    /// **Build-only**.
+    held_literals: Vec<(Node<'a>, HoldingKey)>,
 
     /// Each `MethodCall` ref's call site on the main tree, in mint order;
     /// they become `NodeFacts` when the walk ends. **Build-only**.

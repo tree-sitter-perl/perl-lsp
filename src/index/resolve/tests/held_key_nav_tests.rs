@@ -171,20 +171,25 @@ fn a_held_value_is_followed_through_a_ternary() {
     let fa = parse(src);
     let read = fa.refs().iter().rfind(|r| r.target_name == "order").unwrap();
     assert_eq!(read.span.start.row, 3);
-    assert_eq!(
-        fa.key_owner(read, None).single(),
-        Some(&HashKeyOwner::Sub { package: Some("B".into()), name: "entries".into() })
-    );
+    // What `entries` returns answers first; each level under `next` is a
+    // group of its own after it.
+    let entries = HashKeyOwner::Sub { package: Some("B".into()), name: "entries".into() };
+    let owners = fa.key_owner(read, None);
+    assert_eq!(owners.iter().next(), Some(&entries), "{owners:?}");
+    assert!(owners.contains(&entries.held("next").held("next")), "{owners:?}");
 }
 
 #[test]
 fn a_value_written_through_its_own_key_names_no_owner() {
-    // `next` holds only what `next` already held: the question ends, and
-    // the first drill still answers.
+    // `next` holds only what `next` already held: the question ends with
+    // no value's owner, leaving the level's own group, and the first drill
+    // still answers.
     let src = "package L;\nsub walk { my $n = { job => 1, next => undef }; $n->{next} = $n->{next}{next}; return $n->{next}{job} }\n1;\n";
     let fa = parse(src);
     let read = fa.refs().iter().rfind(|r| r.target_name == "job").unwrap();
-    assert!(fa.key_owner(read, None).is_empty());
+    assert!(
+        matches!(fa.key_owner(read, None).single(), Some(HashKeyOwner::Held { holder, key }) if matches!(**holder, HashKeyOwner::Variable { .. }) && &**key == "next")
+    );
     let first = fa.refs().iter().rfind(|r| r.target_name == "next").unwrap();
     assert!(matches!(fa.key_owner(first, None).single(), Some(HashKeyOwner::Variable { .. })));
 }
@@ -590,3 +595,52 @@ fn an_enrichment_that_pushes_no_witness_moves_the_content_key() {
     assert_eq!(owners(&copy), fresh, "an answer after the enrichment is a fresh walk's");
     assert_eq!(remembered.len(), fresh.len());
 }
+
+// ---- A level a literal holds under a key is its own ----
+
+#[test]
+fn a_nested_level_never_shares_the_keys_of_the_one_that_holds_it() {
+    let src = "package Lv;\n\
+        my $n = { job => 1, next => { job => 2 } };\n\
+        print $n->{job}, $n->{next}{job};\n\
+        my $cfg = { db => { host => 1 } };\n\
+        my $db = $cfg->{db};\n\
+        print $db->{host}, $cfg->{host};\n\
+        my $x = {};\n\
+        $x->{opts} = { a => 1 };\n\
+        print $x->{opts}{a}, $x->{a};\n\
+        1;\n";
+    let path = PathBuf::from("/tmp/hk_levels.pm");
+    let (store, idx) = indexed(&[("/tmp/hk_levels.pm", src)]);
+    let fa = idx.workspace_file_for_test(&path).unwrap();
+    let f = Fixture { store, idx, queue: path.clone(), worker: path.clone() };
+    let refs_of = |row: usize, token: &str, nth: usize| sites(&at(&f, &fa, &path, src, row, token, nth).references(), &path);
+    // The outer `job` and the one a level down are two keys.
+    assert_eq!(refs_of(2, "job", 0), vec![(1, col(src, 1, "job", 0)), (2, col(src, 2, "job", 0))]);
+    assert_eq!(refs_of(2, "job", 1), vec![(1, col(src, 1, "job", 1)), (2, col(src, 2, "job", 1))]);
+    // A variable holding the level reads its keys; the outer hash has none.
+    assert_eq!(refs_of(5, "host", 0), vec![(3, col(src, 3, "host", 0)), (5, col(src, 5, "host", 0))]);
+    assert_eq!(refs_of(5, "host", 1), vec![(5, col(src, 5, "host", 1))]);
+    // A literal an element write stores is that element's level.
+    assert_eq!(refs_of(8, "a", 0), vec![(7, col(src, 7, "a", 0)), (8, col(src, 8, "a", 0))]);
+    assert_eq!(refs_of(8, "a", 1), vec![(8, col(src, 8, "a", 1))]);
+}
+
+#[test]
+fn a_level_of_a_returned_hash_is_reached_from_another_file() {
+    let conf = "package Conf;\nsub conf { return { name => 'q', limits => { depth => 2, name => 3 } } }\n1;\n";
+    let user = "package User;\nuse Conf;\nsub depth { my $c = Conf::conf(); return $c->{limits}{depth} + $c->{limits}{name} }\n1;\n";
+    let (cp, up) = (PathBuf::from("/tmp/hk_conf.pm"), PathBuf::from("/tmp/hk_user.pm"));
+    let (store, idx) = indexed(&[("/tmp/hk_conf.pm", conf), ("/tmp/hk_user.pm", user)]);
+    let fa = idx.workspace_file_for_test(&up).unwrap();
+    let f = Fixture { store, idx, queue: cp.clone(), worker: up.clone() };
+    let set = at(&f, &fa, &up, user, 2, "depth", 1);
+    assert_eq!(sites(&set.definitions(), &cp), vec![(1, col(conf, 1, "depth", 0))]);
+    let refs = set.references();
+    assert_eq!(sites(&refs, &cp), vec![(1, col(conf, 1, "depth", 0))], "{refs:?}");
+    assert_eq!(sites(&refs, &up), vec![(2, col(user, 2, "depth", 1))], "{refs:?}");
+    // `name` a level down is not the outer `name`.
+    let inner = at(&f, &fa, &up, user, 2, "name", 0).references();
+    assert_eq!(sites(&inner, &cp), vec![(1, col(conf, 1, "name", 1))], "{inner:?}");
+}
+

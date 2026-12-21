@@ -279,8 +279,9 @@ impl FileAnalysis {
 
     /// Occurrences of a lexical hash key under the cursor — every `$h{key}`
     /// access (with its read/write access) on the same `my %h`, plus the
-    /// literal key in the declaration.
-    /// `None` when the cursor isn't on a `Variable`-owned hash key.
+    /// literal key in the declaration, or the same on a level `%h` holds
+    /// under a key (`$h{a}{key}`, `HashKeyOwner::Held`).
+    /// `None` when the cursor isn't on a key of a `Variable`'s level.
     /// Matched on the owner's `def_scope` (the `%h` declaration) so an unrelated
     /// or shadowing same-named hash never bleeds in. Single-file by nature — a
     /// `my` lexical is unreachable from another file.
@@ -290,16 +291,26 @@ impl FileAnalysis {
             return None;
         }
         let owners = self.hash_key_owner_at(point, module_index);
-        let Some(HashKeyOwner::Variable { name: var, def_scope }) = owners.single() else {
-            return None;
-        };
-        let (var, def_scope) = (var.clone(), *def_scope);
+        let wanted = owners.single()?.clone();
         // The owner identifies the variable by (bare name, def_scope): the
         // sigil-stripped name distinguishes two hashes declared in the SAME
         // scope (`my %a` vs `my %b`), and `def_scope` distinguishes a shadowing
         // `%h` in an inner block. Key + that pair pins exactly this hash's key.
-        let bare = |n: &str| n.trim_start_matches(['$', '@', '%']).to_string();
-        let want = bare(&var);
+        fn same_level(a: &HashKeyOwner, b: &HashKeyOwner, names: &crate::model::file_analysis::NameSpellings) -> bool {
+            match (a, b) {
+                (HashKeyOwner::Variable { name: x, def_scope: s }, HashKeyOwner::Variable { name: y, def_scope: t }) => {
+                    s == t && names.strip_sigils(x) == names.strip_sigils(y)
+                }
+                (HashKeyOwner::Held { holder: h1, key: k1 }, HashKeyOwner::Held { holder: h2, key: k2 }) => {
+                    k1 == k2 && same_level(h1, h2, names)
+                }
+                _ => false,
+            }
+        }
+        if !matches!(wanted.root(), HashKeyOwner::Variable { .. }) {
+            return None;
+        }
+        let names = self.names();
         let key = r.target_name.as_str();
         let mut pairs: Vec<(Span, AccessKind)> = self
             .refs
@@ -307,9 +318,7 @@ impl FileAnalysis {
             .filter(|o| {
                 o.target_name == key
                     && matches!(o.kind, RefKind::HashKeyAccess { .. })
-                    && self.key_owner(o, module_index).any(|ko| {
-                        matches!(ko, HashKeyOwner::Variable { name: on, def_scope: ds } if *ds == def_scope && bare(on) == want)
-                    })
+                    && self.key_owner(o, module_index).any(|ko| same_level(ko, &wanted, names))
             })
             .map(|o| (o.span, o.access))
             .collect();

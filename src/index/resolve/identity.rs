@@ -465,6 +465,11 @@ pub(super) fn key_target_kind(owner: &crate::model::file_analysis::HashKeyOwner)
         // A bridged key (DBIC column condition-arg / accessor): the fallback
         // when no field-group path caught it (e.g. single-file, no index).
         HashKeyOwner::Bridged { class } => TargetKind::HashKeyOfBridged(class),
+        // A level is as reachable as the owner it hangs from.
+        held @ HashKeyOwner::Held { .. } => {
+            key_target_kind(held.root())?;
+            TargetKind::HashKeyOfHeld(held)
+        }
         HashKeyOwner::Class(_) | HashKeyOwner::Variable { .. } | HashKeyOwner::AnonInput { .. } => return None,
     })
 }

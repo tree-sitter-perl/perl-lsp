@@ -493,7 +493,8 @@ impl<'a> CandidateSet<'a> {
                 out.push(self.origin_decl(def.selection_span));
                 continue;
             }
-            let (Some(idx), Some(class)) = (idx, match owner {
+            // A level's keys are declared where its root's are.
+            let (Some(idx), Some(class)) = (idx, match owner.root() {
                 HashKeyOwner::Sub { package: Some(c), .. } | HashKeyOwner::Class(c) => Some(c.clone()),
                 HashKeyOwner::Input { package: Some(c), .. } => Some(c.to_string()),
                 _ => None,

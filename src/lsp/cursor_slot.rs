@@ -54,8 +54,9 @@ pub struct OwnerCtx {
     pub owner_type: Option<InferredType>,
     pub var_text: String,
     pub source_sub: Option<String>,
-    /// Whose keys the hash carries, when it is the value another key holds.
-    pub held: crate::model::file_analysis::KeyOwners,
+    /// Whose keys the hash carries, when it is the value another key holds:
+    /// then the whole answer.
+    pub held: Option<crate::model::file_analysis::KeyOwners>,
 }
 
 /// What kind of hole the cursor sits in (`docs/adr/cursor-slots.md`). Each
