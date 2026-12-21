@@ -37,7 +37,8 @@ pub fn pack_hover_markdown(
             let recv_ty = r
                 .member_site()
                 .and_then(|m| m.invocant_span)
-                .and_then(|sp| analysis.expr_type_at_span(sp, Some(midx)));
+                .and_then(|sp| analysis.expr_type_at_span(sp, Some(midx)))
+                .map(InferredType::into_invocant);
             let arm_for = |cn: &str| {
                 let arms = recv_ty.as_ref().map_or(&[][..], InferredType::receiver_arms);
                 match arms {

@@ -2754,7 +2754,7 @@ fn ref_of_the_invocant_names_its_class() {
     );
     assert_eq!(fa.inferred_type_via_bag_ctx("$class", crate::model::witnesses::ReadPoint::position(Point { row: 3, column: 0 }), None), Some(InferredType::ClassName("Node".into())));
     assert_eq!(
-        fa.inferred_type_via_bag_ctx("$class", crate::model::witnesses::ReadPoint::position(Point { row: 9, column: 0 }), None).as_ref().and_then(|t| t.dispatch_name()),
+        fa.inferred_type_via_bag_ctx("$class", crate::model::witnesses::ReadPoint::position(Point { row: 9, column: 0 }), None).map(InferredType::into_invocant).as_ref().and_then(InferredType::class_name),
         Some("Doc"),
     );
     assert_eq!(fa.inferred_type_via_bag_ctx("$self", crate::model::witnesses::ReadPoint::position(Point { row: 10, column: 0 }), None), Some(InferredType::ClassName("Doc".into())));
@@ -2771,7 +2771,7 @@ fn a_shift_in_one_arm_is_not_seen_from_the_other() {
     );
     let names = |var: &str| -> Vec<String> {
         fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row: 4, column: 0 }), None)
-            .map(|t| t.receiver_arms().iter().filter_map(|a| a.dispatch_name().map(str::to_string)).collect())
+            .map(|t| t.into_invocant().receiver_arms().iter().filter_map(|a| a.class_name().map(str::to_string)).collect())
             .unwrap_or_default()
     };
     assert_eq!(names("$x"), vec!["Doc".to_string()]);
@@ -2813,6 +2813,34 @@ fn a_string_eval_may_write_the_lexicals_it_can_reach() {
     assert_eq!(at("$b", 4), Some(InferredType::Undef));
     assert_ne!(at("$c", 10), Some(InferredType::Undef));
     assert_eq!(at("$d", 15), Some(InferredType::Undef));
+}
+
+/// `ref` of a union spells each arm's class, so a constructor called on
+/// it, or a bless into it, builds one of each; an arm that is no object
+/// spells no class, and an open value's classes stay open.
+#[test]
+fn ref_of_a_union_names_each_arms_class() {
+    let fa = build_fa_from_source(
+        "package Base;\nsub new { my ($class) = @_; return bless {}, $class }\n\
+         package A;\nour @ISA = ('Base');\npackage B;\nour @ISA = ('Base');\npackage main;\nuse Scalar::Util qw(blessed);\n\
+         sub pick { my ($c) = @_; return $c ? A->new : B->new }\n\
+         sub mixed { my ($c) = @_; return $c ? A->new : {} }\n\
+         sub opened { my ($c, $u) = @_; return $c ? A->new : $u }\n\
+         my $u = pick(1);\nmy $twin = ref($u)->new;\nmy $blessed = bless {}, ref $u;\nmy $named = blessed($u)->new;\n\
+         my $m = mixed(1);\nmy $mt = ref($m)->new;\n\
+         my $o = opened(1, $ARGV[0]);\nmy $ot = ref($o)->new;\n1;\n",
+    );
+    let at = |var: &str| fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row: 19, column: 0 }), None);
+    let classes = |var: &str| -> Vec<String> {
+        at(var).map(|t| t.receiver_arms().iter().filter_map(|a| a.class_name().map(str::to_string)).collect()).unwrap_or_default()
+    };
+    let both = vec!["A".to_string(), "B".to_string()];
+    assert_eq!(classes("$twin"), both, "{:?}", at("$twin"));
+    assert_eq!(classes("$blessed"), both, "{:?}", at("$blessed"));
+    assert_eq!(classes("$named"), both, "{:?}", at("$named"));
+    assert!(classes("$mt").is_empty(), "{:?}", at("$mt"));
+    assert_eq!(classes("$ot"), vec!["A".to_string()], "{:?}", at("$ot"));
+    assert!(at("$ot").is_some_and(|t| t.is_open()), "{:?}", at("$ot"));
 }
 
 #[test]
@@ -4496,7 +4524,10 @@ fn a_ref_of_a_loop_value_spells_its_class() {
     );
     let t = fa.inferred_type_via_bag("$class", Point::new(6, 8)).expect("typed");
     match t {
-        InferredType::RefTagOf { names: Some(c), .. } => assert_eq!(c.class_name(), Some("A")),
+        // The loop's value is `A|…`, so the string names `A` open.
+        InferredType::RefTagOf { names: Some(c), .. } => {
+            assert_eq!(c.receiver_arms().iter().filter_map(InferredType::class_name).collect::<Vec<_>>(), vec!["A"], "{c:?}")
+        }
         other => panic!("not a tag naming A: {other:?}"),
     }
 }

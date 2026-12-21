@@ -3067,22 +3067,37 @@ impl Core {
             return v.clone();
         }
         let mut out = Val { open: v.open || v.abs.undef() || v.abs.absent(), abs: Abs::Proven, arms: vec![], never: false, top: false };
+        // One built object as arms: a tag naming several classes builds one
+        // of each, and one naming them open builds them open.
+        fn made_arms(t: &super::ty::Ty, open: &mut bool) -> Option<Vec<Arm>> {
+            use super::ty::Ty;
+            match t {
+                Ty::Class(c) => Some(vec![Arm::Class(c.as_str().into())]),
+                Ty::Other(s) => Some(vec![Arm::Atom(s.as_str().into())]),
+                Ty::Union(arms) => arms.iter().map(|a| made_arms(a, open)).collect::<Option<Vec<_>>>().map(|v| v.concat()),
+                Ty::Open(inner) => {
+                    *open = true;
+                    made_arms(inner, open)
+                }
+                _ => None,
+            }
+        }
         for a in &v.arms {
             let made = match a {
-                Arm::Class(c) => Some(Arm::Class(c.clone())),
+                Arm::Class(c) => Some(vec![Arm::Class(c.clone())]),
                 Arm::Atom(x) if x.starts_with('{') => serde_json::from_str::<crate::model::file_analysis::InferredType>(x)
                     .ok()
                     .and_then(crate::model::file_analysis::InferredType::new_object)
                     .and_then(|t| serde_json::to_value(&t).ok())
-                    .and_then(|j| match super::ty::Ty::from_json(&j).ok()? {
-                        super::ty::Ty::Class(c) => Some(Arm::Class(c.as_str().into())),
-                        super::ty::Ty::Other(s) => Some(Arm::Atom(s.as_str().into())),
-                        _ => None,
-                    }),
+                    .and_then(|j| made_arms(&super::ty::Ty::from_json(&j).ok()?, &mut out.open)),
                 _ => None,
             };
             match made {
-                Some(m) => self.insert_arm(&mut out.arms, m),
+                Some(m) => {
+                    for arm in m {
+                        self.insert_arm(&mut out.arms, arm);
+                    }
+                }
                 None => out.open = true,
             }
         }
@@ -3094,25 +3109,37 @@ impl Core {
     }
 
     /// `ProjectionStep::RefTag`: the string `ref` makes of the value, one
-    /// rule with the engine (`InferredType::ref_tag`) — the class it spells
-    /// where the defined part is exactly one class, else a bare tag; no
-    /// value where the base has none. Absence and undef are not the defined
-    /// part, and the open mark is not an arm, as in `receiver_arms`.
-    // TODO(ref-tag-monotone) (owner: term-algebra thread): "exactly one
-    // class" is not monotone (C spells C, C|D spells nothing), so a cycle
-    // through `ref` may settle above its least value; per-arm tags would be,
-    // once guards on a tag read a union of them.
+    /// rule with the engine (`InferredType::ref_tag`) — the class of each
+    /// arm, or a bare tag where an arm is no object; no value where the
+    /// base has none. Absence and undef are not the defined part, as in
+    /// `receiver_arms`; the open mark keeps the classes open.
+    // TODO(ref-tag-monotone) (owner: term-algebra thread): an arm that is no
+    // object makes the tag name nothing (C spells C, C|HashRef spells no
+    // class), so a cycle through `ref` may settle above its least value;
+    // a tag naming the classes of its object arms would be monotone, once
+    // guards on a tag read such a partial spelling.
     fn ref_tag(&mut self, v: &Val, step: &str) -> Val {
-        use crate::model::file_analysis::InferredType;
+        use crate::model::file_analysis::{join, join_all, InferredType, Unordered};
         if v.is_bottom() {
             return v.clone();
         }
         let Ok(crate::model::witnesses::ProjectionStep::RefTag { via, site, subject }) = serde_json::from_str(step) else {
             return Val { top: true, ..Val::default() };
         };
-        let one = match (v.top, v.arms.as_slice()) {
-            (false, [Arm::Class(c)]) => InferredType::ClassName(c.to_string()),
-            (false, [Arm::Atom(x)]) if x.starts_with('{') => serde_json::from_str(x).unwrap_or(InferredType::Unknown),
+        // An arm the engine has no value for (a shape, a reference, a unit)
+        // is no object, so the tag names nothing.
+        let arms: Option<Vec<InferredType>> = v
+            .arms
+            .iter()
+            .map(|a| match a {
+                Arm::Class(c) => Some(InferredType::ClassName(c.to_string())),
+                Arm::Atom(x) if x.starts_with('{') => serde_json::from_str(x).ok(),
+                _ => None,
+            })
+            .collect();
+        let one = match (v.top, arms.and_then(|arms| join_all(&arms, &Unordered))) {
+            (false, Some(t)) if v.open => join(&t, &InferredType::Unknown, &Unordered),
+            (false, Some(t)) => t,
             _ => InferredType::Unknown,
         };
         let tag = one.ref_tag(via, site, subject);

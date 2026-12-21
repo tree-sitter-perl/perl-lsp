@@ -2219,13 +2219,18 @@ impl InferredType {
 
     /// A new value of this value's class: the class and its class marks,
     /// none of this value's own. A `ref`/`blessed` string's class is the
-    /// one it names (`bless {}, ref $x`); a value naming no class builds
-    /// nothing.
+    /// one it names (`bless {}, ref $x`), each class it names building its
+    /// own; a value naming no class builds nothing.
     pub fn constructed(self) -> Option<InferredType> {
         let class = self.class_marks();
         match self {
             InferredType::Branded { base, .. } => Some(InferredType::branded(*base, class)),
             InferredType::RefTagOf { names, .. } => names.and_then(|c| c.constructed()),
+            InferredType::Union(arms) => {
+                let made: Option<Vec<InferredType>> = arms.iter().cloned().map(InferredType::constructed).collect();
+                join_all(&made?, &Unordered)
+            }
+            InferredType::Open(known) => known.constructed().map(|made| join(&made, &InferredType::Unknown, &Unordered)),
             other if other.class_name().is_some() || other.as_parametric().is_some() => Some(other),
             _ => None,
         }
@@ -2236,22 +2241,34 @@ impl InferredType {
     /// an object stands for its class ([`Self::into_invocant`]); any other
     /// string names a class nothing here knows, so builds no value named.
     /// The string `ref` / `reftype` / `blessed` makes of this value at
-    /// `site`: it spells the class where the defined part is exactly one
-    /// class (its marks ride along, so `(ref $self)->new` builds on the
-    /// class the call was made on), else it is a bare tag. An operand with
-    /// no value makes none.
+    /// `site`: on each arm of the defined part, the class that arm is (its
+    /// marks ride along, so `(ref $self)->new` builds on the class the call
+    /// was made on), and the string names them all (`Fixed|Percent`). An
+    /// arm that is no object spells a reftype token or nothing, so the
+    /// string names no class; an open value names its known classes open,
+    /// as the value is. An operand with no value makes none.
     pub fn ref_tag(&self, via: RefTagFn, site: Span, subject: Option<String>) -> InferredType {
         if matches!(self, InferredType::Never) {
             return self.clone();
         }
-        let names = match self.so_far().receiver_arms() {
-            // The invocant's class is still the invocant's: `ref $self` names
-            // whatever class the call was made on.
-            [InferredType::FirstParam { package }] => Some(Box::new(InferredType::FirstParam { package: package.clone() })),
-            [one] => one.class_name().map(|c| Box::new(InferredType::branded(InferredType::ClassName(c.to_string()), one.class_marks()))),
-            _ => None,
-        };
-        InferredType::RefTagOf { subject, site, via, of: None, names }
+        let value = self.so_far();
+        let spelled: Option<Vec<InferredType>> = value
+            .receiver_arms()
+            .iter()
+            .map(|arm| match arm.without_hope() {
+                // The invocant's class is still the invocant's: `ref $self`
+                // names whatever class the call was made on.
+                InferredType::FirstParam { package } => Some(InferredType::FirstParam { package: package.clone() }),
+                one => one.class_name().map(|c| InferredType::branded(InferredType::ClassName(c.to_string()), one.class_marks())),
+            })
+            .collect();
+        // The arms come from one canonical value, so no class is beside an
+        // ancestor of its own: the join only dedups two arms of one class.
+        let names = spelled.and_then(|arms| join_all(&arms, &Unordered)).map(|named| match value.receiver_is_open() {
+            true => join(&named, &InferredType::Unknown, &Unordered),
+            false => named,
+        });
+        InferredType::RefTagOf { subject, site, via, of: None, names: names.map(Box::new) }
     }
 
     pub fn new_object(self) -> Option<InferredType> {
@@ -2393,16 +2410,6 @@ impl InferredType {
         }
     }
 
-    /// The class a method call on this value dispatches to: its class, or
-    /// the class a `ref`/`blessed` string names (Perl calls methods on a
-    /// class's name).
-    pub fn dispatch_name(&self) -> Option<&str> {
-        match self {
-            InferredType::RefTagOf { names, .. } => names.as_deref().and_then(InferredType::class_name),
-            t => t.class_name(),
-        }
-    }
-
     /// Whether the value is, or holds, a method's own invocant: a value
     /// that stands for whatever object the method is called on.
     pub fn names_invocant(&self) -> bool {
@@ -2424,7 +2431,9 @@ impl InferredType {
 
     /// This value as the receiver a method called on it runs with: a
     /// string naming a class calls the class's method (`(ref $self)->new`),
-    /// whose `$class` is that class.
+    /// whose `$class` is that class, and one naming several dispatches on
+    /// each. Every reader that splits a receiver into the classes it
+    /// dispatches on reads it through this.
     pub fn into_invocant(self) -> InferredType {
         match self {
             InferredType::RefTagOf { names: Some(c), .. } => *c,
