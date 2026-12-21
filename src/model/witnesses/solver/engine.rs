@@ -150,7 +150,109 @@ pub const AUX_BASE: u32 = 1 << 30;
 struct AuxTable {
     map: HashMap<u32, Aux>,
     names: HashMap<u32, Vec<u32>>,
+    /// Who holds whom: for each name, the aux whose equation names it.
+    held_by: HashMap<u32, std::collections::HashSet<u32>>,
     by_shape: HashMap<u64, Vec<u32>>,
+}
+
+/// The frames set aside for a later system, each with the names its body
+/// holds other than its own and who holds whom, kept in step with every
+/// write as `AuxTable` is.
+#[derive(Default)]
+struct DeferredTable {
+    map: HashMap<u32, InferredType>,
+    names: HashMap<u32, Vec<u32>>,
+    held_by: HashMap<u32, std::collections::HashSet<u32>>,
+}
+
+/// File `k` under each name it holds.
+fn hold(held_by: &mut HashMap<u32, std::collections::HashSet<u32>>, k: u32, names: &[u32]) {
+    for n in names {
+        held_by.entry(*n).or_default().insert(k);
+    }
+}
+
+/// Take `k` out from under each name it held.
+fn unhold(held_by: &mut HashMap<u32, std::collections::HashSet<u32>>, k: u32, names: &[u32]) {
+    for n in names {
+        if let Some(v) = held_by.get_mut(n) {
+            v.remove(&k);
+            if v.is_empty() {
+                held_by.remove(n);
+            }
+        }
+    }
+}
+
+impl DeferredTable {
+    fn index(&mut self, k: u32) {
+        let Some(b) = self.map.get(&k) else { return };
+        let ns: Vec<u32> = b.passes_named().into_iter().filter(|n| *n != k).collect();
+        hold(&mut self.held_by, k, &ns);
+        self.names.insert(k, ns);
+    }
+
+    fn unindex(&mut self, k: u32) {
+        if let Some(ns) = self.names.remove(&k) {
+            unhold(&mut self.held_by, k, &ns);
+        }
+    }
+
+    fn insert(&mut self, k: u32, body: InferredType) {
+        self.unindex(k);
+        self.map.insert(k, body);
+        self.index(k);
+    }
+
+    fn remove(&mut self, k: &u32) -> Option<InferredType> {
+        self.unindex(*k);
+        self.map.remove(k)
+    }
+
+    fn get(&self, k: &u32) -> Option<&InferredType> {
+        self.map.get(k)
+    }
+
+    fn contains_key(&self, k: &u32) -> bool {
+        self.map.contains_key(k)
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &u32> {
+        self.map.keys()
+    }
+
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// Change the body of `k` in place, its index after it.
+    fn edit(&mut self, k: u32, f: impl FnOnce(&mut InferredType)) {
+        if !self.map.contains_key(&k) {
+            return;
+        }
+        self.unindex(k);
+        if let Some(b) = self.map.get_mut(&k) {
+            f(b);
+        }
+        self.index(k);
+    }
+
+    /// Change every body in place; `f` says whether it changed one, and
+    /// only those are filed again.
+    fn edit_all(&mut self, mut f: impl FnMut(&mut InferredType) -> bool) {
+        let keys: Vec<u32> = self.map.keys().copied().collect();
+        for k in keys {
+            let changed = self.map.get_mut(&k).is_some_and(&mut f);
+            if changed {
+                self.unindex(k);
+                self.index(k);
+            }
+        }
+    }
 }
 
 fn shape_hash(a: &Aux) -> u64 {
@@ -180,12 +282,16 @@ impl AuxTable {
                 }
             }
         }
-        self.names.remove(&k);
+        if let Some(ns) = self.names.remove(&k) {
+            unhold(&mut self.held_by, k, &ns);
+        }
     }
 
     fn index(&mut self, k: u32) {
         let Some(a) = self.map.get(&k) else { return };
-        self.names.insert(k, aux_names(a));
+        let ns = aux_names(a);
+        hold(&mut self.held_by, k, &ns);
+        self.names.insert(k, ns);
         self.by_shape.entry(shape_hash(a)).or_default().push(k);
     }
 
@@ -227,103 +333,116 @@ thread_local! {
     /// Frames whose body holds a frame still open above them: their
     /// equation joins the system of the outermost frame they hold, and
     /// their answer is their own name until that system is solved.
-    static DEFERRED: std::cell::RefCell<HashMap<u32, InferredType>> = Default::default();
+    static DEFERRED: std::cell::RefCell<DeferredTable> = Default::default();
     static AUX_NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(AUX_BASE) };
     /// Aux unknowns whose terms a closing name was read into: the ones that
     /// may now hold nothing outside their own system (`set_aside_closed`).
     static REREAD: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
+    /// The tables of every query open below the innermost, put away while
+    /// it runs: a query's unknowns are its own, so one query nested in
+    /// another (a stored row recorded while a reader fills a call, a fresh
+    /// query for a bucket's owners) neither solves nor forgets the outer
+    /// one's, and its scans see only its own equations.
+    static OUTER: std::cell::RefCell<Vec<Tables>> = Default::default();
+    /// The frames whose body is being chased once, whose names are
+    /// unknowns of a system the solver will take. A query's frame names are
+    /// its own (`QueryState::name_pass`), so they never reach another
+    /// query's table.
+    static FRAMES_OPEN: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
 }
 
-thread_local! {
-    /// Per query being answered (innermost last): the frames whose body is
-    /// being chased once, whose names are unknowns of a system the solver
-    /// will take, and the first aux name the query minted. A query's frame
-    /// names are its own (`QueryState::name_pass`), so they never reach
-    /// another query's table.
-    static FRAMES: std::cell::RefCell<Vec<(std::collections::HashSet<u32>, u32, Vec<u32>)>> = Default::default();
+/// One query's set-aside equations: its aux unknowns, its deferred frames
+/// and the aux a closing name was read into.
+#[derive(Default)]
+struct Tables {
+    aux: AuxTable,
+    deferred: DeferredTable,
+    reread: std::collections::HashSet<u32>,
+    frames: std::collections::HashSet<u32>,
 }
 
-/// One query's solver tables, from its start to its end.
-pub struct Scope(());
+impl Tables {
+    fn take() -> Tables {
+        Tables {
+            aux: AUX.with(|a| std::mem::take(&mut *a.borrow_mut())),
+            deferred: DEFERRED.with(|d| std::mem::take(&mut *d.borrow_mut())),
+            reread: REREAD.with(|r| std::mem::take(&mut *r.borrow_mut())),
+            frames: FRAMES_OPEN.with(|f| std::mem::take(&mut *f.borrow_mut())),
+        }
+    }
+
+    fn put(self) {
+        AUX.with(|a| *a.borrow_mut() = self.aux);
+        DEFERRED.with(|d| *d.borrow_mut() = self.deferred);
+        REREAD.with(|r| *r.borrow_mut() = self.reread);
+        FRAMES_OPEN.with(|f| *f.borrow_mut() = self.frames);
+    }
+}
+
+/// One query's solver tables, from its start to its end. `depth` is how
+/// many queries were open below it: only the innermost query's tables are
+/// the current ones.
+pub struct Scope {
+    depth: usize,
+}
 
 impl Scope {
     /// Forget every unknown this scope minted, its aux and the frames it
     /// set aside: a run whose answer was copied out (a stored system) owns
     /// no name another query reads.
     pub fn forget_minted(&self) {
-        let Some((first, deferred)) = FRAMES.with(|f| f.borrow().last().map(|(_, first, deferred)| (*first, deferred.clone()))) else { return };
-        let mut mine: Vec<u32> = AUX.with(|a| a.borrow().keys().copied().filter(|k| *k >= first).collect());
-        mine.extend(deferred);
-        forget_aux(&mine);
+        assert_eq!(OUTER.with(|o| o.borrow().len()), self.depth, "forget_minted on a scope that is not the innermost");
+        let frames = FRAMES_OPEN.with(|f| std::mem::take(&mut *f.borrow_mut()));
+        drop(Tables::take());
+        FRAMES_OPEN.with(|f| *f.borrow_mut() = frames);
     }
 
     pub fn enter() -> Scope {
-        let first = AUX_NEXT.with(|n| n.get());
-        FRAMES.with(|f| f.borrow_mut().push((Default::default(), first, Vec::new())));
+        let depth = OUTER.with(|o| {
+            let mut o = o.borrow_mut();
+            o.push(Tables::take());
+            o.len()
+        });
         crate::model::witnesses::lazy::spelling_opens();
-        Scope(())
+        Scope { depth }
     }
 }
 
 impl Drop for Scope {
     fn drop(&mut self) {
         crate::model::witnesses::lazy::spelling_closes();
-        let Some((_, first, deferred)) = FRAMES.with(|f| f.borrow_mut().pop()) else { return };
-        DEFERRED.with(|d| {
-            let mut d = d.borrow_mut();
-            let before = d.len();
-            for n in &deferred {
-                d.remove(n);
+        let mine = Tables::take();
+        if let Some(outer) = OUTER.with(|o| o.borrow_mut().pop()) {
+            outer.put();
+        }
+        // A question closes every name it opened (`system` takes each
+        // set-aside equation whose names all lie in a solved system), and
+        // solves every aux unknown it minted.
+        for (left, what) in [(!mine.deferred.is_empty(), "deferred"), (mine.aux.len() != 0, "aux")] {
+            if !left {
+                continue;
             }
-            if d.len() != before {
-                // A question closes every name it opened (`system` takes each
-                // set-aside equation whose names all lie in a solved system).
-                if cfg!(any(test, debug_assertions)) && !std::thread::panicking() {
-                    panic!("a question ended with a frame still set aside");
-                }
-                crate::util::ghost_stats::count("solver.deferred.unclosed");
-                crate::util::ghost_stats::count_for_file("solver.deferred.unclosed", 1);
+            if cfg!(any(test, debug_assertions)) && !std::thread::panicking() {
+                panic!("a question ended with a {what} unknown unsolved");
             }
-        });
-        let last = AUX_NEXT.with(|n| n.get());
-        AUX.with(|a| {
-            let mut a = a.borrow_mut();
-            let mine: Vec<u32> = a.keys().copied().filter(|k| *k >= first && *k < last).collect();
-            for k in &mine {
-                a.remove(k);
-            }
-            REREAD.with(|r| r.borrow_mut().retain(|k| !(*k >= first && *k < last)));
-            if !mine.is_empty() {
-                if cfg!(any(test, debug_assertions)) && !std::thread::panicking() {
-                    panic!("a question ended with an aux unknown unsolved");
-                }
-                crate::util::ghost_stats::count("solver.aux.unclosed");
-                crate::util::ghost_stats::count_for_file("solver.aux.unclosed", 1);
-            }
-        });
+            crate::util::ghost_stats::count(&format!("solver.{what}.unclosed"));
+            crate::util::ghost_stats::count_for_file(&format!("solver.{what}.unclosed"), 1);
+        }
     }
 }
 
 pub fn frame_opens(name: u32) {
-    FRAMES.with(|f| {
-        if let Some((set, _, _)) = f.borrow_mut().last_mut() {
-            set.insert(name);
-        }
-    });
+    FRAMES_OPEN.with(|f| f.borrow_mut().insert(name));
 }
 
 pub fn frame_closes(name: u32) {
-    FRAMES.with(|f| {
-        if let Some((set, _, _)) = f.borrow_mut().last_mut() {
-            set.remove(&name);
-        }
-    });
+    FRAMES_OPEN.with(|f| f.borrow_mut().remove(&name));
 }
 
 /// Whether an operation on `name` held with no value is the solver's: a
 /// frame the innermost query is chasing, or an aux unknown of one.
 pub fn solves(name: u32) -> bool {
-    is_aux(name) || is_free(name) || is_deferred(name) || FRAMES.with(|f| f.borrow().last().is_some_and(|(set, _, _)| set.contains(&name)))
+    is_aux(name) || is_free(name) || is_deferred(name) || frame_open(name)
 }
 
 /// Where a foreign name lives (diagnostic).
@@ -334,19 +453,15 @@ pub fn foreign_kind(name: u32) -> &'static str {
     if is_deferred(name) {
         return "deferred";
     }
-    FRAMES.with(|f| {
-        let f = f.borrow();
-        if f.iter().rev().skip(1).any(|(set, _, _)| set.contains(&name)) {
-            "outer_query"
-        } else {
-            "closed"
-        }
-    })
+    match OUTER.with(|o| o.borrow().iter().any(|t| t.frames.contains(&name))) {
+        true => "outer_query",
+        false => "closed",
+    }
 }
 
 /// Whether `name` is a frame the innermost query is chasing.
 pub fn frame_open(name: u32) -> bool {
-    FRAMES.with(|f| f.borrow().last().is_some_and(|(set, _, _)| set.contains(&name)))
+    FRAMES_OPEN.with(|f| f.borrow().contains(&name))
 }
 
 /// Set the frame `name`'s equation aside until the system of a frame open
@@ -354,11 +469,6 @@ pub fn frame_open(name: u32) -> bool {
 pub fn defer_frame(name: u32, body: InferredType) {
     crate::util::ghost_stats::count("solver.frame.deferred");
     DEFERRED.with(|d| d.borrow_mut().insert(name, body));
-    FRAMES.with(|f| {
-        if let Some((_, _, deferred)) = f.borrow_mut().last_mut() {
-            deferred.push(name);
-        }
-    });
 }
 
 pub fn is_deferred(name: u32) -> bool {
@@ -374,7 +484,7 @@ fn is_unknown(name: u32) -> bool {
 /// names its equation holds other than its own.
 fn live_unknowns() -> Vec<(u32, Vec<u32>)> {
     let mut v: Vec<(u32, Vec<u32>)> = AUX.with(|a| a.borrow().names.iter().map(|(k, ns)| (*k, ns.clone())).collect());
-    DEFERRED.with(|d| v.extend(d.borrow().iter().map(|(k, b)| (*k, b.passes_named().into_iter().filter(|n| n != k).collect()))));
+    DEFERRED.with(|d| v.extend(d.borrow().names.iter().map(|(k, ns)| (*k, ns.clone()))));
     v.sort_by_key(|(k, _)| *k);
     v
 }
@@ -505,11 +615,7 @@ pub fn rewrite_system(t: &InferredType, post: &dyn Fn(&InferredType) -> Option<I
                 }
             });
         });
-        DEFERRED.with(|d| {
-            if let Some(b) = d.borrow_mut().get_mut(&k) {
-                *b = read(b);
-            }
-        });
+        DEFERRED.with(|d| d.borrow_mut().edit(k, |b| *b = read(b)));
     }
     read(t)
 }
@@ -532,7 +638,7 @@ pub fn aux_reached(t: &InferredType) -> Vec<u32> {
         out.push(n);
         let more = match aux_of(n) {
             Some(a) => aux_names(&a),
-            None => DEFERRED.with(|d| d.borrow().get(&n).map(InferredType::passes_named).unwrap_or_default()),
+            None => DEFERRED.with(|d| d.borrow().names.get(&n).cloned().unwrap_or_default()),
         };
         stack.extend(more.into_iter().filter(|m| is_unknown(*m)));
     }
@@ -647,11 +753,7 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
     };
     // Every set-aside equation is visited per close: charged as the walk it is.
     crate::util::query_budget::charge_work((DEFERRED.with(|d| d.borrow().len()) + AUX.with(|a| a.borrow().len())) as u64);
-    DEFERRED.with(|d| {
-        for body in d.borrow_mut().values_mut() {
-            let _ = read(&mut [body]);
-        }
-    });
+    DEFERRED.with(|d| d.borrow_mut().edit_all(|body| read(&mut [body])));
     AUX.with(|a| {
         let mut a = a.borrow_mut();
         let keys: Vec<u32> = a.keys().copied().collect();
@@ -712,7 +814,7 @@ pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
     keys.retain(|k| !blocked.contains(k));
     keys.into_iter().find_map(|k| {
         let body = deferred_body(k);
-        let inside = system_in(k, body.as_ref().unwrap_or(&InferredType::pending(k, None)), &table);
+        let inside = system_indexed(k, body.as_ref().unwrap_or(&InferredType::pending(k, None)));
         let holds_only_itself = std::iter::once(&k)
             .chain(&inside)
             .all(|m| live.get(m).is_none_or(|ns| ns.iter().all(|n| *n == k || inside.binary_search(n).is_ok())));
@@ -794,58 +896,127 @@ pub fn deferred_body(name: u32) -> Option<InferredType> {
 
 /// The unknowns of the system of frame `name`.
 pub fn system(name: u32, body: &InferredType) -> Vec<u32> {
-    system_in(name, body, &live_unknowns())
+    system_indexed(name, body)
 }
 
-/// `system` over the live table `live` (`live_unknowns`).
-fn system_in(name: u32, body: &InferredType, live: &[(u32, Vec<u32>)]) -> Vec<u32> {
-    // The unknowns of this system: reached from the body, and the largest
-    // set of live ones whose names all lie in the system (a remembered
-    // answer may hold one the body no longer reaches). Largest, so two
-    // that name each other (a call's case holding an operation on the
-    // call) come in together; of those, the ones that hold the system.
-    let mut inside: std::collections::HashSet<u32> = aux_reached(body).into_iter().collect();
-    let mut cand: Vec<&(u32, Vec<u32>)> = live.iter().filter(|(k, ns)| !ns.is_empty() && !inside.contains(k)).collect();
-    loop {
-        let before = cand.len();
-        let keys: std::collections::HashSet<u32> = cand.iter().map(|(k, _)| *k).collect();
-        cand.retain(|(_, ns)| ns.iter().all(|n| *n == name || inside.contains(n) || keys.contains(n)));
-        if cand.len() == before {
-            break;
-        }
-    }
-    loop {
-        let before = inside.len();
-        for (k, ns) in &cand {
-            if !inside.contains(k) && ns.iter().any(|n| *n == name || inside.contains(n)) {
-                inside.insert(*k);
+/// The live unknowns whose equation names `n` (who holds whom).
+fn holders_of(n: u32, out: &mut Vec<u32>) {
+    AUX.with(|a| out.extend(a.borrow().held_by.get(&n).into_iter().flatten().copied()));
+    DEFERRED.with(|d| out.extend(d.borrow().held_by.get(&n).into_iter().flatten().copied()));
+}
+
+/// The names a live unknown's equation holds (its own excepted for a
+/// deferred frame), or `None` when `k` is no live unknown.
+fn names_of(k: u32) -> Option<Vec<u32>> {
+    AUX.with(|a| a.borrow().names.get(&k).cloned()).or_else(|| DEFERRED.with(|d| d.borrow().names.get(&k).cloned()))
+}
+
+/// `system_in` over the who-holds-whom index: the same unknowns, found by
+/// walking only the part of the live table that holds the system or that
+/// a holder of it holds, where `system_in` scans the whole table per call.
+fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
+    use std::collections::HashSet;
+    let reached: HashSet<u32> = aux_reached(body).into_iter().collect();
+    let seed = |n: &u32| *n == name || reached.contains(n);
+    // Candidates (`system_in`'s `cand`): live unknowns with names, not
+    // reached. Those that can join are the ones holding the system: the
+    // upward closure of the seed. Whether one survives depends on every
+    // name it holds, so the part of the table those reach comes along.
+    let mut up: Vec<u32> = Vec::new();
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut stack: Vec<u32> = std::iter::once(name).chain(reached.iter().copied()).collect();
+    let mut buf = Vec::new();
+    while let Some(n) = stack.pop() {
+        buf.clear();
+        holders_of(n, &mut buf);
+        for &k in &buf {
+            if !reached.contains(&k) && seen.insert(k) {
+                up.push(k);
+                stack.push(k);
             }
         }
-        if inside.len() == before {
-            break;
+    }
+    if up.is_empty() {
+        let mut v: Vec<u32> = reached.into_iter().collect();
+        v.sort_unstable();
+        return v;
+    }
+    // The greatest set of candidates whose names all lie in the system or
+    // the set: walk every candidate the upward ones reach, then strike out
+    // from each that holds a name nothing can supply.
+    let mut names: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut stack: Vec<u32> = up.clone();
+    while let Some(k) = stack.pop() {
+        if names.contains_key(&k) {
+            continue;
+        }
+        let ns = names_of(k).unwrap_or_default();
+        for &n in &ns {
+            if seed(&n) || names.contains_key(&n) {
+                continue;
+            }
+            if names_of(n).is_some_and(|m| !m.is_empty()) {
+                stack.push(n);
+            }
+        }
+        names.insert(k, ns);
+    }
+    // Empty-named or unreachable: not candidates.
+    names.retain(|_, ns| !ns.is_empty());
+    let mut rev: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (k, ns) in &names {
+        for n in ns {
+            if names.contains_key(n) {
+                rev.entry(*n).or_default().push(*k);
+            }
         }
     }
-    let mut inside: Vec<u32> = inside.into_iter().collect();
-    inside.sort_unstable();
-    inside
+    let mut out: HashSet<u32> = HashSet::new();
+    let mut stack: Vec<u32> = Vec::new();
+    // A candidate naming a live unknown with no names (or none live) fails;
+    // a candidate naming a failed one fails.
+    for (k, ns) in &names {
+        if ns.iter().any(|n| !seed(n) && !names.contains_key(n)) {
+            stack.push(*k);
+        }
+    }
+    while let Some(k) = stack.pop() {
+        if out.insert(k) {
+            stack.extend(rev.get(&k).into_iter().flatten().copied());
+        }
+    }
+    let survives = |k: &u32| names.contains_key(k) && !out.contains(k);
+    // Of the survivors, those that hold the system, closed upward.
+    let mut inside: HashSet<u32> = reached.clone();
+    let mut stack: Vec<u32> = std::iter::once(name).chain(reached.iter().copied()).collect();
+    while let Some(n) = stack.pop() {
+        buf.clear();
+        holders_of(n, &mut buf);
+        for &k in &buf {
+            if survives(&k) && inside.insert(k) {
+                stack.push(k);
+            }
+        }
+    }
+    let mut v: Vec<u32> = inside.into_iter().collect();
+    v.sort_unstable();
+    v
 }
 
 /// The live aux unknowns that hold `name` (directly or through other aux).
 pub fn aux_holding(name: u32) -> Vec<u32> {
-    let live = live_unknowns();
     let mut out: Vec<u32> = Vec::new();
-    loop {
-        let before = out.len();
-        for (k, ns) in &live {
-            if out.contains(k) {
-                continue;
+    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut stack = vec![name];
+    let mut buf = Vec::new();
+    while let Some(n) = stack.pop() {
+        buf.clear();
+        holders_of(n, &mut buf);
+        for &k in &buf {
+            if seen.insert(k) {
+                out.push(k);
+                stack.push(k);
             }
-            if ns.iter().any(|n| *n == name || out.contains(n)) {
-                out.push(*k);
-            }
-        }
-        if out.len() == before {
-            break;
         }
     }
     out.sort_unstable();

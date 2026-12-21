@@ -1802,7 +1802,7 @@ enum EndsWalk {
 /// queries whose context (scopes / module_index) differs.
 pub(super) struct QueryState {
     /// The query's frames and aux unknowns in the solver's tables.
-    _solver_scope: super::solver::engine::Scope,
+    solver_scope: super::solver::engine::Scope,
     /// A join read by the frame's materialization answered nothing and
     /// handed its point back to the write before it (`materialize_raw`'s
     /// silent joins): a windowed read then reads whole.
@@ -3069,7 +3069,7 @@ impl QueryState {
     pub(super) fn new() -> Self {
         let budget = crate::util::query_budget::enter();
         QueryState {
-            _solver_scope: super::solver::engine::Scope::enter(),
+            solver_scope: super::solver::engine::Scope::enter(),
             silenced: false,
             budget,
             meter_root: crate::util::query_budget::outermost(),
@@ -8834,7 +8834,6 @@ impl ReducerRegistry {
             member_spaces: crate::model::conventions::member_spaces_for(&full.language),
             iteration: &crate::model::conventions::conventions_of(&full.language).iteration,
         };
-        let _scope = eng::Scope::enter();
         let nargs = q.args().iter().count() as u32;
         let frees = super::reducers::PassedArgs::from_places((0..nargs).map(|i| eng::free(1 + i)).collect(), q.args().lists_from());
         let free_q = ladder
@@ -8862,7 +8861,7 @@ impl ReducerRegistry {
             ReducedValue::None => super::solver::stored::StoredRow::Nothing,
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) => super::solver::stored::StoredRow::Decode(super::solver::stored::Unstorable::Filled),
         };
-        _scope.forget_minted();
+        own.solver_scope.forget_minted();
         row
     }
 
