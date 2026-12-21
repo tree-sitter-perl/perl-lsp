@@ -1360,7 +1360,7 @@ fn unknown_name(name: u32, names: &dyn Fn(u32) -> Option<DefName>) -> Option<Def
 /// One name for a def that is the value of several unknowns, agreeing as
 /// the engine's own recursions do: one text keeps a site only while every
 /// unknown gives the same one, and two texts name nothing.
-fn agreed_name(of: &[u32], eqs: &[Equation<'_>], names: &dyn Fn(u32) -> Option<DefName>) -> Option<Value> {
+fn agreed_name(of: &[u32], eqs: &[Equation<'_>], names: &dyn Fn(u32) -> Option<DefName>) -> Option<DefName> {
     let mut agreed: Option<DefName> = None;
     for &i in of {
         let Some(n) = eqs.get(i as usize).and_then(|e| unknown_name(e.name, names)) else { continue };
@@ -1371,7 +1371,7 @@ fn agreed_name(of: &[u32], eqs: &[Equation<'_>], names: &dyn Fn(u32) -> Option<D
             Some(_) => {}
         }
     }
-    agreed.and_then(|n| serde_json::to_value(n).ok())
+    agreed
 }
 
 pub fn solve_frames_named(eqs: &[Equation<'_>], rules: LangRules, names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {

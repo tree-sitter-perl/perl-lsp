@@ -302,10 +302,18 @@ impl From<Seq> for SeqWire {
 
 impl From<SeqWire> for Seq {
     fn from(w: SeqWire) -> Seq {
+        Seq::from_wire_parts(w.slots, w.layout, w.form)
+    }
+}
+
+impl Seq {
+    /// A sequence as its wire form spells it (`SeqWire`): built as it
+    /// stands, no slot read.
+    pub(super) fn from_wire_parts(slots: SharedSeq, layout: Option<(u32, u32)>, form: ListForm) -> Seq {
         // A layout past its slots is no layout this code wrote: read it exact
         // rather than slice out of bounds.
-        let (rest, suffix) = w.layout.filter(|(r, s)| *r > 0 && (*r as usize) + (*s as usize) <= w.slots.len()).unwrap_or((0, 0));
-        Seq { slots: w.slots, rest, suffix, form: w.form }
+        let (rest, suffix) = layout.filter(|(r, s)| *r > 0 && (*r as usize) + (*s as usize) <= slots.len()).unwrap_or((0, 0));
+        Seq { slots, rest, suffix, form }
     }
 }
 
@@ -507,7 +515,15 @@ impl From<Held> for HeldWire {
 
 impl From<HeldWire> for Held {
     fn from(w: HeldWire) -> Held {
-        match w.0 {
+        Held::from_wire(w.0)
+    }
+}
+
+impl Held {
+    /// A slot as its wire form spells it (`HeldWire`): a `Hopefully` term
+    /// is the mark, anything else the term as it stands.
+    pub(super) fn from_wire(t: InferredType) -> Held {
+        match t {
             InferredType::Hopefully(term) => Held { term, hoped: true },
             t => Held::raw(t),
         }
