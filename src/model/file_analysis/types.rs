@@ -2156,7 +2156,7 @@ pub fn fit(value: &InferredType, bound: &InferredType, order: &dyn TypeOrder) ->
     }
     let top = join(bound, bound, order);
     let within = |v: &InferredType| join(v, bound, order) == top;
-    if within(value) {
+    if within(value) || refines(value, bound, order) {
         return Fit::Yes;
     }
     if value.defined_part() != Some(value) && !within(&InferredType::Undef) {
@@ -2173,6 +2173,31 @@ pub fn fit(value: &InferredType, bound: &InferredType, order: &dyn TypeOrder) ->
         }
     }
     fit
+}
+
+/// A container whose every value fits what a declared container holds in
+/// that place: a shape's keys under a map's value, a tuple's slots under a
+/// list's element. The join cannot say so, since a key one side names and
+/// the other does not is a hoped-for key of the join.
+fn refines(value: &InferredType, bound: &InferredType, order: &dyn TypeOrder) -> bool {
+    // Every key or index of a declared container is one it may lack.
+    let fits = |v: &InferredType, b: &InferredType| fit(v.without_hope(), b.without_hope(), order) == Fit::Yes;
+    match (value, bound) {
+        (InferredType::HashWithKeys { keys, rest, form }, InferredType::HashWithKeys { keys: bk, rest: Some(br), form: bf })
+            if bk.is_empty() && form == bf =>
+        {
+            let (bkey, bval) = (br.key.open(), br.value.open());
+            keys.iter().all(|(_, v)| v.as_ref().is_none_or(|v| fits(&v.open(), &bval)))
+                && rest.as_ref().is_none_or(|r| fits(&r.key.open(), &bkey) && fits(&r.value.open(), &bval))
+        }
+        (InferredType::Sequence(s), InferredType::Sequence(b))
+            if b.prefix().is_empty() && b.suffix().is_empty() && b.rest().len() == 1 && s.form == b.form =>
+        {
+            let elem = b.rest()[0].open();
+            s.slots().iter().all(|v| fits(&v.open(), &elem))
+        }
+        _ => false,
+    }
 }
 
 /// How a join lost precision: the closed set of widening steps, reported to

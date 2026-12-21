@@ -800,6 +800,16 @@ pub enum DefPart {
     Receiver,
 }
 
+/// What a declared type states of its target: its value, or each value a
+/// variadic collects (`*args: int`, `int ...$xs` collect places, `**kw: int`
+/// collects names), so the target holds a list or a map of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Collects {
+    One,
+    Places,
+    Names,
+}
+
 /// One capture of a pack query document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Capture {
@@ -879,7 +889,7 @@ pub enum Capture {
     /// A declared type, bounding its target's value for as long as the
     /// extent says: `@type.annot` for the binding's life, `@type.annot.entry`
     /// on entry only (a parameter a write may retype).
-    TypeAnnot(crate::model::witnesses::Extent),
+    TypeAnnot(crate::model::witnesses::Extent, Collects),
     /// A token whose text rides onto the match's def symbol as an attribute.
     SymAttr,
     /// The primary a class specialization specializes.
@@ -1035,8 +1045,10 @@ impl Capture {
             ["ool", "def"] => C::OolDef,
             ["rettype"] => C::RetType,
             ["ends", "never"] => C::EndsNever,
-            ["type", "annot"] => C::TypeAnnot(crate::model::witnesses::Extent::Lifetime),
-            ["type", "annot", "entry"] => C::TypeAnnot(crate::model::witnesses::Extent::Entry),
+            ["type", "annot"] => C::TypeAnnot(crate::model::witnesses::Extent::Lifetime, Collects::One),
+            ["type", "annot", "entry"] => C::TypeAnnot(crate::model::witnesses::Extent::Entry, Collects::One),
+            ["type", "annot", "places"] => C::TypeAnnot(crate::model::witnesses::Extent::Entry, Collects::Places),
+            ["type", "annot", "names"] => C::TypeAnnot(crate::model::witnesses::Extent::Entry, Collects::Names),
             ["type", k] => C::TypeRelative(RelativeClass::parse(k)?),
             ["sym", "attr"] => C::SymAttr,
             ["spec", "primary"] => C::SpecPrimary,
@@ -1115,10 +1127,12 @@ impl fmt::Display for Capture {
             C::RetType => f.write_str("rettype"),
             C::EndsNever => f.write_str("ends.never"),
             C::TypeRelative(k) => write!(f, "type.{k}"),
-            C::TypeAnnot(crate::model::witnesses::Extent::Lifetime | crate::model::witnesses::Extent::Slot) => {
+            C::TypeAnnot(_, Collects::Places) => f.write_str("type.annot.places"),
+            C::TypeAnnot(_, Collects::Names) => f.write_str("type.annot.names"),
+            C::TypeAnnot(crate::model::witnesses::Extent::Lifetime | crate::model::witnesses::Extent::Slot, Collects::One) => {
                 f.write_str("type.annot")
             }
-            C::TypeAnnot(crate::model::witnesses::Extent::Entry) => f.write_str("type.annot.entry"),
+            C::TypeAnnot(crate::model::witnesses::Extent::Entry, Collects::One) => f.write_str("type.annot.entry"),
             C::SymAttr => f.write_str("sym.attr"),
             C::SpecPrimary => f.write_str("spec.primary"),
             C::NsInline => f.write_str("ns.inline"),

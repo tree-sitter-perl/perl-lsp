@@ -633,7 +633,8 @@ fn a_type_with_an_unreadable_arm_types_nothing() {
 class Box {
     public Clock&Countable $both;
     public (A&B)|null $group;
-    public array|string $mixed;
+    public object|string $mixed;
+    public array|string $listed;
     public ?string $maybe;
 }
 ");
@@ -642,6 +643,8 @@ class Box {
     assert_eq!(value("both"), None);
     assert_eq!(value("group"), None);
     assert_eq!(value("mixed"), None);
+    // An array arm reads as the map it is.
+    assert_eq!(value("listed"), crate::model::file_analysis::join_all(&[T::HashRef, T::String], &crate::model::file_analysis::Unordered));
     let maybe = value("maybe");
     assert_eq!(maybe, crate::model::file_analysis::join_all(&[T::String, T::Undef], &crate::model::file_analysis::Unordered));
     assert_eq!(fa.render_type(&maybe.unwrap()), "string|null", "a nullable reads in PHP's words");
@@ -799,7 +802,11 @@ fn a_parameters_declared_type_is_its_value_in_the_body() {
     let or = |a: T, b: T| crate::model::file_analysis::join_all(&[a, b], &crate::model::file_analysis::Unordered);
     assert_eq!(fa.inferred_type_via_bag("at", body), or(clock(), T::Undef));
     assert_eq!(fa.inferred_type_via_bag("n", body), or(T::Numeric, clock()));
-    assert_eq!(fa.inferred_type_via_bag("rest", body), None, "a variadic's type is its elements'");
+    // A variadic's declared type is its elements'.
+    assert_eq!(
+        fa.inferred_type_via_bag("rest", body),
+        Some(T::list_of(clock(), crate::model::file_analysis::ListForm::Ref))
+    );
     let at = fa.symbols().iter().find(|s| s.name == "at").unwrap();
     let declared: Vec<_> = fa
         .witnesses
@@ -3742,7 +3749,7 @@ function g(Cache $c) {
     let undef = Some(InferredType::Undef);
     assert_eq!(ty("$first"), undef, "a property not set");
     assert_eq!(ty("$second"), undef);
-    assert_eq!(ty("$third"), None, "a passing test proves nothing of an untyped property");
+    assert_eq!(ty("$third"), Some(InferredType::HashRef), "a passing test leaves the declared array");
     assert_eq!(ty("$fourth"), undef);
     assert_eq!(ty("$fifth"), undef);
     assert_eq!(ty("$last"), None, "nothing after the `if`");
@@ -5575,7 +5582,14 @@ function m(Logger $q) { if ($q instanceof FileLogger) { return $q; } return $q; 
 ");
     let at = |v: &str, row, column| fa.inferred_type_via_bag(v, tree_sitter::Point { row, column });
     let logger = || T::ClassName("Logger".into());
-    assert_eq!(at("x", 6, 42), Some(T::Optional(Box::new(logger()))), "a member reads as its declaration");
+    // A member reads the join of its writes where it fits the declaration
+    // and says more, as at least those: a write elsewhere is unseen.
+    let file_logger = || T::ClassName("FileLogger".into());
+    assert_eq!(
+        at("x", 6, 42),
+        Some(T::Open(Box::new(T::Optional(Box::new(file_logger()))))),
+        "a member reads its writes, opened, within its declaration"
+    );
     assert_eq!(at("n", 8, 39), Some(T::String), "a write retires an entry bound");
     assert_ne!(at("q", 9, 43), Some(logger()), "even an untyped one");
     assert_eq!(at("q", 10, 32), Some(logger()), "unwritten, the parameter holds its declared type");
@@ -6075,4 +6089,17 @@ fn containers_display_in_phps_words() {
         form: ListForm::Ref,
     };
     assert_eq!(fa.render_type(&shape), "array{id: int|float}");
+}
+
+/// An `array` (and an `iterable`) is a map; a nullable one is optional.
+#[cfg(feature = "php")]
+#[test]
+fn a_declared_array_is_a_map() {
+    let src = "<?php\nfunction f(array $a, ?array $b, iterable $c) {\n    return 1;\n}\n";
+    let fa = php(src);
+    let body = tree_sitter::Point { row: 2, column: 4 };
+    let shown = |v: &str| fa.inferred_type_via_bag(v, body).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(shown("a"), "array");
+    assert_eq!(shown("b"), "array|null");
+    assert_eq!(shown("c"), "array");
 }

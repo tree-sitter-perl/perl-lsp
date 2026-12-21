@@ -111,7 +111,7 @@
 ; `$` alone. The `$x` it is written as is the spelling it is listed by.
 ; Its declared type bounds it on entry: PHP checks it when the call binds
 ; the argument, and a later write may retype the local. A variadic's
-; declared type is its elements', so the local stays untyped.
+; declared type is its elements', so the local holds a list of them.
 ; TODO(php-implicit-nullable): `string $m = null` declares `?string`; the
 ; bound is `string`, so a `null === $m` guard reads as both.
 ; A parameter is also the key a call may pass it by (`f(a: 1)`): the one
@@ -122,7 +122,8 @@
     type: [(named_type) (primitive_type) (optional_type) (union_type)]? @type.annot.entry
     name: (variable_name (name) @def.local.name @def.input.name @flow.target) @def.local.spelled) @def.local @def.input @def.pair)
 (variadic_parameter
-  name: (variable_name (name) @def.local.name) @def.local.spelled) @def.local
+  type: [(named_type) (primitive_type) (optional_type) (union_type)]? @type.annot.places
+  name: (variable_name (name) @def.local.name @flow.target) @def.local.spelled) @def.local
 
 ; A parameter list, in order: a parameter is reached by place or by name,
 ; required unless it has a default, and a variadic takes whatever is left

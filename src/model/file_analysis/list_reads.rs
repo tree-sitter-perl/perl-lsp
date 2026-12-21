@@ -273,3 +273,66 @@ impl InferredType {
         }
     }
 }
+
+/// The containers a declaration states (`ArrayRef[Int]`, `list[int]`,
+/// `tuple[int, str]`, `dict[str, int]`, `Dict[a => Int]`).
+impl InferredType {
+    /// A list of any length, each value `elem`.
+    pub fn list_of(elem: InferredType, form: ListForm) -> InferredType {
+        InferredType::Sequence(Seq::new(vec![], vec![Held::new(elem)], vec![], form))
+    }
+
+    /// A list of exactly these values, in order, then (with `rest`) any
+    /// number of `rest`.
+    pub fn tuple_of(slots: Vec<InferredType>, rest: Option<InferredType>, form: ListForm) -> InferredType {
+        let rest = rest.into_iter().map(Held::new).collect();
+        InferredType::Sequence(Seq::new(slots.into_iter().map(Held::new).collect(), rest, vec![], form))
+    }
+
+    /// A tuple as a declaration spells it, entry by entry: a list of
+    /// values among them splices in (`Tuple[Int, Slurpy[ArrayRef[Str]]]`),
+    /// and from the first entry that may be absent (`Optional[Str]`) on, the
+    /// entries are one rest — a slot that may be missing is a rest's.
+    pub fn declared_tuple(entries: Vec<InferredType>, form: ListForm) -> InferredType {
+        let order = &Unordered;
+        let Some(first_hoped) = entries.iter().position(|t| matches!(t, InferredType::Hopefully(_))) else {
+            return InferredType::Sequence(Seq::measured(entries, form, order));
+        };
+        let mut entries = entries;
+        let optional: Vec<InferredType> = entries
+            .split_off(first_hoped)
+            .into_iter()
+            .map(|t| match t {
+                InferredType::Hopefully(inner) => *inner,
+                t => match t.spread(order) {
+                    Some(s) => s.any_element(order).unwrap_or(InferredType::Unknown),
+                    None => t,
+                },
+            })
+            .collect();
+        let rest = join_all(&optional, order).unwrap_or(InferredType::Unknown);
+        entries.push(InferredType::Sequence(Seq::new(vec![], vec![Held::new(rest)], vec![], ListForm::Values)));
+        InferredType::Sequence(Seq::measured(entries, form, order))
+    }
+
+    /// A map from `key` to `value`, no key named.
+    pub fn map_of(key: InferredType, value: InferredType, form: ListForm) -> InferredType {
+        InferredType::HashWithKeys {
+            keys: SharedKeys::new(vec![]),
+            rest: Some(KeyRest { key: Held::new(key), value: Held::new(value) }),
+            form,
+        }
+    }
+
+    /// A shape of these keys (a key whose value may be absent states
+    /// `Hopefully<T>`), then (with `rest`) any other key of that value.
+    pub fn shape_of(keys: Vec<(String, InferredType)>, rest: Option<(InferredType, InferredType)>, form: ListForm) -> InferredType {
+        let mut keys: Vec<_> = keys.into_iter().map(|(k, v)| (k, Some(Held::new(v)))).collect();
+        keys.sort_by(|x, y| x.0.cmp(&y.0));
+        InferredType::HashWithKeys {
+            keys: SharedKeys::new(keys),
+            rest: rest.map(|(k, v)| KeyRest { key: Held::new(k), value: Held::new(v) }),
+            form,
+        }
+    }
+}
