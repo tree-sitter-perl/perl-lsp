@@ -1377,7 +1377,7 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
         crate::util::ghost_stats::count("extend.native_spent");
         return None;
     }
-    let out = store.finalize_tagged(&[n], &[None]).pop().flatten();
+    let out = store.read_back::<crate::model::file_analysis::EngineKinds>(&[n], &[None], None).pop().flatten();
     if store.spent() {
         crate::util::ghost_stats::count("extend.native_spent");
         return None;
@@ -1386,7 +1386,7 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
         crate::util::ghost_stats::count("extend.native_print_cut");
         return None;
     }
-    out.and_then(|t| t.to_inferred_named(None))
+    out
 }
 
 /// Type nodes (`InferredType::expanded_nodes`) a closed write may take in
