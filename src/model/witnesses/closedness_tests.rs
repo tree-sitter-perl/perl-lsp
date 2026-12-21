@@ -42,8 +42,6 @@ impl World {
 impl CrossFileLookup for World {
     crate::model::file_analysis::lookup_defaults!(
         identity,
-        restamp_owed,
-        flush_epoch,
         closedness_certificate,
         store_closedness_certificate,
         conclusions_for,

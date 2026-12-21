@@ -2992,14 +2992,11 @@ pub enum ReceiverArms {
     Open(Vec<MethodTarget>),
 }
 
-/// A member access's receiver as the stamp (`stamp_method_call_targets`)
-/// froze it on the ref. The build-time (`Local`) stamp freezes the whole
-/// answer — every arm, an empty one, its source — because it is a function
-/// of the file alone. A stamp holding an index freezes only the
-/// single-class dispatch edge: a cross-file answer stored on the ref goes
-/// stale with nothing tracking its providers, so the rest of that answer
-/// lives in the resolution session's receiver memo instead
-/// (`FileAnalysis::resolve_receiver_shared`).
+/// A member access's receiver frozen on the ref by the extractor, which
+/// minted the ref and knows its class (a synthesized member access, such as
+/// a macro body's `->field` frozen from the field declaration). Every other
+/// receiver is resolved where it is read, through the resolution session's
+/// receiver memo (`FileAnalysis::resolve_receiver_shared`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrozenReceiver {
     pub arms: ReceiverArms,

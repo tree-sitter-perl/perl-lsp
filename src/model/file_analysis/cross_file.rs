@@ -512,32 +512,6 @@ pub trait CrossFileLookup {
     /// nothing to invalidate.
     fn resolution_epoch(&self) -> u64;
 
-    /// Is a MethodCall re-stamp owed for `path`, last stamped at
-    /// `stamped_at`?
-    ///
-    /// The re-stamp is the dominant driver of cross-file bag rehydration, and
-    /// most of it re-derives an answer the build already froze. What licenses
-    /// skipping it is knowing that no provider of this file has moved since
-    /// the last stamp — which is a question about the FLUSH, not about this
-    /// file, and answering it by walking `providers(F)` here would resurrect
-    /// the transitive closure the enrichment-key memo exists to contain.
-    ///
-    /// So the flush PUSHES: enqueuing a consumer stamps that consumer's mark,
-    /// and this is an O(1) comparison against it. Every unknown — never
-    /// stamped, no mark recorded, no index, a caller with no path — **fails
-    /// open to today's behavior**, which is why the gate can land before the
-    /// flush is the standing path and simply do nothing until it is.
-    ///
-    /// The gate is exactly as sound as the freshness edge coverage it rides
-    /// on, and no more: a provider whose change never reaches
-    /// `dirty_consumers` never marks anyone, and the skip would then be
-    /// wrong. New and deleted files are covered because registration and
-    /// removal already route through `record_and_dirty`.
-    fn restamp_owed(&self, _path: &std::path::Path, _stamped_at: Option<u64>) -> bool;
-
-    /// The monotone flush clock a stamp records itself against. Sessional and
-    /// deliberately not persisted — see `FileAnalysis::stamped_at`.
-    fn flush_epoch(&self) -> u64;
     /// Does ANY file bridge plugin-synthesized entities onto `class`?
     ///
     /// The guard on every conclusion form that encodes "everything before the
@@ -1025,16 +999,6 @@ macro_rules! lookup_defaults {
     };
     (@one resolution_epoch) => {
         fn resolution_epoch(&self) -> u64 {
-            0
-        }
-    };
-    (@one restamp_owed) => {
-        fn restamp_owed(&self, _path: &std::path::Path, _stamped_at: Option<u64>) -> bool {
-            true
-        }
-    };
-    (@one flush_epoch) => {
-        fn flush_epoch(&self) -> u64 {
             0
         }
     };
@@ -1817,12 +1781,6 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     // Facts about a file or a class, the same whoever asks. A certificate
     // is checked against the reader's own view (`is_valid`), so one minted
     // through a scope holds for any reader that sees the same providers.
-    fn restamp_owed(&self, path: &std::path::Path, stamped_at: Option<u64>) -> bool {
-        self.inner.restamp_owed(path, stamped_at)
-    }
-    fn flush_epoch(&self) -> u64 {
-        self.inner.flush_epoch()
-    }
     fn class_is_bridged_to(&self, class: &str) -> bool {
         self.inner.class_is_bridged_to(class)
     }

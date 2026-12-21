@@ -3449,83 +3449,16 @@ fn deep_isa_chain_within_visit_budget_still_resolves() {
     );
 }
 
-/// The re-stamp gate, honoured end to end — the skip actually happens, and the
-/// next wave un-skips it.
-///
-/// `restamp_gate_tests` covers the decision; this covers enrichment obeying it,
-/// which is the half that can rot silently. A gate that always answered "skip"
-/// and a gate that was never consulted look identical from the decision tests,
-/// and both look identical from every other suite, because a `MethodTarget`
-/// that is never re-derived simply keeps answering whatever it last held.
-///
-/// The observable is a poisoned binding: a re-stamp overwrites it, a skip
-/// leaves it. Nothing else in enrichment writes a baseline ref's binding, so
-/// the sentinel surviving means exactly one thing.
+/// A union receiver read under the index lives in the session's receiver
+/// memo, where the readers after it in the same session find it; nothing is
+/// frozen on the ref.
 #[test]
-fn a_marked_file_re_stamps_and_an_unmarked_one_skips() {
+fn a_union_receiver_read_under_the_index_lives_in_the_session_memo() {
     use crate::index::module_index::ModuleIndex;
-    use crate::model::file_analysis::{FrozenReceiver, MethodTarget, ReceiverSource, ReceiverView};
-
-    let path = std::path::PathBuf::from("/tmp/RestampGate.pm");
-    let mut fa = build_fa_from_source(
-        "package RestampGate;\nsub go { my $self = shift; return $self->hit }\nsub hit { return 1 }\n1;\n",
-    );
-    let idx = ModuleIndex::new_for_test();
-
-    let mc = |fa: &FileAnalysis| {
-        fa.refs
-            .iter()
-            .position(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "hit")
-            .expect("the `$self->hit` MethodCall ref")
-    };
-    let i = mc(&fa);
-
-    // A wave marks the file, so the next enrichment is owed a re-stamp.
-    let epoch = idx.mark_provider_diff([path.clone()]);
-    fa.enrich_imported_types_with_keys_for(Some(&idx), Some(&path));
-    assert_eq!(
-        fa.stamped_at,
-        Some(epoch),
-        "the stamp records the clock as it read it"
-    );
-    let stamped = fa.refs[i].method_target().cloned();
-    assert!(stamped.is_some(), "precondition: the stamp resolves this call");
-
-    // Poison it. With no NEW mark, the file's stamp is at or past the only
-    // mark there is, so the gate must skip and the poison must survive.
-    fa.refs[i].bind_receiver(FrozenReceiver::from_arms(
-        vec![MethodTarget::CrossFile { invocant_class: "SENTINEL".into() }],
-        ReceiverSource::Stated,
-        ReceiverView::Index,
-    ));
-    fa.enrich_imported_types_with_keys_for(Some(&idx), Some(&path));
-    assert_eq!(
-        fa.refs[i].method_target().map(|t| t.invocant_class()),
-        Some("SENTINEL"),
-        "no provider moved since the last stamp, so the re-stamp is re-deriving \
-         what it already froze — the gate must skip it"
-    );
-
-    // A second wave re-opens the debt; the poison is overwritten.
-    idx.mark_provider_diff([path.clone()]);
-    fa.enrich_imported_types_with_keys_for(Some(&idx), Some(&path));
-    assert_eq!(
-        fa.refs[i].method_target().cloned(),
-        stamped,
-        "a provider moved, so the re-stamp runs and re-derives the real target"
-    );
-}
-
-/// A stamp holding the index keeps a union receiver off the ref and in the
-/// session's receiver memo, where the readers after it in the same session
-/// find it; the ref keeps only what the file alone resolved.
-#[test]
-fn an_index_stamp_leaves_a_union_receiver_to_the_session_memo() {
-    use crate::index::module_index::ModuleIndex;
-    use crate::model::file_analysis::{ReceiverPolicy, ReceiverView};
+    use crate::model::file_analysis::ReceiverPolicy;
     use crate::model::witnesses::ResolutionSession;
 
-    let mut fa = build_fa_from_source(
+    let fa = build_fa_from_source(
         "package A;\nsub new { bless {}, shift }\nsub m { 1 }\n\
          package B;\nsub new { bless {}, shift }\nsub m { 2 }\n\
          package main;\nmy $c = 1;\nmy $x = $c ? A->new : B->new;\n$x->m;\n",
@@ -3538,20 +3471,16 @@ fn an_index_stamp_leaves_a_union_receiver_to_the_session_memo() {
         .expect("the `$x->m` MethodCall ref");
 
     let _session = ResolutionSession::enter_with_receivers(&idx);
-    fa.enrich_imported_types_with_keys(Some(&idx));
-    let (classes, _) = ResolutionSession::receiver_answer(&idx, fa.instance.id(), i)
-        .expect("the stamp left its answer in the memo");
-    assert_eq!(classes.iter().collect::<Vec<_>>(), ["A", "B"]);
-    assert!(
-        fa.refs[i].frozen_receiver().is_none_or(|f| f.view == ReceiverView::Local),
-        "a union resolved under the index is not frozen on the ref"
-    );
     assert_eq!(
         fa.receiver_classes(&fa.refs[i], Some(&idx), ReceiverPolicy::Navigate)
             .iter()
             .collect::<Vec<_>>(),
         ["A", "B"]
     );
+    let (classes, _) = ResolutionSession::receiver_answer(&idx, fa.instance.id(), i)
+        .expect("the read left its answer in the memo");
+    assert_eq!(classes.iter().collect::<Vec<_>>(), ["A", "B"]);
+    assert!(fa.refs[i].frozen_receiver().is_none(), "nothing is frozen on the ref");
 
     let copy = fa.clone();
     assert!(
@@ -4192,7 +4121,7 @@ fn returned_variable_keys_are_the_subs() {
 }
 
 /// A scope answers a fact about a file or a class with its index's answer:
-/// another file's stored conclusions, its fingerprint, the flush epoch. It
+/// another file's stored conclusions, its fingerprint. It
 /// answered for the index before, so a query through a scope never used a
 /// stored answer and decoded instead.
 #[test]
@@ -4201,7 +4130,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     struct Holds;
     impl CrossFileLookup for Holds {
         crate::model::file_analysis::lookup_defaults!(
-            identity, resolution_epoch, restamp_owed, closedness_certificate,
+            identity, resolution_epoch, closedness_certificate,
             store_closedness_certificate, callable_ends, callable_never_completes, member_ends, get_cached_scoped,
             def_candidates, leaf_def_candidates, module_member_target, visible_def_candidates,
             visible_def_candidates_widening, candidate_defining_sub,
@@ -4214,9 +4143,6 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
             for_each_entity_bridged_to_named, for_each_handler_bridged_to,
             direct_specializations_of, includers_of, visible_defs_with_prefix, defs_with_prefix,
         );
-        fn flush_epoch(&self) -> u64 {
-            7
-        }
         fn class_is_bridged_to(&self, _class: &str) -> bool {
             false
         }
@@ -4270,7 +4196,6 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     let other = std::path::Path::new("/lib/Shop/Cart.pm");
     assert!(scope.conclusions_for(other).is_some(), "another file's stored answers");
     assert_eq!(scope.surface_fingerprint_of(other), Some(9));
-    assert_eq!(scope.flush_epoch(), 7);
     assert!(!scope.class_is_bridged_to("Shop::Cart"));
     assert_eq!(scope.complete_module_names("Shop"), vec![("Shop::Cart".to_string(), Some(FileRole::Dependency))]);
 }

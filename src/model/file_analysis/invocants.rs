@@ -536,12 +536,8 @@ impl FileAnalysis {
                 MethodToken::Super(name) => {
                     // SUPER searches the enclosing package's parents' MRO;
                     // the dispatch class is whichever ancestor actually
-                    // defines it (multi-parent safe). Empty when the index
-                    // isn't available yet (build-time stamp of a dependency
-                    // file, cross-file parent) — every query-time consumer
-                    // re-resolves with the index: open docs via the
-                    // enrichment re-stamp, goto-def via the cross-file path,
-                    // references/rename via `refs_to`'s SUPER arm.
+                    // defines it (multi-parent safe). Empty without the
+                    // index when the parent is cross-file.
                     let class = self
                         .enclosing_class_for_scope(r.scope)
                         .and_then(|encl| self.resolve_super_method(&encl, name, module_index))
