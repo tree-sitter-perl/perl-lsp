@@ -1147,5 +1147,9 @@ mod parametric_resultset_tests;
 mod call_demand_tests;
 
 #[cfg(test)]
+#[path = "scalar_context_tests.rs"]
+mod scalar_context_tests;
+
+#[cfg(test)]
 #[path = "return_expr_tests.rs"]
 mod return_expr_tests;

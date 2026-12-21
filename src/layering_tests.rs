@@ -2338,7 +2338,7 @@ fn raw_scope_climbs_are_containment_only() {
     });
     let allow: &[(&str, usize, &str)] = &[
         ("build/builder/infra.rs", 1, "package_for_node: the package of the innermost scope that names one"),
-        ("cst/syntax.rs", 4, "the syntax tree's own node parents, not scopes"),
+        ("cst/syntax.rs", 5, "the syntax tree's own node parents, not scopes"),
         ("build/builder/visit_use.rs", 2, "find_sub_symbol_for[_scope]: the Sub/Method body a scope sits in"),
         ("model/file_analysis/core_types.rs", 2, "scope_depth: nesting depth, the innermost-scope tie-break and the variable-completion rank; owning_callable: the first body up the tree that names its callable"),
         ("model/file_analysis/class_queries.rs", 3, "a member's declaring scope inside its class body; package_at's innermost scope that names a package; whether a member write sits inside a constructor body, its closures included"),

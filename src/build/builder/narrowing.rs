@@ -1271,9 +1271,7 @@ impl<'a> Builder<'a> {
             let mut write_at = None;
             if let Some(assign) = self.syntax.parent(src).filter(|p| p.is(Kind::AssignmentExpression)) {
                 write_at = Some(crate::cst::assignment_write_point(assign));
-                if crate::cst::assign_op(assign) != Some(crate::cst::AssignOp::Plain) {
-                    source_span = node_to_span(assign);
-                }
+                source_span = node_to_span(self.stored_value(assign, src));
             }
             if let Some(lhs_node) = caps.target {
                 if let Some(slots) = self.lhs_list_slots(lhs_node) {

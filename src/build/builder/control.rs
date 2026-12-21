@@ -309,11 +309,24 @@ pub(super) enum ArmBound {
 /// not the file's. Scope-crossing conditionality (a write inside a closure
 /// relative to an outer variable's scope) is the caller's check.
 pub(super) fn arm_around<'t>(syn: &crate::cst::SyntaxForest<'t>, source: &[u8], node: Node<'t>, bound: ArmBound) -> Option<Node<'t>> {
+    find_arm_around(syn, source, node, bound, |_| true)
+}
+
+/// The innermost arm around `node`, up to `bound`, that `pick` takes: the
+/// climb of [`arm_around`] past every arm `pick` refuses.
+pub(super) fn find_arm_around<'t>(
+    syn: &crate::cst::SyntaxForest<'t>,
+    source: &[u8],
+    node: Node<'t>,
+    bound: ArmBound,
+    mut pick: impl FnMut(Node<'t>) -> bool,
+) -> Option<Node<'t>> {
     use tree_sitter::StreamingIterator;
     let (query, caps) = ctl_query();
     let mut cursor = tree_sitter::QueryCursor::new();
     cursor.set_max_start_depth(Some(0));
-    let mut path = vec![node.id()];
+    // The climb so far: an arm lies on it when it is one of these nodes.
+    let mut path = std::collections::HashSet::from([node.id()]);
     for p in syn.ancestors(node) {
         let kind: Kind = p.kind_of();
         if crate::cst::is_callable_boundary(kind) || kind == Kind::SourceFile || (bound == ArmBound::Block && kind == Kind::Block) {
@@ -322,12 +335,14 @@ pub(super) fn arm_around<'t>(syn: &crate::cst::SyntaxForest<'t>, source: &[u8], 
         let mut it = cursor.matches(query, p, source);
         while let Some(m) = it.next() {
             // The climb skips a redundant paren, so the arm is its value.
-            let arm = m.captures.iter().filter(|c| caps[c.index as usize].is_arm()).map(|c| crate::cst::ungrouped(c.node));
-            if let Some(arm) = arm.into_iter().find(|a| path.contains(&a.id())) {
-                return Some(arm);
+            let mut arms = m.captures.iter().filter(|c| caps[c.index as usize].is_arm()).map(|c| crate::cst::ungrouped(c.node));
+            if let Some(arm) = arms.find(|a| path.contains(&a.id())) {
+                if pick(arm) {
+                    return Some(arm);
+                }
             }
         }
-        path.push(p.id());
+        path.insert(p.id());
     }
     None
 }

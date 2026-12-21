@@ -538,13 +538,17 @@ impl FileAnalysis {
             let mut out = KeyOwners::none();
             for payload in stated {
                 let found = match payload {
-                    WitnessPayload::Edge(WitnessAttachment::Expr(inner)) => self.value_key_owners(*inner, holder, module_index, chase),
+                    WitnessPayload::Edge(WitnessAttachment::Expr(inner))
+                    | WitnessPayload::ScalarOf { reads: crate::model::witnesses::ScalarReads::Of(inner), .. } => {
+                        self.value_key_owners(*inner, holder, module_index, chase)
+                    }
                     WitnessPayload::Edge(arms @ WitnessAttachment::BranchArm(_)) => {
                         let arms: Vec<Span> = self
                             .witnesses
                             .iter_attachment(arms)
                             .filter_map(|w| match &w.payload {
-                                WitnessPayload::Edge(WitnessAttachment::Expr(arm)) => Some(*arm),
+                                WitnessPayload::Edge(WitnessAttachment::Expr(arm))
+                                | WitnessPayload::ScalarOf { reads: crate::model::witnesses::ScalarReads::Of(arm), .. } => Some(*arm),
                                 _ => None,
                             })
                             .collect();

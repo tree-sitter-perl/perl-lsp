@@ -577,12 +577,20 @@ struct Builder<'a> {
     /// `FileAnalysis.attr_accessors`.
     attr_projections: Vec<crate::model::file_analysis::AttrProjection>,
 
-    /// Variables whose first escape site is already recorded as an
-    /// open-switching `KeyWrite` (walk-local dedup — one escape write
-    /// per variable is enough: it widens the shape from that point on, and
-    /// the mutation-extension pass charges one bag query per record).
-    /// Keyed by binding: two subs' `my $p` are two variables.
+    /// Variables whose escape is already recorded as an open-switching
+    /// `KeyWrite` (walk-local dedup — one escape write per variable is
+    /// enough: it widens the shape from that point on, and the
+    /// mutation-extension pass charges one bag query per record). Keyed by
+    /// binding: two subs' `my $p` are two variables.
     escape_recorded: std::collections::HashSet<crate::model::file_analysis::Binding>,
+    /// Escapes recorded inside an arm that always leaves (`{ …; return
+    /// \%h }`), by variable and arm. The join past the arm drops what the
+    /// arm did, the escape with it, so such an escape is no stand-in for a
+    /// later one and stays out of `escape_recorded`.
+    escape_in_leaving_arm: std::collections::HashSet<(crate::model::file_analysis::Binding, usize)>,
+    /// Whether an arm always leaves, by arm node id: many escapes in one
+    /// long arm read its last statement once.
+    leaving_arms: std::collections::HashMap<usize, bool>,
 
     /// Scalars declared holding a value read out of an object's storage
     /// (`my $h = $self->{s}`, `my $l = $self->items`): a write through one

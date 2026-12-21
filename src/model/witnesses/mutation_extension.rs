@@ -38,6 +38,12 @@ pub(crate) fn emit_mutation_extension_witnesses(
         let value = w.rhs_span.map(|s| WrittenValue { expr: WitnessAttachment::Expr(s), slot: w.rhs_slot });
         let source = WitnessSource::Builder("mutation_extension".into());
         // Zero-width at the write: invisible to reads before it.
+        // TODO(escape-own-read): an escape stands at the start of the read
+        // that hands the value on, so that read sees it (`return $r` after
+        // an arm that leaves reads `{…, …}` open; openfoodfacts
+        // Producers.pm `convert_file`). Rule: an escape holds from the end
+        // of its read. Moving it changes answers in 170 openfoodfacts files,
+        // so it lands with its own census. Owner: the array-types stack.
         let span = Span { start: w.span.start, end: w.span.start };
         if let (WriteKey::Hash(slot), false) = (&w.key, w.path.is_empty()) {
             let ext = KeyExtension { hops: w.path.clone(), value: value.clone(), replaces: w.replaces };
