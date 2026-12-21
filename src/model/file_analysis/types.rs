@@ -5,7 +5,6 @@
 
 use super::*;
 pub use crate::solver::shared::Shared;
-pub(crate) use crate::solver::shared::NodeMark;
 pub use crate::solver::value::join::*;
 pub use crate::solver::value::{ListForm, Mark, MarkScope, RefTagFn, RowSource};
 

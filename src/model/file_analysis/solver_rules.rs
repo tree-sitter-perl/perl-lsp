@@ -22,7 +22,7 @@ fn value_of(v: &OpaqueValue) -> Option<&InferredType> {
 }
 
 /// The value as an atom the solver holds whole, or `None` where the solver
-/// has a shape or a unit of its own for it (`solver_lower::Lower`).
+/// has a shape or a unit of its own for it (`solver::value::lower::Lower`).
 fn whole(t: InferredType) -> Option<Opaque> {
     use InferredType as I;
     match &t {
