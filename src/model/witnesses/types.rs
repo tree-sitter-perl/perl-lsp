@@ -194,12 +194,13 @@ pub enum WitnessAttachment {
     /// key only narrows the read; every site is checked the same way. Kept
     /// at the END for bincode variant-index stability.
     CallableArgs { callable: Option<SymbolId> },
-    /// The uses of `place` as a reference, each a `Used` region: past it
-    /// the place holds only what the use takes. Kept beside the place, as
-    /// its writes are, since only the meet after the fold reads them
-    /// (`registry::meet_uses`) and a read of the place never folds them.
-    /// Kept at the END for bincode variant-index stability.
-    PlaceUses(Box<crate::model::file_analysis::Place>),
+    /// The uses of the value an attachment reads (a place, a pack's
+    /// variable), each a `Used` region: past it the value holds what the
+    /// use admits. Kept beside the attachment, as a place's writes are,
+    /// since only the meet after the fold reads them (`registry::meet_uses`)
+    /// and a read of the attachment never folds them. Kept at the END for
+    /// bincode variant-index stability.
+    Uses(Box<WitnessAttachment>),
 }
 
 impl WitnessAttachment {
@@ -223,7 +224,7 @@ impl WitnessAttachment {
             WitnessAttachment::PlaceWrites(_) => "PlaceWrites",
             WitnessAttachment::KeyValue(_) => "KeyValue",
             WitnessAttachment::CallableArgs { .. } => "CallableArgs",
-            WitnessAttachment::PlaceUses(_) => "PlaceUses",
+            WitnessAttachment::Uses(_) => "Uses",
         }
     }
 }
@@ -549,25 +550,12 @@ impl WitnessPayload {
             // A declared binding holds a value from its declaration on,
             // though the bound is not that value.
             WitnessPayload::InferredType(_) | WitnessPayload::Bound { .. } | WitnessPayload::Composite(_) => true,
-            WitnessPayload::Observation(o) => matches!(o, TypeObservation::BlessTarget(_)),
             _ => false,
         }
     }
 }
 
 impl WitnessPayload {
-    /// A use of the value (a deref, a numeric context) that says nothing a
-    /// later use of the same kind doesn't: the fold reads uses only as "one
-    /// was made" and where the latest one stands, so `SpanOrder` keeps just
-    /// the latest of each kind in a read's window. A deferred bless binds a
-    /// value, so it is not one.
-    pub fn repeated_use(&self) -> Option<&TypeObservation> {
-        match self {
-            WitnessPayload::Observation(o) if !self.binds_value() => Some(o),
-            _ => None,
-        }
-    }
-
     /// Does a temporal read decide this witness by position alone? The live
     /// window (`LiveWindow`) admits it at or after the latest write before
     /// the read and retires it otherwise; no reducer reads it past that, and
@@ -582,7 +570,6 @@ impl WitnessPayload {
             | WitnessPayload::Unbind
             | WitnessPayload::InferredType(_)
             | WitnessPayload::Composite(_)
-            | WitnessPayload::Observation(_)
             | WitnessPayload::Projected { .. } => true,
             WitnessPayload::ReturnExpr(_)
             | WitnessPayload::Used { .. }
@@ -682,8 +669,7 @@ impl WitnessPayload {
                 }
                 p.passes.iter_mut().flatten().for_each(|t| t.for_each_attachment_mut(f));
             }
-            WitnessPayload::Observation(_)
-            | WitnessPayload::Receives { .. }
+            WitnessPayload::Receives { .. }
             | WitnessPayload::Fact { .. }
             | WitnessPayload::Derivation
             | WitnessPayload::Custom { .. }
@@ -746,7 +732,6 @@ impl WitnessPayload {
             WitnessPayload::PassedIn(p) => p.place.as_one.iter_mut().for_each(|c| f(&mut c.span)),
             WitnessPayload::Receives { .. }
             | WitnessPayload::InferredType(_)
-            | WitnessPayload::Observation(_)
             | WitnessPayload::Edge(_)
             | WitnessPayload::ReturnExpr(_)
             | WitnessPayload::Fact { .. }
@@ -863,9 +848,6 @@ impl WitnessSource {
 pub enum WitnessPayload {
     /// Final-form type belief — what legacy `TypeConstraint` carries.
     InferredType(InferredType),
-    /// An **observation** — raw evidence about a value's use, folded by
-    /// the framework-aware resolver.
-    Observation(TypeObservation),
     /// Edge fact: "the value at my attachment is whatever resolves at
     /// `target`." The registry materializes these at query time — chase
     /// the target via recursive query, replace the edge with a synthetic
@@ -1088,14 +1070,13 @@ pub enum WitnessPayload {
     /// ends), no witness where it writes none. Kept at the END for bincode
     /// variant-index stability.
     ArgWritten { call: WitnessAttachment, arm: Box<WitnessPayload> },
-    /// Over its span the attachment's value went through a use as a
-    /// reference: whatever its facts fold to there, only the arms the use
-    /// admits stand (`InferredType::admitted`). A meet after the fold, so
-    /// writes past the use still land. `operand` is where the use reads its
-    /// subject; a reader that asks what the use demands of it (hover) reads
-    /// there as past the use. Kept at the END for bincode variant-index
-    /// stability.
-    Used { needs: UseNeeds, operand: crate::model::file_analysis::Span },
+    /// Over its span the attachment's value went through a use: whatever
+    /// its facts fold to there, it holds what the use admits
+    /// (`InferredType::admitted`). A meet after the fold, so writes past the
+    /// use still land. `operand` is where the use reads its subject; a
+    /// reader that asks what the use demands of it (hover) reads there as
+    /// past the use. Kept at the END for bincode variant-index stability.
+    Used { needs: Use, operand: crate::model::file_analysis::Span },
     /// `arm`, standing only where `key` read at the witness's point may be
     /// defined: an arm on which it is surely undef cannot reach the region
     /// a `defined key` guard decides. Kept at the END for bincode
@@ -1712,13 +1693,14 @@ pub enum ProjectionStep {
     /// a list and nothing else. Kept at the END for bincode variant-index
     /// stability (bump `EXTRACT_VERSION`).
     Slot(u32),
-    /// What a use of the base as a reference leaves standing past it
-    /// (`$x->{k}`, `@$x`, `$x->()`, `ref $x eq 'HASH'`): the base's arms
-    /// the use admits, the others dropped, since on their paths the use
-    /// dies. A meet with what the use needs (`docs/adr/uses-are-guards.md`).
-    /// Kept at the END for bincode variant-index stability (bump
-    /// `EXTRACT_VERSION`).
-    Admits(UseNeeds),
+    /// What a use of the base leaves standing past it: as a reference
+    /// (`$x->{k}`, `@$x`, `$x->()`, `ref $x eq 'HASH'`) the base's arms the
+    /// use admits, the others dropped, since on their paths the use dies; in
+    /// a scalar context (`$x + 1`) the base with its untyped part named by
+    /// the context. A meet with what the use needs
+    /// (`docs/adr/uses-are-guards.md`). Kept at the END for bincode
+    /// variant-index stability (bump `EXTRACT_VERSION`).
+    Admits(Use),
     /// A new object of the class the base names (`bless {}, ref $self`,
     /// `ref($class) || $class`): per arm, an object or class gives a fresh
     /// one of its class, a `ref` string the class it spells; an arm naming
@@ -1745,8 +1727,40 @@ pub enum ProjectionStep {
     List(crate::model::file_analysis::ListOp),
 }
 
-/// What a use needs of a value it treats as a reference
-/// ([`ProjectionStep::Admits`]).
+/// A use of a value ([`ProjectionStep::Admits`], `WitnessPayload::Used`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Use {
+    /// As a reference: the value holds only the arms the use takes.
+    Ref(UseNeeds),
+    /// In a scalar context: every arm stands, and the part of the value
+    /// nothing types is what the context makes of it, left open.
+    Scalar(ScalarUse),
+}
+
+/// What a scalar context makes of the value it reads (`$x + 1`, `$x . ''`,
+/// `$x =~ $re`). Ordered by how much the context says: of the scalar uses
+/// holding at a read, the greatest names the untyped part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ScalarUse {
+    String,
+    Numeric,
+    Regexp,
+}
+
+impl ScalarUse {
+    /// The type the context makes of an untyped value. Left open by the
+    /// reader: a reference takes each of these uses too (an object may
+    /// overload each).
+    pub fn made(self) -> InferredType {
+        match self {
+            ScalarUse::String => InferredType::String,
+            ScalarUse::Numeric => InferredType::Numeric,
+            ScalarUse::Regexp => InferredType::Regexp,
+        }
+    }
+}
+
+/// What a use needs of a value it treats as a reference ([`Use::Ref`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UseNeeds {
     pub rep: RefRep,
@@ -2106,24 +2120,6 @@ impl ArgGuard {
             _ => false,
         }
     }
-}
-
-/// Raw observations about a value's use, consumed by the
-/// framework-aware resolver. These do NOT commit to a concrete type; the
-/// resolver projects them to `InferredType` using framework context.
-///
-/// Hash/Eq are intentionally NOT derived: `InferredType` is `PartialEq`
-/// but not `Hash`. Attachment-keyed indexing uses `WitnessAttachment`,
-/// not the payload, so Hash on the observation isn't needed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TypeObservation {
-    // A use as a reference is a guard, not an observation
-    // (`ProjectionStep::Admits`).
-    NumericUse,
-    StringUse,
-    RegexpUse,
-    /// `bless [], $c` pins the representation axis to Array.
-    BlessTarget(Rep),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

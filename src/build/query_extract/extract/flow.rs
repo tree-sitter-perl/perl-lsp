@@ -45,7 +45,7 @@ pub(super) struct State {
     /// Usage-site evidence awaiting the rebind cutoff, which reads the
     /// finished flow edges (`narrowing::finish`): the observed name, its
     /// scope, the observation, and its region before the cutoff.
-    pub(super) observations: Vec<(String, ScopeId, crate::model::witnesses::TypeObservation, Span)>,
+    pub(super) observations: Vec<(String, ScopeId, crate::model::witnesses::ScalarUse, Span)>,
 }
 
 /// Where a target event's write lands, and whether it lands there as a

@@ -154,21 +154,30 @@ built yet: a block no construct runs conditionally (a bare block, `eval`, a
 reaches the variable past the callable's making as a `MayBe`
 (`docs/adr/cfg-tier.md` §Later-running bodies).
 
-An **observation** is the other half of the same question: a use of a
-variable or place that reveals what it holds — any deref (`@$x`, `$$x{k}`,
-`$x->[0]`, `&$x`), a numeric, string or regex operator, a builtin's
-argument. It is no write, so it mints no marker and resets nothing; it says
-what the subject holds on the paths that reach it. Every use reaches the
-bag through one producer, `Builder::observe`, as a `TypeObservation` —
-evidence, which a value and a class identity outrank, never a proof. Its
+A **use** is the other half of the same question: a use of a variable or
+place that reveals what it holds — any deref (`@$x`, `$$x{k}`, `$x->[0]`,
+`&$x`), a numeric, string or regex operator, a builtin's argument. It is no
+write, so it mints no marker and resets nothing; it says what the subject
+holds on the paths that reach it. Every use reaches the bag as one witness,
+`WitnessPayload::Used { needs: Use, .. }` on the subject's `Uses`
+attachment: `Use::Ref` for a deref (what the container must admit),
+`Use::Scalar` for an operator (`ScalarUse::{String, Numeric, Regexp}`). Its
 region is the narrowing rule's: from the use to the end of the
 conditionally-run arm around it (`control::arm_around`, the arms
 `queries/perl/ctl.scm` declares: the statement a postfix modifier guards,
-a ternary branch, a short-circuit RHS), else to
-the end of its block, cut at the subject's next rebind
-(`RegionFact::Observe`, sharing `PendingNarrow`'s cutoffs, place subjects
-included). Past an arm an observation says nothing: unlike a write, it
-mints no join.
+a ternary branch, a short-circuit RHS), else to the end of its block, cut
+at the subject's next rebind (`RegionFact::Use`, sharing `PendingNarrow`'s
+cutoffs, place subjects included). Past an arm a use says nothing: unlike a
+write, it mints no join.
+
+A use is a step on the value, never a vote beside it. A temporal read meets
+the uses in force at its point after the fold and the bound
+(`registry::meet_uses`): each `Use::Ref`, then the greatest `Use::Scalar`.
+A scalar use names only the untyped part — `Unknown` reads `String|…`, an
+open value gains the arm, a known value stands — so evidence never
+outranks a value or a class identity, and is never a proof. A value the
+solver still holds meets as the same step (`ProjectionStep::Admits(Use)`),
+so the read answers the same whichever entry asked first.
 
 Declarations do not mint a marker, and that is placement rather than
 principle: a declaration's companions may legitimately sit before it (a

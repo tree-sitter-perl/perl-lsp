@@ -4,7 +4,7 @@
 
 use super::types::merge_seqs;
 use super::{join, join_all, Held, InferredType, KeyRest, ListForm, ListValues, Seq, SharedKeys, SharedSeq, Subsumption, TypeOrder, Unordered};
-use crate::model::witnesses::{RefRep, UndefAtUse, UseNeeds};
+use crate::model::witnesses::{RefRep, ScalarUse, UndefAtUse, Use, UseNeeds};
 
 fn value(h: &Held) -> InferredType {
     h.open().into_owned()
@@ -611,6 +611,47 @@ impl InferredType {
             // Held values, lazy sides and marked values say nothing yet of
             // their arms: they stand.
             T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => self.clone(),
+        }
+    }
+
+    /// What a use leaves of the value (`Use`): as a reference, the arms it
+    /// admits ([`Self::admitted`]); in a scalar context, every arm, with the
+    /// part nothing types named by the context.
+    pub fn used(&self, by: Use, order: &dyn TypeOrder) -> InferredType {
+        self.used_by(by, order, &mut |t| t.clone())
+    }
+
+    /// [`Self::used`], with `held` answering for a value the solver still
+    /// holds by name.
+    pub fn used_by(&self, by: Use, order: &dyn TypeOrder, held: &mut dyn FnMut(&InferredType) -> InferredType) -> InferredType {
+        match by {
+            Use::Ref(needs) => self.admitted_by(needs, order, held),
+            Use::Scalar(s) => self.used_in_scalar(s, order, held),
+        }
+    }
+
+    /// Whether the value is open (`X|…`) is what a scalar use reads, so a
+    /// value naming a pass still being solved, or a join holding one, is
+    /// `held` whole: the solver settles whether it is open.
+    fn used_in_scalar(&self, s: ScalarUse, order: &dyn TypeOrder, held: &mut dyn FnMut(&InferredType) -> InferredType) -> InferredType {
+        use InferredType as T;
+        let made = || T::Open(Box::new(s.made()));
+        let names_a_pass = |t: &T| match t {
+            T::Pending { .. } => true,
+            T::Union(arms) => arms.iter().any(|a| matches!(a, T::Pending { .. })),
+            _ => false,
+        };
+        match self {
+            T::Hopefully(inner) | T::Optional(inner) if names_a_pass(inner) => held(self),
+            t if names_a_pass(t) => held(self),
+            T::Unknown => made(),
+            T::Open(known) if **known == T::Unknown => made(),
+            T::Open(known) => join(known, &made(), order),
+            // Whether the value may be absent or undef is beside its arms:
+            // the use names the untyped part under it.
+            T::Hopefully(inner) => T::hoped(inner.used_in_scalar(s, order, held)),
+            T::Optional(inner) => join(&T::Undef, &inner.used_in_scalar(s, order, held), order),
+            _ => self.clone(),
         }
     }
 

@@ -710,7 +710,10 @@ fn proj_step(v: &Value) -> PStep {
         return PStep::Slot(i as u32);
     }
     if let Some(a) = v.get("Admits") {
-        return match needs(a) {
+        if let Some(s) = a.get("Scalar").and_then(|s| s.as_str()) {
+            return PStep::Scalar(s.into());
+        }
+        return match a.get("Ref").and_then(needs) {
             Some(n) => PStep::Admits(n),
             None => PStep::Other(v.to_string()),
         };

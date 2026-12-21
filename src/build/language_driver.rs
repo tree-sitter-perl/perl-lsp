@@ -1399,7 +1399,7 @@ fn remap_spans(
         | WitnessAttachment::Param { .. }
         | WitnessAttachment::Place(_)
         | WitnessAttachment::PlaceWrites(_)
-        | WitnessAttachment::PlaceUses(_)
+        | WitnessAttachment::Uses(_)
         | WitnessAttachment::CallableArgs { .. }
         | WitnessAttachment::SlotWrites { .. } => {}
     };

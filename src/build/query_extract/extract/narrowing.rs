@@ -451,11 +451,15 @@ pub(super) fn finish(st: &mut ExtractState) {
             });
         }
     }
+    // A use holds where the variable read holds, so it is cut with it.
     for (name, scope, obs, region) in std::mem::take(&mut st.flow.observations) {
         out.variable_regions.push(crate::model::witnesses::Witness {
-            attachment: crate::model::witnesses::WitnessAttachment::Variable { name, scope },
-            source: crate::model::witnesses::WitnessSource::Builder("skeleton-obs".into()),
-            payload: crate::model::witnesses::WitnessPayload::Observation(obs),
+            attachment: crate::model::witnesses::WitnessAttachment::Uses(Box::new(crate::model::witnesses::WitnessAttachment::Variable { name, scope })),
+            source: crate::model::witnesses::WitnessSource::Builder("skeleton-use".into()),
+            payload: crate::model::witnesses::WitnessPayload::Used {
+                needs: crate::model::witnesses::Use::Scalar(obs),
+                operand: crate::model::file_analysis::Span { start: region.start, end: region.start },
+            },
             span: region,
         });
     }

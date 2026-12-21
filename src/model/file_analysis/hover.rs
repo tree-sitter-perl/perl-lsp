@@ -557,7 +557,7 @@ impl FileAnalysis {
         use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
         let scope = self.scope_at(r.span.start).unwrap_or(ScopeId(0));
         let place = Place::variable(self.variable_binding_of(&r.target_name, r.span.start, scope).0);
-        let needs = self.witnesses.iter_attachment(&WitnessAttachment::PlaceUses(Box::new(place))).find_map(|w| match &w.payload {
+        let needs = self.witnesses.iter_attachment(&WitnessAttachment::Uses(Box::new(WitnessAttachment::Place(Box::new(place))))).find_map(|w| match &w.payload {
             WitnessPayload::Used { needs, operand } if operand.start <= r.span.start && r.span.end <= operand.end => Some(*needs),
             _ => None,
         });
@@ -588,7 +588,7 @@ impl FileAnalysis {
         sym: &Symbol,
         source: &str,
         at: crate::model::witnesses::ReadPoint,
-        demanded: Option<crate::model::witnesses::UseNeeds>,
+        demanded: Option<crate::model::witnesses::Use>,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> String {
         let line = source_line_at(source, sym.span.start.row);
@@ -601,7 +601,7 @@ impl FileAnalysis {
         if matches!(sym.kind, SymKind::Variable | SymKind::Field) {
             let read = self.inferred_type_via_bag_ctx(&sym.name, at, module_index);
             let read = match demanded {
-                Some(needs) => Some(read.unwrap_or(InferredType::Unknown).admitted(needs, &super::Unordered)),
+                Some(by) => Some(read.unwrap_or(InferredType::Unknown).used(by, &super::Unordered)),
                 None => read,
             };
             if let Some(it) = read.filter(InferredType::is_known)

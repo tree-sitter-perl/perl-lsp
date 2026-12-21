@@ -371,7 +371,7 @@ impl Step {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
             Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
             Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::Slot(_)) => true,
-            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Admits(_) | PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Other(_)) => false,
+            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Admits(_) | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Other(_)) => false,
         }
     }
 
@@ -398,6 +398,10 @@ pub enum PStep {
     /// `ProjectionStep::Admits`: the arms a use as a reference leaves
     /// standing (`InferredType::admitted`).
     Admits(Needs),
+    /// `ProjectionStep::Admits(Use::Scalar)`: the base, its untyped part
+    /// named by what the context makes of it (`"String"`, `"Numeric"`,
+    /// `"Regexp"`): `InferredType::used`.
+    Scalar(Box<str>),
     /// A reference taken to the base (`\@a`, `\%h` when `true`): the
     /// engine's `InferredType::referenced`.
     Reference(bool),
@@ -1707,7 +1711,7 @@ impl Core {
             if seen.insert(n) {
                 match &self.ops[n as usize] {
                     Op::Join(set) => stack.extend(set.iter().copied()),
-                    Op::Read(b, Step::P(PStep::Admits(_) | PStep::Defined)) => stack.push(*b),
+                    Op::Read(b, Step::P(PStep::Admits(_) | PStep::Scalar(_) | PStep::Defined)) => stack.push(*b),
                     Op::Extend(b, _, _) => stack.push(*b),
                     Op::Below(site) => stack.push(self.sites[&site.e].0),
                     Op::Hole => unbuilt = true,
@@ -2935,6 +2939,20 @@ impl Core {
         if let PStep::Admits(needs) = ps {
             let a = self.admitted(v, *needs);
             return (self.norm(a), vec![]);
+        }
+        if let PStep::Scalar(made) = ps {
+            // Every arm stands; only an open value's untyped part is named.
+            // The top absorbs the arm.
+            if !v.open || v.top {
+                return (v.clone(), vec![]);
+            }
+            let mut u = v.clone();
+            let arm = Arm::Atom(made.as_ref().into());
+            if !u.arms.contains(&arm) {
+                u.arms.push(arm);
+                u.arms.sort_by(|a, b| a.key_cmp(b));
+            }
+            return (self.norm(u), vec![]);
         }
         if let PStep::Constructed = ps {
             let c = self.constructed(v);

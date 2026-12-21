@@ -456,7 +456,7 @@ fn a_self_store_through_later_writes_is_a_recursion() {
 /// container, so the store is laid and reads μ.
 #[test]
 fn a_self_store_through_a_guard_step_is_a_recursion() {
-    let admits = |x: u32| serde_json::json!({ "project": { "base": { "x": x }, "step": { "Admits": { "rep": "Hash", "strings": false, "undef": "Vivifies", "objects": true } } } });
+    let admits = |x: u32| serde_json::json!({ "project": { "base": { "x": x }, "step": { "Admits": { "Ref": { "rep": "Hash", "strings": false, "undef": "Vivifies", "objects": true } } } } });
     let doc = serde_json::json!({
         "ir_version": 2,
         "path": "self-store-guard",

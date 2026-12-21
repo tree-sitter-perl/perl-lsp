@@ -8,7 +8,7 @@
 //! its count per seed is pinned (`PRECISION`), so a change that makes the
 //! lattice lossier or slower to settle fails until the pin moves with it.
 
-use super::graph::{Hop, Slot, Step, Store, N, UNION_WIDTH_CAP};
+use super::graph::{Hop, PStep, Slot, Step, Store, N, UNION_WIDTH_CAP};
 use super::solve::Rng;
 use super::ty::Ty;
 use std::collections::BTreeMap;
@@ -245,6 +245,25 @@ fn run_laws(count: u64, seed: u64) -> Laws {
         let vn = ["Numeric", "String", "Bar"][vi];
         let ab = s.join(&[a, b]);
         let ctx_ab = |s: &mut Store, op: &str| format!("{op}\n      a = {}\n      b = {}", shown(s, a), shown(s, b));
+
+        // a scalar use (`PStep::Scalar`) names only the untyped part:
+        // monotone, extensive, idempotent, and two uses commute
+        {
+            let uses = ["Numeric", "String", "Regexp"];
+            let u = *pick(&mut r2, &uses);
+            let u2 = *pick(&mut r2, &uses);
+            let used = |s: &mut Store, x: N, u: &str| s.read(x, &[Step::P(PStep::Scalar(u.into()))]);
+            let ua = used(&mut s, a, u);
+            let uab = used(&mut s, ab, u);
+            laws.check(&mut s, "scalar use monotone", u, ua, uab, true, &|s| ctx_ab(s, "a <= a|b"));
+            laws.check(&mut s, "scalar use extensive", u, a, ua, true, &|s| ctx_ab(s, "a <= use(a)"));
+            let uua = used(&mut s, ua, u);
+            laws.check(&mut s, "scalar use idempotent", u, uua, ua, false, &|s| ctx_ab(s, "use(use(a))"));
+            let one = used(&mut s, ua, u2);
+            let ua2 = used(&mut s, a, u2);
+            let other = used(&mut s, ua2, u);
+            laws.check(&mut s, "scalar use order-free", u2, one, other, false, &|s| ctx_ab(s, "use2(use(a)) = use(use2(a))"));
+        }
 
         // kinds monotone (the Top cap's premise): a join never lowers the
         // kind count, at any point of a left fold, and the cap is

@@ -4124,14 +4124,10 @@ impl ReducerRegistry {
         q: &ReducerQuery,
         state: &mut QueryState,
     ) -> std::sync::Arc<ReducedValue> {
-        // The chase has landed on a raw-derivation attachment. Whatever the
-        // top-level question was, its answer now depends on the bag's
-        // observations rather than on any conclusion we could have stored.
-        // Closure test proper: what does the chase read at EVERY attachment
-        // it enters, not just the `Expr` ones. An `Edge` is only expressible
-        // as a conclusion if what it points at is too, transitively — so an
-        // `Observation` anywhere in the walk is what would make the layer
-        // genuinely open.
+        // The chase has landed on a raw-derivation attachment: what does it
+        // read at EVERY attachment it enters, not just the `Expr` ones? An
+        // `Edge` is only expressible as a conclusion if what it points at is
+        // too, transitively.
         if crate::util::ghost_stats::enabled() {
             let live = frame_window(bag, q);
             let read: Box<dyn Iterator<Item = &Witness>> = match &live {
@@ -4140,7 +4136,6 @@ impl ReducerRegistry {
             };
             for w in read {
                 crate::util::ghost_stats::count(match &w.payload {
-                    WitnessPayload::Observation(_) => "hop.OBSERVATION",
                     WitnessPayload::InferredType(_) => "hop.inferred_type",
                     WitnessPayload::Edge(_) => "hop.edge",
                     WitnessPayload::Invoke { .. } => "hop.invoke",
@@ -4165,7 +4160,6 @@ impl ReducerRegistry {
                 for w in bag.iter_attachment(&q.attachment) {
                     crate::util::ghost_stats::count(match &w.payload {
                         WitnessPayload::InferredType(_) => "expr_hop.inferred_type",
-                        WitnessPayload::Observation(_) => "expr_hop.observation",
                         WitnessPayload::Edge(_) => "expr_hop.edge",
                         WitnessPayload::Invoke { .. } => "expr_hop.invoke",
                         WitnessPayload::ReturnExpr(_) => "expr_hop.return_expr",
@@ -8758,21 +8752,34 @@ fn arg_writes_stated(bag: &WitnessBag, att: &WitnessAttachment) -> Option<bool> 
 /// write commutes with the meet. A value the solver still holds by name
 /// meets as an aux term, never as a guess.
 fn meet_uses(bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
-    let WitnessAttachment::Place(place) = q.attachment else { return v };
+    if !q.attachment.is_temporal() || !bag.has_uses() {
+        return v;
+    }
     let Some(point) = q.point() else { return v };
-    let uses = bag.uses_holding(&WitnessAttachment::PlaceUses(place.clone()), point.at);
+    let uses = bag.uses_holding(&WitnessAttachment::Uses(Box::new(q.attachment.clone())), point.at);
     if uses.is_empty() {
         return v;
     }
     let order = class_order(q);
-    let held = |needs: UseNeeds| {
+    let unsolved = |t: &InferredType| {
+        matches!(t.without_hope(), InferredType::Pending { pass, .. } if super::solver::engine::solves(*pass))
+            && t.without_hope().is_unsolved_name()
+    };
+    let held = |by: Use| {
         move |t: &InferredType| {
-            if matches!(t.without_hope(), InferredType::Pending { pass, .. } if super::solver::engine::solves(*pass))
-                && t.without_hope().is_unsolved_name()
-            {
-                super::solver::engine::mint_aux(t.clone(), super::solver::engine::AuxOp::Project(ProjectionStep::Admits(needs)))
-            } else {
-                t.clone()
+            // A held value under an absence or undef mark is held whole,
+            // the mark with it.
+            let core = match t.without_hope() {
+                InferredType::Optional(inner) => &**inner,
+                core => core,
+            };
+            let holds = match core {
+                InferredType::Union(arms) => arms.iter().any(unsolved),
+                core => unsolved(core),
+            };
+            match holds {
+                true => super::solver::engine::mint_aux(t.clone(), super::solver::engine::AuxOp::Project(ProjectionStep::Admits(by))),
+                false => t.clone(),
             }
         }
     };
@@ -8781,9 +8788,16 @@ fn meet_uses(bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue) -> ReducedValu
         ReducedValue::None => None,
         other => return other,
     };
-    for needs in uses {
+    // A context that says more of the value says all a lesser one does:
+    // of the scalar uses holding here, the greatest names the untyped part.
+    let scalar = uses.iter().filter_map(|u| match u {
+        Use::Scalar(s) => Some(*s),
+        Use::Ref(_) => None,
+    }).max();
+    let refs = uses.into_iter().filter(|u| matches!(u, Use::Ref(_)));
+    for by in refs.chain(scalar.map(Use::Scalar)) {
         let base = t.take().unwrap_or(InferredType::Unknown);
-        t = Some(base.admitted_by(needs, order, &mut held(needs)));
+        t = Some(base.used_by(by, order, &mut held(by)));
     }
     t.map_or(ReducedValue::None, ReducedValue::Type)
 }
@@ -9188,7 +9202,7 @@ impl ReducerRegistry {
                         // set, so the arm distribution below IS the
                         // strip: the null is no arm.
                         ProjectionStep::Defined => Some(t.clone()),
-                        ProjectionStep::Admits(needs) => Some(t.admitted(*needs, class_order(q))),
+                        ProjectionStep::Admits(by) => Some(t.used(*by, class_order(q))),
                         ProjectionStep::ConstrainedInner => t.constrained_inner().cloned(),
                         ProjectionStep::Constructed => Some(t.clone().new_object().unwrap_or(InferredType::Unknown)),
                         ProjectionStep::RefTag { via, site, subject } => Some(t.ref_tag(*via, *site, subject.clone())),
@@ -9291,7 +9305,7 @@ impl ReducerRegistry {
                     // A use's meet reads the whole value, its `…`
                     // included; an arm the solver still holds meets
                     // there, as an aux term.
-                    ProjectionStep::Admits(needs) => Some(base_ty.admitted_by(*needs, class_order(q), &mut |t| {
+                    ProjectionStep::Admits(by) => Some(base_ty.used_by(*by, class_order(q), &mut |t| {
                         project(t, state).unwrap_or(crate::model::file_analysis::InferredType::Unknown)
                     })),
                     // What a constraint admits is a proof, and a

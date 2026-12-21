@@ -591,9 +591,9 @@ fn operator_evidence_ends_at_a_rebind() {
         .witnesses
         .all()
         .iter()
-        .filter(|w| matches!(w.attachment.variable_binding(), Some(crate::model::file_analysis::Binding::Lexical(sid)) if fa.symbol(*sid).name == "$x"))
-        .filter(|w| matches!(&w.source, WitnessSource::Builder(t) if t == "skeleton-obs"))
-        .filter(|w| matches!(w.payload, WitnessPayload::Observation(_)))
+        .filter(|w| matches!(&w.attachment, crate::model::witnesses::WitnessAttachment::Uses(of) if matches!(of.variable_binding(), Some(crate::model::file_analysis::Binding::Lexical(sid)) if fa.symbol(*sid).name == "$x")))
+        .filter(|w| matches!(&w.source, WitnessSource::Builder(t) if t == "skeleton-use"))
+        .filter(|w| matches!(w.payload, WitnessPayload::Used { .. }))
         .collect();
     assert_eq!(obs.len(), 1);
     // A write lands at its assignment's end, once the right side is read,

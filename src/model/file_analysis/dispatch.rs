@@ -467,7 +467,15 @@ pub fn bind_variable_witness(
             *t = WitnessAttachment::Place(Box::new(Place::variable(binding)));
         }
     }
-    let WitnessAttachment::Variable { name, scope } = &w.attachment else { return };
+    // A use of a variable is kept beside the place it binds.
+    let (name, scope, used) = match &w.attachment {
+        WitnessAttachment::Variable { name, scope } => (name, scope, false),
+        WitnessAttachment::Uses(of) => match &**of {
+            WitnessAttachment::Variable { name, scope } => (name, scope, true),
+            _ => return,
+        },
+        _ => return,
+    };
     let (binding, home) = bind(name, w.span.start, *scope);
     if *scope != home {
         let end = scopes[scope.0 as usize].span.end;
@@ -475,7 +483,11 @@ pub fn bind_variable_witness(
             w.span.end = end;
         }
     }
-    w.attachment = WitnessAttachment::Place(Box::new(Place::variable(binding)));
+    let place = WitnessAttachment::Place(Box::new(Place::variable(binding)));
+    w.attachment = match used {
+        true => WitnessAttachment::Uses(Box::new(place)),
+        false => place,
+    };
 }
 
 /// The containment chain `[start, parent, …, file]` over a bare
