@@ -535,7 +535,7 @@ impl FileAnalysis {
                 if let Some(mi) = module_index {
                     // Every file declaring `cls` — fields of a reopened class
                     // live across the set (`seen` dedups).
-                    for cached in mi.visible_def_candidates(cls) {
+                    for cached in mi.visible_def_candidates(cls, Acquire::Land) {
                         let there = MemberPlace::in_file(module_index, &cached.path, depth);
                         mi.whole_present(&cached).collect_class_fields(
                             cls, &mut candidates, &mut seen, &site, space, spelled, there,
@@ -624,7 +624,7 @@ impl FileAnalysis {
                 // scan needs symbols too; take the whole view.
                 // Legal namespaces first, the illegal ones only as the
                 // fallback, as the resolution walks.
-                let candidates = idx.visible_def_candidates(&class);
+                let candidates = idx.visible_def_candidates(&class, Acquire::Land);
                 std::iter::once(want.legal()).chain(want.illegal_only()).find_map(|ask| {
                     candidates.iter().find_map(|cached| {
                         let full = idx.whole_present(cached);
@@ -767,7 +767,7 @@ impl FileAnalysis {
                 // `type_name_edge_of` reads the field's `Edge(TypeName(_))`
                 // witness — plus the symbol scan; take the whole view of
                 // whichever candidate file holds the field.
-                idx.visible_def_candidates(&class).iter().find_map(|cached| {
+                idx.visible_def_candidates(&class, Acquire::Land).iter().find_map(|cached| {
                     let full = idx.whole_present(cached);
                     let sym = full.symbols.iter().find(|s| {
                         matches!(s.kind, SymKind::Variable | SymKind::Field)
@@ -813,7 +813,7 @@ impl FileAnalysis {
         let idx = module_index?;
         // Symbols-axis read only (name/kind/package scan) — first candidate
         // file that attributes the value to a package.
-        idx.visible_def_candidates(value)
+        idx.visible_def_candidates(value, Acquire::Land)
             .iter()
             .find_map(|cached| packaged(&idx.symbols_present(cached)))
     }
@@ -1047,7 +1047,7 @@ impl FileAnalysis {
         module_index
             .and_then(|idx| {
                 // First candidate file whose analysis yields members.
-                idx.visible_def_candidates(enum_name)
+                idx.visible_def_candidates(enum_name, Acquire::Land)
                     .iter()
                     .map(|cached| collect(&idx.whole_present(cached)))
                     .find(|v| !v.is_empty())
@@ -1284,7 +1284,7 @@ impl FileAnalysis {
         names.into_iter().find(|q| {
             let identity = q.identity(sep);
             index
-                .visible_def_candidates(&identity)
+                .visible_def_candidates(&identity, Acquire::Land)
                 .iter()
                 .any(|c| index.symbols_present(c).declared_free_name(table, &identity).is_some())
         })
@@ -1301,7 +1301,7 @@ impl FileAnalysis {
         let identity = self.spelled_identity(r);
         let declared = self.find_type_decl(&identity).is_some()
             || index.is_some_and(|ix| {
-                ix.def_candidates(&identity).iter().any(|c| ix.symbols_present(c).find_type_decl(&identity).is_some())
+                ix.def_candidates(&identity, Acquire::Land).iter().any(|c| ix.symbols_present(c).find_type_decl(&identity).is_some())
             });
         declared.then_some(identity)
     }

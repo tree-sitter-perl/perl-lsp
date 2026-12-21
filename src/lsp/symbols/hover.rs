@@ -1,5 +1,6 @@
 //! Hover rendering for Perl and pack languages.
 
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 /// Hover for pack languages: a presentation of the CandidateSet's hover
@@ -467,7 +468,7 @@ fn perl_hover_named(
                 // pick by the queried symbol, keeping the plain winner as
                 // the last resort (hover still names the module's file).
                 .or_else(|| module_index.candidate_defining_sub(&import.module_name, &remote_name))
-                .or_else(|| module_index.get_cached(&import.module_name))
+                .or_else(|| module_index.get_cached(&import.module_name, Acquire::Land))
             {
                 let whole = module_index.bag_present(&cached);
                 if let Some(sub_info) = whole.sub_info_view(&remote_name) {

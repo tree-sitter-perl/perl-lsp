@@ -1,5 +1,6 @@
 //! The reference walks: `refs_to`, `group_refs` + group rename edits,
 //! `implementations_of`, and specialization families.
+use crate::model::file_analysis::Acquire;
 use crate::util::canonical_path::CanonicalPath;
 use crate::model::file_analysis::FileRole;
 use super::*;
@@ -1029,7 +1030,7 @@ pub fn implementations_of(
                 },
             );
             for pkg in &descendants {
-                for cached in idx.def_candidates(pkg) {
+                for cached in idx.def_candidates(pkg, Acquire::Land) {
                     // Declaration-site scan reads symbols only.
                     let whole = idx.symbols_present(&cached);
                     for s in whole.symbols() {
@@ -1103,10 +1104,10 @@ pub fn implementations_of(
         // name → set of files); the names index covers cross-named and
         // multi-package homes when the direct registration is empty.
         let mut homes: Vec<std::sync::Arc<crate::model::file_analysis::CachedModule>> =
-            idx.visible_def_candidates(pkg);
+            idx.visible_def_candidates(pkg, Acquire::Land);
         if homes.is_empty() {
             for m in idx.modules_with_symbol(pkg) {
-                for c in idx.visible_def_candidates(&m) {
+                for c in idx.visible_def_candidates(&m, Acquire::Land) {
                     let declares = idx.symbols_present(&c).symbols().iter().any(|s| {
                         matches!(s.kind, SymKind::Package | SymKind::Class) && &s.name == pkg
                     });
@@ -1181,7 +1182,7 @@ pub(super) fn specialization_family(
         // `def_candidates` is the by-name candidate table the pack index
         // keys everything on — every file defining this spec spelling.
         let Some(idx) = module_index else { continue };
-        for cached in idx.def_candidates(spec) {
+        for cached in idx.def_candidates(spec, Acquire::Land) {
             // Spec-class def-site scan reads symbols only.
             let whole = idx.symbols_present(&cached);
             for s in whole.symbols() {

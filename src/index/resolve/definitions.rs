@@ -1,5 +1,6 @@
 //! The `definitions()` projection and its ranking helpers (member/overload
 //! def locations, preferred-definition laddering).
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 impl<'a> CandidateSet<'a> {
@@ -31,7 +32,7 @@ impl<'a> CandidateSet<'a> {
         // Class-keyed cached module — the fast path when `class` names a
         // struct/class/enum that is itself a cache key. Every candidate
         // file declaring the class may hold the member.
-        for cached in idx.visible_def_candidates(class) {
+        for cached in idx.visible_def_candidates(class, Acquire::Land) {
             if let Some(span) = member_span_in(&idx.whole_present(&cached)) {
                 return loc_of(&cached, span);
             }
@@ -48,7 +49,7 @@ impl<'a> CandidateSet<'a> {
         // Name-indexed def candidates first (a File-scope member the index
         // registered) — the cheap subset, path-sorted for determinism.
         {
-            let mut cands = idx.def_candidates(member);
+            let mut cands = idx.def_candidates(member, Acquire::Land);
             cands.sort_by(|a, b| a.path.cmp(&b.path));
             for cached in cands {
                 if !connected(&cached) {
@@ -187,7 +188,7 @@ impl<'a> CandidateSet<'a> {
                             || cached.analysis.pack.include_closure.contains(&self_str)
                             || cached.analysis.pack.include_closure.contains(&decl_str))
                 };
-                let mut cands = idx.def_candidates(&sym.name);
+                let mut cands = idx.def_candidates(&sym.name, Acquire::Land);
                 cands.sort_by(|a, b| a.path.cmp(&b.path));
                 for cached in &cands {
                     if !connected(cached) {
@@ -372,7 +373,7 @@ impl<'a> CandidateSet<'a> {
         // owner-matched member directly from `get_cached(class)` so the
         // ranking can float it above the frees.
         if let Some(p) = &pkg {
-            for cached in idx.visible_def_candidates(p) {
+            for cached in idx.visible_def_candidates(p, Acquire::Land) {
                 let key = FileKey::Path(cached.path.clone());
                 let whole = idx.whole_present(&cached);
                 for s in whole.symbols().iter().filter(|s| {
@@ -390,7 +391,7 @@ impl<'a> CandidateSet<'a> {
         if let Some((self_path, visible)) = idx.visibility_scope() {
             let self_str = self_path.to_string_lossy().into_owned();
             let origin_path = self.origin_key.canonical_path();
-            let mut cached_files = idx.def_candidates(&name);
+            let mut cached_files = idx.def_candidates(&name, Acquire::Land);
             cached_files.sort_by(|a, b| a.path.cmp(&b.path));
             for cached in cached_files {
                 if Some(&cached.path) == origin_path {
@@ -501,7 +502,7 @@ impl<'a> CandidateSet<'a> {
             }) else {
                 continue;
             };
-            let there = idx.visible_def_candidates(&class).into_iter().find_map(|cached| {
+            let there = idx.visible_def_candidates(&class, Acquire::Land).into_iter().find_map(|cached| {
                 let fa = idx.whole_present(&cached);
                 let def = fa.hash_key_defs_for_owner(owner).into_iter().find(|d| d.name == r.target_name)?.selection_span;
                 Some(RefLocation::at(FileKey::Path(cached.path.clone()), def, AccessKind::Declaration))
@@ -840,7 +841,7 @@ impl<'a> CandidateSet<'a> {
                     // Perl keeps the file-top fallback — landing on the
                     // `.pm` top is meaningful there.
                     if !self.pack {
-                        if let Some(cached) = idx.get_cached(pkg) {
+                        if let Some(cached) = idx.get_cached(pkg, Acquire::Land) {
                             if Url::from_file_path(&cached.path).is_ok() {
                                 return vec![line_loc(cached.path.clone(), 0)];
                             }
@@ -858,7 +859,7 @@ impl<'a> CandidateSet<'a> {
                 // Same candidate discipline as the FQ-call arm: the
                 // declaring file is whichever of `pkg`'s files defines the
                 // global, not the name-slot winner.
-                let mut cands = idx.visible_def_candidates(pkg);
+                let mut cands = idx.visible_def_candidates(pkg, Acquire::Land);
                 cands.sort_by(|a, b| a.path.cmp(&b.path));
                 for cached in &cands {
                     if Url::from_file_path(&cached.path).is_ok() {
@@ -885,7 +886,7 @@ impl<'a> CandidateSet<'a> {
             // not a declaration of it: the labeled widening lane lands those.
             let named_class = matches!(r.kind, RefKind::PackageRef)
                 .then(|| analysis.spelled_identity(r))
-                .and_then(|name| match idx.visible_def_candidates_widening(&name) {
+                .and_then(|name| match idx.visible_def_candidates_widening(&name, Acquire::Land) {
                     (_, crate::model::file_analysis::CandidateVerdict::Widened) => None,
                     (cands, verdict) => Some((verdict.identity(&name).to_string(), cands)),
                 });
@@ -996,7 +997,7 @@ impl<'a> CandidateSet<'a> {
                             // last resort (data-member reads below).
                             let chosen = idx
                                 .candidate_defining_sub_in_package(module, class, method)
-                                .or_else(|| idx.get_cached(module));
+                                .or_else(|| idx.get_cached(module, Acquire::Land));
                             if let Some(cached) = chosen {
                                 // A cross-file DBIC accessor is a deferred emission
                                 // (`GatedEmission`) the view applies, so the whole
@@ -1121,7 +1122,7 @@ impl<'a> CandidateSet<'a> {
             }
             if matches!(r.kind, RefKind::Variable) {
                 let name = r.unqualified_target_name(analysis.names());
-                for cached in idx.visible_def_candidates(name) {
+                for cached in idx.visible_def_candidates(name, Acquire::Land) {
                     let whole = idx.whole_present(&cached);
                     if let Some(sym) = whole.symbols().iter().find(|s| {
                         s.name == name
@@ -1222,7 +1223,7 @@ impl<'a> CandidateSet<'a> {
                     if let Some(span) = raw_word_def(analysis, word) {
                         return vec![self.origin_decl(span)];
                     }
-                    for cached in idx.visible_def_candidates(word) {
+                    for cached in idx.visible_def_candidates(word, Acquire::Land) {
                         if let Some(span) = raw_word_def(&idx.symbols_present(&cached), word) {
                             if Url::from_file_path(&cached.path).is_ok() {
                                 return vec![RefLocation::at(

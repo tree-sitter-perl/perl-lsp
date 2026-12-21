@@ -9,6 +9,7 @@
 //! bake's chase takes the branches the live chase takes and its exits are
 //! the questions the live chase asks.
 
+use crate::model::file_analysis::Acquire;
 use std::sync::Arc;
 
 use super::Exit;
@@ -228,17 +229,17 @@ impl CrossFileLookup for IndexReads<'_> {
         self.named(class);
         self.inner().map_or(MemberEnds::Unknown, |i| i.member_ends(class, name))
     }
-    fn get_cached(&self, module_name: &str) -> Option<Arc<CachedModule>> {
+    fn get_cached(&self, module_name: &str, acquire: Acquire) -> Option<Arc<CachedModule>> {
         self.named(module_name);
-        self.inner().and_then(|i| i.get_cached(module_name))
+        self.inner().and_then(|i| i.get_cached(module_name, acquire))
     }
-    fn get_cached_scoped(&self, module_name: &str, visible: &std::collections::HashSet<String>) -> Option<Arc<CachedModule>> {
+    fn get_cached_scoped(&self, module_name: &str, visible: &std::collections::HashSet<String>, acquire: Acquire) -> Option<Arc<CachedModule>> {
         self.named(module_name);
-        self.inner().and_then(|i| i.get_cached_scoped(module_name, visible))
+        self.inner().and_then(|i| i.get_cached_scoped(module_name, visible, acquire))
     }
-    fn def_candidates(&self, name: &str) -> Vec<Arc<CachedModule>> {
+    fn def_candidates(&self, name: &str, acquire: Acquire) -> Vec<Arc<CachedModule>> {
         self.named(name);
-        self.inner().map_or_else(Vec::new, |i| i.def_candidates(name))
+        self.inner().map_or_else(Vec::new, |i| i.def_candidates(name, acquire))
     }
     fn leaf_def_candidates(&self, leaf: &str) -> Vec<Arc<CachedModule>> {
         self.named(leaf);
@@ -248,13 +249,13 @@ impl CrossFileLookup for IndexReads<'_> {
         self.named(member);
         self.inner().and_then(|i| i.module_member_target(member))
     }
-    fn visible_def_candidates(&self, name: &str) -> Vec<Arc<CachedModule>> {
+    fn visible_def_candidates(&self, name: &str, acquire: Acquire) -> Vec<Arc<CachedModule>> {
         self.named(name);
-        self.inner().map_or_else(Vec::new, |i| i.visible_def_candidates(name))
+        self.inner().map_or_else(Vec::new, |i| i.visible_def_candidates(name, acquire))
     }
-    fn visible_def_candidates_widening(&self, name: &str) -> (Vec<Arc<CachedModule>>, CandidateVerdict) {
+    fn visible_def_candidates_widening(&self, name: &str, acquire: Acquire) -> (Vec<Arc<CachedModule>>, CandidateVerdict) {
         self.named(name);
-        self.inner().map_or_else(|| (Vec::new(), CandidateVerdict::Exact), |i| i.visible_def_candidates_widening(name))
+        self.inner().map_or_else(|| (Vec::new(), CandidateVerdict::Exact), |i| i.visible_def_candidates_widening(name, acquire))
     }
     fn candidate_defining_sub(&self, pkg: &str, member: &str) -> Option<Arc<CachedModule>> {
         self.named(pkg);

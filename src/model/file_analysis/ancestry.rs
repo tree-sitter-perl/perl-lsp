@@ -681,7 +681,7 @@ impl FileAnalysis {
             // the same-leaf classes of other namespaces stand in. Each
             // then answers under its OWN identity — the member lives on
             // the stranger — and the verdict rides the result.
-            let (cands, verdict) = idx.visible_def_candidates_widening(cls);
+            let (cands, verdict) = idx.visible_def_candidates_widening(cls, Acquire::Land);
             let widened = verdict.widened();
             let declared = verdict.identity(cls);
             let leaf = name_match_key(cls, self.names());
@@ -963,7 +963,7 @@ impl FileAnalysis {
             }
         }
         let idx = module_index?;
-        for cached in idx.visible_def_candidates(cls) {
+        for cached in idx.visible_def_candidates(cls, Acquire::Land) {
             if !idx.candidate_may_declare(&cached, name, cls) {
                 continue;
             }
@@ -994,7 +994,7 @@ impl FileAnalysis {
             MethodResolution::CrossFile { .. } => {
                 self.declares_class_with(cls, flag)
                     || module_index.is_some_and(|i| {
-                        i.visible_def_candidates(cls)
+                        i.visible_def_candidates(cls, Acquire::Land)
                             .iter()
                             .any(|c| c.analysis.declares_class_with(cls, flag))
                     })
@@ -1092,7 +1092,7 @@ impl FileAnalysis {
                 return true;
             }
             module_index
-                .map(|idx| idx.get_cached(name).is_some())
+                .map(|idx| idx.get_cached(name, Acquire::Land).is_some())
                 .unwrap_or(false)
         };
 
@@ -1106,7 +1106,7 @@ impl FileAnalysis {
                 || module_index.is_some_and(|idx| {
                     // ANY file declaring `cls` may hold the runtime-generated
                     // parent edge (packages lane — never evicted).
-                    idx.visible_def_candidates(cls)
+                    idx.visible_def_candidates(cls, Acquire::Land)
                         .iter()
                         .any(|c| c.analysis.has_dynamic_parents(cls))
                 });
@@ -1302,7 +1302,7 @@ impl FileAnalysis {
             // (2) Real methods on class_name's own cached module — EVERY
             // file declaring the class (a reopened package's methods live
             // across the set; `seen_names` keeps child-shadows-parent).
-            for cached in idx.visible_def_candidates(class_name) {
+            for cached in idx.visible_def_candidates(class_name, Acquire::Land) {
                 let present = idx.symbols_present(&cached);
                 for sym in present.symbols() {
                     if !matches!(sym.kind, SymKind::Sub | SymKind::Method) { continue; }

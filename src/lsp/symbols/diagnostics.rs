@@ -1,5 +1,6 @@
 //! Diagnostics: unresolved names, the narrowing family, `DiagnosticOptions`.
 
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 /// Every diagnostic code this adapter mints, spelled ONCE. Metrics key on
@@ -318,7 +319,7 @@ fn collect_diagnostics_once(
                 // Union the export surface across EVERY candidate file of the
                 // producer — a split exporter's surface (and thus a false
                 // "not exported" verdict) must not hinge on the name-slot winner.
-                let cands = module_index.visible_def_candidates(&import.module_name);
+                let cands = module_index.visible_def_candidates(&import.module_name, Acquire::Land);
                 let (bound, exported) = if !cands.is_empty() {
                     let mut bound: HashMap<String, String> = HashMap::new();
                     let mut all: std::collections::HashSet<String> = Default::default();
@@ -553,7 +554,7 @@ fn collect_diagnostics_once(
             matches!(s.kind, FaSymKind::Class | FaSymKind::Package) && s.name == class_name
         });
         let is_cached_class =
-            options.unresolved_method_cross_file && module_index.get_cached(class_name).is_some();
+            options.unresolved_method_cross_file && module_index.get_cached(class_name, Acquire::Land).is_some();
         if !is_local_class && !is_cached_class {
             return false;
         }

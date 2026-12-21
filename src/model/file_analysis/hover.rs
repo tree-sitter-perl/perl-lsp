@@ -320,7 +320,7 @@ impl FileAnalysis {
                         }
                         MethodResolution::CrossFile { ref class, .. } => {
                             let idx = module_index?;
-                            idx.visible_def_candidates(class).into_iter().find_map(|cached| {
+                            idx.visible_def_candidates(class, Acquire::Land).into_iter().find_map(|cached| {
                                 let whole = idx.whole_present(&cached);
                                 let sym = whole.symbols().iter().find(|s| {
                                     !matches!(s.kind, SymKind::Sub | SymKind::Method)
@@ -421,7 +421,7 @@ impl FileAnalysis {
                 // holds the field, not the name-slot winner. `render` reads
                 // the field's flow type from its OWNING bag — the symbol
                 // scan needs symbols too; take the whole view.
-                idx.visible_def_candidates(&class).iter().find_map(|cached| {
+                idx.visible_def_candidates(&class, Acquire::Land).iter().find_map(|cached| {
                     let full = idx.whole_present(cached);
                     let sym = full.symbols.iter().find(|s| {
                         matches!(s.kind, SymKind::Variable | SymKind::Field)

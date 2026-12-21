@@ -265,7 +265,7 @@ impl FileAnalysis {
                 // The spec's params live in whichever candidate file
                 // declares it (pack lane — never evicted).
                 let params = idx
-                    .visible_def_candidates(&module)
+                    .visible_def_candidates(&module, Acquire::Land)
                     .iter()
                     .find_map(|c| c.analysis.pack.template_params.get(&spec).cloned());
                 push_cand(&spec, params.as_ref(), &mut cands);
@@ -297,7 +297,7 @@ impl FileAnalysis {
             // Any candidate file declaring `class` may carry its template
             // params (pack lane — never evicted).
             if let Some(p) = idx
-                .visible_def_candidates(class)
+                .visible_def_candidates(class, Acquire::Land)
                 .iter()
                 .find_map(|c| c.analysis.pack.template_params.get(class).cloned())
             {
@@ -410,7 +410,7 @@ impl FileAnalysis {
         self.symbols
             .iter()
             .any(|s| matches!(s.kind, SymKind::Class | SymKind::Package) && s.name == name)
-            || module_index.is_some_and(|mi| mi.get_cached(name).is_some())
+            || module_index.is_some_and(|mi| mi.get_cached(name, Acquire::Land).is_some())
     }
 
     /// The classes a member access dispatches on under `policy` — one per
@@ -1130,7 +1130,7 @@ impl FileAnalysis {
         let idx = module_index?;
         let cached = idx
             .candidate_defining_sub_in_package(&module, &on_class, &name)
-            .or_else(|| idx.get_cached(&module))?;
+            .or_else(|| idx.get_cached(&module, Acquire::Land))?;
         let whole = idx.whole_present(&cached);
         let is_bridge = whole.bridges_callable(&on_class, &name);
         is_bridge.then_some(module)
@@ -1188,7 +1188,7 @@ impl FileAnalysis {
             // declaration rides the symbols axis (a resident copy is
             // stripped), so the identity check reads that axis.
             let idx = module_index?;
-            let candidates = idx.visible_def_candidates(c);
+            let candidates = idx.visible_def_candidates(c, Acquire::Land);
             if self.identity_namespace(c).is_some() {
                 // the declaration of that identity decides, role or not;
                 // none visible is not a guess
@@ -1265,7 +1265,7 @@ impl FileAnalysis {
                 self.for_each_ancestor_class(pkg, module_index, |a| {
                     let here = self.class_provides_method(a, &name)
                         || module_index.is_some_and(|idx| {
-                            idx.visible_def_candidates(a).iter().any(|c| {
+                            idx.visible_def_candidates(a, Acquire::Land).iter().any(|c| {
                                 let whole = idx.whole_present(c);
                                 if package_bound {
                                     whole.provides_method_in_package(&name, a)
@@ -1286,7 +1286,7 @@ impl FileAnalysis {
                                 .is_some_and(|home| {
                                     // The definer may be a losing candidate
                                     // of its own name slot.
-                                    idx.visible_def_candidates(&home).iter().any(|c| {
+                                    idx.visible_def_candidates(&home, Acquire::Land).iter().any(|c| {
                                         idx.whole_present(c).provides_method_in_package(&name, a)
                                     })
                                 }) || {
@@ -1682,7 +1682,7 @@ pub(crate) fn dbic_row_class(
     mi: &dyn CrossFileLookup,
 ) -> Option<String> {
     let class = dbic_source_spelling(cn, schema_hint, names, declared_here, mi);
-    (declared_here(&class) || mi.get_cached(&class).is_some()).then_some(class)
+    (declared_here(&class) || mi.get_cached(&class, Acquire::Land).is_some()).then_some(class)
 }
 
 fn dbic_source_spelling(
@@ -1695,7 +1695,7 @@ fn dbic_source_spelling(
     if split_qualified(&cn, names).0.is_some() {
         return cn;
     }
-    if declared_here(&cn) || mi.get_cached(&cn).is_some() {
+    if declared_here(&cn) || mi.get_cached(&cn, Acquire::Land).is_some() {
         return cn;
     }
     // Gather candidate result classes by basename / source_name match.

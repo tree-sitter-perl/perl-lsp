@@ -1,6 +1,7 @@
 //! The reducer vocabulary (`ReducerQuery` / `BagContext` /
 //! `WitnessReducer`) and the built-in reducer implementations.
 
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 // ---- Reducers ----
@@ -714,7 +715,7 @@ impl crate::model::file_analysis::TypeOrder for BagContext<'_> {
         use crate::model::file_analysis::SymKind;
         let declared = |c: &str| {
             self.symbols.iter().any(|s| matches!(s.kind, SymKind::Class | SymKind::Package) && s.name == c)
-                || self.index.lookup().is_some_and(|idx| idx.holds_class(c))
+                || self.index.lookup().is_some_and(|idx| idx.holds_class(c, Acquire::Land))
         };
         crate::model::file_analysis::ancestry_closed(class, self.package_parents, self.index.lookup(), &declared)
     }

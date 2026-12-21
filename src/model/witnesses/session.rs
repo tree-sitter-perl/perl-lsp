@@ -31,6 +31,7 @@
 //!   they ride `QueryState`'s: two queries differing in any of them can
 //!   resolve differently.
 
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 use std::cell::RefCell;
@@ -384,6 +385,8 @@ impl SessionState {
 /// `visible_def_candidates` behind the session. The index spelling clones
 /// and re-sorts the candidate vec per call; one walk asks the same
 /// question millions of times, so the sorted vec is shared by `Arc`.
+/// A type read needs the class's content, so a miss lands it
+/// (`Acquire::Land`); the memo holds only such answers.
 pub(super) fn visible_def_candidates(
     idx: &dyn CrossFileLookup,
     class: &str,
@@ -397,7 +400,7 @@ pub(super) fn visible_def_candidates(
     {
         return hit;
     }
-    let v = Arc::new(idx.visible_def_candidates(class));
+    let v = Arc::new(idx.visible_def_candidates(class, Acquire::Land));
     with_session(idx, |st| {
         st.candidates.insert(class.to_string(), Arc::clone(&v));
     });

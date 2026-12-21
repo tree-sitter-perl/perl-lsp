@@ -1,6 +1,7 @@
 //! data-printer plugin intelligence, witness-bag chain typing, chain completion,
 //! and cross-file helper/goto resolution.
 
+use crate::model::file_analysis::Acquire;
 use crate::model::file_analysis::ReceiverPolicy;
 use super::*;
 
@@ -250,9 +251,9 @@ fn test_demo_file_chain_to_resolves_on_line_71() {
     // Is `app` even known as a symbol/import?
     let app_known = analysis.symbols().iter().any(|s| s.name == "app");
     // Is Mojolicious in the module index?
-    let mojo_cached = idx.get_cached("Mojolicious").is_some();
-    let routes_cached = idx.get_cached("Mojolicious::Routes").is_some();
-    let route_cached = idx.get_cached("Mojolicious::Routes::Route").is_some();
+    let mojo_cached = idx.get_cached("Mojolicious", Acquire::Land).is_some();
+    let routes_cached = idx.get_cached("Mojolicious::Routes", Acquire::Land).is_some();
+    let route_cached = idx.get_cached("Mojolicious::Routes::Route", Acquire::Land).is_some();
     eprintln!(
         "DIAG: $r bag={:?}  legacy={:?}  calls={:?}  app_sym={}  \
              mojo_cached={}  routes_cached={}  route_cached={}",
@@ -679,7 +680,7 @@ fn test_demo_chain_empirical_truth_table() {
     // Also directly inspect the cached Route module's stored
     // return types + self-method tails for each method on the
     // chain's path.
-    let route_cached = idx.get_cached("Mojolicious::Routes::Route").unwrap();
+    let route_cached = idx.get_cached("Mojolicious::Routes::Route", Acquire::Land).unwrap();
     let inspect = |name: &str| -> Option<InferredType> {
         for sym in route_cached.analysis.symbols() {
             if sym.name != name {

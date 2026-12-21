@@ -1,6 +1,7 @@
 //! resolve_symbol identity, field-projection attr groups, and the
 //! implementations verb (incl. the cpp pack_symmetry lanes).
 
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 // ---- resolve_symbol: the single cursor→target entry point ----
@@ -1712,7 +1713,7 @@ mod pack_symmetry {
         idx.register_symbols(PathBuf::from("/fake/vis/other.c"), Arc::new(stranger));
 
         let store = OpenDocs::new();
-        let origin = idx.get_cached("f").expect("use.c registered by its fn name");
+        let origin = idx.get_cached("f", Acquire::Land).expect("use.c registered by its fn name");
         assert!(origin.path.ends_with("use.c"));
         let cs = resolve(
             &store,
@@ -1761,7 +1762,7 @@ mod pack_symmetry {
         // ungated name walk — the disconnected file's token now matches).
         let origin2 = idx.get_cached_scoped(
             "f",
-            &["/fake/vis/use2.c".to_string()].iter().cloned().collect(),
+            &["/fake/vis/use2.c".to_string()].iter().cloned().collect(), Acquire::Land,
         ).expect("use2.c registered");
         assert!(origin2.path.ends_with("use2.c"));
         let cs2 = resolve(
@@ -1827,7 +1828,7 @@ mod pack_symmetry {
         idx.register_symbols(PathBuf::from("/fake/dd/state.h"), Arc::new(header));
         idx.register_symbols(PathBuf::from("/fake/dd/state.c"), Arc::new(tu));
         let origin = idx
-            .get_cached_scoped("g_state", &["/fake/dd/state.h".to_string()].iter().cloned().collect())
+            .get_cached_scoped("g_state", &["/fake/dd/state.h".to_string()].iter().cloned().collect(), Acquire::Land)
             .expect("header registered");
         assert!(origin.path.ends_with("state.h"));
         let cs = resolve(
@@ -1887,7 +1888,7 @@ mod pack_symmetry {
         let origin = idx
             .get_cached_scoped(
                 "writer",
-                &["/fake/mt/memtable.h".to_string()].iter().cloned().collect(),
+                &["/fake/mt/memtable.h".to_string()].iter().cloned().collect(), Acquire::Land,
             )
             .expect("writer.cc registered");
         assert!(origin.path.ends_with("writer.cc"));
@@ -1916,7 +1917,7 @@ mod pack_symmetry {
 
         // (2) Cursor ON the header declaration: still offers the body first.
         let hdr_origin = idx
-            .get_cached("MemTable")
+            .get_cached("MemTable", Acquire::Land)
             .expect("MemTable class registered");
         assert!(hdr_origin.path.ends_with("memtable.h"));
         let cs2 = resolve(
@@ -1967,7 +1968,7 @@ mod pack_symmetry {
 
         let store = OpenDocs::new();
         let origin = idx
-            .get_cached_scoped("compute_thing", &["/fake/inc/lib.c".to_string()].iter().cloned().collect())
+            .get_cached_scoped("compute_thing", &["/fake/inc/lib.c".to_string()].iter().cloned().collect(), Acquire::Land)
             .expect("def TU registered");
         assert!(origin.path.ends_with("lib.c"));
         let cs = resolve(
@@ -2097,7 +2098,7 @@ mod pack_symmetry {
         idx.register_symbols(dir.join("use.c"), Arc::new(user));
 
         let store = OpenDocs::new();
-        let origin = idx.get_cached("f").expect("use.c registered by its fn name");
+        let origin = idx.get_cached("f", Acquire::Land).expect("use.c registered by its fn name");
         let cs = resolve(
             &store,
             &origin.analysis,

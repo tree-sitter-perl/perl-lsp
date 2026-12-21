@@ -1,5 +1,6 @@
 //! Construction plus the zero-I/O cached-lookup accessors async handlers call.
 
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 impl ModuleIndex {
@@ -250,17 +251,18 @@ impl ModuleIndex {
     }
 
     /// Return the cached CachedModule for a module name. Never does I/O.
-    /// A miss on a name the resolver has not answered yet is asked for:
-    /// a one-shot run waits for the answer here (`reads_wait_for_landings`),
-    /// a server notes it for the gather collecting them (`collect_pending`)
-    /// and republishes once it lands.
-    pub fn get_cached(&self, module_name: &str) -> Option<Arc<CachedModule>> {
+    /// Under `Acquire::Land`, a miss on a name the resolver has not answered
+    /// yet is asked for: a one-shot run waits for the answer here
+    /// (`reads_wait_for_landings`), a server notes it for the gather
+    /// collecting them (`collect_pending`) and republishes once it lands.
+    /// Under `Acquire::Held` a miss is only a miss.
+    pub fn get_cached(&self, module_name: &str, acquire: Acquire) -> Option<Arc<CachedModule>> {
         let read = || {
             let held = self.core.cache.get(module_name).and_then(|entry| entry.clone());
             held.filter(|h| self.core.placed_now(&h.path, module_name))
         };
         let found = read();
-        if found.is_some() || HELD_ONLY.with(|h| h.get()) {
+        if found.is_some() || acquire == Acquire::Held {
             return found;
         }
         if self.await_answer(module_name) {
@@ -390,6 +392,7 @@ impl ModuleIndex {
         &self,
         module_name: &str,
         visible: &std::collections::HashSet<String>,
+        acquire: Acquire,
     ) -> Option<Arc<CachedModule>> {
         if !visible.is_empty() {
             if let Some(cands) = self.core.all_defs.get(module_name) {
@@ -403,7 +406,7 @@ impl ModuleIndex {
                 }
             }
         }
-        self.get_cached(module_name)
+        self.get_cached(module_name, acquire)
     }
 
     /// Completion-GATHERING mirror of `get_cached_scoped`: enumerate every
@@ -467,7 +470,7 @@ impl ModuleIndex {
             }
             // Every candidate file registered under the name — a split
             // module's re-export edges (and defs) span the set.
-            for cached in crate::model::file_analysis::CrossFileLookup::def_candidates(self, &module) {
+            for cached in crate::model::file_analysis::CrossFileLookup::def_candidates(self, &module, Acquire::Land) {
                 if visit(&cached).is_break() {
                     return;
                 }
@@ -578,7 +581,7 @@ impl ModuleIndex {
         use crate::model::file_analysis::CrossFileLookup;
         let modules = self.core.edges.names.get(func_name)?;
         for module_name in modules.value() {
-            if let Some(cached) = self.get_cached(module_name) {
+            if let Some(cached) = self.get_cached(module_name, Acquire::Land) {
                 // `sub_return_type_local` walks symbols AND resolves through
                 // the bag — two evictable axes, take the whole view.
                 let whole = self.whole_present(&cached);
@@ -601,14 +604,14 @@ impl ModuleIndex {
         use crate::model::graph::{EdgeKindMask, GraphView, Node, WalkControl};
         // ANY candidate file of the module may carry the export list.
         let exports = |m: &str| {
-            self.def_candidates(m)
+            self.def_candidates(m, Acquire::Land)
                 .iter()
                 .any(|c| c.analysis.export_surface_with_index(m, self).exports(func_name))
         };
         // A bucket member exporting the name through an inherited `import`
         // is reached from the lender below, so its own lists answer here.
         let lists = |m: &str| {
-            self.def_candidates(m)
+            self.def_candidates(m, Acquire::Land)
                 .iter()
                 .any(|c| c.analysis.listed_export_surface_with_index(self).exports(func_name))
         };
@@ -624,7 +627,7 @@ impl ModuleIndex {
                 result.push(m);
                 continue;
             }
-            if let Some(seed) = self.def_candidates(&m).first().cloned() {
+            if let Some(seed) = self.def_candidates(&m, Acquire::Land).first().cloned() {
                 GraphView::new(&seed.analysis, Some(self)).walk(
                     Node::Class(m.clone()),
                     EdgeKindMask::INHERITS_INV,
@@ -692,7 +695,7 @@ impl ModuleIndex {
                 // EVERY file registered under this module name — the definer
                 // may be a losing candidate of its own name slot. Symbols-axis
                 // existence scan — no bag/refs read.
-                self.def_candidates(mod_name).iter().any(|c| {
+                self.def_candidates(mod_name, Acquire::Land).iter().any(|c| {
                     // Rows-backed pre-filter, the same probe as the MRO
                     // walk's (`docs/prompt-relational-iteration.md` ladder 2):
                     // `has_sub_in_package` tests exactly the (name, package)
@@ -786,24 +789,7 @@ impl ModuleIndex {
 
 }
 
-/// Run `probe` asking only what is held: no miss in it waits or is noted
-/// pending. For a probe that takes any name, not only a module's, and asks
-/// a question no landing answers (does any held file define this macro?):
-/// a Perl sub named `ok` would otherwise land `ok.pm` and its tree.
-pub(crate) fn held_only<R>(probe: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            HELD_ONLY.with(|h| h.set(self.0));
-        }
-    }
-    let _restore = Restore(HELD_ONLY.with(|h| h.replace(true)));
-    probe()
-}
-
 thread_local! {
-    /// Misses on this thread demand nothing (`held_only`).
-    static HELD_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Reads on this thread wait in place (`ModuleIndex::waiting`).
     static WAIT_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The names the open `collect_pending` gather on this thread missed.

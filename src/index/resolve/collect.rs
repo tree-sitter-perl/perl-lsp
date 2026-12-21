@@ -1,6 +1,7 @@
 //! The per-file collection machinery under the walks: `collect_from_analysis`,
 //! target matching (`symbol_defines_target`), `references_mask_for`, and the
 //! raw-word / pack def-path helpers.
+use crate::model::file_analysis::Acquire;
 use super::*;
 use crate::model::file_analysis::{HandlerKey, MemberKey};
 
@@ -321,7 +322,7 @@ pub(super) fn pack_symbol_def_location(
     // never serves (`Perl_fix_optchain`'s body is in peep.c; proto.h wins
     // the scoped lookup).
     let mut seen_paths: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-    for cached in module_index.def_candidates(name) {
+    for cached in module_index.def_candidates(name, Acquire::Land) {
         if !seen_paths.insert(cached.path.to_path_buf()) {
             continue;
         }
@@ -390,8 +391,9 @@ pub(super) fn names_visible_macro(
 ) -> bool {
     origin.names_macro_def(name, None)
         || idx.is_some_and(|i| {
-            // Any name comes here, so a miss lands nothing.
-            crate::index::module_index::held_only(|| i.def_candidates(name))
+            // Any name comes here, so a miss lands nothing: a Perl sub
+            // named `ok` would otherwise land `ok.pm` and its tree.
+            i.def_candidates(name, Acquire::Held)
                 .iter()
                 .any(|c| c.analysis.names_macro_def(name, None))
         })
@@ -451,7 +453,7 @@ pub(super) fn pack_def_paths(
         out.push(self_str.clone());
     }
     let mut macro_out_of_sight = false;
-    for c in idx.def_candidates(name) {
+    for c in idx.def_candidates(name, Acquire::Land) {
         let p = c.path.to_string_lossy().into_owned();
         let connected = visible.contains(&p) || c.analysis.pack.include_closure.contains(&self_str);
         // A `#define` of the name anywhere joins unconditionally — config

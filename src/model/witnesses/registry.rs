@@ -1,6 +1,7 @@
 //! `ReducerRegistry`: registration order, the recursive edge-chasing
 //! query (`query_rec`), and its cycle-guard/memo state.
 
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 // ---- Reducer registry ----
@@ -7932,7 +7933,7 @@ impl ReducerRegistry {
         for module_name in idx.find_exporters(name) {
             // Every candidate file registered under the exporter's name — a
             // split exporter's sub lives in whichever file defines it.
-            for cached in idx.visible_def_candidates(&module_name) {
+            for cached in idx.visible_def_candidates(&module_name, Acquire::Land) {
                 if !super::session::spend_consult(idx) {
                     state.refuse_consult();
                     return Some(None);
@@ -7984,8 +7985,8 @@ impl ReducerRegistry {
             return declared.then_some(None);
         }
         let mut answer: Option<InferredType> = None;
-        let mut candidates = idx.def_candidates(name);
-        for cached in class.filter(|c| *c != name).map(|c| idx.def_candidates(c)).unwrap_or_default() {
+        let mut candidates = idx.def_candidates(name, Acquire::Land);
+        for cached in class.filter(|c| *c != name).map(|c| idx.def_candidates(c, Acquire::Land)).unwrap_or_default() {
             if !candidates.iter().any(|c| c.path == cached.path) {
                 candidates.push(cached);
             }
@@ -8303,7 +8304,7 @@ impl ReducerRegistry {
                 _ => {}
             }
             let dynamic = ctx.package_parents.has_dynamic_parents(&k)
-                || ctx.index.lookup().is_some_and(|idx| idx.def_candidates(&k).iter().any(|c| c.analysis.has_dynamic_parents(&k)));
+                || ctx.index.lookup().is_some_and(|idx| idx.def_candidates(&k, Acquire::Land).iter().any(|c| c.analysis.has_dynamic_parents(&k)));
             if dynamic {
                 return None;
             }

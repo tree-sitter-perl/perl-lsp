@@ -1,6 +1,7 @@
 //! Import-binding classification (`ImportResolution`, `classify_import`)
 //! and the import/export candidate gatherers the completion projection and
 //! goto-def share, so they can never disagree on importability.
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 /// Candidates for names a `use` statement makes (or could make) available:
@@ -24,7 +25,7 @@ pub(super) fn import_candidates(
     for import in origin.imports.in_scope(origin.import_scope_at(at)) {
         // Every candidate file of the producer — a split exporter's surface
         // and subs span the set.
-        let cands = idx.visible_def_candidates(&import.module_name);
+        let cands = idx.visible_def_candidates(&import.module_name, Acquire::Land);
 
         // Explicitly imported symbols (from the qw list): origin-file names.
         // Dedup/dispatch by LOCAL name (what the user types); resolve detail
@@ -313,7 +314,7 @@ pub(crate) fn resolve_imported_function_classified<'b>(
         // Classify against EVERY candidate file of the imported module —
         // a split exporter's surface (and the sub itself) may live in a
         // losing candidate. `Brought` is the strongest verdict per import.
-        let cands = module_index.visible_def_candidates(&import.module_name);
+        let cands = module_index.visible_def_candidates(&import.module_name, Acquire::Land);
         let mut hit: Option<(Option<CanonicalPath>, String, ImportResolution)> = None;
         if cands.is_empty() {
             if let Some((res, remote)) = classify_import(import, func_name, None, module_index) {

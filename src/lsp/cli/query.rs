@@ -1,6 +1,7 @@
 //! The cursor/query CLI commands and their single source of truth,
 //! `run_one` — shared verbatim by the single-mode wrappers and `--batch`.
 
+use crate::model::file_analysis::Acquire;
 use super::*;
 use crate::util::canonical_path::CanonicalPath;
 
@@ -1396,7 +1397,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
     }
     let mut found = matches.into_iter().next();
     if found.is_none() {
-        if let Some(cached) = module_index.get_cached(package_name) {
+        if let Some(cached) = module_index.get_cached(package_name, Acquire::Land) {
             found = Some((cached.path.display().to_string(), cached));
         }
     }

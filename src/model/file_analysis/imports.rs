@@ -140,7 +140,7 @@ impl Import {
     /// read off the module's export surface through the index. The
     /// statement is read from inside its own scope: the caller chose it.
     pub(crate) fn binds_through(&self, local: &str, index: &dyn CrossFileLookup) -> Option<String> {
-        index.visible_def_candidates(&self.module_name).iter().find_map(|cached| {
+        index.visible_def_candidates(&self.module_name, Acquire::Land).iter().find_map(|cached| {
             let surface = cached.analysis.export_surface_with_index(&self.module_name, index);
             imported_names(ScopedImport(self), &surface)
                 .into_iter()

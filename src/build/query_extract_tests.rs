@@ -3,6 +3,7 @@
 //! numbers this prints ARE the spike's findings — run with
 //! `cargo test query_skeleton -- --nocapture`.
 
+use crate::model::file_analysis::Acquire;
 use super::*;
 use crate::build::packs::*;
 use std::collections::HashSet;
@@ -797,7 +798,7 @@ fn r_cross_file_refs_and_workspace_rename() {
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     resolve_imports_with_pack(&imports, &dir, &r_pack(), &mut r_parser, &idx).unwrap();
     assert!(
-        idx.get_cached("util.R").is_some(),
+        idx.get_cached("util.R", Acquire::Land).is_some(),
         "source() path registered as a module",
     );
 
@@ -1419,7 +1420,7 @@ fn cpp_cross_file_include_resolution_and_rename() {
 
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     resolve_imports_with_pack(&imports, &dir, &cpp_pack(), &mut cpp_parser, &idx).unwrap();
-    assert!(idx.get_cached("util.h").is_some(), "#include must resolve util.h");
+    assert!(idx.get_cached("util.h", Acquire::Land).is_some(), "#include must resolve util.h");
 
     // cross-file rename: cursor on the call `compute` in main → def in
     // util.h + call in main, through the production resolve/refs path
@@ -1470,7 +1471,7 @@ fn cpp_cross_file_enum_variant_goto_def() {
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     let hpath = std::path::PathBuf::from("/fake/cpp/opcodes.h");
     idx.register_symbols(hpath, std::sync::Arc::new(header_fa));
-    assert!(idx.get_cached("OP_SCOPE").is_some(),
+    assert!(idx.get_cached("OP_SCOPE", Acquire::Land).is_some(),
         "packaged file-scope enum constant is registered by name");
 
     let use_src = "int is_scope(int t) {\n    return t == OP_SCOPE;\n}\n";
@@ -1512,9 +1513,9 @@ fn cmake_cross_file_function_rename_and_subdirectory_resolution() {
     // resolution: util.cmake verbatim, src → src/CMakeLists.txt
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     resolve_imports_with_pack(&imports, &dir, &cmake_pack(), &mut cmake_parser, &idx).unwrap();
-    assert!(idx.get_cached("util.cmake").is_some());
+    assert!(idx.get_cached("util.cmake", Acquire::Land).is_some());
     assert!(
-        idx.get_cached("src").is_some(),
+        idx.get_cached("src", Acquire::Land).is_some(),
         "add_subdirectory(src) must resolve src/CMakeLists.txt",
     );
 

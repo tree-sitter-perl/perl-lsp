@@ -1,6 +1,7 @@
 //! The completion projections: candidate SOURCES only (`complete`,
 //! `complete_modules`, qualified-path and pack-qualified gathering) —
 //! cursor-context slot detection stays in the LSP layer.
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 impl<'a> CandidateSet<'a> {
@@ -20,7 +21,7 @@ impl<'a> CandidateSet<'a> {
         }
         // Whichever candidate file declares the type symbol — not the
         // name-slot winner.
-        idx.visible_def_candidates(type_name).iter().find_map(|cached| {
+        idx.visible_def_candidates(type_name, Acquire::Land).iter().find_map(|cached| {
             let whole = idx.whole_present(cached);
             let sym = whole
                 .symbols()

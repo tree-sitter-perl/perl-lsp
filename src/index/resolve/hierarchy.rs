@@ -8,6 +8,7 @@
 //! `references()` projection `--heatmap` fans in from, so the two can't
 //! disagree (docs/adr/resolution-candidate-set.md).
 
+use crate::model::file_analysis::Acquire;
 use super::*;
 use std::sync::Arc;
 
@@ -81,7 +82,7 @@ pub fn class_definitions(
         out.push(RefLocation::at(origin_key.clone(), s.selection_span, AccessKind::Declaration));
     }
     if let Some(idx) = idx {
-        for cached in idx.visible_def_candidates(class) {
+        for cached in idx.visible_def_candidates(class, Acquire::Land) {
             // A name scan over symbols: the symbols axis is all it reads.
             let present = idx.symbols_present(&cached);
             for s in present.symbols().iter().filter(|s| s.name == class && wanted(&s.kind)) {
