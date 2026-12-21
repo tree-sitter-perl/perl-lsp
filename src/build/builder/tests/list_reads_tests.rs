@@ -414,3 +414,67 @@ fn a_part_another_callback_writes_reads_open() {
     // Opening a part keeps the class.
     assert_eq!(at(&fa, "$u", 17), "Foo");
 }
+
+/// One object: a pair, a hash and an empty list written in `new`, read in
+/// `f` (row 6), beside a package hash and a list written where it is read.
+const STORED: &str = "\
+package H;
+sub new { my $c = shift; return bless { pair => [1, 'a'], conf => { a => 1, db => { x => 1 } }, none => [] }, $c }
+our %G = (a => 1);
+sub pair { my $self = shift; return $self->{pair} }
+sub all { my $self = shift; return @{ $self->{pair} } }
+sub f { my $self = shift;
+my $p = $self->{pair}; my $first = $p->[0]; my $past = $p->[5]; my $last = $p->[-1]; my $before = $self->{pair}[-2];
+my $none_last = $self->{none}[-1]; my $none_first = $self->{none}[0];
+my ($a, $b, $c) = @{ $self->{pair} }; my ($d, @rest) = @{ $self->{none} };
+my $h = $self->{conf}; my $db = $h->{db}; my $g = \\%G;
+my $got = $self->pair; my $got_past = $got->[5];
+my $spare = 1;
+my @l = (1); my $l3 = $l[3];
+return }
+";
+
+#[test]
+fn a_list_read_out_of_a_slot_is_open_past_what_was_written() {
+    let fa = build_fa(STORED);
+    assert_eq!(at(&fa, "$p", 13), "Sequence<Numeric, String, unknown…>");
+    assert_eq!(at(&fa, "$first", 13), "Numeric");
+    assert_eq!(at(&fa, "$past", 13), "-");
+    assert_eq!(at(&fa, "$none_first", 13), "-");
+    // The same list written in the sub that reads it is all there is.
+    assert_eq!(at(&fa, "$l3", 13), "Undef");
+}
+
+#[test]
+fn an_index_from_the_end_of_an_open_list_is_not_the_last_written_slot() {
+    let fa = build_fa(STORED);
+    assert_eq!(at(&fa, "$last", 13), "Hopefully<String|…>");
+    assert_eq!(at(&fa, "$before", 13), "Hopefully<Numeric|String|…>");
+    assert_eq!(at(&fa, "$none_last", 13), "-");
+}
+
+#[test]
+fn targets_past_an_open_list_are_untyped() {
+    let fa = build_fa(STORED);
+    assert_eq!((at(&fa, "$a", 13), at(&fa, "$b", 13), at(&fa, "$c", 13)), ("Numeric".into(), "String".into(), "-".into()));
+    assert_eq!(at(&fa, "$d", 13), "-");
+    assert_eq!(at(&fa, "@rest", 13), "Sequence<unknown…>");
+}
+
+#[test]
+fn an_open_list_gives_any_number_of_values() {
+    let fa = build_fa(STORED);
+    assert_eq!(fa.sub_return_type_at_arity("all", None).expect("typed").list_values(), ListValues::Any);
+}
+
+#[test]
+fn openness_travels_with_the_value_read_out() {
+    let fa = build_fa(STORED);
+    assert_eq!(at(&fa, "$h", 13), "{ a: Numeric, db: { x: Numeric }, … }");
+    // A part of an open value is opened where it is read.
+    assert_eq!(at(&fa, "$db", 13), "{ x: Numeric, … }");
+    assert_eq!(at(&fa, "%G", 13), "{ a: Numeric, … }");
+    // A getter returns what the slot holds, open as the slot is.
+    assert_eq!(at(&fa, "$got", 13), "Sequence<Numeric, String, unknown…>");
+    assert_eq!(at(&fa, "$got_past", 13), "-");
+}

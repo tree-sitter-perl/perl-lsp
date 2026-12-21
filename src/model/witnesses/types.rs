@@ -329,6 +329,19 @@ impl WitnessAttachment {
         matches!(self, WitnessAttachment::Variable { .. } | WitnessAttachment::Place(_))
     }
 
+    /// A place code outside the reader's sight may write: an object's
+    /// slot, a package variable. What a read takes out of it is open
+    /// (`read_from_store`). A member of a namespace its language fixes
+    /// (`MemberSpaces::fixed`) is written by its declaration alone.
+    pub fn is_stored_place(&self, spaces: &crate::model::file_analysis::MemberSpaces) -> bool {
+        use crate::model::file_analysis::Binding;
+        match self {
+            WitnessAttachment::Member { aspect: MemberAspect::Holds, space, .. } => !spaces.fixed.contains(*space),
+            WitnessAttachment::Place(place) => matches!(place.root, Binding::Package(..)),
+            _ => false,
+        }
+    }
+
     /// Is the value here the join of EVERY arm on it, so an arm that cannot
     /// be typed leaves the whole untyped? (A return-arm or ternary
     /// collector instead counts the arms it could not type itself.)
@@ -683,7 +696,7 @@ impl ReturnExpr {
                 branches.iter_mut().for_each(|(_, r)| r.for_each_attachment_mut(f))
             }
             ReturnExpr::Of(a) => f(a),
-            ReturnExpr::New(inner) | ReturnExpr::Defined(inner) | ReturnExpr::Constrained(inner) => inner.for_each_attachment_mut(f),
+            ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.for_each_attachment_mut(f),
             ReturnExpr::Passed { known, .. } => known.iter_mut().for_each(|t| t.for_each_attachment_mut(f)),
             ReturnExpr::Called(inner) => inner.for_each_attachment_mut(f),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) => {}
@@ -708,7 +721,7 @@ impl ReturnExpr {
             }
             ReturnExpr::Operator(ParametricOp::ListOf(r)) => r.for_each_class_name(f),
             ReturnExpr::UnionOnArgs { branches } => branches.iter().for_each(|(_, r)| r.for_each_class_name(f)),
-            ReturnExpr::New(inner) | ReturnExpr::Defined(inner) | ReturnExpr::Constrained(inner) | ReturnExpr::Called(inner) => {
+            ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) | ReturnExpr::Called(inner) => {
                 inner.for_each_class_name(f)
             }
             ReturnExpr::Passed { known, .. } => known.iter().for_each(|t| t.for_each_class_name(f)),
@@ -1586,12 +1599,13 @@ pub enum ReturnExpr {
     ///
     /// Kept at the END for bincode variant-index stability.
     Called(Box<ReturnExpr>),
-    /// The inner value, unless it is `undef`: a slot's initial value read as
-    /// its getter's return (Mojo `has parent => undef` starts empty and is set
-    /// later, so its `undef` is no claim about what the getter returns).
+    /// A slot's initial value read as its getter's return: the inner value
+    /// unless it is `undef` (Mojo `has parent => undef` starts empty and is
+    /// set later, so its `undef` is no claim about what the getter returns),
+    /// and open, since the slot is a stored place (`read_from_store`).
     ///
     /// Kept at the END for bincode variant-index stability.
-    Defined(Box<ReturnExpr>),
+    StoredDefault(Box<ReturnExpr>),
     /// What the inner constraint value constrains to: `isa => $Num` reads
     /// `$Num`'s `TypeConstraintOf(T)` and answers `T`.
     ///
@@ -1612,7 +1626,7 @@ impl ReturnExpr {
                 branches: branches.iter().map(|(g, e)| (g.clone(), e.map_of(f))).collect(),
             },
             ReturnExpr::New(inner) => ReturnExpr::New(Box::new(inner.map_of(f))),
-            ReturnExpr::Defined(inner) => ReturnExpr::Defined(Box::new(inner.map_of(f))),
+            ReturnExpr::StoredDefault(inner) => ReturnExpr::StoredDefault(Box::new(inner.map_of(f))),
             ReturnExpr::Constrained(inner) => ReturnExpr::Constrained(Box::new(inner.map_of(f))),
             ReturnExpr::Operator(op) => ReturnExpr::Operator(match op {
                 ParametricOp::RowOf(inner) => ParametricOp::RowOf(Box::new(inner.map_of(f))),
@@ -1647,7 +1661,7 @@ impl ReturnExpr {
         match self {
             ReturnExpr::Of(_) | ReturnExpr::Called(_) => true,
             ReturnExpr::UnionOnArgs { branches } => branches.iter().any(|(_, e)| e.reads_attachments()),
-            ReturnExpr::New(inner) | ReturnExpr::Defined(inner) | ReturnExpr::Constrained(inner) => inner.reads_attachments(),
+            ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.reads_attachments(),
             ReturnExpr::Operator(ParametricOp::RowOf(r) | ParametricOp::ParamOf { of: r, .. }) => r.reads_attachments(),
             ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().any(ReturnExpr::reads_attachments),
             ReturnExpr::Operator(ParametricOp::MonikerRows { schema, .. }) => schema.reads_attachments(),

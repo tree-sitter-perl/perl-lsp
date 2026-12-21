@@ -1767,7 +1767,9 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         ReturnExpr::New(inner) => {
             eval_return_expr(inner, q).map(InferredType::into_invocant).filter(|t| !t.is_string()).and_then(InferredType::constructed)
         }
-        ReturnExpr::Defined(inner) => eval_return_expr(inner, q).filter(|t| !t.is_undef()),
+        ReturnExpr::StoredDefault(inner) => {
+            eval_return_expr(inner, q).filter(|t| !t.is_undef()).map(|t| super::read_from_store(t, class_order(q)))
+        }
         ReturnExpr::Constrained(inner) => eval_return_expr(inner, q).and_then(|t| t.constrained_inner().cloned()),
         ReturnExpr::Operator(op) => match op {
             ParametricOp::RowOf(inner) => {

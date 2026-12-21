@@ -219,6 +219,16 @@ an unknown value and leaves every other key closed:
 `GetOptions('help' => \$opt{'help'})` makes `help` a key and still catches
 `$opt{hlep}`.
 
+### A shape read out of a stored place is open
+
+An object's slot (`Member` Holds), a package variable and a Mojo `has`
+getter's default answer through `read_from_store`: the shape gains the
+unknown rest an escape gives it, so `my $h = $self->{conf}; $h->{nokey}`
+is a key this file never wrote, not a typo, and no closed-shape
+diagnostic fires on it. A nested shape read out of the open one is
+opened at that read. The rule and its list half are in
+`sequence-types.md` §Reads.
+
 ### The whole-story gate is one clause, naming its modeled replacement
 
 `FileAnalysis::closed_shape_is_whole_story(var)` = a lexical, not

@@ -1636,6 +1636,19 @@ impl InferredType {
         matches!(self, InferredType::HashWithKeys { .. } | InferredType::Sequence(_))
     }
 
+    /// A shape code out of sight may write to: its rest is one nothing
+    /// types, as an escape or a read out of a stored place leaves it. What
+    /// is read out of it may have been written the same way.
+    pub fn open_to_unseen_writes(&self) -> bool {
+        let unseen = |h: &Held| matches!(*h.term(), InferredType::Unknown);
+        match self {
+            InferredType::HashWithKeys { rest: Some(r), .. } => unseen(&r.key) && unseen(&r.value),
+            InferredType::Sequence(seq) => matches!(seq.rest(), [one] if unseen(one)),
+            InferredType::Hopefully(inner) => inner.open_to_unseen_writes(),
+            _ => false,
+        }
+    }
+
     /// Some value this may be is a shape: the arms of its defined part
     /// (`receiver_arms`). A guard can narrow such a value to the shape, so a
     /// write under the guard may still grow it.

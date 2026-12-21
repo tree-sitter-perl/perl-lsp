@@ -1656,6 +1656,10 @@ pub struct MemberSpaces {
     pub names: std::borrow::Cow<'static, [std::borrow::Cow<'static, str>]>,
     /// Where a value read, and a stored declaration, lives untagged.
     pub values: NamespaceId,
+    /// The namespaces whose members the language lets no code write: each
+    /// holds what its declaration states, for good (php's `const X`).
+    #[serde(default)]
+    pub fixed: SpaceSet,
 }
 
 impl Default for MemberSpaces {
@@ -1670,6 +1674,7 @@ impl MemberSpaces {
     pub const PER_FAMILY: MemberSpaces = MemberSpaces {
         names: std::borrow::Cow::Borrowed(&[std::borrow::Cow::Borrowed("callable"), std::borrow::Cow::Borrowed("value")]),
         values: NamespaceId(1),
+        fixed: SpaceSet(0),
     };
     /// One namespace: a name is one member whatever its kind, so every ask
     /// reaches the nearest declaration of it. C++'s `d.hook()` reads member
@@ -1678,6 +1683,7 @@ impl MemberSpaces {
     pub const SHARED: MemberSpaces = MemberSpaces {
         names: std::borrow::Cow::Borrowed(&[std::borrow::Cow::Borrowed("member")]),
         values: NamespaceId(0),
+        fixed: SpaceSet(0),
     };
 
     /// The id a query document's `@space.<name>` names.
