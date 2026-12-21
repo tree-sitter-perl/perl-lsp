@@ -46,8 +46,8 @@ dead and the memo empties. A bag at generation 0 names nothing and is never
 shared.
 
 Only answers no frame above them shaped are stored (`Taint::CLEAN`): a
-subtree cut by a cycle that closed above it, or by the depth cap, depends
-on the path it was reached from. Ladders longer than 64 rungs are not
+subtree cut by a cycle that closed above it, or by the query's budget,
+depends on the path it was reached from. Ladders longer than 64 rungs are not
 stored, and the memo empties past 32 MiB per thread.
 
 A recursion is the exception, once solved (`promote_solved`). An answer cut
@@ -299,8 +299,8 @@ whole-value hops it takes (edges, a variable's binding, a join's arms)
 carry the question while a drill into a part asks the full one. Asked in
 full, each bucket's index read every earlier write's value, each of those
 read another accessor's bucket, and a sub copying thirty caching accessors
-into a hash (`stress/shapes` `SlotCopies`) nested past the depth cap and
-re-derived the truncated answers on every loop pass.
+into a hash (`stress/shapes` `SlotCopies`) re-derived every bucket on
+every loop pass.
 
 ## Key owners
 
@@ -348,9 +348,14 @@ asker's budget.
   precise lattice join. A read of a variable at a point reads the window
   live there, not every write the variable ever had
   (`docs/adr/flow-narrowing.md` §Reaching writes). **Bytes** are what the solver allocates, counted as made and
-  never freed: per fresh reduction its answer (64 B per node of the type it
-  carries) and the per-query memo entry it is filed under, and per graph
-  node and pair its size. No answer is ever serialized to be measured.
+  never freed: per fresh reduction what its answer adds (64 B per node of
+  the type it carries, less the shared lists the answers to its own
+  questions already hold, which were charged where they were made) and the
+  per-query memo entry it is filed under, and per graph node and pair its
+  size. An answer that holds the one beneath it, N deep, is N nodes in all,
+  not N²/2; counted as each answer's whole tree, a 320-literal run
+  (`shape_stress_tests::a_long_run_of_literals_and_writes`) charged 1.5 GB
+  against a 72 MB peak and was cut at its top. No answer is ever serialized to be measured.
 - **Defaults** (`cache_policy::query_budgets`): 32M work and 1 GiB, the
   same in every process whatever its role or worker count, because a
   budget shapes the answers baked under it and an answer must not differ by
@@ -512,7 +517,7 @@ would read the answers it checks). The two passes over a
 finished analysis — the receiver stamp and diagnostics, the latter under the
 module index — re-run with no memo and no resolution session and compare
 (`check_pass_equiv`, `fold_memo.equiv.pass_agree` / `pass_differ`); a control
-that hits the depth cap is incomplete and is skipped
+that the budget cut is incomplete and is skipped
 (`pass_control_truncated`). On a
 real run the encode-time check counts `fold_memo.equiv.agree` /
 `fold_memo.equiv.differ` and logs a difference.

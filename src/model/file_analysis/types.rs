@@ -3899,6 +3899,16 @@ impl InferredType {
         self.any_node_in(f, &mut Default::default())
     }
 
+    /// `any_node` past the shared lists `seen` already names: a list met
+    /// there is passed over, and every list met here is added to it.
+    pub(crate) fn any_node_beyond(
+        &self,
+        seen: &mut std::collections::HashSet<usize, crate::model::witnesses::FixedState>,
+        f: &mut dyn FnMut(&InferredType) -> bool,
+    ) -> bool {
+        self.any_node_in(f, seen)
+    }
+
     /// Whether any node of this value is of mark `m` (`any_node` with that
     /// test), each shared list below answered by what it remembers.
     pub(crate) fn holds_mark(&self, m: NodeMark) -> bool {

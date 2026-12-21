@@ -331,7 +331,7 @@ bitflags! { pub struct Ends: u8 { const COMPLETES = 1; const UNWINDS = 2; const 
   mirrors return types. `EffectFold` joins the arms that survive their gates.
 - **Bottom and top are different values.** The empty set is the cycle
   assumption; the full set is "no evidence". An unknown callee, an open
-  dispatch set, a depth cap and an unsettled fixpoint all answer the top, so
+  dispatch set, a chase the budget cut and an unsettled fixpoint all answer the top, so
   they fall through.
 - Producers mint it where they know it: syntax, a column in the builtin table
   (`die` unwinds, `exit` exits), the pack's runtime-function data document,
