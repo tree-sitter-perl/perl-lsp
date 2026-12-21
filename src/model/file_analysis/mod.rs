@@ -1132,6 +1132,8 @@ mod shape_stress_tests;
 #[cfg(test)]
 mod loop_stops_tests;
 #[cfg(test)]
+mod safe_cuts_tests;
+#[cfg(test)]
 mod join_law_tests;
 #[cfg(test)]
 mod dispatch_tests;

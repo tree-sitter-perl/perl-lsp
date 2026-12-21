@@ -4984,6 +4984,8 @@ impl ReducerRegistry {
         };
         let mut last_effective: Option<usize> = None;
         let mut prev: Option<Point> = None;
+        // The segment grows the whole value a loop head holds so far.
+        let mut on_head = false;
         let mut slot_writes: Vec<(&super::KeyExtension, Option<InferredType>)> = Vec::new();
         for (i, d) in deltas {
             let WitnessPayload::Extend(x) = &d.payload else { unreachable!("filtered above") };
@@ -4999,18 +5001,21 @@ impl ReducerRegistry {
                 current = match self.extension_base(bag, q, state, raw, &grown, at) {
                     // A pass's value read under the write stands for the
                     // pass: the place holds it here, whatever the write adds.
-                    Ok((base, true, under)) => {
+                    Ok((base, true, under, head)) => {
                         passes = under;
+                        on_head = head;
                         last_effective = base.is_some().then_some(i);
                         base
                     }
-                    Ok((base, false, under)) => {
+                    Ok((base, false, under, head)) => {
                         passes = under;
+                        on_head = head;
                         base
                     }
                     // Untyped until the loop's passes say what stands here.
                     Err(LoopPass) => {
                         passes = None;
+                        on_head = false;
                         last_effective = Some(i);
                         Some(InferredType::Unknown)
                     }
@@ -5037,7 +5042,12 @@ impl ReducerRegistry {
                 continue;
             };
             let changed = if temporal {
-                super::extend_in_place(base, &x.hops, value.as_ref(), x.replaces, class_order(q))
+                // An append onto the head's own value is written down in its
+                // closed form at once, not one length per round.
+                // Only while the segment holds the head's value as it was
+                // read: past another edit it holds another list.
+                (std::mem::take(&mut on_head) && super::safe_cuts::safe_cut(super::safe_cuts::SafeCut::Append) && super::append_on_head(base, &x.hops, value.as_ref(), class_order(q)))
+                    || super::extend_in_place(base, &x.hops, value.as_ref(), x.replaces, class_order(q))
             } else {
                 let mut next = base.clone();
                 // A slot's writes are arms of one value: an arm no type names says
@@ -5157,7 +5167,7 @@ impl ReducerRegistry {
         raw: &[&Witness],
         grown: &[(usize, InferredType)],
         at: Point,
-    ) -> Result<(Option<InferredType>, bool, Option<InferredType>), LoopPass> {
+    ) -> Result<(Option<InferredType>, bool, Option<InferredType>, bool), LoopPass> {
         let grown = Self::grown_witnesses(q.attachment, raw, grown);
         let base_q = q.derive(q.attachment).with_arity(None).with_demand(None).with_args(CallArgs::default());
         let base_q = match q.attachment.is_temporal() {
@@ -5180,7 +5190,7 @@ impl ReducerRegistry {
         // A cycle closing at the loop head the write is inside stands under
         // it as nothing yet: the read is untyped, and the head's passes say
         // what it holds (`rechase_recurring`).
-        let Some(answer) = answer else { return Ok((None, false, None)) };
+        let Some(answer) = answer else { return Ok((None, false, None, false)) };
         let pass = match &answer {
             // Only a loop head's pass: a callable's own frame closes over
             // the grown arm by name.
@@ -5196,12 +5206,20 @@ impl ReducerRegistry {
         // A cycle through the write itself (`$self->{k} ||= {}` beside
         // `$self->{k}{$n} = …`) stands under it as a pass, which the write
         // grows nothing from: the frame it names closes over the grown arm.
+        // The whole value of a loop head still being solved stands under
+        // the write only when the write is inside that loop.
+        let on_head = match &answer {
+            ReducedValue::Type(InferredType::Pending { pass: p, so_far: Some(_), part }) if part.is_empty() => {
+                state.open_joins.iter().any(|j| state.frame_names.get(j) == Some(p))
+            }
+            ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
+        };
         Ok(match answer {
             ReducedValue::Type(t) => {
                 let passes = t.passes_standing();
-                (t.standing(class_order(q)), pass, passes)
+                (t.standing(class_order(q)), pass, passes, on_head)
             }
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => (None, pass, None),
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => (None, pass, None, on_head),
         })
     }
 
@@ -5343,7 +5361,18 @@ impl ReducerRegistry {
             for site in bag.for_attachment(&WitnessAttachment::CallableArgs { callable: bucket }) {
                 let WitnessPayload::PassedIn(passed) = &site.payload else { continue };
                 let Some(Some(ty)) = passed.passes.get(index as usize) else { continue };
-                if !self.passes_to(bag, q, state, site, passed, callable) {
+                // Whether a call's argument holds the callable is a question
+                // about that argument's value where the call is made: none
+                // of the parameter reader's binders (its receiver, its
+                // arguments, its point) is one of its binders, and asking
+                // under them keys one copy of the answer per reader.
+                let passes = if super::safe_cuts::safe_cut(super::safe_cuts::SafeCut::Splat) {
+                    let site_q = ReducerQuery::new(q.attachment, q.context).for_identity();
+                    state.asking(&site_q, |state| state.in_opaque_frame(|state| self.passes_to(bag, &site_q, state, site, passed, callable)))
+                } else {
+                    self.passes_to(bag, q, state, site, passed, callable)
+                };
+                if !passes {
                     continue;
                 }
                 found = Some(match found {

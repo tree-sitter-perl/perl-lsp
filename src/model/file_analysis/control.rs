@@ -1316,13 +1316,24 @@ pub fn body_joins(
     for key in order {
         let (sid, s) = key;
         let body = body_of[&s];
-        let join = WitnessAttachment::Join { place: Box::new(Place::variable(Binding::Lexical(sid))), of: body.span, role: JoinRole::Writes };
+        // A part written inside a body made at a point (a closure) is
+        // written whenever the body runs, which nothing here says: past the
+        // body the variable holds what it held where the body was made, its
+        // parts open, rather than each write read back through the body's
+        // own entry, which every later read of the place would wait on.
+        let opens = !body.hoisted && crate::model::witnesses::safe_cuts::safe_cut(crate::model::witnesses::safe_cuts::SafeCut::Callbacks);
+        let (opened, kept): (Vec<&BoundWrite>, Vec<&BoundWrite>) = by_body[&key].iter().partition(|w| opens && w.part);
+        let role = if opened.is_empty() { JoinRole::Writes } else { JoinRole::WritesOpen };
+        let join = WitnessAttachment::Join { place: Box::new(Place::variable(Binding::Lexical(sid))), of: body.span, role };
         let from = match body.hoisted {
             true => symbols[sid.0 as usize].span.start,
             false => scopes[s.0 as usize].span.end,
         };
         out.push(Witness { attachment: read_of(sid), source: source(), payload: WitnessPayload::MayBe(join.clone()), span: Span { start: from, end: from } });
-        out.extend(by_body[&key].iter().map(|w| arm(&join, sid, w.at, w.value)));
+        if !opened.is_empty() {
+            out.push(arm(&join, sid, body.made_before.unwrap_or(scopes[s.0 as usize].span.start), None));
+        }
+        out.extend(kept.iter().map(|w| arm(&join, sid, w.at, w.value)));
     }
     out
 }
