@@ -834,6 +834,7 @@ pub(super) fn join_placeholders(a: &InferredType, b: &InferredType, order: &dyn 
     PAIRS.with(|pairs| {
         let mut pairs = pairs.borrow_mut();
         let pairs = pairs.as_mut()?;
+        charge_pair();
         pairs.push(Pair::Nodes(a, b));
         Some(placeholder_value(PAIR | (pairs.len() as u32 - 1)))
     })
@@ -847,6 +848,11 @@ pub(super) fn join_placeholders(a: &InferredType, b: &InferredType, order: &dyn 
 enum Pair {
     Nodes(u32, u32),
     Value(u32, InferredType),
+}
+
+/// One skeleton pair: a unit of the query's work, and its bytes.
+fn charge_pair() {
+    crate::util::query_budget::charge(crate::util::query_budget::Cost { work: 1, bytes: std::mem::size_of::<Pair>() as u64 });
 }
 
 thread_local! {
@@ -875,6 +881,7 @@ fn join_held(x: &Held, y: &Held, order: &dyn TypeOrder, trace: &mut dyn FnMut(&d
         return PAIRS.with(|pairs| {
             let mut pairs = pairs.borrow_mut();
             let pairs = pairs.as_mut().expect("skeletons are joined by the graph that made them");
+            charge_pair();
             pairs.push(Pair::Nodes(a, b));
             placeholder(PAIR | (pairs.len() as u32 - 1)).hoped(x.is_hoped() || y.is_hoped())
         });
@@ -888,6 +895,7 @@ fn join_held(x: &Held, y: &Held, order: &dyn TypeOrder, trace: &mut dyn FnMut(&d
         let pair = PAIRS.with(|pairs| {
             let mut pairs = pairs.borrow_mut();
             let pairs = pairs.as_mut()?;
+            charge_pair();
             pairs.push(Pair::Value(node, value.term().clone()));
             Some(placeholder(PAIR | (pairs.len() as u32 - 1)).hoped(x.is_hoped() || y.is_hoped()))
         });
@@ -899,7 +907,10 @@ fn join_held(x: &Held, y: &Held, order: &dyn TypeOrder, trace: &mut dyn FnMut(&d
         let mut g = Graph::new(order, trace);
         let (a, b) = (g.term_node(x.term(), None), g.term_node(y.term(), None));
         let joined = g.join_node(vec![a, b]);
-        let settled = g.settle(&[joined]);
+        // A spent budget settles nothing: the slot holds what nothing names.
+        let Some(settled) = g.settle(&[joined]) else {
+            return Held::new(InferredType::Unknown).hoped(x.is_hoped() || y.is_hoped());
+        };
         let class = settled.class[joined];
         // Folded as any value a slot takes is: the join of a recursion with
         // a value that adds nothing to it is that recursion, opened.
@@ -978,7 +989,11 @@ pub fn close_pass(
     }
     let mut roots = vec![root];
     roots.extend(&held);
-    let settled = g.settle(&roots);
+    // A spent budget closes the pass over what nothing names: the query is
+    // answering open, and no name of the pass may outlive it.
+    let Some(settled) = g.settle(&roots) else {
+        return Closed { value: Some(InferredType::Unknown), holders: vec![Some(InferredType::Unknown); held.len()] };
+    };
     let mut read = Readback::new(&g, &settled);
     let value = Some(read.value(settled.class[root])).filter(|t| *t != nothing());
     let holders = held.iter().map(|&h| Some(read.value(settled.class[h])).filter(|t| *t != nothing())).collect();
@@ -992,7 +1007,9 @@ pub(super) fn recanon(defs: &Shared<InferredType>, of: &Recursion) -> Vec<Inferr
     let mut g = Graph::new(&Unordered, &mut ignore);
     g.def_names.insert(defs.addr(), of.names.clone());
     let roots: Vec<usize> = (0..defs.len() as u32).map(|i| g.def_node(defs, i)).collect();
-    let settled = g.settle(&roots);
+    let Some(settled) = g.settle(&roots) else {
+        return vec![InferredType::Unknown; roots.len()];
+    };
     let mut read = Readback::new(&g, &settled);
     roots.iter().map(|&r| read.term(settled.class[r])).collect()
 }
@@ -1078,29 +1095,29 @@ struct Graph<'o, 't> {
     nodes: Vec<Node>,
     /// By the recursion a term stands in and the term's address: one node
     /// however many paths lead to the list that holds it.
-    terms: HashMap<(usize, usize), usize, ahash::RandomState>,
-    defs: HashMap<(usize, u32), usize, ahash::RandomState>,
+    terms: HashMap<(usize, usize), usize, crate::model::witnesses::FixedState>,
+    defs: HashMap<(usize, u32), usize, crate::model::witnesses::FixedState>,
     /// The node of each value that holds no recursion (`value_node`).
-    atoms: HashMap<InferredType, usize, ahash::RandomState>,
+    atoms: HashMap<InferredType, usize, crate::model::witnesses::FixedState>,
     /// The defs that stand for each recursion met, by its own defs
     /// (`standing_for`), and each recursion that stands, by how it is
     /// written.
-    same_as: HashMap<usize, Shared<InferredType>, ahash::RandomState>,
-    written: HashMap<Vec<u8>, Shared<InferredType>, ahash::RandomState>,
-    joins: HashMap<Vec<usize>, usize, ahash::RandomState>,
-    reads: HashMap<(usize, Read), usize, ahash::RandomState>,
+    same_as: HashMap<usize, Shared<InferredType>, crate::model::witnesses::FixedState>,
+    written: HashMap<Vec<u8>, Shared<InferredType>, crate::model::witnesses::FixedState>,
+    joins: HashMap<Vec<usize>, usize, crate::model::witnesses::FixedState>,
+    reads: HashMap<(usize, Read), usize, crate::model::witnesses::FixedState>,
     /// What each read's reader took, as far as its pass was solved then.
-    copies: HashMap<usize, Copies, ahash::RandomState>,
+    copies: HashMap<usize, Copies, crate::model::witnesses::FixedState>,
     /// Every value a skeleton was made of. `terms` knows a slot by where
     /// its term lies, and a copy's rest slots lie in the copy: freed, the
     /// next value to lie there would be taken for the same node.
     kept: Vec<InferredType>,
     /// The passes being closed over, each the node of its value.
-    env: HashMap<u32, usize, ahash::RandomState>,
+    env: HashMap<u32, usize, crate::model::witnesses::FixedState>,
     /// Lists found to hold a recursion or a closing pass, or none.
-    recursive: HashMap<usize, bool, ahash::RandomState>,
+    recursive: HashMap<usize, bool, crate::model::witnesses::FixedState>,
     /// Each recursion's names, by its defs.
-    def_names: HashMap<usize, DefNames, ahash::RandomState>,
+    def_names: HashMap<usize, DefNames, crate::model::witnesses::FixedState>,
 }
 
 struct Settled {
@@ -1139,6 +1156,7 @@ impl<'o, 't> Graph<'o, 't> {
     }
 
     fn push(&mut self, source: Source) -> usize {
+        crate::util::query_budget::charge(crate::util::query_budget::Cost { work: 1, bytes: std::mem::size_of::<Node>() as u64 });
         self.nodes.push(Node { source, skel: None, opened: None, atom: false, expanding: false, names: Vec::new() });
         self.nodes.len() - 1
     }
@@ -1412,6 +1430,11 @@ impl<'o, 't> Graph<'o, 't> {
     /// them all (`as_one_join`), so a node's head is the same whatever
     /// order its members stand in.
     fn join_skels(&mut self, heads: Vec<InferredType>) -> Option<InferredType> {
+        // The join is where a settlement grows without end; once the budget
+        // is spent a node's head is nothing, and `settle` gives up.
+        if crate::util::query_budget::spent().is_some() {
+            return None;
+        }
         let (first, rest) = heads.split_first()?;
         if rest.is_empty() {
             return Some(first.clone());
@@ -1598,12 +1621,15 @@ impl<'o, 't> Graph<'o, 't> {
     /// is: nodes start together by their heads and split while some slot
     /// leads them to different classes, which ends at the coarsest partition
     /// under which every class is one value.
-    fn settle(&mut self, roots: &[usize]) -> Settled {
+    fn settle(&mut self, roots: &[usize]) -> Option<Settled> {
         let mut live = Vec::new();
         let mut reached = vec![false; self.nodes.len()];
         let mut todo: Vec<usize> = roots.to_vec();
-        let mut kids: HashMap<usize, Vec<usize>, ahash::RandomState> = Default::default();
+        let mut kids: HashMap<usize, Vec<usize>, crate::model::witnesses::FixedState> = Default::default();
         while let Some(id) = todo.pop() {
+            if crate::util::query_budget::spent().is_some() {
+                return None;
+            }
             if reached.get(id).copied().unwrap_or(false) {
                 continue;
             }
@@ -1614,6 +1640,11 @@ impl<'o, 't> Graph<'o, 't> {
             let k = self.kids_of(id);
             todo.extend(k.iter().copied());
             kids.insert(id, k);
+        }
+        // The last `expand` may have spent the budget, leaving a head the
+        // join gave up on: nothing settles from it.
+        if crate::util::query_budget::spent().is_some() {
+            return None;
         }
         let blank = Held::raw(InferredType::Unknown);
         let mut labels: BTreeMap<InferredType, u32> = BTreeMap::new();
@@ -1631,12 +1662,12 @@ impl<'o, 't> Graph<'o, 't> {
             let next = labels.len() as u32;
             class[id] = *labels.entry(label).or_insert(next);
         }
-        let rank: HashMap<u32, u32, ahash::RandomState> =
+        let rank: HashMap<u32, u32, crate::model::witnesses::FixedState> =
             labels.values().enumerate().map(|(rank, &id)| (id, rank as u32)).collect();
-        let label_of: HashMap<usize, u32, ahash::RandomState> = live.iter().map(|&id| (id, rank[&class[id]])).collect();
+        let label_of: HashMap<usize, u32, crate::model::witnesses::FixedState> = live.iter().map(|&id| (id, rank[&class[id]])).collect();
         let mut count = labels.len();
         loop {
-            let mut next: HashMap<(u32, Vec<u32>), u32, ahash::RandomState> = Default::default();
+            let mut next: HashMap<(u32, Vec<u32>), u32, crate::model::witnesses::FixedState> = Default::default();
             let mut refined = class.clone();
             for &id in &live {
                 let sig = (class[id], kids[&id].iter().map(|&k| class[k]).collect::<Vec<u32>>());
@@ -1665,7 +1696,7 @@ impl<'o, 't> Graph<'o, 't> {
             }
         }
         let name = names.into_iter().map(|mut n| if n.len() == 1 { n.pop() } else { None }).collect();
-        Settled { class, rep, kids: class_kids, label, name }
+        Some(Settled { class, rep, kids: class_kids, label, name })
     }
 }
 
@@ -1678,7 +1709,7 @@ struct Readback<'g, 'o, 't> {
     cyclic: Vec<bool>,
     terms: Vec<Option<InferredType>>,
     /// Each cycle's recursion: its defs, and where each class stands in them.
-    recursions: HashMap<u32, (Shared<InferredType>, HashMap<u32, u32, ahash::RandomState>, DefNames), ahash::RandomState>,
+    recursions: HashMap<u32, (Shared<InferredType>, HashMap<u32, u32, crate::model::witnesses::FixedState>, DefNames), crate::model::witnesses::FixedState>,
 }
 
 impl<'g, 'o, 't> Readback<'g, 'o, 't> {
@@ -1802,7 +1833,7 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
     /// from is the one whose reading is least: no two shapes of a minimal
     /// cycle read alike, so the order depends on the cycle alone, never on
     /// which shape a value reached it by.
-    fn recursion(&mut self, scc: u32) -> (Shared<InferredType>, HashMap<u32, u32, ahash::RandomState>, DefNames) {
+    fn recursion(&mut self, scc: u32) -> (Shared<InferredType>, HashMap<u32, u32, crate::model::witnesses::FixedState>, DefNames) {
         if let Some(known) = self.recursions.get(&scc) {
             return known.clone();
         }
@@ -1814,11 +1845,11 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
         outside.dedup();
         let mut by_value: Vec<(InferredType, u32)> = outside.iter().map(|&k| (self.term(k), k)).collect();
         by_value.sort();
-        let rank: HashMap<u32, u32, ahash::RandomState> =
+        let rank: HashMap<u32, u32, crate::model::witnesses::FixedState> =
             by_value.iter().enumerate().map(|(rank, (_, k))| (*k, rank as u32)).collect();
         let reading = |from: u32| -> (Vec<u32>, Vec<u32>) {
             let mut order = vec![from];
-            let mut at: HashMap<u32, u32, ahash::RandomState> = Default::default();
+            let mut at: HashMap<u32, u32, crate::model::witnesses::FixedState> = Default::default();
             at.insert(from, 0);
             let mut key = Vec::new();
             let mut i = 0;
@@ -1854,7 +1885,7 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
             .map(|&c| reading(c))
             .min()
             .expect("the least shape is a shape");
-        let at: HashMap<u32, u32, ahash::RandomState> = order.iter().enumerate().map(|(i, &c)| (c, i as u32)).collect();
+        let at: HashMap<u32, u32, crate::model::witnesses::FixedState> = order.iter().enumerate().map(|(i, &c)| (c, i as u32)).collect();
         let defs: Shared<InferredType> = order
             .iter()
             .map(|&c| {

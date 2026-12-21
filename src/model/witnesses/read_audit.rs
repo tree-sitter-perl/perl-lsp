@@ -1,12 +1,14 @@
 //! `PERL_LSP_READ_AUDIT=1`: the check that every binder an answer turned on
 //! is in its recorded reads (`ChaseTrace::reads`), which the memo and the
 //! conclusion layer take on trust. A debug tool: off, nothing here runs.
+//! The index it probes is not its own: every fold-memo answer is filed by
+//! the binders it recorded reading (`registry::ReadKeyed`), and with
+//! `PERL_LSP_READ_ARGS` on (the default) a miss is served from it.
 //!
 //! Two probes. A query dropped holding a mark on a binder it was handed is
-//! a read no effect frame collected ([`lost_read`]). And every fold-memo
-//! answer is also filed by the binders it recorded reading, so a question
-//! that differs only in the others finds it; that question is then solved
-//! as usual and the two answers compared (`registry::ReadAuditEntry`).
+//! a read no effect frame collected ([`lost_read`]). And a question that
+//! finds an answer in that index by its recorded reads is solved as usual
+//! instead of served, and the two answers compared.
 //! Counters are `read_audit.*`; each failure is logged at `warn`.
 
 use super::{Binders, WitnessAttachment};

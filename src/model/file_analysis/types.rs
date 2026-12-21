@@ -459,13 +459,13 @@ mod shared_walk {
     pub(super) struct Tables {
         depth: Cell<u32>,
         /// Pairs found equal.
-        pub equal: RefCell<HashSet<(usize, usize), ahash::RandomState>>,
+        pub equal: RefCell<HashSet<(usize, usize), crate::model::witnesses::FixedState>>,
         /// Allocations written, by the number the wire form names them.
-        pub written: RefCell<HashMap<usize, u32, ahash::RandomState>>,
+        pub written: RefCell<HashMap<usize, u32, crate::model::witnesses::FixedState>>,
         /// Allocations read back, by that number.
         pub read: RefCell<Vec<std::sync::Arc<dyn std::any::Any + Send + Sync>>>,
         /// Allocations printed.
-        pub printed: RefCell<HashSet<usize, ahash::RandomState>>,
+        pub printed: RefCell<HashSet<usize, crate::model::witnesses::FixedState>>,
     }
 
     thread_local! {
@@ -2454,7 +2454,7 @@ type JoinedKeys = std::collections::HashMap<
         Option<KeyRest>,
         SharedKeys,
     )>,
-    ahash::RandomState,
+    crate::model::witnesses::FixedState,
 >;
 
 thread_local! {
@@ -2729,6 +2729,7 @@ fn join_precise(
     trace: &mut dyn FnMut(&dyn Fn() -> Widening),
 ) -> Option<InferredType> {
     use InferredType as T;
+    crate::util::query_budget::charge_work(1);
     if a == b {
         return Some(a.clone());
     }
@@ -3095,9 +3096,9 @@ struct Rewrite<'f> {
     /// By the shared list a node holds: each node met holding it (a node is
     /// more than its list, so the node is the key's second half) and what it
     /// rewrote to.
-    done: std::collections::HashMap<usize, Vec<(InferredType, Option<InferredType>)>, ahash::RandomState>,
+    done: std::collections::HashMap<usize, Vec<(InferredType, Option<InferredType>)>, crate::model::witnesses::FixedState>,
     /// Each recursion rewritten, by its defs: what each def is now.
-    recursions: std::collections::HashMap<usize, Option<Vec<InferredType>>, ahash::RandomState>,
+    recursions: std::collections::HashMap<usize, Option<Vec<InferredType>>, crate::model::witnesses::FixedState>,
 }
 
 impl Held {
@@ -3124,7 +3125,7 @@ impl Held {
     fn any_node_in(
         &self,
         f: &mut dyn FnMut(&InferredType) -> bool,
-        seen: &mut std::collections::HashSet<usize, ahash::RandomState>,
+        seen: &mut std::collections::HashSet<usize, crate::model::witnesses::FixedState>,
     ) -> bool {
         match self.term() {
             t @ InferredType::Rec(r) => {
@@ -3151,6 +3152,20 @@ impl InferredType {
     }
 
     fn rewrite_node(&self, rw: &mut Rewrite) -> Option<InferredType> {
+        use InferredType as T;
+        // A rewrite of one large value is where a single join can run on
+        // without end: a spent query rewrites nothing further.
+        if crate::util::query_budget::spent().is_some() {
+            return None;
+        }
+        let out = self.rewrite_node_parts(rw);
+        if out.is_some() {
+            crate::util::query_budget::charge_bytes(REWRITTEN_NODE_BYTES);
+        }
+        out
+    }
+
+    fn rewrite_node_parts(&self, rw: &mut Rewrite) -> Option<InferredType> {
         use InferredType as T;
         if let Some(t) = (rw.pre)(self) {
             return Some(t);
@@ -3248,7 +3263,7 @@ impl InferredType {
     fn any_node_in(
         &self,
         f: &mut dyn FnMut(&InferredType) -> bool,
-        seen: &mut std::collections::HashSet<usize, ahash::RandomState>,
+        seen: &mut std::collections::HashSet<usize, crate::model::witnesses::FixedState>,
     ) -> bool {
         use InferredType as T;
         if f(self) {
@@ -3278,6 +3293,9 @@ impl InferredType {
         })
     }
 }
+
+/// The bytes a rewrite charges the query for each node it builds anew.
+const REWRITTEN_NODE_BYTES: u64 = 64;
 
 fn rewrite_all(ts: &[InferredType], rw: &mut Rewrite) -> Option<Vec<InferredType>> {
     let new: Vec<Option<InferredType>> = ts.iter().map(|t| t.rewrite_in(rw)).collect();
