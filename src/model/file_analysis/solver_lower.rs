@@ -6,7 +6,7 @@
 use super::recursion::Read;
 use super::types::{Held, InferredType, NodeMark, ParametricType, SharedKeys, SharedSeq};
 use crate::model::stack::with_stack_headroom;
-use crate::model::witnesses::solver::graph::{Guard, SlotAt, Slot, Step, Store, N};
+use crate::model::witnesses::solver::graph::{Guard, Hop, NeedRep, NeedUndef, Needs, PStep, SlotAt, Slot, Step, Store, N};
 use crate::model::witnesses::solver::term::{self, Term, T};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -494,4 +494,80 @@ fn unit_name(t: &InferredType) -> Option<&'static str> {
 pub fn opaque_text(t: &InferredType) -> Option<String> {
     use crate::model::witnesses::solver::ty;
     serde_json::to_value(t).ok().and_then(|v| ty::expand_shared(&v).ok()).map(|v| v.to_string())
+}
+
+/// An engine write's hop as the solver lays it, and whether the solver has
+/// a hop of its own for it: one it has none for is laid as a write of
+/// anything (`Hop::Other`).
+// TODO(solver-write-hops): spell `AnyEntry`, `Extend`, `Merge`, `Reorder`
+// and `Default` in `graph.rs` `Hop` (as the registry's `extend_in_place`
+// lays them) so the solver's systems lay them exactly too. Owner: the
+// solver port thread.
+pub fn write_hop(h: &super::WriteKey) -> (Hop, bool) {
+    use super::WriteKey as W;
+    let hop = match h {
+        W::Hash(k) => Hop::Hash(k.clone()),
+        W::Index(i) => Hop::Index(i64::from(*i)),
+        W::Admits(n) => Hop::Admits(needs(n)),
+        W::AnyKey => Hop::AnyKey,
+        W::AnyIndex => Hop::AnyIndex,
+        W::Unknown => Hop::Unknown,
+        W::Append => Hop::Append,
+        W::Prepend => Hop::Prepend,
+        W::Shift => Hop::Shift,
+        W::Pop => Hop::Pop,
+        W::Insert => Hop::Insert,
+        W::Clear => Hop::Clear,
+        W::Remove => Hop::Remove,
+        W::AnyEntry | W::Extend | W::Merge | W::Reorder | W::Default(_) => return (Hop::Other(format!("{h:?}")), false),
+    };
+    (hop, true)
+}
+
+/// An engine projection step as the solver reads it.
+pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
+    use crate::model::witnesses::{ProjectionStep as P, ScalarUse, Use};
+    match s {
+        P::HashKey(k) => PStep::HashKey(k.clone()),
+        P::ArrayIndex(i) => PStep::ArrayIndex(i64::from(*i)),
+        P::Slot(i) => PStep::Slot(*i),
+        P::Admits(Use::Scalar(u)) => PStep::Scalar(
+            match u {
+                ScalarUse::String => "String",
+                ScalarUse::Numeric => "Numeric",
+                ScalarUse::Regexp => "Regexp",
+            }
+            .into(),
+        ),
+        P::Admits(Use::Ref(n)) => PStep::Admits(needs(n)),
+        P::Deref { hash } => PStep::Deref(*hash),
+        P::List(op) => PStep::List(*op),
+        // TODO(typed-opaque-atoms): the step carries its own fields, and the
+        // solver asks the engine for the tag instead of parsing them back
+        // (`graph.rs` `ref_tag`). Owner: the unification stack.
+        P::RefTag { .. } => PStep::RefTag(serde_json::to_string(s).unwrap_or_default()),
+        P::Element => PStep::Element,
+        P::Values => PStep::Values,
+        P::Defined => PStep::Defined,
+        P::Constructed => PStep::Constructed,
+        P::ValueHop { .. } | P::Key | P::ParamOf { .. } | P::ConstrainedInner | P::Tail(_) | P::ElementOrKey | P::Splice => PStep::Other(format!("{s:?}")),
+    }
+}
+
+fn needs(n: &crate::model::witnesses::UseNeeds) -> Needs {
+    use crate::model::witnesses::{RefRep, UndefAtUse};
+    Needs {
+        rep: match n.rep {
+            RefRep::Hash => NeedRep::Hash,
+            RefRep::Array => NeedRep::Array,
+            RefRep::Code => NeedRep::Code,
+        },
+        strings: n.strings,
+        undef: match n.undef {
+            UndefAtUse::Vivifies => NeedUndef::Vivifies,
+            UndefAtUse::Stays => NeedUndef::Stays,
+            UndefAtUse::Fails => NeedUndef::Fails,
+        },
+        objects: n.objects,
+    }
 }

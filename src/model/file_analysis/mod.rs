@@ -30,7 +30,7 @@ pub use list_reads::{ListOp, COMPUTED_SLOTS};
 mod recursion;
 mod solver_readback;
 mod solver_lower;
-pub use solver_lower::{opaque_text, printed_size, Const as SolverConst, KTerm, Keyer, Lower, Unlowered};
+pub use solver_lower::{opaque_text, printed_size, projection_step, write_hop as solver_write_hop, Const as SolverConst, KTerm, Keyer, Lower, Unlowered};
 pub use solver_readback::DefNameOf;
 pub use recursion::{asked_unsolved, asked_unsolved_at, close_pass, close_passes, pass_ends, round_begins, round_opaque, DeclSite, DefIndex, DefName, Naming, RecName, Recursion};
 pub use types::*;

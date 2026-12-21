@@ -1084,26 +1084,24 @@ impl From<Unlowered> for Unspelled {
 
 /// An engine write's hops as the solver lays them (`replaces` closing the
 /// path, as `lay_closed` reads one).
-// TODO(typed-opaque-atoms): a hop and a projection step map typed, with
-// no JSON between (`term.rs` `write_hop`, `proj_step`). Owner: the
-// unification stack.
-fn write_path(hops: &[crate::model::file_analysis::WriteKey], replaces: bool) -> Result<Vec<super::graph::Step>, Unspelled> {
-    write_path_spelled(hops, replaces).map(|(path, _)| path)
+fn write_path(hops: &[crate::model::file_analysis::WriteKey], replaces: bool) -> Vec<super::graph::Step> {
+    write_path_spelled(hops, replaces).0
 }
 
 /// `write_path`, and whether every hop has a spelling of its own (one the
 /// solver has none for is laid as a write of anything).
-fn write_path_spelled(hops: &[crate::model::file_analysis::WriteKey], replaces: bool) -> Result<(Vec<super::graph::Step>, bool), Unspelled> {
-    let mut unspelled = std::collections::BTreeMap::new();
+fn write_path_spelled(hops: &[crate::model::file_analysis::WriteKey], replaces: bool) -> (Vec<super::graph::Step>, bool) {
+    let mut spelled = true;
     let mut path = Vec::with_capacity(hops.len() + 1);
     for h in hops {
-        let v = serde_json::to_value(h).map_err(|err| Unspelled::Refused(err.to_string()))?;
-        path.push(super::graph::Step::W(super::term::write_hop(&v, &mut unspelled)));
+        let (hop, own) = crate::model::file_analysis::solver_write_hop(h);
+        spelled &= own;
+        path.push(super::graph::Step::W(hop));
     }
     if replaces {
         path.push(super::graph::Step::W(super::graph::Hop::Replaces));
     }
-    Ok((path, unspelled.is_empty()))
+    (path, spelled)
 }
 
 impl SysKey {
@@ -1121,7 +1119,7 @@ impl SysKey {
                     let base = k.term(&a.base)?;
                     let term = match &a.op {
                         AuxOp::Extend { hops, value, replaces } => {
-                            let path = write_path(hops, *replaces)?;
+                            let path = write_path(hops, *replaces);
                             let value = match value {
                                 Some(v) => k.term(v)?,
                                 None => KTerm::Const(C::NoValue),
@@ -1129,8 +1127,7 @@ impl SysKey {
                             KTerm::Extend(Box::new(base), path, Box::new(value))
                         }
                         AuxOp::Project(step) => {
-                            let v = serde_json::to_value(step).map_err(|err| Unspelled::Refused(err.to_string()))?;
-                            KTerm::Read(Box::new(base), vec![Step::P(super::term::proj_step(&v))])
+                            KTerm::Read(Box::new(base), vec![Step::P(crate::model::file_analysis::projection_step(step))])
                         }
                         AuxOp::Relay { writes } => {
                             let me = k.term(&InferredType::pending(e.name, None))?;
@@ -1140,7 +1137,7 @@ impl SysKey {
                                     Some(v) => k.term(v)?,
                                     None => KTerm::Const(C::NoValue),
                                 };
-                                arms.push(KTerm::Extend(Box::new(me.clone()), write_path(hops, false)?, Box::new(value)));
+                                arms.push(KTerm::Extend(Box::new(me.clone()), write_path(hops, false), Box::new(value)));
                             }
                             KTerm::Join(arms)
                         }
@@ -1302,13 +1299,9 @@ pub fn lang_rules(order: &dyn crate::model::file_analysis::TypeOrder) -> LangRul
 
 /// `write_closed`'s write, laid by the solver.
 fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::model::file_analysis::WriteKey], replaces: bool, rules: LangRules) -> Option<InferredType> {
-    let (path, spelled) = write_path_spelled(hops, replaces).ok()?;
-    // The solver lays a write it has no hop for (`Extend`, `Merge`,
-    // `Default`, `Reorder`, `AnyEntry`) as a write of anything; the registry
-    // keeps its own rule there until the solver spells it.
-    // TODO(solver-write-hops): spell those writes in `graph.rs` `Hop` (as the
-    // registry's `extend_in_place` lays them) so the solver's systems lay
-    // them exactly too. Owner: the solver port thread.
+    let (path, spelled) = write_path_spelled(hops, replaces);
+    // The solver lays a write it has no hop for as a write of anything
+    // (`solver_write_hop`); the registry keeps its own rule there.
     if !spelled {
         crate::util::ghost_stats::count("extend.native_unspelled");
         return None;
