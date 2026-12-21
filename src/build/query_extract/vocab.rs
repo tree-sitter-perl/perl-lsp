@@ -399,6 +399,9 @@ spelled! {
         LoopOnce = "loop.once",
         /// What a loop runs each time its test holds.
         LoopBody = "loop.body",
+        /// What a loop iterates (a `foreach` list): run once, ahead of its
+        /// first test, wherever the loop spells it.
+        LoopList = "loop.list",
         /// What a loop runs after each pass of its body, before the next
         /// test (a C-style `for`'s iterator, Perl's `continue` block).
         LoopStep = "loop.step",

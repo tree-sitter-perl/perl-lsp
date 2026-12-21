@@ -11,6 +11,7 @@ fn branch(span: Span, cond: Span, arms: &[(Span, bool)]) -> Construct {
         tail: span.end,
         kind: ControlKind::Branch,
         cond: Some(cond),
+        iterates: None,
         arms: arms.iter().map(|&(span, holds)| Arm { span, role: ArmRole::When(holds), tail: span.end }).collect(),
         label: None,
     }
@@ -75,7 +76,7 @@ fn a_nested_branch_leaves_its_arm_only_when_every_way_leaves() {
 }
 
 fn looped(span: Span, cond: Option<Span>, body: Span, label: Option<u32>) -> Construct {
-    Construct { span, tail: span.end, kind: ControlKind::Loop { once: false }, cond, arms: vec![Arm { span: body, role: ArmRole::Body, tail: body.end }], label }
+    Construct { span, tail: span.end, kind: ControlKind::Loop { once: false }, cond, iterates: None, arms: vec![Arm { span: body, role: ArmRole::Body, tail: body.end }], label }
 }
 
 fn joined(plan: &JoinPlan<'_>, c: &Construct, role: JoinRole) -> Vec<Point> {
@@ -89,7 +90,7 @@ fn joined(plan: &JoinPlan<'_>, c: &Construct, role: JoinRole) -> Vec<Point> {
 #[test]
 fn a_jump_leaves_the_construct_it_can_leave() {
     let lp = looped(sp((0, 0), (0, 100)), Some(sp((0, 6), (0, 7))), sp((0, 9), (0, 100)), None);
-    let switch = Construct { span: sp((0, 10), (0, 40)), tail: sp((0, 10), (0, 40)).end, kind: ControlKind::Block { next: false }, cond: None, arms: Vec::new(), label: None };
+    let switch = Construct { span: sp((0, 10), (0, 40)), tail: sp((0, 10), (0, 40)).end, kind: ControlKind::Block { next: false }, cond: None, iterates: None, arms: Vec::new(), label: None };
     let jump = |at: usize, kind| Leave { span: sp((0, at), (0, at + 6)), kind, target: LeaveTarget::Nearest };
     let view = ControlView {
         constructs: vec![lp, switch],
@@ -138,7 +139,7 @@ fn a_named_or_counted_jump_leaves_the_loop_it_names() {
 fn a_write_past_the_branch_that_ends_a_body_ends_the_pass() {
     let body = sp((0, 10), (0, 40));
     let end = Point::new(0, 38);
-    let lp = Construct { span: sp((0, 0), (0, 40)), tail: end, kind: ControlKind::Loop { once: false }, cond: None, arms: vec![Arm { span: body, role: ArmRole::Body, tail: end }], label: None };
+    let lp = Construct { span: sp((0, 0), (0, 40)), tail: end, kind: ControlKind::Loop { once: false }, cond: None, iterates: None, arms: vec![Arm { span: body, role: ArmRole::Body, tail: end }], label: None };
     let view = |inner: Construct, leaves: Vec<Leave>| ControlView {
         constructs: vec![lp.clone(), inner],
         leaves,
