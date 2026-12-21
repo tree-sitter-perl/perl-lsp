@@ -289,6 +289,11 @@ registry! {
     MODULE_LOAD_NO_BAG => NoScratch,
         "SELECT analysis, mtime_secs, file_size, NULL, source = 'workspace' FROM modules \
          WHERE path = ?1 AND extract_version = ?2";
+    /// Whether every row a path holds is a dependency's (a workspace row
+    /// wins, as in `load_one_diag`).
+    MODULE_ONLY_DEPENDENCY => NoScratch,
+        "SELECT COUNT(*) > 0 AND MIN(source = 'dependency') FROM modules \
+         WHERE path = ?1 AND extract_version = ?2";
     MODULE_SAVE => NoScratch,
         "INSERT OR REPLACE INTO modules (module_name, path, mtime_secs, file_size, source, analysis, bag, extract_version, deps_stamp)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
@@ -351,13 +356,15 @@ registry! {
              SELECT MAX(c2.generation) FROM conclusions c2
              WHERE c2.path = conclusions.path AND c2.generation <= ?1
          )";
+    /// `?4`: whether a dependency row is baked (`PERL_LSP_EAGER_DEPS`); a
+    /// dependency otherwise keeps its equations and is owed no map.
     REPAIR_FRONTIER => NoScratch,
         "SELECT DISTINCT m.path FROM modules m \
          WHERE m.analysis IS NOT NULL AND m.extract_version = ?1 \
-           AND (NOT EXISTS ( \
+           AND ((NOT EXISTS ( \
                  SELECT 1 FROM conclusions c \
                  WHERE c.path = m.path AND c.generation <= ?2 \
-               ) \
+               ) AND (m.source <> 'dependency' OR ?4)) \
              OR NOT EXISTS ( \
                  SELECT 1 FROM surfaces s \
                  WHERE s.path = m.path AND s.version = ?3 \
@@ -366,7 +373,7 @@ registry! {
     /// participate in a surface-only selection.
     REPAIR_FRONTIER_SURFACES => NoScratch,
         "SELECT DISTINCT m.path FROM modules m \
-         WHERE m.analysis IS NOT NULL AND m.extract_version = ?1 AND ?2 = ?2 \
+         WHERE m.analysis IS NOT NULL AND m.extract_version = ?1 AND ?2 = ?2 AND ?4 = ?4 \
            AND NOT EXISTS ( \
                  SELECT 1 FROM surfaces s \
                  WHERE s.path = m.path AND s.version = ?3 \

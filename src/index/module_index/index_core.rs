@@ -549,12 +549,22 @@ impl IndexCore {
     /// projected from the whole copy (a landing with no store). A copy
     /// already stripped has nothing whole to project, so it is not recorded
     /// rather than recorded wrong.
+    /// How much a projection of `path` solves: a dependency keeps its
+    /// equations, read off its record, so every lane that records it
+    /// projects it alike.
+    pub(crate) fn surface_depth_of(&self, path: &crate::util::canonical_path::CanonicalPath) -> crate::model::surface::SurfaceDepth {
+        match self.records.role_of(path) {
+            Some(crate::model::file_analysis::FileRole::Dependency) => crate::model::surface::SurfaceDepth::of_dependency(),
+            _ => crate::model::surface::SurfaceDepth::Solved,
+        }
+    }
+
     fn record_landed_surface(&self, m: &Arc<CachedModule>, persisted: Option<crate::model::surface::Surface>) {
         let surface = match persisted {
             Some(s) => s,
             None if !m.analysis.bag_is_evicted() => {
                 crate::util::ghost_stats::count("dependency.surface_projected");
-                crate::model::surface::Surface::project(&m.analysis)
+                crate::model::surface::Surface::project_at(&m.analysis, crate::model::surface::SurfaceDepth::of_dependency())
             }
             None => {
                 crate::util::ghost_stats::count("dependency.surface_unrecorded");

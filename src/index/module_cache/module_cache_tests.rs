@@ -2765,3 +2765,68 @@ fn conclusions_baked_under_other_budgets_are_cleared() {
     assert!(load_conclusions(&conn, &pm_str, current_generation(&conn)).is_none(), "a tuned run read the default run's bake");
     let _ = std::fs::remove_file(&pm);
 }
+
+/// A dependency lands unsolved: its row keeps the equations, no conclusions
+/// map is baked, and its surface states structure plus the equations'
+/// fingerprint instead of any member's return. A workspace row of the same
+/// file is solved as before. Neither is owed a repair.
+#[test]
+fn a_dependency_row_keeps_its_equations_unsolved() {
+    if crate::model::witnesses::eager_deps() {
+        return;
+    }
+    let conn = test_db();
+    let src = "package Dep::Thing;\nsub new { return bless {}, shift }\nsub name { return 'x' }\n1;\n";
+    let dep = parse_source_to_cached(src, std::path::Path::new("/demand/Dep.pm"));
+    let ws = parse_source_to_cached(src, std::path::Path::new("/demand/Ws.pm"));
+    let (_, dep_surface) =
+        save_to_db_projected(&conn, "Dep::Thing", &dep, DEPENDENCY_SOURCE).unwrap();
+    let (_, ws_surface) = save_to_db_projected(&conn, "Dep::Thing", &ws, "workspace").unwrap();
+
+    let at = current_generation(&conn);
+    assert!(load_conclusions(&conn, "/demand/Dep.pm", at).is_none(), "a dependency bakes no map");
+    assert!(load_conclusions(&conn, "/demand/Ws.pm", at).is_some(), "a workspace file still does");
+
+    let dep_surface = dep_surface.expect("the dependency's surface");
+    let ws_surface = ws_surface.expect("the workspace file's surface");
+    let methods = |s: &crate::model::surface::Surface| -> Vec<(String, bool, bool)> {
+        s.packages
+            .iter()
+            .flat_map(|p| p.methods.iter())
+            .map(|m| (m.name.clone(), m.ret.is_some(), m.ends.is_some()))
+            .collect()
+    };
+    assert_eq!(
+        methods(&dep_surface),
+        vec![("name".to_string(), false, false), ("new".to_string(), false, false)],
+        "the dependency's members, with nothing solved"
+    );
+    assert!(methods(&ws_surface).iter().all(|(_, ret, ends)| *ret && *ends), "the workspace file's members are solved");
+    assert_eq!(dep_surface.equations, Some(dep.analysis.witnesses.content_fingerprint()));
+    assert_eq!(ws_surface.equations, None);
+    assert_eq!(
+        load_surface(&conn, "/demand/Dep.pm"),
+        Some(dep_surface),
+        "the row stores the surface it was projected at"
+    );
+    assert!(paths_needing_repair(&conn, at, true).is_empty(), "a dependency is owed no map");
+}
+
+/// An edit that moves no member a structure-only surface states still moves
+/// its fingerprint: the equations did change, so an answer may have.
+#[test]
+fn an_edit_to_a_dependency_body_moves_its_surface() {
+    use crate::model::surface::{Surface, SurfaceDepth};
+    let a = parse_source_to_cached("package D;\nsub f { return 1 }\n1;\n", std::path::Path::new("/demand/D.pm"));
+    let b = parse_source_to_cached("package D;\nsub f { return 'one' }\n1;\n", std::path::Path::new("/demand/D.pm"));
+    let (sa, sb) = (
+        Surface::project_at(&a.analysis, SurfaceDepth::Equations),
+        Surface::project_at(&b.analysis, SurfaceDepth::Equations),
+    );
+    assert_eq!(sa.packages, sb.packages, "the structure is the same");
+    assert_ne!(
+        crate::model::surface::surface_fingerprint(&sa),
+        crate::model::surface::surface_fingerprint(&sb),
+        "and the fingerprint moves with the equations"
+    );
+}

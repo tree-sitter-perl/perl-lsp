@@ -151,7 +151,7 @@ fn returned_classes(whole: &Providers, surfaces: &mut crate::index::module_index
     for m in whole {
         if !surfaces.contains_key(&m.path) && !m.analysis.bag_is_evicted() {
             crate::util::ghost_stats::count("dependency.surface_projected");
-            surfaces.insert(m.path.clone(), crate::model::surface::Surface::project(&m.analysis));
+            surfaces.insert(m.path.clone(), crate::model::surface::Surface::project_at(&m.analysis, crate::model::surface::SurfaceDepth::of_dependency()));
         }
         if let Some(s) = surfaces.get(&m.path) {
             out.extend(s.returned_classes().map(str::to_string));

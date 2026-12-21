@@ -1917,8 +1917,9 @@ fn file_roles_are_read_from_the_record() {
         ("index/module_index/lookup.rs", 1, "`CrossFileLookup::file_role` for the index"),
         ("model/file_analysis/cross_file.rs", 1, "`ScopedLookup` delegates to the index it scopes"),
         ("model/witnesses/index_reads.rs", 1, "`IndexReads` delegates to the index it reads through"),
-        ("index/module_index/index_core.rs", 3, "the name slot ranks a workspace candidate first (`derive_slot`, \
-          a landing's shadow check) and the tier never lands a file the project registered (`tier_providers`)"),
+        ("index/module_index/index_core.rs", 4, "the name slot ranks a workspace candidate first (`derive_slot`, \
+          a landing's shadow check), the tier never lands a file the project registered (`tier_providers`), and \
+          a dependency's surface keeps its equations (`surface_depth_of`)"),
         ("index/module_index/registration.rs", 2, "`for_each_registered_file` is the workspace sweep; \
           `mark_doc_closed` re-records only the front door's copy"),
         ("index/resolve/refs.rs", 1, "`index_role`: the role as a `RoleMask`, the one projection resolve's \

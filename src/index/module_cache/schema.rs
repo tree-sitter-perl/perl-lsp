@@ -98,7 +98,7 @@ pub fn extract_version() -> i64 {
 /// stores and a Surface projects. `PERL_LSP_READ_AUDIT` is not one (it
 /// compares the asker's answer with a shared one and serves the asker's),
 /// nor `PERL_LSP_BUDGET_TRACE` (it writes a file).
-const BAKE_STEERING_FLAGS: [&str; 7] = [
+const BAKE_STEERING_FLAGS: [&str; 8] = [
     "PERL_LSP_MINT_LINKS",
     "PERL_LSP_NO_BAKE",
     "PERL_LSP_SAFE_CUTS",
@@ -106,6 +106,8 @@ const BAKE_STEERING_FLAGS: [&str; 7] = [
     "PERL_LSP_READ_ARGS",
     "PERL_LSP_LOOP_STOPS",
     "PERL_LSP_BUDGET_COLD",
+    // A dependency's persisted surface is solved or structure-only by it.
+    "PERL_LSP_EAGER_DEPS",
 ];
 
 /// The switches that change what an answer IS: the tail of
