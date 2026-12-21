@@ -112,7 +112,7 @@ struct SessionState {
     /// exists to delete.
     conclusion_generation: Option<i64>,
     paths: HashMap<PathBuf, u32>,
-    memo: HashMap<CandidateKey, (Arc<ReducedValue>, Binders)>,
+    memo: HashMap<CandidateKey, CandidateAnswer>,
     /// `visible_def_candidates` is a clone + sort of the whole candidate
     /// vec per call; one walk asks for the same class millions of times.
     candidates: HashMap<String, Arc<Vec<Arc<CachedModule>>>>,
@@ -436,13 +436,29 @@ pub(super) fn visible_def_candidates(
     v
 }
 
+/// A candidate's remembered contribution: its value, the binders of the
+/// question it read, and what its walk recorded beside them (exits, poison,
+/// a dispatch through the invocant). A hit replays the effect as a
+/// fold-memo hit does, so a chase served from here records what walking
+/// the candidate again would: an answer stored with the walk's effect and
+/// one served without it are two effects for one question, and the read
+/// audit then sees a binder difference that is only this memo's.
+/// `None`: no walk made it (a baked answer, a pre-filter skip, a sweep
+/// verdict), or the read-keyed layer is off (`registry::read_keyed_on`).
+#[derive(Clone)]
+pub(super) struct CandidateAnswer {
+    pub value: Arc<ReducedValue>,
+    pub read: Binders,
+    pub effect: Option<Arc<ChaseTrace>>,
+}
+
 /// The remembered answer for "what does candidate file `path` contribute
 /// to this query", or `None` when the session can't answer.
 pub(super) fn candidate_answer(
     idx: &dyn CrossFileLookup,
     path: &Path,
     q: &ReducerQuery,
-) -> Option<(Arc<ReducedValue>, Binders)> {
+) -> Option<CandidateAnswer> {
     with_session(idx, |st| {
         let id = *st.paths.get(path)?;
         let key = candidate_key(id, q);
@@ -474,11 +490,12 @@ pub(super) fn remember_candidate_answer(
     q: &ReducerQuery,
     value: &ReducedValue,
     read: Binders,
+    effect: Option<Arc<ChaseTrace>>,
 ) {
     with_session(idx, |st| {
         let id = st.intern(path);
         let key = candidate_key(id, q);
-        st.memo.insert(key, (Arc::new(value.clone()), read));
+        st.memo.insert(key, CandidateAnswer { value: Arc::new(value.clone()), read, effect });
         crate::util::ghost_stats::count("session.memo_store");
     });
 }
@@ -491,6 +508,7 @@ pub(super) fn remember_candidate_verdict(
     key: &ConsultVerdictKey,
     value: &Arc<ReducedValue>,
     read: Binders,
+    effect: Option<Arc<ChaseTrace>>,
 ) {
     with_session(idx, |st| {
         let key = CandidateKey {
@@ -502,7 +520,7 @@ pub(super) fn remember_candidate_verdict(
             args: key.args.clone(),
             point: None,
         };
-        st.memo.insert(key, (Arc::clone(value), read));
+        st.memo.insert(key, CandidateAnswer { value: Arc::clone(value), read, effect });
         crate::util::ghost_stats::count("session.memo_store");
     });
 }
