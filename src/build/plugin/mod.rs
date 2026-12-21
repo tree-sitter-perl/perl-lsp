@@ -1455,6 +1455,30 @@ pub struct CallbackContract {
     /// place (`hook(before_dispatch => …)`).
     #[serde(default)]
     pub when: Option<SlotLiteral>,
+    /// When the callee runs a callable written in the slot (`sub {…}`, a
+    /// block a `&` prototype takes): later, by default, or during the call.
+    #[serde(default)]
+    pub runs: Runs,
+    /// Whether a death inside a callable that runs during the call ends
+    /// there and the call goes on (`lives`, `try_ok`), rather than
+    /// unwinding through the call.
+    #[serde(default)]
+    pub catches: bool,
+}
+
+/// How many times a callee runs the callable it is handed, and when.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Runs {
+    /// Stored or handed on: it runs at some later call, any number of times.
+    #[default]
+    Later,
+    /// Exactly once, before the call returns (`lives { … }`).
+    Once,
+    /// At most once, before the call returns.
+    Maybe,
+    /// Any number of times, before the call returns (`first { … } @list`).
+    Many,
 }
 
 /// A literal a call writes at a place.

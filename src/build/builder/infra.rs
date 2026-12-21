@@ -31,6 +31,7 @@ impl<'a> Builder<'a> {
             implicit_receiver: false,
             runs_on: None,
             closed: false,
+            in_place: false,
             captures: Vec::new(),
             direct: false,
             hints: Vec::new(),

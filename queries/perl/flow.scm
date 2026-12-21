@@ -77,3 +77,7 @@
   variable: (scalar) @flow.rebind
   list: (_) @flow.source
   block: (_)? @flow.pass)
+(for_statement
+  variables: (_) @flow.rebind
+  list: (_) @flow.source
+  block: (_)? @flow.pass)

@@ -1135,21 +1135,25 @@ impl LanguageServer for Backend {
         // future stalls tower-lsp's single serve task for every verb.
         if !crate::build::language_driver::LanguageRegistry::caps(language).cursor_context {
             let point = symbols::position_to_point(pos);
-            let (items, is_incomplete) = self
+            let ((items, is_incomplete), pending) = self
                 .run_query(move |cx| {
-                    pack_completion(
-                        cx.open_docs(),
-                        &analysis,
-                        &text,
-                        &tree,
-                        point,
-                        language,
-                        path.as_ref(),
-                        cx.index(),
-                        Some(&held_callee),
-                    )
+                    cx.index().collect_pending(|| {
+                        pack_completion(
+                            cx.open_docs(),
+                            &analysis,
+                            &text,
+                            &tree,
+                            point,
+                            language,
+                            path.as_ref(),
+                            cx.index(),
+                            Some(&held_callee),
+                        )
+                    })
                 })
                 .await?;
+            // A list gathered before the classes it reads landed is partial.
+            let is_incomplete = is_incomplete || !pending.is_empty();
             if items.is_empty() && !is_incomplete {
                 return Ok(None);
             }
@@ -1166,63 +1170,42 @@ impl LanguageServer for Backend {
         // so it cannot stall the shared serve task, and it returns the cap
         // flag that decides `isIncomplete` below.
         let key = self.open_docs.key_of(&uri);
-        let (items, capped) = self
+        let ((items, capped), pending) = self
             .run_query(move |cx| {
-                symbols::completion_items(
-                    cx.open_docs(),
-                    &key,
-                    &analysis,
-                    &tree,
-                    &text,
-                    pos,
-                    cx.index(),
-                    Some(&package_lines),
-                )
+                cx.index().collect_pending(|| {
+                    symbols::completion_items(
+                        cx.open_docs(),
+                        &key,
+                        &analysis,
+                        &tree,
+                        &text,
+                        pos,
+                        cx.index(),
+                        Some(&package_lines),
+                    )
+                })
             })
             .await?;
         // Incomplete when the payload cap fired (re-query narrows
-        // server-side as the prefix grows), when any item is a loading
-        // placeholder (re-request after the module resolves), or when the
-        // list is EMPTY.
+        // server-side as the prefix grows), when the gather read a name the
+        // resolver had not answered yet (the list grows as it lands; each
+        // such name was asked for), or when the list is EMPTY.
         //
-        // The empty arm is the load-bearing one. This used to return
-        // `Ok(None)` — a null result, which carries no `isIncomplete` field
-        // at all and is therefore the most cacheable answer we can give: the
-        // client is told there is nothing here and never asks again.
-        // Measured over three cold sessions of 156 member positions, 2.8% of
-        // member asks answer EMPTY and then answer properly once warm, so a
-        // cached null leaves that slot dead for the rest of the session with
-        // nothing to tell the user it is wrong. The pack path above already
-        // preserves an incomplete-empty response (`items.is_empty() &&
-        // !is_incomplete`); this one dropped it unconditionally.
-        //
-        // The cost lands only where an empty answer is genuinely permanent
-        // (5.8% of member asks), and it is close to notional: an empty list
-        // has nothing to filter client-side, so `isIncomplete` only asks for
-        // a re-query the client already makes when the prefix changes.
-        let is_incomplete = capped
-            || items.is_empty()
-            || items.iter().any(|i| i.insert_text.as_deref() == Some(""));
-        {
-            if is_incomplete {
-                // Trigger resolution for the module being loaded
-                for i in &items {
-                    if i.insert_text.as_deref() == Some("") {
-                        if let Some(ref label) = Some(&i.label) {
-                            if let Some(name) = label.strip_prefix("loading ").and_then(|s| s.strip_suffix("...")) {
-                                self.module_index.request(crate::build::dependency_map::Ask::Name(name.to_string()));
-                            }
-                        }
-                    }
-                }
-                Ok(Some(CompletionResponse::List(CompletionList {
-                    is_incomplete: true,
-                    items,
-                })))
-            } else {
-                Ok(Some(CompletionResponse::Array(items)))
-            }
-        }
+        // The empty arm: a null result carries no `isIncomplete` field at
+        // all, so it is the most cacheable answer we can give — the client
+        // is told there is nothing here and never asks again. Measured over
+        // three cold sessions of 156 member positions, 2.8% of member asks
+        // answer EMPTY and then answer properly once warm. The cost lands
+        // only where an empty answer is genuinely permanent (5.8% of member
+        // asks), and an empty list has nothing to filter client-side, so
+        // `isIncomplete` only asks for a re-query the client already makes
+        // when the prefix changes.
+        let is_incomplete = capped || items.is_empty() || !pending.is_empty();
+        Ok(Some(if is_incomplete {
+            CompletionResponse::List(CompletionList { is_incomplete: true, items })
+        } else {
+            CompletionResponse::Array(items)
+        }))
     }
 
     async fn signature_help(

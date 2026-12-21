@@ -451,6 +451,18 @@ pub slot: Slot,
 pub passes: Vec<Option<InferredType>>,
 #[serde(default)]
 pub when: Option<SlotLiteral>,
+#[serde(default)]
+pub runs: Runs,
+#[serde(default)]
+pub catches: bool,
+}
+
+pub enum Runs {
+#[default]
+Later,
+Once,
+Maybe,
+Many,
 }
 
 pub struct SlotLiteral {

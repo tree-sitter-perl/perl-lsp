@@ -159,6 +159,12 @@ pub struct Scope {
     /// closures). Read through `variable_lookup_chain`.
     #[serde(default)]
     pub closed: bool,
+    /// A callable body its caller runs where it is written, before the
+    /// call returns (a plugin's callback contract, `runs: once`): control
+    /// flows through it as through a block, so what it writes reaches past
+    /// the call by the joins around it.
+    #[serde(default)]
+    pub in_place: bool,
     /// The names this body takes from outside it, each saying from where
     /// and how (`@closure.capture[.ref|.global]`): php's `use ($x)` /
     /// `use (&$x)` / `global $x`, python's `nonlocal x` / `global x`.
@@ -243,7 +249,7 @@ pub enum ScopeKind {
     /// Bare `{ ... }`, if/while/for bodies, etc.
     Block,
     /// `for my $x (...) { }` — loop variable scoped to block.
-    ForLoop { var: String },
+    ForLoop { vars: Vec<String> },
 }
 
 impl ScopeKind {

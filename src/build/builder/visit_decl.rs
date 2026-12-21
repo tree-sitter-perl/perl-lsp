@@ -40,6 +40,20 @@ impl<'a> Builder<'a> {
                 self.walk_block_package_scoped_then(node, |b| { b.pop_scope(); });
             }
 
+            // `catch ($e) { … }` declares `$e` in its block: the binding is
+            // read where the block's scope opens, so the parenthesised name
+            // is declared there rather than visited as a use.
+            Kind::TryStatement => {
+                let caught = node.field(Field::CatchExpr);
+                let mut steps: Vec<Box<dyn FnOnce(&mut Builder<'a>) + 'a>> = Vec::new();
+                for i in 0..node.child_count() {
+                    if let Some(child) = node.child(i).filter(|c| Some(*c) != caught) {
+                        steps.push(Box::new(move |b| b.queue_node(child)));
+                    }
+                }
+                self.queue_sequence(steps);
+            }
+
             // Blocks create scopes (but only standalone blocks, not sub/class/for bodies)
             Kind::Block => {
                 // Only create a Block scope if parent isn't already a scope-creator.
@@ -53,6 +67,7 @@ impl<'a> Builder<'a> {
                     self.add_fold_range(node);
                     self.push_scope(ScopeKind::Block, node, None);
                     self.bind_callback_topics(node);
+                    self.declare_caught(node);
                     self.walk_block_package_scoped_then(node, |b| { b.pop_scope(); });
                     return;
                 }
@@ -1737,25 +1752,27 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn visit_for(&mut self, node: Node<'a>) {
-        // Check for loop variable: `for my $x (...) { ... }`
-        let loop_var = node.field(Field::Variable)
-            .or_else(|| {
-                // Some grammars: iterator > variable_declaration
-                node.field(Field::Iterator)
-                    .and_then(|it| it.field(Field::Variable))
-            });
+        // `for my $x (...)`, or `for my ($k, $v) (...)` taking several
+        // elements a pass.
+        let mut loop_vars: Vec<Node<'a>> = node.field(Field::Variable)
+            .or_else(|| node.field(Field::Iterator).and_then(|it| it.field(Field::Variable)))
+            .into_iter()
+            .collect();
+        if loop_vars.is_empty() {
+            loop_vars = node.fields(Field::Variables);
+        }
+        let loop_vars: Vec<(Node<'a>, String)> = loop_vars
+            .into_iter()
+            .filter_map(|v| v.utf8_text(self.source).ok().map(|t| (v, t.to_string())))
+            .collect();
 
-        if let Some(var_node) = loop_var {
-            if let Ok(var_text) = var_node.utf8_text(self.source) {
-                let var_name = var_text.to_string();
-
-                let body = node.field(Field::Block).or_else(|| node.field(Field::Body)).unwrap_or(node);
-                // The list is read before the loop variable exists:
-                // `for my $node ($node->kids)` reads the outer `$node`.
-                let list = node.field(Field::List);
-                self.queue_list_then_loop(node, list, move |b| b.open_for_var(node, var_node, var_name, body));
-                return;
-            }
+        if !loop_vars.is_empty() {
+            let body = node.field(Field::Block).or_else(|| node.field(Field::Body)).unwrap_or(node);
+            // The list is read before the loop variables exist:
+            // `for my $node ($node->kids)` reads the outer `$node`.
+            let list = node.field(Field::List);
+            self.queue_list_then_loop(node, list, move |b| b.open_for_vars(node, loop_vars, body));
+            return;
         }
 
         // No loop variable: the body iterates with `$_`.
@@ -1763,7 +1780,7 @@ impl<'a> Builder<'a> {
             self.queue_list_then_loop(node, Some(list_node), move |b| {
                 let topic = crate::model::conventions::TOPIC_VARIABLE;
                 b.topic_rebinds.push((node, body.start_position(), &[crate::model::conventions::TOPIC_VARIABLE]));
-                b.push_scope(ScopeKind::ForLoop { var: topic.to_string() }, body, None);
+                b.push_scope(ScopeKind::ForLoop { vars: vec![topic.to_string()] }, body, None);
                 b.bind_element(topic, list_node, body.start_position());
                 b.element_aliases.push(super::aliases::ElementAlias { name: topic.to_string(), list: list_node, region: body });
             });
@@ -1791,23 +1808,25 @@ impl<'a> Builder<'a> {
         self.queue_sequence(steps);
     }
 
-    fn open_for_var(&mut self, node: Node<'a>, var_node: Node<'a>, var_name: String, body: Node<'a>) {
-        self.push_scope(ScopeKind::ForLoop { var: var_name.clone() }, body, None);
+    fn open_for_vars(&mut self, node: Node<'a>, vars: Vec<(Node<'a>, String)>, body: Node<'a>) {
+        self.push_scope(ScopeKind::ForLoop { vars: vars.iter().map(|(_, n)| n.clone()).collect() }, body, None);
 
-        let sigil = var_name.chars().next().unwrap_or('$');
-        self.add_symbol(
-            var_name.clone(),
-            SymKind::Variable,
-            node_to_span(var_node),
-            node_to_span(var_node),
-            SymbolDetail::Variable { sigil, decl_kind: DeclKind::ForVar, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
-        );
-        self.add_ref(
-            RefKind::Variable,
-            node_to_span(var_node),
-            var_name.clone(),
-            AccessKind::Declaration,
-        );
+        for (var_node, var_name) in &vars {
+            let sigil = var_name.chars().next().unwrap_or('$');
+            self.add_symbol(
+                var_name.clone(),
+                SymKind::Variable,
+                node_to_span(*var_node),
+                node_to_span(*var_node),
+                SymbolDetail::Variable { sigil, decl_kind: DeclKind::ForVar, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
+            );
+            self.add_ref(
+                RefKind::Variable,
+                node_to_span(*var_node),
+                var_name.clone(),
+                AccessKind::Declaration,
+            );
+        }
 
         // Accumulate loop variable values for constant folding
         // for my $x (qw(a b c)) → $x => ["a", "b", "c"]
@@ -1823,6 +1842,17 @@ impl<'a> Builder<'a> {
             if values.is_empty() {
                 values = self.fold_local_sub_literal_return(list_node);
             }
+            let [(_, single)] = vars.as_slice() else {
+                // Several names a pass: name i takes elements i, i+n, ….
+                let n = vars.len();
+                for (i, (_, var_name)) in vars.iter().enumerate() {
+                    let mine = values.iter().skip(i).step_by(n).cloned().collect();
+                    self.write_iteration(var_name, body.start_position(), mine);
+                    self.bind_element(var_name, list_node, body.start_position());
+                }
+                return;
+            };
+            let var_name = single.clone();
             // Form 2 (loop-push re-export): a body that does
             // `push @EXPORT, @{"${var}::EXPORT"}` re-exports each module
             // the loop iterates over. Mint an edge per statically
@@ -1847,6 +1877,27 @@ impl<'a> Builder<'a> {
             self.bind_element(&var_name, list_node, body.start_position());
             self.element_aliases.push(super::aliases::ElementAlias { name: var_name.clone(), list: list_node, region: body });
         }
+    }
+
+    /// The `$e` of `catch ($e) { … }`, declared in the catch block's scope
+    /// (just opened): whatever was thrown, which nothing here types.
+    fn declare_caught(&mut self, block: Node<'a>) {
+        let Some(stmt) = self.syntax.parent(block).filter(|p| p.is(Kind::TryStatement)) else { return };
+        if stmt.field(Field::CatchBlock) != Some(block) {
+            return;
+        }
+        let Some(var) = stmt.field(Field::CatchExpr) else { return };
+        let Ok(name) = var.utf8_text(self.source) else { return };
+        let name = name.to_string();
+        let sigil = name.chars().next().unwrap_or('$');
+        self.add_symbol(
+            name.clone(),
+            SymKind::Variable,
+            node_to_span(var),
+            node_to_span(var),
+            SymbolDetail::Variable { sigil, decl_kind: DeclKind::My, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
+        );
+        self.add_ref(RefKind::Variable, node_to_span(var), name, AccessKind::Declaration);
     }
 
     /// A `map` / `grep` block's `$_`, a `sort` block's `$a` and `$b`: each

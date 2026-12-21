@@ -1235,7 +1235,11 @@ impl Reach {
     pub fn of(scopes: &[super::Scope], sid: super::ScopeId, home: super::ScopeId) -> Reach {
         let chain = super::scope_chain_of(scopes, sid);
         let pos = |id: super::ScopeId| chain.iter().position(|&s| s == id);
-        let callable = chain.iter().copied().find(|&s| scopes[s.0 as usize].kind.is_callable()).unwrap_or(*chain.last().unwrap_or(&sid));
+        let callable = chain
+            .iter()
+            .copied()
+            .find(|&s| scopes[s.0 as usize].kind.is_callable() && !scopes[s.0 as usize].in_place)
+            .unwrap_or(*chain.last().unwrap_or(&sid));
         let home_inside = pos(home).is_some_and(|h| pos(callable).is_some_and(|c| h <= c));
         let stop = if home_inside { home } else { callable };
         let within = scopes[stop.0 as usize].span;

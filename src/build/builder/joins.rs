@@ -49,6 +49,13 @@ impl<'a> Builder<'a> {
             .flat_map(|n| std::iter::once(n).chain(self.syntax.ancestors(n)))
             .filter(|n| seen.insert(n.id()))
             .collect();
+        // A body that runs now: its scope is no callable's stop: what it writes is read on past
+        // the call (`Scope::in_place`).
+        let subs: HashSet<usize> = self.runs_now.iter().map(|rn| rn.sub.id()).collect();
+        let in_place: Vec<ScopeId> = self.owner_scope.values().filter(|(_, decl)| subs.contains(&decl.id())).map(|(scope, _)| *scope).collect();
+        for scope in in_place {
+            self.scopes[scope.0 as usize].in_place = true;
+        }
         let source = self.source;
         // A statement calling a sub comes back only if the sub does: one of
         // this file by its own body, every sub's body minting how it ends;
@@ -65,7 +72,14 @@ impl<'a> Builder<'a> {
             .filter_map(|s| Some((s.id, self.callable_body(s.id)?)))
             .collect();
         crate::util::ghost_stats::count_by("effect.bodies", bodies.len() as u64);
-        for &(_, body) in &bodies {
+        // A `sub {…}` its call runs before returning is no later-running
+        // body: its statements run in place, as its contract says.
+        let runs_now = self.runs_now.clone();
+        for rn in &runs_now {
+            gates.extend(walk.runs_now(rn.call, rn.sub, rn.runs, rn.catches, source, &gate));
+        }
+        let now: HashSet<usize> = runs_now.iter().filter_map(|rn| rn.sub.field(Field::Body)).map(|b| b.id()).collect();
+        for &(_, body) in bodies.iter().filter(|(_, b)| !now.contains(&b.id())) {
             // A named sub exists before its text runs; an anonymous one
             // where its expression does.
             let hoisted = self.syntax.parent(body).is_some_and(|d| d.field(Field::Name).is_some());
