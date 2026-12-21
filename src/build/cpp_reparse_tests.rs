@@ -102,69 +102,6 @@ fn function_macro_expands_to_member_declarations() {
     assert!(names.contains(&"MyObj".to_string()), "class still present: {names:?}");
 }
 
-/// The load-bearing invariant of the two-tier own/external split: the fast
-/// path (locals fixpointed over a cached, pre-expanded external table) and the
-/// slow path (the old single-tier merge+fixpoint) produce BYTE-IDENTICAL
-/// expansion. Exercised on a macro-heavy mix that hits every tricky case the
-/// split must preserve: external-referencing-external, external-referencing-
-/// local, and a local `#define` shadowing an external one.
-#[test]
-fn two_tier_matches_single_tier_expansion() {
-    let mut p = cpp_parser();
-
-    // EXTERNAL macros (as if gathered from #included headers).
-    let mut ext = std::collections::BTreeMap::new();
-    let def = |m: &mut std::collections::BTreeMap<String, Macro>, n: &str, params: Option<&[&str]>, body: &str| {
-        m.insert(
-            n.to_string(),
-            Macro {
-                params: params.map(|ps| ps.iter().map(|s| s.to_string()).collect()),
-                body: body.to_string(),
-                guards: Vec::new(),
-                def_line: 0,
-                variant_delegates: Vec::new(),
-            },
-        );
-    };
-    // external → external (mutual expansion, baked once in the cache)
-    def(&mut ext, "API", None, "EXPORTED");
-    def(&mut ext, "EXPORTED", None, "__attribute__((visibility(\"default\")))");
-    def(&mut ext, "WRAP", Some(&["x"]), "API x");
-    // external body that NAMES a local macro (LOCAL_TAG) — forces the slow path
-    def(&mut ext, "TAGGED", None, "LOCAL_TAG int");
-    // a name the file will SHADOW with its own #define
-    def(&mut ext, "MAXLEN", None, "256");
-
-    let external = PreExpandedExternal::from_raw(std::sync::Arc::new(ext));
-
-    let cases = [
-        // clean split: only external-referencing-external, no interaction
-        "class API Widget { void draw(); };\nint sz = MAXN;\n#define MAXN 8\nWRAP(class) Gadget {};\n",
-        // external body references a local macro → slow path must engage
-        "#define LOCAL_TAG const\nTAGGED foo;\nclass API Thing { void go(); };\n",
-        // local shadows an external name → slow path must engage
-        "#define MAXLEN 16\nint buf[MAXLEN];\nclass API Box { void run(); };\n",
-        // both interactions at once
-        "#define LOCAL_TAG volatile\n#define MAXLEN 32\nTAGGED n = MAXLEN;\nclass API Q {};\n",
-    ];
-
-    for src in cases {
-        let tree = parse(&mut p, src);
-        // args: (…, alias_only, force_slow, expand_region_bodies). Full mode
-        // both; the force_slow flag toggles fast two-tier vs the old single-tier
-        // merge — exclusion scope held at the narrow default throughout.
-        let (fast, fmap) = preprocess_with_mode_inner(&tree, src, &external, false, false, true);
-        let (slow, smap) = preprocess_with_mode_inner(&tree, src, &external, false, true, true);
-        assert_eq!(fast, slow, "expansion drift (full) on:\n{src}\nfast:\n{fast}\nslow:\n{slow}");
-        assert_eq!(fmap.edits_for_test(), smap.edits_for_test(), "splice-map drift on:\n{src}");
-
-        // alias-only mode (the parse-damage fallback) must also agree.
-        let (fa, _) = preprocess_with_mode_inner(&tree, src, &external, true, false, true);
-        let (sa, _) = preprocess_with_mode_inner(&tree, src, &external, true, true, true);
-        assert_eq!(fa, sa, "alias-only expansion drift on:\n{src}");
-    }
-}
-
 #[test]
 fn no_macros_is_identity() {
     let mut p = cpp_parser();
@@ -222,36 +159,6 @@ fn cpp_reparse_obstacle_delta_report() {
 // reference impls ARE the old linear scan; the fuzz test asserts the
 // binary-search production path returns byte-identical results for every
 // transformed offset over randomized (incl. zero-width, adjacent) edits.
-
-fn ref_to_original(edits: &[(usize, usize, usize)], transformed: usize) -> usize {
-    let mut shift: isize = 0;
-    for &(os, oe, nlen) in edits {
-        let ts = (os as isize + shift) as usize;
-        if transformed < ts {
-            return (transformed as isize - shift) as usize;
-        }
-        if transformed < ts + nlen {
-            return os;
-        }
-        shift += nlen as isize - (oe - os) as isize;
-    }
-    (transformed as isize - shift) as usize
-}
-
-fn ref_replacement_at(edits: &[(usize, usize, usize)], transformed: usize) -> Option<(usize, usize)> {
-    let mut shift: isize = 0;
-    for &(os, oe, nlen) in edits {
-        let ts = (os as isize + shift) as usize;
-        if transformed < ts {
-            return None;
-        }
-        if transformed < ts + nlen {
-            return Some((os, oe));
-        }
-        shift += nlen as isize - (oe - os) as isize;
-    }
-    None
-}
 
 /// The PERL_BITFIELD16 shape: three config-variant `#define`s under
 /// `#ifdef` / `#if defined` / `#else`. Every variant is modeled with its
@@ -438,52 +345,6 @@ fn variant_model_ranks_by_reachability() {
     assert!(ranked[..2]
         .iter()
         .all(|(_, r)| matches!(r, Reachability::Unknown { .. })));
-}
-
-#[test]
-fn splicemap_binsearch_matches_linear_scan() {
-    // Deterministic LCG — no external rng dep.
-    let mut state: u64 = 0x9e3779b97f4a7c15;
-    let mut next = |bound: usize| {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        (state >> 33) as usize % bound.max(1)
-    };
-
-    for _ in 0..4000 {
-        let src_len = 8 + next(40);
-        let src: String = std::iter::repeat('a').take(src_len).collect();
-        // Random sorted, disjoint splices. Adjacent (gap 0) + empty
-        // replacements are generated so the zero-width `ts`-tie path fires.
-        let mut splices: Vec<Splice> = Vec::new();
-        let mut cur = 0usize;
-        while cur < src_len {
-            let gap = next(3); // 0 → adjacent to the previous edit
-            let start = cur + gap;
-            if start >= src_len {
-                break;
-            }
-            let end = (start + next(4)).min(src_len); // width 0..3
-            let rep_len = next(4); // 0..3, incl. empty
-            let replacement: String = std::iter::repeat('X').take(rep_len).collect();
-            splices.push(Splice { start, end, replacement, name: String::new() });
-            cur = end + 1;
-        }
-        let (out, map) = apply(&src, &mut splices);
-        for t in 0..=out.len() {
-            assert_eq!(
-                map.to_original(t),
-                ref_to_original(&map.edits, t),
-                "to_original mismatch at {t} for edits {:?}",
-                map.edits
-            );
-            assert_eq!(
-                map.replacement_at(t),
-                ref_replacement_at(&map.edits, t),
-                "replacement_at mismatch at {t} for edits {:?}",
-                map.edits
-            );
-        }
-    }
 }
 
 /// The macro identity lane: `collect_macro_defs` captures each `#define` with

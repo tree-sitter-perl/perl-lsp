@@ -14,10 +14,10 @@ fn bundled() -> Vec<(&'static str, LangPack, tree_sitter::Language)> {
 }
 
 /// Every capture a bundled document uses is in the vocabulary, and the
-/// enum spells it back exactly: `parse` and `Display` are one table.
-#[test]
-fn bundled_documents_speak_the_vocabulary() {
-    for (lang, pack, language) in bundled() {
+/// enum spells it back exactly: `parse` and `Display` are one table. One
+/// test per document: each compiles a whole query, and they run side by side.
+fn speaks_the_vocabulary(wanted: &str) {
+    for (lang, pack, language) in bundled().into_iter().filter(|(lang, ..)| *lang == wanted) {
         let query = tree_sitter::Query::new(&language, pack.query_source).unwrap();
         for name in query.capture_names() {
             if name.starts_with('_') {
@@ -32,6 +32,45 @@ fn bundled_documents_speak_the_vocabulary() {
             let cap = Capture::parse(name).unwrap_or_else(|e| panic!("{lang}: {e}"));
             assert_eq!(cap.to_string(), *name, "{lang}: @{name} round-trips");
         }
+    }
+}
+
+#[test]
+fn the_perl_document_speaks_the_vocabulary() {
+    speaks_the_vocabulary("perl");
+}
+
+#[test]
+fn the_cpp_document_speaks_the_vocabulary() {
+    speaks_the_vocabulary("cpp");
+}
+
+#[test]
+fn the_python_document_speaks_the_vocabulary() {
+    speaks_the_vocabulary("python");
+}
+
+#[test]
+fn the_r_document_speaks_the_vocabulary() {
+    speaks_the_vocabulary("r");
+}
+
+#[test]
+fn the_cmake_document_speaks_the_vocabulary() {
+    speaks_the_vocabulary("cmake");
+}
+
+#[test]
+fn the_php_document_speaks_the_vocabulary() {
+    speaks_the_vocabulary("php");
+}
+
+/// Each bundled document has its own test above.
+#[test]
+fn every_bundled_document_has_a_vocabulary_test() {
+    let tested = ["perl", "cpp", "python", "r", "cmake", "php"];
+    for (lang, ..) in bundled() {
+        assert!(tested.contains(&lang), "{lang}: add a `the_{lang}_document_speaks_the_vocabulary` test");
     }
 }
 

@@ -5,12 +5,12 @@ description: Install the two things a fresh box lacks before the full test suite
 
 # dev-setup: what a fresh box is missing
 
-`cargo build` and `cargo test` work anywhere. The other two suites do not — they
-depend on artifacts that live outside the repo and are absent on every new
-machine:
+`cargo build` works anywhere. The suites do not — they depend on tools and
+artifacts that live outside the repo and are absent on every new machine:
 
 | Suite | Needs | Symptom when missing |
 |---|---|---|
+| `cargo nextest run` | `cargo install cargo-nextest --locked` | test binaries refuse to start without it (`src/util/nextest_only.rs`) |
 | `gold-corpus/run.pl` | `gold-corpus/local/` (CPAN substrate) | mass **lang-skips**, not failures — the summary lies healthy |
 | `./e2e/run.sh` | `nvim` **0.11+** | harness aborts on `vim.lsp.get_clients` |
 
@@ -18,7 +18,7 @@ machine:
 clean image: neither artifact is checked in, neither survives the previous
 session, and both fail QUIETLY — a skipped gold row and an aborted e2e run both
 look like "not my change." A cloud session that skips this setup can only ever
-run `cargo test`, which is a third of the net. Do the setup; do not conclude
+run the unit tests, which is a third of the net. Do the setup; do not conclude
 "CI will cover it."
 
 ## Gold substrate (`gold-corpus/local/`)

@@ -6,6 +6,9 @@
 //! $self`), or it comes from a call on the invocant that a subclass
 //! overrides (`$self->thing`).
 
+#[path = "../src/util/nextest_only.rs"]
+mod nextest_only;
+
 use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_perl-lsp");
@@ -28,8 +31,9 @@ sub thing { return VB->new }
 1;
 ";
 
+// The modules live in the project's `lib/`, which the search path already
+// leads with: a `use lib` would land lib.pm and Config.pm on every run.
 const USER: &str = "\
-use lib 'lib';
 use VChild;
 my $c = VChild->new;
 my $m = $c->make;
@@ -56,9 +60,9 @@ fn a_subclass_caller_reads_its_own_answer_cold_and_warm() {
     let cache = dir.join(".test-cache");
 
     for pass in ["cold", "warm"] {
-        let made = hover(&dir, &cache, "3");
+        let made = hover(&dir, &cache, "2");
         assert!(made.contains("type: VB*"), "{pass}: `make` calls the subclass's `thing`: {made}");
-        let me = hover(&dir, &cache, "4");
+        let me = hover(&dir, &cache, "3");
         assert!(me.contains("type: VChild"), "{pass}: `me` returns the caller: {me}");
     }
     let _ = std::fs::remove_dir_all(&dir);

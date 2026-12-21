@@ -6,7 +6,10 @@ A Perl LSP server built on ts-parser-perl (crates.io) and tower-lsp.
 
 ```
 cargo build --release
-cargo test                              # unit tests; CI runs them --features cpp,php,python
+cargo nextest run                       # unit tests, each under its budget (.config/nextest.toml);
+                                        # CI runs them --features cpp,php,python. Fuzzes (`fuzz_*`)
+                                        # run nightly: --profile nightly
+                                        # Plain `cargo test` refuses to start: no budget, no signal
 ./e2e/run.sh                            # e2e tests (needs nvim + release build)
 gold-corpus/run.pl                      # gold harness (needs release build + installed substrate)
                                         # BUILD IT `--features cpp`: a plain release build
@@ -44,7 +47,7 @@ bag-EVICTED analyses** — decode them through `decode_analysis_parts(.., None,
 false)`, never raw `decode_analysis`, or the copy claims a bag it does not have
 and every bag-reading projection silently records nothing. Never "fix" a flaky gold
 run by clearing the real cache — that deletes the evidence a warm gap exists,
-and a PARTIAL clear is worse than none. Run it alongside `cargo test` + `./e2e/run.sh` before
+and a PARTIAL clear is worse than none. Run it alongside `cargo nextest run` + `./e2e/run.sh` before
 calling a change verified; `gold-corpus/run.pl --emit <cap> <file> <row>
 <col>` authors new rows. Known gaps live in `gold-corpus/KNOWN-GAPS.md`.
 
@@ -92,7 +95,7 @@ assertion or the poll masks the regression the suite exists to catch.
 The source tree mirrors the layer DAG — a module's layer IS its top-level
 directory, enforced by `src/layering_tests.rs` (down-only imports, the
 model's Point-only tree-sitter surface, and single-point grammar access
-all fail `cargo test` on violation; an `.rs` file outside a layer
+all fail the test run on violation; an `.rs` file outside a layer
 directory — other than `main.rs`/`cst.rs` — fails the walk, so placing a
 file places it in the architecture):
 
@@ -133,7 +136,7 @@ See `docs/ROADMAP.md` for the forward design corpus entry point. `docs/adr/file-
 
 7. **Every meaningful token gets a ref.** If `ref_at(pos)` returns nothing or returns too-broad, the builder is missing emission. Overlapping refs → `ref_at` returns the **narrowest span**. Common gaps: fat-comma keys in calls (`connect(timeout => 30)` needs its own `HashKeyAccess`), hash literal keys, framework-synthesized entities (Moo `has name` → `HashKeyDef` for constructor, not just accessor).
 
-8. **Plugin-synthesized content is owned by `PluginNamespace`, not Perl classes.** See `docs/adr/plugin-system.md`. Cross-file lookup goes through `ModuleIndex::for_each_entity_bridged_to(class, ...)` — do NOT add parallel reverse indexes (retired: `class_content_index`, `modules_with_class_content`). Plugins have **emit hooks** — `on_use` (walk-interleaved) plus `patterns()`/`on_match` (parse-time, query-declared; walk and fold phases) — declarative, return `Vec<EmitAction>` — and **query hooks** (`on_signature_help`, `on_completion`) — cursor-time, imperative, for shape-dependent behavior. `Silent` / `exclusive` answers suppress native paths when plugin knows native will mishandle the slot. **Walk-phase patterns are declared per plugin but RUN as one query**: every spec that compiles is concatenated into a single tree-sitter `Query` and the tree is traversed ONCE per round, with `pattern_index` (offset by each spec's `pattern_count`) routing each match back to its owner — a `QueryCursor::matches` call is a full tree traversal, so one query per spec walked every file once per spec. Nothing downstream remaps: capture indices are read through `query.capture_names()` and quantifiers through `capture_quantifiers(pattern_index)`, so the combined query and its combined index are the whole translation. A spec whose own query fails to compile is dropped before the concatenation, so one malformed `.rhai` cannot take dispatch out for the rest; `PERL_LSP_PD_NO_COMBINE=1` forces per-spec traversals (the escape hatch and the A/B control) and `PERL_LSP_PD_EQUIV=1` asserts the two paths agree — per-round match streams from the CLI over a real corpus, whole-`FileAnalysis` under `cargo test`.
+8. **Plugin-synthesized content is owned by `PluginNamespace`, not Perl classes.** See `docs/adr/plugin-system.md`. Cross-file lookup goes through `ModuleIndex::for_each_entity_bridged_to(class, ...)` — do NOT add parallel reverse indexes (retired: `class_content_index`, `modules_with_class_content`). Plugins have **emit hooks** — `on_use` (walk-interleaved) plus `patterns()`/`on_match` (parse-time, query-declared; walk and fold phases) — declarative, return `Vec<EmitAction>` — and **query hooks** (`on_signature_help`, `on_completion`) — cursor-time, imperative, for shape-dependent behavior. `Silent` / `exclusive` answers suppress native paths when plugin knows native will mishandle the slot. **Walk-phase patterns are declared per plugin but RUN as one query**: every spec that compiles is concatenated into a single tree-sitter `Query` and the tree is traversed ONCE per round, with `pattern_index` (offset by each spec's `pattern_count`) routing each match back to its owner — a `QueryCursor::matches` call is a full tree traversal, so one query per spec walked every file once per spec. Nothing downstream remaps: capture indices are read through `query.capture_names()` and quantifiers through `capture_quantifiers(pattern_index)`, so the combined query and its combined index are the whole translation. A spec whose own query fails to compile is dropped before the concatenation, so one malformed `.rhai` cannot take dispatch out for the rest; `PERL_LSP_PD_NO_COMBINE=1` forces per-spec traversals (the escape hatch and the A/B control) and `PERL_LSP_PD_EQUIV=1` asserts the two paths agree — per-round match streams from the CLI over a real corpus, whole-`FileAnalysis` under the test suite.
 
 9. **Provenance: derived refs trace to source** for rename/cross-ref. Constant folding (`my $m = 'process'; $self->$m()`), `has` declarations (accessor + constructor key + internal hash key), import lists, return hash keys → caller derefs (`HashKeyOwner::Sub`), package→file path, inherited overrides.
 

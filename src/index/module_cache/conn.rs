@@ -326,9 +326,15 @@ pub fn open_cache_reader_at(db_path: &std::path::Path) -> Option<Connection> {
 /// `busy_timeout` does NOT cover the open itself. Each attempt tries
 /// read-only then read-write (a read-write open additionally recovers a WAL
 /// a read-only open can't map); bounded backoff (~0.26 s total) waits the
-/// window out. `Err` only when the window never clears — a genuinely
-/// unreadable DB, a real invariant break the strict tripwire should catch.
+/// window out. `Err` when there is no file (at once) or the window never
+/// clears — a genuinely unreadable DB, a real invariant break the strict
+/// tripwire should catch.
 pub fn open_reader_retrying(db_path: &std::path::Path) -> Result<Connection, String> {
+    // No file is no window: nothing has written this store yet, and every
+    // read would otherwise sleep out the whole backoff.
+    if !db_path.exists() {
+        return Err(format!("{db_path:?}: no store yet"));
+    }
     let mut delay = std::time::Duration::from_millis(2);
     let mut last = String::new();
     for attempt in 0..10 {

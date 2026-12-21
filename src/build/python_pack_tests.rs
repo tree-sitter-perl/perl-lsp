@@ -2041,6 +2041,7 @@ fn python_chain(links: usize) -> String {
 #[test]
 fn every_call_on_a_long_chain_gets_a_receiver() {
     let fa = py_in(&python_chain(300), None);
+    let _pass = fa.query_pass(None);
     let receivers: Vec<Option<String>> = fa
         .refs()
         .iter()

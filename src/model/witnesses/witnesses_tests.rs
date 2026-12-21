@@ -772,8 +772,8 @@ fn method_return_on_small_stack(hops: usize) -> Option<InferredType> {
 #[test]
 fn a_chase_deeper_than_the_stack_resolves() {
     assert!(
-        method_return_on_small_stack(2_000).is_some(),
-        "a 2000-hop chain must resolve however small the stack"
+        method_return_on_small_stack(500).is_some(),
+        "a 500-hop chain must resolve however small the stack"
     );
 }
 

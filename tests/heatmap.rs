@@ -3,9 +3,14 @@
 //! sound over-approximation — exported / constructor / dynamic-dispatch
 //! symbols are treated as reachable and never flagged.
 
+#[path = "../src/util/nextest_only.rs"]
+mod nextest_only;
+
 use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_perl-lsp");
+/// Stand-in Mojolicious: these tests need its class names, not its answers.
+const MOJO_STUB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mojo-stub/lib");
 
 fn run_heatmap_raw(root: &std::path::Path, extra: &[&str]) -> String {
     let mut cache = root.to_path_buf();
@@ -16,6 +21,7 @@ fn run_heatmap_raw(root: &std::path::Path, extra: &[&str]) -> String {
         .args(&args)
         .current_dir(root)
         .env("XDG_CACHE_HOME", &cache)
+        .env("PERL5LIB", MOJO_STUB)
         .output()
         .expect("run perl-lsp --heatmap");
     String::from_utf8(out.stdout).expect("utf8 stdout")

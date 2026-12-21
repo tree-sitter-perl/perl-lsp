@@ -437,28 +437,6 @@ impl ModuleEdgeIndexes {
         self.members.entry(member.to_string()).or_default().insert(path);
     }
 
-    /// Test-only REFERENCE implementation: the whole-map sweep the reverse
-    /// record replaced. Kept so the record-driven purge can be checked
-    /// against it directly rather than against hand-written expectations —
-    /// the failure mode is a stale edge that survives, which no
-    /// spot-assertion reliably catches.
-    #[cfg(test)]
-    pub fn purge_module_by_sweep(&self, module_name: &str) {
-        if self.fed_modules.remove(module_name).is_none() {
-            return;
-        }
-        for map in [&self.names, &self.bridges, &self.children, &self.specs, &self.providers] {
-            map.retain(|_key, bucket| {
-                bucket.remove(module_name);
-                !bucket.is_empty()
-            });
-        }
-        self.ends.retain(|_, rows| {
-            rows.retain(|r| r.module != module_name);
-            !rows.is_empty()
-        });
-    }
-
     /// Test-only: the whole edge state, canonically ordered, for comparing
     /// two purge implementations.
     #[cfg(test)]

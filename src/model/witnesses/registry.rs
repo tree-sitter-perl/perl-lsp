@@ -330,7 +330,7 @@ fn visited_key(bag: &WitnessBag, q: &ReducerQuery) -> VisitedKey {
 /// dispatches on, each arm's rep, undef and absence), so the right sides a
 /// container's slots hold are dropped instead of typed. Exact for that
 /// projection while normalisation decides an answer's top arms from their
-/// skeleton alone (`force_top_keeps_the_top` checks it). A `Top` answer is
+/// skeleton alone (`fuzz_force_top_keeps_the_top` checks it). A `Top` answer is
 /// the reader's own: never stored where a `Whole` reader could read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Reads {

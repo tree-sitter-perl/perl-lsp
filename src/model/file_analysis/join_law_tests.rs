@@ -274,12 +274,12 @@ fn hold(name: &str, order: &dyn TypeOrder, recs: &[InferredType], same: Same) {
 }
 
 #[test]
-fn the_join_is_a_lattice_join_with_no_class_order() {
+fn fuzz_the_join_is_a_lattice_join_with_no_class_order() {
     hold("no order", &Unordered, &[], equal);
 }
 
 #[test]
-fn the_join_is_a_lattice_join_under_a_class_order() {
+fn fuzz_the_join_is_a_lattice_join_under_a_class_order() {
     hold("classes", &Classes, &[], equal);
 }
 
@@ -295,7 +295,7 @@ fn the_join_is_a_lattice_join_where_a_list_is_a_map() {
 }
 
 #[test]
-fn the_join_is_a_lattice_join_over_recursions() {
+fn fuzz_the_join_is_a_lattice_join_over_recursions() {
     hold("recursions", &crate::model::conventions::PERL_CONVENTIONS.lattice, &recursions(), equal_as_types);
 }
 
@@ -393,7 +393,7 @@ fn writes_laid_are_monotone(writes: &[WriteKey], reading: Reading) -> String {
 }
 
 #[test]
-fn a_place_with_its_writes_laid_is_monotone_in_its_value() {
+fn fuzz_a_place_with_its_writes_laid_is_monotone_in_its_value() {
     use WriteKey as K;
     let writes = [
         K::Hash("k".into()),

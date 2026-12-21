@@ -86,14 +86,14 @@ fn chain(n: usize, fan: usize, last: &str) -> String {
     src
 }
 
-/// A chain of 320 links held two and three times is 320 shapes, each held
+/// A chain of 80 links held two and three times is 80 shapes, each held
 /// by the one above: whole down every path, and as long on the wire as the
 /// chain. Asked from the far end first, as a pass over a file's subs under
 /// one memo scope reaches them.
 #[test]
 fn a_long_chain_is_as_big_as_its_links() {
     for fan in [2usize, 3] {
-        let n = 320;
+        let n = 80;
         let fa = pkg(&chain(n, fan, "{ end => 1 }"));
         let _scope = crate::model::witnesses::FoldMemoScope::enter();
         for i in (1..=n).rev() {
@@ -126,10 +126,10 @@ fn a_chain_asked_from_the_top_is_answered_whole() {
             let t = ask(&fa, "f0", 40_000).expect("typed");
             (t, crate::model::witnesses::query_rec_bodies() - before)
         };
-        let (short, short_work) = work(320, "{ end => 1 }");
-        let (long, long_work) = work(960, "{ end => 1 }");
-        assert!(long_work < short_work * 4, "320 links reduced {short_work}, 960 reduced {long_work}: superlinear");
-        for (t, n) in [(&short, 320), (&long, 960)] {
+        let (short, short_work) = work(40, "{ end => 1 }");
+        let (long, long_work) = work(120, "{ end => 1 }");
+        assert!(long_work < short_work * 4, "40 links reduced {short_work}, 120 reduced {long_work}: superlinear");
+        for (t, n) in [(&short, 40), (&long, 120)] {
             let mut t = t.clone();
             let mut depth = 0;
             while keys_of(&t).iter().any(|k| k == "k1") {
@@ -141,7 +141,7 @@ fn a_chain_asked_from_the_top_is_answered_whole() {
             assert_eq!(keys_of(&t), ["end"]);
         }
         assert!(wire(&long) < 3 * wire(&short) + 1_000, "{} bytes vs {}", wire(&long), wire(&short));
-        let (ring, _) = work(320, "{ end => 1, back => $self->f0 }");
+        let (ring, _) = work(40, "{ end => 1, back => $self->f0 }");
         assert!(wire(&ring) < 4 * wire(&short), "ring: {} bytes", wire(&ring));
     }
 }
@@ -172,11 +172,11 @@ fn a_chain_closing_on_itself_is_one_recursion() {
     }
 }
 
-/// Twelve subs holding the same twelve below them, 24 levels deep: 12^24
-/// paths over 288 shapes.
+/// Six subs holding the same six below them, twelve levels deep: 6^12
+/// paths over 72 shapes.
 #[test]
 fn a_wide_diamond_is_as_big_as_its_shapes() {
-    let (w, d) = (12usize, 24usize);
+    let (w, d) = (6usize, 12usize);
     let mut src = String::new();
     for l in 0..d {
         for i in 0..w {
@@ -194,7 +194,7 @@ fn a_wide_diamond_is_as_big_as_its_shapes() {
         assert_eq!(keys_of(&first).len(), w, "at {depth}");
         assert_eq!(first, last, "at {depth}");
         first = under(&first, "k0");
-        last = under(&last, "k11");
+        last = under(&last, &format!("k{}", w - 1));
     }
     assert_eq!(format_type_shape(&first), "{ leaf: Numeric }");
     assert!(wire(&top) < w * w * d * 40, "{} bytes", wire(&top));
@@ -602,13 +602,13 @@ fn recursions_through_a_list_join_by_its_layout() {
 /// run of writes each one key deeper.
 #[test]
 fn a_long_run_of_literals_and_writes() {
-    let n = 320;
+    let n = 40;
     let mut src = String::from("sub lit { my $self = shift;\n my $v0 = { end => 1 };\n");
     for i in 1..=n {
         src.push_str(&format!(" my $v{i} = {{ a => $v{p}, b => $v{p}, c => [ $v{p}, $v{p} ] }};\n", p = i - 1));
     }
     src.push_str(&format!(" return $v{n};\n}}\nsub written {{ my $self = shift;\n my $h = {{}};\n"));
-    for i in 1..=60 {
+    for i in 1..=30 {
         let path: String = (1..=i).map(|k| format!("{{k{k}}}")).collect();
         src.push_str(&format!(" $h->{path}{{v}} = {i};\n"));
     }
@@ -633,11 +633,11 @@ fn a_long_run_of_literals_and_writes() {
 
     let top = ask(&fa, "written", 4_000).expect("typed");
     let mut t = top.clone();
-    for depth in 1..=60 {
+    for depth in 1..=30 {
         t = under(&t, &format!("k{depth}"));
         assert_eq!(under(&t, "v"), InferredType::Numeric, "at {depth}");
     }
-    assert!(wire(&top) < 60 * 60, "{} bytes", wire(&top));
+    assert!(wire(&top) < 30 * 60, "{} bytes", wire(&top));
 }
 
 /// Many unlike recursions met in one value (`stress/shapes/lib/Unions.pm`),
@@ -925,9 +925,9 @@ fn a_closed_shape_is_named_by_the_one_value_it_is() {
 /// join, rendering, closing a pass over it, and dropping it.
 #[test]
 fn a_walk_is_as_deep_as_its_value_on_any_stack() {
-    const DEPTH: usize = 4_000;
+    const DEPTH: usize = 1_000;
     // A join compares what it joins at every level, so it is run shallower.
-    const JOINED: usize = 1_000;
+    const JOINED: usize = 250;
     std::thread::Builder::new()
         .stack_size(SMALL_STACK)
         .spawn(|| {

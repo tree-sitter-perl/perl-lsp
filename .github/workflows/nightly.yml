@@ -1,0 +1,35 @@
+name: Nightly
+
+# The fuzzes (`fuzz_*`, `.config/nextest.toml`) run here, unbudgeted,
+# beside the whole suite, on main.
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    name: Fuzzes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: taiki-e/install-action@nextest
+
+      # As the Rust tests job: the Mojo chain tests read the real
+      # Mojolicious off @INC.
+      - name: Fetch Mojolicious
+        run: |
+          curl -sfL -o "$RUNNER_TEMP/mojo.tar.gz" https://www.cpan.org/authors/id/S/SR/SRI/Mojolicious-9.46.tar.gz
+          echo "fe473d2cae6d2defe950180282073656825ad05db44f0bc8c484215e2d716aac  $RUNNER_TEMP/mojo.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/mojo.tar.gz" -C "$RUNNER_TEMP"
+
+      - name: Test
+        run: PERL5LIB="$RUNNER_TEMP/Mojolicious-9.46/lib" cargo nextest run --profile nightly --features cpp,php,python

@@ -625,7 +625,7 @@ fn precision(laws: &Laws) -> BTreeMap<String, u64> {
 }
 
 #[test]
-fn lattice_laws_hold() {
+fn fuzz_lattice_laws_hold() {
     let mut got: Vec<(u64, String, u64)> = vec![];
     for seed in [0x9e3779b97f4a7c15u64, 7, 8] {
         let laws = run_laws(150, seed);

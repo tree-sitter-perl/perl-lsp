@@ -3,6 +3,9 @@
 //! answers as it does on a cache of its own (`docs/adr/answer-memo.md`
 //! §Query budgets).
 
+#[path = "../src/util/nextest_only.rs"]
+mod nextest_only;
+
 use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_perl-lsp");
@@ -16,8 +19,9 @@ package VA; sub new { bless {}, shift }
 1;
 ";
 
+// `VBase` lives in the project's `lib/`, which the search path already
+// leads with: a `use lib` would land lib.pm and Config.pm on every run.
 const USER: &str = "\
-use lib 'lib';
 use VBase;
 my $c = VBase->new;
 my $m = $c->make;
@@ -29,7 +33,7 @@ fn hover(dir: &std::path::Path, cache: &std::path::Path, budget: Option<&str>) -
     if let Some(work) = budget {
         cmd.args(["--query-work", work]);
     }
-    let out = cmd.args(["--hover", dir.to_str().unwrap(), "t.pl", "3", "3"]).output().expect("spawn perl-lsp");
+    let out = cmd.args(["--hover", dir.to_str().unwrap(), "t.pl", "2", "3"]).output().expect("spawn perl-lsp");
     String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.contains("type:")).collect()
 }
 

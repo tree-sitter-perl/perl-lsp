@@ -105,10 +105,6 @@ enum Region {
 }
 
 impl SpliceMap {
-    #[cfg(test)]
-    pub(crate) fn edits_for_test(&self) -> &[(usize, usize, usize)] {
-        &self.edits
-    }
 
     /// The raw `(orig_start, orig_end, new_len)` edit list, ordered. The
     /// erased-use re-mint walks the BETWEEN-edit segments with it to find

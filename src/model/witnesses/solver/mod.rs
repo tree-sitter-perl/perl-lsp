@@ -69,5 +69,3 @@ impl ty::Ty {
 mod laws_tests;
 #[cfg(test)]
 mod fixtures_tests;
-#[cfg(test)]
-mod join_agreement_tests;

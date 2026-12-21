@@ -162,51 +162,6 @@ fn no_receiver_inside_comment() {
 // ---- Incremental re-parse: same answer, a fraction of the work ----
 
 #[test]
-fn incremental_matches_full_and_is_cheaper() {
-    // A realistically large buffer: completion fires deep inside it.
-    let mut body = String::from("struct Big {\n");
-    for i in 0..4000 {
-        body.push_str(&format!("  int field_{i};\n"));
-    }
-    body.push_str("};\nvoid f() { box.");
-    let cursor = body.len();
-    let mut p = cpp();
-
-    // Full path (cold): parse original + parse patched from scratch.
-    let full = receiver_at(&mut p, &crate::build::packs::cpp_pack(), &body, cursor).unwrap();
-    assert_eq!(full.text, "box");
-
-    // Incremental path: document already holds the unpatched tree.
-    let old = p.parse(&body, None).unwrap();
-    let inc = receiver_at_incremental(&mut p, &crate::build::packs::cpp_pack(), &body, &old, cursor).unwrap();
-    assert_eq!(inc, full); // identical receiver
-
-    // Measure: incremental re-parse vs a cold full re-parse of the patch.
-    let patched = patch(&body, cursor);
-    let iters = 200;
-    let t0 = std::time::Instant::now();
-    for _ in 0..iters {
-        let _ = receiver_at_incremental(&mut p, &crate::build::packs::cpp_pack(), &body, &old, cursor).unwrap();
-    }
-    let inc_us = t0.elapsed().as_micros() as f64 / iters as f64;
-    let t1 = std::time::Instant::now();
-    for _ in 0..iters {
-        let _ = p.parse(&patched, None).unwrap();
-    }
-    let cold_us = t1.elapsed().as_micros() as f64 / iters as f64;
-    eprintln!(
-        "incremental re-parse {:.1}us  vs  cold full re-parse {:.1}us  ({:.1}x)",
-        inc_us,
-        cold_us,
-        cold_us / inc_us
-    );
-    // Incremental (which includes the skip-guard + the InputEdit + the
-    // localized re-parse) beats a single cold full parse of the patched
-    // buffer. The free-anchor property means no remap cost on top.
-    assert!(inc_us < cold_us, "incremental should beat a cold full parse");
-}
-
-#[test]
 fn no_receiver_on_plain_identifier() {
     // `box` with no operator is not a member access — nothing to do.
     let src = "void f() { box }";

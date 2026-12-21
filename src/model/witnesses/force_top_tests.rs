@@ -116,7 +116,7 @@ fn top_of(t: &InferredType) -> String {
 }
 
 #[test]
-fn force_top_keeps_the_top() {
+fn fuzz_force_top_keeps_the_top() {
     const LAZIES: usize = 6;
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     for round in 0..4000 {

@@ -3,6 +3,9 @@
 //! indexes only that language. The C++ cases assert a real cross-file
 //! answer, not merely a non-empty one.
 
+#[path = "../src/util/nextest_only.rs"]
+mod nextest_only;
+
 use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_perl-lsp");

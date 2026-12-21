@@ -1437,6 +1437,34 @@ fn key_owner_stamps_are_read_through_the_ladder() {
     assert!(bound.is_empty(), "`bound_call` is retired; read the owners with `key_owner`: {bound:?}");
 }
 
+/// Rule: every test binary links `util/nextest_only.rs`, so none starts
+/// without the per-test budget. The unit-test binary links it through `util`;
+/// an integration test is its own binary and must name it, and a new
+/// `tests/*.rs` that forgets would run every test in it unbudgeted.
+#[test]
+fn every_test_binary_refuses_to_run_unbudgeted() {
+    let util = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/util/mod.rs"))
+        .expect("read util/mod.rs");
+    assert!(util.contains("mod nextest_only;"), "util/mod.rs must link nextest_only under cfg(test)");
+    let mut missing = Vec::new();
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests");
+    for entry in fs::read_dir(dir).expect("read tests/") {
+        let path = entry.expect("tests/ entry").path();
+        if path.extension().is_some_and(|e| e == "rs") {
+            let text = fs::read_to_string(&path).expect("read test file");
+            if !text.contains("#[path = \"../src/util/nextest_only.rs\"]") {
+                missing.push(path.display().to_string());
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "each integration test links the nextest guard \
+         (`#[path = \"../src/util/nextest_only.rs\"] mod nextest_only;`):\n{}",
+        missing.join("\n")
+    );
+}
+
 /// Rule: the process leaves through `ghost_stats::exit_flushed`, never bare
 /// `process::exit`. A bare exit skips destructors, which silently discards
 /// everything the run measured — and the failure rots, because the next exit
