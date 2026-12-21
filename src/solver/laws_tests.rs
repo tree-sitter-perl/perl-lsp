@@ -239,7 +239,7 @@ fn run_laws(count: u64, seed: u64) -> Laws {
 
 /// One round of the law checks on fresh values, from the two generators'
 /// states; answers their states after it, so a found round can be replayed
-/// alone.
+/// alone (`a_found_round_holds`).
 fn one_round(at: (u64, u64), laws: &mut Laws) -> (u64, u64) {
     let mut r = Rng(at.0);
     let mut r2 = Rng(at.1);
@@ -872,7 +872,10 @@ fn g5(s: &mut Store, r: &mut Rng, laws: &mut Laws, a: N, b: N, ws: &[Write], rs:
     }
 }
 
-// The law breaks the lab review found (2026-12-13), on its own values.
+// The cases the law fuzz found (seeds 1000..2000, 300 rounds a seed,
+// 2026-12-21), each pinned on the smallest values found. A case that only
+// fails late in a round's store (the same join answers otherwise in a fresh
+// one) is pinned as that round, replayed alone from its generators' states.
 
 /// Below in the join's order: `lhs | rhs` is `rhs`.
 fn below(s: &mut Store, lhs: N, rhs: N) -> bool {
@@ -889,6 +892,69 @@ fn hash_of(s: &mut Store, keys: &[(&str, N)], rest: Option<N>) -> N {
     });
     s.hash(0, keys, rest)
 }
+
+/// `$h->{b}{a}` escaping is monotone: a hash whose `b` lies in its rest
+/// is below the same hash joined with one that names `b`, and stays below
+/// once both are written.
+#[test]
+fn an_escape_two_keys_deep_is_monotone() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let empty = hash_of(&mut s, &[], None);
+    let inner = hash_of(&mut s, &[("a", empty)], None);
+    let a = hash_of(&mut s, &[], Some(inner));
+    let undef = s.undef;
+    let b = hash_of(&mut s, &[("a", undef), ("b", undef)], None);
+    let ab = s.join(&[a, b]);
+    let wr = w(&[Hop::Hash("b".into()), Hop::Hash("a".into()), Hop::Unknown], false);
+    let unused = s.atom("String");
+    let wa = apply(&mut s, a, &wr, unused);
+    let wab = apply(&mut s, ab, &wr, unused);
+    assert!(below(&mut s, wa, wab), "W(a) = {}\nW(a|b) = {}", shown(&mut s, wa), shown(&mut s, wab));
+}
+
+/// The round at `at` breaks no law.
+fn a_found_round_holds(at: (u64, u64)) {
+    let mut laws = Laws { tally: BTreeMap::new() };
+    one_round(at, &mut laws);
+    let bad: Vec<String> = laws
+        .tally
+        .iter()
+        .filter(|(law, t)| t.1 > 0 && !is_information(law))
+        .map(|(law, t)| format!("{law}: {} / {} fail; first {}", t.1, t.0, t.2.clone().unwrap_or_default()))
+        .collect();
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// `undef | {a: []}` is below `undef | {b: {a: String}} | {a: []}` by
+/// meaning; late in this store the second join drops both hashes and
+/// answers `undef` (seed 1684, round 242).
+#[test]
+fn joining_more_keeps_every_hash_arm() {
+    a_found_round_holds((0xef1c54b2816a7b80, 0x2c2067e2107258d5));
+}
+
+/// `le` is a congruence for the join: p <= q gives p|z <= q|z, here with
+/// z = `{a: undef}` (seed 1899, round 265).
+#[test]
+fn le_is_a_congruence_for_the_join() {
+    a_found_round_holds((0x2c6cab7b4e0fe5a2, 0xd654494426920937));
+}
+
+/// A join past the width cap reads back as itself from its printed TYPE;
+/// here the read-back loses the joined hash arm (seed 1178, round 41).
+#[test]
+fn a_wide_join_round_trips() {
+    a_found_round_holds((0xc2d9f648d9ace5f6, 0xdc09c098e4f65be2));
+}
+
+/// A hash literal over a wider slot is a wider literal: `{a: ~(Unknown |
+/// []), b: []}` reads no value here (seed 1271, round 254).
+#[test]
+fn a_literal_over_a_wider_slot_is_wider() {
+    a_found_round_holds((0x628eb80a03dfe733, 0x9d1667c243da89f2));
+}
+
+// The law breaks the lab review found (2026-12-13), on its own values.
 
 fn list(s: &mut Store, items: &[N], rest: u32) -> N {
     s.seq(0, items.iter().map(|&n| Slot { n }).collect(), rest, 0)
