@@ -2641,8 +2641,7 @@ impl QueryState {
         if sends.is_empty() {
             return Ok(());
         }
-        let here = bag as *const WitnessBag as usize;
-        if sends.iter().any(|(_, c)| c.bag != here) {
+        if sends.iter().any(|(_, c)| !c.fills_in(bag)) {
             return Err(SendGap::Why("send_foreign_bag"));
         }
         let mut cases: Vec<std::collections::BTreeMap<eng::Receiver, Option<InferredType>>> = vec![Default::default(); sends.len()];
@@ -7511,7 +7510,7 @@ impl ReducerRegistry {
                 args: arg_types,
                 exact,
                 demand,
-                bag: bag as *const WitnessBag as usize,
+                home: super::solver::engine::SendCall::home_of(callee, bag),
                 cases: Vec::new(),
             };
             return Some(super::solver::engine::mint_aux(base, super::solver::engine::AuxOp::Send(Box::new(call))));
@@ -8937,6 +8936,12 @@ impl ReducerRegistry {
         // term, and the top inside a value.
         let mut nothing: Vec<u32> = Vec::new();
         loop {
+            // A close the dispatch below ran may have solved and forgotten
+            // unknowns `t` still names.
+            t = match state.read_settled(ReducedValue::Type(t), q) {
+                ReducedValue::Type(t) => t,
+                ReducedValue::None | ReducedValue::FactMap(_) | ReducedValue::Effects(_) => return Ok(None),
+            };
             let mut closed: Vec<(u32, InferredType)> = Vec::new();
             let mut none_now: Vec<u32> = Vec::new();
             for k in eng::aux_reached(&t) {
@@ -8972,7 +8977,7 @@ impl ReducerRegistry {
                     }
                     // Its cases are the registry's dispatch per class, joined
                     // by the solver's send rule.
-                    eng::AuxOp::Send(call) if (call.bag == bag as *const WitnessBag as usize || call.callee.is_portable()) && call.args.iter().all(|a| a.passes_named().is_empty()) => {
+                    eng::AuxOp::Send(call) if call.fills_in(bag) && call.args.iter().all(|a| a.passes_named().is_empty()) => {
                         // The send alone, as a frame of a name no other
                         // system holds (a reader nested in this one names
                         // its own). One it cannot close here stays in the
@@ -9052,6 +9057,7 @@ impl ReducerRegistry {
             if closed.is_empty() {
                 if matches!(&t, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && nothing.contains(pass)) {
                     eng::forget_aux(&nothing);
+                    state.close_aux_over(nothing.iter().map(|k| (*k, None)).collect(), &Closing::of(q));
                     return Ok(None);
                 }
                 if nothing.is_empty() {
@@ -9062,6 +9068,9 @@ impl ReducerRegistry {
             let names: Vec<u32> = closed.iter().map(|(k, _)| *k).collect();
             t = eng::bind_names(&t, &|n| closed.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone()));
             eng::forget_aux(&names);
+            // Closed as a solved system's unknowns are: an answer the
+            // dispatch above remembered while one was live reads its value.
+            state.close_aux_over(closed.into_iter().map(|(k, v)| (k, Some(v))).collect(), &Closing::of(q));
         }
         if !eng::aux_reached(&t).is_empty() {
             let inst = state.name_pass();
@@ -9072,6 +9081,10 @@ impl ReducerRegistry {
                 Ok(()) => eng::holds_frame_open_above(inst, &t),
                 Err(SendGap::Open) => true,
                 Err(SendGap::Why(w)) => return Err(w),
+            };
+            t = match state.read_settled(ReducedValue::Type(t), q) {
+                ReducedValue::Type(t) => t,
+                ReducedValue::None | ReducedValue::FactMap(_) | ReducedValue::Effects(_) => return Ok(None),
             };
             if open_above {
                 crate::util::ghost_stats::count("stored.answer_held_open");
