@@ -1562,6 +1562,55 @@ fn search_rs_is_the_resultset() {
     assert_eq!(type_after(&src, &fa, "my $r =", "$r"), users_rs());
 }
 
+/// The one-row verbs answer a row, `count` a number, and `page` / `slice`
+/// a resultset like the receiver: declared, never solved from the body.
+#[test]
+fn one_row_verbs_count_and_paging_are_declared() {
+    let body = "my $f = $rs->find(1);\nmy $o = $rs->first;\nmy $one = $rs->single;\nmy $x = $rs->next;\n\
+                my $c = $rs->create({ name => 'x' });\nmy $n = $rs->count;\nmy $p = $rs->page(2);\nmy $l = $rs->slice(0, 9);\n1;\n";
+    let (src, fa) = demand_fixture(body);
+    for (needle, var) in [("my $f", "$f"), ("my $o", "$o"), ("my $one", "$one"), ("my $x", "$x"), ("my $c", "$c")] {
+        assert_eq!(type_after(&src, &fa, needle, var), users_row(), "{var}");
+    }
+    assert_eq!(type_after(&src, &fa, "my $n", "$n"), Some(InferredType::Numeric));
+    assert_eq!(type_after(&src, &fa, "my $p", "$p"), users_rs());
+    assert_eq!(type_after(&src, &fa, "my $l", "$l"), users_rs());
+}
+
+/// The rest of the common verbs: row makers answer a row, the resultset
+/// rewrites a same-row resultset, columns and pagers their own classes.
+#[test]
+fn the_common_resultset_verbs_are_declared() {
+    let body = "my $sub = $rs->as_subselect_rs;\nmy $lit = $rs->search_literal('1 = 1');\nmy $rew = $rs->reset;\n\
+                my $nr = $rs->new_result({});\nmy $fon = $rs->find_or_new({});\nmy $foc = $rs->find_or_create({});\n\
+                my $uoc = $rs->update_or_create({});\nmy $uon = $rs->update_or_new({});\n\
+                my $col = $rs->get_column('name');\nmy $cnt = $rs->count_rs;\nmy $pg = $rs->pager;\nmy $all = $rs->delete_all;\n1;\n";
+    let (src, fa) = demand_fixture(body);
+    for (needle, var) in [("my $sub", "$sub"), ("my $lit", "$lit"), ("my $rew", "$rew")] {
+        assert_eq!(type_after(&src, &fa, needle, var), users_rs(), "{var}");
+    }
+    for (needle, var) in [("my $nr", "$nr"), ("my $fon", "$fon"), ("my $foc", "$foc"), ("my $uoc", "$uoc"), ("my $uon", "$uon")] {
+        assert_eq!(type_after(&src, &fa, needle, var), users_row(), "{var}");
+    }
+    let column = Some(InferredType::ClassName("DBIx::Class::ResultSetColumn".into()));
+    assert_eq!(type_after(&src, &fa, "my $col", "$col"), column);
+    assert_eq!(type_after(&src, &fa, "my $cnt", "$cnt"), column);
+    assert_eq!(type_after(&src, &fa, "my $pg", "$pg"), Some(InferredType::ClassName("DBIx::Class::ResultSet::Pager".into())));
+    assert_eq!(type_after(&src, &fa, "my $all", "$all"), Some(InferredType::Numeric));
+}
+
+/// A row's writes answer the row, through the result class's MRO
+/// (`DBIx::Class::Core` loads `DBIx::Class::Row`).
+#[test]
+fn a_rows_writes_answer_the_row() {
+    let body = "my $r = $rs->find(1);\nmy $ins = $r->insert;\nmy $upd = $r->update({ name => 'y' });\n\
+                my $del = $r->delete;\nmy $cp = $r->copy;\nmy $set = $r->set_columns({});\n1;\n";
+    let (src, fa) = demand_fixture(body);
+    for (needle, var) in [("my $ins", "$ins"), ("my $upd", "$upd"), ("my $del", "$del"), ("my $cp", "$cp"), ("my $set", "$set")] {
+        assert_eq!(type_after(&src, &fa, needle, var), users_row(), "{var}");
+    }
+}
+
 /// A class installed nowhere states nothing: without `DBIx::Class::ResultSet`
 /// indexed, the verbs' arms have no home.
 #[test]
@@ -1599,3 +1648,32 @@ my ($a) = $bag->all;
     assert_eq!(type_after(src, &fa, "my ($a)", "$a"), Some(InferredType::String));
 }
 
+
+/// The resultset's own file answers its declared verbs from the contract:
+/// asked of the symbol (as its Surface asks, with no call's demand or
+/// receiver), a verb never solves its body, however long it is.
+#[test]
+fn declared_resultset_verbs_never_solve_their_bodies() {
+    let body: String =
+        (0..30usize).map(|i| format!("    my $v{i} = $self->m{i}($v{});\n", i.saturating_sub(1))).collect();
+    let mut src = String::from("package DBIx::Class::ResultSet;\nuse base 'DBIx::Class';\n");
+    for verb in ["search", "search_rs", "all", "populate", "find", "first", "single", "next", "create", "count", "page", "slice"] {
+        src.push_str(&format!("sub {verb} {{\n    my $self = shift;\n{body}    return $v29;\n}}\n"));
+    }
+    src.push_str("sub undeclared {\n    my $self = shift;\n");
+    src.push_str(&body);
+    src.push_str("    return $v29;\n}\n1;\n");
+    let tree = crate::build::builder::create_parser().parse(&src, None).unwrap();
+    let fa = crate::build::builder::build_with_plugins(&tree, src.as_bytes(), crate::build::plugin::default_plugin_registry());
+    let subs = fa.symbols().iter().filter(|s| matches!(s.kind, crate::model::file_analysis::SymKind::Sub | crate::model::file_analysis::SymKind::Method));
+    for s in subs {
+        let before = crate::model::witnesses::query_rec_bodies();
+        let _ = fa.symbol_return_type_stated(s.id, None);
+        let work = crate::model::witnesses::query_rec_bodies() - before;
+        if s.name == "undeclared" {
+            assert!(work > 30, "an undeclared verb's body is what the cut saves; got {work}");
+        } else {
+            assert_eq!(work, 1, "{} solved its body", s.name);
+        }
+    }
+}

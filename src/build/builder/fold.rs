@@ -879,6 +879,15 @@ impl<'a> Builder<'a> {
         let mut pending: Vec<Witness> = Vec::new();
         for arm in self.plugins.demand_arms() {
             let Some(home) = self.namespace_ranges.iter().find(|r| r.namespace == arm.class) else { continue };
+            let payload = WitnessPayload::Demanded(Box::new(DemandedArm {
+                runs: DemandSet::of(match arm.demand {
+                    Demand::Scalar => CallDemand::Scalar,
+                    Demand::List => CallDemand::List,
+                }),
+                reads: ScalarReads::Value,
+                arm: WitnessPayload::ReturnExpr(arm.expr.clone()),
+            }));
+            let source = WitnessSource::Plugin(arm.plugin.clone());
             pending.push(Witness {
                 attachment: WitnessAttachment::Member {
                     owner: arm.class.clone(),
@@ -886,17 +895,26 @@ impl<'a> Builder<'a> {
                     name: arm.name.clone(),
                     aspect: MemberAspect::Returns,
                 },
-                source: WitnessSource::Plugin(arm.plugin.clone()),
-                payload: WitnessPayload::Demanded(Box::new(DemandedArm {
-                    runs: DemandSet::of(match arm.demand {
-                        Demand::Scalar => CallDemand::Scalar,
-                        Demand::List => CallDemand::List,
-                    }),
-                    reads: ScalarReads::Value,
-                    arm: WitnessPayload::ReturnExpr(arm.expr.clone()),
-                })),
+                source: source.clone(),
+                payload: payload.clone(),
                 span: Span { start: home.span.start, end: home.span.start },
             });
+            // The declared callable states the same arms, as any `Method`
+            // override's return lands on its symbol too: a question asked of
+            // the symbol (the Surface's) reads the contract, not the body.
+            for sym in self.symbols.iter().filter(|s| {
+                matches!(s.kind, SymKind::Sub | SymKind::Method)
+                    && matches!(s.detail, SymbolDetail::Sub { .. })
+                    && s.name == arm.name
+                    && s.package.as_deref() == Some(arm.class.as_str())
+            }) {
+                pending.push(Witness {
+                    attachment: WitnessAttachment::Symbol(sym.id),
+                    source: source.clone(),
+                    payload: payload.clone(),
+                    span: sym.span,
+                });
+            }
         }
         for w in pending {
             self.push_witness(w);

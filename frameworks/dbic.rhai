@@ -91,10 +91,18 @@ fn meta_methods() {
 // its MRO (a custom resultset inherits them; one that redefines `search`
 // answers for itself). In list demand `search` / `all` / `populate` yield the
 // rows; in scalar demand `search` is a same-row resultset, `all` the row count
-// and `populate` an arrayref of the rows it created.
+// and `populate` an arrayref of the rows it created. The one-row verbs answer
+// a row of the receiver's class and `page` / `slice` a resultset like it.
+// A row's own writes (`insert`, `update`, `delete`, `copy`, ...) answer a row
+// of its class. `related_resultset` and `search_related` are not declared:
+// their answer depends on which relationship the argument names.
+// Declared, these answers are what a reader gets without the resultset's own
+// body being solved.
 fn overrides() {
     let rs = "DBIx::Class::ResultSet";
-    let rows = #{ Operator: #{ ListOf: #{ Operator: #{ RowOf: "Receiver" } } } };
+    let row_class = "DBIx::Class::Row";
+    let row = #{ Operator: #{ RowOf: "Receiver" } };
+    let rows = #{ Operator: #{ ListOf: row } };
     [
         #{ target: #{ Method: #{ class: rs, name: "search" } },
            return_type: #{ ByDemand: #{ list: rows, scalar: "Receiver" } },
@@ -108,6 +116,93 @@ fn overrides() {
         #{ target: #{ Method: #{ class: rs, name: "populate" } },
            return_type: #{ ByDemand: #{ list: rows, scalar: #{ Concrete: "ArrayRef" } } },
            reason: "populate yields the created rows in list context, an arrayref of them in scalar" },
+        #{ target: #{ Method: #{ class: rs, name: "find" } },
+           return_type: row,
+           reason: "find is one row of the resultset" },
+        #{ target: #{ Method: #{ class: rs, name: "first" } },
+           return_type: row,
+           reason: "first is the resultset's first row" },
+        #{ target: #{ Method: #{ class: rs, name: "single" } },
+           return_type: row,
+           reason: "single is the one row the condition matches" },
+        #{ target: #{ Method: #{ class: rs, name: "next" } },
+           return_type: row,
+           reason: "next is the resultset's next row" },
+        #{ target: #{ Method: #{ class: rs, name: "create" } },
+           return_type: row,
+           reason: "create is the row it inserted" },
+        #{ target: #{ Method: #{ class: rs, name: "count" } },
+           return_type: #{ Concrete: "Numeric" },
+           reason: "count is a number" },
+        #{ target: #{ Method: #{ class: rs, name: "page" } },
+           return_type: "Receiver",
+           reason: "page is a same-row resultset" },
+        #{ target: #{ Method: #{ class: rs, name: "slice" } },
+           return_type: "Receiver",
+           reason: "slice is a same-row resultset" },
+        #{ target: #{ Method: #{ class: rs, name: "search_literal" } },
+           return_type: #{ ByDemand: #{ list: rows, scalar: "Receiver" } },
+           reason: "search_literal is search over a literal condition" },
+        #{ target: #{ Method: #{ class: rs, name: "search_like" } },
+           return_type: #{ ByDemand: #{ list: rows, scalar: "Receiver" } },
+           reason: "search_like is search over a like condition" },
+        #{ target: #{ Method: #{ class: rs, name: "as_subselect_rs" } },
+           return_type: "Receiver",
+           reason: "as_subselect_rs is a same-row resultset over this one as a subquery" },
+        #{ target: #{ Method: #{ class: rs, name: "reset" } },
+           return_type: "Receiver",
+           reason: "reset rewinds the resultset and returns it" },
+        #{ target: #{ Method: #{ class: rs, name: "new_result" } },
+           return_type: row,
+           reason: "new_result is a new row of the resultset" },
+        #{ target: #{ Method: #{ class: rs, name: "find_or_new" } },
+           return_type: row,
+           reason: "find_or_new is the row it found or a new one" },
+        #{ target: #{ Method: #{ class: rs, name: "find_or_create" } },
+           return_type: row,
+           reason: "find_or_create is the row it found or inserted" },
+        #{ target: #{ Method: #{ class: rs, name: "update_or_create" } },
+           return_type: row,
+           reason: "update_or_create is the row it updated or inserted" },
+        #{ target: #{ Method: #{ class: rs, name: "update_or_new" } },
+           return_type: row,
+           reason: "update_or_new is the row it updated or a new one" },
+        #{ target: #{ Method: #{ class: rs, name: "get_column" } },
+           return_type: #{ ClassName: "DBIx::Class::ResultSetColumn" },
+           reason: "get_column is a column of the resultset" },
+        #{ target: #{ Method: #{ class: rs, name: "count_rs" } },
+           return_type: #{ ClassName: "DBIx::Class::ResultSetColumn" },
+           reason: "count_rs is the count column of a counting resultset" },
+        #{ target: #{ Method: #{ class: rs, name: "pager" } },
+           return_type: #{ ClassName: "DBIx::Class::ResultSet::Pager" },
+           reason: "pager is the paged resultset's pager" },
+        #{ target: #{ Method: #{ class: rs, name: "update_all" } },
+           return_type: #{ Concrete: "Numeric" },
+           reason: "update_all answers 1 once every row is done" },
+        #{ target: #{ Method: #{ class: rs, name: "delete_all" } },
+           return_type: #{ Concrete: "Numeric" },
+           reason: "delete_all answers 1 once every row is done" },
+        #{ target: #{ Method: #{ class: row_class, name: "insert" } },
+           return_type: "Receiver",
+           reason: "insert is the row, now stored" },
+        #{ target: #{ Method: #{ class: row_class, name: "update" } },
+           return_type: "Receiver",
+           reason: "update is the row, now updated" },
+        #{ target: #{ Method: #{ class: row_class, name: "delete" } },
+           return_type: "Receiver",
+           reason: "delete is the row, now deleted" },
+        #{ target: #{ Method: #{ class: row_class, name: "set_columns" } },
+           return_type: "Receiver",
+           reason: "set_columns is the row it set" },
+        #{ target: #{ Method: #{ class: row_class, name: "insert_or_update" } },
+           return_type: "Receiver",
+           reason: "insert_or_update is the row after insert or update" },
+        #{ target: #{ Method: #{ class: row_class, name: "update_or_insert" } },
+           return_type: "Receiver",
+           reason: "update_or_insert is the row after update or insert" },
+        #{ target: #{ Method: #{ class: row_class, name: "copy" } },
+           return_type: "Receiver",
+           reason: "copy is a new row of the same class" },
     ]
 }
 
