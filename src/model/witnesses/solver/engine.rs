@@ -8,6 +8,7 @@
 //! of the unknown, and the join and the wrappers are the solver's operators.
 //! A hold that carries a copy (`so_far`) is a later pass's, not an equation's.
 
+pub use super::graph::LangRules;
 use super::ir;
 use super::ty::Ty;
 use crate::model::file_analysis::{DefName, InferredType};
@@ -545,14 +546,14 @@ pub fn aux_reached(t: &InferredType) -> Vec<u32> {
 /// when the body or an aux it reaches holds a frame still open above.
 /// `names`: what each frame of the system is the value of, where the
 /// engine knows (a recursion the solve closes is named by it).
-pub fn solve_frame(name: u32, body: &InferredType, names: &dyn Fn(u32) -> Option<DefName>) -> Result<(Option<InferredType>, Vec<(u32, Option<InferredType>)>), Unspelled> {
+pub fn solve_frame(name: u32, body: &InferredType, rules: LangRules, names: &dyn Fn(u32) -> Option<DefName>) -> Result<(Option<InferredType>, Vec<(u32, Option<InferredType>)>), Unspelled> {
     let inside = system(name, body);
     let auxes: Vec<(u32, Aux)> = AUX.with(|a| inside.iter().filter_map(|k| a.borrow().get(k).map(|x| (*k, x.clone()))).collect());
     let frames: Vec<(u32, InferredType)> = DEFERRED.with(|d| inside.iter().filter_map(|k| d.borrow().get(k).map(|b| (*k, b.clone()))).collect());
     let mut eqs = vec![Equation { name, term: EqTerm::Body(body) }];
     eqs.extend(frames.iter().map(|(k, b)| Equation { name: *k, term: EqTerm::Body(b) }));
     eqs.extend(auxes.iter().map(|(k, a)| Equation { name: *k, term: EqTerm::Aux(a) }));
-    let out = solve_frames_named(&eqs, names)?;
+    let out = solve_frames_named(&eqs, rules, names)?;
     let mut it = out.into_iter();
     let (_, frame) = it.next().expect("the frame's own equation");
     Ok((frame, it.collect()))
@@ -778,12 +779,12 @@ pub fn sends_filled(inside: &[u32]) -> bool {
 
 /// Solve the unknowns `inside` set aside (aux and deferred frames), whose
 /// equations name nothing outside them: each one's least value.
-pub fn solve_set_aside(inside: &[u32], names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
+pub fn solve_set_aside(inside: &[u32], rules: LangRules, names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
     let auxes: Vec<(u32, Aux)> = AUX.with(|a| inside.iter().filter_map(|k| a.borrow().get(k).map(|x| (*k, x.clone()))).collect());
     let frames: Vec<(u32, InferredType)> = DEFERRED.with(|d| inside.iter().filter_map(|k| d.borrow().get(k).map(|b| (*k, b.clone()))).collect());
     let mut eqs: Vec<Equation> = frames.iter().map(|(k, b)| Equation { name: *k, term: EqTerm::Body(b) }).collect();
     eqs.extend(auxes.iter().map(|(k, a)| Equation { name: *k, term: EqTerm::Aux(a) }));
-    solve_frames_named(&eqs, names)
+    solve_frames_named(&eqs, rules, names)
 }
 
 /// The equation a frame set aside for a later system was given.
@@ -949,7 +950,7 @@ impl Spell<'_> {
 }
 
 /// The system's document (`lab/IR.md`): one SCC of every equation.
-pub fn document(eqs: &[Equation<'_>]) -> Result<Value, Unspelled> {
+pub fn document(eqs: &[Equation<'_>], rules: LangRules) -> Result<Value, Unspelled> {
     let names: HashMap<u32, usize> = eqs.iter().enumerate().map(|(i, e)| (e.name, i)).collect();
     let spell = Spell { names: &names };
     let mut unknowns = Vec::new();
@@ -1017,6 +1018,7 @@ pub fn document(eqs: &[Equation<'_>]) -> Result<Value, Unspelled> {
     Ok(json!({
         "ir_version": 2,
         "path": "engine",
+        "rules": rules.to_json(),
         "unknowns": unknowns,
         "sccs": [{ "id": 0, "unknowns": ids, "canonical_order": ids, "heads": [] }],
         "equations": equations,
@@ -1082,12 +1084,12 @@ pub fn write_closed(
         crate::util::ghost_stats::count("extend.native_too_big");
         return None;
     }
-    let bool_into_numeric = order.holds(crate::model::file_analysis::Subsumption::BoolIntoNumeric);
+    let rules = lang_rules(order);
     // A write is a function of its four inputs and the language's rule, and
     // a value written once is written again at every read that lays it: the
     // solve memo keeps the answer by the inputs themselves, so a write laid
     // before costs a hash of them, never the wire.
-    let key = solve_memo::WriteInputs { base, hops, value, replaces, bool_into_numeric };
+    let key = solve_memo::WriteInputs { base, hops, value, replaces, rules };
     solve_memo::written(&key, size, || {
         let wire = |t: &InferredType| serde_json::to_value(t).ok();
         let bw = wire(base)?;
@@ -1096,12 +1098,19 @@ pub fn write_closed(
             None => None,
         };
         let hw = serde_json::to_value(hops).ok()?;
-        lay_closed(&bw, vw.as_ref(), &hw, replaces, bool_into_numeric)
+        lay_closed(&bw, vw.as_ref(), &hw, replaces, rules)
     })
 }
 
+/// The asker's language rules as the solver reads them: the one
+/// derivation, so a solve and a closed write never read two.
+pub fn lang_rules(order: &dyn crate::model::file_analysis::TypeOrder) -> LangRules {
+    use crate::model::file_analysis::Subsumption;
+    LangRules { bool_into_numeric: order.holds(Subsumption::BoolIntoNumeric), list_into_map: order.holds(Subsumption::ListIntoMap) }
+}
+
 /// `write_closed` on the wire: the base, the value and the hops as JSON.
-fn lay_closed(bw: &Value, vw: Option<&Value>, hw: &Value, replaces: bool, bool_into_numeric: bool) -> Option<InferredType> {
+fn lay_closed(bw: &Value, vw: Option<&Value>, hw: &Value, replaces: bool, rules: LangRules) -> Option<InferredType> {
     let b = Ty::parse(bw).ok()?;
     let v = match vw {
         Some(v) => Some(Ty::parse(v).ok()?),
@@ -1128,7 +1137,7 @@ fn lay_closed(bw: &Value, vw: Option<&Value>, hw: &Value, replaces: bool, bool_i
     // print the budget cuts would lose what the registry holds whole, so that
     // write stays the registry's.
     let budget = b.size() + v.as_ref().map_or(0, Ty::size) + path.len() + super::graph::PRINT_BUDGET;
-    let cfg = super::graph::SolveConfig { width_cap: usize::MAX, print_budget: budget, bool_into_numeric, ..Default::default() };
+    let cfg = super::graph::SolveConfig { width_cap: usize::MAX, print_budget: budget, rules, ..Default::default() };
     let mut store = super::graph::Store::with_config(cfg).metered(query_meter());
     let bn = store.from_ty(&b);
     let vn = match &v {
@@ -1155,8 +1164,8 @@ const WRITE_SIZE_BOUND: usize = 1 << 14;
 
 /// The least solution of the frames' equations, per frame name, as engine
 /// types. `None` for a frame is the bottom (no value: the frame never ends).
-pub fn solve_frames(eqs: &[Equation<'_>]) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
-    solve_frames_named(eqs, &|_| None)
+pub fn solve_frames(eqs: &[Equation<'_>], rules: LangRules) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
+    solve_frames_named(eqs, rules, &|_| None)
 }
 
 /// What names unknown `name`: its own name, or, for a write on a value held
@@ -1194,8 +1203,8 @@ fn agreed_name(of: &[u32], eqs: &[Equation<'_>], names: &dyn Fn(u32) -> Option<D
     agreed.and_then(|n| serde_json::to_value(n).ok())
 }
 
-pub fn solve_frames_named(eqs: &[Equation<'_>], names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
-    let doc = crate::util::ghost_stats::timed("solver.document", || document(eqs))?;
+pub fn solve_frames_named(eqs: &[Equation<'_>], rules: LangRules, names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
+    let doc = crate::util::ghost_stats::timed("solver.document", || document(eqs, rules))?;
     if crate::util::ghost_stats::enabled() {
         // the same system solved again (a memo the queries miss)
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1315,7 +1324,7 @@ mod solve_memo {
         pub hops: &'a [crate::model::file_analysis::WriteKey],
         pub value: Option<&'a InferredType>,
         pub replaces: bool,
-        pub bool_into_numeric: bool,
+        pub rules: super::LangRules,
     }
 
     struct OwnedWrite {
@@ -1323,13 +1332,13 @@ mod solve_memo {
         hops: Vec<crate::model::file_analysis::WriteKey>,
         value: Option<InferredType>,
         replaces: bool,
-        bool_into_numeric: bool,
+        rules: super::LangRules,
     }
 
     impl OwnedWrite {
         fn is(&self, k: &WriteInputs<'_>) -> bool {
             self.replaces == k.replaces
-                && self.bool_into_numeric == k.bool_into_numeric
+                && self.rules == k.rules
                 && self.hops == k.hops
                 && self.value.as_ref() == k.value
                 && &self.base == k.base
@@ -1370,7 +1379,7 @@ mod solve_memo {
             hops: key.hops.to_vec(),
             value: key.value.cloned(),
             replaces: key.replaces,
-            bool_into_numeric: key.bool_into_numeric,
+            rules: key.rules,
         };
         g.written.entry(h).or_default().push((owned, t.clone(), charged_bytes));
         t
@@ -1418,7 +1427,7 @@ mod tests {
     #[test]
     fn a_frame_holding_itself_solves_to_its_least_value() {
         let t = ty(json!({ "Union": ["String", { "Sequence": { "form": 0, "layout": null, "slots": { "Def": [hold(7)] } } }] }));
-        let out = solve_frames(&[Equation { name: 7, term: EqTerm::Body(&t) }]).expect("spelled");
+        let out = solve_frames(&[Equation { name: 7, term: EqTerm::Body(&t) }], LangRules::PERL).expect("spelled");
         let (name, v) = &out[0];
         assert_eq!(*name, 7);
         let v = v.as_ref().expect("a value");
@@ -1428,14 +1437,14 @@ mod tests {
     #[test]
     fn a_hold_of_a_frame_outside_the_system_is_refused() {
         let t = ty(json!({ "Union": ["String", hold(3)] }));
-        assert_eq!(solve_frames(&[Equation { name: 7, term: EqTerm::Body(&t) }]).err(), Some(Unspelled::Foreign(3)));
+        assert_eq!(solve_frames(&[Equation { name: 7, term: EqTerm::Body(&t) }], LangRules::PERL).err(), Some(Unspelled::Foreign(3)));
     }
 
     #[test]
     fn two_frames_holding_each_other_solve_jointly() {
         let a = ty(json!({ "Union": ["Numeric", hold(2)] }));
         let b = ty(json!({ "Union": ["String", hold(1)] }));
-        let out = solve_frames(&[Equation { name: 1, term: EqTerm::Body(&a) }, Equation { name: 2, term: EqTerm::Body(&b) }]).expect("spelled");
+        let out = solve_frames(&[Equation { name: 1, term: EqTerm::Body(&a) }, Equation { name: 2, term: EqTerm::Body(&b) }], LangRules::PERL).expect("spelled");
         assert_eq!(out[0].1, out[1].1, "{out:?}");
     }
 }

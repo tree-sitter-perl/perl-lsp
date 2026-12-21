@@ -805,9 +805,37 @@ pub struct SolveConfig {
     /// Nodes an answer prints before its slots print as the top they stand
     /// under (`Stats::cut_roots`).
     pub print_budget: usize,
-    /// `Bool` folds into `Numeric` (`Subsumption::BoolIntoNumeric`): the
-    /// language's own rule, Perl's by default.
+    /// The language's own lattice rules, Perl's by default.
+    pub rules: LangRules,
+}
+
+/// The language's lattice rules the solver reads (`Subsumption`): every
+/// solve and every closed write carries the asker's, so one language's
+/// write never lands by another's rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LangRules {
+    /// `Bool` folds into `Numeric` (`Subsumption::BoolIntoNumeric`).
     pub bool_into_numeric: bool,
+    /// A list is a map keyed by position (`Subsumption::ListIntoMap`): a
+    /// key write on a list names a position or makes it a map, and a list
+    /// write on a map lands on some key.
+    pub list_into_map: bool,
+}
+
+impl LangRules {
+    pub const PERL: LangRules = LangRules { bool_into_numeric: true, list_into_map: false };
+
+    /// The rules as the system document spells them (`ir::run_in` reads
+    /// them back), so a memo keyed by the document keys by the rules too.
+    pub fn to_json(self) -> serde_json::Value {
+        serde_json::json!({ "bool_into_numeric": self.bool_into_numeric, "list_into_map": self.list_into_map })
+    }
+
+    /// The rules a document names; one that names none is Perl's.
+    pub fn from_json(v: Option<&serde_json::Value>) -> LangRules {
+        let flag = |k: &str, d: bool| v.and_then(|v| v.get(k)).and_then(|b| b.as_bool()).unwrap_or(d);
+        LangRules { bool_into_numeric: flag("bool_into_numeric", true), list_into_map: flag("list_into_map", false) }
+    }
 }
 
 impl Default for SolveConfig {
@@ -818,7 +846,7 @@ impl Default for SolveConfig {
             full_rounds: false,
             check_mono: false,
             print_budget: PRINT_BUDGET,
-            bool_into_numeric: true,
+            rules: LangRules::PERL,
         }
     }
 }
@@ -2586,7 +2614,7 @@ impl Core {
     }
 
     /// `types.rs::join_precise` for the language's rules
-    /// (`SolveConfig::bool_into_numeric`), with no class graph (a class is
+    /// (`LangRules::bool_into_numeric`), with no class graph (a class is
     /// only itself).
     fn precise(&mut self, a: &Arm, b: &Arm) -> Option<Arm> {
         use Arm::*;
@@ -2640,6 +2668,19 @@ impl Core {
                 };
                 Some(Hash { form, keys, rest })
             }
+            // where a list is a map, a list meets every map as the map its
+            // positions make (`types.rs::join_precise`)
+            _ if self.cfg.rules.list_into_map && ((is_list(a) && is_map(b)) || (is_map(a) && is_list(b))) => {
+                for (list, map) in [(a, b), (b, a)] {
+                    let Some(keyed) = self.list_as_map(list) else { continue };
+                    match (&keyed, map) {
+                        (_, Atom(m)) if m == "HashRef" => return self.precise(&keyed, map),
+                        (Hash { form: fk, .. }, Hash { form: fm, .. }) if fk == fm => return self.precise(&keyed, map),
+                        _ => {}
+                    }
+                }
+                None
+            }
             // `HashRef` beside a shaped hash: the shape's keys stay readable,
             // the atom's part answers anything
             (Hash { .. }, Atom(_)) | (Atom(_), Hash { .. }) => None,
@@ -2654,7 +2695,7 @@ impl Core {
                 let any = (vec![Slot { n: self.unknown }], 1, 0);
                 Some(self.merge_seqs(0, &[any, (slots.clone(), *rest, *suffix)]))
             }
-            (Atom(x), Atom(y)) if self.cfg.bool_into_numeric && ((x == "Bool" && y == "Numeric") || (x == "Numeric" && y == "Bool")) => {
+            (Atom(x), Atom(y)) if self.cfg.rules.bool_into_numeric && ((x == "Bool" && y == "Numeric") || (x == "Numeric" && y == "Bool")) => {
                 Some(Atom("Numeric".into()))
             }
             _ => None,
@@ -2785,7 +2826,7 @@ impl Core {
             if v.open {
                 out.unknown();
             }
-            for a in &self.part_arms(v) {
+            for a in &self.part_arms(v, matches!(st, Step::EKey(_) | Step::ERestKey | Step::ERestValue)) {
                 match (a, st) {
                     (Arm::Hash { keys, rest, .. }, Step::EKey(k)) => match keys.iter().find(|(x, _)| x == k) {
                         Some((_, s)) => out.slot(*s),
@@ -2815,7 +2856,7 @@ impl Core {
         if v.open {
             out.unknown();
         }
-        for a in &self.part_arms(v) {
+        for a in &self.part_arms(v, matches!(st, Step::Key(_) | Step::AnyKey)) {
             match (a, st) {
                 (Arm::Hash { keys, rest, .. }, Step::Key(k)) => match keys.iter().find(|(x, _)| x == k) {
                     Some((_, s)) => out.slot(*s),
@@ -2901,8 +2942,17 @@ impl Core {
     /// parts nothing names reads as the hash of anything it stands above
     /// (`HashRef` is that hash; a class is a blessed one, kept beside it), so
     /// every read off it is at least what the hashes below it read.
-    fn part_arms(&mut self, v: &Val) -> Vec<Arm> {
+    /// `keyed`: the read names a key, which where a list is a map
+    /// (`LangRules::list_into_map`) reads a list as the map it is.
+    fn part_arms(&mut self, v: &Val, keyed: bool) -> Vec<Arm> {
         let mut out = self.read_arms(v);
+        if keyed && self.cfg.rules.list_into_map {
+            for a in out.iter_mut() {
+                if let Some(m) = self.list_as_map(a) {
+                    *a = m;
+                }
+            }
+        }
         if v.arms.iter().any(|a| matches!(a, Arm::Class(_)) || matches!(a, Arm::Atom(x) if x == "HashRef")) {
             out.retain(|a| !matches!(a, Arm::Atom(x) if x == "HashRef"));
             let (k, u) = (self.atom("String"), self.unknown);
@@ -2976,7 +3026,7 @@ impl Core {
         if v.open {
             out.unknown();
         }
-        for a in &self.part_arms(v) {
+        for a in &self.part_arms(v, matches!(ps, PStep::HashKey(_))) {
             match (a, ps) {
                 // as the key read: a key the hash does not prove is absent
                 // or the rest's value (absent included)
@@ -3666,6 +3716,35 @@ impl Core {
         out
     }
 
+    /// A list as the map it is where a list is a map
+    /// (`LangRules::list_into_map`): each prefix slot under its position,
+    /// and past an open prefix a rest keyed by a number holding every slot
+    /// that may stand there (`Seq::as_keyed`).
+    fn as_keyed(&mut self, form: u8, slots: &[Slot], r: usize, sf: usize) -> Arm {
+        let p = slots.len() - r - sf;
+        let mut keys: Vec<(Name, Slot)> = slots[..p].iter().enumerate().map(|(i, s)| (Name::from(i.to_string()), *s)).collect();
+        keys.sort_by(|a, b| a.0.cmp(&b.0));
+        let rest = (r + sf > 0).then(|| {
+            let held: Vec<N> = slots[p..].iter().map(|s| s.n).collect();
+            let v = self.join(&held);
+            (Self::lslot(self.atom("Numeric")), Self::lslot(v))
+        });
+        Arm::Hash { form, keys, rest }
+    }
+
+    /// A list arm as a map (`as_keyed`; `ArrayRef` is the map of anything
+    /// by number), for the rules where a list is one. `None`: no list.
+    fn list_as_map(&mut self, a: &Arm) -> Option<Arm> {
+        match a {
+            Arm::Seq { form, slots, rest, suffix } => Some(self.as_keyed(*form, slots, *rest as usize, *suffix as usize)),
+            Arm::Atom(x) if &**x == "ArrayRef" => {
+                let k = self.atom("Numeric");
+                Some(Arm::Hash { form: 0, keys: Vec::new(), rest: Some((Self::lslot(k), Self::lslot(self.unknown))) })
+            }
+            _ => None,
+        }
+    }
+
     fn open_rest(&mut self, rest: Option<(Slot, Slot)>) -> Option<(Slot, Slot)> {
         Some(match rest {
             Some((k, v)) => (Slot { n: self.join(&[k.n, self.unknown]), ..k }, Slot { n: self.join(&[v.n, self.unknown]), ..v }),
@@ -3786,6 +3865,20 @@ impl Core {
                         }
                         krest = self.open_rest(krest);
                     }
+                    // where a list is a map, a list write on a map lands on
+                    // some key, as a computed key does
+                    Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Insert | Hop::AppendStar | Hop::PrependStar if self.cfg.rules.list_into_map => {
+                        let mut h2 = hops.to_vec();
+                        h2[0] = Hop::AnyKey;
+                        return self.write_arm(vals, a, &h2, vt, replaces, site);
+                    }
+                    // and one taken off either end may be any entry: what
+                    // the rest may hold is no longer known
+                    Hop::Shift | Hop::Pop | Hop::ShiftStar | Hop::PopStar if self.cfg.rules.list_into_map => {
+                        if krest.is_none() {
+                            krest = self.open_rest(None);
+                        }
+                    }
                     // a list write on a hash dies on this arm (`Not an ARRAY
                     // reference`): the arm goes on as it was, as a list arm
                     // does under a key write
@@ -3812,6 +3905,21 @@ impl Core {
                 let p = n - r - sf;
                 let mut slots = slots.clone();
                 let seq = |slots: Vec<Slot>, r: usize, sf: usize| Arm::Seq { form, slots, rest: r as u32, suffix: sf as u32 };
+                // where a list is a map, a key names one of its positions or
+                // makes it the map holding that key
+                if let (Hop::Hash(k), true) = (first, self.cfg.rules.list_into_map) {
+                    return match k.parse::<i64>() {
+                        Ok(i) if i >= 0 => {
+                            let mut h2 = hops.to_vec();
+                            h2[0] = Hop::Index(i);
+                            self.write_arm(vals, a, &h2, vt, replaces, site)
+                        }
+                        _ => {
+                            let keyed = self.as_keyed(form, &slots, r, sf);
+                            self.write_arm(vals, &keyed, hops, vt, replaces, site)
+                        }
+                    };
+                }
                 // a slot taken out: what is left holds the others at
                 // positions and a length no longer known, and undef where
                 // one was (perl's `delete $a[1]` leaves undef, php's `unset`
@@ -5105,8 +5213,15 @@ impl Store {
     }
 
     fn arm_le(&mut self, x: &Arm, y: &Arm, assumed: &mut Assumed) -> bool {
+        // where a list is a map, a list sits where the map its positions
+        // make does (the join's own absorption, read as order)
+        if self.cfg.rules.list_into_map && is_map(y) && is_list(x) {
+            if let Some(keyed) = self.list_as_map(x) {
+                return self.arm_le(&keyed, y, assumed);
+            }
+        }
         match (x, y) {
-            (Arm::Atom(p), Arm::Atom(q)) => p == q || (self.cfg.bool_into_numeric && p == "Bool" && q == "Numeric"),
+            (Arm::Atom(p), Arm::Atom(q)) => p == q || (self.cfg.rules.bool_into_numeric && p == "Bool" && q == "Numeric"),
             (Arm::Class(p), Arm::Class(q)) => p == q,
             // the join's own absorptions, read as order: `ArrayRef` is a
             // list of anything. A class and a hash overlap, neither under
@@ -5217,6 +5332,16 @@ impl Store {
 /// (`mutation_extension::escapes`, the engine's twin).
 fn escapes(hops: &[Hop], vt: Option<N>) -> bool {
     vt.is_none() && hops.last() == Some(&Hop::Unknown)
+}
+
+/// A list arm: a shaped list or `ArrayRef` (`Core::list_as_map`).
+fn is_list(a: &Arm) -> bool {
+    matches!(a, Arm::Seq { .. }) || matches!(a, Arm::Atom(x) if &**x == "ArrayRef")
+}
+
+/// A map arm: a shaped hash or `HashRef`.
+fn is_map(a: &Arm) -> bool {
+    matches!(a, Arm::Hash { .. }) || matches!(a, Arm::Atom(x) if &**x == "HashRef")
 }
 
 /// The write takes its place out of its container, making no level.
