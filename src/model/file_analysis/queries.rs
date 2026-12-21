@@ -163,9 +163,9 @@ impl FileAnalysis {
     /// Resolve a variable name to its declaration at a given point.
     /// Returns the innermost-scope match (Perl lexical scoping).
     /// Whether `name` at `point` is a method's receiver: the variable it
-    /// resolves to is the one its producer flagged `RECEIVER`.
+    /// resolves to is one (`is_receiver`).
     pub fn is_receiver_at(&self, name: &str, point: Point) -> bool {
-        self.resolve_variable(name, point).is_some_and(|s| s.flags.contains(SymbolFlags::RECEIVER))
+        self.resolve_variable(name, point).is_some_and(|s| self.is_receiver(s))
     }
 
     /// The declaration a use of the variable `name` at `point` names: the

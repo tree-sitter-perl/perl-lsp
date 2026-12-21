@@ -1,7 +1,7 @@
 //! Declaration visitors: the `visit_node` dispatcher, ERROR recovery,
 //! packages/classes/subs, parameter extraction, variable decls and loops.
 
-use crate::model::file_analysis::SymbolFlags;
+use crate::model::file_analysis::{Invocant, SymbolFlags, Verdict};
 use super::*;
 
 impl<'a> Builder<'a> {
@@ -694,26 +694,17 @@ impl<'a> Builder<'a> {
         // Extract params
         let mut params = self.extract_params(node);
 
-        // Invocant detection for Perl-native subs:
-        //   * `method foo { ... }` (v5.38) is always a method — first
-        //     positional is the invocant.
-        //   * Regular `sub` bodies use two Perl-native signals:
-        //       - first positional named `$self`/`$class`/`$this`/`$proto`
-        //       - or the enclosing package is a class (a sub in a class is,
-        //         by Perl OO convention, a method)
-        //     Either triggers invocant marking; name stays free so the
-        //     user can call it `$c`/`$ctx`/whatever.
-        // Framework-specific invocant markers (`as_invocant_params` from
-        // a plugin) stack on top via EmittedParam → ParamInfo.
-        // The class convention alone is decided post-walk
-        // (`mark_method_invocants`): whether the package is a class
-        // (a later `bless` or `use parent` decides it), and whether the
-        // sub is a plain helper, called only as a function.
+        // A `method`'s first parameter is its invocant. A named sub's is a
+        // guess, settled post-walk (`guess_invocants`) with what the file
+        // says of it (a name that says invocant, a class package, a plain
+        // call) and asked of its body where it is read. A plugin's
+        // invocant markers (`as_invocant_params`) arrive stated through
+        // EmittedParam → ParamInfo.
         let mut name_says_invocant = false;
         if let Some(first) = params.first_mut() {
             name_says_invocant = crate::model::conventions::is_conventional_invocant_name(&first.name);
-            if is_method || name_says_invocant {
-                first.is_invocant = true;
+            if is_method {
+                first.invocant = Invocant::Stated;
             }
         }
 
@@ -845,7 +836,7 @@ impl<'a> Builder<'a> {
         if let Some(pos) = modifier_pos {
             if let Some(p) = params.get_mut(pos) {
                 if p.name.starts_with('$') {
-                    p.is_invocant = true;
+                    p.invocant = Invocant::Stated;
                 }
             }
         }
@@ -1066,7 +1057,7 @@ impl<'a> Builder<'a> {
                                     Some(crate::cst::ArgRest::Hash) => ParamPass::RestNamed,
                                     _ => crate::model::conventions::unpacked_param_pass(&name),
                                 };
-                                ParamInfo { name, default: None, pass, key: None, is_invocant: false, binding_site: Some(span.start) }
+                                ParamInfo { name, default: None, pass, key: None, invocant: Invocant::No, binding_site: Some(span.start) }
                             })
                             .collect();
                         // Combine any preceding shift params with @_ params
@@ -1093,7 +1084,7 @@ impl<'a> Builder<'a> {
                                 .into_iter()
                                 .map(|(name, span)| {
                                     let pass = crate::model::conventions::unpacked_param_pass(&name);
-                                    ParamInfo { name, default: None, pass, key: None, is_invocant: false, binding_site: Some(span.start) }
+                                    ParamInfo { name, default: None, pass, key: None, invocant: Invocant::No, binding_site: Some(span.start) }
                                 })
                                 .collect();
                             if !list_params.is_empty() {
@@ -1114,7 +1105,7 @@ impl<'a> Builder<'a> {
                             name: var_name,
                             default,
                             pass: ParamPass::Positional,
-                            key: None, is_invocant: false,
+                            key: None, invocant: Invocant::No,
                             binding_site,
                         });
                         continue;
@@ -1126,7 +1117,7 @@ impl<'a> Builder<'a> {
                             name: var_name,
                             default: None,
                             pass: ParamPass::Positional,
-                            key: None, is_invocant: false,
+                            key: None, invocant: Invocant::No,
                             binding_site,
                         });
                         continue;
@@ -1227,7 +1218,7 @@ impl<'a> Builder<'a> {
                 match param.kind_of() {
                     Kind::MandatoryParameter => {
                         if let Some(var) = self.first_var_child(param) {
-                            params.push(ParamInfo { name: var, default: None, pass: ParamPass::Positional, key: None, is_invocant: false, binding_site: Some(param.start_position()) });
+                            params.push(ParamInfo { name: var, default: None, pass: ParamPass::Positional, key: None, invocant: Invocant::No, binding_site: Some(param.start_position()) });
                         }
                     }
                     Kind::OptionalParameter => {
@@ -1240,7 +1231,7 @@ impl<'a> Builder<'a> {
                             .and_then(|d| d.utf8_text(self.source).ok())
                             .map(|s| s.to_string());
                         if let Some(name) = var {
-                            params.push(ParamInfo { name, default, pass: ParamPass::Positional, key: None, is_invocant: false, binding_site: Some(param.start_position()) });
+                            params.push(ParamInfo { name, default, pass: ParamPass::Positional, key: None, invocant: Invocant::No, binding_site: Some(param.start_position()) });
                         }
                     }
                     Kind::NamedParameter => {
@@ -1249,18 +1240,18 @@ impl<'a> Builder<'a> {
                                 .and_then(|d| d.utf8_text(self.source).ok())
                                 .map(|s| s.to_string());
                             let key = Some(crate::model::conventions::PERL_SPELLINGS.strip_sigils(&name).to_string());
-                            params.push(ParamInfo { name, default, pass: ParamPass::Named, key, is_invocant: false, binding_site: Some(param.start_position()) });
+                            params.push(ParamInfo { name, default, pass: ParamPass::Named, key, invocant: Invocant::No, binding_site: Some(param.start_position()) });
                         }
                     }
                     Kind::SlurpyParameter => {
                         if let Some(var) = self.first_var_child(param) {
                             let pass = slurpy_pass(param);
-                            params.push(ParamInfo { name: var, default: None, pass, key: None, is_invocant: false, binding_site: Some(param.start_position()) });
+                            params.push(ParamInfo { name: var, default: None, pass, key: None, invocant: Invocant::No, binding_site: Some(param.start_position()) });
                         }
                     }
                     Kind::Scalar | Kind::Array | Kind::Hash => {
                         if let Ok(text) = param.utf8_text(self.source) {
-                            params.push(ParamInfo { name: text.to_string(), default: None, pass: slurpy_pass(param), key: None, is_invocant: false, binding_site: Some(param.start_position()) });
+                            params.push(ParamInfo { name: text.to_string(), default: None, pass: slurpy_pass(param), key: None, invocant: Invocant::No, binding_site: Some(param.start_position()) });
                         }
                     }
                     _ => {}
@@ -1472,7 +1463,7 @@ impl<'a> Builder<'a> {
         // correct param as the invocant.
         let invocant = params
             .iter()
-            .find(|p| p.is_invocant && p.name.starts_with('$'));
+            .find(|p| p.is_invocant() && p.name.starts_with('$'));
         let invocant = match invocant {
             Some(p) => p.clone(),
             None => return,
@@ -1558,10 +1549,6 @@ impl<'a> Builder<'a> {
     /// argument is its invocant, with what the file says of how it is
     /// called (`InvocantSaid`); the read decides, with the index and the
     /// sub's body (`Question::ReadsAsMethod`).
-    // TODO(invocant-display-query): `ParamInfo::is_invocant` (signature
-    // help, completion, outline, inlay hints, the `RECEIVER` flag, a
-    // hash-key input's slot) is still set here from this file's facts.
-    // Rule: those readers ask the same `ReadsAsMethod` question.
     pub(super) fn guess_invocants(&mut self) {
         let pending = std::mem::take(&mut self.method_or_helper_subs);
         let mut guessed = Vec::new();
@@ -1584,22 +1571,31 @@ impl<'a> Builder<'a> {
             }
         }
         for (c, said) in guessed {
-            let SymbolDetail::Sub { params, .. } = &mut self.symbols[c.sub_id.0 as usize].detail else {
+            let SymbolDetail::Sub { params, .. } = &self.symbols[c.sub_id.0 as usize].detail else {
                 continue;
             };
             // With no named first parameter the window alone holds the
             // argument, guessed with the scopes that have none.
-            let Some(first) = params.first_mut().filter(|p| p.name.starts_with('$')) else { continue };
-            first.is_invocant = matches!(said, InvocantSaid::Name | InvocantSaid::Unsaid { local_class: true });
-            let invocant = first.clone();
+            let Some(mut invocant) = params.first().filter(|p| p.name.starts_with('$')).cloned() else { continue };
             let guess = self.invocant_guess(&c.package, c.scope, Some(&invocant), said);
+            // What the file alone decides is stated; the rest is the
+            // body's, asked where it is read.
+            invocant.invocant = match guess.said_verdict() {
+                Some(Verdict::Yes) => Invocant::Stated,
+                Some(Verdict::No) => Invocant::No,
+                None => Invocant::Guessed(c.scope),
+            };
+            if let SymbolDetail::Sub { params, .. } = &mut self.symbols[c.sub_id.0 as usize].detail {
+                params[0].invocant = invocant.invocant;
+            }
             self.push_invocant_type(&invocant, c.package, c.scope, c.span, Some(&guess));
         }
     }
 
-    /// Every callable's invocant, settled, is a `RECEIVER` symbol: the
-    /// variable its binding site declares. Consumers ask the flag, never
-    /// the name (`$self` is Perl's convention, decided here once).
+    /// Every callable's stated invocant is a `RECEIVER` symbol: the
+    /// variable its binding site declares. A guessed head is asked of its
+    /// body at read (`FileAnalysis::is_receiver`); consumers ask that,
+    /// never the name.
     pub(super) fn flag_receiver_symbols(&mut self) {
         let receivers: Vec<(String, Point)> = self
             .symbols
@@ -1608,7 +1604,7 @@ impl<'a> Builder<'a> {
                 SymbolDetail::Sub { params, .. } => params.first(),
                 _ => None,
             })
-            .filter(|p| p.is_invocant)
+            .filter(|p| p.is_invocant())
             .filter_map(|p| Some((p.name.clone(), p.binding_site?)))
             .collect();
         for (name, at) in receivers {
@@ -1763,7 +1759,7 @@ impl<'a> Builder<'a> {
                                 name: format!("${}", bare_name),
                                 default: None,
                                 pass: ParamPass::Positional,
-                                key: None, is_invocant: false,
+                                key: None, invocant: Invocant::No,
                                 binding_site: None,
                             }],
                             is_method: true,

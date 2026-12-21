@@ -2025,7 +2025,7 @@ $minion->add_task(send_email => sub {
     let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, vec!["$job", "$to", "$subject"]);
     assert!(
-        params[0].is_invocant,
+        params[0].is_invocant(),
         "Minion::Job is the callback's invocant"
     );
 

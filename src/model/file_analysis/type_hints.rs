@@ -55,7 +55,7 @@ impl FileAnalysis {
 
     fn variable_hint(&self, sym: &Symbol, module_index: Option<&dyn CrossFileLookup>) -> Option<TypeLabel> {
         // The receiver's class is the enclosing one: it says nothing.
-        if sym.flags.contains(SymbolFlags::RECEIVER) {
+        if self.is_receiver(sym) {
             return None;
         }
         let initializer = match &sym.detail {
@@ -174,7 +174,7 @@ impl FileAnalysis {
     fn declared_receiver(&self, sym: &Symbol) -> Option<String> {
         self.symbols()
             .iter()
-            .filter(|s| s.flags.contains(SymbolFlags::RECEIVER))
+            .filter(|s| self.is_receiver(s))
             .filter(|s| sym.span.start <= s.span.start && s.span.end <= sym.span.end)
             .min_by_key(|s| s.span.start)
             .map(|s| s.name.clone())

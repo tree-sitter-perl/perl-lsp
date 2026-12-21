@@ -2278,8 +2278,8 @@ fn test_class_sub_first_param_is_the_invocant_in_any_class() {
     );
     let first_is_invocant = |sub: &str| {
         let sym = fa.symbols().iter().find(|s| s.name == sub).expect(sub);
-        let SymbolDetail::Sub { params, .. } = &sym.detail else { panic!("{sub}: {:?}", sym.detail) };
-        params[0].is_invocant
+        assert!(matches!(sym.detail, SymbolDetail::Sub { .. }), "{sub}: {:?}", sym.detail);
+        fa.params_of(sym)[0].is_invocant()
     };
     assert!(first_is_invocant("name"));
     assert!(!first_is_invocant("_fmt"));
