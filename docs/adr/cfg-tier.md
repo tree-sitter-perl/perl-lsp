@@ -191,6 +191,65 @@ nothing, which is sound. Completion reads the same
 joins: a local first written further down a loop's body is offered at its
 top, where a later pass carries it (`FileAnalysis::in_completion_view`).
 
+### When the rounds stop
+
+A pass's rounds end at the one that leaves the value it read: the fixed
+point, found by running one round on it. Three rules end them a round
+sooner, each where that confirming round is known to leave what it read
+(`QueryState::round_stops`). None changes an answer; they change how many
+rounds reach it.
+
+A round's answer is a term in the pass's name and in what the round was
+shown of the pass's value. Every read into the value is logged
+(`recursion::Asked`, by pass): `so_far`, `standing`, a spread and a write's
+extension each open one part of it and see that part's head, every shape
+beneath by the part's name alone, so a deeper read is a question of its
+own. The log also takes what only the first answer can be asked: a read
+that found the pass with no value yet, an arm a join dropped because the
+frame was waiting, and a pass taken or refused one short of the nesting
+bound while the frame waited (seeded, the frame counts toward it).
+
+- **Asked nothing.** A round that opened its value nowhere holds it by
+  name. The next round answers the same term, and the join of a term with
+  itself is that term, so the round is not run. A frame's first answer
+  that asked nothing is the answer of every round: no round runs at all.
+  It is still refused past the nesting bound like any other
+  (`frame.recurrence_too_deep.asked_nothing` counts those).
+- **Asked the same.** A round handed a value is answered the same term
+  again when every part it opened shows the same head in the value it
+  leaves, the two values name the same passes, and every part of the pass
+  that the round's answer or a remembered answer holds with its copy reads
+  the same in both (a held copy is joined into the pass's value when it
+  closes, `Graph::closing`). A round handed no value read nothing known
+  wherever it read, so only asking nothing ends it.
+- **Revisit.** A round that leaves a value an earlier round read would be
+  followed by that round's answer again, which the answer so far has
+  already joined in: the round after is the fixed point. This rests on the
+  join being a lattice join (`docs/adr/union-types.md` §The join is a
+  lattice join), which takes in again what it has taken without changing;
+  a join that answered by arrival could leave a pass going round two
+  values to the cap.
+
+A stop on the first two rules keeps what its round remembered, as a round
+on the fixed point does; a revisit drops it, since that round read another
+value than the one the pass ends on. A join's arms that a stop returns are
+handed the value the saved round would have handed them
+(`InferredType::reseeded`), so a read of them after the passes reads what
+it would have read.
+
+A log is one round's. A join's own passes run inside its frame's round
+under the same name and take the log over, and so does a nested query that
+reuses the name on the same thread; the round whose log was taken stops by
+no rule and runs to its fixed point.
+
+`PERL_LSP_LOOP_STOPS=0` turns the three rules off: every pass runs to the
+round that leaves what it read. `PERL_LSP_LOOP_STOPS=audit` runs the rounds
+the same way and scores each stop that would have been taken against where
+the rounds went on to end (`frame.stop_audit.<rule>.held|early`,
+`join.stop_audit.…`): `early` is a rule that would have stopped a pass a
+later round moved, and must stay zero. `{frame,join}.rounds_at_cap` counts
+passes that ran out of rounds.
+
 Joins answer ordinary type queries (hover, completion, narrowing), not only
 diagnostics. A diagnostic that reports on a narrowed type asks
 `FileAnalysis::place_type_at` and stays silent where the answer is open
