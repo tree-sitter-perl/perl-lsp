@@ -478,3 +478,49 @@ fn openness_travels_with_the_value_read_out() {
     assert_eq!(at(&fa, "$got", 13), "Sequence<Numeric, String, unknown…>");
     assert_eq!(at(&fa, "$got_past", 13), "-");
 }
+
+/// Writes through values read out of an object's storage: an accessor's
+/// result, a slot alias, a slot read off `shift`; read in `r` (row 11).
+const THROUGH: &str = "\
+package Item; sub new { bless {}, shift }
+package Cart;
+use Mojo::Base -base;
+has items => sub { [] };
+has conf => sub { { a => 1 } };
+has kept => sub { [] };
+sub add { my $self = shift; push @{ $self->items }, Item->new; $self->conf->{b} = Item->new; }
+sub alias { my $self = shift; my $h = $self->{area}; $h->{typo} = Item->new; my $l = $self->{lines}; push @$l, Item->new; }
+sub moved { my $self = shift; my $k = $self->{kept}; $k = []; push @$k, Item->new; }
+sub off { shift->{deep}{x} = Item->new }
+sub r { my $self = shift;
+my $i = $self->items->[0]; my $c = $self->conf; my $t = $self->{area}{typo}; my $n = $self->{lines}[0]; my $kept = $self->kept->[0]; my $x = $self->{deep}{x};
+return }
+";
+
+#[test]
+fn a_write_through_an_accessors_result_lands_on_its_slot() {
+    let fa = build_fa(THROUGH);
+    assert_eq!(at(&fa, "$i", 12), "Hopefully<Item>");
+    assert_eq!(at(&fa, "$c", 12), "{ a: Numeric, b: Hopefully<Item>, … }");
+}
+
+#[test]
+fn a_write_through_a_slot_alias_lands_on_the_slot() {
+    let fa = build_fa(THROUGH);
+    assert_eq!(at(&fa, "$t", 12), "Item");
+    assert_eq!(at(&fa, "$n", 12), "Item");
+    assert_eq!(at(&fa, "$x", 12), "Item");
+}
+
+#[test]
+fn a_reassigned_alias_writes_nothing_back() {
+    let fa = build_fa(THROUGH);
+    assert_eq!(at(&fa, "$kept", 12), "-");
+}
+
+#[test]
+fn a_list_assignment_into_an_accessors_slot_builds() {
+    // The list binder records its element writes after the walk.
+    let fa = build_fa("package C; sub new { bless {}, shift } sub stash { $_[0]{s} //= {} }\nsub f { my $c = shift; (my $u, $c->stash->{back}) = (1, 2); $u }\n");
+    assert!(fa.symbols().iter().any(|s| s.name == "f"));
+}

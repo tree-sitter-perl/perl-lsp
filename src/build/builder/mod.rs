@@ -581,6 +581,15 @@ struct Builder<'a> {
     /// Keyed by binding: two subs' `my $p` are two variables.
     escape_recorded: std::collections::HashSet<crate::model::file_analysis::Binding>,
 
+    /// Scalars declared holding a value read out of an object's storage
+    /// (`my $h = $self->{s}`, `my $l = $self->items`): a write through one
+    /// is a write on the slot, unless the scalar is reassigned.
+    stored_aliases: std::collections::HashMap<SymbolId, StoredRoot>,
+
+    /// Writes through a value read out of storage with no variable between
+    /// (`push @{ $self->items }, $x`), filed on the slot.
+    stored_writes: Vec<StoredWrite>,
+
     /// The `Variable` refs that reassign their variable (`$v = …` targeting
     /// the variable itself; element writes go to `key_writes` instead).
     /// Resolved to their symbols into `FileAnalysis.reassigned_vars` once
@@ -837,6 +846,23 @@ mod tests;
 #[cfg(test)]
 #[path = "type_inference_invariants_tests.rs"]
 mod invariants_tests;
+
+/// Where a value read out of an object's storage lives: the object (as the
+/// edge a read of it takes), the slot, and the hops below the slot.
+#[derive(Clone)]
+pub(crate) struct StoredRoot {
+    pub(crate) receiver: crate::model::witnesses::WitnessAttachment,
+    pub(crate) slot: String,
+    pub(crate) hops: Vec<crate::model::file_analysis::WriteKey>,
+}
+
+/// A write landing inside a slot's value: the slot's root and the write's
+/// delta below it.
+pub(crate) struct StoredWrite {
+    pub(crate) root: StoredRoot,
+    pub(crate) ext: crate::model::witnesses::KeyExtension,
+    pub(crate) span: Span,
+}
 
 /// Where a `$obj->{k} = <rhs>` write's stored value and object come from.
 #[derive(Clone)]

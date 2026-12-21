@@ -283,7 +283,12 @@ impl<'a> Builder<'a> {
                     innermost = c;
                 }
                 Kind::Scalar | Kind::ContainerVariable => break,
-                _ => return,
+                // Through a value read out of storage with no variable
+                // between (`$self->items->[0] = …`): a write on the slot.
+                _ => {
+                    self.record_write_through_store(left, rhs, rhs_slot, replaces, tail);
+                    return;
+                }
             }
         }
         outer_hops.reverse();
@@ -344,6 +349,119 @@ impl<'a> Builder<'a> {
         });
         let var = self.key_writes.last().expect("pushed above").var_text.clone();
         self.part_writes.push((write, var));
+    }
+
+    /// The object an element or member access goes through, as the edge a
+    /// positionless read of it takes: a variable's value where its binding's
+    /// scope ends (a hash written and then blessed is the object it
+    /// becomes), anything else the value of the expression.
+    pub(super) fn object_edge(&mut self, base: Node<'a>) -> crate::model::witnesses::WitnessAttachment {
+        let plain = crate::cst::is_plain_scalar(base).then(|| base.utf8_text(self.source).ok()).flatten();
+        match plain.map(|name| self.binding_key_here(name, base.start_position())) {
+            Some(root @ crate::model::file_analysis::Binding::Lexical(_)) => {
+                crate::model::witnesses::WitnessAttachment::Place(Box::new(crate::model::file_analysis::Place {
+                    root,
+                    path: Vec::new(),
+                }))
+            }
+            _ => {
+                let att = crate::model::witnesses::WitnessAttachment::Expr(node_to_span(base));
+                // After the walk every expression it reached has stated
+                // its value; one it did not states none.
+                if self.bag.for_attachment(&att).is_empty() && !self.scope_stack.is_empty() {
+                    self.emit_expr_witness(base);
+                }
+                att
+            }
+        }
+    }
+
+    /// Where `expr`'s value is stored, when it is read out of an object: a
+    /// slot (`$o->{s}`, `$o->{s}{k}`) or an accessor's result (`$o->items`,
+    /// `$o->items->[0]`), whose slot is the accessor's name. Every hop below
+    /// the slot is static; a computed one says nothing about where it lands.
+    pub(super) fn stored_root(&mut self, expr: Node<'a>) -> Option<super::StoredRoot> {
+        use crate::model::file_analysis::WriteKey;
+        // The element hops, outermost first, down to their base.
+        let mut elems: Vec<Node<'a>> = Vec::new();
+        let mut base = expr;
+        while matches!(base.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression) {
+            elems.push(base);
+            base = base.elements().next()?;
+        }
+        elems.reverse();
+        let mut hops: Vec<WriteKey> = Vec::new();
+        for e in &elems {
+            let (k, _) = self.write_key_of(*e);
+            if !k.is_static() {
+                return None;
+            }
+            hops.push(k);
+        }
+        if base.is(Kind::MethodCallExpression) {
+            if elems.first().is_some_and(|e| !crate::cst::element_arrow_deref(*e, self.source)) {
+                return None;
+            }
+            let no_args = base.field(Field::Arguments).map_or(true, |a| a.elements().next().is_none());
+            let method = base.field(Field::Method).filter(|m| m.is(Kind::Method) && m.elements().next().is_none())?;
+            let invocant = base.field(Field::Invocant)?;
+            if !no_args {
+                return None;
+            }
+            let slot = method.utf8_text(self.source).ok()?.to_string();
+            let receiver = self.object_edge(invocant);
+            return Some(super::StoredRoot { receiver, slot, hops });
+        }
+        // A slot read: the first hop is the slot, through an arrow.
+        let first = *elems.first()?;
+        if !first.is(Kind::HashElementExpression) || !crate::cst::element_arrow_deref(first, self.source) {
+            return None;
+        }
+        let WriteKey::Hash(slot) = hops.remove(0) else { return None };
+        let receiver = self.object_edge(base);
+        Some(super::StoredRoot { receiver, slot, hops })
+    }
+
+    /// A write whose element chain is rooted in a value read out of
+    /// storage other than through a variable: below the slot when the root
+    /// is an accessor's result (`$o->items->{k} = …`), or below a slot read
+    /// off any other expression (`shift->{s}{k} = …`). A write replacing a
+    /// slot outright is the slot write's (`populate_witness_bag`).
+    fn record_write_through_store(
+        &mut self,
+        left: Node<'a>,
+        rhs: Option<Node<'a>>,
+        rhs_slot: Option<i32>,
+        replaces: bool,
+        tail: Option<crate::model::file_analysis::WriteKey>,
+    ) {
+        let Some(root) = self.stored_root(left) else { return };
+        let below: Vec<_> = tail.into_iter().collect();
+        if root.hops.is_empty() && below.is_empty() {
+            return;
+        }
+        let span = node_to_span(left);
+        self.record_stored_write(root, below, rhs, rhs_slot, replaces, span);
+    }
+
+    /// File a write landing `below` the hops of a value read out of
+    /// storage, on the slot.
+    pub(super) fn record_stored_write(
+        &mut self,
+        mut root: super::StoredRoot,
+        below: Vec<crate::model::file_analysis::WriteKey>,
+        value: Option<Node<'a>>,
+        rhs_slot: Option<i32>,
+        replaces: bool,
+        span: Span,
+    ) {
+        root.hops.extend(below);
+        let value = value.map(|v| crate::model::witnesses::WrittenValue {
+            expr: crate::model::witnesses::WitnessAttachment::Expr(node_to_span(v)),
+            slot: rhs_slot,
+        });
+        let ext = crate::model::witnesses::KeyExtension { hops: std::mem::take(&mut root.hops), value, replaces };
+        self.stored_writes.push(super::StoredWrite { root, ext, span });
     }
 
     /// What one element hop writes: a static hash key or index, or a

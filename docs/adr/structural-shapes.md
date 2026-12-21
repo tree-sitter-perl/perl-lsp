@@ -229,6 +229,23 @@ diagnostic fires on it. A nested shape read out of the open one is
 opened at that read. The rule and its list half are in
 `sequence-types.md` §Reads.
 
+### A write through a value read out of storage lands on the slot
+
+A `has` getter returns what its slot holds (`ReturnExpr::StoredDefault`
+over `Member` Holds), and the default is one arm of the slot beside every
+write to it, so `$self->items` and `$self->{items}` read one value. A
+write through a value read out of an object lands on the slot it came
+from: through an accessor's result (`push @{ $self->items }, $x`,
+`$self->conf->{k} = …`), through a slot read off any expression
+(`shift->{s}{k} = …`), and through a scalar declared holding either and
+never reassigned (`my $h = $self->{s}; $h->{k} = …`). The build knows the
+value was read out of storage (`Builder::stored_root`) and files the
+write on the slot's `SlotWrites` as an `Extends` delta with the object as
+its receiver; the slot's read takes it when the object is the slot's
+class, as it takes a nested write. An accessor's slot is the accessor's
+name (`TODO(accessor-result-writes)`). Reads stay open: the writes type
+more, they close nothing (`TODO(closed-stored-reads)`).
+
 ### The whole-story gate is one clause, naming its modeled replacement
 
 `FileAnalysis::closed_shape_is_whole_story(var)` = a lexical, not
