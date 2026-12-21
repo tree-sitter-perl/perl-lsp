@@ -1872,6 +1872,23 @@ sub f {
 }
 
 #[test]
+fn d6_a_topic_loop_binds_each_pass_afresh() {
+    // `for (@xs)` binds `$_` on every pass: what a use before the loop said
+    // of `$_` holds nothing inside it.
+    let src = r#"
+package Main;
+sub f {
+    my ($rows, $frames) = @_;
+    my $x = $_->[1];
+    for (@$frames) { $_->{seen} = 1 }
+    return $x;
+}
+1;
+"#;
+    assert!(deref_shape_diags(src).is_empty(), "{:?}", deref_shape_diags(src));
+}
+
+#[test]
 fn d6_a_use_its_own_statement_rebinds_holds_nothing_past_it() {
     // The use reads `$item` as an array, and the statement then rebinds it
     // to a hash: past the statement `$item` is what the rebind wrote. Under
