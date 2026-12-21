@@ -249,12 +249,6 @@ impl ModuleIndex {
         if !cached.analysis.symbols_are_evicted() {
             return true;
         }
-        static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *DISABLED
-            .get_or_init(|| std::env::var_os("PERL_LSP_NO_MEMBER_PREFILTER").is_some())
-        {
-            return true;
-        }
         let rows = self.memo_row_probe(
             &cached.path,
             super::registration::RowProbe::SymName(name.to_string()),
@@ -346,7 +340,7 @@ impl ModuleIndex {
             gates: if cached.analysis.plugin.gated_emissions.is_empty() {
                 Vec::new()
             } else {
-                self.bag_copy_for(cached, |fa| fa.gates_read_the_bag()).gate_verdicts(Some(self))
+                self.settled_gates(cached, generation)
             },
             receivers: match (settle, cached.analysis.plugin.receiver_owners.is_empty()) {
                 (false, _) => None,
@@ -380,6 +374,15 @@ impl ModuleIndex {
         self.gated_view(cached, view, settle)
     }
 
+    /// `cached`'s gate verdicts at `generation`, settled once per index
+    /// epoch like its receivers: deciding a gate types its receiver, a
+    /// cross-file query, and every view of the file reads the verdicts.
+    fn settled_gates(&self, cached: &Arc<CachedModule>, generation: u64) -> Vec<crate::model::file_analysis::GateVerdict> {
+        self.gated_views.gates.get_or_settle(&cached.path, generation, || self.enrichment_epoch(), || {
+            self.bag_copy_for(cached, |fa| fa.gates_read_the_bag()).gate_verdicts(Some(self))
+        })
+    }
+
     /// `cached` as a decide that reads the bag needs it (`reads_bag`): a
     /// stripped copy would answer "untyped", so such a decide reads the
     /// whole one.
@@ -396,7 +399,7 @@ impl ModuleIndex {
     fn view_verdicts_of(&self, cached: &Arc<CachedModule>) -> crate::model::file_analysis::ViewVerdicts {
         let generation = self.registration_gen_of(&cached.path);
         crate::model::file_analysis::ViewVerdicts {
-            gates: self.bag_copy_for(cached, |fa| fa.gates_read_the_bag()).gate_verdicts(Some(self)),
+            gates: self.settled_gates(cached, generation),
             receivers: Some(self.gated_views.receivers.get_or_settle(&cached.path, generation, || self.enrichment_epoch(), || {
                 self.bag_copy_for(cached, |_| true).receiver_owner_classes(Some(self))
             })),
@@ -564,12 +567,6 @@ impl CrossFileLookup for ModuleIndex {
         if !cached.analysis.symbols_are_evicted() {
             return true;
         }
-        static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *DISABLED
-            .get_or_init(|| std::env::var_os("PERL_LSP_NO_MEMBER_PREFILTER").is_some())
-        {
-            return true;
-        }
         let rows = self.memo_row_probe(
             &cached.path,
             super::registration::RowProbe::Member {
@@ -602,12 +599,6 @@ impl CrossFileLookup for ModuleIndex {
         // copy registered AFTER its chunk commit is provably no fresher
         // than its rows. Whole and RowsOnly (@INC-tier) copies fail open.
         if !cached.analysis.symbols_are_evicted() {
-            return true;
-        }
-        static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *DISABLED
-            .get_or_init(|| std::env::var_os("PERL_LSP_NO_CONSULT_PREFILTER").is_some())
-        {
             return true;
         }
         let path = cached.path.to_string_lossy();
@@ -1014,13 +1005,10 @@ mod member_prefilter_tests {
 }
 
 impl ModuleIndex {
-    /// The row lane, unless `PERL_LSP_NO_STORED_EQUATIONS` is set. Every
-    /// tier keeps rows: a row is stamped with its file's sealed bag
-    /// (`FileAnalysis::equations_stamp`), which any edit to the file moves.
+    /// The row lane. Every tier keeps rows: a row is stamped with its
+    /// file's sealed bag (`FileAnalysis::equations_stamp`), which any edit
+    /// to the file moves.
     fn stored_rows_for(&self) -> Option<std::sync::Arc<crate::index::stored_rows::StoredRows>> {
-        if crate::index::stored_rows::stored_equations_off() {
-            return None;
-        }
         self.stored_rows_ref()
     }
 }

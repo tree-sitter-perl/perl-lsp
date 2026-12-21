@@ -651,7 +651,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("index/module_index/lookup.rs", 1, "(c) packs and the plugin API's declarations: loader shapes"),
         ("index/module_index/mod.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
         ("index/module_index/queries.rs", 1, "(a) receivers and dispatch: a cached sub return"),
-        ("index/module_resolver/thread.rs", 4, "(a) receivers and dispatch: descent asks for the classes subs return"),
+        ("index/module_resolver/thread.rs", 2, "(a) receivers and dispatch: descent asks for the classes a gated emission names"),
         ("index/resolve/definitions.rs", 1, "(a) receivers and dispatch: goto-def dispatch on a parametric receiver"),
         ("index/resolve/hierarchy.rs", 1, "(a) receivers and dispatch"),
         ("index/resolve/imports.rs", 1, "a `→ T` label built inside the candidate list: presentation, inline"),
@@ -677,7 +677,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/recursion.rs", 5, "the engine's aliases for the solver's recursion types: go with the alias at layer 6"),
         ("model/file_analysis/solver_rules.rs", 18, "the typed bridge: deleted at layer 6 (the engine-kind rules)"),
         ("model/file_analysis/type_hints.rs", 2, "(a) receivers and dispatch: the inlay probe builds a branded receiver"),
-        ("model/surface.rs", 11, "the stored form: layer 6"),
+        ("model/surface.rs", 10, "the stored form: layer 6"),
         ("model/witnesses/index_reads.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
         ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mod.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
@@ -1487,6 +1487,139 @@ fn verb_readiness_policies_are_enumerated() {
     );
 }
 
+/// What an environment variable may steer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum EnvRole {
+    /// How much work runs: a fuel, a time budget, a watchdog bound.
+    Budget,
+    /// How much a cache or queue holds.
+    Cap,
+    /// Timing, counters, traces, debug prints and dump files: output only.
+    Instrument,
+    /// Where inputs live or how the host is set up (`$HOME`, `$CC`, the
+    /// plugin directory, the test runner).
+    Host,
+    /// Kept by PR 805 for Veesh to rule on; each picks behaviour, not amount.
+    PendingRuling,
+}
+
+/// No switch takes the binary off its production path (CLAUDE.md): an env
+/// variable may change how much work runs, or what is reported about it,
+/// never which code runs. A new read fails here until it is added with the
+/// role it plays, and a read that goes away fails until its row does, so a
+/// kill switch cannot arrive as a one-line `env::var` nobody looks at.
+///
+/// The name must be a literal at the read: a helper that takes the name as a
+/// string would hide its callers' names from this list, so it takes a closed
+/// enum instead (`json_sink::Sink`) and matches each variant to a literal.
+#[test]
+fn env_reads_are_knobs_not_switches() {
+    use EnvRole::*;
+    const ALLOW: &[(&str, EnvRole, &str)] = &[
+        ("PERL_LSP_RESOLVE_FUEL", Budget, "steps one query may take"),
+        ("PERL_LSP_RESOLVE_BUDGET_MILLISECONDS", Budget, "wall time one query may take"),
+        ("PERL_LSP_QUERY_WORK", Budget, "the CLI's query work budget"),
+        ("PERL_LSP_QUERY_BYTES", Budget, "the CLI's query byte budget"),
+        ("PERL_LSP_MAX_RSS_MB", Budget, "watchdog bound"),
+        ("PERL_LSP_MAX_SECONDS", Budget, "watchdog bound"),
+        ("PERL_LSP_RHAI_MAX_OPS", Budget, "operations one plugin call may take"),
+        ("PERL_LSP_ENRICH_DEPTH", Budget, "depth at which a new enriched copy is built"),
+        ("PERL_LSP_BENCH_ITERS", Budget, "how many times the bench verb re-analyzes"),
+        ("PERL_LSP_MAX_CACHE_MB", Cap, "server cache cap"),
+        ("PERL_LSP_SWEEP_INFLIGHT_SOURCE_MB", Cap, "sweep's in-flight source bytes"),
+        ("PERL_LSP_GATHER_CACHE_MB", Cap, "C/C++ gather cache"),
+        ("PERL_LSP_WRITE_QUEUE_DEPTH", Cap, "persist writer queue"),
+        ("PERL_LSP_BAG_CACHE_MB", Cap, "rehydration LRU; set, it pins the cap"),
+        ("PERL_LSP_SWEEP_PROBE_MEMO_ENTRIES", Cap, "sweep probe memo"),
+        ("PERL_LSP_SWEEP_PROVIDER_CACHE_MB", Cap, "sweep provider cache"),
+        ("PERL_LSP_ENRICHED_CAP", Cap, "enrichment overlay entries"),
+        ("PERL_LSP_ENRICHED_MB", Cap, "enrichment overlay bytes"),
+        ("PERL_LSP_TIMINGS", Instrument, "per-module build timings"),
+        ("PERL_LSP_PLUGIN_STATS", Instrument, "plugin counters"),
+        ("PERL_LSP_PHASE_TIMING", Instrument, "per-phase timing"),
+        ("PERL_LSP_TRACE_FILE", Instrument, "trace output file"),
+        ("PERL_LSP_STALL_WARN_SECONDS", Instrument, "when a stall warning prints"),
+        ("PERL_LSP_QUAL_DUMP", Instrument, "dump file"),
+        ("PERL_LSP_BUDGET_TRACE", Instrument, "budget trace file"),
+        ("PERL_LSP_GHOST_STATS", Instrument, "counters"),
+        ("PERL_LSP_GHOST_REEMIT_MILLISECONDS", Instrument, "how often counters re-print"),
+        ("PERL_LSP_PROBES", Instrument, "probe counters"),
+        ("PERL_LSP_GHOST_TRACE", Instrument, "counter trace"),
+        ("PERL_LSP_GHOST_JSON", Instrument, "counter sink file"),
+        ("PERL_LSP_GHOST_JSON_DIR", Instrument, "counter sink directory"),
+        ("PERL_LSP_TIMINGS_JSON", Instrument, "timings sink file"),
+        ("PERL_LSP_TIMINGS_JSON_DIR", Instrument, "timings sink directory"),
+        ("PERL_LSP_HEAP_JSON", Instrument, "heap composition file"),
+        ("PERL_LSP_HEAP_JSON_DIR", Instrument, "heap composition directory"),
+        ("PERL_LSP_HEAP_DUMP", Instrument, "heap composition print"),
+        ("PERL_LSP_MEM_REPORT", Instrument, "cache size print"),
+        ("PERL_LSP_BENCH", Instrument, "per-module landing times"),
+        ("PERL_LSP_EQUIV_DUMP_DIR", Instrument, "equivalence dump directory"),
+        ("PERL_LSP_SKEL_DUMP_DIR", Instrument, "skeleton dump directory"),
+        ("PERL_LSP_SALVAGE_DEBUG", Instrument, "debug print"),
+        ("PERL_LSP_SALVAGE_DUMP", Instrument, "dump file"),
+        ("PERL_LSP_REFS_DEBUG", Instrument, "debug print"),
+        ("PERL_LSP_REHYDRATE_TRACE", Instrument, "rehydration trace"),
+        ("PERL_LSP_REHYDRATE_TRACE_EVERY", Instrument, "rehydration trace interval"),
+        ("PERL_LSP_PLUGIN_DIR", Host, "where extra plugins live"),
+        ("HOME", Host, "cache directory"),
+        ("XDG_CACHE_HOME", Host, "cache directory"),
+        ("PATH", Host, "compiler discovery"),
+        ("CC", Host, "compiler discovery"),
+        ("CXX", Host, "compiler discovery"),
+        ("NEXTEST_EXECUTION_MODE", Host, "refuses to run tests outside nextest"),
+        ("PERL_LSP_EQUIV_ASK_ORDER", PendingRuling, "reverses the order --equiv-dump asks in"),
+        ("PERL_LSP_RENAME_SCOPE", PendingRuling, "picks the CLI rename scope"),
+        ("PERL_LSP_STRICT_RESIDENCY", PendingRuling, "turns the residency tripwire into a hard error"),
+        ("PERL_LSP_SQLITE_SYNC", PendingRuling, "picks SQLite's synchronous mode"),
+        ("PERL_LSP_LONG_LIVED", PendingRuling, "picks the long-lived index policy"),
+    ];
+
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut seen: HashMap<String, Vec<String>> = HashMap::new();
+    let mut out = Vec::new();
+    for (path, _, _) in source_files() {
+        let raw = fs::read_to_string(&path).expect("read source");
+        let code = without_test_modules(&code_only(&raw));
+        let rel = path.strip_prefix(&src).expect("under src/").to_string_lossy().to_string();
+        for needle in ["env::var(", "env::var_os("] {
+            let mut from = 0;
+            while let Some(at) = code[from..].find(needle).map(|n| from + n) {
+                from = at + needle.len();
+                // `code_only` keeps byte offsets, so the argument is read raw.
+                let arg = raw[from..].split(')').next().unwrap_or("").trim();
+                let line = raw[..at].lines().count();
+                match arg.strip_prefix('"').and_then(|a| a.strip_suffix('"')) {
+                    Some(name) => seen.entry(name.to_string()).or_default().push(format!("{rel}:{line}")),
+                    None => out.push(format!(
+                        "{rel}:{line} reads env var `{arg}`, which is not a literal name: \
+                         take a closed enum and match each variant to a literal read"
+                    )),
+                }
+            }
+        }
+    }
+
+    let mut keys: Vec<&String> = seen.keys().collect();
+    keys.sort();
+    for key in keys {
+        if !ALLOW.iter().any(|(k, _, _)| k == key) {
+            out.push(format!(
+                "{key} is read at {} and has no row: a budget, cap, instrument or host \
+                 setting gets a row with its role; anything that turns a memo, cut, \
+                 prefilter or lane off, or picks between two paths, is not allowed",
+                seen[key].join(", ")
+            ));
+        }
+    }
+    for (key, _, _) in ALLOW {
+        if !seen.contains_key(*key) {
+            out.push(format!("{key} has a row but nothing reads it: drop the row"));
+        }
+    }
+    assert!(out.is_empty(), "env reads drifted from the allowlist:\n{}", out.join("\n"));
+}
+
 /// A time-valued tunable must say its unit in its name.
 ///
 /// `BENCH_REQ_TIMEOUT` held seconds while `PERL_LSP_RESOLVE_BUDGET_MS` held
@@ -2173,7 +2306,6 @@ fn rendered_strings_are_not_reparsed() {
         ("model/conventions.rs", 6, "source text: a name split on its language's declared separator, class-token segments, Perl method tokens, a `use VERSION` number, and an iteration document's comments and `key=N` words"),
         ("solver/value/join.rs", 1, "canonical_template_spelling — a C++ instance as written in source"),
         ("model/file_analysis/use_map.rs", 2, "a WRITTEN spelling's leaf and its qualifier's head segment"),
-        ("model/witnesses/safe_cuts.rs", 1, "the `PERL_LSP_SAFE_CUTS` list as the user typed it"),
         ("lsp/cli/positions.rs", 1, "a `file:line:col` CLI argument: what the user typed, not what we rendered"),
         ("lsp/cursor_context.rs", 1, "Perl source text at the cursor, split on Perl's own separator"),
         ("lsp/symbols/links.rs", 2, "POD link text and a module path as the source wrote them"),

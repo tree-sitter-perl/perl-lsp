@@ -758,20 +758,9 @@ pub fn reuse(node: Option<&Arc<CostNode>>) {
     take(node, true);
 }
 
-/// `PERL_LSP_BUDGET_COLD=1`: every query walks cold — a shared answer is
-/// taken only when this query made it — so its meter reads what a hit on
-/// its answers is meant to charge. The check of the charging, not a mode.
-fn cold() -> bool {
-    static COLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *COLD.get_or_init(|| std::env::var_os("PERL_LSP_BUDGET_COLD").is_some())
-}
-
 fn take(node: Option<&Arc<CostNode>>, forced: bool) -> bool {
     if !metering() {
         return true;
-    }
-    if cold() {
-        return take_exact(node, forced);
     }
     let Some(node) = node else { return true };
     take_bounded(node, forced).unwrap_or_else(|| take_exact(Some(node), forced))
@@ -811,9 +800,6 @@ fn take_bounded(node: &Arc<CostNode>, forced: bool) -> Option<bool> {
 fn take_exact(node: Option<&Arc<CostNode>>, forced: bool) -> bool {
     settle();
     super::ghost_stats::count("budget.meter.exact");
-    if !forced && cold() && !node.is_some_and(|n| LEDGER.with(|l| l.borrow().paid.holds(n))) {
-        return false;
-    }
     let Some(node) = node else { return true };
     let (cost, counted) = LEDGER.with(|l| l.borrow().paid.unpaid(node));
     if !forced && !affords(cost) {

@@ -2691,10 +2691,7 @@ fn constructor_slot_write_through_an_inherited_new_types_the_read() {
 /// chases each.
 #[test]
 fn reads_of_a_filed_key_resolve_its_writes_once() {
-    use crate::model::witnesses::{fold_memo_equiv_enabled, live_window_equiv_enabled, materialize_reads};
-    if live_window_equiv_enabled() || fold_memo_equiv_enabled() {
-        return;
-    }
+    use crate::model::witnesses::materialize_reads;
     let cost = |classes: usize| {
         let mut src = String::new();
         for i in 0..classes {

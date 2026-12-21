@@ -4,14 +4,6 @@
 
 use super::*;
 
-/// `PERL_LSP_MEMBER_PREFILTER_EQUIV`: run every candidate scan the member
-/// pre-filter would skip and score the agreement. Costs strictly more than
-/// not filtering, by design — a measurement mode, not a safety net.
-fn member_prefilter_equiv() -> bool {
-    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var("PERL_LSP_MEMBER_PREFILTER_EQUIV").is_ok())
-}
-
 /// The REAL parent edges: the file's own `PackageFacts::parents` ∪
 /// cross-file `parents_cached`. One of `parents_of`'s two component
 /// spellers — the graph's `EdgeKind::Inherits` derivation reads this
@@ -689,17 +681,14 @@ impl FileAnalysis {
                 // Rows-backed pre-filter (`docs/prompt-relational-iteration.md`):
                 // skip the rehydrate when the row store PROVES this candidate
                 // declares nothing named `method_name` under `cls`. Fail-open
-                // everywhere the store cannot speak; the equiv switch runs the
-                // skipped scan anyway and screams on divergence.
+                // everywhere the store cannot speak.
                 // The rows carry names, not roles: a by-role ask reads the
                 // candidate's symbols.
                 let may_declare = widened
                     || member.name().is_none_or(|n| idx.candidate_may_declare(&cached, n, declared));
                 if !may_declare {
                     crate::util::ghost_stats::count("mroc.candidate_prefiltered");
-                    if !member_prefilter_equiv() {
-                        continue;
-                    }
+                    continue;
                 }
                 // Class-scoped, not file-scoped: a pack file holds MANY
                 // classes, so "some sub of this name exists in cls's file"
@@ -744,23 +733,6 @@ impl FileAnalysis {
                 } else {
                     "mroc.candidate_wasted"
                 });
-                if !may_declare {
-                    // PERL_LSP_MEMBER_PREFILTER_EQUIV: the skipped scan ran —
-                    // score the verdict the gate would have acted on.
-                    crate::util::ghost_stats::count(if has_member {
-                        "memberprefilter.break"
-                    } else {
-                        "memberprefilter.agreed"
-                    });
-                    if has_member {
-                        log::warn!(
-                            "member prefilter equiv: rows said {cls}::{member:?} \
-                             absent in {:?} but the decode found it — the shred \
-                             missed a symbol-minting path",
-                            cached.path
-                        );
-                    }
-                }
                 if let Some(sym) = found {
                     return Some(MethodResolution::CrossFile { class: cand_cls, member: sym.name.clone(), def_module: None, widened, flags: sym.flags });
                 }

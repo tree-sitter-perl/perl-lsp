@@ -821,16 +821,6 @@ fn shared(
     let slot = match key_owners_lookup(idx, &question) {
         KeyOwnersLookup::Hit(entry) if chase.clear_of(&entry.visits, base) => {
             crate::util::ghost_stats::count("key_owners.memo.hit");
-            if crate::model::witnesses::fold_memo_equiv_enabled() {
-                let fresh = crate::model::witnesses::without_fold_memo(|| walk(&mut chase.clone()));
-                let agree = fresh == entry.owners;
-                crate::util::ghost_stats::count(if agree { "key_owners.memo.equiv.agree" } else { "key_owners.memo.equiv.differ" });
-                if !agree {
-                    log::error!("key-owner memo: {} answered {:?}, a fresh walk {:?}", question_name(&question), entry.owners, fresh);
-                    #[cfg(test)]
-                    panic!("key-owner memo: a remembered answer differs from a fresh walk");
-                }
-            }
             chase.visits.extend(entry.visits.iter().map(|v| match v {
                 Visit::Return { owner, depth } => Visit::Return { owner: owner.clone(), depth: base + depth },
                 other => other.clone(),
@@ -877,16 +867,6 @@ impl FileAnalysis {
     pub(crate) fn content_generation(&self) -> Option<Content> {
         let g = (self.witnesses.generation(), self.refs.generation(), self.symbols.generation());
         (g.0 != 0 && g.1 != 0 && g.2 != 0).then_some(g)
-    }
-}
-
-fn question_name(q: &KeyOwnersQuestion) -> String {
-    match q {
-        KeyOwnersQuestion::Returned { file, sub } => format!("returned keys of sub {} in {}", sub.0, file.display()),
-        KeyOwnersQuestion::Written { file, owner, key } => format!("{owner:?}'s `{key}` written in {}", file.display()),
-        KeyOwnersQuestion::ReturnedHere { content, sub } => format!("returned keys of sub {} in content {content:?}", sub.0),
-        KeyOwnersQuestion::WrittenHere { content, owner, key } => format!("{owner:?}'s `{key}` written in content {content:?}"),
-        KeyOwnersQuestion::ValueHere { content, value, .. } => format!("the value at {value:?} in content {content:?}"),
     }
 }
 

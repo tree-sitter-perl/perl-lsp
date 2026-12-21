@@ -23,7 +23,7 @@ use super::*;
 /// `is_fully_resident`), never adds a flag.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Residency {
-    /// Nothing evicted — open docs, degraded files, `PERL_LSP_NO_EVICT`.
+    /// Nothing evicted — open docs, degraded files.
     Whole,
     /// Witness bag dropped; refs and symbols kept. The @INC tier, whose
     /// copies the MRO existence walks hammer for symbols.
@@ -34,18 +34,17 @@ pub enum Residency {
 }
 
 impl Residency {
-    /// The strip a persisting tier wants: nothing when eviction is off,
-    /// otherwise bag-only until the rows are safely on disk.
+    /// The strip a persisting tier wants: bag-only until the rows are
+    /// safely on disk.
     ///
     /// This is the one place the "rows only once the blob can rehydrate
-    /// them" rule is written. `rows_ok` false with eviction on is exactly
-    /// `RowsOnly` — never the rows-without-bag combination, which the type
-    /// cannot express.
-    pub fn for_strip(eviction_enabled: bool, rows_ok: bool) -> Self {
-        match (eviction_enabled, rows_ok) {
-            (false, _) => Residency::Whole,
-            (true, false) => Residency::RowsOnly,
-            (true, true) => Residency::Skeleton,
+    /// them" rule is written. `rows_ok` false is exactly `RowsOnly` — never
+    /// the rows-without-bag combination, which the type cannot express.
+    pub fn for_strip(rows_ok: bool) -> Self {
+        if rows_ok {
+            Residency::Skeleton
+        } else {
+            Residency::RowsOnly
         }
     }
 }
@@ -796,9 +795,8 @@ impl HeapBreakdown {
 /// WHAT THE NUMBERS MEAN: the composition of the analyses AS HELD at the
 /// call site. Resident index copies are stripped after persist, so on a
 /// default run this reports the stripped residents (small refs/symbols
-/// buckets ARE the finding — eviction working); under `PERL_LSP_NO_EVICT=1`
-/// it reports whole analyses. It is NOT a peak-RSS attribution — pair it
-/// with /usr/bin/time for totals, and say which mode produced it.
+/// buckets ARE the finding — eviction working). It is NOT a peak-RSS
+/// attribution — pair it with /usr/bin/time for totals.
 pub struct HeapJson {
     out: Option<String>,
     agg: HeapBreakdown,
@@ -807,8 +805,7 @@ pub struct HeapJson {
 
 impl HeapJson {
     pub fn new() -> Self {
-        let requested = std::env::var_os("PERL_LSP_HEAP_JSON").is_some()
-            || std::env::var_os("PERL_LSP_HEAP_JSON_DIR").is_some();
+        let requested = crate::util::json_sink::Sink::Heap.requested();
         HeapJson {
             out: requested.then(|| String::from("{\n  \"files\": [")),
             agg: HeapBreakdown::default(),
@@ -847,12 +844,7 @@ impl HeapJson {
             out,
             "}},\n  \"path_intern\": {{\"paths\": {paths}, \"bytes\": {bytes}}}\n}}\n"
         );
-        crate::util::json_sink::write_if_requested_any(
-            "PERL_LSP_HEAP_JSON",
-            "PERL_LSP_HEAP_JSON_DIR",
-            "heap",
-            &out,
-        );
+        crate::util::json_sink::write_if_requested(crate::util::json_sink::Sink::Heap, &out);
     }
 }
 
