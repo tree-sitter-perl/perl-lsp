@@ -866,8 +866,7 @@ fn a_call_counted_as_one_is_read_at_what_it_gives() {
 
 #[test]
 fn an_arrayref_return_does_not_move_the_pairs() {
-    // `[1, 2]` reads as a two-item Sequence, the same type as `(1, 2)`;
-    // one value either way until the type tells them apart.
+    // `[1, 2]` is a reference: one value, however many it holds.
     let src = "\
 package Refs;
 sub new { bless {}, shift }

@@ -16,6 +16,7 @@ pub fn perl_pack() -> LangPack {
         file_identity: crate::model::conventions::PERL_CONVENTIONS.file_identity,
         lattice: crate::model::conventions::PERL_CONVENTIONS.lattice.clone(),
         type_display: |_| None,
+        carrier_display: crate::model::conventions::perl_carriers,
         // The builder stores variable symbols WITH sigil. Nothing to
         // re-attach: def.var captures the whole `(scalar)` node, so the
         // raw text already carries it.

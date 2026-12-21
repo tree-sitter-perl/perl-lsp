@@ -60,8 +60,8 @@ no count, and is a key from where the callee's names begin
 none). A call counted as one is asked at query time what it returns; one
 that gives another count moves the pairs after it, which is almost always
 a bug, and the `list-in-pairs` lint says so where it moves a key the code
-was written with. Every type answers one value until the array-types
-stack tells a list return from a reference (`TODO(list-values)`).
+was written with. A list of values gives its length and a reference one
+value (`InferredType::list_values`, `docs/adr/sequence-types.md` §Reads).
 
 ## A callable's input keys are their own owner
 

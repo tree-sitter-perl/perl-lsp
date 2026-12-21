@@ -1,12 +1,12 @@
 //! PHP's pack.
 
 use crate::build::query_extract::*;
-use crate::model::file_analysis::{join_all, ClassCall, ClassSpelling, ConstructionKey, InferredType, LatticeRules, MemberSpaces, NameSpellings, NamespaceId};
+use crate::model::file_analysis::{join_all, ClassCall, ClassSpelling, ConstructionKey, InferredType, LatticeRules, MemberSpaces, Subsumption, NameSpellings, NamespaceId};
 use std::borrow::Cow;
 
-/// PHP's subsumption rules: none. `bool` is not an `int`, so `bool|int`
-/// is a union a signature spells.
-const PHP_LATTICE: LatticeRules = LatticeRules::new(&[]);
+/// PHP's subsumption rules: a list is a map (one `array`). `bool` is not
+/// an `int`, so `bool|int` is a union a signature spells.
+const PHP_LATTICE: LatticeRules = LatticeRules::new(&[Subsumption::ListIntoMap]);
 
 pub fn php_pack() -> LangPack {
     LangPack {
@@ -40,6 +40,7 @@ pub fn php_pack() -> LangPack {
         file_identity: FileIdentity::Classes,
         lattice: PHP_LATTICE,
         type_display: display_type,
+        carrier_display: display_carrier,
         shape_name: |raw| raw.to_string(),
         // An anonymous class is one class per place it is written: PHP
         // names it `class@anonymous` and where it stands; a closure is
@@ -115,6 +116,17 @@ fn display_type(tag: &str) -> Option<&'static str> {
         "Undef" => Some("null"),
         _ => None,
     }
+}
+
+/// PHP writes a list as `list<int>`, a tuple and a shape as `array{…}`, a
+/// map as `array<string, int>`.
+fn display_carrier(kind: crate::model::conventions::CarrierKind) -> Option<crate::model::conventions::CarrierSpelling> {
+    use crate::model::conventions::{CarrierKind, CarrierSpelling};
+    Some(match kind {
+        CarrierKind::List => CarrierSpelling::new("list<", ">"),
+        CarrierKind::Tuple | CarrierKind::Shape => CarrierSpelling::new("array{", "}"),
+        CarrierKind::Map => CarrierSpelling::keyed("array<", ">"),
+    })
 }
 
 /// A docblock's description: the text before its first tag, the `/** */`

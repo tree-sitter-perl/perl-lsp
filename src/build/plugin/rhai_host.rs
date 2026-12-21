@@ -101,6 +101,7 @@ pub fn make_engine() -> Engine {
         let Ok(t) = from_dynamic::<InferredType>(&inner) else { return Dynamic::UNIT; };
         let lifted = match t {
             InferredType::Optional(_) => t,
+            InferredType::Hopefully(inner) => InferredType::Optional(inner),
             other => InferredType::Optional(Box::new(other)),
         };
         to_dynamic(lifted).unwrap_or(Dynamic::UNIT)

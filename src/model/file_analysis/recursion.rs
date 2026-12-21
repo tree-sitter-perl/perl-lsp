@@ -7,7 +7,7 @@
 //! minimal (no two of its shapes are the same value) and written in one
 //! order, so two values are the same type exactly when they are equal.
 
-use super::types::{join_traced, InferredType, ParametricType, Shared, Held, TypeOrder, UnionArms, Unordered, Widening};
+use super::types::{join_traced, InferredType, KeyRest, ParametricType, Shared, Held, TypeOrder, UnionArms, Unordered, Widening};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -156,9 +156,14 @@ impl Recursion {
     pub(super) fn open(&self) -> InferredType {
         let def = &self.defs[self.root as usize];
         def.map_slots(&mut |s| match s.term() {
-            InferredType::RecVar(i) => {
-                Some(Held::raw(InferredType::Rec(Recursion { defs: self.defs.clone(), root: i.0, names: self.names.clone() })))
-            }
+            InferredType::RecVar(i) => Some(
+                Held::raw(InferredType::Rec(Recursion {
+                    defs: self.defs.clone(),
+                    root: i.0,
+                    names: self.names.clone(),
+                }))
+                .hoped(s.is_hoped()),
+            ),
             _ => None,
         })
         .unwrap_or_else(|| def.clone())
@@ -185,10 +190,18 @@ impl InferredType {
     pub(super) fn for_each_slot<'a>(&'a self, f: &mut dyn FnMut(&'a Held)) {
         use InferredType as T;
         match self {
-            T::HashWithKeys { keys, .. } => keys.iter().filter_map(|(_, v)| v.as_ref()).for_each(|s| f(s)),
-            T::Sequence(elems) => elems.iter().for_each(|s| f(s)),
+            T::HashWithKeys { keys, rest, .. } => {
+                keys.iter().filter_map(|(_, v)| v.as_ref()).for_each(|s| f(s));
+                if let Some(r) = rest {
+                    f(&r.key);
+                    f(&r.value);
+                }
+            }
+            T::Sequence(seq) => seq.slots().iter().for_each(|s| f(s)),
             T::Union(arms) => arms.iter().for_each(|a| a.for_each_slot(f)),
-            T::Optional(t) | T::Open(t) | T::TypeConstraintOf(Some(t)) => t.for_each_slot(f),
+            T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => {
+                t.for_each_slot(f)
+            }
             T::Branded { base, .. } => base.for_each_slot(f),
             T::Parametric(ParametricType::Instance { args, .. }) => args.iter().for_each(|a| a.for_each_slot(f)),
             _ => {}
@@ -204,21 +217,29 @@ impl InferredType {
             new.iter().any(Option::is_some).then(|| ts.iter().zip(new).map(|(t, n)| n.unwrap_or_else(|| t.clone())).collect())
         }
         match self {
-            T::HashWithKeys { keys, open } => {
+            T::HashWithKeys { keys, rest, form } => {
                 let new: Vec<Option<Held>> = keys.iter().map(|(_, v)| v.as_ref().and_then(|s| f(s))).collect();
-                new.iter().any(Option::is_some).then(|| T::HashWithKeys {
+                let new_rest = rest.as_ref().map(|r| (f(&r.key), f(&r.value)));
+                let rest_changed = new_rest.as_ref().is_some_and(|(k, v)| k.is_some() || v.is_some());
+                (rest_changed || new.iter().any(Option::is_some)).then(|| T::HashWithKeys {
                     keys: keys.iter().zip(new).map(|((k, v), n)| (k.clone(), n.or_else(|| v.clone()))).collect(),
-                    open: *open,
+                    rest: rest.as_ref().zip(new_rest).map(|(r, (k, v))| KeyRest {
+                        key: k.unwrap_or_else(|| r.key.clone()),
+                        value: v.unwrap_or_else(|| r.value.clone()),
+                    }),
+                    form: *form,
                 })
             }
-            T::Sequence(elems) => {
+            T::Sequence(seq) => {
+                let elems = seq.slots();
                 let new: Vec<Option<Held>> = elems.iter().map(|s| f(s)).collect();
-                new.iter()
-                    .any(Option::is_some)
-                    .then(|| T::Sequence(elems.iter().zip(new).map(|(s, n)| n.unwrap_or_else(|| s.clone())).collect()))
+                new.iter().any(Option::is_some).then(|| {
+                    T::Sequence(seq.with_slots(elems.iter().zip(new).map(|(s, n)| n.unwrap_or_else(|| s.clone())).collect()))
+                })
             }
             T::Union(arms) => all(arms, f).map(|arms| T::Union(UnionArms(arms))),
             T::Optional(t) => t.map_slots(f).map(|t| T::Optional(Box::new(t))),
+            T::Hopefully(t) => t.map_slots(f).map(|t| T::Hopefully(Box::new(t))),
             T::Open(t) => t.map_slots(f).map(|t| T::Open(Box::new(t))),
             T::TypeConstraintOf(Some(t)) => t.map_slots(f).map(|t| T::TypeConstraintOf(Some(Box::new(t)))),
             T::Branded { base, marks } => {
@@ -276,6 +297,10 @@ impl InferredType {
                 Cow::Owned(t) => Cow::Owned(super::types::join(&t, &InferredType::Unknown, &Unordered)),
                 Cow::Borrowed(_) => Cow::Borrowed(self),
             },
+            InferredType::Hopefully(inner) => match inner.so_far() {
+                Cow::Owned(t) => Cow::Owned(InferredType::hoped(t)),
+                Cow::Borrowed(_) => Cow::Borrowed(self),
+            },
             t => Cow::Borrowed(t),
         }
     }
@@ -291,6 +316,31 @@ impl InferredType {
                 super::types::join_all(&read, order)
             }
             t => Some(t),
+        }
+    }
+
+    /// The passes among the values this may be, each by its name alone:
+    /// what a value grown from [`Self::standing`] still may be. The grown
+    /// shape holds a copy of each pass's answer so far, and a copy says
+    /// nothing of the pass: without the name beside it, the next pass holds
+    /// that copy one level deeper and no two passes agree.
+    pub fn passes_standing(&self) -> Option<InferredType> {
+        let named = |t: &InferredType| match t {
+            InferredType::Pending { pass, .. } => Some(InferredType::pending(*pass, None)),
+            _ => None,
+        };
+        match self {
+            InferredType::Union(arms) => {
+                let mut passes: Vec<InferredType> = arms.iter().filter_map(named).collect();
+                passes.sort();
+                passes.dedup();
+                match passes.len() {
+                    0 => None,
+                    1 => passes.pop(),
+                    _ => Some(InferredType::Union(UnionArms(passes))),
+                }
+            }
+            t => named(t),
         }
     }
 
@@ -324,12 +374,17 @@ impl InferredType {
                     _ => Some(InferredType::Union(UnionArms(rest))),
                 }
             }
-            InferredType::Optional(inner) => {
-                Some(inner.without_pass(pass).map_or(InferredType::Undef, |t| InferredType::Optional(Box::new(t))))
-            }
-            InferredType::Open(inner) => {
-                Some(inner.without_pass(pass).map_or(InferredType::Unknown, |t| InferredType::Open(Box::new(t))))
-            }
+            InferredType::Optional(inner) => Some(
+                inner
+                    .without_pass(pass)
+                    .map_or(InferredType::Undef, |t| InferredType::Optional(Box::new(t))),
+            ),
+            InferredType::Open(inner) => Some(
+                inner
+                    .without_pass(pass)
+                    .map_or(InferredType::Unknown, |t| InferredType::Open(Box::new(t))),
+            ),
+            InferredType::Hopefully(inner) => inner.without_pass(pass).map(InferredType::hoped),
             t => Some(t.clone()),
         }
     }
@@ -341,7 +396,9 @@ impl InferredType {
             match t {
                 InferredType::Pending { so_far, .. } => so_far.is_some(),
                 InferredType::Union(arms) => arms.iter().any(seeded),
-                InferredType::Optional(t) | InferredType::Open(t) => seeded(t),
+                InferredType::Optional(t) | InferredType::Open(t) | InferredType::Hopefully(t) => {
+                    seeded(t)
+                }
                 _ => false,
             }
         }
@@ -358,6 +415,7 @@ impl InferredType {
             }
             InferredType::Optional(t) => InferredType::Optional(Box::new(t.held())),
             InferredType::Open(t) => InferredType::Open(Box::new(t.held())),
+            InferredType::Hopefully(t) => InferredType::Hopefully(Box::new(t.held())),
             t => t,
         }
     }
@@ -433,7 +491,7 @@ fn join_held(x: &Held, y: &Held, order: &dyn TypeOrder, trace: &mut dyn FnMut(&d
             let mut pairs = pairs.borrow_mut();
             let pairs = pairs.as_mut().expect("skeletons are joined by the graph that made them");
             pairs.push((a, b));
-            placeholder(PAIR | (pairs.len() as u32 - 1))
+            placeholder(PAIR | (pairs.len() as u32 - 1)).hoped(x.is_hoped() || y.is_hoped())
         });
     }
     if matches!(x.term(), InferredType::Rec(_)) || matches!(y.term(), InferredType::Rec(_)) {
@@ -442,7 +500,8 @@ fn join_held(x: &Held, y: &Held, order: &dyn TypeOrder, trace: &mut dyn FnMut(&d
         let joined = g.join_node(vec![a, b]);
         let settled = g.settle(&[joined]);
         let class = settled.class[joined];
-        return Held::raw(Readback::new(&g, &settled).term(class));
+        return Held::raw(Readback::new(&g, &settled).term(class))
+            .hoped(x.is_hoped() || y.is_hoped());
     }
     Held::new(join_traced(&x.open(), &y.open(), order, trace))
 }
@@ -688,7 +747,10 @@ impl<'o, 't> Graph<'o, 't> {
             T::Pending { pass, so_far } => {
                 self.env.contains_key(pass) || so_far.as_deref().is_some_and(|t| self.is_recursive(t))
             }
-            T::HashWithKeys { keys, .. } => {
+            T::HashWithKeys { keys, rest, .. } => {
+                if rest.as_ref().is_some_and(|r| self.is_recursive(r.key.term()) || self.is_recursive(r.value.term())) {
+                    return true;
+                }
                 if let Some(&known) = self.recursive.get(&keys.addr()) {
                     return known;
                 }
@@ -696,7 +758,8 @@ impl<'o, 't> Graph<'o, 't> {
                 self.recursive.insert(keys.addr(), found);
                 found
             }
-            T::Sequence(elems) => {
+            T::Sequence(seq) => {
+                let elems = seq.slots();
                 if let Some(&known) = self.recursive.get(&elems.addr()) {
                     return known;
                 }
@@ -705,7 +768,9 @@ impl<'o, 't> Graph<'o, 't> {
                 found
             }
             T::Union(arms) => arms.iter().any(|t| self.is_recursive(t)),
-            T::Optional(t) | T::Open(t) | T::TypeConstraintOf(Some(t)) => self.is_recursive(t),
+            T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => {
+                self.is_recursive(t)
+            }
             T::Branded { base, .. } => self.is_recursive(base),
             T::Parametric(ParametricType::Instance { args, .. }) => args.iter().any(|t| self.is_recursive(t)),
             _ => false,
@@ -733,9 +798,18 @@ impl<'o, 't> Graph<'o, 't> {
                     _ => Some(T::Union(UnionArms(rest))),
                 }
             }
-            T::Optional(t) => Some(self.without_closing(t, through).map_or(T::Undef, |t| T::Optional(Box::new(t)))),
-            T::Open(t) => Some(self.without_closing(t, through).map_or(T::Unknown, |t| T::Open(Box::new(t)))),
-            T::Branded { base, marks } => self.without_closing(base, through).map(|b| InferredType::branded(b, marks.clone())),
+            T::Optional(t) => Some(
+                self.without_closing(t, through)
+                    .map_or(T::Undef, |t| T::Optional(Box::new(t))),
+            ),
+            T::Open(t) => Some(
+                self.without_closing(t, through)
+                    .map_or(T::Unknown, |t| T::Open(Box::new(t))),
+            ),
+            T::Hopefully(t) => self.without_closing(t, through).map(InferredType::hoped),
+            T::Branded { base, marks } => self
+                .without_closing(base, through)
+                .map(|b| InferredType::branded(b, marks.clone())),
             t => Some(t.clone()),
         }
     }
@@ -745,7 +819,7 @@ impl<'o, 't> Graph<'o, 't> {
         match v {
             T::Pending { pass, .. } => self.env.contains_key(pass),
             T::Union(arms) => arms.iter().any(|a| self.closes_in_head(a)),
-            T::Optional(t) | T::Open(t) => self.closes_in_head(t),
+            T::Optional(t) | T::Open(t) | T::Hopefully(t) => self.closes_in_head(t),
             T::Branded { base, .. } => self.closes_in_head(base),
             _ => false,
         }
@@ -753,7 +827,10 @@ impl<'o, 't> Graph<'o, 't> {
 
     /// `v` with each slot a placeholder for the node it leads to.
     fn skeleton(&mut self, v: &InferredType, ctx: Option<&Shared<InferredType>>) -> InferredType {
-        v.map_slots(&mut |s| Some(placeholder(NODE | self.term_node(s.term(), ctx) as u32))).unwrap_or_else(|| v.clone())
+        v.map_slots(&mut |s| {
+            Some(placeholder(NODE | self.term_node(s.term(), ctx) as u32).hoped(s.is_hoped()))
+        })
+        .unwrap_or_else(|| v.clone())
     }
 
     /// The skeleton of a node already expanded; an atom's is made here,
@@ -786,7 +863,7 @@ impl<'o, 't> Graph<'o, 't> {
                 Some(p) if p & PAIR == PAIR => {
                     let mut of = Vec::new();
                     members(p, &pairs, &mut of);
-                    Some(placeholder(NODE | self.join_node(of) as u32))
+                    Some(placeholder(NODE | self.join_node(of) as u32).hoped(s.is_hoped()))
                 }
                 _ => None,
             })
@@ -896,7 +973,11 @@ impl<'o, 't> Graph<'o, 't> {
             let skel = self.nodes[id].skel.as_ref().expect("expanded");
             let label = match self.nodes[id].atom {
                 true => skel.clone(),
-                false => skel.map_slots(&mut |_| Some(blank.clone())).unwrap_or_else(|| skel.clone()),
+                // A slot's mark is part of its head: two shapes that differ
+                // only in which slots are hoped for are two shapes.
+                false => skel
+                    .map_slots(&mut |s| Some(blank.clone().hoped(s.is_hoped())))
+                    .unwrap_or_else(|| skel.clone()),
             };
             let next = labels.len() as u32;
             class[id] = *labels.entry(label).or_insert(next);
@@ -1028,7 +1109,14 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
             placeholder_of(s)?;
             let kid = *kids.next().expect("a kid per slot");
             // A pass that answered nothing: a slot nothing types.
-            Some(Held::raw(Some(hold(self, kid)).filter(|t| *t != nothing()).unwrap_or(InferredType::Unknown)))
+            Some(
+                Held::raw(
+                    Some(hold(self, kid))
+                        .filter(|t| *t != nothing())
+                        .unwrap_or(InferredType::Unknown),
+                )
+                .hoped(s.is_hoped()),
+            )
         });
         tidy(filled.unwrap_or_else(|| skel.clone()))
     }
@@ -1149,6 +1237,7 @@ fn tidy(t: InferredType) -> InferredType {
         }
         T::Optional(t) => T::Optional(Box::new(tidy(*t))),
         T::Open(t) => T::Open(Box::new(tidy(*t))),
+        T::Hopefully(t) => T::Hopefully(Box::new(tidy(*t))),
         t => t,
     }
 }

@@ -8,7 +8,7 @@
 //! shape per write, which is N² keys for N writes to one hash.
 
 use super::*;
-use crate::model::file_analysis::{Held, KeyWrite, WriteKey};
+use crate::model::file_analysis::{Held, KeyRest, KeyWrite, ListForm, Seq, WriteKey};
 
 /// Push one `Extend` delta per `KeyWrite`, on the writes beside the place
 /// it goes through (`PlaceWrites`). For each:
@@ -118,20 +118,20 @@ pub(super) fn extend_in_place(
 ) -> bool {
     let Some((first, rest)) = hops.split_first() else { return false };
     match shape {
-        InferredType::HashWithKeys { keys, open } => {
-            let WriteKey::Hash(k) = first else { return open_shape(open) };
+        InferredType::HashWithKeys { keys, rest: key_rest, .. } => {
+            let WriteKey::Hash(k) = first else { return open_shape(key_rest) };
             let Some(i) = keys.iter().position(|(name, _)| name == k) else {
                 if widen {
-                    return open_shape(open);
+                    return open_shape(key_rest);
                 }
                 // An open shape may already hold the key, so what lies below
                 // it is not just this write's path.
-                keys.to_mut().push((k.to_string(), vivify(rest, vtype, *open).map(Held::new)));
+                keys.to_mut().push((k.to_string(), vivify(rest, vtype, key_rest.is_some()).map(Held::new)));
                 return true;
             };
             if rest.is_empty() {
                 if widen {
-                    return open_shape(open);
+                    return open_shape(key_rest);
                 }
                 if (vtype.is_none() && !replaces) || keys[i].1.as_ref().map(|held| held.open()).as_deref() == vtype {
                     return false;
@@ -151,7 +151,13 @@ pub(super) fn extend_in_place(
         // appending at exactly `len`. A write past `len` leaves holes, so the
         // tuple degrades to `ArrayRef`. A tuple has no open flag to widen
         // into, so a conditional or dynamic write changes nothing.
-        InferredType::Sequence(elems) => {
+        InferredType::Sequence(seq) => {
+            // A write into a rest is the writes layer's; a tuple's own slots
+            // move only while its length is exact.
+            if !seq.is_exact() {
+                return false;
+            }
+            let elems = seq.slots_mut();
             let WriteKey::Index(i) = first else { return false };
             if widen || *i < 0 {
                 return false;
@@ -189,8 +195,13 @@ pub(super) fn extend_in_place(
     }
 }
 
-fn open_shape(open: &mut bool) -> bool {
-    !std::mem::replace(open, true)
+/// Give a shape a rest nothing types, if it has none.
+fn open_shape(rest: &mut Option<KeyRest>) -> bool {
+    if rest.is_some() {
+        return false;
+    }
+    *rest = Some(KeyRest::unknown());
+    true
 }
 
 /// The value a write autovivifies below a missing key, as Perl does: a
@@ -209,14 +220,20 @@ pub(super) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
     match first {
         WriteKey::Hash(k) => Some(InferredType::HashWithKeys {
             keys: SharedKeys::new(vec![(k.clone(), vivify(rest, vtype, open).map(Held::new))]),
-            open,
+            rest: open.then(KeyRest::unknown),
+            form: ListForm::Ref,
         }),
-        WriteKey::Index(0) => {
-            Some(InferredType::Sequence(vec![vivify(rest, vtype, open).unwrap_or(InferredType::Unknown)].into()))
-        }
+        WriteKey::Index(0) => Some(InferredType::Sequence(Seq::tuple(
+            vec![vivify(rest, vtype, open).unwrap_or(InferredType::Unknown)].into(),
+            ListForm::Ref,
+        ))),
         WriteKey::Index(i) if *i > 0 => Some(InferredType::ArrayRef),
         // A computed key still names the container it writes into.
-        WriteKey::AnyKey => Some(InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), open: true }),
+        WriteKey::AnyKey => Some(InferredType::HashWithKeys {
+            keys: SharedKeys::new(Vec::new()),
+            rest: Some(KeyRest::unknown()),
+            form: ListForm::Ref,
+        }),
         WriteKey::AnyIndex => Some(InferredType::ArrayRef),
         WriteKey::Index(_) | WriteKey::Unknown => None,
     }

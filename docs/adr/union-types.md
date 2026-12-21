@@ -110,8 +110,10 @@ where it is decided.
 `UnionArms`' field is private; `join` is the only constructor. Its arms:
 
 - are two or more, sorted by the derived `Ord`, deduped;
-- hold no union, `Optional`, `Undef` or `Unknown` (`A|B|undef` is spelled
-  `Optional(Union[A, B])`, so `optional-types.md` holds unchanged);
+- hold no union, `Optional`, `Hopefully`, `Undef` or `Unknown`
+  (`A|B|undef` is spelled `Optional(Union[A, B])`, so `optional-types.md`
+  holds unchanged; a union of slots not proven present is
+  `Hopefully(Union[A, B])`);
 - never hold a class beside one of its ancestors;
 - are at most `UNION_WIDTH_CAP` (4).
 
@@ -124,7 +126,8 @@ type). Keyed-hash merges sort their keys for the same reason.
 ## Widening
 
 Past the cap, the class arms collapse to their one least common class
-(`TypeOrder::common_class`); if there is none, or several (multiple
+(`TypeOrder::common_class`), and the sequence arms of one list form merge
+structurally into one (`sequence-types.md`); if there is none, or several (multiple
 inheritance — the answer must not depend on which parent a walk reached
 first), or the union is still too wide, the join is `Unknown`. Because
 the class order is fixed while the arms grow, widening early and adding

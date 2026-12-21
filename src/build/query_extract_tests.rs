@@ -713,10 +713,10 @@ fn r_data_frame_columns_are_static_keys() {
     let end = tree_sitter::Point { row: 1, column: 0 };
     use crate::model::file_analysis::InferredType;
     match fa.inferred_type_via_bag("df", end) {
-        Some(InferredType::HashWithKeys { keys, open }) => {
+        Some(InferredType::HashWithKeys { keys, rest, .. }) => {
             let names: Vec<&str> = keys.iter().map(|(k, _)| k.as_str()).collect();
             assert_eq!(names, vec!["age", "name"]);
-            assert!(!open);
+            assert!(rest.is_none());
         }
         other => panic!("expected the column shape, got {other:?}"),
     }
