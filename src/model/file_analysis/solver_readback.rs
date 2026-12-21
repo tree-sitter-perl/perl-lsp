@@ -48,7 +48,7 @@ impl InferredType {
             Ty::Optional(t) => InferredType::Optional(Box::new(InferredType::from_solver(t, names)?)),
             Ty::Hopefully(t) => InferredType::Hopefully(Box::new(InferredType::from_solver(t, names)?)),
             Ty::Open(t) => InferredType::Open(Box::new(InferredType::from_solver(t, names)?)),
-            Ty::Union(arms) => InferredType::Union(UnionArms(arms.iter().map(|a| InferredType::from_solver(a, names)).collect::<Option<Vec<_>>>()?)),
+            Ty::Union(arms) => InferredType::Union(UnionArms::of(arms.iter().map(|a| InferredType::from_solver(a, names)).collect::<Option<Vec<_>>>()?)),
             Ty::Rec { defs, root, of } => {
                 let named: Vec<Option<DefName>> = match names {
                     Some(name) => (0..defs.len())

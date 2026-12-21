@@ -53,7 +53,7 @@ pub fn cpp_pack() -> LangPack {
         // `char *s` is bounded by `Numeric` and a string written to it reads
         // as a number (docs/adr/declared-bounds.md).
         annot_type: |text| {
-            use InferredType::*;
+            use crate::solver::value::Value::*;
             match text.trim() {
                 "int" | "long" | "short" | "unsigned" | "size_t" | "int32_t" | "int64_t"
                 | "uint32_t" | "uint64_t" | "double" | "float" | "char" => Some(Numeric),

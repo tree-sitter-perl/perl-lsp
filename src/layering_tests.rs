@@ -435,7 +435,8 @@ fn inferred_type_has_no_production_caller() {
 
 /// A recursion is read by opening it (`Held::open`, the drills): its
 /// equations and back-references mean nothing outside the recursion that
-/// binds them, so nothing outside the type's own module names them. The
+/// binds them, so nothing outside the type's own modules (its definition,
+/// `solver/value.rs`, and `model/file_analysis/`) names them. The
 /// compiler holds the reads (`Held::term` and `Recursion`'s accessors are
 /// module-private); this holds the patterns
 /// (`docs/adr/structural-shapes.md`).
@@ -444,12 +445,12 @@ fn a_recursion_is_named_only_by_the_type_module() {
     let files: Vec<(String, String)> = source_files()
         .into_iter()
         .map(|(path, _, _)| (path.to_string_lossy().to_string(), fs::read_to_string(&path).unwrap()))
-        .filter(|(rel, _)| !rel.contains("model/file_analysis/") && !rel.ends_with("layering_tests.rs"))
+        .filter(|(rel, _)| !rel.contains("model/file_analysis/") && !rel.ends_with("solver/value.rs") && !rel.ends_with("layering_tests.rs"))
         .collect();
     let seen = count_lines(&files, &|l| {
         ["::Rec(", "::RecVar(", "RecVar(", "DefIndex", "Recursion {"].iter().any(|n| l.contains(n))
     });
-    assert!(seen.is_empty(), "a recursion's internals named outside model/file_analysis: {seen:?}");
+    assert!(seen.is_empty(), "a recursion's internals named outside its type's modules: {seen:?}");
 }
 
 /// A type query is answered with the index the asker holds: a chain

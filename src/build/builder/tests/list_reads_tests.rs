@@ -44,7 +44,7 @@ fn an_exact_tuple_reads_undef_past_either_end() {
 #[test]
 fn a_negative_index_reads_the_suffix_and_hopes_past_it() {
     use crate::model::file_analysis::{Held, ListForm, Seq, Unordered};
-    use InferredType::{Numeric as N, String as S};
+    use crate::solver::value::Value::{Numeric as N, String as S};
     // (Numeric, then any number of Bool, then String) keeps no suffix: an
     // open list is a prefix and one repeated slot, so the String joins the
     // rest. `[-1]` is any of the rest or the Numeric before none of it.

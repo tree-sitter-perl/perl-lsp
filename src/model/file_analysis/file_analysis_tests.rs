@@ -392,7 +392,7 @@ fn tuple(form: ListForm, slots: &[InferredType]) -> InferredType {
 /// lists, so it merges as those arms would side by side.
 #[test]
 fn a_union_arm_merges_as_each_of_its_lists() {
-    use InferredType::{Numeric as N, String as S};
+    use crate::solver::value::Value::{Numeric as N, String as S};
     let (a, b, c) = (tuple(ListForm::Values, &[N]), tuple(ListForm::Values, &[N, N]), tuple(ListForm::Values, &[N, S]));
     let entered = join(&a, &b, &Unordered);
     assert!(matches!(entered, InferredType::Union(_)), "{entered:?}");
@@ -407,7 +407,7 @@ fn a_union_arm_merges_as_each_of_its_lists() {
 
 #[test]
 fn sequences_absorb_or_stay_arms_below_the_cap() {
-    use InferredType::{Numeric as N, String as S};
+    use crate::solver::value::Value::{Numeric as N, String as S};
     let ab = tuple(ListForm::Ref, &[N, S]);
     let abc = tuple(ListForm::Ref, &[N, S, N]);
     // Neither admits the other: two arms, both lengths intact.
@@ -438,7 +438,7 @@ fn sequences_absorb_or_stay_arms_below_the_cap() {
 
 #[test]
 fn past_the_cap_sequences_merge_to_a_prefix_and_a_rest() {
-    use InferredType::Numeric as N;
+    use crate::solver::value::Value::Numeric as N;
     // `ones`: (), (1), (1, 1), … — the join stops the width without a cap.
     let arms: Vec<InferredType> = (1..=5)
         .map(|n| tuple(ListForm::Values, &vec![N; n]))

@@ -7,71 +7,16 @@
 //! minimal (no two of its shapes are the same value) and written in one
 //! order, so two values are the same type exactly when they are equal.
 
-use super::types::{as_one_join, join_all_traced_by, join_traced, InferredType, KeyRest, ListForm, ParametricType, Shared, Held, UnionArms, Widening};
+use super::types::{as_one_join, join_all_traced_by, join_traced, InferredType, KeyRest, ParametricType, Shared, Held, UnionArms, Widening};
 use crate::solver::order::{TypeOrder, Unordered};
-use serde::{Deserialize, Serialize};
+pub use crate::solver::value::{DefIndex, Read, RecName, SlotAt};
+pub type Recursion = crate::solver::value::Recursion<super::types::EngineKinds>;
+pub type DefName = crate::solver::value::DefName<super::types::EngineKinds>;
+pub type DeclSite = crate::solver::value::DeclSite<super::types::EngineKinds>;
+type DefNames = crate::solver::value::DefNames<super::types::EngineKinds>;
 use std::collections::{BTreeMap, HashMap};
 
-/// The shapes of one cycle (`defs`), read from `root`. A slot of a def that
-/// holds another shape of the cycle holds its [`DefIndex`]; any other slot
-/// holds a value complete in itself. Built only by [`Graph`], so the defs
-/// are minimal and in canonical order, and the fields stay private: nothing
-/// outside this module can make one, or read into one without opening it.
-#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Recursion {
-    defs: Shared<InferredType>,
-    root: u32,
-    names: DefNames,
-}
 
-impl Recursion {
-    /// A recursion as its wire form spells it: built as it stands, as its
-    /// serde form is.
-    pub(super) fn from_wire_parts(defs: Vec<InferredType>, root: u32, names: Vec<Option<DefName>>) -> Recursion {
-        Recursion { defs: Shared::new(defs), root, names: DefNames::of(names) }
-    }
-}
-
-impl std::fmt::Debug for Recursion {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Recursion").field("defs", &self.defs).field("root", &self.root).finish()
-    }
-}
-
-/// What a shape of a recursion is the value of, as the pass that closed the
-/// cycle knew it: a variable, or what a callable returns. A human surface
-/// writes a back-reference by it (`tail: $n`); the spelling is the
-/// language's (`LanguageConventions::back_reference`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum RecName {
-    /// A variable, by its name as the extractor minted it (sigil and all).
-    Variable(String),
-    /// What the callable of this name returns.
-    Returns(String),
-}
-
-/// Where what a [`RecName`] names is declared: the declaration's name in
-/// the file whose analysis closed the recursion. A recursion read in
-/// another file still names this one.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct DeclSite {
-    pub file: std::path::PathBuf,
-    pub span: super::Span,
-}
-
-/// A [`RecName`] with the site of its declaration, where the pass that
-/// minted it knew one.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct DefName {
-    pub name: RecName,
-    pub site: Option<DeclSite>,
-}
-
-impl DefName {
-    pub fn new(name: RecName, site: Option<DeclSite>) -> DefName {
-        DefName { name, site }
-    }
-}
 
 /// Add `name` to `names`, a shape's names by their text: one text is one
 /// name however many sites said it, and keeps a site only while they agree
@@ -84,78 +29,6 @@ fn add_name(names: &mut Vec<DefName>, name: &DefName) {
     }
 }
 
-/// The name of each def of a recursion, by its place in `defs`; empty when
-/// none has one. Presentation only: two recursions that differ only in
-/// their names are one type, so names never split a union, a memo entry or
-/// a hash bucket — every comparison here is `Equal`.
-///
-/// Shared like the defs, so the wire writes a recursion's names once
-/// however many terms hold it.
-#[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(transparent)]
-struct DefNames(Option<Shared<Option<DefName>>>);
-
-impl super::types::HoldsShared for Option<DefName> {
-    type Joined = ();
-    fn holds_shared(&self) -> bool {
-        false
-    }
-}
-
-impl DefNames {
-    fn of(names: Vec<Option<DefName>>) -> DefNames {
-        DefNames(names.iter().any(Option::is_some).then(|| Shared::new(names)))
-    }
-
-    fn get(&self, i: u32) -> Option<&DefName> {
-        self.0.as_ref()?.get(i as usize)?.as_ref()
-    }
-}
-
-impl PartialEq for DefNames {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-impl Eq for DefNames {}
-
-impl PartialOrd for DefNames {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for DefNames {
-    fn cmp(&self, _: &Self) -> std::cmp::Ordering {
-        std::cmp::Ordering::Equal
-    }
-}
-
-impl std::hash::Hash for DefNames {
-    fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
-}
-
-/// One slot of a value's head, by its place there: the part of a pass a
-/// read into the pass holds (`InferredType::Pending::part`). The pass
-/// closes over the part by reading the same slot of its answer
-/// (`Graph::expand_node`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum Read {
-    Key(String),
-    RestKey,
-    RestValue,
-    Slot(ListForm, SlotAt),
-}
-
-/// A slot's place in a list's layout, counted inside its own region; a
-/// rest or suffix slot with the length of the region it was read in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum SlotAt {
-    Prefix(u32),
-    Rest { at: u32, of: u32 },
-    Suffix { at: u32, of: u32 },
-}
 
 impl Read {
     /// What the slot holds in `t`, over each value `t` may be. A value
@@ -305,7 +178,7 @@ impl InferredType {
                     .collect();
                 T::Sequence(seq.with_slots(slots.into()))
             }
-            T::Union(arms) => T::Union(UnionArms(arms.iter().map(|a| a.opened(pass, part, copies)).collect())),
+            T::Union(arms) => T::Union(UnionArms::of(arms.iter().map(|a| a.opened(pass, part, copies)).collect())),
             T::Optional(t) => T::Optional(Box::new(t.opened(pass, part, copies))),
             T::Open(t) => T::Open(Box::new(t.opened(pass, part, copies))),
             T::Hopefully(t) => T::Hopefully(Box::new(t.opened(pass, part, copies))),
@@ -314,20 +187,6 @@ impl InferredType {
     }
 }
 
-/// A shape of the enclosing [`Recursion`], by its place in `defs`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct DefIndex(u32);
-
-impl DefIndex {
-    /// The index as its wire form spells it.
-    pub(super) fn from_wire(i: u32) -> DefIndex {
-        DefIndex(i)
-    }
-
-    pub(super) fn get(self) -> u32 {
-        self.0
-    }
-}
 
 impl Recursion {
     pub(super) fn defs(&self) -> &Shared<InferredType> {
@@ -352,7 +211,7 @@ impl Recursion {
             InferredType::RecVar(i) => Some(
                 Held::raw(InferredType::Rec(Recursion {
                     defs: self.defs.clone(),
-                    root: i.0,
+                    root: i.get(),
                     names: self.names.clone(),
                 }))
                 .hoped(s.is_hoped()),
@@ -441,7 +300,7 @@ impl InferredType {
                     T::Sequence(seq.with_slots(elems.iter().zip(new).map(|(s, n)| n.unwrap_or_else(|| s.clone())).collect()))
                 })
             }
-            T::Union(arms) => all(arms, f).map(|arms| T::Union(UnionArms(arms))),
+            T::Union(arms) => all(arms, f).map(|arms| T::Union(UnionArms::of(arms))),
             T::Optional(t) => t.map_slots(f).map(|t| T::Optional(Box::new(t))),
             T::Hopefully(t) => t.map_slots(f).map(|t| T::Hopefully(Box::new(t))),
             T::Open(t) => t.map_slots(f).map(|t| T::Open(Box::new(t))),
@@ -560,7 +419,7 @@ impl InferredType {
                 match passes.len() {
                     0 => None,
                     1 => passes.pop(),
-                    _ => Some(InferredType::Union(UnionArms(passes))),
+                    _ => Some(InferredType::Union(UnionArms::of(passes))),
                 }
             }
             t => named(t),
@@ -617,7 +476,7 @@ impl InferredType {
                 match rest.len() {
                     0 => None,
                     1 => rest.pop(),
-                    _ => Some(InferredType::Union(UnionArms(rest))),
+                    _ => Some(InferredType::Union(UnionArms::of(rest))),
                 }
             }
             InferredType::Optional(inner) => Some(
@@ -658,7 +517,7 @@ impl InferredType {
                 let mut arms: Vec<InferredType> = arms.0.into_iter().map(InferredType::held).collect();
                 arms.sort();
                 arms.dedup();
-                InferredType::Union(UnionArms(arms))
+                InferredType::Union(UnionArms::of(arms))
             }
             InferredType::Optional(t) => InferredType::Optional(Box::new(t.held())),
             InferredType::Open(t) => InferredType::Open(Box::new(t.held())),
@@ -1117,7 +976,7 @@ impl<'o, 't> Graph<'o, 't> {
             }
             InferredType::RecVar(i) => {
                 let defs = ctx.expect("a back-reference stands inside its recursion").clone();
-                self.def_node(&defs, i.0)
+                self.def_node(&defs, i.get())
             }
             _ => {
                 let key = (ctx.map_or(0, Shared::addr), term as *const InferredType as usize);
@@ -1303,7 +1162,7 @@ impl<'o, 't> Graph<'o, 't> {
                 match rest.len() {
                     0 => None,
                     1 => rest.pop(),
-                    _ => Some(T::Union(UnionArms(rest))),
+                    _ => Some(T::Union(UnionArms::of(rest))),
                 }
             }
             T::Optional(t) => Some(
@@ -1530,7 +1389,7 @@ impl<'o, 't> Graph<'o, 't> {
                     Some(p) if p & PAIR == PAIR => placeholder_value(f(p)),
                     _ => v.clone(),
                 },
-                T::Union(arms) => T::Union(UnionArms(arms.iter().map(|a| at_head(a, f)).collect())),
+                T::Union(arms) => T::Union(UnionArms::of(arms.iter().map(|a| at_head(a, f)).collect())),
                 T::Optional(t) => T::Optional(Box::new(at_head(t, f))),
                 T::Open(t) => T::Open(Box::new(at_head(t, f))),
                 T::Hopefully(t) => T::Hopefully(Box::new(at_head(t, f))),
@@ -1837,7 +1696,7 @@ impl<'g, 'o, 't> Readback<'g, 'o, 't> {
             .iter()
             .map(|&c| {
                 self.filled(c, &mut |r, kid| match at.get(&kid) {
-                    Some(&i) => InferredType::RecVar(DefIndex(i)),
+                    Some(&i) => InferredType::RecVar(DefIndex::from_wire(i)),
                     None => r.term(kid),
                 })
             })
@@ -1859,7 +1718,7 @@ fn tidy(t: InferredType) -> InferredType {
             arms.dedup();
             match arms.len() {
                 1 => arms.remove(0),
-                _ => T::Union(UnionArms(arms)),
+                _ => T::Union(UnionArms::of(arms)),
             }
         }
         T::Optional(t) => T::Optional(Box::new(tidy(*t))),
