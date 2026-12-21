@@ -1490,11 +1490,6 @@ fn fold_memo_store(
     }
     let FoldPending { stamp, fk, bag, .. } = *fk;
     {
-        // A non-temporal attachment's key holds no point, so one whose
-        // answer read the point is served to every point.
-        if effect.reads.contains(super::Binders::POINT) && fk.0 .4.is_none() {
-            crate::util::ghost_stats::count("read_audit.point_read_unkeyed");
-        }
         // Charged to the memo's bytes, which the cap check in
         // `fold_memo_insert` reads next: the index holds as many entries as
         // the memo, and clearing the memo clears it.
@@ -4397,6 +4392,14 @@ impl ReducerRegistry {
         if let Some(pending) = fold_key.as_ref().filter(|pending| pending.audited.is_some()) {
             pending.audit(q, &result, &state.settled(&effect), taint == Taint::CLEAN);
         }
+        // A key holds the point only for a temporal attachment. An answer
+        // that read another point than its key holds is that point's, and
+        // filed under the key it would be served to every point.
+        let shareable = !effect.reads.contains(super::Binders::POINT) || key.4 == q.keyed().point;
+        if !shareable {
+            crate::util::ghost_stats::count("memo.point_read_unkeyed");
+        }
+        let fold_key = fold_key.filter(|_| shareable);
         match (fold_key, taint) {
             // An answer that names a pass is the pass's until it closes:
             // nothing outlives the query holding a name.
@@ -4418,8 +4421,10 @@ impl ReducerRegistry {
             state.assumed.push((cut, memo_key.clone()));
         }
         state.note_holder(&result, || Holder::Answer(memo_key.clone()), || frame_name(bag, q));
-        let stored = state.remembered_taint(taint, cut, CutEntry::Memo(memo_key.clone()));
-        state.memo.insert(memo_key, (std::sync::Arc::clone(&result), effect, stored, node));
+        if shareable {
+            let stored = state.remembered_taint(taint, cut, CutEntry::Memo(memo_key.clone()));
+            state.memo.insert(memo_key, (std::sync::Arc::clone(&result), effect, stored, node));
+        }
         result
     }
 
