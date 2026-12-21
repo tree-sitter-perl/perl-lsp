@@ -10,7 +10,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::hash::BuildHasherDefault;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -74,13 +74,6 @@ pub struct Cost {
     pub bytes: u64,
 }
 
-impl Cost {
-    pub fn since(start: Cost) -> Cost {
-        let now = used();
-        Cost { work: now.work.saturating_sub(start.work), bytes: now.bytes.saturating_sub(start.bytes) }
-    }
-}
-
 /// Which meter ran out first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lane {
@@ -101,12 +94,17 @@ thread_local! {
     static DEPTH: Cell<u32> = const { Cell::new(0) };
     static LIMIT: Cell<Budgets> = const { Cell::new(Budgets { work: DEFAULT_WORK, bytes: DEFAULT_BYTES }) };
     static FRAMES: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
-    static PAID: RefCell<Paid> = RefCell::new(Paid::default());
+    static LEDGER: RefCell<Ledger> = RefCell::new(Ledger::default());
     /// The top-level query the open frames belong to (`CostNode::origin`).
     static ORIGIN: Cell<u64> = const { Cell::new(0) };
     static STARTED: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
     static CUT_AT: Cell<Option<std::time::Duration>> = const { Cell::new(None) };
+    /// What the meter was charged: exact charges, and a hit's `bound` where
+    /// the bound cleared the limit (`take`).
     static USED: Cell<Cost> = const { Cell::new(Cost { work: 0, bytes: 0 }) };
+    /// How far the bounds charged so far, once settled, overcharged: `USED`
+    /// less this is the query's exact spend once nothing is pending.
+    static EXCESS: Cell<Cost> = const { Cell::new(Cost { work: 0, bytes: 0 }) };
     static SPENT: Cell<Option<Lane>> = const { Cell::new(None) };
     /// Every time a meter on this thread ran out. Monotone, so a frame
     /// compares it before and after to learn whether it was stopped.
@@ -132,9 +130,10 @@ pub fn enter() -> QueryGuard {
         if d.get() == 0 {
             LIMIT.with(|l| l.set(configured()));
             USED.with(|u| u.set(Cost::default()));
+            EXCESS.with(|u| u.set(Cost::default()));
             SPENT.with(|s| s.set(None));
             FRAMES.with(|f| f.borrow_mut().clear());
-            PAID.with(|p| p.borrow_mut().clear());
+            LEDGER.with(|l| l.borrow_mut().clear());
             ORIGIN.with(|o| o.set(NEXT_ORIGIN.fetch_add(1, Ordering::Relaxed)));
             CUT_AT.with(|c| c.set(None));
             if trace_enabled() {
@@ -152,8 +151,9 @@ impl Drop for QueryGuard {
             if trace_enabled() {
                 trace(self.label.as_deref().unwrap_or("-"));
             }
+            // The ledger stays until the next query opens: `used` after the
+            // query settles what it charged by bound.
             FRAMES.with(|f| f.borrow_mut().clear());
-            PAID.with(|p| p.borrow_mut().clear());
         }
         DEPTH.with(|d| d.set(d.get() - 1));
     }
@@ -169,8 +169,29 @@ pub fn outermost() -> bool {
     DEPTH.with(|d| d.get() == 1)
 }
 
+/// What the open query (or the last one on this thread) spent, exactly:
+/// what a hit charged by bound is settled first.
 pub fn used() -> Cost {
+    settle();
+    upper()
+}
+
+/// What the meter was charged, a hit charged by bound counted at its bound:
+/// the unit a frame's own cost is measured in, since its hits are taken out
+/// at the same amounts.
+fn charged() -> Cost {
     USED.with(|u| u.get())
+}
+
+/// At least what the query spent: exact once nothing is pending.
+fn upper() -> Cost {
+    let (used, excess) = (charged(), EXCESS.with(|e| e.get()));
+    Cost { work: used.work.saturating_sub(excess.work), bytes: used.bytes.saturating_sub(excess.bytes) }
+}
+
+/// `spent + c` stays within `limit` in both lanes.
+fn within(spent: Cost, c: Cost, limit: Budgets) -> bool {
+    spent.work.saturating_add(c.work) <= limit.work && spent.bytes.saturating_add(c.bytes) <= limit.bytes
 }
 
 /// The lane that ran out in the open query; `None` outside one, whatever
@@ -208,15 +229,18 @@ pub fn charge(c: Cost) {
     if !metering() {
         return;
     }
-    let now = USED.with(|u| {
-        let now = Cost { work: u.get().work.saturating_add(c.work), bytes: u.get().bytes.saturating_add(c.bytes) };
-        u.set(now);
-        now
-    });
+    USED.with(|u| u.set(add(u.get(), c)));
     if SPENT.with(|s| s.get()).is_some() {
         return;
     }
     let limit = limits();
+    if within(upper(), Cost::default(), limit) {
+        return;
+    }
+    // The meter is past the limit counting hits at their bounds: settle
+    // them, and decide on what the query exactly spent.
+    settle();
+    let now = upper();
     let lane = if now.work > limit.work {
         Lane::Work
     } else if now.bytes > limit.bytes {
@@ -237,9 +261,7 @@ pub fn affords(c: Cost) -> bool {
     if !metering() {
         return true;
     }
-    let now = used();
-    let limit = limits();
-    spent().is_none() && now.work.saturating_add(c.work) <= limit.work && now.bytes.saturating_add(c.bytes) <= limit.bytes
+    spent().is_none() && within(used(), c, limits())
 }
 
 /// Run `f` with this thread's queries under `b`: the seam tests use to
@@ -305,6 +327,14 @@ pub struct CostNode {
     /// The top-level query that walked it.
     origin: u64,
     own: Cost,
+    /// `own` plus each dependency's bound (`tight`), saturating: the cold
+    /// walk counted along every path, so a node two paths reach counts
+    /// twice. A hit's exact charge counts each node it reaches once and
+    /// skips the paid ones, so it is never more.
+    bound: Cost,
+    /// The cold walk with nothing paid, each node reached once: worked out
+    /// the first time `bound` is too loose to decide a hit, and kept.
+    whole: std::sync::OnceLock<Cost>,
     deps: Box<[Arc<CostNode>]>,
 }
 
@@ -324,6 +354,29 @@ impl Drop for CostNode {
 }
 
 impl CostNode {
+    /// The least known upper bound on what a hit on this node charges.
+    fn tight(&self) -> Cost {
+        match self.whole.get() {
+            Some(w) => Cost { work: w.work.min(self.bound.work), bytes: w.bytes.min(self.bound.bytes) },
+            None => self.bound,
+        }
+    }
+
+    fn whole(&self) -> Cost {
+        *self.whole.get_or_init(|| {
+            let mut seen: HashSet<usize, Fixed> = HashSet::default();
+            let mut stack: Vec<&CostNode> = vec![self];
+            let mut cost = Cost::default();
+            while let Some(n) = stack.pop() {
+                if seen.insert(n as *const CostNode as usize) {
+                    cost = add(cost, n.own);
+                    stack.extend(n.deps.iter().map(|d| &**d));
+                }
+            }
+            cost
+        })
+    }
+
     /// The node itself and its edges. What lies beneath is the deps' own:
     /// a node shared by many answers is charged where it is held, not once
     /// per answer reaching it.
@@ -355,7 +408,7 @@ impl CostNode {
 /// Shallow for the same reason: a derived `Debug` recurses through `deps`.
 impl std::fmt::Debug for CostNode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CostNode").field("key", &self.key).field("origin", &self.origin).field("own", &self.own).field("deps", &self.deps.len()).finish()
+        f.debug_struct("CostNode").field("key", &self.key).field("origin", &self.origin).field("own", &self.own).field("bound", &self.bound).field("deps", &self.deps.len()).finish()
     }
 }
 
@@ -401,7 +454,7 @@ pub fn open_frame() -> CostFrame {
     if !metering() {
         return CostFrame { depth: None };
     }
-    let start = used();
+    let start = charged();
     let depth = FRAMES.with(|f| {
         let mut f = f.borrow_mut();
         f.push(Frame { start, beneath: Cost::default(), deps: Deps::default() });
@@ -415,10 +468,12 @@ impl CostFrame {
     pub fn close(mut self, key: u64) -> Option<Arc<CostNode>> {
         let depth = self.depth.take()?;
         let frame = pop_to(depth)?;
-        let total = Cost::since(frame.start);
+        let now = charged();
+        let total = Cost { work: now.work.saturating_sub(frame.start.work), bytes: now.bytes.saturating_sub(frame.start.bytes) };
         let own = Cost { work: total.work.saturating_sub(frame.beneath.work), bytes: total.bytes.saturating_sub(frame.beneath.bytes) };
-        let node = Arc::new(CostNode { key, origin: ORIGIN.with(|o| o.get()), own, deps: frame.deps.nodes.into_boxed_slice() });
-        PAID.with(|p| p.borrow_mut().mark(&node));
+        let bound = frame.deps.nodes.iter().fold(own, |b, d| add(b, d.tight()));
+        let node = Arc::new(CostNode { key, origin: ORIGIN.with(|o| o.get()), own, bound, whole: Default::default(), deps: frame.deps.nodes.into_boxed_slice() });
+        LEDGER.with(|l| l.borrow_mut().log(Pending::Closed(Arc::clone(&node))));
         FRAMES.with(|f| {
             if let Some(parent) = f.borrow_mut().last_mut() {
                 parent.beneath = add(parent.beneath, total);
@@ -469,7 +524,36 @@ fn fold_into_parent(frame: Frame) {
     });
 }
 
-type Fixed = BuildHasherDefault<std::collections::hash_map::DefaultHasher>;
+/// Keys here are addresses and question hashes: spread already and chosen
+/// by no adversary, so a multiply and a fold hash them, the same in every
+/// process.
+#[derive(Default)]
+struct Spread(u64);
+
+impl Hasher for Spread {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+
+    /// The table reads low bits for the bucket and high bits for the tag;
+    /// an address's low bits are its alignment's zeros, so fold the high
+    /// half down.
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+}
+
+type Fixed = BuildHasherDefault<Spread>;
 
 /// What the open query has paid for. One question answered in two top-level
 /// queries is two nodes, and a cold walk of this query answers it once (its
@@ -487,10 +571,6 @@ struct Paid {
 }
 
 impl Paid {
-    fn clear(&mut self) {
-        *self = Paid::default();
-    }
-
     fn holds(&self, n: &Arc<CostNode>) -> bool {
         self.nodes.contains(&(Arc::as_ptr(n) as usize)) || self.keys.get(&n.key).is_some_and(|&o| o != n.origin)
     }
@@ -523,6 +603,73 @@ impl Paid {
     }
 }
 
+/// The query's charging, kept in the order it happened so the exact charge
+/// of a hit taken by bound can be worked out later and come out as it
+/// would have then.
+#[derive(Default)]
+struct Ledger {
+    /// What is paid as of the last `settle`.
+    paid: Paid,
+    /// What happened since, in order.
+    pending: Vec<Pending>,
+    /// Every node closed or taken in the query: one taken again costs
+    /// nothing more, settled or not, since a paid node stays paid.
+    taken: HashSet<usize, Fixed>,
+}
+
+enum Pending {
+    /// A frame closed: its node is paid.
+    Closed(Arc<CostNode>),
+    /// A hit charged an upper bound on its exact charge.
+    Bounded(Arc<CostNode>, Cost),
+}
+
+impl Ledger {
+    fn clear(&mut self) {
+        *self = Ledger::default();
+    }
+
+    fn log(&mut self, p: Pending) {
+        let (Pending::Closed(n) | Pending::Bounded(n, _)) = &p;
+        self.taken.insert(Arc::as_ptr(n) as usize);
+        self.pending.push(p);
+    }
+
+    /// Pay what is pending in order, and return how much more the hits
+    /// charged at their bounds were charged than their exact cost.
+    fn settle(&mut self) -> Cost {
+        let mut excess = Cost::default();
+        for p in std::mem::take(&mut self.pending) {
+            match p {
+                Pending::Closed(n) => self.paid.mark(&n),
+                Pending::Bounded(n, charged) => {
+                    let (cost, counted) = self.paid.unpaid(&n);
+                    for c in &counted {
+                        self.paid.mark(c);
+                    }
+                    self.paid.mark(&n);
+                    excess = add(excess, Cost { work: charged.work.saturating_sub(cost.work), bytes: charged.bytes.saturating_sub(cost.bytes) });
+                }
+            }
+        }
+        excess
+    }
+}
+
+/// Work out the exact charge of every hit charged by bound so far.
+fn settle() {
+    let excess = LEDGER.with(|l| {
+        let mut l = l.borrow_mut();
+        if l.pending.is_empty() {
+            return None;
+        }
+        Some(l.settle())
+    });
+    if let Some(excess) = excess {
+        EXCESS.with(|e| e.set(add(e.get(), excess)));
+    }
+}
+
 /// Take a shared answer whose cold walk is `node`: charge the questions in
 /// it the query has not paid for, when that leaves the budget standing.
 /// `false`: the asker walks it instead, and stops where a cold walk stops.
@@ -544,29 +691,79 @@ fn cold() -> bool {
 }
 
 fn take(node: Option<&Arc<CostNode>>, forced: bool) -> bool {
-    if !forced && metering() && cold() && !node.is_some_and(|n| PAID.with(|p| p.borrow().holds(n))) {
+    if !metering() {
+        return true;
+    }
+    if cold() {
+        return take_exact(node, forced);
+    }
+    let Some(node) = node else { return true };
+    take_bounded(node, forced).unwrap_or_else(|| take_exact(Some(node), forced))
+}
+
+/// A hit decided without walking what this query paid: a node the query
+/// has taken already costs nothing more, and one whose bound fits under
+/// the limit on top of what the query has spent at most is charged the
+/// bound, its exact charge left to `settle` (the decision is the exact
+/// one's either way, since the exact charge is at most the bound). The
+/// bound is `tight`, then the node's `whole` walk, worked out once for the
+/// node's lifetime. `None`: neither settles it, so walk.
+fn take_bounded(node: &Arc<CostNode>, forced: bool) -> Option<bool> {
+    let ptr = Arc::as_ptr(node) as usize;
+    let repeat = LEDGER.with(|l| l.borrow().taken.contains(&ptr));
+    let cost = if repeat {
+        if !forced && spent().is_some() {
+            return Some(false);
+        }
+        Cost::default()
+    } else {
+        if !(forced || spent().is_none()) {
+            return None;
+        }
+        let (spent, limit) = (upper(), limits());
+        let bound = Some(node.tight()).filter(|&b| within(spent, b, limit)).or_else(|| Some(node.whole()).filter(|&w| within(spent, w, limit)))?;
+        LEDGER.with(|l| l.borrow_mut().log(Pending::Bounded(Arc::clone(node), bound)));
+        USED.with(|u| u.set(add(u.get(), bound)));
+        bound
+    };
+    hand_over(node, cost);
+    Some(true)
+}
+
+/// A hit charged by walking its graph: every bound charge before it is
+/// settled, so the walk sees what is paid and the limit sees what is spent.
+fn take_exact(node: Option<&Arc<CostNode>>, forced: bool) -> bool {
+    settle();
+    super::ghost_stats::count("budget.meter.exact");
+    if !forced && cold() && !node.is_some_and(|n| LEDGER.with(|l| l.borrow().paid.holds(n))) {
         return false;
     }
-    let Some(node) = node.filter(|_| metering()) else { return true };
-    let (cost, counted) = PAID.with(|p| p.borrow().unpaid(node));
+    let Some(node) = node else { return true };
+    let (cost, counted) = LEDGER.with(|l| l.borrow().paid.unpaid(node));
     if !forced && !affords(cost) {
         return false;
     }
-    PAID.with(|p| {
-        let mut p = p.borrow_mut();
+    LEDGER.with(|l| {
+        let mut l = l.borrow_mut();
         for n in &counted {
-            p.mark(n);
+            l.paid.mark(n);
         }
-        p.mark(node);
+        l.paid.mark(node);
+        l.taken.insert(Arc::as_ptr(node) as usize);
     });
     charge(cost);
+    hand_over(node, cost);
+    true
+}
+
+/// The open frame was handed `node` at `cost`.
+fn hand_over(node: &Arc<CostNode>, cost: Cost) {
     FRAMES.with(|f| {
         if let Some(frame) = f.borrow_mut().last_mut() {
             frame.beneath = add(frame.beneath, cost);
             frame.deps.push(Arc::clone(node));
         }
     });
-    true
 }
 
 /// What a shared answer carries to charge its askers: its cold walk, or
@@ -636,6 +833,54 @@ mod tests {
         let _q = enter();
         assert!(hit(Some(&parent)));
         assert_eq!(used().work, 7);
+    }
+
+    /// A diamond's bound counts its shared node once per path and its exact
+    /// once: a hit is charged exactly whether the bound fits (settled after)
+    /// or not (walked then), so where the bound alone would cut, it does not.
+    #[test]
+    fn a_hit_charges_its_exact_walk_whatever_its_bound() {
+        let (shared, top) = {
+            let _q = enter();
+            let p = open_frame();
+            let shared = {
+                let c = open_frame();
+                charge_work(10);
+                c.close(1).expect("metered")
+            };
+            let arms: Vec<_> = (2..4)
+                .map(|k| {
+                    let f = open_frame();
+                    assert!(hit(Some(&shared)));
+                    f.close(k).expect("metered")
+                })
+                .collect();
+            assert_eq!(used().work, 10, "the second arm is handed a node the query paid for");
+            for a in &arms {
+                assert!(hit(Some(a)));
+            }
+            (Arc::clone(&shared), p.close(9).expect("metered"))
+        };
+        assert_eq!(top.bound.work, 30, "the bound counts the shared node on each of its three paths");
+        for (limit, path) in [(UNBOUNDED, "by bound"), (25, "by its whole walk")] {
+            with_budgets(Budgets { work: limit, bytes: UNBOUNDED }, || {
+                let _q = enter();
+                assert!(hit(Some(&top)), "{path}: a cold walk costs 10, within {limit}");
+                assert_eq!(used().work, 10, "{path}: the exact charge");
+                assert!(spent().is_none());
+            });
+        }
+        with_budgets(Budgets { work: 15, bytes: UNBOUNDED }, || {
+            let _q = enter();
+            assert!(hit(Some(&shared)));
+            assert!(hit(Some(&top)), "by walk: all of it is paid but the root");
+            assert_eq!(used().work, 10);
+        });
+        with_budgets(Budgets { work: 9, bytes: UNBOUNDED }, || {
+            let _q = enter();
+            assert!(!hit(Some(&top)), "past the limit the asker walks it instead");
+            assert_eq!(used().work, 0);
+        });
     }
 
     /// A holder counts the whole graph an answer keeps alive, and a node two
