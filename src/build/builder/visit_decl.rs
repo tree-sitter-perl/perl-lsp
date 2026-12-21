@@ -1806,6 +1806,12 @@ impl<'a> Builder<'a> {
         for name in names {
             self.bind_element(name, list, block.start_position());
         }
+        // A `map` pass's value reads `$_` as bound here.
+        if call.is(Kind::MapGrepExpression) {
+            if let Some(pass) = crate::cst::map_pass_value(call) {
+                self.emit_expr_witness(pass);
+            }
+        }
     }
 
     /// `name`, in the scope being visited, holds each element of `iterable`

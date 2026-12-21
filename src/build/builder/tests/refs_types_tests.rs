@@ -716,17 +716,19 @@ fn code_derefs_type_the_operand_and_scalar_or_glob_derefs_do_not() {
 
 #[test]
 fn test_refgen_types_by_what_it_references() {
-    // Only `\&name` is code: `\%h` and `\@a` are container refs, and a
+    // Only `\&name` is code: `\%h` and `\@a` are the containers they take, and a
     // scalar ref is nothing the lattice models.
     let fa = build_fa(
         "my %h; my @a; my $s;\nmy $hr = \\%h;\nmy $ar = \\@a;\nmy $sr = \\$s;\nmy $cr = \\&foo;\nmy $dr = \\my @z;\nsub foo { 1 }\n",
     );
     let at = |v: &str| fa.inferred_type_via_bag(v, Point::new(6, 0));
-    assert_eq!(at("$hr"), Some(InferredType::HashRef));
-    assert_eq!(at("$ar"), Some(InferredType::ArrayRef));
+    // `my %h` / `my @a` start empty; taking a reference hands them on,
+    // so anything may be added.
+    assert_eq!(at("$hr"), Some(super::escaped_empty_hash_shape()));
+    assert_eq!(at("$ar"), Some(super::escaped_empty_list_shape()));
     assert_eq!(at("$sr"), None);
     assert!(matches!(at("$cr"), Some(InferredType::CodeRef { return_edge: Some(_) })), "{:?}", at("$cr"));
-    assert_eq!(at("$dr"), Some(InferredType::ArrayRef));
+    assert_eq!(at("$dr"), Some(super::escaped_empty_list_shape()));
 }
 
 #[test]
