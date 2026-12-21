@@ -168,7 +168,10 @@ impl<'a> Builder<'a> {
         self.push_witness(Witness {
             attachment: WitnessAttachment::Variable { name: "@_".into(), scope },
             source: WitnessSource::Builder("arg_window".into()),
-            payload: WitnessPayload::ReturnExpr(ReturnExpr::Passed { from, known: window }),
+            // A guessed head is no statement: it lives only under its
+            // question, so nothing reads it (the file's demand, for one)
+            // where the guess does not hold.
+            payload: WitnessPayload::ReturnExpr(ReturnExpr::Passed { from, known: if guess.is_some() { Vec::new() } else { window } }),
             span: Span { start: span.start, end: span.start },
         });
     }
